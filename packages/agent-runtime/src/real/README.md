@@ -5,7 +5,7 @@
 
 ふだんの `bun run check` では流れない。`KURUMI_REAL_CHECKS=1` のときだけ流れ、それ以外は skip される。
 
-**確認したのは Docker Desktop for Mac（arm64）だけで、Linux では確かめていない。** Linux の本番機での隔離の確認は `docs/linux-isolation-check.md`。
+ホストは Docker Desktop for Mac だけを対象にする（ADR-0011）。確認は arm64 だけで行った。隔離の確認は `docs/isolation-check.md`。
 
 ## 流し方
 
@@ -67,7 +67,7 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 2. イメージを作り直す（上の `docker build`）。
 3. 上の「流し方」で本物の確認を流す。落ちたテストが、ずれた依存を指している。
 4. 偽の CLI がずれていないかを見る。`testing/recordings/record.ts` で記録を取り直し（`testing/recordings/README.md`）、`git diff` で形の変化を見て、`testing/fake-cli.ts` とそのテストを合わせる。
-5. 隔離の確認も流し直す（`docs/linux-isolation-check.md`）。Mac では `bun packages/agent-runtime/src/real/isolation-check.ts --with-model`。
+5. 隔離の確認も流し直す（`docs/isolation-check.md`）: `bun packages/agent-runtime/src/real/isolation-check.ts --with-model`。
 
 ## ファイル
 
@@ -78,4 +78,4 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 | `kill-host.ts` | ホストを強制終了する筋書きで、別のプロセスとして起こすホスト |
 | `dev-env.ts`、`dev-relay.ts` | 開発用の中継と `--internal` ネットワーク。Credential Gateway の実装ではない |
 | `try.ts` | 手元で使ってみる script（上の「手元で使ってみる」） |
-| `isolation-check.ts` | 隔離の確認の script（`docs/linux-isolation-check.md`） |
+| `isolation-check.ts` | 隔離の確認の script（`docs/isolation-check.md`） |

@@ -2,7 +2,7 @@
 
 本物の Claude Code CLI 2.1.332（SDK `0.3.332`、モデルは haiku）を、`dockerSandbox` と開発用の中継を通して流し、ホストの `spawnClaudeCodeProcess` が見た stdin と stdout を 1 行ずつ記録した。偽の CLI（次の単位）は、この形を返せばよい。
 
-**確認したのは Docker Desktop for Mac（arm64）だけで、Linux では確かめていない。**
+ホストは Docker Desktop for Mac だけを対象にする（ADR-0011）。確認は arm64 だけで行った。
 
 ## 記録
 

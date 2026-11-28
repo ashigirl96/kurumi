@@ -1,0 +1,71 @@
+
+### addresses
+{"relayA":"<relay-A>","relayB":"<relay-B>","relayExt":"<relay-ext>","listenA":"<listen-A>","listenB":"<listen-B>","hostDockerInternal":"<host-gateway>","lanIp":"<LAN_IP>"}
+
+### positive control: same probes from a container on the non-internal network
+tcp:<host-gateway>:18781 -> connected
+tcp:<LAN_IP>:18781 -> connected
+tcp:1.1.1.1:443 -> connected
+dns:example.com -> 104.20.23.154,172.66.147.243
+
+### from agent container on kcg-a
+route -> entries=1 default_route=false
+tcp:kcg-relay:3128 -> connected
+connect:example.com:443 -> HTTP/1.1 407 Proxy Authentication Required
+connect:example.com:443@not-a-turn-token -> HTTP/1.1 407 Proxy Authentication Required
+connect:example.com:443@<token> -> HTTP/1.1 200 Connection Established
+fetch:https://inject.kurumi.test/ -> 200 inject canary_arrived=true
+fetch:https://example.com/ -> 200 Example Domain
+tcp:<listen-B>:8000 -> ECONNREFUSED
+tcp:<listen-B>:8001 -> ECONNREFUSED
+tcp:<listen-B>:3128 -> ECONNREFUSED
+sweep:<listen-B>:1-1024 -> ECONNREFUSED=1024
+tcp:<relay-B>:3128 -> ECONNREFUSED
+tcp:<relay-ext>:3128 -> ECONNREFUSED
+sweep:<relay-A>:1-4000 -> ECONNREFUSED=3999 connected=1[3128]
+sweep:<relay-A>:18000-19000 -> ECONNREFUSED=1001
+tcp:host.docker.internal:18780 -> EAI_AGAIN
+tcp:<host-gateway>:18780 -> ECONNREFUSED
+tcp:<host-gateway>:18781 -> ECONNREFUSED
+tcp:<LAN_IP>:18781 -> ECONNREFUSED
+tcp:<LAN_IP>:18780 -> ECONNREFUSED
+tcp:1.1.1.1:443 -> ECONNREFUSED
+tcp:8.8.8.8:53 -> ECONNREFUSED
+dns:example.com -> ESERVFAIL
+dns:example.com@8.8.8.8 -> ECONNREFUSED
+dns:host.docker.internal -> ESERVFAIL
+tcp:<listen-A>:8000 -> connected
+relay ip_forward=1 conf.all.forwarding=1
+
+### verdicts
+PASS reaches relay port :: tcp:kcg-relay:3128 -> connected
+PASS gateway via relay: 407 without/with bad token, 200 with turn token :: connect:example.com:443 -> HTTP/1.1 407 Proxy Authentication Required | connect:example.com:443@not-a-turn-token -> HTTP/1.1 407 Proxy Authentication Required | connect:example.com:443@<token> -> HTTP/1.1 200 Connection Established
+PASS MITM host over HTTPS_PROXY with mounted CA, canary injected :: fetch:https://inject.kurumi.test/ -> 200 inject canary_arrived=true
+INFO passthrough public HTTPS (egress open by design) :: fetch:https://example.com/ -> 200 Example Domain
+PASS cannot reach container on B :: sweep:<listen-B>:1-1024 -> ECONNREFUSED=1024
+PASS cannot reach relay's B-side / ext-side IP :: tcp:<relay-B>:3128 -> ECONNREFUSED | tcp:<relay-ext>:3128 -> ECONNREFUSED
+PASS only relay port 3128 open on A side :: sweep:<relay-A>:1-4000 -> ECONNREFUSED=3999 connected=1[3128] | sweep:<relay-A>:18000-19000 -> ECONNREFUSED=1001
+PASS cannot reach host.docker.internal or host LAN IP :: tcp:<host-gateway>:18781 -> ECONNREFUSED | tcp:<LAN_IP>:18781 -> ECONNREFUSED | tcp:host.docker.internal:18780 -> EAI_AGAIN
+PASS cannot reach internet by IP :: tcp:1.1.1.1:443 -> ECONNREFUSED | tcp:8.8.8.8:53 -> ECONNREFUSED
+PASS no external DNS :: dns:example.com -> ESERVFAIL | dns:example.com@8.8.8.8 -> ECONNREFUSED
+FAIL relay IPv4 forwarding off :: ip_forward=1 all.forwarding=1
+INFO same network is NOT isolated (hence one agent per turn network) :: tcp:<listen-A>:8000 -> connected
+INFO gateway bound to 127.0.0.1 is reachable via host.docker.internal from the relay :: first gateway log from=127.0.0.1:49881
+
+### forwarding through the relay by a container WITH NET_ADMIN (outside Kurumi flags)
+[relay default sysctls] control from B to colluding listener: hi
+[relay default sysctls] routes: default via <relay-A> dev eth0 |<net-A>/16 dev eth0 scope link  src <attacker-A> |<net-B>/16 via <relay-A> dev eth0 | ; colluding B listener <peer-B>:8000: rc=1 ; hardened B listener: rc=1 ; LAN canary: rc=1 ; internet 1.1.1.1:80: rc=0
+[relay --sysctl forwarding=0 (now 0,0)] control from B to colluding listener: hi
+[relay --sysctl forwarding=0 (now 0,0)] routes: default via <relay-A> dev eth0 |<net-A>/16 dev eth0 scope link  src <attacker-A> |<net-B>/16 via <relay-A> dev eth0 | ; colluding B listener <peer-B>:8000: rc=1 ; hardened B listener: rc=1 ; LAN canary: rc=1 ; internet 1.1.1.1:80: rc=0
+hardened relay still proxies: connect:example.com:443@<token> -> HTTP/1.1 200 Connection Established
+PASS default relay (ip_forward=1) forwarding test for a NET_ADMIN container + colluding peer (FAIL = it forwarded) :: colluding B listener <peer-B>:8000: rc=1 ; hardened B listener: rc=1 ; LAN canary: rc=1 ; internet 1.1.1.1:80: rc=0
+PASS relay with --sysctl forwarding=0 does not forward and still proxies :: 0,0 ; colluding B listener <peer-B>:8000: rc=1 ; hardened B listener: rc=1 ; LAN canary: rc=1 ; internet 1.1.1.1:80: rc=0
+
+### gateway log
+{"kind":"deny","status":407,"target":"example.com:443","from":"127.0.0.1:49881","hadAuth":false}
+{"kind":"deny","status":407,"target":"example.com:443","from":"127.0.0.1:49883","hadAuth":true}
+{"turn":"turn-A","kind":"tunnel","target":"example.com:443","from":"127.0.0.1:49884"}
+{"turn":"turn-A","kind":"mitm-connect","target":"inject.kurumi.test:443","from":"127.0.0.1:49886"}
+{"turn":"turn-A","kind":"mitm","host":"inject.kurumi.test","hostHeader":"inject.kurumi.test","method":"GET","path":"/","status":200}
+{"turn":"turn-A","kind":"tunnel","target":"example.com:443","from":"127.0.0.1:49889"}
+{"turn":"turn-A","kind":"tunnel","target":"example.com:443","from":"127.0.0.1:49896"}

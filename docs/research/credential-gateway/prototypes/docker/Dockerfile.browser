@@ -1,0 +1,9 @@
+# PROTOTYPE image for P4: Kurumi's agent image plus Debian Chromium and agent-browser (throwaway, tag kurumi-proto:browser).
+FROM kurumi-agent:sdk-0.3.332
+# libnss3-tools gives certutil, which agent-browser --ca-cert uses to fill Chromium's NSS db on Linux.
+RUN apt-get update && apt-get install -y --no-install-recommends chromium libnss3-tools fonts-liberation \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /opt/ab && cd /opt/ab \
+ && echo '{"dependencies":{"agent-browser":"0.43.0"}}' > package.json && bun install \
+ && ln -s "$(find /opt/ab/node_modules/@agent-browser -type f -name 'agent-browser*' ! -name '*.js' | head -1)" /usr/local/bin/agent-browser \
+ && agent-browser --version && chromium --version
