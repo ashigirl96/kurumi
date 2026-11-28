@@ -1,0 +1,14 @@
+{
+  "name": "@kurumi/slack-channel",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./deliver": "./src/deliver.ts",
+    "./socket-mode": "./src/socket-mode.ts"
+  },
+  "dependencies": {
+    "@kurumi/agent-runtime": "workspace:*",
+    "effect": "catalog:",
+    "zod": "catalog:"
+  }
+}
