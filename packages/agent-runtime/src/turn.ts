@@ -42,6 +42,7 @@ export type TurnDeps = {
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
   readonly model?: string
+  readonly instructions?: string
   readonly notifyOutbound: Effect.Effect<void>
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
@@ -514,6 +515,11 @@ const executeTurn = (
               prompt: input.iterable,
               options: {
                 cwd: '/work',
+                systemPrompt: {
+                  type: 'preset',
+                  preset: 'claude_code',
+                  ...(deps.instructions === undefined ? {} : { append: deps.instructions }),
+                },
                 settingSources: [],
                 strictMcpConfig: true,
                 permissionMode: 'bypassPermissions',

@@ -4,6 +4,7 @@ import { join, relative as relativePath } from 'node:path'
 
 import { Deferred, Effect, Exit, Fiber } from 'effect'
 import { SqlClient } from 'effect/sql'
+import { z } from 'zod'
 
 import { type ApprovalRequest, Runtime } from './runtime.ts'
 import {
@@ -29,6 +30,22 @@ const write = (name: string, file: string, input: Record<string, unknown> = {}) 
 const holdStep = { kind: 'park', name: 'hold' } as const
 const doneStep = { kind: 'say', text: 'done' } as const
 const workspace = Effect.map(allSessions, ([session]) => session!.workspaceDir)
+const InitializeLine = z.looseObject({
+  type: z.literal('control_request'),
+  request: z.looseObject({
+    subtype: z.literal('initialize'),
+    appendSystemPrompt: z.string().optional(),
+    systemPrompt: z.string().optional(),
+  }),
+})
+const initialization = (h: Harness) =>
+  h.sandbox
+    .received(0)
+    .flatMap((line) => {
+      const parsed = InitializeLine.safeParse(line)
+      return parsed.success ? [parsed.data.request] : []
+    })
+    .at(0)
 const relative = (h: Harness, dir: string) => relativePath(h.config.dataDir, dir)
 const ran = (dir: string) =>
   readdirSync(dir)
@@ -432,6 +449,36 @@ describe('Runtime', () => {
       }),
     )
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
+  })
+
+  describe('指示', () => {
+    test('instructions は Claude Code の既定のシステムプロンプトの後ろに足される', async () => {
+      const h = harness(() => say('答え'), { instructions: '三人称で答えること。' })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('やあ'))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      expect(initialization(h)).toMatchObject({ appendSystemPrompt: '三人称で答えること。' })
+      expect(initialization(h)?.systemPrompt).toBeUndefined()
+    })
+
+    test('instructions が無ければ何も足さない', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('やあ'))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      expect(initialization(h)).toBeDefined()
+      expect(initialization(h)?.appendSystemPrompt).toBeUndefined()
+    })
   })
 
   describe('作業場所と HOME', () => {

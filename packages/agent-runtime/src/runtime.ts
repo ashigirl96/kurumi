@@ -54,6 +54,8 @@ export type RuntimeConfig = {
   /** `sessions/<sessionId>/cfg` と `workspaces/<agent>/<channel>/<conversation>/{work,home}` を置く */
   readonly dataDir: string
   readonly agent: string
+  /** エージェントの指示。Claude Code の既定のシステムプロンプトの後ろに足す */
+  readonly instructions?: string
   readonly sandbox: Sandbox
   readonly channels: Readonly<Record<string, Deliver>>
   readonly onApprovalRequest: (request: ApprovalRequest) => Effect.Effect<void>
@@ -112,6 +114,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       sandbox: config.sandbox,
       credentialGateway: config.credentialGateway,
       model: config.model,
+      instructions: config.instructions,
       notifyOutbound: outbox.notify,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       policy: config.policy ?? (() => 'allow' as const),
