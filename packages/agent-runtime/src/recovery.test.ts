@@ -79,7 +79,7 @@ const deliveredCount = (count: number) =>
   )
 
 describe('中断の知らせ', () => {
-  test('中断されたターンの次の最初の入力に、始まっていたツール呼び出しと配信済みの送信の知らせが付き、resume で続く', async () => {
+  test('中断されたターンの次の最初の入力に、始まっていたツール呼び出しと配信済みの送信の件数だけの知らせが付き、resume で続く', async () => {
     const h = harness(interruptedThenSay)
     await run(
       h,
@@ -102,10 +102,12 @@ describe('中断の知らせ', () => {
       }),
     )
     const prompt = firstPrompt(h, 1)
-    expect(prompt).toContain('Write')
-    expect(prompt).toContain('a.txt')
-    expect(prompt).toContain('途中の報告')
-    expect(prompt).toContain('最後まで動いたかどうかは分かりません')
+    expect(prompt).toContain('ツール呼び出しは 2 件です')
+    expect(prompt).toContain('送り終えた文は 1 件です')
+    expect(prompt).toContain('send_message')
+    expect(prompt).not.toContain('Write')
+    expect(prompt).not.toContain('a.txt')
+    expect(prompt).not.toContain('途中の報告')
     expect(prompt).not.toContain('作業を中断しました')
     expect(prompt.endsWith('続けて')).toBe(true)
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true])

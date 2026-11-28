@@ -3,7 +3,9 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import type { TurnId } from './schema.ts'
-import { type AgentRuntimeDb, insertOutbound } from './store.ts'
+import { type AgentRuntimeDb, insertProgress } from './store.ts'
+
+export const progressLimitPerTurn = 20
 
 // 型定義に載っていない欄なので、境目で形を検査して版の食い違いを黙って隠さない。
 const ToolCallMeta = z.object({ _meta: z.object({ 'claudecode/toolUseId': z.string() }) })
@@ -31,15 +33,31 @@ export const sendMessageServer = (turn: {
               ],
             }
           }
-          await turn.run(
-            insertOutbound({
-              sessionId: turn.sessionId,
-              turnId: turn.turnId,
-              kind: 'progress',
-              body: text,
-              idempotencyKey: `progress:${meta.data['_meta']['claudecode/toolUseId']}`,
-            }).pipe(Effect.andThen(turn.notifyOutbound)),
+          const outcome = await turn.run(
+            insertProgress(
+              {
+                sessionId: turn.sessionId,
+                turnId: turn.turnId,
+                kind: 'progress',
+                body: text,
+                idempotencyKey: `progress:${meta.data['_meta']['claudecode/toolUseId']}`,
+              },
+              progressLimitPerTurn,
+            ).pipe(
+              Effect.tap((result) => (result === 'stored' ? turn.notifyOutbound : Effect.void)),
+            ),
           )
+          if (outcome === 'limit') {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `The limit of ${progressLimitPerTurn} progress messages for this turn was reached, so nothing was sent. Put the rest in your final answer.`,
+                },
+              ],
+            }
+          }
           return { content: [{ type: 'text', text: 'sent' }] }
         },
       ),

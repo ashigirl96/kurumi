@@ -1,6 +1,7 @@
 import {
   and,
   asc,
+  count,
   defineRelations,
   desc,
   eq,
@@ -229,9 +230,9 @@ export const setClaudeSessionId = (sessionId: string, claudeSessionId: string) =
   })
 
 export type PreviousInterruption = {
-  readonly toolCalls: readonly { readonly toolName: string; readonly inputSummary: string }[]
-  /** 利用者へ配信済みの、エージェントが送った文（知らせは含めない） */
-  readonly delivered: readonly string[]
+  readonly toolCalls: number
+  /** 利用者へ配信済みの、エージェントが送った文の数（知らせは含めない） */
+  readonly delivered: number
 }
 
 export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId) =>
@@ -244,13 +245,12 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
       .orderBy(desc(turns.id))
       .limit(1)
     if (previous?.state !== 'interrupted') return undefined
-    const calls = yield* db
-      .select({ toolName: toolCalls.toolName, inputSummary: toolCalls.inputSummary })
+    const [calls] = yield* db
+      .select({ count: count() })
       .from(toolCalls)
       .where(eq(toolCalls.turnId, previous.id))
-      .orderBy(asc(toolCalls.startedAt), asc(toolCalls.toolUseId))
-    const sent = yield* db
-      .select({ body: outboundMessages.body })
+    const [sent] = yield* db
+      .select({ count: count() })
       .from(outboundMessages)
       .where(
         and(
@@ -259,8 +259,7 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
           ne(outboundMessages.kind, 'notice'),
         ),
       )
-      .orderBy(asc(outboundMessages.id))
-    return { toolCalls: calls, delivered: sent.map((m) => m.body) } satisfies PreviousInterruption
+    return { toolCalls: calls!.count, delivered: sent!.count } satisfies PreviousInterruption
   })
 
 /** `beforeTurnId` の前で completed になった最新のターン。中断されたターンは、CLI が入力を読む前に止まったことがあり、会話記録に残っているとは限らない。 */
@@ -335,6 +334,33 @@ export const insertOutbound = (message: NewOutbound) =>
       .onConflictDoNothing()
       .returning({ id: outboundMessages.id })
     return stored.length > 0
+  })
+
+/** 数えて入れるまでを 1 つのトランザクションで行うので、並んだ呼び出しでも上限を超えない。同じ冪等キーの再送は数えない。 */
+export const insertProgress = (
+  message: Omit<NewOutbound, 'turnId'> & { readonly turnId: TurnId },
+  limit: number,
+) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const [existing] = yield* tx
+          .select({ id: outboundMessages.id })
+          .from(outboundMessages)
+          .where(eq(outboundMessages.idempotencyKey, message.idempotencyKey))
+        if (existing) return 'duplicate' as const
+        const [sent] = yield* tx
+          .select({ count: count() })
+          .from(outboundMessages)
+          .where(
+            and(eq(outboundMessages.turnId, message.turnId), eq(outboundMessages.kind, 'progress')),
+          )
+        if (sent!.count >= limit) return 'limit' as const
+        yield* tx.insert(outboundMessages).values({ ...message, state: 'pending' })
+        return 'stored' as const
+      }),
+    )
   })
 
 export type TurnClosing = {

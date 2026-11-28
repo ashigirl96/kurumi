@@ -3,17 +3,20 @@ import { join } from 'node:path'
 
 import { z } from 'zod'
 
+const ToolStep = z.object({
+  kind: z.literal('tool'),
+  name: z.string(),
+  input: z.record(z.string(), z.unknown()).default({}),
+  output: z.string().default(''),
+  writes: z.object({ path: z.string(), content: z.string() }).optional(),
+  id: z.string().optional(),
+  dropMeta: z.boolean().default(false),
+})
+
 export const Step = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('say'), text: z.string() }),
-  z.object({
-    kind: z.literal('tool'),
-    name: z.string(),
-    input: z.record(z.string(), z.unknown()).default({}),
-    output: z.string().default(''),
-    writes: z.object({ path: z.string(), content: z.string() }).optional(),
-    id: z.string().optional(),
-    dropMeta: z.boolean().default(false),
-  }),
+  ToolStep,
+  z.object({ kind: z.literal('parallel'), tools: z.array(ToolStep) }),
   z.object({ kind: z.literal('park'), name: z.string() }),
   z.object({ kind: z.literal('hang') }),
   z.object({ kind: z.literal('cancelQueued') }),
@@ -34,6 +37,7 @@ const Phase = z.object({
 })
 
 export const Script = z.object({
+  sessionId: z.string().optional(),
   first: Phase.default(Phase.parse({})),
   next: Phase.default(Phase.parse({})),
 })
@@ -98,7 +102,7 @@ const args = process.argv.slice(2)
 const resumeFlag = args.findIndex((a) => a === '--resume' || a.startsWith('--resume='))
 const resumeId =
   resumeFlag < 0 ? undefined : (args[resumeFlag]?.split('=')[1] ?? args[resumeFlag + 1])
-const sessionId = resumeId ?? crypto.randomUUID()
+const sessionId = resumeId ?? script.sessionId ?? crypto.randomUUID()
 const projectsDir = join(configDir, 'projects')
 const projectDir = join(projectsDir, cwd.replaceAll(/[^a-zA-Z0-9]/g, '-'))
 const transcriptPath = join(projectDir, `${sessionId}.jsonl`)
@@ -322,6 +326,9 @@ const runSteps = async (steps: z.output<typeof Step>[], signal: AbortSignal) => 
     } else if (step.kind === 'tool') {
       numTurns++
       await runTool(step, signal)
+    } else if (step.kind === 'parallel') {
+      numTurns += step.tools.length
+      await Promise.all(step.tools.map((tool) => runTool(tool, signal)))
     } else if (step.kind === 'park') {
       writeFileSync(join(signalDir, `${step.name}.reached`), '')
       await waitForFile(join(signalDir, `${step.name}.go`), signal)

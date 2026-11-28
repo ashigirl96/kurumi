@@ -142,7 +142,7 @@ export const advance = (p: TurnProgress, e: TurnEvent): TurnProgress => {
 
 // SDK の型定義にない command_lifecycle もあるので、使う欄だけをここで検査する。
 const SdkOutput = z.union([
-  z.object({ type: z.literal('system'), subtype: z.literal('init'), session_id: z.string() }),
+  z.object({ type: z.literal('system'), subtype: z.literal('init'), session_id: z.uuid() }),
   z.object({
     type: z.literal('assistant'),
     uuid: z.string(),
@@ -248,21 +248,16 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   }
 }
 
+// 件数だけを書く。ツールの入力や送った文の中身はコンテナが書いた申告なので、ここへ引用しない。
 const interruptionNotice = (previous: PreviousInterruption) =>
   [
     '[Kurumi からの知らせ] 前のターンは中断され、最後まで終わっていません。',
-    previous.toolCalls.length === 0
+    previous.toolCalls === 0
       ? '中断の時点で始まっていたツール呼び出しは記録されていません。'
-      : [
-          '中断の時点で始まっていたツール呼び出し（ツールが最後まで動いたかどうかは分かりません）:',
-          ...previous.toolCalls.map((c) => `- ${c.toolName} ${c.inputSummary}`),
-        ].join('\n'),
-    previous.delivered.length === 0
+      : `中断の時点で始まっていたツール呼び出しは ${previous.toolCalls} 件です（ツールが最後まで動いたかどうかは分かりません）。`,
+    previous.delivered === 0
       ? '前のターンで利用者へ送り終えた文はありません。'
-      : [
-          '前のターンで利用者へ送り終えた文（同じ内容を送り直さないでください）:',
-          ...previous.delivered.map((body) => `- ${body}`),
-        ].join('\n'),
+      : `前のターンで利用者へ送り終えた文は ${previous.delivered} 件です。送り直しを避けるため、会話の中の send_message の呼び出しで内容を確かめてください。`,
     '前のターンの作業を自動ではやり直していません。必要なら、結果を確かめてから続けてください。',
   ].join('\n')
 

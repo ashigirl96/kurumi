@@ -417,6 +417,22 @@ describe('Runtime', () => {
     )
   })
 
+  test('system/init の session_id が UUID の形でなければ記録せず、次のターンは resume しない', async () => {
+    const h = harness(() => ({ sessionId: 'not-a-uuid', first: { steps: [doneStep] } }))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('一つ目'))
+        yield* eventually('first turn completed', turnsEnded(1))
+        expect((yield* allSessions)[0]?.claudeSessionId).toBeNull()
+        yield* runtime.receive(inbound('二つ目'))
+        yield* eventually('second turn completed', turnsEnded(2))
+      }),
+    )
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
+  })
+
   test('Runtime.layer の scope を閉じると、動いていたターンの子プロセスが残らない', async () => {
     const h = harness(() => parked())
     await run(
@@ -1192,6 +1208,53 @@ describe('Runtime', () => {
         ['progress', '途中経過'],
         ['final', '最後の文'],
       ])
+    })
+
+    test('progress はターンごとに 20 件までで、21 件目からは保存も配達もされず、ツールがエラーを返す', async () => {
+      const h = harness(() => ({
+        first: {
+          steps: [
+            ...Array.from({ length: 22 }, (_, i) => send(`経過${i + 1}`)),
+            { kind: 'say', text: '最後の文' },
+          ],
+        },
+      }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('たくさん送る'))
+          yield* deliveredRows(21)
+          yield* Effect.sleep('100 millis')
+          const kinds = (yield* allOutbound).map((r) => r.kind)
+          expect(kinds.filter((k) => k === 'progress')).toHaveLength(20)
+          expect(kinds.filter((k) => k === 'final')).toHaveLength(1)
+          expect(yield* toolResultErrors).toHaveLength(2)
+        }),
+      )
+      expect(h.delivered.filter((m) => m.kind === 'progress').at(-1)?.body).toBe('経過20')
+    })
+
+    test('並んだ send_message でも、progress は 20 件を超えない', async () => {
+      const h = harness(() => ({
+        first: {
+          steps: [
+            { kind: 'parallel', tools: Array.from({ length: 30 }, (_, i) => send(`並び${i}`)) },
+            { kind: 'say', text: '最後の文' },
+          ],
+        },
+      }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('並べて送る'))
+          yield* deliveredRows(21)
+          yield* Effect.sleep('100 millis')
+          expect((yield* allOutbound).filter((r) => r.kind === 'progress')).toHaveLength(20)
+          expect(yield* toolResultErrors).toHaveLength(10)
+        }),
+      )
     })
 
     test('同じツール呼び出しの id で 2 度呼ばれても、progress は 1 つ', async () => {
