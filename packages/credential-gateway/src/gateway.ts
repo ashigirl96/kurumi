@@ -1,0 +1,306 @@
+import {
+  request as httpRequest,
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http'
+import { connect, type Socket } from 'node:net'
+
+import { Data, Effect, type Scope } from 'effect'
+
+import { type Ca, issueLeaf, mitmHosts } from './ca.ts'
+
+export type MitmHost = (typeof mitmHosts)[number]
+
+export type GatewayLog =
+  | {
+      kind: 'mitm' | 'tunnel' | 'http'
+      turnId: number
+      host: string
+      port: number
+      method?: string
+      path?: string
+      status?: number
+    }
+  | { kind: 'deny'; status: 407 | 405 | 400; host?: string; port?: number }
+  | { kind: 'revoke'; turnId: number; sockets: number }
+
+export class GatewayError extends Data.TaggedError('GatewayError')<{ readonly cause: unknown }> {}
+
+export type CredentialGateway = {
+  readonly port: number
+  register(grant: { token: string; turnId: number }): Effect.Effect<void>
+  revoke(token: string): Effect.Effect<void>
+}
+
+export type GatewayOptions = {
+  /** 0 なら空いている port。 */
+  port: number
+  ca: Ca
+  credentials: { anthropic: string; github: string }
+  upstreams?: Partial<Record<MitmHost, string>>
+  connectTo?: (host: string, port: number) => { host: string; port: number }
+  log: (entry: GatewayLog) => void
+}
+
+type Turn = {
+  readonly id: number
+  readonly sockets: Set<Socket>
+  readonly aborts: Set<AbortController>
+  revoked: boolean
+}
+
+const dropped = [
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'upgrade',
+  'accept-encoding',
+  'authorization',
+  'x-api-key',
+]
+
+const authorizationFor = (host: MitmHost, c: GatewayOptions['credentials']) =>
+  host === 'api.anthropic.com'
+    ? `Bearer ${c.anthropic}`
+    : host === 'github.com'
+      ? `Basic ${Buffer.from(`x-access-token:${c.github}`).toString('base64')}`
+      : `Bearer ${c.github}`
+
+const isMitmHost = (host: string): host is MitmHost =>
+  (mitmHosts as readonly string[]).includes(host)
+
+const deny407 =
+  'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="kurumi"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+
+const closeWith = (status: string) =>
+  `HTTP/1.1 ${status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`
+
+const splitTarget = (target: string, defaultPort: number) => {
+  const i = target.lastIndexOf(':')
+  const port = i < 0 ? defaultPort : Number(target.slice(i + 1))
+  return { host: i < 0 ? target : target.slice(0, i), port }
+}
+
+const listen = (server: ReturnType<typeof createServer>, port: number) =>
+  new Promise<number>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', () => {
+      const a = server.address()
+      if (a !== null && typeof a === 'object') resolve(a.port)
+      else reject(new Error('no address'))
+    })
+  })
+
+const open = async (o: GatewayOptions) => {
+  const leaf = await issueLeaf(o.ca)
+  const tokens = new Map<string, Turn>()
+  // 復号する側の loopback 接続を CONNECT に結び付けられるのは、その送信元 port だけである。
+  const legs = new Map<number, { turn: Turn; host: MitmHost }>()
+
+  const revokeTurn = (token: string) => {
+    const turn = tokens.get(token)
+    if (!turn) return
+    tokens.delete(token)
+    turn.revoked = true
+    const sockets = turn.sockets.size
+    for (const a of turn.aborts) a.abort()
+    for (const s of turn.sockets) s.destroy()
+    o.log({ kind: 'revoke', turnId: turn.id, sockets })
+  }
+
+  const track = (turn: Turn, s: Socket) => {
+    turn.sockets.add(s)
+    s.once('close', () => turn.sockets.delete(s))
+  }
+
+  const turnOf = (proxyAuthorization: string | undefined) => {
+    const auth = proxyAuthorization ?? ''
+    if (!/^basic /i.test(auth)) return undefined
+    const token = Buffer.from(auth.slice(6), 'base64')
+      .toString()
+      .replace(/^[^:]*:/, '')
+    return tokens.get(token)
+  }
+
+  const mitmServer = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    idleTimeout: 255,
+    tls: { cert: leaf.cert, key: leaf.key },
+    async fetch(req, server) {
+      const leg = legs.get(server.requestIP(req)?.port ?? -1)
+      if (!leg || leg.turn.revoked) return new Response('turn revoked', { status: 403 })
+      const { turn, host } = leg
+      const url = new URL(req.url)
+      const headers = new Headers(req.headers)
+      for (const h of dropped) headers.delete(h)
+      headers.set('authorization', authorizationFor(host, o.credentials))
+      const abort = new AbortController()
+      turn.aborts.add(abort)
+      const entry: GatewayLog = {
+        kind: 'mitm',
+        turnId: turn.id,
+        host,
+        port: 443,
+        method: req.method,
+        path: url.pathname,
+      }
+      try {
+        // 宛先は CONNECT の宛先で決め、コンテナが TLS の中で選べる Host ヘッダーは見ない。
+        const res = await fetch(
+          `${o.upstreams?.[host] ?? `https://${host}`}${url.pathname}${url.search}`,
+          {
+            method: req.method,
+            headers,
+            body: req.body,
+            redirect: 'manual',
+            signal: abort.signal,
+            duplex: 'half',
+          },
+        )
+        o.log({ ...entry, status: res.status })
+        const out = new Headers(res.headers)
+        for (const h of ['content-encoding', 'content-length', 'connection', 'transfer-encoding'])
+          out.delete(h)
+        return new Response(res.body, { status: res.status, headers: out })
+      } catch {
+        o.log({ ...entry, status: 502 })
+        return new Response('upstream error', { status: 502 })
+      } finally {
+        turn.aborts.delete(abort)
+      }
+    },
+  })
+
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const turn = turnOf(req.headers['proxy-authorization'])
+    if (!turn) {
+      o.log({ kind: 'deny', status: 407 })
+      req.socket.end(deny407)
+      return
+    }
+    let url: URL
+    try {
+      url = new URL(req.url ?? '')
+    } catch {
+      o.log({ kind: 'deny', status: 400 })
+      req.socket.end(closeWith('400 Bad Request'))
+      return
+    }
+    const port = Number(url.port || 80)
+    const dest = o.connectTo?.(url.hostname, port) ?? { host: url.hostname, port }
+    const headers = { ...req.headers }
+    for (const h of ['proxy-authorization', 'proxy-connection']) delete headers[h]
+    const upstream = httpRequest({
+      ...dest,
+      method: req.method,
+      path: `${url.pathname}${url.search}`,
+      headers,
+      agent: false,
+    })
+    track(turn, req.socket)
+    upstream.on('socket', (s) => track(turn, s))
+    upstream.on('response', (r) => {
+      o.log({
+        kind: 'http',
+        turnId: turn.id,
+        host: url.hostname,
+        port,
+        method: req.method,
+        path: url.pathname,
+        status: r.statusCode,
+      })
+      res.writeHead(r.statusCode ?? 502, r.headers)
+      r.pipe(res)
+    })
+    upstream.on('error', () => {
+      if (!res.headersSent) {
+        o.log({
+          kind: 'http',
+          turnId: turn.id,
+          host: url.hostname,
+          port,
+          method: req.method,
+          path: url.pathname,
+          status: 502,
+        })
+        res.writeHead(502).end()
+      } else res.destroy()
+    })
+    req.pipe(upstream)
+  })
+
+  server.on('connect', (req: IncomingMessage, client: Socket, head: Buffer) => {
+    client.on('error', () => {})
+    const target = splitTarget(req.url ?? '', 443)
+    const turn = turnOf(req.headers['proxy-authorization'])
+    if (!turn) {
+      o.log({ kind: 'deny', status: 407, ...target })
+      client.end(deny407)
+      return
+    }
+    if (!target.host || !Number.isInteger(target.port)) {
+      o.log({ kind: 'deny', status: 400 })
+      client.end(closeWith('400 Bad Request'))
+      return
+    }
+    const mitm = isMitmHost(target.host) && target.port === 443 ? target.host : undefined
+    const dest = mitm
+      ? { host: '127.0.0.1', port: mitmServer.port! }
+      : (o.connectTo?.(target.host, target.port) ?? target)
+    const upstream = connect(dest.port, dest.host)
+    track(turn, client)
+    track(turn, upstream)
+    let established = false
+    upstream.on('connect', () => {
+      established = true
+      if (mitm) {
+        const p = upstream.localPort!
+        legs.set(p, { turn, host: mitm })
+        upstream.once('close', () => legs.delete(p))
+      }
+      o.log({ kind: mitm ? 'mitm' : 'tunnel', turnId: turn.id, ...target })
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head.length) upstream.write(head)
+      client.pipe(upstream).pipe(client)
+    })
+    upstream.on('error', () => {
+      if (!established) client.end(closeWith('502 Bad Gateway'))
+    })
+    const closeBoth = () => (client.destroy(), upstream.destroy())
+    client.on('close', closeBoth)
+    upstream.on('close', closeBoth)
+  })
+
+  const port = await listen(server, o.port)
+
+  const stop = () => {
+    for (const token of tokens.keys()) revokeTurn(token)
+    server.close()
+    server.closeAllConnections()
+    void mitmServer.stop(true)
+  }
+
+  const gateway: CredentialGateway = {
+    port,
+    register: ({ token, turnId }) =>
+      Effect.sync(() => {
+        revokeTurn(token)
+        tokens.set(token, { id: turnId, sockets: new Set(), aborts: new Set(), revoked: false })
+      }),
+    revoke: (token) => Effect.sync(() => revokeTurn(token)),
+  }
+  return { gateway, stop }
+}
+
+export const startCredentialGateway = (
+  o: GatewayOptions,
+): Effect.Effect<CredentialGateway, GatewayError, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.tryPromise({ try: () => open(o), catch: (cause) => new GatewayError({ cause }) }),
+    ({ stop }) => Effect.sync(stop),
+  ).pipe(Effect.map(({ gateway }) => gateway))
