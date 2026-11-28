@@ -275,3 +275,55 @@ describe('Credential Gateway', () => {
       expect(text).not.toContain(secret)
   })
 })
+
+const statusVia = async (args: string[]) => {
+  const proc = Bun.spawn(
+    ['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '10', ...args],
+    { env: { PATH: process.env['PATH'] ?? '' }, stdout: 'pipe', stderr: 'pipe' },
+  )
+  const [stdout, stderr] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited])
+  return `${stdout}${stderr}`
+}
+
+describe('Credential Gateway の宛先検査', () => {
+  test('loopback への CONNECT と平文の転送は 403 になり、待ち受けに接続が届かない', async () => {
+    let accepted = 0
+    const victim = createServer((s) => {
+      accepted += 1
+      s.destroy()
+    }).listen(0, '127.0.0.1')
+    await new Promise((r) => victim.once('listening', r))
+    const a = victim.address()
+    const victimPort = a !== null && typeof a === 'object' ? a.port : 0
+
+    const denyLogs: GatewayLog[] = []
+    const guardScope = Scope.makeUnsafe()
+    const ca = await Effect.runPromise(ensureCa(join(dir, 'pki')))
+    const guarded = await Effect.runPromise(
+      startCredentialGateway({
+        port: 0,
+        ca,
+        credentials: { anthropic, github },
+        log: (e) => void denyLogs.push(e),
+      }).pipe(Scope.provide(guardScope)),
+    )
+    await Effect.runPromise(guarded.register({ token: 't-guard', turnId: 9 }))
+    const proxy = `http://turn:t-guard@127.0.0.1:${guarded.port}`
+    expect(await statusVia(['-p', '-x', proxy, `http://127.0.0.1:${victimPort}/`])).toContain('403')
+    expect(await statusVia(['-p', '-x', proxy, `http://localhost:${victimPort}/`])).toContain('403')
+    expect(await statusVia(['-x', proxy, `http://127.0.0.1:${victimPort}/`])).toContain('403')
+    await Bun.sleep(100)
+
+    expect(accepted).toBe(0)
+    expect(denyLogs.filter((e) => e.kind === 'deny' && e.status === 403).length).toBe(3)
+    expect(denyLogs).toContainEqual({
+      kind: 'deny',
+      status: 403,
+      host: '127.0.0.1',
+      port: victimPort,
+    })
+
+    await Effect.runPromise(Scope.close(guardScope, Exit.void))
+    victim.close()
+  })
+})

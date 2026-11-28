@@ -1,10 +1,11 @@
+import { lookup } from 'node:dns/promises'
 import {
   request as httpRequest,
   createServer,
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http'
-import { connect, type Socket } from 'node:net'
+import { BlockList, connect, type Socket } from 'node:net'
 
 import { Data, Effect, type Scope } from 'effect'
 
@@ -22,7 +23,7 @@ export type GatewayLog =
       path?: string
       status?: number
     }
-  | { kind: 'deny'; status: 407 | 405 | 400; host?: string; port?: number }
+  | { kind: 'deny'; status: 407 | 403 | 400; host?: string; port?: number }
   | { kind: 'revoke'; turnId: number; sockets: number }
 
 export class GatewayError extends Data.TaggedError('GatewayError')<{ readonly cause: unknown }> {}
@@ -69,6 +70,41 @@ const authorizationFor = (host: MitmHost, c: GatewayOptions['credentials']) =>
     : host === 'github.com'
       ? `Basic ${Buffer.from(`x-access-token:${c.github}`).toString('base64')}`
       : `Bearer ${c.github}`
+
+const internal = new BlockList()
+for (const [net, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+] as const)
+  internal.addSubnet(net, prefix, 'ipv4')
+internal.addAddress('::', 'ipv6')
+internal.addAddress('::1', 'ipv6')
+internal.addSubnet('fc00::', 7, 'ipv6')
+internal.addSubnet('fe80::', 10, 'ipv6')
+internal.addSubnet('::ffff:0:0', 96, 'ipv6')
+
+/** 検査した IP をそのまま返す。名前を引き直すと、検査のあとに宛先を変えられるため。 */
+const resolveDest = async (
+  o: GatewayOptions,
+  host: string,
+  port: number,
+): Promise<{ host: string; port: number } | undefined> => {
+  if (o.connectTo) return o.connectTo(host, port)
+  try {
+    const addrs = await lookup(host.replace(/^\[(.*)\]$/, '$1'), { all: true })
+    const first = addrs[0]
+    if (!first || addrs.some((a) => internal.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4')))
+      return undefined
+    return { host: first.address, port }
+  } catch {
+    return undefined
+  }
+}
 
 const isMitmHost = (host: string): host is MitmHost =>
   (mitmHosts as readonly string[]).includes(host)
@@ -176,7 +212,7 @@ const open = async (o: GatewayOptions) => {
     },
   })
 
-  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const turn = turnOf(req.headers['proxy-authorization'])
     if (!turn) {
       o.log({ kind: 'deny', status: 407 })
@@ -192,7 +228,12 @@ const open = async (o: GatewayOptions) => {
       return
     }
     const port = Number(url.port || 80)
-    const dest = o.connectTo?.(url.hostname, port) ?? { host: url.hostname, port }
+    const dest = await resolveDest(o, url.hostname, port)
+    if (!dest) {
+      o.log({ kind: 'deny', status: 403, host: url.hostname, port })
+      req.socket.end(closeWith('403 Forbidden'))
+      return
+    }
     const headers = { ...req.headers }
     for (const h of ['proxy-authorization', 'proxy-connection']) delete headers[h]
     const upstream = httpRequest({
@@ -234,7 +275,7 @@ const open = async (o: GatewayOptions) => {
     req.pipe(upstream)
   })
 
-  server.on('connect', (req: IncomingMessage, client: Socket, head: Buffer) => {
+  server.on('connect', async (req: IncomingMessage, client: Socket, head: Buffer) => {
     client.on('error', () => {})
     const target = splitTarget(req.url ?? '', 443)
     const turn = turnOf(req.headers['proxy-authorization'])
@@ -251,7 +292,13 @@ const open = async (o: GatewayOptions) => {
     const mitm = isMitmHost(target.host) && target.port === 443 ? target.host : undefined
     const dest = mitm
       ? { host: '127.0.0.1', port: mitmServer.port! }
-      : (o.connectTo?.(target.host, target.port) ?? target)
+      : await resolveDest(o, target.host, target.port)
+    if (!dest) {
+      o.log({ kind: 'deny', status: 403, ...target })
+      client.end(closeWith('403 Forbidden'))
+      return
+    }
+    if (client.destroyed) return
     const upstream = connect(dest.port, dest.host)
     track(turn, client)
     track(turn, upstream)

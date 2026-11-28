@@ -111,7 +111,7 @@ export const issueLeaf = (ca: Ca): Promise<{ cert: string; key: string }> =>
       p('ca.srl'),
       '-CAcreateserial',
       '-days',
-      '30',
+      '365',
       '-extfile',
       p('leaf.ext'),
       '-out',

@@ -6,7 +6,7 @@
 
 - クライアントは `HTTPS_PROXY=http://turn:<token>@127.0.0.1:<port>` で繋ぐ。トークンが無い、または知らないと `407` と `Proxy-Authenticate` を返す。
 - `CONNECT` の宛先が `api.anthropic.com`、`github.com`、`api.github.com` の 443 のときだけ復号し、`Authorization` を宛先ごとの規則で差し替える（Bearer の OAuth トークン、`x-access-token:<PAT>` の Basic、Bearer の PAT）。クライアントの `authorization`、`x-api-key`、`proxy-authorization` は捨てる。宛先は `CONNECT` の宛先で決め、`Host` ヘッダーでは決めない。
-- ほかの `CONNECT` は復号しない tunnel、絶対形式の平文 HTTP は資格情報なしで転送する。どれも `GatewayLog` を 1 行出す。ログにトークンと資格情報は出さない。
+- ほかの `CONNECT` は復号しない tunnel、絶対形式の平文 HTTP は資格情報なしで転送する。宛先の名前は DNS で引き、loopback、private、link-local、CGNAT、未指定、IPv6 の ULA と link-local、IPv4 を写した IPv6 のどれかなら `403` を返して繋がない。検査した IP にそのまま繋ぐ。どれも `GatewayLog` を 1 行出す。ログにトークンと資格情報は出さない。
 - `revoke(token)` は、そのターンの tunnel、平文の転送、復号中の stream をすべて切り、以後その token を `407` にする。
 
 ## API
