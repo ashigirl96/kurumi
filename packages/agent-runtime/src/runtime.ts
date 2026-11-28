@@ -22,6 +22,7 @@ import {
   insertSession,
   interruptUnassignedInbound,
   listUnassignedInbound,
+  replaceSession,
   storeInbound,
 } from './store.ts'
 import { type CredentialGatewayPort, type TurnControl, type TurnGrant, runTurn } from './turn.ts'
@@ -83,6 +84,11 @@ const lostPendingNotice =
 
 const encodePathSegment = (segment: string) => encodeURIComponent(segment).replaceAll('.', '%2E')
 
+type Conversation = { readonly channel: string; readonly conversation: string }
+const keyOf = (target: Conversation) => JSON.stringify([target.channel, target.conversation])
+
+type SessionTarget = Conversation & { readonly id: string }
+
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -90,12 +96,13 @@ const makeRuntime = (config: RuntimeConfig) =>
     const outbox = yield* makeOutbox(config.channels, deliveryRetryDelay, config.deliveryTimeout)
 
     const turnSlots = yield* Semaphore.make(config.maxConcurrentTurns ?? 3)
-    const sessionLocks = new Map<string, Semaphore.Semaphore>()
-    const lockOf = (sessionId: string) => {
-      const existing = sessionLocks.get(sessionId)
+    // 同じ作業場所に 2 つのコンテナを置かないよう、錠と動いているターンは Session でなく会話で引く。
+    const conversationLocks = new Map<string, Semaphore.Semaphore>()
+    const lockOf = (key: string) => {
+      const existing = conversationLocks.get(key)
       if (existing) return existing
       const created = Semaphore.makeUnsafe(1)
-      sessionLocks.set(sessionId, created)
+      conversationLocks.set(key, created)
       return created
     }
 
@@ -115,11 +122,12 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const activeTurns = new Map<string, TurnControl>()
 
-    const processSession = (sessionId: string) =>
-      lockOf(sessionId).withPermit(
+    const processSession = (target: SessionTarget) => {
+      const key = keyOf(target)
+      return lockOf(key).withPermit(
         turnSlots.withPermit(
           Effect.gen(function* () {
-            const session = yield* getSession(sessionId)
+            const session = yield* getSession(target.id)
             if (session?.status !== 'active') return
             // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
             const startTurn = Effect.gen(function* () {
@@ -132,27 +140,30 @@ const makeRuntime = (config: RuntimeConfig) =>
                 stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                 accept: undefined,
               }
-              activeTurns.set(sessionId, control)
+              activeTurns.set(key, control)
+              // 合図を置いた後に見直すので、/new が Session を終わらせたなら、ここで気づくか合図で止まる。
+              if ((yield* getSession(session.id))?.status !== 'active') return
               yield* runTurn(turnDeps, session, [first, ...rest], control)
             })
             // 読んでから割り当てるまでに /stop が受信を取り消したら、新しい合図で読み直す。
             yield* startTurn.pipe(
               Effect.catchTag('InboundNotAssignable', () => startTurn),
-              Effect.ensuring(Effect.sync(() => activeTurns.delete(sessionId))),
+              Effect.ensuring(Effect.sync(() => activeTurns.delete(key))),
             )
           }),
         ),
       )
+    }
 
-    const kick = (sessionId: string) =>
-      processSession(sessionId).pipe(
+    const kick = (target: SessionTarget) =>
+      processSession(target).pipe(
         Effect.catchCause((cause) => Effect.logError('turn failed', cause)),
         Effect.provideService(AgentRuntimeDb, db),
         Effect.forkIn(scope),
         Effect.asVoid,
       )
 
-    const createSession = (channel: string, conversation: string) =>
+    const newSessionRow = (channel: string, conversation: string) =>
       Effect.gen(function* () {
         const segments = [config.agent, channel, conversation]
         if (segments.includes('')) yield* Effect.die(new Error('empty workspace key'))
@@ -162,7 +173,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           'workspaces',
           ...segments.map(encodePathSegment),
         )
-        yield* insertSession({
+        return {
           id,
           channel,
           conversation,
@@ -171,14 +182,14 @@ const makeRuntime = (config: RuntimeConfig) =>
           workspaceDir: join(conversationDir, 'work'),
           homeDir: join(conversationDir, 'home'),
           status: 'active',
-        })
+        } as const
       })
 
     const ensureSession = (channel: string, conversation: string) =>
       Effect.gen(function* () {
         let session: SessionRow | undefined = yield* findSession(channel, conversation)
         if (!session) {
-          yield* createSession(channel, conversation)
+          yield* insertSession(yield* newSessionRow(channel, conversation))
           session = yield* findSession(channel, conversation)
         }
         const found = session!
@@ -190,13 +201,22 @@ const makeRuntime = (config: RuntimeConfig) =>
         return found
       })
 
+    const stopActiveTurn = (target: Conversation) => {
+      const control = activeTurns.get(keyOf(target))
+      return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
+    }
+
+    // 受信の取り消しはしない。待っている受信は、新しい Session のターンが答える。
     const newSession = (message: InboundInput) =>
       Effect.gen(function* () {
         const current = yield* findSession(message.channel, message.conversation)
-        if (current?.status === 'lost') {
-          yield* createSession(message.channel, message.conversation)
-          const created = yield* ensureSession(message.channel, message.conversation)
-          yield* kick(created.id)
+        if (current) {
+          yield* replaceSession(
+            current.id,
+            yield* newSessionRow(message.channel, message.conversation),
+          )
+          yield* stopActiveTurn(message)
+          yield* kick(yield* ensureSession(message.channel, message.conversation))
         }
         return 'new-session' as const
       })
@@ -205,8 +225,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.gen(function* () {
         const session = yield* findSession(message.channel, message.conversation)
         if (session) {
-          const control = activeTurns.get(session.id)
-          if (control) yield* Deferred.succeed(control.stop, 'stopped')
+          yield* stopActiveTurn(message)
           yield* interruptUnassignedInbound(message.channel, message.conversation)
         }
         return 'stop' as const
@@ -239,11 +258,13 @@ const makeRuntime = (config: RuntimeConfig) =>
           return 'stored' as const
         }
         const pushed = stored
-          ? yield* (activeTurns.get(session.id)?.accept?.(stored) ?? Effect.succeed(false)).pipe(
+          ? yield* (
+              activeTurns.get(keyOf(session))?.accept?.(stored) ?? Effect.succeed(false)
+            ).pipe(
               Effect.catchCause((cause) => Effect.as(Effect.logError('push failed', cause), false)),
             )
           : false
-        if (!pushed) yield* kick(session.id)
+        if (!pushed) yield* kick(session)
         return stored ? ('stored' as const) : ('duplicate' as const)
       }).pipe(Effect.provideService(AgentRuntimeDb, db))
 
@@ -257,7 +278,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.orDie,
     )
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
-    for (const sessionId of wakeSessions) yield* kick(sessionId)
+    for (const session of wakeSessions) yield* kick(session)
 
     return { receive, answerApproval } satisfies RuntimeApi
   })

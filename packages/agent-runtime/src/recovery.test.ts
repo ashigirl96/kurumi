@@ -149,7 +149,9 @@ const loseCurrent = (body: string) =>
     yield* runtime.receive(inbound(body))
     yield* eventually(
       'lost',
-      Effect.map(allSessions, (rows) => rows.every((s) => s.status === 'lost')),
+      Effect.map(allSessions, (rows) =>
+        rows.filter((s) => s.status !== 'ended').every((s) => s.status === 'lost'),
+      ),
     )
   })
 describe('resume の照合と /new', () => {
@@ -372,24 +374,80 @@ describe('resume の照合と /new', () => {
     expect(h.delivered.map((m) => m.body).at(-1)).toBe('新しい答え')
   })
 
-  test('/new は lost でなければ何もせず、ターンにも渡らない', async () => {
+  test('/new は Session が無ければ何もせず、ターンにも渡らない', async () => {
     const h = harness(() => say('答え'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        expect(yield* runtime.receive(inbound('/new'))).toBe('new-session')
+        yield* Effect.sleep('200 millis')
+        expect(yield* allSessions).toHaveLength(0)
+        expect(yield* allTurns).toHaveLength(0)
+        expect((yield* allInbound).map((m) => [m.body, m.outcome, m.turnId !== null])).toEqual([
+          ['/new', 'answered', false],
+        ])
+      }),
+    )
+  })
+
+  test('/new は動いているターンが無い active の Session も終わらせ、同じ作業場所と HOME で新しい文脈を始める', async () => {
+    const h = harness((n) => say(n === 0 ? '一つ目の答え' : '新しい答え'))
     await run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
-        expect(yield* runtime.receive(inbound('/new'))).toBe('new-session')
-        yield* Effect.sleep('200 millis')
-        expect(yield* allSessions).toHaveLength(1)
-        expect(yield* allTurns).toHaveLength(1)
-        expect((yield* allInbound).map((m) => [m.body, m.outcome, m.turnId !== null])).toEqual([
-          ['a', 'answered', true],
-          ['/new', 'answered', false],
+        yield* runtime.receive(inbound('/new'))
+        yield* runtime.receive(inbound('b'))
+        yield* eventually('second completed', turnsEnded(2))
+        const [before, after] = yield* allSessions
+        expect([before?.status, after?.status]).toEqual(['ended', 'active'])
+        expect(after?.workspaceDir).toBe(before!.workspaceDir)
+        expect(after?.homeDir).toBe(before!.homeDir)
+        expect(after?.id).not.toBe(before!.id)
+        expect((yield* allTurns).map((t) => t.sessionId)).toEqual([before!.id, after!.id])
+      }),
+    )
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
+    expect(h.sandbox.spawns[1]?.turn.workspaceDir).toBe(h.sandbox.spawns[0]!.turn.workspaceDir)
+    expect(h.sandbox.spawns[1]?.turn.homeDir).toBe(h.sandbox.spawns[0]!.turn.homeDir)
+  })
+
+  test('/new は動いているターンを止め、古いターンが閉じるまで新しいターンを始めず、待っていた受信に新しい Session が答える', async () => {
+    const h = harness((n) => (n === 0 ? parked() : say('新しい答え')))
+    const dispose = h.sandbox.holdDispose()
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('長い作業'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* runtime.receive(inbound('/new'))
+        yield* Effect.promise(() => dispose.entered)
+        yield* runtime.receive(inbound('待っていた受信'))
+        yield* Effect.sleep('300 millis')
+        expect(h.sandbox.spawns).toHaveLength(1)
+        dispose.release()
+        yield* eventually(
+          'new turn completed',
+          Effect.map(allTurns, (rows) => rows[1]?.state === 'completed'),
+        )
+        const [old, current] = yield* allSessions
+        expect([old?.status, current?.status]).toEqual(['ended', 'active'])
+        const [stopped, answered] = yield* allTurns
+        expect(stopped).toMatchObject({ state: 'interrupted', endReason: 'stopped' })
+        expect(answered?.sessionId).toBe(current!.id)
+        expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+          ['長い作業', 'interrupted'],
+          ['/new', 'answered'],
+          ['待っていた受信', 'answered'],
         ])
       }),
     )
+    expect(h.sandbox.spawns).toHaveLength(2)
+    expect(h.sandbox.spawns[1]?.resume).toBe(false)
   })
 
   test('再配達された /new は duplicate で、新しいセッションがまた lost になっても、もう 1 つ作らない', async () => {

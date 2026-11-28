@@ -204,7 +204,13 @@ export const findSession = (channel: string, conversation: string) =>
     const [row] = yield* db
       .select()
       .from(sessions)
-      .where(and(eq(sessions.channel, channel), eq(sessions.conversation, conversation)))
+      .where(
+        and(
+          eq(sessions.channel, channel),
+          eq(sessions.conversation, conversation),
+          ne(sessions.status, 'ended'),
+        ),
+      )
       .orderBy(asc(sessions.status))
       .limit(1)
     return row
@@ -221,6 +227,18 @@ export const insertSession = (session: typeof sessions.$inferInsert) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db.insert(sessions).values(session).onConflictDoNothing()
+  })
+
+/** 今の Session を終わらせ、同じ会話の新しい Session を 1 つのトランザクションで作る */
+export const replaceSession = (endedId: string, created: typeof sessions.$inferInsert) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx.update(sessions).set({ status: 'ended' }).where(eq(sessions.id, endedId))
+        yield* tx.insert(sessions).values(created)
+      }),
+    )
   })
 
 export const setClaudeSessionId = (sessionId: string, claudeSessionId: string) =>
@@ -283,8 +301,12 @@ export const findLastCompletedTurn = (sessionId: string, beforeTurnId: TurnId) =
 
 export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
-  const rows = yield* db
-    .selectDistinct({ id: sessions.id })
+  return yield* db
+    .selectDistinct({
+      id: sessions.id,
+      channel: sessions.channel,
+      conversation: sessions.conversation,
+    })
     .from(sessions)
     .innerJoin(
       inboundMessages,
@@ -300,7 +322,6 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
         isNull(inboundMessages.outcome),
       ),
     )
-  return rows.map((r) => r.id)
 })
 
 export const listUnassignedInbound = (channel: string, conversation: string) =>
@@ -418,7 +439,7 @@ export const closeTurn = (closing: TurnClosing) =>
           yield* tx
             .update(sessions)
             .set({ status: 'lost' })
-            .where(eq(sessions.id, closing.sessionId))
+            .where(and(eq(sessions.id, closing.sessionId), eq(sessions.status, 'active')))
         }
         if (closing.notice) {
           yield* tx
