@@ -1,0 +1,29 @@
+# @kurumi/credential-gateway
+
+ホストのプロセスの中で動く HTTP の転送プロキシ。コンテナにはターンごとの偽のトークンだけを渡し、本物の資格情報はここで差し込む。`127.0.0.1` だけで待つ。
+
+## 動き
+
+- クライアントは `HTTPS_PROXY=http://turn:<token>@127.0.0.1:<port>` で繋ぐ。トークンが無い、または知らないと `407` と `Proxy-Authenticate` を返す。
+- `CONNECT` の宛先が `api.anthropic.com`、`github.com`、`api.github.com` の 443 のときだけ復号し、`Authorization` を宛先ごとの規則で差し替える（Bearer の OAuth トークン、`x-access-token:<PAT>` の Basic、Bearer の PAT）。クライアントの `authorization`、`x-api-key`、`proxy-authorization` は捨てる。宛先は `CONNECT` の宛先で決め、`Host` ヘッダーでは決めない。
+- ほかの `CONNECT` は復号しない tunnel、絶対形式の平文 HTTP は資格情報なしで転送する。どれも `GatewayLog` を 1 行出す。ログにトークンと資格情報は出さない。
+- `revoke(token)` は、そのターンの tunnel、平文の転送、復号中の stream をすべて切り、以後その token を `407` にする。
+
+## API
+
+```ts
+import { ensureCa } from '@kurumi/credential-gateway/ca'
+import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
+
+const ca = yield* ensureCa(dir) // { certPem, keyPem, certPath, bundlePath }
+const gateway = yield* startCredentialGateway({ port: 0, ca, credentials, log })
+yield* gateway.register({ token, turnId })
+yield* gateway.revoke(token)
+```
+
+- `ensureCa(dir)` は `dir/ca.key`（0600）と `dir/ca.crt` を無ければ作り、`bundlePath` に `tls.rootCertificates` と Kurumi の CA を連結して書く。コンテナの `SSL_CERT_FILE` などにはこの束を使う。tunnel の宛先は本物の証明書なので、CA だけの束では通らない。openssl は `/usr/bin/openssl`（なければ PATH の `openssl`）を使う。
+- `startCredentialGateway` は `Scope` が閉じると止まる。試験用に `upstreams`（3 つの宛先の上流の基底 URL）と `connectTo`（tunnel と平文の宛先）を差し替えられる。
+
+## 試験
+
+`bun test packages/credential-gateway`。`curl` と `openssl` が要る。上流は loopback の偽物で、外のサービスには繋がない。
