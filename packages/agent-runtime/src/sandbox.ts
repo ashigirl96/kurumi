@@ -12,6 +12,7 @@ export type TurnSandbox = {
   readonly name: string
   readonly configDir: string
   readonly workspaceDir: string
+  readonly homeDir: string
   readonly token: string
 }
 
@@ -52,6 +53,8 @@ const containerEnv = (
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   }
 }
+
+const containerHome = '/home/kurumi'
 
 const dockerClientVariables = ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG']
 
@@ -108,10 +111,15 @@ export const dockerRunArgs = (
     `${turn.configDir}:/cfg`,
     '-v',
     `${turn.workspaceDir}:/work`,
+    '-v',
+    `${turn.homeDir}:${containerHome}`,
     '-w',
     '/work',
     '--network',
     config.network,
+    // docker の client が使う HOME と別の値なので、`-e KEY` で受け渡さず値を直接渡す。
+    '-e',
+    `HOME=${containerHome}`,
     ...Object.keys(containerEnv(config, turn, options)).flatMap((key) => ['-e', key]),
     config.image,
     'claude',

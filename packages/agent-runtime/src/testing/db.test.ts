@@ -13,6 +13,7 @@ const session = (id: string, channel: string, status: 'active' | 'lost' = 'activ
   agent: 'a',
   configDir: `/cfg/${id}`,
   workspaceDir: `/work/${id}`,
+  homeDir: `/home/${id}`,
   status,
 })
 

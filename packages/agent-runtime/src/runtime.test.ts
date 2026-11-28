@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative as relativePath } from 'node:path'
 
 import { Deferred, Effect, Exit, Fiber } from 'effect'
 import { SqlClient } from 'effect/sql'
@@ -29,6 +29,7 @@ const write = (name: string, file: string, input: Record<string, unknown> = {}) 
 const holdStep = { kind: 'park', name: 'hold' } as const
 const doneStep = { kind: 'say', text: 'done' } as const
 const workspace = Effect.map(allSessions, ([session]) => session!.workspaceDir)
+const relative = (h: Harness, dir: string) => relativePath(h.config.dataDir, dir)
 const ran = (dir: string) =>
   readdirSync(dir)
     .filter((f) => f.endsWith('.txt'))
@@ -431,6 +432,59 @@ describe('Runtime', () => {
       }),
     )
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
+  })
+
+  describe('作業場所と HOME', () => {
+    test('作業場所と HOME は会話ごとに決まり、同じ会話のターンでは同じで、別の会話では別', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('一つ目'))
+          yield* eventually('first completed', turnsEnded(1))
+          yield* runtime.receive(inbound('二つ目'))
+          yield* eventually('second completed', turnsEnded(2))
+          yield* runtime.receive(inbound('別の会話', { conversation: 'c2' }))
+          yield* eventually('third completed', turnsEnded(3))
+        }),
+      )
+      const [first, second, other] = h.sandbox.spawns.map((s) => s.turn)
+      expect(relative(h, first!.workspaceDir)).toBe('workspaces/test-agent/chat/c1/work')
+      expect(relative(h, first!.homeDir)).toBe('workspaces/test-agent/chat/c1/home')
+      expect(second?.workspaceDir).toBe(first!.workspaceDir)
+      expect(second?.homeDir).toBe(first!.homeDir)
+      expect(other?.workspaceDir).toBe(join(h.config.dataDir, 'workspaces/test-agent/chat/c2/work'))
+      expect(other?.homeDir).not.toBe(first!.homeDir)
+    })
+
+    test('Session ごとに持つのは cfg だけで、会話の名前の / や .. は作業場所の外に出ない', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('危ない名前', { conversation: '../a/b' }))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      const { turn } = h.sandbox.spawns[0]!
+      expect(relative(h, turn.workspaceDir)).toBe('workspaces/test-agent/chat/%2E%2E%2Fa%2Fb/work')
+      expect(relative(h, turn.configDir)).toMatch(/^sessions\/[^/]+\/cfg$/)
+    })
+
+    test('空の会話の id は欠陥として落ち、作業場所を作らない', async () => {
+      const h = harness(() => say('答え'))
+      const exit = await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          return yield* Effect.exit(runtime.receive(inbound('空', { conversation: '' })))
+        }),
+      )
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(existsSync(join(h.config.dataDir, 'workspaces'))).toBe(false)
+    })
   })
 
   test('Runtime.layer の scope を閉じると、動いていたターンの子プロセスが残らない', async () => {

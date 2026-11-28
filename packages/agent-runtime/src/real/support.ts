@@ -121,7 +121,7 @@ export const agentContainers = () =>
 /** Runtime を通さずに、本物のコンテナで 1 つの質問に答えさせる。Runtime の設定では試せない `settingSources` の対照に使う */
 export const askDirectly = async (
   sandbox: Sandbox,
-  dirs: { configDir: string; workspaceDir: string },
+  dirs: { configDir: string; workspaceDir: string; homeDir: string },
   prompt: string,
   options: { settingSources?: ('user' | 'project' | 'local')[]; clientComposed?: true } = {},
 ) => {

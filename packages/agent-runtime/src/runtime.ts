@@ -50,7 +50,7 @@ export type InboundInput = {
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'stop' | 'new-session'
 
 export type RuntimeConfig = {
-  /** `sessions/<sessionId>/{cfg,work}` を置く */
+  /** `sessions/<sessionId>/cfg` と `workspaces/<agent>/<channel>/<conversation>/{work,home}` を置く */
   readonly dataDir: string
   readonly agent: string
   readonly sandbox: Sandbox
@@ -80,6 +80,8 @@ const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const lostPendingNotice =
   '会話の記録を読めないため、今は答えられません。/new で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
+
+const encodePathSegment = (segment: string) => encodeURIComponent(segment).replaceAll('.', '%2E')
 
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
@@ -152,15 +154,22 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const createSession = (channel: string, conversation: string) =>
       Effect.gen(function* () {
+        const segments = [config.agent, channel, conversation]
+        if (segments.includes('')) yield* Effect.die(new Error('empty workspace key'))
         const id = crypto.randomUUID()
-        const dir = join(config.dataDir, 'sessions', id)
+        const conversationDir = join(
+          config.dataDir,
+          'workspaces',
+          ...segments.map(encodePathSegment),
+        )
         yield* insertSession({
           id,
           channel,
           conversation,
           agent: config.agent,
-          configDir: join(dir, 'cfg'),
-          workspaceDir: join(dir, 'work'),
+          configDir: join(config.dataDir, 'sessions', id, 'cfg'),
+          workspaceDir: join(conversationDir, 'work'),
+          homeDir: join(conversationDir, 'home'),
           status: 'active',
         })
       })
@@ -176,6 +185,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         yield* Effect.promise(async () => {
           await mkdir(found.configDir, { recursive: true })
           await mkdir(found.workspaceDir, { recursive: true })
+          await mkdir(found.homeDir, { recursive: true })
         })
         return found
       })

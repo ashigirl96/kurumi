@@ -14,6 +14,7 @@ const turn: TurnSandbox = {
   name: 'kurumi-turn-1',
   configDir: '/host/cfg',
   workspaceDir: '/host/work',
+  homeDir: '/host/home',
   token: 'fake-token-1',
 }
 
@@ -29,7 +30,9 @@ const run = (env?: Record<string, string | undefined>, c: DockerConfig = config)
 
 const valueOf = (args: string[], flag: string) => args[args.indexOf(flag) + 1]
 
-const envNamesOf = (args: string[]) => args.filter((a, i) => args[i - 1] === '-e')
+const envOf = (args: string[]) => args.filter((a, i) => args[i - 1] === '-e')
+
+const envNamesOf = (args: string[]) => envOf(args).filter((a) => !a.includes('='))
 
 const hostEnv = { PATH: '/usr/bin', HOME: '/home/svc', DOCKER_HOST: 'unix:///run/docker.sock' }
 
@@ -63,11 +66,16 @@ describe('dockerRunArgs', () => {
     expect(valueOf(args, '--pids-limit')).toBe('64')
   })
 
-  test('mounts the session config and the workspace and nothing else', () => {
+  test('mounts the session config, the workspace and the home and nothing else', () => {
     const args = run()
     const mounts = args.flatMap((a, i) => (args[i - 1] === '-v' ? [a] : []))
-    expect(mounts).toEqual(['/host/cfg:/cfg', '/host/work:/work'])
+    expect(mounts).toEqual(['/host/cfg:/cfg', '/host/work:/work', '/host/home:/home/kurumi'])
     expect(args.join(' ')).not.toContain('docker.sock')
+  })
+
+  test('points HOME at the mounted home without touching the docker client HOME', () => {
+    expect(envOf(run())).toContain('HOME=/home/kurumi')
+    expect(clientEnv({}).HOME).toBe('/home/svc')
   })
 
   test('puts the image first and the SDK arguments last, after the CLI command', () => {

@@ -426,6 +426,7 @@ describe('起動時の復旧', () => {
       const dir = join(h.config.dataDir, 'sessions', 's1')
       mkdirSync(join(dir, 'cfg'), { recursive: true })
       mkdirSync(join(dir, 'work'), { recursive: true })
+      mkdirSync(join(dir, 'home'), { recursive: true })
       yield* insertSession({
         id: 's1',
         channel: 'chat',
@@ -433,6 +434,7 @@ describe('起動時の復旧', () => {
         agent: 'test-agent',
         configDir: join(dir, 'cfg'),
         workspaceDir: join(dir, 'work'),
+        homeDir: join(dir, 'home'),
         status: 'active',
       })
       const running = yield* received('動いていた最中の受信')

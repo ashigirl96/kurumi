@@ -416,9 +416,11 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       const dirs = {
         configDir: join(h.config.dataDir, 'cfg'),
         workspaceDir: join(h.config.dataDir, 'work'),
+        homeDir: join(h.config.dataDir, 'home'),
       }
       mkdirSync(dirs.configDir)
       mkdirSync(dirs.workspaceDir)
+      mkdirSync(dirs.homeDir)
       const withFlag = await askDirectly(h.config.sandbox, dirs, '/help', { clientComposed: true })
       expect(withFlag).toMatchObject({ subtype: 'success', is_error: false })
       expect(withFlag.num_turns).toBeGreaterThan(0)

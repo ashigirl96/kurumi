@@ -356,6 +356,7 @@ const executeTurn = (
       name: `kurumi-turn-${crypto.randomUUID()}`,
       configDir: session.configDir,
       workspaceDir: session.workspaceDir,
+      homeDir: session.homeDir,
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
     // register が戻らないまま中断されても取り消せるよう、register の前に置く。

@@ -63,6 +63,7 @@ export const fakeSandbox = (scriptFor: (n: number) => Script): FakeSandbox => {
         cwd: turn.workspaceDir,
         env: {
           PATH: process.env['PATH'],
+          HOME: turn.homeDir,
           CLAUDE_CONFIG_DIR: turn.configDir,
           FAKE_CLI_SCRIPT: JSON.stringify(scriptFor(n)),
           FAKE_CLI_SIGNAL_DIR: dirOf(n),

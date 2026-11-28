@@ -135,10 +135,13 @@ const record = async (name: string, scenario: Scenario) => {
   const workspaceDir = join(root, 'work')
   await mkdir(configDir)
   await mkdir(workspaceDir)
+  const homeDir = join(root, 'home')
+  await mkdir(homeDir)
   const turn = {
     name: `kurumi-rec-${name}-${Date.now()}`,
     configDir,
     workspaceDir,
+    homeDir,
     token: `${fakeTokenPrefix}${crypto.randomUUID()}`,
   }
 

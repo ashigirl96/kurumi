@@ -65,16 +65,18 @@ const dirs = (() => {
   const root = mkdtempSync(join(tmpdir(), 'kurumi-iso-'))
   const configDir = join(root, 'cfg')
   const workspaceDir = join(root, 'work')
+  const homeDir = join(root, 'home')
   mkdirSync(configDir)
   mkdirSync(workspaceDir)
-  return { root, configDir, workspaceDir }
+  mkdirSync(homeDir)
+  return { root, configDir, workspaceDir, homeDir }
 })()
 
 let sequence = 0
 /** 本番の `dockerRunArgs` が作る引数の、イメージの手前までを使う。フラグが本番と食い違わない */
 const hardened = (
   overrides: Partial<DockerConfig> = {},
-  mounts: { configDir: string; workspaceDir: string } = dirs,
+  mounts: { configDir: string; workspaceDir: string; homeDir: string } = dirs,
 ) => {
   const config: DockerConfig = {
     ...realDockerConfig,
@@ -148,7 +150,14 @@ const ownership = async () => {
 
   const other = join(dirs.root, 'other')
   mkdirSync(other, { mode: 0o777 })
-  const { prefix, env } = hardened({ user: '4242:4242' }, { configDir: other, workspaceDir: other })
+  const { prefix, env } = hardened(
+    { user: '4242:4242' },
+    {
+      configDir: other,
+      workspaceDir: other,
+      homeDir: other,
+    },
+  )
   const otherWrite = await exec(
     ['docker', ...prefix, 'sh', '-c', 'echo x > /work/other.txt && id -u'],
     env,

@@ -30,10 +30,12 @@ const makeTurn = (): TurnSandbox => {
   const root = mkdtempSync(join(tmpdir(), 'kurumi-fake-cli-'))
   mkdirSync(join(root, 'cfg'))
   mkdirSync(join(root, 'work'))
+  mkdirSync(join(root, 'home'))
   return {
     name: `turn-${crypto.randomUUID()}`,
     configDir: join(root, 'cfg'),
     workspaceDir: join(root, 'work'),
+    homeDir: join(root, 'home'),
     token: 'x',
   }
 }
