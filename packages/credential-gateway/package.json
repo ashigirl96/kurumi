@@ -1,0 +1,12 @@
+{
+  "name": "@kurumi/credential-gateway",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./gateway": "./src/gateway.ts",
+    "./ca": "./src/ca.ts"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  }
+}
