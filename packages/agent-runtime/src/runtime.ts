@@ -24,11 +24,12 @@ import {
   listUnassignedInbound,
   storeInbound,
 } from './store.ts'
-import { type TurnControl, type TurnGrant, runTurn } from './turn.ts'
+import { type CredentialGatewayPort, type TurnControl, type TurnGrant, runTurn } from './turn.ts'
 
 export type {
   ApprovalDecision,
   ApprovalRequest,
+  CredentialGatewayPort,
   Deliver,
   OutboundToDeliver,
   Policy,
@@ -56,7 +57,7 @@ export type RuntimeConfig = {
   readonly channels: Readonly<Record<string, Deliver>>
   readonly onApprovalRequest: (request: ApprovalRequest) => Effect.Effect<void>
   readonly policy?: Policy
-  readonly credentialGateway?: { readonly register: (grant: TurnGrant) => Effect.Effect<void> }
+  readonly credentialGateway: CredentialGatewayPort
   readonly model?: string
   /** 既定は 3 */
   readonly maxConcurrentTurns?: number
@@ -100,7 +101,7 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const turnDeps = {
       sandbox: config.sandbox,
-      register: config.credentialGateway?.register,
+      credentialGateway: config.credentialGateway,
       model: config.model,
       notifyOutbound: outbox.notify,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,

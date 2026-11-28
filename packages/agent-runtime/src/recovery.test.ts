@@ -231,12 +231,10 @@ describe('resume の照合と /new', () => {
   test('照合の後に会話記録が消え、CLI が会話を見つけられなかったら、照合の失敗と同じく lost にして /new を案内する', async () => {
     let configDir: string | undefined
     const h = harness(() => say('答え'), {
-      credentialGateway: {
-        register: () =>
-          Effect.sync(() => {
-            if (configDir) rmSync(join(configDir, 'projects'), { recursive: true })
-          }),
-      },
+      register: () =>
+        Effect.sync(() => {
+          if (configDir) rmSync(join(configDir, 'projects'), { recursive: true })
+        }),
     })
     await run(
       h,

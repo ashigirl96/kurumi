@@ -14,6 +14,7 @@ const runtime = Runtime.layer({
   agent: 'real-checks',
   sandbox: dockerSandbox(realDockerConfig),
   channels: { chat: () => Effect.void },
+  credentialGateway: { register: () => Effect.void, revoke: () => Effect.void },
   onApprovalRequest: () => Effect.void,
   model: 'haiku',
   policy: ({ toolName }) => {

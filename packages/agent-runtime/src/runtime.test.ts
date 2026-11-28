@@ -71,13 +71,11 @@ const pendingRegister = () => {
   return {
     entered,
     released,
-    credentialGateway: {
-      register: () =>
-        Effect.promise(() => {
-          entered.resolve()
-          return released.promise
-        }),
-    },
+    register: () =>
+      Effect.promise(() => {
+        entered.resolve()
+        return released.promise
+      }),
   }
 }
 
@@ -107,6 +105,17 @@ const toolResultErrors = Effect.map(allSessions, ([session]) =>
     )
     .filter((row) => JSON.stringify(row).includes('"is_error":true')),
 )
+
+const revokedOnce = (h: Harness) =>
+  Effect.gen(function* () {
+    yield* eventually(
+      'revoked',
+      Effect.sync(() => h.gateway.revoked.length > 0),
+    )
+    yield* Effect.sleep('100 millis')
+    expect(h.gateway.registered).toHaveLength(1)
+    expect(h.gateway.revoked).toEqual([h.gateway.registered[0]!.token])
+  })
 
 afterEach(disposeSandboxes)
 
@@ -861,8 +870,8 @@ describe('Runtime', () => {
         ['制限時間', 'timeout'],
       ] as const) {
         test(`${label} で interrupted になり、コンテナを起こさない`, async () => {
-          const { entered, released, credentialGateway } = pendingRegister()
-          const h = harness(() => parked(), { credentialGateway, turnTimeout: '300 millis' })
+          const { entered, released, register } = pendingRegister()
+          const h = harness(() => parked(), { register, turnTimeout: '300 millis' })
           try {
             await run(
               h,
@@ -1222,6 +1231,99 @@ describe('Runtime', () => {
           expect(yield* toolResultErrors).toHaveLength(1)
         }),
       )
+    })
+  })
+  describe('Credential Gateway の取り消し', () => {
+    test('完了したターンは、登録した token をちょうど 1 度取り消す', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* eventually('completed', turnsEnded(1))
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('/stop で止めたターンも取り消す', async () => {
+      const h = harness(() => parked())
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* atHold(h)
+          yield* runtime.receive(inbound('/stop'))
+          yield* eventually('interrupted', turnEnded('interrupted'))
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('時間切れのターンも取り消す', async () => {
+      const h = harness(() => parked(), { turnTimeout: '300 millis' })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* eventually('interrupted', turnEnded('interrupted'))
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('失敗したターンも取り消す', async () => {
+      const h = harness(() => ({
+        first: { finish: { isError: true, terminalReason: 'api_error' } },
+      }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* eventually(
+            'failed',
+            Effect.map(allTurns, (rows) => rows[0]?.state === 'failed'),
+          )
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('サンドボックスが異常終了したターンも取り消す', async () => {
+      const h = harness(() => ({ first: { steps: [{ kind: 'crash', code: 1 }] } }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* eventually('interrupted', turnEnded('interrupted'))
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('register が戻らないまま /stop されても取り消す', async () => {
+      const { entered, released, register } = pendingRegister()
+      const h = harness(() => parked(), { register })
+      try {
+        await run(
+          h,
+          Effect.gen(function* () {
+            const runtime = yield* Runtime
+            yield* runtime.receive(inbound('作業'))
+            yield* Effect.promise(() => entered.promise)
+            yield* runtime.receive(inbound('/stop'))
+            yield* eventually('interrupted', turnEnded('interrupted'))
+            yield* revokedOnce(h)
+          }),
+        )
+      } finally {
+        released.resolve()
+      }
     })
   })
 })

@@ -147,6 +147,7 @@ const config = {
   agent: 'try',
   sandbox: dockerSandbox({ ...realDockerConfig, label: 'kurumi.agent=try' }),
   channels: { [channel]: deliver },
+  credentialGateway: { register: () => Effect.void, revoke: () => Effect.void },
   onApprovalRequest: (request: ApprovalRequest) =>
     Effect.sync(() => {
       pendingApprovals.push(request)

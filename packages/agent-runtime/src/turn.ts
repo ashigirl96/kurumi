@@ -32,9 +32,15 @@ export type TurnGrant = {
   readonly turnId: TurnId
 }
 
+export type CredentialGatewayPort = {
+  readonly register: (grant: TurnGrant) => Effect.Effect<void>
+  /** 知らない token は何もしない */
+  readonly revoke: (token: string) => Effect.Effect<void>
+}
+
 export type TurnDeps = {
   readonly sandbox: Sandbox
-  readonly register?: (grant: TurnGrant) => Effect.Effect<void>
+  readonly credentialGateway: CredentialGatewayPort
   readonly model?: string
   readonly notifyOutbound: Effect.Effect<void>
   readonly turnTimeout: Duration.Input
@@ -326,15 +332,13 @@ const prepare = (
       else if (last !== undefined) return { _tag: 'Interrupted', reason: 'resume_unreadable' }
     }
     const previous = yield* findPreviousInterruption(session.id, turnId)
-    yield* (
-      deps.register?.({
-        token,
-        channel: session.channel,
-        conversation: session.conversation,
-        sessionId: session.id,
-        turnId,
-      }) ?? Effect.void
-    )
+    yield* deps.credentialGateway.register({
+      token,
+      channel: session.channel,
+      conversation: session.conversation,
+      sessionId: session.id,
+      turnId,
+    })
     return { _tag: 'Ready', previous, resume }
   })
 
@@ -359,6 +363,8 @@ const executeTurn = (
       workspaceDir: session.workspaceDir,
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
+    // register が戻らないまま中断されても取り消せるよう、register の前に置く。
+    yield* Effect.addFinalizer(() => deps.credentialGateway.revoke(sandboxTurn.token))
     const prepared = yield* Effect.raceFirst(
       prepare(deps, session, turnId, sandboxTurn.token),
       Deferred.await(control.stop).pipe(

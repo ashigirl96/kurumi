@@ -10,6 +10,7 @@ import {
   type OutboundToDeliver,
   Runtime,
   type RuntimeConfig,
+  type TurnGrant,
 } from '../runtime.ts'
 import { inboundMessages, outboundMessages, sessions, toolCalls, turns } from '../schema.ts'
 import { AgentRuntimeDb } from '../store.ts'
@@ -40,12 +41,19 @@ export type Harness = ReturnType<typeof harness>
 
 export const harness = (
   scriptFor: (n: number) => Script,
-  overrides: Partial<RuntimeConfig> & { deliver?: RuntimeConfig['channels'][string] } = {},
+  overrides: Partial<RuntimeConfig> & {
+    deliver?: RuntimeConfig['channels'][string]
+    register?: (grant: TurnGrant) => Effect.Effect<void>
+  } = {},
 ) => {
   const sandbox = fakeSandbox(scriptFor)
   sandboxes.push(sandbox)
   const delivered: OutboundToDeliver[] = []
-  const { deliver, ...rest } = overrides
+  const { deliver, register, ...rest } = overrides
+  const gateway = {
+    registered: [] as TurnGrant[],
+    revoked: [] as string[],
+  }
   const config: RuntimeConfig = {
     dataDir: mkdtempSync(join(tmpdir(), 'kurumi-runtime-')),
     agent: 'test-agent',
@@ -59,9 +67,16 @@ export const harness = (
           })),
     },
     onApprovalRequest: () => Effect.void,
+    credentialGateway: {
+      register: (grant) =>
+        Effect.sync(() => void gateway.registered.push(grant)).pipe(
+          Effect.andThen(register?.(grant) ?? Effect.void),
+        ),
+      revoke: (token) => Effect.sync(() => void gateway.revoked.push(token)),
+    },
     ...rest,
   }
-  return { sandbox, delivered, config }
+  return { sandbox, delivered, gateway, config }
 }
 
 export const run = <A, E>(
