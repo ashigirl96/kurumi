@@ -17,7 +17,7 @@ docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 
 ## 版を上げる
 
-SDK の版を上げるときは、`Dockerfile` の版、タグ、root の `package.json` の catalog、`src/real/stack.ts` の `agentImage`、この README、`src/real/README.md` を一緒に変える。
+SDK の版を上げるときは、root の `package.json` の catalog と `src/real/stack.ts` の `agentImage` を変え、`bun run check` を流す。`scripts/check-image-tag.sh` が、`Dockerfile` の版と、文書と試験に残る古いタグを指す。
 イメージの中身だけを変えるときは、タグの末尾の `-r<番号>` を上げる。設定の値と起動前の確認は、このタグで一致を見る。
 
 ホストは Docker Desktop for Mac だけを対象にする（ADR-0011）。確認は arm64 だけで行った。本物での確認の流し方は `src/real/README.md`、隔離の確認の手順と結果は `docs/isolation-check.md`。

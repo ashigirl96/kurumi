@@ -74,7 +74,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 
 ## SDK と CLI の版を上げるとき
 
-1. 次を一緒に変える: `container/Dockerfile` の版、イメージのタグ、root の `package.json` の catalog、`stack.ts` の `agentImage`、`container/README.md`、この README のコマンド。
+1. root の `package.json` の catalog と `stack.ts` の `agentImage` を変え、`bun run check` を流す。`scripts/check-image-tag.sh` が、`container/Dockerfile` の版と、文書と試験に残る古いタグを指す。
 2. イメージを作り直す（上の `docker build`）。
 3. 上の「流し方」で本物の確認を流す。落ちたテストが、ずれた依存を指している。
 4. 偽の CLI がずれていないかを見る。`testing/recordings/record.ts` で記録を取り直し（`testing/recordings/README.md`）、`git diff` で形の変化を見て、`testing/fake-cli.ts` とそのテストを合わせる。
