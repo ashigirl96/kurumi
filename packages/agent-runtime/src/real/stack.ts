@@ -1,4 +1,3 @@
-// 本物の確認と試用の script が使う、本番と同じ形の経路（Credential Gateway、中継、私設 CA）を起こして片付ける。
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,21 +20,14 @@ export type RealStack = {
   readonly dockerConfig: DockerConfig
   readonly gateway: CredentialGateway
   readonly gatewayLogs: readonly GatewayLog[]
-  /** 本物の値。確認のプロセスだけが持ち、応答に混ざらないことを確かめるのに使う */
   readonly credentials: { readonly anthropic: string; readonly github: string }
   readonly stop: () => Promise<void>
 }
 
-/**
- * 本物の資格情報は環境変数から読み、ゲートウェイに渡した後で環境から消す（子のプロセスに残さない）。
- * `GITHUB_REAL_PAT` は GitHub を使わない script では無くてよい。
- */
 export const startRealStack = async (options: {
   readonly agentLabel: string
   readonly relayName: string
-  /** 省くと一時ディレクトリに作り、`stop` で消す */
   readonly pkiDir?: string
-  /** モデルを呼ばない script 用。`CLAUDE_REAL_TOKEN` が無くても、使えない値で起こす */
   readonly modelOptional?: true
 }): Promise<RealStack> => {
   const anthropic =

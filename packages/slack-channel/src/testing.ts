@@ -23,7 +23,6 @@ export type FakeSlack = {
   readonly stop: () => void
 }
 
-/** apps.connections.open と chat.postMessage に答え、WebSocket でイベントを流す loopback の Slack。 */
 export const fakeSlack = (): FakeSlack => {
   const posts: FakeSlack['posts'] = []
   const acks: FakeSlack['acks'] = []

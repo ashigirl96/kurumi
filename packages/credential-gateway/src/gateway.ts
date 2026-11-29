@@ -168,7 +168,6 @@ const listen = (server: ReturnType<typeof createServer>, port: number) =>
 const open = async (o: GatewayOptions) => {
   const leaf = await issueLeaf(o.ca)
   const tokens = new Map<string, Turn>()
-  // 復号する側の loopback 接続を CONNECT に結び付けられるのは、その送信元 port だけである。
   const legs = new Map<number, { turn: Turn; host: MitmHost }>()
 
   const revokeTurn = (token: string) => {
@@ -225,7 +224,6 @@ const open = async (o: GatewayOptions) => {
         path: url.pathname,
       }
       try {
-        // 宛先は CONNECT の宛先で決め、コンテナが TLS の中で選べる Host ヘッダーは見ない。
         const res = await fetch(
           `${o.upstreams?.[host] ?? `https://${host}`}${url.pathname}${url.search}`,
           {

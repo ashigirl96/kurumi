@@ -15,7 +15,6 @@ const escapes: readonly Rule[] = [
 
 const BOLD = '\u0001'
 
-// 並びが意味を持つ。太字を印に退避してから斜体を直し、最後に印を * へ戻す。
 const markdownRules: readonly Rule[] = [
   [/^#{1,6}\s+(.+)$/gm, `${BOLD}$1${BOLD}`],
   [/^(\s*)[-*+]\s+/gm, '$1• '],
@@ -31,7 +30,6 @@ const applyAll = (text: string, rules: readonly Rule[]) =>
 
 const codePattern = /(```[\s\S]*?(?:```|$)|`[^`\n]+`)/
 
-/** コードの中は書式を変えず、Slack が記号として読む文字だけ退避する。 */
 export const markdownToMrkdwn = (markdown: string): string =>
   markdown
     .split(codePattern)
@@ -43,7 +41,6 @@ export const markdownToMrkdwn = (markdown: string): string =>
 const hardSplit = (line: string, size: number): string[] =>
   line.length <= size ? [line] : [line.slice(0, size), ...hardSplit(line.slice(size), size)]
 
-/** 行の切れ目で分ける。コードブロックの途中で切るときは、閉じて次の文で開き直す。 */
 export const splitMessage = (text: string, limit = maxMessageLength): string[] => {
   const chunks: string[] = []
   let lines: string[] = []

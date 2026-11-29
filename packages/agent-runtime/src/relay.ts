@@ -15,7 +15,6 @@ export type RelayConfig = {
   readonly user: string
 }
 
-// 受けた TCP をそのまま流すだけ。秘密も、宛先の判断も持たない。
 const forwarder = (config: RelayConfig) => `
 import { connect, createServer } from 'node:net'
 createServer((client) => {
@@ -37,10 +36,9 @@ export const relayRunArgs = (config: RelayConfig): string[] => [
   config.name,
   '--label',
   config.label,
-  // 外へ出る側は bridge。ターンのネットワークは起動後に `docker network connect` で足す
   '--network',
   'bridge',
-  // ネットワークの間でパケットを転送しない。コンテナの netns の既定は 1 だった
+  // Docker のコンテナの netns は ip_forward が既定で 1 なので、ネットワークの間の転送を止める
   '--sysctl',
   'net.ipv4.ip_forward=0',
   '--sysctl',
@@ -67,7 +65,7 @@ export const relayRunArgs = (config: RelayConfig): string[] => [
 export const stopRelay = (name: string): Effect.Effect<void, DockerCommandFailed> =>
   Effect.asVoid(dockerOutput('rm', '-f', name))
 
-/** 同じ名前の中継があれば作り直し、待ち始めるまで待つ。ホストは起動のたびに呼ぶ */
+/** 同じ名前の中継があれば作り直し、待ち始めるまで待つ */
 export const startRelay = (config: RelayConfig): Effect.Effect<void, DockerCommandFailed> =>
   Effect.gen(function* () {
     yield* stopRelay(config.name)

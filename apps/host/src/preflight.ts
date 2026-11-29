@@ -25,7 +25,6 @@ export const checkCa = (dir: string) =>
     Effect.mapError((e) => failure('ca', e.cause)),
   )
 
-// 鍵束と 1Password は secrets.ts の読み取りそのものが確認になり、中継は組み立ての側で確かめる。
 export const preflight = (config: KurumiConfig) =>
   Effect.gen(function* () {
     yield* checkDocker

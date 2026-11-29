@@ -88,7 +88,6 @@ const turns: TurnSandbox[] = []
 
 type Mounts = { configDir: string; workspaceDir: string; homeDir: string }
 
-/** ターンごとの `--internal` ネットワークを作って中継を繋ぎ、本番の `dockerRunArgs` の、イメージの手前までの引数を返す。フラグが本番と食い違わない */
 const newTurn = async (overrides: Partial<DockerConfig> = {}, mounts: Mounts = dirs) => {
   const config: DockerConfig = { ...stack.dockerConfig, ...overrides }
   const turn: TurnSandbox = {

@@ -1,5 +1,4 @@
 #!/bin/sh
-# launchd から外し、plist を消す。KURUMI_PLIST_DIR を指定すると、plist を消すだけで bootout しない。
 set -eu
 
 LABEL=dev.kurumi.host

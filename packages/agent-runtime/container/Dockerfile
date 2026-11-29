@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends procps git gh c
  && ln -s "$(find /opt/claude/node_modules/@anthropic-ai -path '*claude-agent-sdk-linux-*' ! -path '*musl*' -name claude -type f)" /usr/local/bin/claude \
  && npm install -g npm@10.9.2 \
  && claude --version && git --version && gh --version && python3 --version && pip --version && node --version && npm --version
-# ルートは読み取り専用なので、言語のパッケージの置き場を HOME の下に向ける。土台の BUN_INSTALL_BIN は /usr/local/bin を指す
+# 土台のイメージが BUN_INSTALL_BIN を /usr/local/bin に設定しているので、BUN_INSTALL と一緒に上書きする
 ENV HOME=/home/kurumi NPM_CONFIG_PREFIX=/home/kurumi/.npm-global PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1 \
     BUN_INSTALL=/home/kurumi/.bun BUN_INSTALL_BIN=/home/kurumi/.bun/bin \
     PATH=/home/kurumi/.npm-global/bin:/home/kurumi/.local/bin:/home/kurumi/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

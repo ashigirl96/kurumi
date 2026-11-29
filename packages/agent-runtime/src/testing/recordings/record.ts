@@ -1,8 +1,6 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-// 本物の Claude Code CLI を dockerSandbox と Credential Gateway で動かし、SDK と CLI の間の行を JSONL に記録する。
-// 使い方: CLAUDE_REAL_TOKEN=<本物のトークン> bun record.ts [a] [b] [c]
 import { PassThrough } from 'node:stream'
 
 import {

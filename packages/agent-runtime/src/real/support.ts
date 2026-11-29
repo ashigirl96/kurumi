@@ -18,10 +18,8 @@ const execFileAsync = promisify(execFile)
 
 export const realChecksEnabled = process.env['KURUMI_REAL_CHECKS'] === '1'
 
-/** 本物の確認の中継（ターンのネットワークに繋ぐ）の名前 */
 export const realRelayName = 'kurumi-real-relay'
 
-/** ホストを強制終了する筋書きのホストが使う中継。メインの中継と作り直し合わないよう別の名前にする */
 export const killRelayName = 'kurumi-real-kill-relay'
 
 /** 利用者の本物のコンテナを、`sweep` が巻き込まないようにする専用のラベル */
@@ -199,7 +197,6 @@ export const askDirectly = async (
   throw new Error('the CLI ended without a result')
 }
 
-/** Runtime と CLI を通さずに、本番と同じ引数と環境、ターンのネットワークで 1 つのコマンドを流す。出力は文字列で返す */
 export const runInContainer = async (
   stack: RealStack,
   dirs: { configDir: string; workspaceDir: string; homeDir: string },

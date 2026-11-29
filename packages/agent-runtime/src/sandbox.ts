@@ -45,7 +45,6 @@ export interface Sandbox {
 
 const containerCaBundle = '/etc/kurumi/ca.pem'
 
-// コンテナの中の値は本物ではない。差し替えは Credential Gateway がする。
 const dummyOauthToken = 'kurumi-dummy-oauth-token'
 const dummyGithubToken = 'kurumi-dummy-github-token'
 
@@ -101,7 +100,7 @@ export const dockerClientEnv = (
   ...containerEnv(config, turn, options),
 })
 
-/** ターンのネットワークの名前。コンテナと同じ名前だが、Docker は別の名前空間で持つ */
+/** Docker はネットワークとコンテナの名前を別々に持つので、コンテナと同じ名前を使う */
 export const turnNetwork = (turn: TurnSandbox) => turn.name
 
 export const dockerRunArgs = (
@@ -134,7 +133,7 @@ export const dockerRunArgs = (
     '--cpus',
     cpus,
     '--read-only',
-    // Docker の tmpfs は既定で noexec で、/tmp で作った実行ファイルが動かない。/work と HOME は実行できるので noexec は守りにならない
+    // Docker の tmpfs は既定で noexec で、/tmp で作った実行ファイルが動かない
     '--tmpfs',
     '/tmp:exec',
     '--init',

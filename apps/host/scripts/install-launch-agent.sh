@@ -1,5 +1,4 @@
 #!/bin/sh
-# LaunchAgent を書いて launchd に登録する。KURUMI_PLIST_DIR を指定すると、plist を書くだけで登録しない。
 set -eu
 
 LABEL=dev.kurumi.host

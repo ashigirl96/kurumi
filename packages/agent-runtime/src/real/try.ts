@@ -34,7 +34,6 @@ if (!execFileSync('docker', ['images', '-q', agentImage]).toString().trim()) {
   process.exit(1)
 }
 
-// 本物の資格情報はゲートウェイだけが持つ。stack が環境から消すので、子のコンテナには残らない。
 const stack = await startRealStack({
   agentLabel: 'kurumi.agent=try',
   relayName: 'kurumi-try-relay',

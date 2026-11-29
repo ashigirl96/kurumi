@@ -44,7 +44,6 @@ const noticeHeader = {
   elements: [{ type: 'mrkdwn', text: ':seedling: *Kurumi からのお知らせ*' }],
 }
 
-// エージェントの文は blocks を作れないので、context ブロックはホストの知らせの印になる。
 const noticeBlocks = (text: string, first: boolean) => [
   ...(first ? [noticeHeader] : []),
   { type: 'section', text: { type: 'mrkdwn', text } },

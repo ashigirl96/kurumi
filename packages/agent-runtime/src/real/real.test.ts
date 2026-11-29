@@ -48,7 +48,6 @@ import {
 } from './support.ts'
 
 const turnTimeout = 300_000
-// GitHub への書き込みは、この検証用の非公開リポジトリだけに限る。
 const sandboxRepo = 'ashigirl96/kurumi-sandbox'
 let killHostEnv: Record<string, string | undefined> = {}
 const dataDirs: string[] = []
@@ -125,7 +124,6 @@ const markers = (dir: string) =>
 describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () => {
   beforeAll(async () => {
     const { CLAUDE_REAL_TOKEN, GITHUB_REAL_PAT } = process.env
-    // kill-host.ts の子のプロセスにだけ本物の値を渡す。stack が環境から消す前に控える
     killHostEnv = { CLAUDE_REAL_TOKEN, GITHUB_REAL_PAT }
     stack = await startRealStack({ agentLabel: realLabel, relayName: realRelayName })
   }, 60_000)
@@ -205,7 +203,6 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
         existsSync(join(sessionsDir, id, 'work', 'sideeffect.txt')),
       )
       outcome.leftNetworks = (await agentNetworks()).length
-      // 次の起動の `sweep` と同じ。落ちたホストの中継が繋がったままのネットワークも消える
       await Effect.runPromise(
         dockerSandbox({
           ...stack.dockerConfig,

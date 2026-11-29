@@ -10,7 +10,6 @@ import { Data, Effect } from 'effect'
 
 const execFileAsync = promisify(execFile)
 
-// 常駐のときは PATH が最小なので、絶対 path の LibreSSL を先に使う。
 const opensslBin = existsSync('/usr/bin/openssl') ? '/usr/bin/openssl' : 'openssl'
 
 export const mitmHosts = ['api.anthropic.com', 'github.com', 'api.github.com'] as const
@@ -72,7 +71,6 @@ export const ensureCa = (dir: string): Effect.Effect<CaFiles, CaError> =>
     catch: (cause) => new CaError({ cause }),
   })
 
-/** 3 つの宛先をまとめて載せた葉の証明書。起動ごとに作る。 */
 export const issueLeaf = (ca: Ca): Promise<{ cert: string; key: string }> =>
   withTmpDir(async (tmp) => {
     const p = (name: string) => join(tmp, name)
@@ -110,7 +108,6 @@ export const issueLeaf = (ca: Ca): Promise<{ cert: string; key: string }> =>
       '-CAserial',
       p('ca.srl'),
       '-CAcreateserial',
-      // 既定が SHA-1 の openssl があり、GnuTLS の git が insecure algorithm で拒む
       '-sha256',
       '-days',
       '365',

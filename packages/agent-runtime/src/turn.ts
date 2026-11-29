@@ -249,7 +249,6 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   }
 }
 
-// 件数だけを書く。ツールの入力や送った文の中身はコンテナが書いた申告なので、ここへ引用しない。
 const interruptionNotice = (previous: PreviousInterruption) =>
   [
     '[Kurumi からの知らせ] 前のターンは中断され、最後まで終わっていません。',
@@ -360,7 +359,6 @@ const executeTurn = (
       homeDir: session.homeDir,
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
-    // register が戻らないまま中断されても取り消せるよう、register の前に置く。
     yield* Effect.addFinalizer(() => deps.credentialGateway.revoke(sandboxTurn.token))
     const prepared = yield* Effect.raceFirst(
       prepare(deps, session, turnId, sandboxTurn.token),
@@ -509,7 +507,6 @@ const executeTurn = (
 
     const end = yield* Effect.scoped(
       Effect.gen(function* () {
-        // ネットワークを作る途中で失敗や中断があっても、作った分を消せるよう、作る前に置く。
         yield* Effect.addFinalizer(() =>
           deps.sandbox
             .dispose(sandboxTurn)

@@ -98,7 +98,6 @@ const makeRuntime = (config: RuntimeConfig) =>
     const outbox = yield* makeOutbox(config.channels, deliveryRetryDelay, config.deliveryTimeout)
 
     const turnSlots = yield* Semaphore.make(config.maxConcurrentTurns ?? 3)
-    // 同じ作業場所に 2 つのコンテナを置かないよう、錠と動いているターンは Session でなく会話で引く。
     const conversationLocks = new Map<string, Semaphore.Semaphore>()
     const lockOf = (key: string) => {
       const existing = conversationLocks.get(key)
@@ -144,7 +143,6 @@ const makeRuntime = (config: RuntimeConfig) =>
                 accept: undefined,
               }
               activeTurns.set(key, control)
-              // 合図を置いた後に見直すので、/new が Session を終わらせたなら、ここで気づくか合図で止まる。
               if ((yield* getSession(session.id))?.status !== 'active') return
               yield* runTurn(turnDeps, session, [first, ...rest], control)
             })
@@ -209,7 +207,6 @@ const makeRuntime = (config: RuntimeConfig) =>
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
     }
 
-    // 受信の取り消しはしない。待っている受信は、新しい Session のターンが答える。
     const newSession = (message: InboundInput) =>
       Effect.gen(function* () {
         const current = yield* findSession(message.channel, message.conversation)

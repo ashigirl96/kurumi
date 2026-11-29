@@ -1,5 +1,3 @@
-// 本物の確認用のホスト。別のプロセスでゲートウェイ、中継、Runtime を動かし、関所の中で自分を SIGKILL する。
-// 使い方: CLAUDE_REAL_TOKEN=… bun kill-host.ts <dataDir>
 import { join } from 'node:path'
 
 import { Effect, Layer } from 'effect'
