@@ -6,8 +6,6 @@ import { Data, Effect, Semaphore } from 'effect'
 
 const execFileAsync = promisify(execFile)
 
-export const defaultLabel = 'kurumi.agent=1'
-
 // タグはイメージの中の CLI の版を表し、ホストの SDK の版と揃える（`scripts/check-image-tag.sh`）。
 export const agentImage = 'kurumi-agent:sdk-0.3.332-r2'
 
@@ -32,7 +30,8 @@ export type DockerConfig = {
   readonly git: { readonly name: string; readonly email: string }
   /** `uid:gid` */
   readonly user: string
-  readonly label?: string
+  /** 起動時の掃除はこの名札のコンテナとネットワークを全部消すので、Kurumi の置き場所ごとに別の値にする */
+  readonly label: string
   readonly limits?: Partial<{ memory: string; cpus: string; pids: number }>
 }
 
@@ -123,7 +122,7 @@ export const dockerRunArgs = (
     '--name',
     turn.name,
     '--label',
-    config.label ?? defaultLabel,
+    config.label,
     '--cap-drop',
     'ALL',
     '--security-opt',
@@ -194,7 +193,7 @@ export const dockerSandbox = (config: DockerConfig): Sandbox => {
         'create',
         '--internal',
         '--label',
-        config.label ?? defaultLabel,
+        config.label,
         turnNetwork(turn),
       ).pipe(
         Effect.andThen(
@@ -219,7 +218,7 @@ export const dockerSandbox = (config: DockerConfig): Sandbox => {
         Effect.andThen(removeNetwork(turnNetwork(turn), config.relay.name)),
       ),
     sweep: Effect.gen(function* () {
-      const label = `label=${config.label ?? defaultLabel}`
+      const label = `label=${config.label}`
       const ids = (yield* dockerOutput('ps', '-aq', '--filter', label)).split('\n').filter(Boolean)
       if (ids.length > 0) yield* dockerOutput('rm', '-f', ...ids)
       const networks = (yield* dockerOutput('network', 'ls', '-q', '--filter', label))
