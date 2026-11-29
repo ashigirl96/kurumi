@@ -49,20 +49,10 @@ const takeExclusiveLock = (sql: SqlClient.SqlClient) =>
     ),
   )
 
-// 接続への参照が切れると GC が接続を閉じて排他の lock が外れるので、層が生きている間は握る。
-const pinned = new Set<unknown>()
-
-const pinConnection = (sql: SqlClient.SqlClient) =>
-  Effect.acquireRelease(
-    Effect.sync(() => pinned.add(sql)),
-    () => Effect.sync(() => pinned.delete(sql)),
-  )
-
 const startup = (migrations: readonly PackageMigrations[]) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* takeExclusiveLock(sql)
-    yield* pinConnection(sql)
     yield* sql`PRAGMA synchronous = FULL`
     // 外部キーが切れている間に流す。表の作り直しは、参照する行があると外部キーが有効なままでは失敗する。
     const db = yield* Drizzle.makeWithDefaults()
