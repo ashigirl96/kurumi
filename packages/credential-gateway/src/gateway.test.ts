@@ -421,6 +421,48 @@ describe('Credential Gateway の宛先検査', () => {
     },
   )
 
+  const external = Object.values(networkInterfaces())
+    .flatMap((a) => a ?? [])
+    .filter((a) => !a.internal)
+  const neighbourIpv4 = (() => {
+    const a = external.find((x) => x.family === 'IPv4' && x.netmask === '255.255.255.0')
+    if (!a) return undefined
+    const parts = a.address.split('.')
+    parts[3] = String(Number(parts[3]) === 77 ? 78 : 77)
+    return parts.join('.')
+  })()
+  const neighbourIpv6 = (() => {
+    const a = external.find(
+      (x) => x.family === 'IPv6' && !x.address.startsWith('fe80') && x.cidr?.endsWith('/64'),
+    )
+    const groups = a?.address.split(':').slice(0, 4)
+    return a && groups?.length === 4 && !groups.includes('') ? `${groups.join(':')}::1` : undefined
+  })()
+
+  test.skipIf(!neighbourIpv4)(
+    'ホストと同じ IPv4 の網の別の番地への CONNECT は 403 になる',
+    async () => {
+      await withGateway(undefined, async (gw) => {
+        await gw.register('t-lan4')
+        expect(await rawVia(gw.port, connectHead(`${neighbourIpv4}:9`, 't-lan4'))).toStartWith(
+          'HTTP/1.1 403',
+        )
+      })
+    },
+  )
+
+  test.skipIf(!neighbourIpv6)(
+    'ホストと同じ IPv6 の網の別の番地への CONNECT は 403 になる',
+    async () => {
+      await withGateway(undefined, async (gw) => {
+        await gw.register('t-lan6')
+        expect(await rawVia(gw.port, connectHead(`[${neighbourIpv6}]:9`, 't-lan6'))).toStartWith(
+          'HTTP/1.1 403',
+        )
+      })
+    },
+  )
+
   test('DNS を引く間に取り消されると、繋がず upstream に接続が届かない', async () => {
     let accepted = 0
     const victim = createServer((s) => {

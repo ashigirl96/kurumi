@@ -102,12 +102,16 @@ internal6.addSubnet('64:ff9b::', 96, 'ipv6')
 internal6.addSubnet('2002::', 16, 'ipv6')
 internal6.addSubnet('ff00::', 8, 'ipv6')
 
-// インターフェースは増減するので、繋ぐたびに読む。
-const isOwnAddress = (address: string, type: 'ipv4' | 'ipv6') => {
+// ホストが居る網の全体を拒む（同じ網の別の機器に届かせない）。インターフェースは増減するので、繋ぐたびに読む。
+const isOnHostNetwork = (address: string, type: 'ipv4' | 'ipv6') => {
   const own = new BlockList()
   for (const addrs of Object.values(networkInterfaces()))
-    for (const a of addrs ?? [])
-      own.addAddress(a.address, a.address.includes(':') ? 'ipv6' : 'ipv4')
+    for (const a of addrs ?? []) {
+      const [net, prefix] = a.cidr?.split('/') ?? [a.address, undefined]
+      const family = a.address.includes(':') ? 'ipv6' : 'ipv4'
+      if (prefix === undefined) own.addAddress(a.address, family)
+      else own.addSubnet(net!, Number(prefix), family)
+    }
   return own.check(address, type)
 }
 
@@ -119,7 +123,7 @@ export const isDeniedAddress = (address: string, family: number) => {
     address.includes('%') ||
     address === '255.255.255.255' ||
     (type === 'ipv6' ? internal6 : internal4).check(address, type) ||
-    isOwnAddress(address, type)
+    isOnHostNetwork(address, type)
   )
 }
 
