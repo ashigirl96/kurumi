@@ -168,7 +168,12 @@ export const connectSocketMode = (
         if (ws.readyState !== WebSocket.OPEN) return
         ws.ping()
         clearTimeout(pongDeadline)
-        pongDeadline = setTimeout(() => resume(Effect.succeed('closed')), pongMillis)
+        pongDeadline = setTimeout(() => {
+          clearInterval(pinger)
+          // pong を返さない相手は close の返事も返さず、close() では接続が残る
+          ws.terminate()
+          resume(Effect.succeed('closed'))
+        }, pongMillis)
       }, pingMillis)
       return Effect.sync(() => {
         clearInterval(pinger)
