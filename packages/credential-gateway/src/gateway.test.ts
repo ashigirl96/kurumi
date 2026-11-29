@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { Effect, Exit, Scope } from 'effect'
 
-import { ensureCa } from './ca.ts'
+import { ensureCa, issueLeaf } from './ca.ts'
 import {
   type GatewayLog,
   type MitmHost,
@@ -329,6 +329,16 @@ const rawVia = (port: number, head: string) =>
     s.on('error', () => {})
     s.write(head)
   })
+
+test('葉の証明書は SHA-256 で署名される（SHA-1 は GnuTLS の git に拒まれる）', async () => {
+  const ca = await Effect.runPromise(ensureCa(join(dir, 'pki')))
+  const leaf = await issueLeaf(ca)
+  const proc = Bun.spawn(['openssl', 'x509', '-noout', '-text'], {
+    stdin: new Blob([leaf.cert]),
+    stdout: 'pipe',
+  })
+  expect(await new Response(proc.stdout).text()).toContain('Signature Algorithm: ecdsa-with-SHA256')
+})
 
 describe('Credential Gateway の宛先検査', () => {
   test('公開の IPv4 と IPv6 の番地は通し、内部の範囲と IPv4 を写した IPv6 は拒む', () => {

@@ -110,6 +110,8 @@ export const issueLeaf = (ca: Ca): Promise<{ cert: string; key: string }> =>
       '-CAserial',
       p('ca.srl'),
       '-CAcreateserial',
+      // 既定が SHA-1 の openssl があり、GnuTLS の git が insecure algorithm で拒む
+      '-sha256',
       '-days',
       '365',
       '-extfile',
