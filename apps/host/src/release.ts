@@ -101,6 +101,7 @@ const build = async (system: System, places: Places, source: string, commit: str
     setWritable(stem, false)
     renameSync(stem, dest)
   } catch (e) {
+    setWritable(stem, true)
     rmSync(stem, { recursive: true, force: true })
     throw e
   } finally {

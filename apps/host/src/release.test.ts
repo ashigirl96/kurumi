@@ -122,6 +122,16 @@ describe('update (building a release)', () => {
     expect(h.calls.some((c) => c.cmd[3] === '__install')).toBe(false)
   })
 
+  test('a failure after the tree was made read-only reports it and leaves no temporary directory', async () => {
+    h = harness('worktree', scripted())
+    mkdirSync(h.places.releases, { recursive: true })
+    writeFileSync(releaseDir(), 'in the way')
+    const r = await h.run(['update'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('rename')
+    expect(readdirSync(h.places.releases)).toEqual([sha])
+  })
+
   test('a release takes its source repository from release.json and builds the commit asked for', async () => {
     h = harness('release', scripted())
     mkdirSync(h.origin.root, { recursive: true })
