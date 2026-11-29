@@ -9,10 +9,10 @@ import { Data, Effect, Semaphore } from 'effect'
 
 const execFileAsync = promisify(execFile)
 
-const dockerfile = join(import.meta.dir, '..', 'container', 'Dockerfile')
+export const agentContainerDir = join(import.meta.dir, '..', 'container')
 
 // タグを Dockerfile の中身から作るので、Dockerfile を変えると別のイメージになり、既存のタグを作り直さない。
-export const agentImageTag = (dockerfilePath = dockerfile) =>
+export const agentImageTag = (dockerfilePath = join(agentContainerDir, 'Dockerfile')) =>
   `kurumi-agent:${createHash('sha256').update(readFileSync(dockerfilePath)).digest('hex').slice(0, 12)}`
 
 export type TurnSandbox = {

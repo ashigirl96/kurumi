@@ -8,6 +8,7 @@ import { fakeSlack } from '@kurumi/slack-channel/testing'
 import { type CliDeps, runCli } from './cli.ts'
 import { type Keychain, memoryKeychain } from './credentials/keychain.ts'
 import { type Origin, placesOf } from './home.ts'
+import type { Run, System } from './system.ts'
 
 export const tokens = {
   model: 'sk-ant-oat01-model',
@@ -29,6 +30,23 @@ export const failingOn = (keychain: Keychain, method: keyof Keychain, nth = 1): 
   }
 }
 
+type Result = { code: number; stdout: string; stderr: string }
+export type Responder = (r: Run) => Partial<Result> | undefined
+
+export const fakeSystem = (respond: Responder = () => undefined) => {
+  const calls: Run[] = []
+  const system: System = {
+    run: async (r) => {
+      calls.push({ cmd: r.cmd, cwd: r.cwd, env: r.env, inherit: r.inherit })
+      return { code: 0, stdout: '', stderr: '', ...respond(r) }
+    },
+    sleep: async () => {},
+    now: () => 0,
+    bun: '/fake/bun',
+  }
+  return { system, calls }
+}
+
 export const schemaBreaks = ['pending', 'unknown', 'changed'] as const
 
 export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) => {
@@ -47,7 +65,8 @@ export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) =
 
 export const fakeWorktree = '00000000-0000-4000-8000-000000000001'
 
-export const harness = (kind: 'worktree' | 'release' = 'worktree') => {
+export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Responder) => {
+  const sys = fakeSystem(respond)
   const dir = mkdtempSync(join(tmpdir(), 'kurumi-cli-'))
   const places = placesOf(join(dir, 'user'))
   const home = kind === 'release' ? places.productionHome : join(dir, 'home')
@@ -71,6 +90,7 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree') => {
       places,
       homeOverride: home,
       keychain,
+      system: sys.system,
       slackApiBase: slack.apiBase,
       readValues: async () => [...values],
       out: (l) => out.push(l),
@@ -100,6 +120,7 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree') => {
     keychain,
     slack,
     opened,
+    calls: sys.calls,
     run,
     cleanup: () => {
       slack.stop()

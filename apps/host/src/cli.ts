@@ -35,6 +35,7 @@ import {
 } from './instances.ts'
 import { lockSupported, release } from './lock.ts'
 import { createAppUrl } from './slack-app.ts'
+import { type System, realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
 
 export type CliDeps = {
@@ -42,6 +43,7 @@ export type CliDeps = {
   places: Places
   homeOverride: string | undefined
   keychain: Keychain
+  system: System
   slackApiBase: string
   readValues: (prompts: readonly string[]) => Promise<string[]>
   out: (line: string) => void
@@ -318,6 +320,7 @@ if (import.meta.main) {
     await runCli(process.argv.slice(2), {
       ...detectEntry(),
       keychain: bunKeychain,
+      system: realSystem,
       slackApiBase: defaultApiBase,
       readValues,
       out: (line) => console.log(line),
