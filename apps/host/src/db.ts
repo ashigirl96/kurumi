@@ -49,9 +49,14 @@ const takeExclusiveLock = (sql: SqlClient.SqlClient) =>
     ),
   )
 
+// 接続は回収されると閉じて lock を手放すので、呼び出し側が処理を握っていなくても、層が生きている間は参照を残す。
+const heldClients = new Set<SqlClient.SqlClient>()
+
 const startup = (migrations: readonly PackageMigrations[]) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    heldClients.add(sql)
+    yield* Effect.addFinalizer(() => Effect.sync(() => heldClients.delete(sql)))
     yield* takeExclusiveLock(sql)
     yield* sql`PRAGMA synchronous = FULL`
     // 外部キーが切れている間に流す。表の作り直しは、参照する行があると外部キーが有効なままでは失敗する。
