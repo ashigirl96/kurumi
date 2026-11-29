@@ -1,5 +1,5 @@
 import type { InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
-import { type Duration, Effect, type Scope } from 'effect'
+import { Duration, Effect, type Scope } from 'effect'
 import { z } from 'zod'
 
 import { callSlack, defaultApiBase, slackChannelName } from './deliver.ts'
@@ -16,6 +16,8 @@ export type SocketModeOptions = {
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
   readonly log: (entry: SlackLog) => void
   readonly reconnectDelay?: Duration.Input
+  readonly pingInterval?: Duration.Input
+  readonly pongTimeout?: Duration.Input
 }
 
 const Envelope = z.object({
@@ -28,6 +30,7 @@ type Envelope = z.infer<typeof Envelope>
 const MessagePayload = z.object({
   event: z.object({
     type: z.string(),
+    subtype: z.string().optional(),
     bot_id: z.string().optional(),
     user: z.string().optional(),
     text: z.string().optional(),
@@ -48,6 +51,8 @@ type Handled =
   | { readonly kind: 'receive'; readonly input: InboundInput }
 
 const ignore = (reason: string): Handled => ({ kind: 'ignore', reason })
+
+const sentenceSubtypes = new Set(['file_share', 'thread_broadcast'])
 
 const commands = new Set(['/stop', '/new'])
 
@@ -79,7 +84,8 @@ export const toInbound = (envelope: Envelope, userId: string, now = new Date()):
   }
   const parsed = MessagePayload.safeParse(envelope.payload)
   if (!parsed.success || parsed.data.event.type !== 'message') return ignore('unsupported event')
-  const { bot_id, user, text, channel, ts } = parsed.data.event
+  const { subtype, bot_id, user, text, channel, ts } = parsed.data.event
+  if (subtype !== undefined && !sentenceSubtypes.has(subtype)) return ignore('subtype')
   if (bot_id) return ignore('bot')
   if (user !== userId) return ignore('sender')
   if (text === undefined || !channel || !ts) return ignore('no text')
@@ -101,6 +107,8 @@ export const connectSocketMode = (
 ): Effect.Effect<void, never, Scope.Scope> => {
   const apiBase = options.apiBase ?? defaultApiBase
   const delay = options.reconnectDelay ?? '5 seconds'
+  const pingMillis = Duration.toMillis(options.pingInterval ?? '30 seconds')
+  const pongMillis = Duration.toMillis(options.pongTimeout ?? '10 seconds')
 
   const handle = (ws: WebSocket, envelope: Envelope) =>
     Effect.gen(function* () {
@@ -153,7 +161,19 @@ export const connectSocketMode = (
       })
       ws.addEventListener('close', () => resume(Effect.succeed(reason)))
       ws.addEventListener('error', () => ws.close())
-      return Effect.sync(() => ws.close())
+      let pongDeadline: ReturnType<typeof setTimeout> | undefined
+      ws.addEventListener('pong', () => clearTimeout(pongDeadline))
+      const pinger = setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) return
+        ws.ping()
+        clearTimeout(pongDeadline)
+        pongDeadline = setTimeout(() => resume(Effect.succeed('closed')), pongMillis)
+      }, pingMillis)
+      return Effect.sync(() => {
+        clearInterval(pinger)
+        clearTimeout(pongDeadline)
+        ws.close()
+      })
     })
 
   const loop = Effect.gen(function* () {
