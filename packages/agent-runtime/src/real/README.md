@@ -5,7 +5,7 @@
 
 ふだんの `bun run check` では流れない。`KURUMI_REAL_CHECKS=1` のときだけ流れ、それ以外は skip される。
 
-ホストは Docker Desktop for Mac だけを対象にする。確認は arm64 だけで行った。隔離の確認は `docs/isolation-check.md`。
+ホストは Docker Desktop for Mac だけを対象にする。確認は arm64 だけで行った。隔離の確認は `isolation-check.md`。
 
 ## 流し方
 
@@ -78,7 +78,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 2. イメージを作り直す（上の `docker build`）。
 3. 上の「流し方」で本物の確認を流す。落ちたテストが、ずれた依存を指している。
 4. 偽の CLI がずれていないかを見る。`testing/recordings/record.ts` で記録を取り直し（`testing/recordings/README.md`）、`git diff` で形の変化を見て、`testing/fake-cli.ts` とそのテストを合わせる。
-5. 隔離の確認も流し直す（`docs/isolation-check.md`）。
+5. 隔離の確認も流し直す（`isolation-check.md`）。
 
 ## ファイル
 
@@ -89,4 +89,4 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | `kill-host.ts` | ホストを強制終了する筋書きで、別のプロセスとして起こすホスト |
 | `stack.ts` | Credential Gateway、中継、私設 CA を起こして片付ける（`startRealStack`）。確認と試用の script が使う |
 | `try.ts` | 手元で使ってみる script（上の「手元で使ってみる」） |
-| `isolation-check.ts` | 隔離の確認の script（`docs/isolation-check.md`） |
+| `isolation-check.ts` | 隔離の確認の script（`isolation-check.md`） |
