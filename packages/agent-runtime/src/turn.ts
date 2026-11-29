@@ -249,6 +249,7 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   }
 }
 
+// ツールの入力と送った文はエージェントが書けるので、引用すると知らせの中に攻撃者の文が入る。
 const interruptionNotice = (previous: PreviousInterruption) =>
   [
     '[Kurumi からの知らせ] 前のターンは中断され、最後まで終わっていません。',
@@ -319,6 +320,7 @@ const prepare = (
       const required = [last?.promptUuid, last?.lastAssistantUuid].filter(
         (uuid): uuid is string => typeof uuid === 'string',
       )
+      // CLI は利用者の発言の行が壊れた会話記録でも resume を成功扱いにして、空の会話から始める。
       const readable = yield* Effect.promise(() =>
         transcriptHolds(session.configDir, session.claudeSessionId!, required),
       )
@@ -326,6 +328,7 @@ const prepare = (
       // 完了したターンが無ければ失う文脈も無いので、会話記録が無くても新しく始める。
       else if (last !== undefined) return { _tag: 'Interrupted', reason: 'resume_unreadable' }
     }
+    // 会話記録はエージェントが書き換えられ、動き出した直後に止めたツールも残らないので、知らせはホストの記録から作る。
     const previous = yield* findPreviousInterruption(session.id, turnId)
     yield* deps.credentialGateway.register({
       token,
@@ -484,6 +487,7 @@ const executeTurn = (
               : { type: 'lifecycle', uuid: m.command_uuid, state: m.state }
         const next = yield* Ref.updateAndGet(progress, (p) => advance(p, event))
         if (event.type === 'result') {
+          // CLI はモデルの呼び出しを自分で再試行し終えてから is_error を返すので、Kurumi は再試行しない。
           if (m.type === 'result' && m.is_error) {
             yield* Ref.update(progress, (p) => ({ ...p, phase: 'closing' as const }))
             // 照合の後に会話記録が消えると、CLI は resume 先が無いとこの文で知らせる。
@@ -491,6 +495,7 @@ const executeTurn = (
               ? ({ _tag: 'Interrupted', reason: 'resume_unreadable' } satisfies TurnEnd)
               : ({ _tag: 'Failed', terminalReason: m.terminal_reason ?? null } satisfies TurnEnd)
           }
+          // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
           if (event.text !== '') {
             yield* insertOutbound({
               sessionId: session.id,
@@ -536,12 +541,14 @@ const executeTurn = (
                   preset: 'claude_code',
                   ...(deps.instructions === undefined ? {} : { append: deps.instructions }),
                 },
+                // 作業場所と HOME はエージェントが書けるので、そこの hooks や env で次のターンを書き換えさせない。
                 settingSources: [],
                 strictMcpConfig: true,
                 permissionMode: 'bypassPermissions',
                 allowDangerouslySkipPermissions: true,
                 disallowedTools: forbiddenTools,
                 hooks: {
+                  // 既定の onFailure では、関所の記録を書けなくてもツールが動く。
                   PreToolUse: [
                     { hooks: [preToolUse], timeout: hookTimeoutSeconds, onFailure: 'block' },
                   ],
@@ -556,6 +563,7 @@ const executeTurn = (
                 },
                 ...(deps.model === undefined ? {} : { model: deps.model }),
                 ...(resume === undefined ? {} : { resume }),
+                // SDK はホストに残して CLI だけをコンテナで動かすと、許可判定と割り込みを SDK のまま使え、ターンの終わりにコンテナごと消せる。
                 spawnClaudeCodeProcess: (options) => deps.sandbox.spawn(sandboxTurn, options),
               },
             }),

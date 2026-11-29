@@ -116,6 +116,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       instructions: config.instructions,
       notifyOutbound: outbox.notify,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
+      // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
       onApprovalRequest: config.onApprovalRequest,
       approvalTimeout: config.approvalTimeout ?? defaultApprovalTimeout,
@@ -192,6 +193,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           conversation,
           agent: config.agent,
           configDir: join(config.dataDir, 'sessions', id, 'cfg'),
+          // Session ごとに分けると /new のたびに clone し直しになり、エージェントごとにまとめると別の会話のターンが同時に書く。
           workspaceDir: join(conversationDir, 'work'),
           homeDir: join(conversationDir, 'home'),
           status: 'active',

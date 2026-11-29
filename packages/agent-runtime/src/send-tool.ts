@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { TurnId } from './schema.ts'
 import { type AgentRuntimeDb, insertProgress } from './store.ts'
 
+// 上限が無いと、偽造した送るツールの呼び出しがすべて利用者に届く。
 export const progressLimitPerTurn = 20
 
 // 型定義に載っていない欄なので、境目で形を検査して版の食い違いを黙って隠さない。

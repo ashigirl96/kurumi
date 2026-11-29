@@ -81,6 +81,7 @@ const containerEnv = (
     GIT_AUTHOR_EMAIL: config.git.email,
     GIT_COMMITTER_NAME: config.git.name,
     GIT_COMMITTER_EMAIL: config.git.email,
+    // 裏の仕事が残ると、result の後に CLI が自分で次のターンを始める。
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   }

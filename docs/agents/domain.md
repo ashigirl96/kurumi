@@ -4,39 +4,18 @@ engineering 系の skill が codebase を調べるときに、この repo のド
 
 ## 調べる前に読むもの
 
-- ルートの **`GLOSSARY.md`**、または
-- ルートに **`GLOSSARY-MAP.md`** があればそれ。コンテキストごとの `GLOSSARY.md` を指しているので、話題に関係するものをそれぞれ読む。
-- **`docs/adr/`**: これから手を入れる範囲に関わる ADR を読む。複数コンテキストの repo では、コンテキストに限った決定が `src/<context>/docs/adr/` にもあるので見る。
+ルートの **`GLOSSARY.md`** を読む。
 
-これらのファイルが無ければ、**何も言わずに進む**。無いことを指摘せず、前もって作ろうとも言わない。用語や決定が実際に固まったときに、`/domain-modeling` skill（`/grill-with-docs` と `/improve-codebase-architecture` から呼ばれる）が必要に応じて作る。
+この repo は ADR を置かない。決定は、決まった時点ごとに次の場所へ書く。
 
-## ファイルの構成
+- **issue**: grilling の時点の意図。`Implementation Decisions` と `Out of Scope` に書く。実装で決定が変わっても書き直さない。
+- **commit の本文**: 実装の時点で選んだもの、選ばなかったもの、理由、証拠。書くのは、ほかの選び方があった commit だけで、選ぶものが無い commit は題だけにする。squash merge の本文には各 commit の message が入るので、main の履歴に残る。決定を変えたら、新しい commit に新しい決定を書く。やらないと決めたことは、隣のコードを実装した commit に書く。
+- **コードのコメント**: その行を消されないための、自明でない理由を 1 文で書く。
+- **テスト**: 守る振る舞いを確かめる。
 
-単一コンテキストの repo（ほとんどの repo）:
+理由を調べるときは、`/why` で対象の行から commit の本文を読む。issue は当時の意図として読み、今の決定としては扱わない。
 
-```
-/
-├── GLOSSARY.md
-├── docs/adr/
-│   ├── 0001-event-sourced-orders.md
-│   └── 0002-postgres-for-write-model.md
-└── src/
-```
-
-複数コンテキストの repo（ルートに `GLOSSARY-MAP.md` がある）:
-
-```
-/
-├── GLOSSARY-MAP.md
-├── docs/adr/                          ← system 全体の決定
-└── src/
-    ├── ordering/
-    │   ├── GLOSSARY.md
-    │   └── docs/adr/                  ← コンテキストに限った決定
-    └── billing/
-        ├── GLOSSARY.md
-        └── docs/adr/
-```
+`/domain-modeling` などの skill が ADR を作ろうとしても、`docs/adr/` は作らない。決定を上の場所に分けて書く。
 
 ## 用語集の言葉を使う
 
@@ -44,8 +23,6 @@ engineering 系の skill が codebase を調べるときに、この repo のド
 
 必要な概念が用語集にまだ無ければ、それ自体が手がかりになる。プロジェクトが使っていない言葉を作り出している（考え直す）か、本当に抜けている（`/domain-modeling` のために書き留める）かのどちらかである。
 
-## ADR との食い違いを示す
+## 決定との食い違いを示す
 
-出力が既存の ADR と食い違うなら、黙って上書きせずにはっきり示す。
-
-> _ADR-0007（event-sourced orders）と食い違うが、…のため見直す価値がある_
+出力が、commit の本文・コメント・テストに残った決定と食い違うなら、黙って上書きせずにはっきり示す。

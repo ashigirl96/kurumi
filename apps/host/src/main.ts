@@ -41,6 +41,7 @@ const program = Effect.gen(function* () {
   })
 
   const ca = yield* ensureCa(config.paths.ca).pipe(Effect.mapError((e) => failure('ca', e.cause)))
+  // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
   const gateway = yield* startCredentialGateway({
     port: 0,
     ca,

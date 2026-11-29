@@ -58,6 +58,7 @@ const startup = (migrations: readonly PackageMigrations[]) =>
     heldClients.add(sql)
     yield* Effect.addFinalizer(() => Effect.sync(() => heldClients.delete(sql)))
     yield* takeExclusiveLock(sql)
+    // 関所が先に書くツール呼び出しの記録を、電源断で失わないため。
     yield* sql`PRAGMA synchronous = FULL`
     // 外部キーが切れている間に流す。表の作り直しは、参照する行があると外部キーが有効なままでは失敗する。
     const db = yield* Drizzle.makeWithDefaults()
@@ -67,6 +68,7 @@ const startup = (migrations: readonly PackageMigrations[]) =>
     if (rows.length > 0) yield* new ForeignKeyViolations({ rows })
   })
 
+// bun:sqlite と違い、Effect SQL はトランザクションを終わるまで排他で握るので、中で SQL 以外を待つと全部の書き込みが止まる。
 export const dbLayer = (
   filename: string,
   migrations: readonly PackageMigrations[] = packageMigrations,
