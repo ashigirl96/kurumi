@@ -426,6 +426,36 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(h.calls.at(-1)!.cmd.slice(0, 2)).toEqual(['launchctl', 'bootout'])
   })
 
+  test('after a rerun, the hand-restore text names the backup taken before the migrations', async () => {
+    await setup()
+    breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
+    behavior.connects = (instance) => instance === 'prod'
+    expect((await install()).code).toBe(1)
+    const [beforeMigration] = backups()
+    h.clock.ms += 1000
+    const r = await install()
+    expect(r.code).toBe(1)
+    const rerun = backups().find((b) => b !== beforeMigration)!
+    expect(r.err).toContain(`backup: ${join(h.home, 'backups', beforeMigration!)}`)
+    expect(r.err).not.toContain(rerun)
+    expect(r.err).toContain(`previous release: ${join(h.places.releases, previous)}`)
+  })
+
+  test('the run that switches current names its own backup, not one from an earlier rolled-back run', async () => {
+    await setup()
+    behavior.imageFails = true
+    expect((await install()).code).toBe(1)
+    const [rolledBack] = backups()
+    h.clock.ms += 1000
+    behavior.imageFails = false
+    behavior.connects = (instance) => instance === 'prod'
+    const r = await install()
+    expect(r.code).toBe(1)
+    const own = backups().find((b) => b !== rolledBack)!
+    expect(r.err).toContain(`backup: ${join(h.home, 'backups', own)}`)
+    expect(r.err).not.toContain(rolledBack!)
+  })
+
   test('only the old connection line does not count: the log is read after its earlier size', async () => {
     await setup(['prod'])
     const log = join(h.home, 'instances/prod/logs/host.log')
@@ -488,6 +518,16 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(backups()).toContain(forPrevious)
     expect(backups()).not.toContain(unrelated)
     expect(backups().filter((b) => b.endsWith(`-to-${commit}`))).toHaveLength(4)
+  })
+
+  test('many reruns keep the backup taken before the migrations and the newest 3', async () => {
+    await setup()
+    for (let i = 0; i < 8; i++) {
+      h.clock.ms += 1000
+      expect((await install()).code).toBe(0)
+    }
+    expect(backups()).toHaveLength(4)
+    expect(backups().toSorted()[0]).toMatch(/^19700101T000001Z-/)
   })
 
   test('KURUMI_HOME is ignored: the production home is updated and the other home is not touched', async () => {

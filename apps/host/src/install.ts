@@ -11,7 +11,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { removeOldDockerResources, rewriteLedger } from './adopt.ts'
-import { createBackup, pruneBackups, restoreDatabases, restoreLedger } from './backup.ts'
+import {
+  createBackup,
+  firstBackupTo,
+  pruneBackups,
+  restoreDatabases,
+  restoreLedger,
+} from './backup.ts'
 import { UserError } from './credentials/values.ts'
 import { migrateDb } from './db.ts'
 import { exitCodes } from './exit-codes.ts'
@@ -333,7 +339,9 @@ const installLocked = async (
     for (const p of left) deps.err(`left behind: ${p}`)
   }
   const { backup, managed } = applied
-  if (!(await restartHosts(deps, managed, backup, previous))) return 1
+  // 流し直しでは前の実行が DB を移行済みなので、移行の前の DB は最初の backup にある。
+  const restoreFrom = before === commit ? (firstBackupTo(homePath, commit) ?? backup) : backup
+  if (!(await restartHosts(deps, managed, restoreFrom, previous))) return 1
   for (const name of managed) out(`connected ${name}`)
 
   const kept = [commit, ...(previous ? [previous] : [])]

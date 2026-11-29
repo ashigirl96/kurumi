@@ -59,14 +59,27 @@ export const restoreDatabases = (home: string, backup: string) => {
 
 const targetOf = (name: string) => /-to-([0-9a-f]{40})(-\d+)?$/.exec(name)?.[1]
 
-/** 新しい `keep` 個と、`targets` へ入れる前の backup を残す。名前の先頭が UTC の時刻なので、名前の順が新しい順になる。 */
+// 名前の先頭が UTC の時刻なので、名前の順が古い順になる。
+const sortedNames = (home: string) =>
+  existsSync(backupsOf(home)) ? readdirSync(backupsOf(home)).toSorted() : []
+
+const oldestTo = (names: readonly string[], commit: string) =>
+  names.find((name) => targetOf(name) === commit)
+
+/** `commit` へ入れる最初の backup。流し直しの backup と違い、その commit のマイグレーションの前の DB を持つ。 */
+export const firstBackupTo = (home: string, commit: string) => {
+  const name = oldestTo(sortedNames(home), commit)
+  return name === undefined ? undefined : join(backupsOf(home), name)
+}
+
+/** 新しい `keep` 個と、`targets` のそれぞれへ入れる最初の backup を残す。 */
 export const pruneBackups = (home: string, targets: readonly string[], keep = 3) => {
-  if (!existsSync(backupsOf(home))) return []
-  const removed = readdirSync(backupsOf(home))
-    .toSorted()
-    .toReversed()
-    .slice(keep)
-    .filter((name) => !targets.includes(targetOf(name) ?? ''))
+  const names = sortedNames(home)
+  const kept = new Set([
+    ...names.slice(-keep),
+    ...targets.flatMap((target) => oldestTo(names, target) ?? []),
+  ])
+  const removed = names.filter((name) => !kept.has(name))
   for (const name of removed) rmSync(join(backupsOf(home), name), { recursive: true, force: true })
   return removed
 }
