@@ -150,6 +150,9 @@ const startTurn = (instance: string) =>
     ),
   )
 
+const signals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const
+const listeners = () => signals.map((s) => process.listenerCount(s))
+
 const endTurns = (instance: string) => {
   const db = new Database(instanceDbPath(h.home, instance))
   db.run("UPDATE turns SET state = 'completed'")
@@ -239,17 +242,31 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(normalized(endState())).toEqual(clean)
   })
 
-  test('signals during the update are reported and do not stop it', async () => {
+  test('signals after the hosts were stopped are reported and do not stop it', async () => {
     await setup()
-    const before = ['SIGINT', 'SIGHUP', 'SIGTERM'].map((s) => process.listenerCount(s))
+    const before = listeners()
     behavior.docker = ({ cmd }) => {
-      if (cmd[1] === 'image') for (const s of ['SIGINT', 'SIGHUP', 'SIGTERM']) process.emit(s)
+      if (cmd[1] === 'image') for (const s of signals) process.emit(s)
       return undefined
     }
     const r = await install()
     expect(r.code).toBe(0)
     expect(r.err).toContain('the update will finish or roll back')
-    expect(['SIGINT', 'SIGHUP', 'SIGTERM'].map((s) => process.listenerCount(s))).toEqual(before)
+    expect(listeners()).toEqual(before)
+  })
+
+  test('signals during the turn wait are not held, so Ctrl-C still ends the run before anything changes', async () => {
+    await setup()
+    const before = listeners()
+    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
+    await startTurn('prod')
+    const during: number[][] = []
+    h.clock.onSleep = () => {
+      during.push(listeners())
+      endTurns('prod')
+    }
+    expect((await install()).code).toBe(0)
+    expect(during[0]).toEqual(before)
   })
 
   test('a release that does not start (exit other than 11) changes nothing', async () => {

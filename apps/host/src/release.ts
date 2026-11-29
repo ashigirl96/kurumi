@@ -209,6 +209,15 @@ export const installArgv = (commit: string, flags: InstallFlags) => [
   ...(flags.adopt ? ['--adopt'] : []),
 ]
 
+const heldSignals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const
+
+export const holdSignals = (onSignal: () => void) => {
+  for (const s of heldSignals) process.on(s, onSignal)
+  return () => {
+    for (const s of heldSignals) process.off(s, onSignal)
+  }
+}
+
 /** 新しい release の CLI に入れる部分を任せ、その終了コードを返す。 */
 export const update = async (
   system: System,
@@ -219,15 +228,21 @@ export const update = async (
   const source = await sourceOf(system, origin)
   const commit = await resolveCommit(system, source, options.rev)
   const dir = await ensureRelease(system, places, source, commit)
-  const { code } = await system.run({
-    cmd: [
-      join(dir, 'bun'),
-      '--no-env-file',
-      join(dir, 'apps/host/src/cli.ts'),
-      ...installArgv(commit, options.flags),
-    ],
-    env: { KURUMI_USER_HOME: places.userHome, KURUMI_HOME: undefined },
-    inherit: true,
-  })
-  return code
+  // 端末のシグナルは子にも届く。親が先に終わると、子が動いたままシェルに戻り、終了コードも失われる。
+  const unhold = holdSignals(() => {})
+  try {
+    const { code } = await system.run({
+      cmd: [
+        join(dir, 'bun'),
+        '--no-env-file',
+        join(dir, 'apps/host/src/cli.ts'),
+        ...installArgv(commit, options.flags),
+      ],
+      env: { KURUMI_USER_HOME: places.userHome, KURUMI_HOME: undefined },
+      inherit: true,
+    })
+    return code
+  } finally {
+    unhold()
+  }
 }

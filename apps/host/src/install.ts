@@ -32,6 +32,7 @@ import { imageRecordPath, instanceDbPath, instanceNames } from './paths.ts'
 import {
   type InstallFlags,
   currentCommit,
+  holdSignals,
   previousCommit,
   pruneReleases,
   switchCurrent,
@@ -217,6 +218,7 @@ const applyUnderLock = async (
   flags: InstallFlags,
   progress: Step[],
   previous: string | undefined,
+  hold: () => void,
 ) => {
   const { system, origin, places, homePath, out } = deps
   const instances = instanceNames(homePath)
@@ -245,6 +247,7 @@ const applyUnderLock = async (
       )
   }
 
+  hold()
   if (isUnrecorded(homePath)) {
     openHome(homePath, origin, places, 'adopt')
     progress.push({ kind: 'recorded' })
@@ -285,13 +288,12 @@ const applyUnderLock = async (
   return { backup, managed }
 }
 
-const holdSignals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const
-
 const installLocked = async (
   deps: InstallDeps,
   commit: string,
   flags: InstallFlags,
   lock: number,
+  hold: () => void,
 ) => {
   const { system, places, homePath, out } = deps
   const progress: Step[] = []
@@ -299,7 +301,7 @@ const installLocked = async (
   const previous = before === commit ? previousCommit(places) : before
   let applied: Awaited<ReturnType<typeof applyUnderLock>>
   try {
-    applied = await applyUnderLock(deps, commit, flags, progress, previous)
+    applied = await applyUnderLock(deps, commit, flags, progress, previous, hold)
   } catch (e) {
     const { rolledBack, problems } = await rollback(deps, progress)
     release(lock)
@@ -351,11 +353,14 @@ export const installRelease = async (
   const lock = takeUpdateLock(homePath)
   if (lock === undefined)
     throw new UserError('a CLI command is changing the home; run the update again when it ends')
-  const onSignal = () => deps.err('the update will finish or roll back; wait for it to end')
-  for (const s of holdSignals) process.on(s, onSignal)
+  // 状態を変え始めるまでは、シグナルで止まれば錠は OS が手放し、何も変わっていない。
+  let unhold: (() => void) | undefined
+  const hold = () => {
+    unhold = holdSignals(() => deps.err('the update will finish or roll back; wait for it to end'))
+  }
   try {
-    return await installLocked(deps, commit, flags, lock)
+    return await installLocked(deps, commit, flags, lock, hold)
   } finally {
-    for (const s of holdSignals) process.off(s, onSignal)
+    unhold?.()
   }
 }

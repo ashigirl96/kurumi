@@ -171,7 +171,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 
 新しい Release には、`kurumi update` を動かしている `bun` を写す。入っている CLI から流すと、今の Release の Bun の版を引き継ぐ。Bun の版を上げるときは、新しい `bun` で clone から `bun run kurumi update` を流す。
 
-同じ commit で流し直しても、同じ状態になる。途中で止まったとき（端末を閉じた、プロセスが落ちた）は、同じコマンドを流し直す。流し直しは、前の実行が止めたままの Host も起動し直す。入れる部分は、`update.lock` を取ってから 11 を終えるまで SIGINT・SIGHUP・SIGTERM で止まらず、最後まで進むか前の状態に戻す。
+同じ commit で流し直しても、同じ状態になる。途中で止まったとき（端末を閉じた、プロセスが落ちた）は、同じコマンドを流し直す。流し直しは、前の実行が止めたままの Host も起動し直す。入れる部分は、ターンを待ち終えて（4）から 12 を終えるまで SIGINT・SIGHUP・SIGTERM で止まらず、最後まで進むか前の状態に戻す。それより前に Ctrl-C を押すと、何も変えずに止まる。`kurumi update` も、入れる部分が終わるまでこの 3 つで止まらず、その終了コードで終わる。
 
 ### 更新の手順の中身
 
@@ -200,7 +200,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 
 ### 失敗したとき
 
-- 1 から 4 で止まると、何も変わらない。ターンが 15 分で終わらなかったときは、後で流し直すか、`--now` を付ける。
+- 1 から 4 で止まると、何も変わらない。Ctrl-C で止めたときも同じである。ターンが 15 分で終わらなかったときは、後で流し直すか、`--now` を付ける。
 - 5 から 9 で失敗すると、自動で前の状態に戻す。backup から DB と台帳を書き戻し、plist のある Instance の Host を登録し直す。`current` は前の Release のままである。出力の `the state before the update is back` が戻ったことを示し、戻せなかったものは `could not undo:` の行に出る。
 - 11 で接続しない Host があると、自動では戻さない。接続しなかった Host を `launchctl bootout` で止め、Instance の名前・理由・ログの場所・直前の Release・backup の場所・手で戻す手順を出して、終了コード 1 で終わる。接続した Host はそのまま動く。古い Release と backup は消さない。
 

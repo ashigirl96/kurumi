@@ -103,6 +103,24 @@ describe('update (building a release)', () => {
     expect(handoff!.inherit).toBe(true)
   })
 
+  test('holds Ctrl-C, SIGHUP and SIGTERM while the installer runs, and returns its code', async () => {
+    const signals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const
+    const listeners = () => signals.map((s) => process.listenerCount(s))
+    const before = listeners()
+    let during: number[] = []
+    const base = scripted()
+    h = harness('worktree', ({ cmd }) => {
+      if (cmd[3] !== '__install') return base({ cmd })
+      during = listeners()
+      for (const s of signals) process.emit(s)
+      return { code: 130 }
+    })
+    const r = await h.run(['update'])
+    expect(r.code).toBe(130)
+    expect(during.map((n, i) => n - before[i]!)).toEqual([1, 1, 1])
+    expect(listeners()).toEqual(before)
+  })
+
   test('a second run with the same commit reuses the release and hands off again', async () => {
     h = harness('worktree', scripted())
     await h.run(['update'])
