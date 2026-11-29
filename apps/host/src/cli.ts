@@ -382,7 +382,7 @@ if (import.meta.main) {
       ...detectEntry(),
       keychain: bunKeychain,
       system: realSystem,
-      slackApiBase: defaultApiBase,
+      slackApiBase: process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase,
       readValues,
       out: (line) => console.log(line),
       err: (line) => console.error(line),
