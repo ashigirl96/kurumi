@@ -19,5 +19,5 @@ tar -C /src --exclude=node_modules --exclude=.git -cf - . | tar -C /work -xf -
 cd /work
 git init -q && git add -A
 bun install --frozen-lockfile
-bun run check
+exec bun run check
 '
