@@ -12,6 +12,7 @@ import { Cause, Effect, Exit, Fiber } from 'effect'
 
 import { bunKeychain } from './credentials/keychain.ts'
 import { dbLayer } from './db.ts'
+import { dockerNames } from './docker-names.ts'
 import { exitOnFailure, failure } from './exit-codes.ts'
 import { detectEntry, homePathOf } from './home.ts'
 import { agentDir, instanceDbPath } from './paths.ts'
@@ -26,7 +27,6 @@ if (instance === undefined) {
 
 const { origin, places, homeOverride } = detectEntry()
 const homePath = homePathOf(origin, places, homeOverride)
-const relayName = `kurumi-relay-${instance}`
 const relayPort = 3128
 
 const logLine = (entry: object) =>
@@ -40,6 +40,7 @@ const program = Effect.gen(function* () {
     instance,
     keychain: bunKeychain,
   })
+  const names = dockerNames(home.id, instance)
   const caDir = join(dir, 'ca')
   yield* preflight(caDir)
 
@@ -54,15 +55,15 @@ const program = Effect.gen(function* () {
   const user = `${process.getuid!()}:${process.getgid!()}`
   const startThisRelay = startRelay({
     image: agentImage,
-    name: relayName,
+    name: names.relay,
     port: relayPort,
     gatewayPort: gateway.port,
-    label: `kurumi.relay=${instance}`,
+    label: names.relayLabel,
     user,
   })
   yield* Effect.acquireRelease(
     startThisRelay.pipe(Effect.mapError((e) => failure('relay', e.cause))),
-    () => stopRelay(relayName).pipe(Effect.ignore),
+    () => stopRelay(names.relay).pipe(Effect.ignore),
   )
 
   const runtimeLayer = Runtime.layer({
@@ -72,12 +73,12 @@ const program = Effect.gen(function* () {
     model: settings.model,
     sandbox: dockerSandbox({
       image: agentImage,
-      relay: { name: relayName, port: relayPort, start: startThisRelay },
+      relay: { name: names.relay, port: relayPort, start: startThisRelay },
       caBundlePath: ca.bundlePath,
       git: settings.git,
       user,
       // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
-      label: `kurumi.agent=${instance}`,
+      label: names.agentLabel,
     }),
     channels: { slack: makeSlackDeliver({ botToken: values.slack.botToken }) },
     onApprovalRequest: () => Effect.void,

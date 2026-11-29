@@ -170,7 +170,7 @@ export const startupHead = ({
     })
 
     // 目印は台帳の記録から作り、Slack には問い合わせない。
-    const slackLock = slackLockPath(home, records.slack.teamId, records.slack.botId)
+    const slackLock = slackLockPath(places.locks, records.slack.teamId, records.slack.botId)
     const slackFd = yield* Effect.try({
       try: () => {
         mkdirSync(dirname(slackLock), { recursive: true })

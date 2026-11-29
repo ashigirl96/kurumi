@@ -214,6 +214,40 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(first.killed).toBe(false)
   })
 
+  test('two Kurumi Homes of one user cannot run the same Slack app at once', async () => {
+    await setupBase()
+    await createInstance('prod')
+    const other = { origin: h.otherWorktree(), homeOverride: join(h.dir, 'home2') }
+    const run = (argv: string[], values: string[] = []) => h.run(argv, values, other)
+    await run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
+    await run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+    h.slack.identity.botId = 'B1'
+    await run(['credential', 'add', 'app-a', '--kind', 'slack'], [tokens.app, tokens.bot])
+    await run(['instance', 'create', 'dev'])
+    await run([
+      'agent',
+      'set',
+      'dev',
+      '--git-name',
+      'K',
+      '--git-email',
+      'k@example.com',
+      '--model-credential',
+      'claude',
+      '--github-credential',
+      'gh',
+    ])
+    await run(['slack', 'connect', 'dev', '--app', 'app-a', '--user', 'U1'])
+    const first = start('prod')
+    await ready(first)
+    const second = start('dev', {
+      config: { origin: other.origin, places: h.places, homePath: other.homeOverride },
+    })
+    expect(await second.exited).toBe(exitCodes.slackApp)
+    expect(await stderrOf(second)).toContain('app-a')
+    expect(first.killed).toBe(false)
+  })
+
   test('an instance can be started again right after kill -9', async () => {
     await setupBase()
     await createInstance('prod')

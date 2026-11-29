@@ -14,8 +14,8 @@ export const hostLockPath = (home: string, instance: string) =>
 export const instanceDbPath = (home: string, instance: string) =>
   join(instanceDir(home, instance), 'kurumi.db')
 
-export const slackLockPath = (home: string, teamId: string, botId: string) =>
-  join(home, 'locks', `slack-${teamId}-${botId}.lock`)
+export const slackLockPath = (locks: string, teamId: string, botId: string) =>
+  join(locks, `slack-${teamId}-${botId}.lock`)
 
 export const instanceNames = (home: string) => {
   const dir = join(home, 'instances')
