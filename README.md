@@ -3,11 +3,11 @@
 ```mermaid
 flowchart TD
     Slack["Slack<br/>DM, channels"]
-    Keychain["Keychain, 1Password<br/>real credentials"]
+    Keychain["Keychain<br/>real credentials"]
 
     subgraph Host["Host Application"]
         Channel["Slack Channel<br/>receive, send, sender check"]
-        Secrets["Config and secrets"]
+        Secrets["Instance settings and credentials"]
         Runtime["Agent Runtime<br/>Claude Agent SDK, turns, persistence, recovery"]
         Gateway["Credential Gateway<br/>credential injection"]
     end

@@ -2,32 +2,47 @@
 
 Kurumi の Host Application。Mac の上で常駐し、Slack から届いた文をエージェントに渡す。ここでは、常駐させるまでの準備と運用の手順を書く。
 
-## 1. Slack の app を作る
+1 つのホストは 1 つの Instance（インスタンス）として動く。本番も開発も同じ扱いで、別々の Instance なら同時にいくつも動かせる。用語は [`GLOSSARY.md`](../../GLOSSARY.md) にある。
 
-[`packages/slack-channel/README.md`](../../packages/slack-channel/README.md) の手順で app を作り、app-level のトークン（`xapp-`）と bot のトークン（`xoxb-`）を控える。
+`kurumi` の CLI は、リポジトリの root から `bun run kurumi <command>` で流す。`KURUMI_HOME` を設定すると、`~/.kurumi` の代わりにそのディレクトリを使う。
 
-## 2. 1Password に秘密を置く
+## 1. 資格情報を登録する
 
-1. Kurumi 専用の保管庫を作る。ほかの保管庫の項目は入れない。
-2. 保管庫の読み取りだけを持つ Service Account を作り、トークンを控える。
-3. 保管庫に次の 4 つの項目を作り、それぞれの `op://` の参照を控える。
-   - モデルのトークン（Claude Code のトークン）
-   - GitHub の PAT
-   - Slack の app-level のトークン
-   - Slack の bot のトークン
-4. GitHub の PAT は Kurumi 専用の Fine-grained PAT にする。対象は検証用などの非公開リポジトリだけに絞り、権限は `Contents`（読み書き）、`Pull requests`（読み書き）、`Issues`（読み書き）、`Metadata`（読み取り）だけにする。`Workflows` と `Secrets` は付けない。
-
-## 3. 鍵束に Service Account のトークンを登録する
-
-`security add-generic-password -w` を端末から使うと、値が 128 バイトで切れる。`security -i` に標準入力から渡す。
+Credential（資格情報）は、名前と種類のひと組である。種類は `model`（Claude Code のトークン）、`github`（GitHub の PAT）、`slack`（app-level のトークンと bot のトークンの組）の 3 つ。名前・種類・登録日・期限は台帳 `~/.kurumi/credentials.json` に、値は macOS のログイン鍵束（service `kurumi`）に置く。台帳に値は入らない。
 
 ```sh
-printf 'add-generic-password -U -s kurumi -a op-service-account -w %s\n' "$(pbpaste)" | security -i
+bun run kurumi credential add claude --kind model --expires 2027-01-31
+bun run kurumi credential add gh --kind github --expires 2027-02-26
+bun run kurumi credential list
 ```
 
-登録後、`security find-generic-password -s kurumi -a op-service-account -w | wc -c` が 128 より大きいことを確かめる。128 以下なら切れている。起動時にも 128 文字以下は切れた値とみなして止まる。
+値は端末では画面に出ない入力で尋ねる。端末でなければ、標準入力の行から読む（Slack は app-level のトークン、bot のトークンの順に 2 行）。値の頭は、model が `sk-ant-oat`、github が `github_pat_`、Slack の app-level が `xapp-`、bot が `xoxb-` でなければ拒む。
 
-## 4. イメージを build する
+- `credential list` は、名前・種類・登録日・更新日・期限・状態を出す。状態は、鍵束に値があれば `ok`、無ければ `missing`。値は出さない。
+- `credential replace <name>` は、値を作り直したときに使う。`credential remove <name>` は、どの Instance にも割り当てていない資格情報を消す。
+- GitHub の PAT は Kurumi 専用の Fine-grained PAT にする。対象は検証用などの非公開リポジトリだけに絞り、権限は `Contents`（読み書き）、`Pull requests`（読み書き）、`Issues`（読み書き）、`Metadata`（読み取り）だけにする。`Workflows` と `Secrets` は付けない。
+- Slack の資格情報は、登録のときに `auth.test`（bot のトークン）と `apps.connections.open`（app-level のトークン）を呼んで確かめ、app の目印（team_id と bot_id）を台帳に書く。返った接続の URL には繋がない。同じ app は 2 つの名前で登録できない。
+
+## 2. Slack の app を作る
+
+```sh
+bun run kurumi slack create-app --name "Kurumi"
+```
+
+Slack の作成の画面が、Kurumi の設定（Socket Mode、bot の権限、イベント、スラッシュコマンド `/stop` と `/new`、App Home の Messages Tab）を埋めた状態でブラウザに開く。開く URL は標準出力にも出る。設定の中身は `src/slack-app.ts` の `slackManifest` にある。
+
+1. 画面の内容を確かめて app を作り、`Install to Workspace` で導入する。
+2. `OAuth & Permissions` の `Bot User OAuth Token`（`xoxb-`）を控える。
+3. `Basic Information` の `App-Level Tokens` で、`connections:write` の権限を付けたトークン（`xapp-`）を発行して控える。
+4. 2 つの値を、`slack` の資格情報として登録する。
+
+```sh
+bun run kurumi credential add slack-prod --kind slack
+```
+
+Slack の Free プランで作れる app は 10 個までである。開発用の app は 1 つ作って使い回し、同時に動かす Instance に 1 つずつ割り当てる。同じ app に Socket Mode の接続が 2 つあると、Slack は届いたメッセージを振り分けるので、本番が受けるはずのメッセージが別の Instance に消える。そのため、同じ app を割り当てた 2 つ目の Instance は終了コード 15 で止まる。
+
+## 3. イメージを build する
 
 ```sh
 docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
@@ -35,61 +50,60 @@ docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 
 タグは `packages/agent-runtime/src/sandbox.ts` の `agentImage` で決まる。ホストは起動時にこのタグのイメージがあるかを確かめる。
 
-## 5. `~/.kurumi/config.json` を書く
+## 4. Instance を作る
 
-`KURUMI_HOME` を設定すると、`~/.kurumi` の代わりにそのディレクトリを使う。`agent.instructionsPath` は、相対 path なら `~/.kurumi` からの相対で読む。ファイルは起動時に読み、システムプロンプトの末尾に足す。
-
-```json
-{
-  "agent": { "name": "kurumi", "instructionsPath": "agents/kurumi.md" },
-  "slackUserId": "U0123456789",
-  "secrets": {
-    "modelToken": "op://<保管庫の id>/<項目の id>/claude-code-token",
-    "githubPat": "op://<保管庫の id>/<項目の id>/token",
-    "slackAppToken": "op://<保管庫の id>/<項目の id>/socket-mode-xapp-token",
-    "slackBotToken": "op://<保管庫の id>/<項目の id>/bot-xoxb-token"
-  },
-  "git": { "name": "Kurumi", "email": "<コミットに使うメールアドレス>" },
-  "model": "省略できる。モデル名"
-}
-```
-
-DB、作業場所、私設 CA、ログは、すべて `~/.kurumi` の下に置く。
-
-本番を動かしたまま開発用の Kurumi を起こすときは、`KURUMI_HOME` を別のフォルダにし、そこに `config.json` を置く。コンテナの名札と中継の名前は `KURUMI_HOME` ごとに分かれるので、起動時の掃除はほかの Kurumi のターンを消さない。Slack の app は開発用に別に作り、その 2 つのトークンを開発用の `config.json` に書く。同じ app のトークンを使うと、Slack は届いたメッセージを本番と開発の接続に振り分ける。
+Instance の名前は、小文字・数字・単一のハイフンで書く（例 `prod`、`dev`）。
 
 ```sh
-KURUMI_HOME=~/.kurumi-dev bun apps/host/src/main.ts
+bun run kurumi instance create prod
+bun run kurumi agent set prod \
+  --model <モデル名> \
+  --git-name Kurumi --git-email <コミットに使うメールアドレス> \
+  --model-credential claude --github-credential gh
+bun run kurumi slack connect prod --app slack-prod --user <Slack の利用者の id>
+bun run kurumi instance show prod
 ```
 
-| 内容 | path |
-| --- | --- |
-| DB | `~/.kurumi/kurumi.db` |
-| 作業場所 | `~/.kurumi/data/` |
-| 私設 CA | `~/.kurumi/ca/` |
-| ログ | `~/.kurumi/logs/` |
+- `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent `kurumi` の置き場所を作る。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・指示のファイルを写す（Slack の接続・作業場所・Session は写さない）。
+- Agent の指示は `instances/prod/agents/kurumi/instructions.md` に書く。起動時に読み、システムプロンプトの末尾に足す。
+- 割り当てられるのは、台帳にある名前で、種類が合う資格情報だけである。
+- `instance list` は Instance の名前と `running`・`stopped` を出す。`instance remove <name>` は、止まっている Instance の置き場所を消す。
 
-## 6. LaunchAgent を入れる
+## 5. 起動する
 
 ```sh
-sh apps/host/scripts/install-launch-agent.sh
+bun apps/host/src/main.ts --instance prod
 ```
 
-導入時に解決した `bun` の絶対 path で `apps/host/src/main.ts` を起動する plist を `~/Library/LaunchAgents/dev.kurumi.host.plist` に書き、`launchctl bootstrap` で登録する。ログイン時に起動し、終了したら再起動する。停止は launchd の既定（SIGTERM を送り、20 秒で SIGKILL）に任せる。
-
-外すときは次を流す。
+常駐させるときは LaunchAgent を入れる。
 
 ```sh
-sh apps/host/scripts/uninstall-launch-agent.sh
+sh apps/host/scripts/install-launch-agent.sh prod
+```
+
+導入時に解決した `bun` の絶対 path で `apps/host/src/main.ts --instance prod` を起動する plist を `~/Library/LaunchAgents/dev.kurumi.host.prod.plist` に書き、`launchctl bootstrap` で登録する。ログイン時に起動し、終了したら再起動する。停止は launchd の既定（SIGTERM を送り、20 秒で SIGKILL）に任せる。外すときは次を流す。
+
+```sh
+sh apps/host/scripts/uninstall-launch-agent.sh prod
 ```
 
 ## 起動の順序
 
-DB の排他の lock、設定、鍵束、1Password、Docker、イメージ、私設 CA の順に確認し、通ったらゲートウェイ、中継、Runtime（掃除と復旧を含む）、Slack の受信を起こす。SIGTERM と SIGINT では、実行中のターンを閉じ、コンテナと中継を片付けて 0 で止まる。1Password を読めないときは、イメージが無くても 15 で止まる。
+1. macOS であることと、Instance の名前の規則
+2. `instances/<instance>/host.lock`（置き場所が無ければ 11、ほかのホストが持っていれば 10）
+3. Instance の DB
+4. Instance と Agent の設定
+5. 台帳（割り当てた資格情報が無い、種類が合わない）
+6. `locks/slack-<team_id>-<bot_id>.lock`（Slack の app が別の Instance に使われていれば 15）
+7. 鍵束から 3 つの値（model、github、slack）を並列に読む。それぞれ 5 秒で打ち切る
+8. Docker、イメージ、私設 CA
+9. ゲートウェイ、中継、Runtime（掃除と復旧を含む）、Slack の受信
+
+ロックの fd は閉じずにホストが持ち続け、プロセスが終わればカーネルが手放す。`kill -9` の直後でも、同じ Instance や同じ Slack の app をすぐに起こせる。SIGTERM と SIGINT では、実行中のターンを閉じ、コンテナと中継を片付けて 0 で止まる。
 
 ## ログ
 
-`~/.kurumi/logs/host.log`（標準出力と標準エラーの両方）を読む。起動前の確認に落ちると、何が欠けたかが 1 行で出る。
+`~/.kurumi/instances/<instance>/logs/host.log`（標準出力と標準エラーの両方）を読む。起動前の確認に落ちると、何が欠けたかが 1 行で出る。
 
 ## 終了コード
 
@@ -97,13 +111,51 @@ DB の排他の lock、設定、鍵束、1Password、Docker、イメージ、私
 
 | コード | 意味 |
 | --- | --- |
-| 10 | 別の Kurumi が DB の排他の lock を持っている |
-| 11 | `config.json` か指示のファイルを読めない、または中身が不正 |
+| 10 | 同じ Instance の別のホストが `host.lock` を持っている |
+| 11 | Instance がない、Instance か Agent の設定が足りないか不正（Agent が 0 か 2 つ以上、モデルか git の名前かメールが無い、モデルか GitHub の割り当てが無い、Slack の接続が無い）、指示のファイルを読めない、macOS ではない |
 | 12 | Docker が動いていない |
 | 13 | `agentImage` のイメージがない |
-| 14 | 鍵束から Service Account のトークンを読めない、または切れている |
-| 15 | 1Password の項目を読めない |
+| 14 | 割り当てた資格情報が台帳に無い、種類が合わない、または鍵束から値を読めない（値が無い、5 秒で返らない）。資格情報の名前を出す |
+| 15 | 割り当てた Slack の app を、別の Instance が使っている。資格情報の名前を出す |
 | 16 | 私設 CA を用意できない |
 | 17 | 中継を確認できない |
 
 コードの表は `src/exit-codes.ts` の `exitCodes` にある。
+
+## 置き場所
+
+| 内容 | path |
+| --- | --- |
+| 台帳 | `~/.kurumi/credentials.json` |
+| Slack の app のロック | `~/.kurumi/locks/slack-<team_id>-<bot_id>.lock` |
+| ホストのロック | `~/.kurumi/instances/<instance>/host.lock` |
+| DB | `~/.kurumi/instances/<instance>/kurumi.db` |
+| 私設 CA | `~/.kurumi/instances/<instance>/ca/` |
+| ログ | `~/.kurumi/instances/<instance>/logs/` |
+| 指示のファイル | `~/.kurumi/instances/<instance>/agents/<agent>/instructions.md` |
+| 作業場所 | `~/.kurumi/instances/<instance>/agents/<agent>/workspaces/` |
+| Session のファイル | `~/.kurumi/instances/<instance>/agents/<agent>/sessions/<id>/cfg` |
+
+## 移行の手順
+
+`config.json` と 1Password で動いていた本番を、Instance `prod` に移す。
+
+1. 本番を止める。`sh apps/host/scripts/uninstall-launch-agent.sh`（旧版の label `dev.kurumi.host` を外す。旧版の script が残っていなければ、`launchctl bootout gui/$(id -u)/dev.kurumi.host` と `~/Library/LaunchAgents/dev.kurumi.host.plist` の削除で外す）。
+2. `bun run kurumi instance create prod` で置き場所を作り、できた `kurumi.db` と `kurumi.db-wal`・`kurumi.db-shm` を消して、旧い DB・私設 CA・ログを `~/.kurumi/instances/prod/` に移す（`kurumi.db`、`ca/`、`logs/`）。DB は、次に開くときに表が新しい形へ移り、`agent set` が Agent `kurumi` の行を足す。
+3. `~/.kurumi/data/workspaces/kurumi/` を `~/.kurumi/instances/prod/agents/kurumi/workspaces/` に移す。`~/.kurumi/data/sessions/` は移さずに捨ててよい。
+4. 指示のファイル（旧 `config.json` の `agent.instructionsPath`）を `~/.kurumi/instances/prod/agents/kurumi/instructions.md` に移す。
+5. CLI で資格情報を登録し、割り当てる（上の「1.」と「4.」）。Slack の app は、これまでの app の 2 つの値を `slack` の資格情報として登録すれば、そのまま使える。モデル名と git の名前・メールアドレスは旧 `config.json` の値を `agent set` に渡す。
+6. `sh apps/host/scripts/install-launch-agent.sh prod` で LaunchAgent を入れ直す。
+7. 新しい本番が 1 日動いてから、1Password の保管庫と Service Account を消す。
+
+`~/.kurumi/config.json` と鍵束の `kurumi/op-service-account` は、7 の後に消してよい。
+
+## 本物での確認の手順
+
+試験は偽の Slack と偽の鍵束で動くので、次は本物でしか確かめられない。`kurumi-sandbox` のような検証用の非公開リポジトリを使う。
+
+1. 資格情報の登録と一覧: `credential add` で 3 種類を登録し、`credential list` が `ok` を出すこと。鍵束アクセスの許可の画面が出たら許可する。
+2. 本番の Instance の起動と 1 往復: `prod` を起動し、Slack の DM に文を送って返事が届くこと。ログに `startup check failed` が出ていないこと。
+3. 開発の Instance を並べて起動: 別の Slack の app を `slack` の資格情報として登録し、`dev` を作って割り当て、`prod` を動かしたまま起動する。`dev` の app に DM を送って、`dev` だけが返事をし、`prod` のターンが消えないこと。
+4. 同じ Slack の app を 2 つの Instance に割り当てる: `dev` の接続を `prod` と同じ app にして起動し、終了コード 15 で止まり、`prod` が受信を続けること。
+5. `kill -9` からの再起動: `prod` のホストの process を `kill -9` し、すぐに同じ Instance を起動できること。
