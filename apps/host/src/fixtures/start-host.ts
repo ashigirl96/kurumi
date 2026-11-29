@@ -23,7 +23,7 @@ const keychain: Keychain = {
 setInterval(() => Bun.gc(true), 50)
 
 const program = Effect.gen(function* () {
-  const { home } = yield* startupHead({
+  const { home, image } = yield* startupHead({
     origin,
     places,
     homePath,
@@ -32,7 +32,7 @@ const program = Effect.gen(function* () {
     keychainTimeoutMs: Number(timeoutMs),
   })
   yield* Effect.gen(function* () {
-    console.log('ready')
+    console.log(`ready ${image}`)
     yield* Effect.never
   }).pipe(Effect.provide(dbLayer(instanceDbPath(home.path, instance), 'check')))
 }).pipe(Effect.catchTags({ StartupFailure: exitOnFailure }))

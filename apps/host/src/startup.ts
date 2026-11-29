@@ -10,6 +10,7 @@ import { type SlackValue, slackValue } from './credentials/values.ts'
 import { dbLayer } from './db.ts'
 import { failure } from './exit-codes.ts'
 import { type Origin, type Places, openHome } from './home.ts'
+import { hostImage } from './image.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
 import {
@@ -156,6 +157,10 @@ export const startupHead = ({
       yield* failure('lock', 'an update is running; start the host after it has finished')
     const dir = instanceDir(home, instance)
     if (!existsSync(dir)) yield* failure('config', `no instance named ${instance}`)
+    const image = yield* Effect.try({
+      try: () => hostImage(origin, home),
+      catch: (e) => failure('image', e),
+    })
     const hostLock = yield* Effect.try({
       try: () => {
         const fd = tryLock(hostLockPath(home, instance))
@@ -221,5 +226,6 @@ export const startupHead = ({
       values: { modelToken, githubPat, slack } satisfies HostValues,
       dir,
       home: kurumiHome,
+      image,
     }
   })

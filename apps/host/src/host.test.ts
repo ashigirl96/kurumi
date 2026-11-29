@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
+
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { exitCodes } from './exit-codes.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
@@ -193,6 +195,14 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe('worktree')
   })
 
+  test('a development host runs the image of its own Dockerfile hash', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const child = start('dev')
+    const { value } = await child.stdout.getReader().read()
+    expect(new TextDecoder().decode(value).trim()).toBe(`ready ${agentImageTag()}`)
+  })
+
   test('a second host on the same instance exits with the lock code and the first keeps running', async () => {
     await setupBase()
     await createInstance('dev')
@@ -294,15 +304,34 @@ describe.skipIf(!lockSupported)('host startup', () => {
   })
 })
 
+const recordImage = (id: string) => {
+  mkdirSync(join(h.home, 'images'), { recursive: true })
+  writeFileSync(join(h.home, 'images', 'a'.repeat(40)), `${id}\n`)
+}
+
 describe.skipIf(!lockSupported)('host release', () => {
   beforeEach(() => {
     h.cleanup()
     h = harness('release')
   })
 
+  test('a release host runs the recorded image ID, and without a record exits with the image code', async () => {
+    await setupBase()
+    await createInstance('prod')
+    const child = start('prod')
+    expect(await child.exited).toBe(exitCodes.image)
+    expect(await stderrOf(child)).toContain('kurumi update')
+
+    recordImage('sha256:0123abcd')
+    const running = start('prod')
+    const { value } = await running.stdout.getReader().read()
+    expect(new TextDecoder().decode(value).trim()).toBe('ready sha256:0123abcd')
+  })
+
   test('write commands of another release are refused while the host runs, and pass once it is killed', async () => {
     await setupBase()
     await createInstance('dev')
+    recordImage('sha256:0123abcd')
     const host = start('dev')
     await ready(host)
     const commit = 'a'.repeat(40)

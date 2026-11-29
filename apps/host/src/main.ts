@@ -3,10 +3,10 @@ import { parseArgs } from 'node:util'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
 import { Runtime } from '@kurumi/agent-runtime/runtime'
-import { agentImageTag, dockerSandbox } from '@kurumi/agent-runtime/sandbox'
+import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import { makeSlackDeliver } from '@kurumi/slack-channel/deliver'
+import { defaultApiBase, makeSlackDeliver } from '@kurumi/slack-channel/deliver'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
@@ -28,12 +28,13 @@ if (instance === undefined) {
 const { origin, places, homeOverride } = detectEntry()
 const homePath = homePathOf(origin, places, homeOverride)
 const relayPort = 3128
+const slackApiBase = process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase
 
 const logLine = (entry: object) =>
   console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
 
 const program = Effect.gen(function* () {
-  const { settings, values, dir, home } = yield* startupHead({
+  const { settings, values, dir, home, image } = yield* startupHead({
     origin,
     places,
     homePath,
@@ -42,7 +43,7 @@ const program = Effect.gen(function* () {
   })
   const names = dockerNames(home.id, instance)
   const caDir = join(dir, 'ca')
-  yield* preflight(caDir)
+  yield* preflight(caDir, image)
 
   const ca = yield* ensureCa(caDir).pipe(Effect.mapError((e) => failure('ca', e.cause)))
   // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
@@ -54,7 +55,7 @@ const program = Effect.gen(function* () {
   })
   const user = `${process.getuid!()}:${process.getgid!()}`
   const startThisRelay = startRelay({
-    image: agentImageTag(),
+    image,
     name: names.relay,
     port: relayPort,
     gatewayPort: gateway.port,
@@ -72,7 +73,7 @@ const program = Effect.gen(function* () {
     instructions: settings.instructions,
     model: settings.model,
     sandbox: dockerSandbox({
-      image: agentImageTag(),
+      image,
       relay: { name: names.relay, port: relayPort, start: startThisRelay },
       caBundlePath: ca.bundlePath,
       git: settings.git,
@@ -80,7 +81,9 @@ const program = Effect.gen(function* () {
       // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
       label: names.agentLabel,
     }),
-    channels: { slack: makeSlackDeliver({ botToken: values.slack.botToken }) },
+    channels: {
+      slack: makeSlackDeliver({ botToken: values.slack.botToken, apiBase: slackApiBase }),
+    },
     onApprovalRequest: () => Effect.void,
     credentialGateway: gateway,
   })
@@ -88,6 +91,7 @@ const program = Effect.gen(function* () {
     const runtime = yield* Runtime
     yield* connectSocketMode({
       appToken: values.slack.appToken,
+      apiBase: slackApiBase,
       userId: settings.slackUserId,
       receive: runtime.receive,
       log: logLine,
