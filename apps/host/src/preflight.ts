@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
-import { agentImage } from '@kurumi/agent-runtime/sandbox'
+import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { Effect } from 'effect'
 
@@ -28,6 +28,6 @@ export const checkCa = (dir: string) =>
 export const preflight = (caDir: string) =>
   Effect.gen(function* () {
     yield* checkDocker
-    yield* checkImage(agentImage)
+    yield* checkImage(agentImageTag())
     yield* checkCa(caDir)
   })

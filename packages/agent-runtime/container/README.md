@@ -5,7 +5,7 @@ Turn ごとのコンテナで動かす Claude Code CLI のイメージ。SDK `0.
 専用の利用者は作らない。`docker run --user <uid:gid>` で走らせる。
 
 ```sh
-docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
+bun run kurumi image prepare
 ```
 
 ## 入っているもの
@@ -17,7 +17,7 @@ docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 
 ## 版を上げる
 
-SDK の版を上げるときは、root の `package.json` の catalog と `src/sandbox.ts` の `agentImage` を変え、`bun run check` を流す。`scripts/check-image-tag.sh` が、`Dockerfile` の版と、文書と試験に残る古いタグを指す。
-イメージの中身だけを変えるときは、タグの末尾の `-r<番号>` を上げる。ホストは起動前に、このタグのイメージがあるかを確かめる。
+SDK の版を上げるときは、root の `package.json` の catalog と `Dockerfile` の版を変え、`bun run check` を流す。`scripts/check-image-sdk.sh` が、2 つの版のずれを指す。
+タグは `Dockerfile` の中身の hash から決まる（`src/sandbox.ts` の `agentImageTag`）。`Dockerfile` を変えるとタグが変わるので、手でタグを上げない。ホストは起動前に、このタグのイメージがあるかを確かめる。
 
 ホストは Docker Desktop for Mac だけを対象にする。確認は arm64 だけで行った。本物での確認の流し方は `src/real/README.md`、隔離の確認の手順と結果は `src/real/isolation-check.md`。

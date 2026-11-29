@@ -10,7 +10,7 @@ Docker Desktop for Mac が動く Mac で、この repo を checkout して次を
 
 ```sh
 bun install --frozen-lockfile
-docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
+bun run kurumi image prepare
 
 # 1. 項目 1 から 5。モデルは使わない。
 bun packages/agent-runtime/src/real/isolation-check.ts
@@ -25,7 +25,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
   KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/real.test.ts
 ```
 
-- script は、イメージ `kurumi-agent:sdk-0.3.332-r2`、ゲートウェイ、中継 `kurumi-iso-relay`、ターンごとの `--internal` ネットワークを自分で作り、終わると消す（`startRealStack`）。ラベルは `kurumi.agent=isolation-check`。
+- script は、イメージ（`agentImageTag()` のタグ）、ゲートウェイ、中継 `kurumi-iso-relay`、ターンごとの `--internal` ネットワークを自分で作り、終わると消す（`startRealStack`）。ラベルは `kurumi.agent=isolation-check`。
 - コンテナの起動の引数は、本番の `dockerRunArgs`（`packages/agent-runtime/src/sandbox.ts`）が作る引数のイメージの手前までを使う。ネットワークは本番の `Sandbox.createNetwork` が作る。フラグが本番と食い違わない。
 - 各行は `PASS`（期待どおり）、`FAIL`（期待と違う）、`INFO`（観測した値。期待は下の表）。`FAIL` が 1 つでもあれば終了コードは 1。
 - 先頭の `E0` の行に、Docker の版、カーネル、cgroup の版が出る。結果と一緒に記録する。

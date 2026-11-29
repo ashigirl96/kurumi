@@ -5,11 +5,11 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 
 import { type RelayConfig, startRelay, stopRelay } from '../relay.ts'
-import { agentImage, dockerSandbox } from '../sandbox.ts'
+import { agentImageTag, dockerSandbox } from '../sandbox.ts'
 import { docker, realChecksEnabled } from './support.ts'
 
 const relay: RelayConfig = {
-  image: agentImage,
+  image: agentImageTag(),
   name: 'kurumi-real-gone-relay',
   port: 3128,
   gatewayPort: 1,
@@ -17,7 +17,7 @@ const relay: RelayConfig = {
   user: `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
 }
 const sandbox = dockerSandbox({
-  image: agentImage,
+  image: agentImageTag(),
   relay: { name: relay.name, port: relay.port, start: startRelay(relay) },
   caBundlePath: '/dev/null',
   git: { name: 'Kurumi', email: 'kurumi@example.invalid' },

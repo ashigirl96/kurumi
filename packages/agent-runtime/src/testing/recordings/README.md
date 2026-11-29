@@ -24,7 +24,7 @@
 ## 流し直し
 
 ```sh
-docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
+bun run kurumi image prepare
 CLAUDE_REAL_TOKEN=<本物のトークン> bun packages/agent-runtime/src/testing/recordings/record.ts [a] [b] [c]
 ```
 
