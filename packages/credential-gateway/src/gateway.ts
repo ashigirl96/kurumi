@@ -6,6 +6,7 @@ import {
   type ServerResponse,
 } from 'node:http'
 import { BlockList, connect, type Socket } from 'node:net'
+import { networkInterfaces } from 'node:os'
 
 import { Data, Effect, type Scope } from 'effect'
 
@@ -40,7 +41,10 @@ export type GatewayOptions = {
   ca: Ca
   credentials: { anthropic: string; github: string }
   upstreams?: Partial<Record<MitmHost, string>>
-  connectTo?: (host: string, port: number) => { host: string; port: number }
+  connectTo?: (
+    host: string,
+    port: number,
+  ) => { host: string; port: number } | Promise<{ host: string; port: number }>
   log: (entry: GatewayLog) => void
 }
 
@@ -80,6 +84,9 @@ for (const [net, prefix] of [
   ['169.254.0.0', 16],
   ['172.16.0.0', 12],
   ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
 ] as const)
   internal.addSubnet(net, prefix, 'ipv4')
 internal.addAddress('::', 'ipv6')
@@ -87,6 +94,31 @@ internal.addAddress('::1', 'ipv6')
 internal.addSubnet('fc00::', 7, 'ipv6')
 internal.addSubnet('fe80::', 10, 'ipv6')
 internal.addSubnet('::ffff:0:0', 96, 'ipv6')
+internal.addSubnet('::', 96, 'ipv6')
+internal.addSubnet('64:ff9b::', 96, 'ipv6')
+internal.addSubnet('2002::', 16, 'ipv6')
+internal.addSubnet('ff00::', 8, 'ipv6')
+
+// インターフェースは増減するので、繋ぐたびに読む。
+const isOwnAddress = (address: string, type: 'ipv4' | 'ipv6') => {
+  const own = new BlockList()
+  for (const addrs of Object.values(networkInterfaces()))
+    for (const a of addrs ?? [])
+      own.addAddress(a.address, a.address.includes(':') ? 'ipv6' : 'ipv4')
+  return own.check(address, type)
+}
+
+const validPort = (port: number) => Number.isInteger(port) && port >= 1 && port <= 65535
+
+const isDeniedAddress = (address: string, family: number) => {
+  const type = family === 6 ? 'ipv6' : 'ipv4'
+  return (
+    address.includes('%') ||
+    address === '255.255.255.255' ||
+    internal.check(address, type) ||
+    isOwnAddress(address, type)
+  )
+}
 
 /** 検査した IP をそのまま返す。名前を引き直すと、検査のあとに宛先を変えられるため。 */
 const resolveDest = async (
@@ -98,8 +130,7 @@ const resolveDest = async (
   try {
     const addrs = await lookup(host.replace(/^\[(.*)\]$/, '$1'), { all: true })
     const first = addrs[0]
-    if (!first || addrs.some((a) => internal.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4')))
-      return undefined
+    if (!first || addrs.some((a) => isDeniedAddress(a.address, a.family))) return undefined
     return { host: first.address, port }
   } catch {
     return undefined
@@ -149,6 +180,11 @@ const open = async (o: GatewayOptions) => {
   }
 
   const track = (turn: Turn, s: Socket) => {
+    if (turn.revoked) {
+      s.destroy()
+      return
+    }
+    if (turn.sockets.has(s)) return
     turn.sockets.add(s)
     s.once('close', () => turn.sockets.delete(s))
   }
@@ -228,7 +264,14 @@ const open = async (o: GatewayOptions) => {
       return
     }
     const port = Number(url.port || 80)
+    if (!validPort(port)) {
+      o.log({ kind: 'deny', status: 400 })
+      req.socket.end(closeWith('400 Bad Request'))
+      return
+    }
+    track(turn, req.socket)
     const dest = await resolveDest(o, url.hostname, port)
+    if (turn.revoked || req.socket.destroyed) return
     if (!dest) {
       o.log({ kind: 'deny', status: 403, host: url.hostname, port })
       req.socket.end(closeWith('403 Forbidden'))
@@ -236,14 +279,28 @@ const open = async (o: GatewayOptions) => {
     }
     const headers = { ...req.headers }
     for (const h of ['proxy-authorization', 'proxy-connection']) delete headers[h]
-    const upstream = httpRequest({
-      ...dest,
-      method: req.method,
-      path: `${url.pathname}${url.search}`,
-      headers,
-      agent: false,
-    })
-    track(turn, req.socket)
+    let upstream: ReturnType<typeof httpRequest>
+    try {
+      upstream = httpRequest({
+        ...dest,
+        method: req.method,
+        path: `${url.pathname}${url.search}`,
+        headers,
+        agent: false,
+      })
+    } catch {
+      o.log({
+        kind: 'http',
+        turnId: turn.id,
+        host: url.hostname,
+        port,
+        method: req.method,
+        path: url.pathname,
+        status: 502,
+      })
+      req.socket.end(closeWith('502 Bad Gateway'))
+      return
+    }
     upstream.on('socket', (s) => track(turn, s))
     upstream.on('response', (r) => {
       o.log({
@@ -284,23 +341,29 @@ const open = async (o: GatewayOptions) => {
       client.end(deny407)
       return
     }
-    if (!target.host || !Number.isInteger(target.port)) {
+    if (!target.host || !validPort(target.port)) {
       o.log({ kind: 'deny', status: 400 })
       client.end(closeWith('400 Bad Request'))
       return
     }
     const mitm = isMitmHost(target.host) && target.port === 443 ? target.host : undefined
+    track(turn, client)
     const dest = mitm
       ? { host: '127.0.0.1', port: mitmServer.port! }
       : await resolveDest(o, target.host, target.port)
+    if (turn.revoked || client.destroyed) return
     if (!dest) {
       o.log({ kind: 'deny', status: 403, ...target })
       client.end(closeWith('403 Forbidden'))
       return
     }
-    if (client.destroyed) return
-    const upstream = connect(dest.port, dest.host)
-    track(turn, client)
+    let upstream: Socket
+    try {
+      upstream = connect(dest.port, dest.host)
+    } catch {
+      client.end(closeWith('502 Bad Gateway'))
+      return
+    }
     track(turn, upstream)
     let established = false
     upstream.on('connect', () => {

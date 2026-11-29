@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Effect, Exit, Scope } from 'effect'
@@ -285,6 +285,46 @@ const statusVia = async (args: string[]) => {
   return `${stdout}${stderr}`
 }
 
+const withGateway = async (
+  connectTo: ((host: string, port: number) => Promise<{ host: string; port: number }>) | undefined,
+  fn: (gw: {
+    port: number
+    register: (token: string) => Promise<void>
+    revoke: (token: string) => Promise<void>
+  }) => Promise<void>,
+) => {
+  const gScope = Scope.makeUnsafe()
+  const ca = await Effect.runPromise(ensureCa(join(dir, 'pki')))
+  const gw = await Effect.runPromise(
+    startCredentialGateway({
+      port: 0,
+      ca,
+      credentials: { anthropic, github },
+      ...(connectTo ? { connectTo } : {}),
+      log: () => {},
+    }).pipe(Scope.provide(gScope)),
+  )
+  try {
+    await fn({
+      port: gw.port,
+      register: (token) => Effect.runPromise(gw.register({ token, turnId: 1 })),
+      revoke: (token) => Effect.runPromise(gw.revoke(token)),
+    })
+  } finally {
+    await Effect.runPromise(Scope.close(gScope, Exit.void))
+  }
+}
+
+const rawVia = (port: number, head: string) =>
+  new Promise<string>((resolve) => {
+    const s = connect(port, '127.0.0.1')
+    let out = ''
+    s.on('data', (d) => (out += d))
+    s.on('close', () => resolve(out))
+    s.on('error', () => {})
+    s.write(head)
+  })
+
 describe('Credential Gateway の宛先検査', () => {
   test('loopback への CONNECT と平文の転送は 403 になり、待ち受けに接続が届かない', async () => {
     let accepted = 0
@@ -324,6 +364,63 @@ describe('Credential Gateway の宛先検査', () => {
     })
 
     await Effect.runPromise(Scope.close(guardScope, Exit.void))
+    victim.close()
+  })
+
+  test('範囲外の port の CONNECT は 400 になり、ゲートウェイは落ちずに次の要求に答える', async () => {
+    await withGateway(undefined, async (gw) => {
+      await gw.register('t-port')
+      for (const target of ['example.invalid:70000', 'example.invalid:0'])
+        expect(await rawVia(gw.port, connectHead(target, 't-port'))).toStartWith('HTTP/1.1 400')
+      expect(await rawVia(gw.port, connectHead('example.invalid:443'))).toStartWith('HTTP/1.1 407')
+    })
+  })
+
+  const ownIpv4 = Object.values(networkInterfaces())
+    .flatMap((a) => a ?? [])
+    .find((a) => a.family === 'IPv4' && !a.internal)?.address
+
+  test.skipIf(!ownIpv4)(
+    'ホスト自身のインターフェースの番地への CONNECT は 403 になる',
+    async () => {
+      await withGateway(undefined, async (gw) => {
+        await gw.register('t-own')
+        expect(await rawVia(gw.port, connectHead(`${ownIpv4}:9`, 't-own'))).toStartWith(
+          'HTTP/1.1 403',
+        )
+      })
+    },
+  )
+
+  test('DNS を引く間に取り消されると、繋がず upstream に接続が届かない', async () => {
+    let accepted = 0
+    const victim = createServer((s) => {
+      accepted += 1
+      s.destroy()
+    }).listen(0, '127.0.0.1')
+    await new Promise((r) => victim.once('listening', r))
+    const a = victim.address()
+    const victimPort = a !== null && typeof a === 'object' ? a.port : 0
+    await withGateway(
+      async () => {
+        await Bun.sleep(200)
+        return { host: '127.0.0.1', port: victimPort }
+      },
+      async (gw) => {
+        await gw.register('t-race')
+        const pending = rawVia(gw.port, connectHead('slow.test:9000', 't-race'))
+        const plain = rawVia(
+          gw.port,
+          `GET http://slow.test/ HTTP/1.1\r\nHost: slow.test\r\nProxy-Authorization: Basic ${btoa('turn:t-race')}\r\n\r\n`,
+        )
+        await Bun.sleep(50)
+        await gw.revoke('t-race')
+        expect(await pending).toBe('')
+        expect(await plain).toBe('')
+        await Bun.sleep(300)
+        expect(accepted).toBe(0)
+      },
+    )
     victim.close()
   })
 })
