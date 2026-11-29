@@ -39,15 +39,27 @@ export const callSlack = (
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   })
 
+const noticeHeader = {
+  type: 'context',
+  elements: [{ type: 'mrkdwn', text: ':seedling: *Kurumi からのお知らせ*' }],
+}
+
+// エージェントの文は blocks を作れないので、context ブロックはホストの知らせの印になる。
+const noticeBlocks = (text: string, first: boolean) => [
+  ...(first ? [noticeHeader] : []),
+  { type: 'section', text: { type: 'mrkdwn', text } },
+]
+
 export const makeSlackDeliver =
   (options: { botToken: string } & SlackApiOptions): Deliver =>
   (message) =>
     Effect.forEach(
       renderOutbound(message),
-      (text) =>
+      (text, index) =>
         callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', options.botToken, {
           channel: message.conversation,
           text,
+          ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
           unfurl_links: false,
           unfurl_media: false,
         }),

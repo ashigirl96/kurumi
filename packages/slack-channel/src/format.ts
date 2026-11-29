@@ -77,7 +77,7 @@ export const splitMessage = (text: string, limit = maxMessageLength): string[] =
 const decorations: Record<OutboundToDeliver['kind'], (mrkdwn: string) => string> = {
   final: (mrkdwn) => mrkdwn,
   progress: (mrkdwn) => `:hourglass_flowing_sand: ${mrkdwn}`,
-  notice: (mrkdwn) => `:seedling: *Kurumi からのお知らせ*\n${mrkdwn}`,
+  notice: (mrkdwn) => mrkdwn,
 }
 
 export const renderOutbound = (message: Pick<OutboundToDeliver, 'kind' | 'body'>): string[] =>

@@ -53,13 +53,11 @@ describe('splitMessage', () => {
 })
 
 describe('renderOutbound', () => {
-  test('種類ごとに見た目が変わる', () => {
+  test('progress だけが文に飾りを付ける。知らせの見出しは文に入れない', () => {
     expect(renderOutbound({ kind: 'final', body: 'done' })).toEqual(['done'])
     expect(renderOutbound({ kind: 'progress', body: 'working' })).toEqual([
       ':hourglass_flowing_sand: working',
     ])
-    const [notice] = renderOutbound({ kind: 'notice', body: 'hi' })
-    expect(notice).toContain('Kurumi')
-    expect(notice).toEndWith('\nhi')
+    expect(renderOutbound({ kind: 'notice', body: 'hi' })).toEqual(['hi'])
   })
 })
