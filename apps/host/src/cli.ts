@@ -7,6 +7,8 @@ import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
 import { type CommandId, type CommandSpec, commands, credentialKinds } from './commands.ts'
+import { completeIn } from './complete.ts'
+import { zshScript } from './completion.ts'
 import { type Keychain, bunKeychain } from './credentials/keychain.ts'
 import { type CredentialKind, readLedger } from './credentials/ledger.ts'
 import {
@@ -152,7 +154,7 @@ const flagsOf = (options: Record<string, string | undefined>): InstallFlags => (
 
 const day = (iso: string) => iso.slice(0, 10)
 
-const handlers: { [K in CommandId]: Handler } = {
+const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   'credential add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
     const kind = credentialKinds.find((k) => k === options.kind)
     if (!kind) throw new UsageError('--kind is required')
@@ -273,6 +275,9 @@ const handlers: { [K in CommandId]: Handler } = {
       commit,
       flagsOf(options),
     ),
+  'completion zsh': async ({ ctx: { deps } }) => {
+    deps.out(zshScript.trimEnd())
+  },
   'image prepare': async ({ options, ctx: { deps } }) => {
     const id = await prepareImage(deps.system, agentContainerDir, {
       rebuild: options.rebuild === 'true',
@@ -290,6 +295,10 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
       .filter(isCommandId)
       .find((c) => commands[c].words.every((w, i) => argv[i] === w))
     if (!id) throw new UsageError(`unknown command ${argv.join(' ')}`.trim())
+    if (id === '__complete') {
+      for (const line of completeIn(argv.slice(1), deps)) deps.out(line)
+      return 0
+    }
     const spec: CommandSpec = commands[id]
     const { args, options } = parseCommand(spec, argv.slice(spec.words.length))
     const home =

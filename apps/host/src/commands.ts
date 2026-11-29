@@ -138,6 +138,8 @@ export const commands = {
     options: [{ name: 'rebuild', value: 'flag' }],
     access: 'none',
   },
+  'completion zsh': { words: ['completion', 'zsh'], args: [], options: [], access: 'none' },
+  __complete: { words: ['__complete'], args: [], options: [], access: 'none', hidden: true },
 } as const satisfies Record<string, CommandSpec>
 
 export type CommandId = keyof typeof commands
