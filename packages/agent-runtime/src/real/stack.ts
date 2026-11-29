@@ -54,20 +54,19 @@ export const startRealStack = async (options: {
     }).pipe(Scope.provide(scope)),
   )
   const user = `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`
-  await Effect.runPromise(
-    startRelay({
-      image: agentImage,
-      name: options.relayName,
-      port: relayPort,
-      gatewayPort: gateway.port,
-      label: 'kurumi.relay=real-checks',
-      user,
-    }),
-  )
+  const start = startRelay({
+    image: agentImage,
+    name: options.relayName,
+    port: relayPort,
+    gatewayPort: gateway.port,
+    label: 'kurumi.relay=real-checks',
+    user,
+  })
+  await Effect.runPromise(start)
   return {
     dockerConfig: {
       image: agentImage,
-      relay: { name: options.relayName, port: relayPort },
+      relay: { name: options.relayName, port: relayPort, start },
       caBundlePath: ca.bundlePath,
       git: { name: 'Kurumi', email: '29683674+ashigirl96@users.noreply.github.com' },
       user,

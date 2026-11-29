@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
+import { Effect } from 'effect'
+
 import { relayRunArgs } from './relay.ts'
 import {
   type DockerConfig,
@@ -11,7 +13,7 @@ import {
 
 const config: DockerConfig = {
   image: 'kurumi-agent:sdk-0.3.332-r2',
-  relay: { name: 'kurumi-relay', port: 3128 },
+  relay: { name: 'kurumi-relay', port: 3128, start: Effect.void },
   caBundlePath: '/host/pki/bundle.crt',
   git: { name: 'Kurumi', email: 'kurumi@example.com' },
   user: '1001:1001',

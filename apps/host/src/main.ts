@@ -48,15 +48,16 @@ const program = Effect.gen(function* () {
     log: logLine,
   })
   const user = `${process.getuid!()}:${process.getgid!()}`
+  const startThisRelay = startRelay({
+    image: config.image,
+    name: relayName,
+    port: relayPort,
+    gatewayPort: gateway.port,
+    label: `kurumi.relay=${instance}`,
+    user,
+  })
   yield* Effect.acquireRelease(
-    startRelay({
-      image: config.image,
-      name: relayName,
-      port: relayPort,
-      gatewayPort: gateway.port,
-      label: `kurumi.relay=${instance}`,
-      user,
-    }).pipe(Effect.mapError((e) => failure('relay', e.cause))),
+    startThisRelay.pipe(Effect.mapError((e) => failure('relay', e.cause))),
     () => stopRelay(relayName).pipe(Effect.ignore),
   )
 
@@ -67,7 +68,7 @@ const program = Effect.gen(function* () {
     model: config.model,
     sandbox: dockerSandbox({
       image: config.image,
-      relay: { name: relayName, port: relayPort },
+      relay: { name: relayName, port: relayPort, start: startThisRelay },
       caBundlePath: ca.bundlePath,
       git: config.git,
       user,

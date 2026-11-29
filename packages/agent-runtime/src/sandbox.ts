@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
-import { Data, Effect } from 'effect'
+import { Data, Effect, Semaphore } from 'effect'
 
 const execFileAsync = promisify(execFile)
 
@@ -18,8 +18,12 @@ export type TurnSandbox = {
 
 export type DockerConfig = {
   readonly image: string
-  /** 全ターンのネットワークに繋ぐ、秘密を持たない中継（`startRelay` が起こす） */
-  readonly relay: { readonly name: string; readonly port: number }
+  /** 全ターンのネットワークに繋ぐ、秘密を持たない中継。消えていたら、ターンが `start`（`startRelay`）で起こし直す */
+  readonly relay: {
+    readonly name: string
+    readonly port: number
+    readonly start: Effect.Effect<void, DockerCommandFailed>
+  }
   /** ホストの CA の束（`ensureCa` の `bundlePath`）。コンテナには読み取り専用で mount する */
   readonly caBundlePath: string
   readonly git: { readonly name: string; readonly email: string }
@@ -175,36 +179,50 @@ const removeNetwork = (name: string, relay: string) =>
     Effect.catchIf(missing, () => Effect.void),
   )
 
-export const dockerSandbox = (config: DockerConfig): Sandbox => ({
-  createNetwork: (turn) =>
-    dockerOutput(
-      'network',
-      'create',
-      '--internal',
-      '--label',
-      config.label ?? defaultLabel,
-      turnNetwork(turn),
-    ).pipe(
-      Effect.andThen(dockerOutput('network', 'connect', turnNetwork(turn), config.relay.name)),
-      Effect.asVoid,
-    ),
-  spawn: (turn, options) =>
-    spawn('docker', dockerRunArgs(config, turn, options), {
-      env: dockerClientEnv(config, turn, options),
-      stdio: ['pipe', 'pipe', 'inherit'],
-      signal: options.signal,
+export const dockerSandbox = (config: DockerConfig): Sandbox => {
+  // 同時に中継が消えたのを見たターンが、互いに作り直した中継を消し合わないようにする
+  const relayLock = Semaphore.makeUnsafe(1)
+  const connectRelay = (network: string) =>
+    dockerOutput('network', 'connect', network, config.relay.name)
+  return {
+    createNetwork: (turn) =>
+      dockerOutput(
+        'network',
+        'create',
+        '--internal',
+        '--label',
+        config.label ?? defaultLabel,
+        turnNetwork(turn),
+      ).pipe(
+        Effect.andThen(
+          relayLock.withPermit(
+            connectRelay(turnNetwork(turn)).pipe(
+              Effect.catchIf(missing, () =>
+                config.relay.start.pipe(Effect.andThen(connectRelay(turnNetwork(turn)))),
+              ),
+            ),
+          ),
+        ),
+        Effect.asVoid,
+      ),
+    spawn: (turn, options) =>
+      spawn('docker', dockerRunArgs(config, turn, options), {
+        env: dockerClientEnv(config, turn, options),
+        stdio: ['pipe', 'pipe', 'inherit'],
+        signal: options.signal,
+      }),
+    dispose: (turn) =>
+      dockerOutput('rm', '-f', turn.name).pipe(
+        Effect.andThen(removeNetwork(turnNetwork(turn), config.relay.name)),
+      ),
+    sweep: Effect.gen(function* () {
+      const label = `label=${config.label ?? defaultLabel}`
+      const ids = (yield* dockerOutput('ps', '-aq', '--filter', label)).split('\n').filter(Boolean)
+      if (ids.length > 0) yield* dockerOutput('rm', '-f', ...ids)
+      const networks = (yield* dockerOutput('network', 'ls', '-q', '--filter', label))
+        .split('\n')
+        .filter(Boolean)
+      for (const network of networks) yield* removeNetwork(network, config.relay.name)
     }),
-  dispose: (turn) =>
-    dockerOutput('rm', '-f', turn.name).pipe(
-      Effect.andThen(removeNetwork(turnNetwork(turn), config.relay.name)),
-    ),
-  sweep: Effect.gen(function* () {
-    const label = `label=${config.label ?? defaultLabel}`
-    const ids = (yield* dockerOutput('ps', '-aq', '--filter', label)).split('\n').filter(Boolean)
-    if (ids.length > 0) yield* dockerOutput('rm', '-f', ...ids)
-    const networks = (yield* dockerOutput('network', 'ls', '-q', '--filter', label))
-      .split('\n')
-      .filter(Boolean)
-    for (const network of networks) yield* removeNetwork(network, config.relay.name)
-  }),
-})
+  }
+}

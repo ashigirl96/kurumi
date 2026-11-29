@@ -19,7 +19,7 @@ const relay: RelayConfig = {
 }
 const sandbox = dockerSandbox({
   image: agentImage,
-  relay: { name: relay.name, port: relay.port },
+  relay: { name: relay.name, port: relay.port, start: startRelay(relay) },
   caBundlePath: '/dev/null',
   git: { name: 'Kurumi', email: 'kurumi@example.invalid' },
   user: relay.user,
