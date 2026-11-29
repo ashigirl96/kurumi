@@ -61,3 +61,26 @@ describe('renderOutbound', () => {
     expect(renderOutbound({ kind: 'notice', body: 'hi' })).toEqual(['hi'])
   })
 })
+
+describe('悪意のある長い入力', () => {
+  const units = [
+    '[',
+    '[a](https://x',
+    '(https://',
+    '*',
+    '**',
+    '_',
+    '~',
+    '`',
+    '```',
+    '#',
+    '- ',
+    '\n',
+  ]
+  test.each(units)('%j の繰り返し 40 万字を 1 秒未満で変換する', (unit) => {
+    const body = unit.repeat(Math.ceil(400_000 / unit.length))
+    const start = performance.now()
+    renderOutbound({ kind: 'final', body })
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+})
