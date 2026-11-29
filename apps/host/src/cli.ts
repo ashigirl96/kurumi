@@ -27,6 +27,7 @@ import {
   defaultAgent,
   existingInstance,
   listInstances,
+  migrateInstances,
   readInstance,
   removeInstance,
   withInstanceDb,
@@ -211,6 +212,10 @@ const handlers: { [K in CommandId]: Handler } = {
     const id = assigned(home.path, app, 'slack')
     await withInstanceDb(home.path, instance, connectSlack(id, options.user ?? ''))
     deps.out(`connected ${instance} to ${app}`)
+  },
+  migrate: async ({ ctx: { deps, home } }) => {
+    if (deps.origin.kind === 'release') throw new UserError('use kurumi update in production')
+    for (const name of await migrateInstances(home.path)) deps.out(`migrated ${name}`)
   },
   'slack create-app': async ({ options, ctx: { deps } }) => {
     const url = createAppUrl(options.name ?? 'Kurumi')

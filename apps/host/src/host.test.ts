@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { harness, tokens } from './cli-harness.ts'
+import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { exitCodes } from './exit-codes.ts'
 import { lockSupported } from './lock.ts'
 
@@ -35,6 +35,10 @@ const setupBase = async () => {
 
 const createInstance = async (name: string, app = 'app-a') => {
   await h.run(['instance', 'create', name])
+  await configureInstance(name, app)
+}
+
+const configureInstance = async (name: string, app: string) => {
   await h.run([
     'agent',
     'set',
@@ -122,6 +126,20 @@ describe.skipIf(!lockSupported)('host startup', () => {
       expect(existsSync(join(h.dir, path, 'home.json'))).toBe(false)
     expect(existsSync(h.places.productionHome)).toBe(false)
   })
+
+  for (const kind of schemaBreaks)
+    test(`a ${kind} migration exits with the config code until kurumi migrate fixes it`, async () => {
+      await setupBase()
+      await createInstance('dev')
+      breakSchema(join(h.home, 'instances/dev/kurumi.db'), kind)
+      const child = start('dev')
+      expect(await child.exited).toBe(exitCodes.config)
+      expect(await stderrOf(child)).toContain('does not match this code')
+      if (kind !== 'pending') return
+      expect((await h.run(['migrate'])).code).toBe(0)
+      await configureInstance('dev', 'app-a')
+      await ready(start('dev'))
+    })
 
   test('a name that breaks the rule exits with the config code', async () => {
     expect(await start('../x').exited).toBe(exitCodes.config)

@@ -41,7 +41,7 @@ describe('dbLayer startup', () => {
         const sync = yield* sql<{ synchronous: number }>`PRAGMA synchronous`
         return { tables: names(tables), fk: fk[0]?.foreign_keys, sync: sync[0]?.synchronous }
       }),
-      dbLayer(':memory:'),
+      dbLayer(':memory:', 'migrate'),
     )
     expect(result.tables).toEqual(
       expect.arrayContaining([
@@ -63,14 +63,14 @@ describe('dbLayer startup', () => {
         const sql = yield* SqlClient.SqlClient
         return (yield* sql<{ journal_mode: string }>`PRAGMA journal_mode`)[0]?.journal_mode
       }),
-      dbLayer(join(dir, 'k.db')),
+      dbLayer(join(dir, 'k.db'), 'migrate'),
     )
     expect(mode).toBe('wal')
   })
 
   test('restarting twice keeps the saved message and the start still succeeds', async () => {
     const file = join(dir, 'k.db')
-    const saveAgain = () => run(saveInbound(message('m1')), dbLayer(file))
+    const saveAgain = () => run(saveInbound(message('m1')), dbLayer(file, 'migrate'))
     expect(await saveAgain()).toBe(true)
     expect(await saveAgain()).toBe(false)
     expect(await saveAgain()).toBe(false)
@@ -81,14 +81,16 @@ describe('dbLayer startup', () => {
     const raw = new Database(file)
     raw.run('CREATE TABLE turns (x)')
     raw.close()
-    const exit = await Effect.runPromiseExit(Effect.void.pipe(Effect.provide(dbLayer(file))))
+    const exit = await Effect.runPromiseExit(
+      Effect.void.pipe(Effect.provide(dbLayer(file, 'migrate'))),
+    )
     expect(Exit.isFailure(exit)).toBe(true)
     expect(String(exit)).toContain('already exists')
   })
 
   test('a foreign key violation already in the file stops the next start', async () => {
     const file = join(dir, 'k.db')
-    await run(Effect.void, dbLayer(file))
+    await run(Effect.void, dbLayer(file, 'migrate'))
     const raw = new Database(file)
     raw.run('PRAGMA foreign_keys = OFF')
     raw.run(
@@ -98,7 +100,9 @@ describe('dbLayer startup', () => {
       .query<{ rowid: number }, []>('SELECT max(rowid) AS rowid FROM inbound_messages')
       .get()?.rowid
     raw.close()
-    const exit = await Effect.runPromiseExit(Effect.void.pipe(Effect.provide(dbLayer(file))))
+    const exit = await Effect.runPromiseExit(
+      Effect.void.pipe(Effect.provide(dbLayer(file, 'check'))),
+    )
     if (!Exit.isFailure(exit)) throw new Error('start succeeded')
     const seen = Cause.pretty(exit.cause)
     expect(seen).toContain('ForeignKeyViolations')
@@ -115,7 +119,7 @@ describe('dbLayer startup', () => {
         yield* sql`INSERT INTO turns (id, session_id) VALUES (1, 's')`
         yield* sql`INSERT INTO inbound_messages (id, turn_id) VALUES (1, 1)`
       }),
-      dbLayer(file, [fixture('migrations-v1')]),
+      dbLayer(file, 'migrate', [fixture('migrations-v1')]),
     )
     const after = await run(
       Effect.gen(function* () {
@@ -129,10 +133,72 @@ describe('dbLayer startup', () => {
           target: target.map((r) => r.table),
         }
       }),
-      dbLayer(file, [fixture('migrations-v2')]),
+      dbLayer(file, 'migrate', [fixture('migrations-v2')]),
     )
     expect(after.ddl).toContain('UNIQUE')
     expect(after.refs).toEqual([1])
     expect(after.target).toEqual(['turns'])
+  })
+})
+
+const failure = async (file: string, mode: 'check' | 'migrate') => {
+  const exit = await Effect.runPromiseExit(Effect.void.pipe(Effect.provide(dbLayer(file, mode))))
+  if (!Exit.isFailure(exit)) return undefined
+  return Cause.pretty(exit.cause)
+}
+const edit = (file: string, sql: string) => {
+  const raw = new Database(file)
+  raw.run(sql)
+  raw.close()
+}
+
+describe('dbLayer check', () => {
+  test('a DB the code has fully applied passes the check', async () => {
+    const file = join(dir, 'k.db')
+    await run(Effect.void, dbLayer(file, 'migrate'))
+    expect(await failure(file, 'check')).toBeUndefined()
+  })
+
+  test('a missing DB is all pending and the check creates no table', async () => {
+    const file = join(dir, 'k.db')
+    const seen = await failure(file, 'check')
+    expect(seen).toContain('SchemaMismatch')
+    expect(seen).toContain('pending')
+    expect(seen).toContain('kurumi migrate')
+    expect(seen).toContain('kurumi update')
+    const raw = new Database(file)
+    expect(raw.query("select count(*) as n from sqlite_master where type = 'table'").get()).toEqual(
+      {
+        n: 0,
+      },
+    )
+    raw.close()
+  })
+
+  test('migrate mode applies what is pending', async () => {
+    const file = join(dir, 'k.db')
+    expect(await failure(file, 'check')).toContain('pending')
+    expect(await failure(file, 'migrate')).toBeUndefined()
+    expect(await failure(file, 'check')).toBeUndefined()
+  })
+
+  test('a migration the code does not know and one whose content changed are reported by package', async () => {
+    const file = join(dir, 'k.db')
+    await run(Effect.void, dbLayer(file, 'migrate'))
+    edit(
+      file,
+      "insert into __drizzle_migrations_instance (hash, created_at, name) values ('h', 1, '20990101000000_from_the_future')",
+    )
+    const unknown = await failure(file, 'check')
+    expect(unknown).toContain('__drizzle_migrations_instance')
+    expect(unknown).toContain('20990101000000_from_the_future')
+    expect(await failure(file, 'migrate')).toContain('20990101000000_from_the_future')
+
+    edit(file, "delete from __drizzle_migrations_instance where hash = 'h'")
+    edit(file, "update __drizzle_migrations_agent_runtime set hash = 'edited'")
+    const changed = await failure(file, 'check')
+    expect(changed).toContain('changed since applied')
+    expect(changed).toContain('__drizzle_migrations_agent_runtime')
+    expect(changed).not.toContain('__drizzle_migrations_instance')
   })
 })

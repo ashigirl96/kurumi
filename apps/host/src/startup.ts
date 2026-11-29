@@ -40,7 +40,7 @@ const readRows = (path: string) =>
     agents: listAgents,
     assignments: listAgentCredentials,
     slack: getSlackConnection,
-  }).pipe(Effect.provide(dbLayer(path)))
+  }).pipe(Effect.provide(dbLayer(path, 'check')))
 
 const settingsOf = (
   rows: SettingsRows,

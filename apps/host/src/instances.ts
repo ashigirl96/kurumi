@@ -13,7 +13,7 @@ import {
 import { Effect } from 'effect'
 
 import { UserError } from './credentials/values.ts'
-import { dbLayer } from './db.ts'
+import { dbLayer, migrateDb } from './db.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
 import { agentDir, hostLockPath, instanceDbPath, instanceDir, instanceNames } from './paths.ts'
@@ -30,7 +30,7 @@ export const withInstanceDb = <A, E>(
   home: string,
   name: string,
   effect: Effect.Effect<A, E, InstanceDb>,
-) => Effect.runPromise(effect.pipe(Effect.provide(dbLayer(instanceDbPath(home, name)))))
+) => Effect.runPromise(effect.pipe(Effect.provide(dbLayer(instanceDbPath(home, name), 'check'))))
 
 export const isRunning = (home: string, name: string) => {
   const fd = tryLock(hostLockPath(home, name))
@@ -67,6 +67,7 @@ export const createInstance = async (home: string, name: string, from?: string) 
         cpSync(instructions, join(agentDir(home, name, agent.name), 'instructions.md'))
       else writeFileSync(join(agentDir(home, name, agent.name), 'instructions.md'), '')
     }
+    await migrateDb(instanceDbPath(home, name))
     await withInstanceDb(
       home,
       name,
@@ -94,6 +95,18 @@ export const removeInstance = (home: string, name: string) => {
   } finally {
     release(fd)
   }
+}
+
+export const migrateInstances = async (home: string) => {
+  const running = instanceNames(home).filter((n) => lockSupported && isRunning(home, n))
+  if (running.length > 0)
+    throw new UserError(`stop ${running.join(', ')} before migrating: the host is running`)
+  const migrated: string[] = []
+  for (const name of instanceNames(home)) {
+    await migrateDb(instanceDbPath(home, name))
+    migrated.push(name)
+  }
+  return migrated
 }
 
 export const readInstance = (home: string, name: string) => {

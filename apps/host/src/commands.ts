@@ -91,6 +91,7 @@ export const commands = {
     ],
     access: 'write',
   },
+  migrate: { words: ['migrate'], args: [], options: [], access: 'write' },
   'slack create-app': {
     words: ['slack', 'create-app'],
     args: [],

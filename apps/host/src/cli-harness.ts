@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,6 +27,22 @@ export const failingOn = (keychain: Keychain, method: keyof Keychain, nth = 1): 
     set: async (id, value) => (gate('set'), keychain.set(id, value)),
     delete: async (id) => (gate('delete'), keychain.delete(id)),
   }
+}
+
+export const schemaBreaks = ['pending', 'unknown', 'changed'] as const
+
+export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) => {
+  const db = new Database(file)
+  if (kind === 'pending')
+    db.run(
+      'DROP TABLE agent_credentials; DROP TABLE agents; DROP TABLE slack_connection; DELETE FROM __drizzle_migrations_instance',
+    )
+  else if (kind === 'unknown')
+    db.run(
+      "INSERT INTO __drizzle_migrations_instance (hash, created_at, name) VALUES ('h', 1, '20990101000000_from_the_future')",
+    )
+  else db.run("UPDATE __drizzle_migrations_instance SET hash = 'edited'")
+  db.close()
 }
 
 export const fakeWorktree = '00000000-0000-4000-8000-000000000001'

@@ -94,7 +94,7 @@ const program = Effect.gen(function* () {
     yield* Effect.never
   }).pipe(
     Effect.provide(runtimeLayer),
-    Effect.provide(dbLayer(instanceDbPath(home.path, instance))),
+    Effect.provide(dbLayer(instanceDbPath(home.path, instance), 'check')),
   )
 }).pipe(Effect.scoped)
 

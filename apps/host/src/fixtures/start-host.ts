@@ -34,6 +34,6 @@ const program = Effect.gen(function* () {
   yield* Effect.gen(function* () {
     console.log('ready')
     yield* Effect.never
-  }).pipe(Effect.provide(dbLayer(instanceDbPath(home.path, instance))))
+  }).pipe(Effect.provide(dbLayer(instanceDbPath(home.path, instance), 'check')))
 }).pipe(Effect.catchTags({ StartupFailure: exitOnFailure }))
 void Effect.runPromise(program)
