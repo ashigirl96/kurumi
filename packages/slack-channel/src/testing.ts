@@ -19,6 +19,8 @@ export type FakeSlack = {
   readonly acks: z.infer<typeof Ack>[]
   readonly failPostAttempts: Set<number>
   readonly connections: () => number
+  /** 開いたまま、まだ閉じていない接続の数 */
+  readonly openConnections: () => number
   readonly send: (message: Record<string, unknown>) => void
   readonly sendRaw: (frame: string) => void
   readonly stop: () => void
@@ -27,7 +29,7 @@ export type FakeSlack = {
 const wsGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
 // Bun の WebSocket サーバーは ping に必ず pong を返すので、返さない相手は生の TCP で作る。
-const startDeafSocket = (onOpen: () => void) =>
+const startDeafSocket = (onOpen: () => void, onClose: () => void) =>
   Bun.listen({
     hostname: '127.0.0.1',
     port: 0,
@@ -43,6 +45,7 @@ const startDeafSocket = (onOpen: () => void) =>
         socket.write(Buffer.concat([Buffer.from([0x81, hello.length]), Buffer.from(hello)]))
         onOpen()
       },
+      close: onClose,
     },
   })
 
@@ -53,7 +56,13 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const failPostAttempts = new Set<number>()
   let attempts = 0
   let opened = 0
-  const deaf = options.deaf ? startDeafSocket(() => void (opened += 1)) : undefined
+  let closed = 0
+  const deaf = options.deaf
+    ? startDeafSocket(
+        () => void (opened += 1),
+        () => void (closed += 1),
+      )
+    : undefined
   const listener = Bun.serve({
     port: 0,
     async fetch(request, self) {
@@ -79,6 +88,9 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       message(_ws, data) {
         acks.push(Ack.parse(JSON.parse(String(data))))
       },
+      close() {
+        closed += 1
+      },
     },
   })
   return {
@@ -87,6 +99,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     acks,
     failPostAttempts,
     connections: () => opened,
+    openConnections: () => opened - closed,
     send: (message) => sockets.at(-1)?.send(JSON.stringify(message)),
     sendRaw: (frame) => sockets.at(-1)?.send(frame),
     stop: () => {

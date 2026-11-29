@@ -170,6 +170,12 @@ describe('Socket Mode の受信', () => {
     await until(() => slack.connections() >= 2)
   })
 
+  test('pong を待ちきれなかった接続は、繋ぎ直す前に閉じる', async () => {
+    const { slack } = await start('stored', { deaf: true })
+    await until(() => slack.connections() >= 4)
+    await until(() => slack.openConnections() <= 1)
+  })
+
   test('pong を返す相手とは繋ぎ直さない', async () => {
     const { slack } = await start()
     await Bun.sleep(300)
