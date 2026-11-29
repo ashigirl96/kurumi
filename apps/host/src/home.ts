@@ -120,6 +120,9 @@ const readRecord = (path: string): KurumiHome | undefined => {
   throw refused('has no owner')
 }
 
+export const isUnrecorded = (path: string) =>
+  existsSync(path) && readdirSync(path).length > 0 && !existsSync(recordPath(path))
+
 export const openHome = (
   path: string,
   origin: Origin,

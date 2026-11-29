@@ -6,11 +6,13 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import { UserError } from './credentials/values.ts'
 import type { Origin, Places } from './home.ts'
@@ -58,11 +60,13 @@ export const resolveCommit = async (system: System, source: string, rev: string)
   return commit
 }
 
-const lockTree = (path: string) => {
+const setWritable = (path: string, writable: boolean) => {
   const stat = lstatSync(path)
   if (stat.isSymbolicLink()) return
-  if (stat.isDirectory()) for (const entry of readdirSync(path)) lockTree(join(path, entry))
-  chmodSync(path, stat.mode & ~0o222)
+  if (stat.isDirectory() && writable) chmodSync(path, stat.mode | 0o200)
+  if (stat.isDirectory())
+    for (const entry of readdirSync(path)) setWritable(join(path, entry), writable)
+  chmodSync(path, writable ? stat.mode | 0o200 : stat.mode & ~0o222)
 }
 
 const succeeded = async (run: ReturnType<System['run']>, what: string) => {
@@ -94,7 +98,7 @@ const build = async (system: System, places: Places, source: string, commit: str
     const version = await succeeded(system.run({ cmd: [system.bun, '--version'] }), 'bun --version')
     const info: ReleaseInfo = { commit, source, bun: version.stdout.trim() }
     writeFileSync(join(stem, 'release.json'), `${JSON.stringify(info, null, 2)}\n`)
-    lockTree(stem)
+    setWritable(stem, false)
     renameSync(stem, dest)
   } catch (e) {
     rmSync(stem, { recursive: true, force: true })
@@ -115,6 +119,64 @@ export const ensureRelease = async (
   if (existsSync(join(dest, 'release.json'))) return dest
   mkdirSync(places.releases, { recursive: true })
   return build(system, places, source, commit)
+}
+
+export const currentCommit = (places: Places) => {
+  try {
+    const name = basename(readlinkSync(places.current))
+    return /^[0-9a-f]{40}$/.test(name) ? name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// rename(2) は symlink 自体を置き換える。シェルの `mv -h` が呼ぶのと同じ呼び出し。
+export const switchCurrent = (places: Places, target: string) => {
+  const temp = `${places.current}.new`
+  mkdirSync(dirname(places.current), { recursive: true })
+  rmSync(temp, { force: true })
+  symlinkSync(target, temp)
+  renameSync(temp, places.current)
+}
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`
+
+/** 中身は release によらないので、何度書いても同じになる。 */
+export const writeWrapper = (places: Places) => {
+  const current = shellQuote(places.current)
+  const script = `#!/bin/sh
+export KURUMI_USER_HOME=${shellQuote(places.userHome)}
+current=${current}
+if [ "\${1:-}" = __complete ]; then
+  shift
+  exec "$current/bun" --no-env-file "$current/apps/host/src/complete.ts" "$@"
+fi
+exec "$current/bun" --no-env-file "$current/apps/host/src/cli.ts" "$@"
+`
+  const temp = `${places.wrapper}.new`
+  mkdirSync(dirname(places.wrapper), { recursive: true })
+  writeFileSync(temp, script, { mode: 0o755 })
+  chmodSync(temp, 0o755)
+  renameSync(temp, places.wrapper)
+}
+
+/** 今のものと直前のものを守り、残りは新しい順に、合わせて `total` 個になるまで残す。 */
+export const pruneReleases = (places: Places, protectedCommits: readonly string[], total = 3) => {
+  if (!existsSync(places.releases)) return []
+  const found = readdirSync(places.releases)
+    .filter((name) => /^[0-9a-f]{40}$/.test(name))
+    .map((name) => ({ name, at: lstatSync(join(places.releases, name)).mtimeMs }))
+    .toSorted((a, b) => b.at - a.at)
+    .map((r) => r.name)
+  const kept = new Set(protectedCommits)
+  for (const name of found) if (kept.size < total) kept.add(name)
+  const removed = found.filter((name) => !kept.has(name))
+  for (const name of removed) {
+    const dir = join(places.releases, name)
+    setWritable(dir, true)
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return removed
 }
 
 export type InstallFlags = {

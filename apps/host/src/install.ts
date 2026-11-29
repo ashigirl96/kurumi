@@ -1,0 +1,335 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { removeOldDockerResources, rewriteLedger } from './adopt.ts'
+import { createBackup, pruneBackups, restoreDatabases, restoreLedger } from './backup.ts'
+import { UserError } from './credentials/values.ts'
+import { migrateDb } from './db.ts'
+import { exitCodes } from './exit-codes.ts'
+import { type Origin, type Places, isUnrecorded, openHome } from './home.ts'
+import { prepareImage } from './image.ts'
+import { isRunning } from './instances.ts'
+import {
+  bootoutAgent,
+  bootstrapAgent,
+  hostLogPath,
+  isLoaded,
+  labelOf,
+  plistPathOf,
+  writePlist,
+} from './launch-agent.ts'
+import { release } from './lock.ts'
+import { imageRecordPath, instanceDbPath, instanceNames } from './paths.ts'
+import {
+  type InstallFlags,
+  currentCommit,
+  pruneReleases,
+  switchCurrent,
+  writeWrapper,
+} from './release.ts'
+import type { System } from './system.ts'
+import { activeTurns } from './turns.ts'
+import { takeUpdateLock } from './update-lock.ts'
+
+export type InstallDeps = {
+  readonly system: System
+  readonly origin: Origin
+  readonly places: Places
+  readonly homePath: string
+  readonly out: (line: string) => void
+  readonly err: (line: string) => void
+}
+
+const turnPollMs = 2000
+const turnWaitMs = 15 * 60_000
+const stopWaitMs = 30_000
+// launchd は直前の起動から 10 秒以内の起動し直しを約 9 秒遅らせるので、それより長く待つ。
+const connectWaitMs = 30_000
+
+/** 前の状態へ戻すのに要る記録。各段の前に足すので、途中で落ちた段も戻す対象になる。 */
+export type Step =
+  | { readonly kind: 'recorded' }
+  | { readonly kind: 'stopped'; readonly instances: readonly string[] }
+  | { readonly kind: 'backedUp'; readonly backup: string }
+  | { readonly kind: 'ledgerRewritten'; readonly backup: string }
+  | { readonly kind: 'migrationStarted'; readonly backup: string }
+
+export type Undo =
+  | { readonly kind: 'unrecord' }
+  | { readonly kind: 'restart'; readonly instances: readonly string[] }
+  | { readonly kind: 'restoreLedger'; readonly backup: string }
+  | { readonly kind: 'restoreDatabases'; readonly backup: string }
+
+const undoOf = (step: Step): Undo[] => {
+  if (step.kind === 'recorded') return [{ kind: 'unrecord' }]
+  if (step.kind === 'stopped')
+    return step.instances.length > 0 ? [{ kind: 'restart', instances: step.instances }] : []
+  if (step.kind === 'ledgerRewritten') return [{ kind: 'restoreLedger', backup: step.backup }]
+  if (step.kind === 'migrationStarted') return [{ kind: 'restoreDatabases', backup: step.backup }]
+  return []
+}
+
+export const undoPlan = (progress: readonly Step[]): Undo[] => progress.toReversed().flatMap(undoOf)
+
+const waitUntil = async (
+  system: System,
+  timeoutMs: number,
+  intervalMs: number,
+  done: () => boolean,
+) => {
+  const deadline = system.now() + timeoutMs
+  for (;;) {
+    if (done()) return true
+    if (system.now() >= deadline) return false
+    await system.sleep(intervalMs)
+  }
+}
+
+const verifyHostEntry = async ({ system, origin, places }: InstallDeps) => {
+  const empty = mkdtempSync(join(tmpdir(), 'kurumi-update-check-'))
+  try {
+    const r = await system.run({
+      cmd: [
+        join(origin.root, 'bun'),
+        '--no-env-file',
+        join(origin.root, 'apps/host/src/main.ts'),
+        '--instance',
+        'kurumi-update-check',
+      ],
+      env: { KURUMI_HOME: empty, KURUMI_USER_HOME: places.userHome },
+    })
+    if (r.code !== exitCodes.config)
+      throw new UserError(
+        `the new release does not start (expected exit ${exitCodes.config}, got ${r.code}): ${r.stderr.trim()}`,
+      )
+  } finally {
+    rmSync(empty, { recursive: true, force: true })
+  }
+}
+
+const rollback = async (deps: InstallDeps, progress: readonly Step[]) => {
+  const problems: string[] = []
+  for (const undo of undoPlan(progress)) {
+    try {
+      switch (undo.kind) {
+        case 'unrecord':
+          rmSync(join(deps.homePath, 'home.json'), { force: true })
+          break
+        case 'restoreLedger':
+          restoreLedger(deps.homePath, undo.backup)
+          break
+        case 'restoreDatabases':
+          restoreDatabases(deps.homePath, undo.backup)
+          break
+        case 'restart':
+          for (const name of undo.instances) {
+            try {
+              await bootstrapAgent(deps.system, deps.places, name)
+            } catch (e) {
+              problems.push(e instanceof Error ? e.message : String(e))
+            }
+          }
+          break
+      }
+    } catch (e) {
+      problems.push(`${undo.kind}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  return { rolledBack: undoPlan(progress).length > 0, problems }
+}
+
+const connected = (log: string, offset: number) =>
+  existsSync(log) && readFileSync(log).subarray(offset).includes('"event":"connected"')
+
+const logSize = (log: string) => (existsSync(log) ? statSync(log).size : 0)
+
+const manualRestore = (
+  deps: InstallDeps,
+  names: readonly string[],
+  backup: string,
+  previous?: string,
+) =>
+  [
+    `previous release: ${previous === undefined ? 'none' : join(deps.places.releases, previous)}`,
+    `backup: ${backup}`,
+    'to go back by hand:',
+    ...names.map((n) => `  launchctl bootout gui/${process.getuid!()}/${labelOf(n)}`),
+    `  copy ${backup}/credentials.json and ${backup}/instances/<name>/kurumi.db over ${deps.homePath} (remove the -wal and -shm files next to each DB)`,
+    `  point ${deps.places.current} at the previous release`,
+    ...names.map(
+      (n) => `  launchctl bootstrap gui/${process.getuid!()} ${plistPathOf(deps.places, n)}`,
+    ),
+    'writes made after the update released its lock are lost when the backup is copied back',
+  ].join('\n')
+
+/** 接続を確かめる。つながらなかった Host は止め、戻し方を示す。 */
+const restartHosts = async (
+  deps: InstallDeps,
+  stopped: readonly string[],
+  backup: string,
+  previous: string | undefined,
+) => {
+  const { system, places, homePath } = deps
+  const failed = new Map<string, string>()
+  const offsets = new Map<string, number>()
+  for (const name of stopped) {
+    try {
+      await writePlist(system, {
+        places,
+        home: homePath,
+        instance: name,
+        slackApiBase: process.env.KURUMI_SLACK_API_BASE,
+      })
+      offsets.set(name, logSize(hostLogPath(homePath, name)))
+      await bootstrapAgent(system, places, name)
+    } catch (e) {
+      failed.set(name, e instanceof Error ? e.message : String(e))
+    }
+  }
+  const waiting = () =>
+    stopped
+      .filter((n) => !failed.has(n))
+      .filter((n) => !connected(hostLogPath(homePath, n), offsets.get(n) ?? 0))
+  await waitUntil(system, connectWaitMs, 500, () => waiting().length === 0)
+  for (const name of waiting()) failed.set(name, `no connection in ${connectWaitMs / 1000} s`)
+  for (const [name, why] of failed) {
+    await bootoutAgent(system, name)
+    deps.err(`instance ${name}: ${why}\nlog: ${hostLogPath(homePath, name)}`)
+  }
+  if (failed.size > 0) deps.err(manualRestore(deps, stopped, backup, previous))
+  return failed.size === 0
+}
+
+/** 排他の錠を持ったまま、Host を止めてから `current` を切り替えるまで。進み具合は `progress` に足す。 */
+const applyUnderLock = async (
+  deps: InstallDeps,
+  commit: string,
+  flags: InstallFlags,
+  progress: Step[],
+  previous: string | undefined,
+) => {
+  const { system, origin, places, homePath, out } = deps
+  const instances = instanceNames(homePath)
+  const loaded: string[] = []
+  const foreground: string[] = []
+  for (const name of instances) {
+    if (await isLoaded(system, name)) loaded.push(name)
+    else if (isRunning(homePath, name)) foreground.push(name)
+  }
+  if (foreground.length > 0)
+    throw new UserError(
+      `instance ${foreground.join(', ')} runs in the foreground, outside launchd; stop it and run the update again`,
+    )
+
+  if (!flags.now) {
+    const busy = () => instances.filter((n) => activeTurns(instanceDbPath(homePath, n)) > 0)
+    if (busy().length > 0) out(`waiting for turns to end: ${busy().join(', ')}`)
+    if (!(await waitUntil(system, turnWaitMs, turnPollMs, () => busy().length === 0)))
+      throw new UserError(
+        `turns were still running after ${turnWaitMs / 60_000} minutes (${busy().join(', ')}); try again later, or use --now to interrupt them`,
+      )
+  }
+
+  if (isUnrecorded(homePath)) {
+    openHome(homePath, origin, places, 'adopt')
+    progress.push({ kind: 'recorded' })
+  }
+
+  progress.push({ kind: 'stopped', instances: loaded })
+  for (const name of loaded) await bootoutAgent(system, name)
+  const released = await waitUntil(system, stopWaitMs, 200, () =>
+    loaded.every((n) => !isRunning(homePath, n)),
+  )
+  if (!released) throw new Error('a host kept its lock for 30 s after launchctl bootout')
+  if (loaded.length > 0) out(`stopped ${loaded.join(', ')}`)
+
+  const backup = createBackup(homePath, { now: system.now(), previous, commit })
+  progress.push({ kind: 'backedUp', backup })
+  out(`backup: ${backup}`)
+
+  const id = await prepareImage(system, join(origin.root, 'packages/agent-runtime/container'), {
+    rebuild: flags.rebuildImage,
+  })
+  mkdirSync(join(homePath, 'images'), { recursive: true })
+  writeFileSync(imageRecordPath(homePath, commit), `${id}\n`)
+  out(`image: ${id}`)
+  if (flags.adopt) {
+    progress.push({ kind: 'ledgerRewritten', backup })
+    rewriteLedger(homePath)
+  }
+
+  progress.push({ kind: 'migrationStarted', backup })
+  for (const name of instances) {
+    await migrateDb(instanceDbPath(homePath, name))
+    out(`migrated ${name}`)
+  }
+
+  writeWrapper(places)
+  switchCurrent(places, origin.root)
+  out(`current: ${origin.root}`)
+  return { backup, stopped: loaded }
+}
+
+export const installRelease = async (
+  deps: InstallDeps,
+  commit: string,
+  flags: InstallFlags,
+): Promise<number> => {
+  const { system, origin, places, homePath, out } = deps
+  if (origin.kind !== 'release' || origin.commit !== commit)
+    throw new UserError('__install runs only from the release it installs; use kurumi update')
+  const adopting = isUnrecorded(homePath)
+  if (adopting && !flags.adopt)
+    throw new UserError(
+      `${homePath} has no owner record; if it is the production home, run kurumi update --adopt`,
+    )
+  await verifyHostEntry(deps)
+  out('the new release starts')
+  if (!adopting) openHome(homePath, origin, places, 'create')
+
+  const lock = takeUpdateLock(homePath)
+  if (lock === undefined)
+    throw new UserError('a CLI command is changing the home; run the update again when it ends')
+  const progress: Step[] = []
+  const previous = currentCommit(places)
+  let applied: Awaited<ReturnType<typeof applyUnderLock>>
+  try {
+    applied = await applyUnderLock(deps, commit, flags, progress, previous)
+  } catch (e) {
+    const { rolledBack, problems } = await rollback(deps, progress)
+    release(lock)
+    if (e instanceof UserError && !rolledBack) throw e
+    throw new Error(
+      [
+        `update failed: ${e instanceof Error ? e.message : String(e)}`,
+        rolledBack ? 'the state before the update is back' : 'nothing was changed',
+        ...problems.map((p) => `could not undo: ${p}`),
+      ].join('\n'),
+      { cause: e },
+    )
+  }
+  release(lock)
+
+  if (flags.adopt) {
+    const left = await removeOldDockerResources(system, instanceNames(homePath))
+    for (const p of left) deps.err(`left behind: ${p}`)
+  }
+  const { backup, stopped } = applied
+  if (!(await restartHosts(deps, stopped, backup, previous))) return 1
+  for (const name of stopped) out(`connected ${name}`)
+
+  const removed = pruneReleases(places, [origin.commit, ...(previous ? [previous] : [])])
+  const oldBackups = pruneBackups(homePath)
+  if (removed.length + oldBackups.length > 0)
+    out(`removed ${removed.length} old releases and ${oldBackups.length} old backups`)
+  return 0
+}

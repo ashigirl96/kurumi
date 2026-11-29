@@ -35,16 +35,20 @@ export type Responder = (r: Run) => Partial<Result> | undefined
 
 export const fakeSystem = (respond: Responder = () => undefined, bun = '/fake/bun') => {
   const calls: Run[] = []
+  const clock = { ms: 0, onSleep: (): void => {} }
   const system: System = {
     run: async (r) => {
       calls.push({ cmd: r.cmd, cwd: r.cwd, env: r.env, inherit: r.inherit })
       return { code: 0, stdout: '', stderr: '', ...respond(r) }
     },
-    sleep: async () => {},
-    now: () => 0,
+    sleep: async (ms) => {
+      clock.ms += ms
+      clock.onSleep()
+    },
+    now: () => clock.ms,
     bun,
   }
-  return { system, calls }
+  return { system, calls, clock }
 }
 
 export const schemaBreaks = ['pending', 'unknown', 'changed'] as const
@@ -124,6 +128,7 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
     slack,
     opened,
     calls: sys.calls,
+    clock: sys.clock,
     run,
     cleanup: () => {
       slack.stop()

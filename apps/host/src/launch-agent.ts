@@ -86,6 +86,9 @@ export const bootstrapAgent = async (system: System, places: Places, instance: s
 export const bootoutAgent = (system: System, instance: string) =>
   system.run({ cmd: ['launchctl', 'bootout', `${domain()}/${labelOf(instance)}`] })
 
+export const isLoaded = async (system: System, instance: string) =>
+  (await system.run({ cmd: ['launchctl', 'print', `${domain()}/${labelOf(instance)}`] })).code === 0
+
 export const installLaunchAgent = async (system: System, input: PlistInput) => {
   await writePlist(system, input)
   await bootoutAgent(system, input.instance)

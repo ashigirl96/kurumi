@@ -1,8 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 
 import { type Responder, harness } from './cli-harness.ts'
+import { switchCurrent, writeWrapper } from './release.ts'
 
 const sha = 'c'.repeat(40)
 
@@ -118,5 +127,38 @@ describe('update (building a release)', () => {
     expect(h.calls.some((c) => c.cmd.includes('--git-common-dir'))).toBe(false)
     expect(h.calls[0]!.cmd).toEqual(['git', '--git-dir', source(), 'fetch', 'origin', 'main'])
     expect(h.calls[1]!.cmd.at(-1)).toBe('v1^{commit}')
+  })
+})
+
+describe('wrapper and current', () => {
+  test('the wrapper runs current/bun with --no-env-file, routes __complete to complete.ts and bakes in the user home', async () => {
+    h = harness('worktree')
+    const weird = { ...h.places, userHome: `${h.places.userHome}/it's here` }
+    const release = join(h.dir, 'rel')
+    mkdirSync(release)
+    writeFileSync(join(release, 'bun'), '#!/bin/sh\necho "$KURUMI_USER_HOME|$*"\n', { mode: 0o755 })
+    switchCurrent(weird, release)
+    writeWrapper(weird)
+    const run = async (...args: string[]) =>
+      (
+        await new Response(Bun.spawn([weird.wrapper, ...args], { stdout: 'pipe' }).stdout).text()
+      ).trim()
+    expect(await run('instance', 'list')).toBe(
+      `${weird.userHome}|--no-env-file ${weird.current}/apps/host/src/cli.ts instance list`,
+    )
+    expect(await run('__complete', 'instance', 'show', '')).toBe(
+      `${weird.userHome}|--no-env-file ${weird.current}/apps/host/src/complete.ts instance show`,
+    )
+  })
+
+  test('switching current replaces the link itself and never writes into the old release', () => {
+    h = harness('worktree')
+    const [a, b] = ['a', 'b'].map((n) => join(h.dir, n))
+    for (const dir of [a!, b!]) mkdirSync(dir)
+    switchCurrent(h.places, a!)
+    switchCurrent(h.places, b!)
+    expect(readlinkSync(h.places.current)).toBe(b!)
+    expect(readdirSync(a!)).toEqual([])
+    expect(readdirSync(b!)).toEqual([])
   })
 })

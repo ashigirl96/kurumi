@@ -25,6 +25,7 @@ import {
   openHome,
 } from './home.ts'
 import { prepareImage } from './image.ts'
+import { installRelease } from './install.ts'
 import {
   createInstance,
   defaultAgent,
@@ -39,7 +40,7 @@ import {
 import { installLaunchAgent, labelOf, removeLaunchAgent } from './launch-agent.ts'
 import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
-import { update } from './release.ts'
+import { type InstallFlags, update } from './release.ts'
 import { createAppUrl } from './slack-app.ts'
 import { type System, realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
@@ -142,6 +143,12 @@ const releaseOnly = (deps: CliDeps, name: string) => {
     throw new UserError('launch agents run releases; run this from an installed release')
   if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
 }
+
+const flagsOf = (options: Record<string, string | undefined>): InstallFlags => ({
+  now: options.now === 'true',
+  rebuildImage: options['rebuild-image'] === 'true',
+  adopt: options.adopt === 'true',
+})
 
 const day = (iso: string) => iso.slice(0, 10)
 
@@ -255,15 +262,17 @@ const handlers: { [K in CommandId]: Handler } = {
     await removeLaunchAgent(deps.system, deps.places, name)
     deps.out(`removed ${labelOf(name)}`)
   },
-  update: async ({ options, ctx: { deps } }) =>
+  update: ({ options, ctx: { deps } }) =>
     update(deps.system, deps.origin, deps.places, {
       rev: options.commit ?? 'origin/main',
-      flags: {
-        now: options.now === 'true',
-        rebuildImage: options['rebuild-image'] === 'true',
-        adopt: options.adopt === 'true',
-      },
+      flags: flagsOf(options),
     }),
+  __install: ({ args: [commit = ''], options, ctx: { deps } }) =>
+    installRelease(
+      { ...deps, homePath: homePathOf(deps.origin, deps.places, deps.homeOverride) },
+      commit,
+      flagsOf(options),
+    ),
   'image prepare': async ({ options, ctx: { deps } }) => {
     const id = await prepareImage(deps.system, agentContainerDir, {
       rebuild: options.rebuild === 'true',

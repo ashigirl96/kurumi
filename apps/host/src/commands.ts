@@ -121,6 +121,17 @@ export const commands = {
     ],
     access: 'none',
   },
+  __install: {
+    words: ['__install'],
+    args: [{ name: 'commit', value: text }],
+    options: [
+      { name: 'now', value: 'flag' },
+      { name: 'rebuild-image', value: 'flag' },
+      { name: 'adopt', value: 'flag' },
+    ],
+    access: 'none',
+    hidden: true,
+  },
   'image prepare': {
     words: ['image', 'prepare'],
     args: [],
