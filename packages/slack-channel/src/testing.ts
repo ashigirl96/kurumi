@@ -4,6 +4,7 @@ import { z } from 'zod'
 const Post = z.object({
   channel: z.string(),
   text: z.string(),
+  blocks: z.array(z.object({ type: z.string() })).optional(),
   unfurl_links: z.boolean(),
   unfurl_media: z.boolean(),
 })
@@ -18,6 +19,7 @@ export type FakeSlack = {
   readonly acks: z.infer<typeof Ack>[]
   readonly connections: () => number
   readonly send: (message: Record<string, unknown>) => void
+  readonly sendRaw: (frame: string) => void
   readonly stop: () => void
 }
 
@@ -57,6 +59,7 @@ export const fakeSlack = (): FakeSlack => {
     acks,
     connections: () => opened,
     send: (message) => sockets.at(-1)?.send(JSON.stringify(message)),
+    sendRaw: (frame) => sockets.at(-1)?.send(frame),
     stop: () => void listener.stop(true),
   }
 }

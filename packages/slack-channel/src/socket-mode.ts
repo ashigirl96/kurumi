@@ -56,6 +56,9 @@ const outcomeReplies: Partial<Record<ReceiveOutcome, string>> = {
   'new-session': '新しい会話を始めます。',
 }
 
+const unescapeEntities = (text: string) =>
+  text.replace(/&(lt|gt|amp);/g, (_, name: string) => ({ lt: '<', gt: '>', amp: '&' })[name] ?? '')
+
 /** 送り主の確認と変換だけをする。ack と receive は呼ばない。 */
 export const toInbound = (envelope: Envelope, userId: string, now = new Date()): Handled => {
   if (envelope.type === 'slash_commands') {
@@ -87,7 +90,7 @@ export const toInbound = (envelope: Envelope, userId: string, now = new Date()):
       conversation: channel,
       platformMessageId: ts,
       sender: user,
-      body: text,
+      body: unescapeEntities(text),
       receivedAt: now,
     },
   }
@@ -133,7 +136,12 @@ export const connectSocketMode = (
       const ws = new WebSocket(url)
       let reason: 'disconnect' | 'closed' = 'closed'
       ws.addEventListener('message', (event) => {
-        const envelope = Envelope.safeParse(JSON.parse(String(event.data)))
+        const frame = Effect.try(() => JSON.parse(String(event.data))).pipe(
+          Effect.option,
+          Effect.runSync,
+        )
+        if (frame._tag === 'None') return
+        const envelope = Envelope.safeParse(frame.value)
         if (!envelope.success) return
         const { type } = envelope.data
         if (type === 'hello') options.log({ event: 'connected' })

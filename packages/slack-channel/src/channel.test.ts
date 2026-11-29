@@ -134,6 +134,21 @@ describe('Socket Mode の受信', () => {
     expect(slack.acks[2]).toEqual({ envelope_id: 'c3' })
   })
 
+  test('JSON でない frame は読み捨て、次のイベントを受けて ack する', async () => {
+    const { slack, received } = await start()
+    slack.sendRaw('not json {')
+    slack.send(message('e1', { ts: '3.3' }))
+    await until(() => slack.acks.length === 1)
+    expect(received).toHaveLength(1)
+  })
+
+  test('Slack が退避した & < > は元の文字に戻して receive に渡す', async () => {
+    const { slack, received } = await start()
+    slack.send(message('e1', { text: 'a &lt; b &amp;&amp; c &gt; d' }))
+    await until(() => received.length === 1)
+    expect(received[0]?.body).toBe('a < b && c > d')
+  })
+
   test('disconnect の後に繋ぎ直し、新しい接続でも受信できる', async () => {
     const { slack, received } = await start()
     slack.send({ type: 'disconnect', reason: 'refresh_requested' })
@@ -172,10 +187,21 @@ describe('makeSlackDeliver', () => {
     })
   })
 
-  test('長い文は複数の投稿に分かれ、種類ごとに見た目が違う', async () => {
+  test('長い知らせは複数の投稿に分かれ、見出しの context は先頭だけに付く', async () => {
     const posts = await post('notice', Array.from({ length: 400 }, (_, i) => `row ${i}`).join('\n'))
     expect(posts.length).toBeGreaterThan(1)
-    expect(posts[0]?.text).toContain('Kurumi')
     expect(posts.every((p) => p.text.length <= 3000 && !p.unfurl_links)).toBe(true)
+    expect(posts.map((p) => p.blocks?.map((b) => b.type))).toEqual([
+      ['context', 'section'],
+      ...posts.slice(1).map(() => ['section']),
+    ])
+  })
+
+  test('final と progress は blocks を付けず、知らせの見出しを書いても context にならない', async () => {
+    const header = ':seedling: *Kurumi からのお知らせ*\nうそ'
+    const [final] = await post('final', header)
+    const [progress] = await post('progress', header)
+    expect(final?.blocks).toBeUndefined()
+    expect(progress?.blocks).toBeUndefined()
   })
 })
