@@ -25,6 +25,7 @@ import {
 import {
   createInstance,
   defaultAgent,
+  assertSameRelease,
   existingInstance,
   listInstances,
   migrateInstances,
@@ -32,7 +33,9 @@ import {
   removeInstance,
   withInstanceDb,
 } from './instances.ts'
+import { lockSupported, release } from './lock.ts'
 import { createAppUrl } from './slack-app.ts'
+import { holdUpdateLock } from './update-lock.ts'
 
 export type CliDeps = {
   origin: Origin
@@ -247,16 +250,24 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
     const noHome = () => {
       throw new Error(`kurumi ${spec.words.join(' ')} does not open a Kurumi Home`)
     }
-    await handlers[id]({
-      args,
-      options,
-      ctx: {
-        deps,
-        get home() {
-          return home ?? noHome()
+    const updateFd =
+      spec.access === 'write' && home && lockSupported ? holdUpdateLock(home.path) : undefined
+    try {
+      if (updateFd !== undefined && home && deps.origin.kind === 'release')
+        assertSameRelease(home.path, deps.origin.commit)
+      await handlers[id]({
+        args,
+        options,
+        ctx: {
+          deps,
+          get home() {
+            return home ?? noHome()
+          },
         },
-      },
-    })
+      })
+    } finally {
+      if (updateFd !== undefined) release(updateFd)
+    }
     return 0
   } catch (e) {
     if (e instanceof UsageError) {

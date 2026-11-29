@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, ftruncateSync, mkdirSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { getSlackConnection, listAgentCredentials, listAgents } from '@kurumi/instance/store'
@@ -10,9 +10,16 @@ import { type SlackValue, slackValue } from './credentials/values.ts'
 import { dbLayer } from './db.ts'
 import { failure } from './exit-codes.ts'
 import { type Origin, type Places, openHome } from './home.ts'
-import { lockSupported, tryLock } from './lock.ts'
+import { lockSupported, release, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
-import { agentDir, hostLockPath, instanceDbPath, instanceDir, slackLockPath } from './paths.ts'
+import {
+  agentDir,
+  hostLockPath,
+  instanceDbPath,
+  instanceDir,
+  slackLockPath,
+  updateLockPath,
+} from './paths.ts'
 
 export type HostSettings = {
   readonly agent: string
@@ -137,10 +144,26 @@ export const startupHead = ({
       catch: (e) => failure('config', e),
     })
     const home = kurumiHome.path
+    const updating = yield* Effect.try({
+      try: () => {
+        const fd = tryLock(updateLockPath(home), 'shared')
+        if (fd !== undefined) release(fd)
+        return fd === undefined
+      },
+      catch: (e) => failure('config', e),
+    })
+    if (updating)
+      yield* failure('lock', 'an update is running; start the host after it has finished')
     const dir = instanceDir(home, instance)
     if (!existsSync(dir)) yield* failure('config', `no instance named ${instance}`)
     const hostLock = yield* Effect.try({
-      try: () => tryLock(hostLockPath(home, instance)),
+      try: () => {
+        const fd = tryLock(hostLockPath(home, instance))
+        if (fd === undefined) return fd
+        ftruncateSync(fd, 0)
+        writeSync(fd, origin.kind === 'release' ? origin.commit : 'worktree', 0)
+        return fd
+      },
       catch: (e) => failure('config', e),
     })
     if (hostLock === undefined)

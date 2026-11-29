@@ -293,3 +293,37 @@ describe('schema check and kurumi migrate', () => {
     },
   )
 })
+
+const updateLock = () => join(h.home, 'update.lock')
+
+describe.skipIf(!lockSupported)('update lock', () => {
+  test('a write command is refused while an update holds the lock, and read commands pass', async () => {
+    await create('dev')
+    const fd = tryLock(updateLock())!
+    const refused = await h.run(['agent', 'set', 'dev', '--model', 'opus'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('an update is running')
+    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped')
+    expect((await h.run(['instance', 'show', 'dev'])).code).toBe(0)
+    release(fd)
+    expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
+  })
+
+  test('the lock cannot be taken exclusively while a write command runs, and can afterwards', async () => {
+    await create('dev')
+    let reading!: () => void
+    let answer!: (values: string[]) => void
+    const started = new Promise<void>((r) => (reading = r))
+    const finish = new Promise<string[]>((r) => (answer = r))
+    const running = h.run(['credential', 'add', 'claude', '--kind', 'model'], [], {
+      readValues: () => (reading(), finish),
+    })
+    await started
+    expect(tryLock(updateLock())).toBeUndefined()
+    answer([tokens.model])
+    expect((await running).code).toBe(0)
+    const fd = tryLock(updateLock())
+    expect(fd).toBeDefined()
+    release(fd!)
+  })
+})

@@ -47,12 +47,15 @@ export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) =
 
 export const fakeWorktree = '00000000-0000-4000-8000-000000000001'
 
-export const harness = () => {
+export const harness = (kind: 'worktree' | 'release' = 'worktree') => {
   const dir = mkdtempSync(join(tmpdir(), 'kurumi-cli-'))
-  const home = join(dir, 'home')
-  mkdirSync(home)
   const places = placesOf(join(dir, 'user'))
-  const origin: Origin = { kind: 'worktree', root: join(dir, 'code'), worktree: fakeWorktree }
+  const home = kind === 'release' ? places.productionHome : join(dir, 'home')
+  mkdirSync(home, { recursive: true })
+  const origin: Origin =
+    kind === 'release'
+      ? { kind: 'release', root: join(dir, 'release'), commit: 'a'.repeat(40) }
+      : { kind: 'worktree', root: join(dir, 'code'), worktree: fakeWorktree }
   const keychain = memoryKeychain()
   const slack = fakeSlack()
   const opened: string[] = []

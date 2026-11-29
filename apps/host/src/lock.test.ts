@@ -40,3 +40,18 @@ test.skipIf(!lockSupported)('release hands the lock back', () => {
   release(fd)
   expect(tryLock(path)).toBeDefined()
 })
+
+test.skipIf(!lockSupported)('shared locks coexist and exclude an exclusive lock both ways', () => {
+  const path = join(tempDir(), 'a.lock')
+  const a = tryLock(path, 'shared')!
+  const b = tryLock(path, 'shared')
+  expect(b).toBeDefined()
+  expect(tryLock(path)).toBeUndefined()
+  release(a)
+  expect(tryLock(path)).toBeUndefined()
+  release(b!)
+  const exclusive = tryLock(path)!
+  expect(tryLock(path, 'shared')).toBeUndefined()
+  release(exclusive)
+  expect(tryLock(path, 'shared')).toBeDefined()
+})

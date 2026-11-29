@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -37,6 +37,17 @@ export const isRunning = (home: string, name: string) => {
   if (fd === undefined) return true
   release(fd)
   return false
+}
+
+export const assertSameRelease = (home: string, commit: string) => {
+  for (const name of instanceNames(home)) {
+    if (!isRunning(home, name)) continue
+    const running = readFileSync(hostLockPath(home, name), 'utf8').trim() || 'not recorded yet'
+    if (running !== commit)
+      throw new UserError(
+        `instance ${name} runs release ${running}, but this is release ${commit}; run kurumi update or stop the instance`,
+      )
+  }
 }
 
 export const listInstances = (home: string) =>

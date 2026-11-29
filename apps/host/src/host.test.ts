@@ -1,11 +1,11 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { exitCodes } from './exit-codes.ts'
-import { lockSupported } from './lock.ts'
+import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof harness>
 const children: Bun.Subprocess<'ignore', 'pipe', 'pipe'>[] = []
@@ -183,6 +183,16 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(await stderrOf(child)).toContain('300 ms')
   })
 
+  test('a host does not start while an update holds the lock, and writes its release when it runs', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const fd = tryLock(join(h.home, 'update.lock'))!
+    expect(await start('dev').exited).toBe(exitCodes.lock)
+    release(fd)
+    await ready(start('dev'))
+    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe('worktree')
+  })
+
   test('a second host on the same instance exits with the lock code and the first keeps running', async () => {
     await setupBase()
     await createInstance('dev')
@@ -281,5 +291,35 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'])).code).toBe(0)
     expect((await h.run(['instance', 'show', 'dev'])).out).toContain('model: sonnet')
     expect((await h.run(['instance', 'list'])).out).toBe('dev\trunning')
+  })
+})
+
+describe.skipIf(!lockSupported)('host release', () => {
+  beforeEach(() => {
+    h.cleanup()
+    h = harness('release')
+  })
+
+  test('write commands of another release are refused while the host runs, and pass once it is killed', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const host = start('dev')
+    await ready(host)
+    const commit = 'a'.repeat(40)
+    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe(commit)
+
+    const elsewhere = {
+      origin: { kind: 'release', root: h.origin.root, commit: 'b'.repeat(40) },
+    } as const
+    const refused = await h.run(['agent', 'set', 'dev', '--model', 'opus'], [], elsewhere)
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain(commit)
+    expect(refused.err).toContain('b'.repeat(40))
+    expect((await h.run(['instance', 'list'], [], elsewhere)).code).toBe(0)
+    expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
+
+    host.kill('SIGKILL')
+    await host.exited
+    expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'], [], elsewhere)).code).toBe(0)
   })
 })

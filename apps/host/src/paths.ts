@@ -11,6 +11,8 @@ export const agentDir = (home: string, instance: string, agent: string) =>
 export const hostLockPath = (home: string, instance: string) =>
   join(instanceDir(home, instance), 'host.lock')
 
+export const updateLockPath = (home: string) => join(home, 'update.lock')
+
 export const instanceDbPath = (home: string, instance: string) =>
   join(instanceDir(home, instance), 'kurumi.db')
 
