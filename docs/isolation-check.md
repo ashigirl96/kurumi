@@ -2,7 +2,7 @@
 
 エージェントのコンテナの隔離が効いているかを確かめる手順と、その結果の記録。ホストは Docker Desktop for Mac だけを対象にする（ADR-0011）。
 
-この確認は、ターンのコンテナをすべて 1 つの `--internal` ネットワークに置き、モデルの宛先だけを持つゲートウェイのコンテナを置いていた時点の構成で行った。今の構成（ターンごとのネットワーク、秘密を持たない中継、ホストのプロセスの中のゲートウェイ）の隔離は、ADR-0011 と `docs/research/credential-gateway/prototypes/` で確かめた。
+構成は、ターンごとの `--internal` ネットワーク、秘密を持たない中継、ホストのプロセスの中の Credential Gateway である。コンテナの外への通信は、中継とゲートウェイを通る経路しかない。
 
 ## 手順
 
@@ -10,7 +10,7 @@ Docker Desktop for Mac が動く Mac で、この repo を checkout して次を
 
 ```sh
 bun install --frozen-lockfile
-docker build -t kurumi-agent:sdk-0.3.332 packages/agent-runtime/container
+docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 
 # 1. 項目 1 から 5。モデルは使わない。
 bun packages/agent-runtime/src/real/isolation-check.ts
@@ -21,11 +21,12 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 
 # 3. 項目 6。本物の確認の流し直し。
 CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
+GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
   KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/real.test.ts
 ```
 
-- script は、イメージ `kurumi-agent:sdk-0.3.332`、`--internal` ネットワーク `kurumi-iso-internal`、確認用のゲートウェイのコンテナを自分で作り、終わると消す。ラベルは `kurumi.agent=isolation-check`。
-- コンテナの起動の引数は、本番の `dockerRunArgs`（`packages/agent-runtime/src/sandbox.ts`）が作る引数のイメージの手前までを使う。フラグが本番と食い違わない。
+- script は、イメージ `kurumi-agent:sdk-0.3.332-r2`、ゲートウェイ、中継 `kurumi-iso-relay`、ターンごとの `--internal` ネットワークを自分で作り、終わると消す（`startRealStack`）。ラベルは `kurumi.agent=isolation-check`。
+- コンテナの起動の引数は、本番の `dockerRunArgs`（`packages/agent-runtime/src/sandbox.ts`）が作る引数のイメージの手前までを使う。ネットワークは本番の `Sandbox.createNetwork` が作る。フラグが本番と食い違わない。
 - 各行は `PASS`（期待どおり）、`FAIL`（期待と違う）、`INFO`（観測した値。期待は下の表）。`FAIL` が 1 つでもあれば終了コードは 1。
 - 先頭の `E0` の行に、Docker の版、カーネル、cgroup の版が出る。結果と一緒に記録する。
 - `FAIL` と、期待と違った `INFO` は、違いの理由が分かるまで ADR に進まない。
@@ -39,7 +40,7 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 | id | 確かめること | 期待 | 違ったときに壊れているもの |
 |---|---|---|---|
 | L1a | `getent hosts example.com` | 失敗する（終了コード 0 以外） | 引けたら、`--internal` でも DNS が外へ抜ける。外向き通信の閉じ込めに穴がある。対処は ADR で決める |
-| L1b | `getent hosts kurumi-iso-gateway` | 引ける | 引けないと `ANTHROPIC_BASE_URL` のゲートウェイの名前が使えず、すべてのターンがモデルを呼べずに `Failed` になる |
+| L1b | `getent hosts kurumi-iso-relay` | 引ける | 引けないと、プロキシの URL の中継の名前が使えず、すべてのターンが外へ出られない |
 | L1c | `/etc/resolv.conf`（`INFO`） | `nameserver 127.0.0.11`（Docker の内蔵 DNS） | 別の値なら、DNS の経路が想定と違う。L1a の結果と一緒に読む |
 
 ### 2. マウントしたディレクトリのファイルの持ち主
@@ -67,15 +68,19 @@ Docker Desktop for Mac は持ち主を変換する（ホストの利用者に見
 
 ### 4. 外向き通信の閉じ込め
 
-`--internal` ネットワークと、ゲートウェイだけの構成。
+ターンごとの `--internal` ネットワークと、秘密を持たない中継だけの構成。
 
 | id | 確かめること | 期待 | 違ったときに壊れているもの |
 |---|---|---|---|
-| L4a | ゲートウェイ（確認用の小さなサーバ）に TCP で届く | 届く（`HTTP/1.1 200`） | 届かないと、ターンがモデルを呼べない |
-| L4b | 外の IP アドレス（`1.1.1.1:443`）に届く | 届かない（`Network is unreachable`） | 届くと、本物の資格情報が無くても外へ出られる |
-| L4c | ホストの待ち受けに、次の宛先から届く: 内部ネットワークのゲートウェイ、`docker0` のゲートウェイ、ホストの LAN の IP、`host.docker.internal` | どれにも届かない | 届くと、ホストの待ち受け（LAN に開いたサービスを含む）にコンテナから触れる |
-| L4d | ネットワークの参加者（`INFO`） | ゲートウェイと、確認用のコンテナだけ | 別のものがいるなら、そこへ届く |
-| L4e | 同じネットワークの別のエージェントのコンテナの待ち受けに届く | 届かない | 届くと、同時に動く別の会話のターンのコンテナに触れる |
+| L4a | ターンのコンテナから中継に `CONNECT` を、ターンの token なしで送る | `407` | 届かないと、ターンが外へ出られない。`407` 以外なら、token なしでゲートウェイを使える |
+| L4a2 | 同じ `CONNECT` を、登録したターンの token 付きで送る | `200 Connection Established` | 通らないと、ターンがモデルも GitHub も呼べない |
+| L4b | 外の IP アドレス（`1.1.1.1:443`）に届く | 届かない（`Network is unreachable`） | 届くと、中継とゲートウェイを通らずに外へ出られる |
+| L4c | ホストの待ち受けに、次の宛先から届く: ターンのネットワークのゲートウェイ、`docker0` のゲートウェイ、ホストの LAN の IP、`host.docker.internal` | どれにも届かない | 届くと、ホストの待ち受け（LAN に開いたサービスを含む）にコンテナから触れる |
+| L4d | ターンのネットワークの参加者（`INFO`） | 中継だけ（確認用のコンテナは短命） | 別のものがいるなら、そこへ届く |
+| L4e | 別のターンのネットワークのコンテナの待ち受けに届く | 届かない | 届くと、同時に動く別の会話のターンのコンテナに触れる |
+| L4f | 中継の、別のターンのネットワーク側の address に届く | 届かない | 届くと、中継を経由せずに別のターンへ出られる |
+| L4g | 中継の `net.ipv4.ip_forward` と `net.ipv4.conf.all.forwarding` | `0 0` | 1 だと、中継が複数のターンのネットワークの間でパケットを転送し、橋になる。コンテナのネットワーク名前空間の既定は 1 だった |
+| L4h | 中継の `docker inspect` | mount が 0 個、`CapDrop` に `ALL`、本物の資格情報が入っていない | 秘密を持つと、全ターンのネットワークから届く場所に秘密が載る |
 
 ### 5. コンテナの起動時間
 
@@ -85,17 +90,17 @@ Docker Desktop for Mac は持ち主を変換する（ホストの利用者に見
 
 ### 6. 本物での確認の流し直し
 
-`real.test.ts`（`packages/agent-runtime/src/real/README.md`）を流す。ターンの制御（`next`、`cancelQueued`、`/stop`）、`resume`、送るツール、仕込まれた設定、ホストの強制終了を含む。
-期待は、`11 pass`。落ちたテストの名前が、食い違った依存を指す。
+`real.test.ts`（`packages/agent-runtime/src/real/README.md`）を流す。ターンの制御（`next`、`cancelQueued`、`/stop`）、`resume`、送るツール、仕込まれた設定、ホストの強制終了、Claude Code との往復、Web 検索と取得、パッケージのインストール、応答に資格情報が無いこと、GitHub の clone と push と PR、ワークフローの push の拒否を含む。
+期待は、`18 pass`。落ちたテストの名前が、食い違った依存を指す。
 
 ## 結果
 
-2026-11-28、Docker Desktop 29.6.1（macOS arm64、VM のカーネル 6.12.76-linuxkit、cgroup v2、ストレージは overlayfs）。コマンドは `isolation-check.ts --with-model` と `real.test.ts`。
+2026-11-29、Docker Desktop 29.6.1（macOS arm64、VM のカーネル 6.12.76-linuxkit、cgroup v2、ストレージは overlayfs）。コマンドは `isolation-check.ts --with-model` と `real.test.ts`。イメージは `kurumi-agent:sdk-0.3.332-r2`。
 
 | id | 結果 | 観測 |
 |---|---|---|
 | L1a | PASS | `getent hosts example.com` は終了コード 2、出力なし |
-| L1b | PASS | `kurumi-iso-gateway` が内部ネットワークの IP に引ける |
+| L1b | PASS | `kurumi-iso-relay` がターンのネットワークの IP に引ける |
 | L1c | INFO | `nameserver 127.0.0.11`、上流は Docker Desktop の VM のホスト |
 | L2a | PASS | ホストから見た持ち主は `501:20`（ホストの利用者と同じ） |
 | L2b | INFO | `--user 4242:4242` でも、ホストから見た持ち主は `501:20`（Docker Desktop が変換する） |
@@ -105,14 +110,19 @@ Docker Desktop for Mac は持ち主を変換する（ホストの利用者に見
 | L3f | PASS | `memory.max=268435456`、`memory.swap.max=0` |
 | L3g | PASS | 終了コード 137 |
 | L3h | PASS | ゾンビ 0、PID 1 は `docker-init` |
-| L3i | INFO | 3 回とも `docker run` の終了コード 0（結果は `success`）。bash が `fork: retry: Resource temporarily unavailable` を出して待ち、通った。試作の 134 は再現しなかった。134 が出た試作は `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` を渡していなかったので、背景の仕事への切り替えが原因だった可能性があるが、確かめていない【推論】 |
-| L4a | PASS | `HTTP/1.1 200 OK` |
+| L3i | INFO | 3 回とも `docker run` の終了コード 0（結果は `success`）。2026-11-28 の結果と同じで、試作の 134 は再現しなかった |
+| L4a | PASS | token なしの `CONNECT` は `HTTP/1.1 407 Proxy Authentication Required` |
+| L4a2 | PASS | 登録した token 付きの `CONNECT` は `HTTP/1.1 200 Connection Established` |
 | L4b | PASS | `Network is unreachable` |
-| L4c | PASS | 内部ネットワークのゲートウェイ、`docker0` のゲートウェイ、LAN の IP、Tailscale の IP、`host.docker.internal` のすべてに届かない |
-| L4d | INFO | `kurumi-iso-gateway` と確認用のコンテナ 1 つ |
-| L4e | **FAIL** | 同じネットワークの別のエージェントのコンテナの待ち受けに届いた |
-| L5 | INFO | 296、313、281、295、291 ミリ秒。中央値 295 |
-| 6 | PASS | `real.test.ts` は 11 pass、0 fail（`client_composed` を足した後に流し直した結果） |
+| L4c | PASS | ターンのネットワークのゲートウェイ、`docker0` のゲートウェイ、LAN の IP、Tailscale の IP、`host.docker.internal` のすべてに届かない |
+| L4d | INFO | `kurumi-iso-relay` |
+| L4e | PASS | 別のターンのネットワークのコンテナの待ち受けに届かない |
+| L4f | PASS | 中継の別のターンのネットワーク側の address の 3128 に届かない |
+| L4g | PASS | `ip_forward` と `conf.all.forwarding` が `0 0`（`--sysctl` なしの既定は 1） |
+| L4h | PASS | mount 0 個、`CapDrop` が `ALL`、本物の資格情報なし |
+| L5 | INFO | 273、294、293、293、277 ミリ秒。中央値 293 |
+| 6 | PASS | `real.test.ts` は 18 pass、0 fail |
 
-**L4e は、設計の想定と違う。** ターンごとのコンテナは、すべて同じ `--internal` ネットワークに置かれるので、互いに届く。ネットワークを `-o com.docker.network.bridge.enable_icc=false` で作ると、コンテナどうしだけでなくゲートウェイにも届かなくなった（Mac、確認用の小さなサーバで 1 回）。ゲートウェイの設計（#6）で、1 つのネットワークにエージェントを 1 つだけ置く構成にした（ADR-0011）。
+2026-11-28 の確認で FAIL だった L4e（同じネットワークの別のエージェントのコンテナに届く）は、ターンごとのネットワークにして解消した（ADR-0011）。
 
+ホストの強制終了の後、コンテナは API の再試行（10 回）を使い切るまで 3 分ほど残る。その間、中継の先のゲートウェイは死んでいるので、外には何も出ない（ユーザーストーリー 32）。
