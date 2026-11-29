@@ -32,10 +32,17 @@ export type TurnGrant = {
   readonly turnId: TurnId
 }
 
+export type CredentialGatewayPort = {
+  readonly register: (grant: TurnGrant) => Effect.Effect<void>
+  /** 知らない token は何もしない */
+  readonly revoke: (token: string) => Effect.Effect<void>
+}
+
 export type TurnDeps = {
   readonly sandbox: Sandbox
-  readonly register?: (grant: TurnGrant) => Effect.Effect<void>
+  readonly credentialGateway: CredentialGatewayPort
   readonly model?: string
+  readonly instructions?: string
   readonly notifyOutbound: Effect.Effect<void>
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
@@ -136,7 +143,7 @@ export const advance = (p: TurnProgress, e: TurnEvent): TurnProgress => {
 
 // SDK の型定義にない command_lifecycle もあるので、使う欄だけをここで検査する。
 const SdkOutput = z.union([
-  z.object({ type: z.literal('system'), subtype: z.literal('init'), session_id: z.string() }),
+  z.object({ type: z.literal('system'), subtype: z.literal('init'), session_id: z.uuid() }),
   z.object({
     type: z.literal('assistant'),
     uuid: z.string(),
@@ -245,18 +252,12 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
 const interruptionNotice = (previous: PreviousInterruption) =>
   [
     '[Kurumi からの知らせ] 前のターンは中断され、最後まで終わっていません。',
-    previous.toolCalls.length === 0
+    previous.toolCalls === 0
       ? '中断の時点で始まっていたツール呼び出しは記録されていません。'
-      : [
-          '中断の時点で始まっていたツール呼び出し（ツールが最後まで動いたかどうかは分かりません）:',
-          ...previous.toolCalls.map((c) => `- ${c.toolName} ${c.inputSummary}`),
-        ].join('\n'),
-    previous.delivered.length === 0
+      : `中断の時点で始まっていたツール呼び出しは ${previous.toolCalls} 件です（ツールが最後まで動いたかどうかは分かりません）。`,
+    previous.delivered === 0
       ? '前のターンで利用者へ送り終えた文はありません。'
-      : [
-          '前のターンで利用者へ送り終えた文（同じ内容を送り直さないでください）:',
-          ...previous.delivered.map((body) => `- ${body}`),
-        ].join('\n'),
+      : `前のターンで利用者へ送り終えた文は ${previous.delivered} 件です。送り直しを避けるため、会話の中の send_message の呼び出しで内容を確かめてください。`,
     '前のターンの作業を自動ではやり直していません。必要なら、結果を確かめてから続けてください。',
   ].join('\n')
 
@@ -326,15 +327,13 @@ const prepare = (
       else if (last !== undefined) return { _tag: 'Interrupted', reason: 'resume_unreadable' }
     }
     const previous = yield* findPreviousInterruption(session.id, turnId)
-    yield* (
-      deps.register?.({
-        token,
-        channel: session.channel,
-        conversation: session.conversation,
-        sessionId: session.id,
-        turnId,
-      }) ?? Effect.void
-    )
+    yield* deps.credentialGateway.register({
+      token,
+      channel: session.channel,
+      conversation: session.conversation,
+      sessionId: session.id,
+      turnId,
+    })
     return { _tag: 'Ready', previous, resume }
   })
 
@@ -357,8 +356,14 @@ const executeTurn = (
       name: `kurumi-turn-${crypto.randomUUID()}`,
       configDir: session.configDir,
       workspaceDir: session.workspaceDir,
+      homeDir: session.homeDir,
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
+    let revoked = false
+    const revokeOnce = Effect.suspend(() =>
+      revoked ? Effect.void : ((revoked = true), deps.credentialGateway.revoke(sandboxTurn.token)),
+    )
+    yield* Effect.addFinalizer(() => revokeOnce)
     const prepared = yield* Effect.raceFirst(
       prepare(deps, session, turnId, sandboxTurn.token),
       Deferred.await(control.stop).pipe(
@@ -506,12 +511,31 @@ const executeTurn = (
 
     const end = yield* Effect.scoped(
       Effect.gen(function* () {
+        yield* Effect.addFinalizer(() =>
+          deps.sandbox
+            .dispose(sandboxTurn)
+            .pipe(Effect.catchCause((cause) => Effect.logError('sandbox dispose failed', cause))),
+        )
+        // 後に足した finalizer が先に走るので、片付けが固まっても token は先に取り消される。
+        yield* Effect.addFinalizer(() => revokeOnce)
+        const networked = yield* deps.sandbox.createNetwork(sandboxTurn).pipe(
+          Effect.as(true),
+          Effect.catchTag('DockerCommandFailed', (error) =>
+            Effect.logError('turn network failed', error).pipe(Effect.as(false)),
+          ),
+        )
+        if (!networked) return { _tag: 'Interrupted', reason: 'host_error' } satisfies TurnEnd
         const q = yield* Effect.acquireRelease(
           Effect.sync(() =>
             query({
               prompt: input.iterable,
               options: {
                 cwd: '/work',
+                systemPrompt: {
+                  type: 'preset',
+                  preset: 'claude_code',
+                  ...(deps.instructions === undefined ? {} : { append: deps.instructions }),
+                },
                 settingSources: [],
                 strictMcpConfig: true,
                 permissionMode: 'bypassPermissions',
@@ -540,10 +564,7 @@ const executeTurn = (
             Effect.sync(() => {
               input.end()
               opened.close()
-            }).pipe(
-              Effect.andThen(deps.sandbox.dispose(sandboxTurn)),
-              Effect.catchCause((cause) => Effect.logError('sandbox dispose failed', cause)),
-            ),
+            }),
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(turnOver, undefined))
         const read = Stream.fromAsyncIterable(q, (cause) => new SdkStreamFailed({ cause })).pipe(

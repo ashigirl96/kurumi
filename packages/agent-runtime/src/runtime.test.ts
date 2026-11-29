@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative as relativePath } from 'node:path'
 
 import { Deferred, Effect, Exit, Fiber } from 'effect'
 import { SqlClient } from 'effect/sql'
+import { z } from 'zod'
 
 import { type ApprovalRequest, Runtime } from './runtime.ts'
 import {
@@ -29,6 +30,23 @@ const write = (name: string, file: string, input: Record<string, unknown> = {}) 
 const holdStep = { kind: 'park', name: 'hold' } as const
 const doneStep = { kind: 'say', text: 'done' } as const
 const workspace = Effect.map(allSessions, ([session]) => session!.workspaceDir)
+const InitializeLine = z.looseObject({
+  type: z.literal('control_request'),
+  request: z.looseObject({
+    subtype: z.literal('initialize'),
+    appendSystemPrompt: z.string().optional(),
+    systemPrompt: z.string().optional(),
+  }),
+})
+const initialization = (h: Harness) =>
+  h.sandbox
+    .received(0)
+    .flatMap((line) => {
+      const parsed = InitializeLine.safeParse(line)
+      return parsed.success ? [parsed.data.request] : []
+    })
+    .at(0)
+const relative = (h: Harness, dir: string) => relativePath(h.config.dataDir, dir)
 const ran = (dir: string) =>
   readdirSync(dir)
     .filter((f) => f.endsWith('.txt'))
@@ -71,13 +89,11 @@ const pendingRegister = () => {
   return {
     entered,
     released,
-    credentialGateway: {
-      register: () =>
-        Effect.promise(() => {
-          entered.resolve()
-          return released.promise
-        }),
-    },
+    register: () =>
+      Effect.promise(() => {
+        entered.resolve()
+        return released.promise
+      }),
   }
 }
 
@@ -107,6 +123,17 @@ const toolResultErrors = Effect.map(allSessions, ([session]) =>
     )
     .filter((row) => JSON.stringify(row).includes('"is_error":true')),
 )
+
+const revokedOnce = (h: Harness) =>
+  Effect.gen(function* () {
+    yield* eventually(
+      'revoked',
+      Effect.sync(() => h.gateway.revoked.length > 0),
+    )
+    yield* Effect.sleep('100 millis')
+    expect(h.gateway.registered).toHaveLength(1)
+    expect(h.gateway.revoked).toEqual([h.gateway.registered[0]!.token])
+  })
 
 afterEach(disposeSandboxes)
 
@@ -408,6 +435,105 @@ describe('Runtime', () => {
     )
   })
 
+  test('system/init の session_id が UUID の形でなければ記録せず、次のターンは resume しない', async () => {
+    const h = harness(() => ({ sessionId: 'not-a-uuid', first: { steps: [doneStep] } }))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('一つ目'))
+        yield* eventually('first turn completed', turnsEnded(1))
+        expect((yield* allSessions)[0]?.claudeSessionId).toBeNull()
+        yield* runtime.receive(inbound('二つ目'))
+        yield* eventually('second turn completed', turnsEnded(2))
+      }),
+    )
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
+  })
+
+  describe('指示', () => {
+    test('instructions は Claude Code の既定のシステムプロンプトの後ろに足される', async () => {
+      const h = harness(() => say('答え'), { instructions: '三人称で答えること。' })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('やあ'))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      expect(initialization(h)).toMatchObject({ appendSystemPrompt: '三人称で答えること。' })
+      expect(initialization(h)?.systemPrompt).toBeUndefined()
+    })
+
+    test('instructions が無ければ何も足さない', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('やあ'))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      expect(initialization(h)).toBeDefined()
+      expect(initialization(h)?.appendSystemPrompt).toBeUndefined()
+    })
+  })
+
+  describe('作業場所と HOME', () => {
+    test('作業場所と HOME は会話ごとに決まり、同じ会話のターンでは同じで、別の会話では別', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('一つ目'))
+          yield* eventually('first completed', turnsEnded(1))
+          yield* runtime.receive(inbound('二つ目'))
+          yield* eventually('second completed', turnsEnded(2))
+          yield* runtime.receive(inbound('別の会話', { conversation: 'c2' }))
+          yield* eventually('third completed', turnsEnded(3))
+        }),
+      )
+      const [first, second, other] = h.sandbox.spawns.map((s) => s.turn)
+      expect(relative(h, first!.workspaceDir)).toBe('workspaces/test-agent/chat/c1/work')
+      expect(relative(h, first!.homeDir)).toBe('workspaces/test-agent/chat/c1/home')
+      expect(second?.workspaceDir).toBe(first!.workspaceDir)
+      expect(second?.homeDir).toBe(first!.homeDir)
+      expect(other?.workspaceDir).toBe(join(h.config.dataDir, 'workspaces/test-agent/chat/c2/work'))
+      expect(other?.homeDir).not.toBe(first!.homeDir)
+    })
+
+    test('Session ごとに持つのは cfg だけで、会話の名前の / や .. は作業場所の外に出ない', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('危ない名前', { conversation: '../a/b' }))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      const { turn } = h.sandbox.spawns[0]!
+      expect(relative(h, turn.workspaceDir)).toBe('workspaces/test-agent/chat/%2E%2E%2Fa%2Fb/work')
+      expect(relative(h, turn.configDir)).toMatch(/^sessions\/[^/]+\/cfg$/)
+    })
+
+    test('空の会話の id は欠陥として落ち、作業場所を作らない', async () => {
+      const h = harness(() => say('答え'))
+      const exit = await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          return yield* Effect.exit(runtime.receive(inbound('空', { conversation: '' })))
+        }),
+      )
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(existsSync(join(h.config.dataDir, 'workspaces'))).toBe(false)
+    })
+  })
+
   test('Runtime.layer の scope を閉じると、動いていたターンの子プロセスが残らない', async () => {
     const h = harness(() => parked())
     await run(
@@ -422,6 +548,59 @@ describe('Runtime', () => {
     expect(h.sandbox.alive()).toBe(0)
     expect(h.sandbox.disposed).toHaveLength(1)
   })
+  test('ターンのネットワークは CLI を起こす前に 1 度作られ、ターンの後に片付く', async () => {
+    const h = harness(() => say('done'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('答えて'))
+        yield* eventually('completed', turnEnded('completed'))
+      }),
+    )
+    expect(h.sandbox.networks.map((t) => t.name)).toEqual(h.sandbox.spawns.map((s) => s.turn.name))
+    expect(h.sandbox.disposed.map((t) => t.name)).toEqual(h.sandbox.networks.map((t) => t.name))
+  })
+
+  test('ターンのネットワークを作れなければ、CLI を起こさず host_error の interrupted で閉じて片付ける', async () => {
+    const h = harness(() => say('起きない'))
+    h.sandbox.failNetworks()
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('答えて'))
+        yield* eventually('interrupted', turnEnded('interrupted'))
+        expect((yield* allTurns)[0]?.endReason).toBe('host_error')
+        expect((yield* allInbound).map((m) => m.outcome)).toEqual(['interrupted'])
+      }),
+    )
+    expect(h.sandbox.spawns).toHaveLength(0)
+    expect(h.sandbox.disposed).toHaveLength(1)
+    expect(h.gateway.revoked).toHaveLength(1)
+  })
+
+  test('どの終わり方でも、token の取り消しはコンテナの片付けより先に呼ばれる', async () => {
+    const completed = harness(() => say('答え'))
+    const failedNetwork = harness(() => say('起きない'))
+    failedNetwork.sandbox.failNetworks()
+    for (const h of [completed, failedNetwork]) {
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('答えて'))
+          yield* eventually(
+            'disposed',
+            Effect.sync(() => h.gateway.order.includes('dispose')),
+          )
+        }),
+      )
+      expect(h.gateway.order.indexOf('revoke')).toBeGreaterThanOrEqual(0)
+      expect(h.gateway.order.indexOf('revoke')).toBeLessThan(h.gateway.order.indexOf('dispose'))
+    }
+  })
+
   describe('ターンの終わり方', () => {
     test('閉じる時に DB のターンの状態が想定とずれていても、host_error の interrupted で閉じ直して知らせる', async () => {
       const h = harness(() => ({
@@ -861,8 +1040,8 @@ describe('Runtime', () => {
         ['制限時間', 'timeout'],
       ] as const) {
         test(`${label} で interrupted になり、コンテナを起こさない`, async () => {
-          const { entered, released, credentialGateway } = pendingRegister()
-          const h = harness(() => parked(), { credentialGateway, turnTimeout: '300 millis' })
+          const { entered, released, register } = pendingRegister()
+          const h = harness(() => parked(), { register, turnTimeout: '300 millis' })
           try {
             await run(
               h,
@@ -1185,6 +1364,53 @@ describe('Runtime', () => {
       ])
     })
 
+    test('progress はターンごとに 20 件までで、21 件目からは保存も配達もされず、ツールがエラーを返す', async () => {
+      const h = harness(() => ({
+        first: {
+          steps: [
+            ...Array.from({ length: 22 }, (_, i) => send(`経過${i + 1}`)),
+            { kind: 'say', text: '最後の文' },
+          ],
+        },
+      }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('たくさん送る'))
+          yield* deliveredRows(21)
+          yield* Effect.sleep('100 millis')
+          const kinds = (yield* allOutbound).map((r) => r.kind)
+          expect(kinds.filter((k) => k === 'progress')).toHaveLength(20)
+          expect(kinds.filter((k) => k === 'final')).toHaveLength(1)
+          expect(yield* toolResultErrors).toHaveLength(2)
+        }),
+      )
+      expect(h.delivered.filter((m) => m.kind === 'progress').at(-1)?.body).toBe('経過20')
+    })
+
+    test('並んだ send_message でも、progress は 20 件を超えない', async () => {
+      const h = harness(() => ({
+        first: {
+          steps: [
+            { kind: 'parallel', tools: Array.from({ length: 30 }, (_, i) => send(`並び${i}`)) },
+            { kind: 'say', text: '最後の文' },
+          ],
+        },
+      }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('並べて送る'))
+          yield* deliveredRows(21)
+          yield* Effect.sleep('100 millis')
+          expect((yield* allOutbound).filter((r) => r.kind === 'progress')).toHaveLength(20)
+          expect(yield* toolResultErrors).toHaveLength(10)
+        }),
+      )
+    })
+
     test('同じツール呼び出しの id で 2 度呼ばれても、progress は 1 つ', async () => {
       const h = harness(() => ({
         first: {
@@ -1222,6 +1448,99 @@ describe('Runtime', () => {
           expect(yield* toolResultErrors).toHaveLength(1)
         }),
       )
+    })
+  })
+  describe('Credential Gateway の取り消し', () => {
+    test('完了したターンは、登録した token をちょうど 1 度取り消す', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* eventually('completed', turnsEnded(1))
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('/stop で止めたターンも取り消す', async () => {
+      const h = harness(() => parked())
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* atHold(h)
+          yield* runtime.receive(inbound('/stop'))
+          yield* eventually('interrupted', turnEnded('interrupted'))
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('時間切れのターンも取り消す', async () => {
+      const h = harness(() => parked(), { turnTimeout: '300 millis' })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* eventually('interrupted', turnEnded('interrupted'))
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('失敗したターンも取り消す', async () => {
+      const h = harness(() => ({
+        first: { finish: { isError: true, terminalReason: 'api_error' } },
+      }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* eventually(
+            'failed',
+            Effect.map(allTurns, (rows) => rows[0]?.state === 'failed'),
+          )
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('サンドボックスが異常終了したターンも取り消す', async () => {
+      const h = harness(() => ({ first: { steps: [{ kind: 'crash', code: 1 }] } }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('作業'))
+          yield* eventually('interrupted', turnEnded('interrupted'))
+          yield* revokedOnce(h)
+        }),
+      )
+    })
+
+    test('register が戻らないまま /stop されても取り消す', async () => {
+      const { entered, released, register } = pendingRegister()
+      const h = harness(() => parked(), { register })
+      try {
+        await run(
+          h,
+          Effect.gen(function* () {
+            const runtime = yield* Runtime
+            yield* runtime.receive(inbound('作業'))
+            yield* Effect.promise(() => entered.promise)
+            yield* runtime.receive(inbound('/stop'))
+            yield* eventually('interrupted', turnEnded('interrupted'))
+            yield* revokedOnce(h)
+          }),
+        )
+      } finally {
+        released.resolve()
+      }
     })
   })
 })

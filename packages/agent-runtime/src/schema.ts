@@ -26,7 +26,7 @@ export const turnStates = [
 export const inboundOutcomes = ['answered', 'interrupted', 'failed'] as const
 export const outboundKinds = ['final', 'progress', 'notice'] as const
 export const outboundStates = ['pending', 'sending', 'delivered'] as const
-export const sessionStatuses = ['active', 'lost'] as const
+export const sessionStatuses = ['active', 'lost', 'ended'] as const
 
 export type TurnState = (typeof turnStates)[number]
 
@@ -110,6 +110,7 @@ export const sessions = sqliteTable(
     claudeSessionId: text('claude_session_id'),
     configDir: text('config_dir').notNull(),
     workspaceDir: text('workspace_dir').notNull(),
+    homeDir: text('home_dir').notNull(),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [

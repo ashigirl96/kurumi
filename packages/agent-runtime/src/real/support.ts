@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process'
+import { mkdirSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { promisify } from 'node:util'
 
@@ -7,24 +10,20 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import type { Sandbox } from '../sandbox.ts'
-import { dockerSandbox } from '../sandbox.ts'
+import { dockerClientEnv, dockerRunArgs, dockerSandbox } from '../sandbox.ts'
 import { harness } from '../testing/harness.ts'
-import { agentImage, internalNetwork, relayUrl } from './dev-env.ts'
+import type { RealStack } from './stack.ts'
 
 const execFileAsync = promisify(execFile)
 
 export const realChecksEnabled = process.env['KURUMI_REAL_CHECKS'] === '1'
 
+export const realRelayName = 'kurumi-real-relay'
+
+export const killRelayName = 'kurumi-real-kill-relay'
+
 /** 利用者の本物のコンテナを、`sweep` が巻き込まないようにする専用のラベル */
 export const realLabel = 'kurumi.agent=real-checks'
-
-export const realDockerConfig = {
-  image: agentImage,
-  network: internalNetwork,
-  anthropicBaseUrl: relayUrl,
-  user: `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
-  label: realLabel,
-}
 
 export const Line = z.looseObject({
   type: z.string().optional(),
@@ -39,6 +38,17 @@ export const Line = z.looseObject({
 })
 export type Line = z.infer<typeof Line>
 
+export const scratchDirs = () => {
+  const root = mkdtempSync(join(tmpdir(), 'kurumi-real-'))
+  const dirs = {
+    configDir: join(root, 'cfg'),
+    workspaceDir: join(root, 'work'),
+    homeDir: join(root, 'home'),
+  }
+  for (const dir of Object.values(dirs)) mkdirSync(dir)
+  return { root, ...dirs }
+}
+
 const ToolUseBlocks = z.array(z.looseObject({ type: z.string(), id: z.string().optional() }))
 
 export const toolUseIds = (lines: readonly Line[]) =>
@@ -47,6 +57,13 @@ export const toolUseIds = (lines: readonly Line[]) =>
     .flatMap((l) => ToolUseBlocks.safeParse(l.message?.content).data ?? [])
     .filter((b) => b.type === 'tool_use')
     .flatMap((b) => (b.id === undefined ? [] : [b.id]))
+
+export const toolUseNames = (lines: readonly Line[]) =>
+  lines
+    .filter((l) => l.type === 'assistant')
+    .flatMap((l) => ToolUseBlocks.safeParse(l.message?.content).data ?? [])
+    .filter((b) => b.type === 'tool_use')
+    .flatMap((b) => (typeof b['name'] === 'string' ? [b['name']] : []))
 
 /** CLI が stdout に出した行を、SDK に渡しながら控える。Runtime から見える動きは変えない */
 export const tappedSandbox = (inner: Sandbox) => {
@@ -91,9 +108,16 @@ export const tappedSandbox = (inner: Sandbox) => {
 }
 
 /** 本物の Docker と haiku で動く Runtime の道具。`testing/harness.ts` の組み立てに、控えつきの Sandbox を渡す */
-export const realHarness = () => {
-  const { sandbox, lines } = tappedSandbox(dockerSandbox(realDockerConfig))
-  return { ...harness(() => ({ first: { steps: [] } }), { sandbox, model: 'haiku' }), lines }
+export const realHarness = (stack: RealStack) => {
+  const { sandbox, lines } = tappedSandbox(dockerSandbox(stack.dockerConfig))
+  return {
+    ...harness(() => ({ first: { steps: [] } }), {
+      sandbox,
+      model: 'haiku',
+      credentialGateway: stack.gateway,
+    }),
+    lines,
+  }
 }
 
 export const until = <R>(
@@ -113,6 +137,11 @@ export const until = <R>(
 export const docker = async (...args: string[]) =>
   (await execFileAsync('docker', args)).stdout.trim()
 
+export const agentNetworks = () =>
+  docker('network', 'ls', '-q', '--filter', `label=${realLabel}`).then((out) =>
+    out.split('\n').filter(Boolean),
+  )
+
 export const agentContainers = () =>
   docker('ps', '-aq', '--filter', `label=${realLabel}`).then((out) =>
     out.split('\n').filter(Boolean),
@@ -120,8 +149,9 @@ export const agentContainers = () =>
 
 /** Runtime を通さずに、本物のコンテナで 1 つの質問に答えさせる。Runtime の設定では試せない `settingSources` の対照に使う */
 export const askDirectly = async (
+  stack: RealStack,
   sandbox: Sandbox,
-  dirs: { configDir: string; workspaceDir: string },
+  dirs: { configDir: string; workspaceDir: string; homeDir: string },
   prompt: string,
   options: { settingSources?: ('user' | 'project' | 'local')[]; clientComposed?: true } = {},
 ) => {
@@ -136,25 +166,76 @@ export const askDirectly = async (
     parent_tool_use_id: null,
     ...(options.clientComposed ? { client_composed: true } : {}),
   }
-  const q = query({
-    prompt: (async function* () {
-      yield message
-      await new Promise(() => {})
-    })(),
-    options: {
-      cwd: '/work',
-      model: 'haiku',
-      settingSources: options.settingSources ?? [],
-      permissionMode: 'bypassPermissions',
-      allowDangerouslySkipPermissions: true,
-      spawnClaudeCodeProcess: (spawnOptions) => sandbox.spawn(turn, spawnOptions),
-    },
-  })
+  let q: ReturnType<typeof query> | undefined
   try {
+    await Effect.runPromise(
+      stack.gateway
+        .register({ token: turn.token, turnId: 0 })
+        .pipe(Effect.andThen(sandbox.createNetwork(turn))),
+    )
+    q = query({
+      prompt: (async function* () {
+        yield message
+        await new Promise(() => {})
+      })(),
+      options: {
+        cwd: '/work',
+        model: 'haiku',
+        settingSources: options.settingSources ?? [],
+        permissionMode: 'bypassPermissions',
+        allowDangerouslySkipPermissions: true,
+        spawnClaudeCodeProcess: (spawnOptions) => sandbox.spawn(turn, spawnOptions),
+      },
+    })
     for await (const output of q) if (output.type === 'result') return output
   } finally {
-    q.close()
-    await Effect.runPromise(sandbox.dispose(turn))
+    q?.close()
+    await Effect.runPromise(
+      stack.gateway.revoke(turn.token).pipe(Effect.andThen(sandbox.dispose(turn))),
+    )
   }
   throw new Error('the CLI ended without a result')
+}
+
+export const runInContainer = async (
+  stack: RealStack,
+  dirs: { configDir: string; workspaceDir: string; homeDir: string },
+  command: string[],
+  timeoutMs = 180_000,
+) => {
+  const sandbox = dockerSandbox(stack.dockerConfig)
+  const turn = {
+    name: `kurumi-real-exec-${crypto.randomUUID()}`,
+    ...dirs,
+    token: `kurumi-fake-${crypto.randomUUID()}`,
+  }
+  const options = { command: 'claude', args: [], env: {}, signal: new AbortController().signal }
+  try {
+    await Effect.runPromise(
+      stack.gateway
+        .register({ token: turn.token, turnId: 0 })
+        .pipe(Effect.andThen(sandbox.createNetwork(turn))),
+    )
+    const child = Bun.spawn(
+      ['docker', ...dockerRunArgs(stack.dockerConfig, turn, options).slice(0, -1), ...command],
+      {
+        env: dockerClientEnv(stack.dockerConfig, turn, options),
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    const timer = setTimeout(() => child.kill(), timeoutMs)
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    clearTimeout(timer)
+    return { code, stdout, stderr }
+  } finally {
+    await Effect.runPromise(
+      stack.gateway.revoke(turn.token).pipe(Effect.andThen(sandbox.dispose(turn))),
+    )
+  }
 }

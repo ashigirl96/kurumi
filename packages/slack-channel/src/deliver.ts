@@ -1,0 +1,70 @@
+import type { Deliver } from '@kurumi/agent-runtime/runtime'
+import { Effect } from 'effect'
+import { z } from 'zod'
+
+import { renderOutbound } from './format.ts'
+
+export const slackChannelName = 'slack'
+export const defaultApiBase = 'https://slack.com/api'
+
+const SlackResponse = z.object({
+  ok: z.boolean(),
+  error: z.string().optional(),
+  url: z.string().optional(),
+})
+
+export type SlackApiOptions = { readonly apiBase?: string }
+
+export const callSlack = (
+  apiBase: string,
+  method: string,
+  token: string,
+  body: Record<string, unknown>,
+): Effect.Effect<z.infer<typeof SlackResponse>, Error> =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch(`${apiBase}/${method}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json; charset=utf-8',
+        },
+        body: JSON.stringify(body),
+        signal,
+      })
+      const json = SlackResponse.parse(await response.json())
+      if (!response.ok || !json.ok)
+        throw new Error(`slack ${method}: ${json.error ?? response.status}`)
+      return json
+    },
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  })
+
+const noticeHeader = {
+  type: 'context',
+  elements: [{ type: 'mrkdwn', text: ':seedling: *Kurumi からのお知らせ*' }],
+}
+
+const noticeBlocks = (text: string, first: boolean) => [
+  ...(first ? [noticeHeader] : []),
+  { type: 'section', text: { type: 'mrkdwn', text } },
+]
+
+export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions): Deliver => {
+  const postedParts = new Map<number, number>()
+  return (message) =>
+    Effect.forEach(
+      renderOutbound(message),
+      (text, index) =>
+        index < (postedParts.get(message.id) ?? 0)
+          ? Effect.void
+          : callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', options.botToken, {
+              channel: message.conversation,
+              text,
+              ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
+              unfurl_links: false,
+              unfurl_media: false,
+            }).pipe(Effect.tap(() => Effect.sync(() => postedParts.set(message.id, index + 1)))),
+      { discard: true },
+    ).pipe(Effect.tap(() => Effect.sync(() => postedParts.delete(message.id))))
+}

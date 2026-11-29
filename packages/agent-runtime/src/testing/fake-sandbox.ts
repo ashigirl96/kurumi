@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
 import { Effect } from 'effect'
 
-import type { Sandbox, TurnSandbox } from '../sandbox.ts'
+import { DockerCommandFailed, type Sandbox, type TurnSandbox } from '../sandbox.ts'
 import type { Script } from './fake-cli.ts'
 
 const fakeCliPath = join(import.meta.dir, 'fake-cli.ts')
@@ -23,8 +23,10 @@ export type FakeSandbox = Sandbox & {
     readonly resume: boolean
   }[]
   readonly disposed: TurnSandbox[]
+  readonly networks: TurnSandbox[]
   gate(n: number): Gate
   received(n: number): unknown[]
+  failNetworks(): void
   holdDispose(): { entered: Promise<void>; release: () => void }
   alive(): number
   swept(): number
@@ -40,7 +42,9 @@ export const fakeSandbox = (scriptFor: (n: number) => Script): FakeSandbox => {
   const children: { turn: TurnSandbox; child: ChildProcess }[] = []
   const spawns: FakeSandbox['spawns'] = []
   const disposed: TurnSandbox[] = []
+  const networks: TurnSandbox[] = []
   let sweeps = 0
+  let networksFail = false
   let hold: { entered: () => void; released: Promise<void> } | undefined
 
   const dirOf = (n: number) => {
@@ -52,6 +56,16 @@ export const fakeSandbox = (scriptFor: (n: number) => Script): FakeSandbox => {
   return {
     spawns,
     disposed,
+    networks,
+    createNetwork: (turn) =>
+      networksFail
+        ? Effect.fail(new DockerCommandFailed({ args: ['network', 'create'], cause: 'fake' }))
+        : Effect.sync(() => {
+            networks.push(turn)
+          }),
+    failNetworks: () => {
+      networksFail = true
+    },
     spawn(turn: TurnSandbox, options: SpawnOptions): SpawnedProcess {
       const n = spawns.length
       spawns.push({
@@ -63,6 +77,7 @@ export const fakeSandbox = (scriptFor: (n: number) => Script): FakeSandbox => {
         cwd: turn.workspaceDir,
         env: {
           PATH: process.env['PATH'],
+          HOME: turn.homeDir,
           CLAUDE_CONFIG_DIR: turn.configDir,
           FAKE_CLI_SCRIPT: JSON.stringify(scriptFor(n)),
           FAKE_CLI_SIGNAL_DIR: dirOf(n),

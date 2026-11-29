@@ -1,8 +1,6 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-// 本物の Claude Code CLI を dockerSandbox と開発用の中継で動かし、SDK と CLI の間の行を JSONL に記録する。
-// 使い方: CLAUDE_REAL_TOKEN=<本物のトークン> bun record.ts [a] [b] [c]
 import { PassThrough } from 'node:stream'
 
 import {
@@ -17,8 +15,7 @@ import {
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { agentImage, down, internalNetwork, relayUrl, up } from '../../real/dev-env.ts'
-import { fakeTokenPrefix } from '../../real/dev-relay.ts'
+import { type RealStack, startRealStack } from '../../real/stack.ts'
 import { dockerSandbox } from '../../sandbox.ts'
 
 type Direction = 'sdk->cli' | 'cli->sdk'
@@ -38,13 +35,6 @@ const hasBlock = (line: Line, type: string) =>
 const isResult = (l: Line) => l.type === 'result'
 const isToolUse = (l: Line) => l.type === 'assistant' && hasBlock(l, 'tool_use')
 const isToolResult = (l: Line) => l.type === 'user' && hasBlock(l, 'tool_result')
-
-const sandbox = dockerSandbox({
-  image: agentImage,
-  network: internalNetwork,
-  anthropicBaseUrl: relayUrl,
-  user: `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
-})
 
 const lineSplitter = (emit: (line: string) => void) => {
   let rest = ''
@@ -129,17 +119,21 @@ const scenarios: Record<string, Scenario> = {
   },
 }
 
-const record = async (name: string, scenario: Scenario) => {
+const record = async (stack: RealStack, name: string, scenario: Scenario) => {
+  const sandbox = dockerSandbox(stack.dockerConfig)
   const root = await mkdtemp(join(tmpdir(), `kurumi-rec-${name}-`))
   const configDir = join(root, 'cfg')
   const workspaceDir = join(root, 'work')
   await mkdir(configDir)
   await mkdir(workspaceDir)
+  const homeDir = join(root, 'home')
+  await mkdir(homeDir)
   const turn = {
     name: `kurumi-rec-${name}-${Date.now()}`,
     configDir,
     workspaceDir,
-    token: `${fakeTokenPrefix}${crypto.randomUUID()}`,
+    homeDir,
+    token: `kurumi-fake-${crypto.randomUUID()}`,
   }
 
   const entries: Entry[] = []
@@ -205,6 +199,11 @@ const record = async (name: string, scenario: Scenario) => {
     }
   }
 
+  await Effect.runPromise(
+    stack.gateway
+      .register({ token: turn.token, turnId: 0 })
+      .pipe(Effect.andThen(sandbox.createNetwork(turn))),
+  )
   const q = query({
     prompt: input(),
     options: {
@@ -271,7 +270,9 @@ const record = async (name: string, scenario: Scenario) => {
     q.close()
     waker.wake()
     await Promise.race([exited, Bun.sleep(10_000)])
-    await Effect.runPromise(sandbox.dispose(turn))
+    await Effect.runPromise(
+      stack.gateway.revoke(turn.token).pipe(Effect.andThen(sandbox.dispose(turn))),
+    )
     await Promise.race([drain, Bun.sleep(2_000)])
   }
   return entries
@@ -288,12 +289,15 @@ const summarize = (entries: Entry[]) => {
 
 if (import.meta.main) {
   const names = process.argv.slice(2).length > 0 ? process.argv.slice(2) : Object.keys(scenarios)
-  await up()
+  const stack = await startRealStack({
+    agentLabel: 'kurumi.agent=record',
+    relayName: 'kurumi-record-relay',
+  })
   try {
     for (const name of names) {
       const scenario = scenarios[name]
       if (!scenario) throw new Error(`unknown scenario ${name}`)
-      const entries = await record(name, scenario)
+      const entries = await record(stack, name, scenario)
       await writeFile(
         join(import.meta.dir, `${name}.jsonl`),
         `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`,
@@ -301,6 +305,6 @@ if (import.meta.main) {
       console.log(name, JSON.stringify(summarize(entries)))
     }
   } finally {
-    await down()
+    await stack.stop()
   }
 }

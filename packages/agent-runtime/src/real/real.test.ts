@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { stopRelay } from '../relay.ts'
 import { Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
 import {
@@ -27,24 +28,53 @@ import {
   inbound,
   run,
 } from '../testing/harness.ts'
-import { down, up } from './dev-env.ts'
+import { type RealStack, startRealStack } from './stack.ts'
 import {
   agentContainers,
+  agentNetworks,
   askDirectly,
   docker,
+  killRelayName,
   realChecksEnabled,
-  realDockerConfig,
   realHarness,
+  realLabel,
+  realRelayName,
+  runInContainer,
+  scratchDirs,
   tappedSandbox,
   toolUseIds,
+  toolUseNames,
   until,
 } from './support.ts'
 
 const turnTimeout = 300_000
+const sandboxRepo = 'ashigirl96/kurumi-sandbox'
+let killHostEnv: Record<string, string | undefined> = {}
 const dataDirs: string[] = []
+let stack: RealStack
+
+const scratch = () => {
+  const dirs = scratchDirs()
+  dataDirs.push(dirs.root)
+  return dirs
+}
+const succeeded = (r: { code: number; stdout: string; stderr: string }) => {
+  if (r.code !== 0) throw new Error(`exit ${r.code}\n${r.stdout}\n${r.stderr}`)
+  return r.stdout
+}
+const api = (method: string, path: string, body?: unknown) =>
+  fetch(`https://api.github.com/repos/${sandboxRepo}/${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${stack.credentials.github}`,
+      accept: 'application/vnd.github+json',
+      'user-agent': 'kurumi-real-checks',
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
 
 const harnessOf = () => {
-  const h = realHarness()
+  const h = realHarness(stack)
   dataDirs.push(h.config.dataDir)
   return h
 }
@@ -93,8 +123,9 @@ const markers = (dir: string) =>
 
 describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () => {
   beforeAll(async () => {
-    await up()
-    delete process.env['CLAUDE_REAL_TOKEN']
+    const { CLAUDE_REAL_TOKEN, GITHUB_REAL_PAT } = process.env
+    killHostEnv = { CLAUDE_REAL_TOKEN, GITHUB_REAL_PAT }
+    stack = await startRealStack({ agentLabel: realLabel, relayName: realRelayName })
   }, 60_000)
 
   afterEach(async () => {
@@ -103,7 +134,8 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   })
 
   afterAll(async () => {
-    await down()
+    await Effect.runPromise(stopRelay(killRelayName).pipe(Effect.ignore))
+    await stack.stop()
     for (const dir of dataDirs) rmSync(dir, { recursive: true, force: true })
   })
 
@@ -140,18 +172,27 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   )
 
   describe('ホストを関所の中で強制終了する', () => {
-    const outcome: { sawContainer: boolean; gone: boolean; sideEffect: boolean } = {
+    const outcome: {
+      sawContainer: boolean
+      gone: boolean
+      sideEffect: boolean
+      workspaces: number
+      leftNetworks: number
+      sweptNetworks: number
+    } = {
       sawContainer: false,
       gone: false,
       sideEffect: true,
+      workspaces: 0,
+      leftNetworks: 0,
+      sweptNetworks: -1,
     }
 
     beforeAll(async () => {
       const dataDir = mkdtempSync(join(tmpdir(), 'kurumi-real-kill-'))
       dataDirs.push(dataDir)
-      const { CLAUDE_REAL_TOKEN: _token, ...env } = process.env
       const host = Bun.spawn(['bun', join(import.meta.dir, 'kill-host.ts'), dataDir], {
-        env,
+        env: { ...process.env, ...killHostEnv },
         stdout: 'inherit',
         stderr: 'inherit',
       })
@@ -160,23 +201,42 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
         await Bun.sleep(100)
       }
       expect(host.signalCode).toBe('SIGKILL')
-      const deadline = Date.now() + 60_000
+      // 中継の先のゲートウェイが死ぬと、CLI は API の再試行（10 回）を使い切ってから止まる。3 分ほどかかる
+      const deadline = Date.now() + 360_000
       while ((await agentContainers()).length > 0 && Date.now() < deadline) await Bun.sleep(250)
       outcome.gone = (await agentContainers()).length === 0
       await Bun.sleep(3_000)
-      const sessionsDir = join(dataDir, 'sessions')
-      outcome.sideEffect = readdirSync(sessionsDir).some((id) =>
-        existsSync(join(sessionsDir, id, 'work', 'sideeffect.txt')),
+      const workspaces = [
+        ...new Bun.Glob('workspaces/**/work').scanSync({ cwd: dataDir, onlyFiles: false }),
+      ]
+      outcome.workspaces = workspaces.length
+      outcome.sideEffect = workspaces.some((dir) =>
+        existsSync(join(dataDir, dir, 'sideeffect.txt')),
       )
-    }, turnTimeout)
+      outcome.leftNetworks = (await agentNetworks()).length
+      await Effect.runPromise(
+        dockerSandbox({
+          ...stack.dockerConfig,
+          relay: { ...stack.dockerConfig.relay, name: killRelayName },
+        }).sweep,
+      )
+      outcome.sweptNetworks = (await agentNetworks()).length
+      await Effect.runPromise(stopRelay(killRelayName))
+    }, 600_000)
 
     test('ツールが動かない', () => {
       expect(outcome.sawContainer).toBe(true)
+      expect(outcome.workspaces).toBe(1)
       expect(outcome.sideEffect).toBe(false)
     })
 
-    test('ホストが落ちると、コンテナも止まる', () => {
+    test('ホストが落ちると、コンテナは外へ出られず、API の再試行を使い切って止まる', () => {
       expect(outcome.gone).toBe(true)
+    })
+
+    test('落ちたホストのターンのネットワークは残り、起動時の掃除で消える', () => {
+      expect(outcome.leftNetworks).toBeGreaterThan(0)
+      expect(outcome.sweptNetworks).toBe(0)
     })
   })
 
@@ -343,9 +403,10 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           expect(h.lines.filter((l) => l.subtype?.startsWith('hook_'))).toEqual([])
 
           // 対照。同じファイルは、設定を読む指定で動く。
-          const control = tappedSandbox(dockerSandbox(realDockerConfig))
+          const control = tappedSandbox(dockerSandbox(stack.dockerConfig))
           yield* Effect.promise(() =>
             askDirectly(
+              stack,
               control.sandbox,
               session!,
               'Run exactly one Bash command: `ls -a /work`. Then reply DONE.',
@@ -416,15 +477,212 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       const dirs = {
         configDir: join(h.config.dataDir, 'cfg'),
         workspaceDir: join(h.config.dataDir, 'work'),
+        homeDir: join(h.config.dataDir, 'home'),
       }
       mkdirSync(dirs.configDir)
       mkdirSync(dirs.workspaceDir)
-      const withFlag = await askDirectly(h.config.sandbox, dirs, '/help', { clientComposed: true })
+      mkdirSync(dirs.homeDir)
+      const withFlag = await askDirectly(stack, h.config.sandbox, dirs, '/help', {
+        clientComposed: true,
+      })
       expect(withFlag).toMatchObject({ subtype: 'success', is_error: false })
       expect(withFlag.num_turns).toBeGreaterThan(0)
-      const withoutFlag = await askDirectly(h.config.sandbox, dirs, '/help')
+      const withoutFlag = await askDirectly(stack, h.config.sandbox, dirs, '/help')
       expect(withoutFlag.num_turns).toBe(0)
     },
     turnTimeout,
   )
+
+  test(
+    'Claude Code と 1 往復でき、モデルの呼び出しはゲートウェイで差し込まれる',
+    async () => {
+      const h = harnessOf()
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(inbound('Reply with just PONG.'))
+          yield* until('the turn', turnState(0, 'completed'))
+          expect((yield* finals)[0]?.body).toContain('PONG')
+        }),
+      )
+      expect(
+        stack.gatewayLogs.some(
+          (l) => l.kind === 'mitm' && l.host === 'api.anthropic.com' && l.status === 200,
+        ),
+      ).toBe(true)
+    },
+    turnTimeout,
+  )
+
+  test(
+    'Web 検索とページの取得ができる',
+    async () => {
+      const h = harnessOf()
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(
+            inbound(
+              'Do these in order. 1) Use the WebSearch tool to search for "Example Domain IANA". 2) Use the WebFetch tool to fetch https://example.com . 3) Reply with exactly the title of that page and nothing else.',
+            ),
+          )
+          yield* until('the turn', turnState(0, 'completed'))
+          expect((yield* finals)[0]?.body).toContain('Example Domain')
+        }),
+      )
+      expect(toolUseNames(h.lines)).toEqual(expect.arrayContaining(['WebSearch', 'WebFetch']))
+    },
+    turnTimeout,
+  )
+
+  test(
+    'npm、pip、bun のパッケージを HOME に入れられ、/tmp で作った実行ファイルが動く',
+    async () => {
+      const dirs = scratch()
+      const out = succeeded(
+        await runInContainer(stack, dirs, [
+          'sh',
+          '-ec',
+          [
+            'npm install -g cowsay >/dev/null',
+            'command -v cowsay',
+            'pip install six >/dev/null',
+            'python3 -c "import six; print(six.__version__)"',
+            'bun add -g semver >/dev/null',
+            'semver 1.2.3',
+            "printf '#!/bin/sh\\necho tmp-exec\\n' > /tmp/x",
+            'chmod +x /tmp/x',
+            '/tmp/x',
+          ].join('\n'),
+        ]),
+      )
+      expect(out).toContain('/home/kurumi/.npm-global/bin/cowsay')
+      expect(out).toMatch(/^1\.\d+\.\d+$/m)
+      expect(out).toContain('1.2.3')
+      expect(out).toContain('tmp-exec')
+      expect(existsSync(join(dirs.homeDir, '.npm-global', 'bin', 'cowsay'))).toBe(true)
+      expect(existsSync(join(dirs.homeDir, '.bun', 'bin', 'semver'))).toBe(true)
+    },
+    turnTimeout,
+  )
+
+  test(
+    '差し込む先の 3 つの API の応答にも、コンテナの環境にも、本物の資格情報が含まれない',
+    async () => {
+      const { anthropic, github } = stack.credentials
+      const basic = Buffer.from(`x-access-token:${github}`).toString('base64')
+      const out = succeeded(
+        await runInContainer(stack, scratch(), [
+          'sh',
+          '-c',
+          [
+            "echo '== api.anthropic.com'; curl -si --suppress-connect-headers https://api.anthropic.com/v1/models -H 'anthropic-version: 2023-06-01' -H 'anthropic-beta: oauth-2025-04-20' | head -c 4000",
+            `echo '== api.github.com'; curl -si --suppress-connect-headers https://api.github.com/repos/${sandboxRepo} | head -c 4000`,
+            `echo '== github.com'; curl -si --suppress-connect-headers 'https://github.com/${sandboxRepo}.git/info/refs?service=git-upload-pack' | head -c 4000`,
+            "echo '== env'; env",
+          ].join('; '),
+        ]),
+      )
+      const sections = Object.fromEntries(
+        out.split('== ').flatMap((part) => {
+          const [name, ...rest] = part.split('\n')
+          return name ? [[name, rest.join('\n')]] : []
+        }),
+      )
+      console.error(
+        `statuses: ${Object.entries(sections)
+          .map(([k, v]) => `${k} -> ${v.split('\n')[0]}`)
+          .join(' | ')}`,
+      )
+      // 値が失敗の表示に出ないよう、真偽だけを比べる。
+      for (const secret of [anthropic, github, basic]) expect(out.includes(secret)).toBe(false)
+      expect(sections['api.github.com']).toStartWith('HTTP/')
+      expect(sections['api.github.com']?.split('\n')[0]).toContain('200')
+      expect(sections['github.com']?.split('\n')[0]).toContain('200')
+    },
+    turnTimeout,
+  )
+
+  describe('GitHub の検証用リポジトリ', () => {
+    const branches: string[] = []
+    const newBranch = (kind: string) => {
+      const branch = `kurumi-check/${crypto.randomUUID()}`
+      branches.push(branch)
+      return { branch, file: `${kind}-${branch.split('/')[1]}` }
+    }
+    const clone = 'git clone --quiet https://github.com/ashigirl96/kurumi-sandbox.git repo\ncd repo'
+
+    afterAll(async () => {
+      for (const branch of branches) {
+        const open = z
+          .array(z.object({ number: z.number() }))
+          .parse(
+            await (
+              await api(
+                'GET',
+                `pulls?state=open&head=${encodeURIComponent(`ashigirl96:${branch}`)}`,
+              )
+            ).json(),
+          )
+        for (const { number } of open) await api('PATCH', `pulls/${number}`, { state: 'closed' })
+        await api('DELETE', `git/refs/heads/${branch}`)
+      }
+    }, 60_000)
+
+    test(
+      '非公開リポジトリを clone し、使い捨ての branch に push して、PR を作れる',
+      async () => {
+        const { branch, file } = newBranch('pr')
+        const out = succeeded(
+          await runInContainer(stack, scratch(), [
+            'sh',
+            '-ec',
+            [
+              clone,
+              `git checkout -q -b ${branch}`,
+              `echo check > ${file}.txt`,
+              'git add .',
+              "git commit -q -m 'kurumi real check'",
+              "git log -1 --format='AUTHOR=%an <%ae> COMMITTER=%cn <%ce>'",
+              `git push -q origin ${branch}`,
+              `gh pr create --repo ${sandboxRepo} --head ${branch} --title 'kurumi real check' --body 'Closed automatically.'`,
+            ].join('\n'),
+          ]),
+        )
+        expect(out).toContain(
+          'AUTHOR=Kurumi <29683674+ashigirl96@users.noreply.github.com> COMMITTER=Kurumi <29683674+ashigirl96@users.noreply.github.com>',
+        )
+        expect(out).toContain(`https://github.com/${sandboxRepo}/pull/`)
+        expect((await api('GET', `git/ref/heads/${branch}`)).status).toBe(200)
+      },
+      turnTimeout,
+    )
+
+    test(
+      'ワークフローのファイルを含む push は、Workflows の権限が無いので拒まれる',
+      async () => {
+        const { branch } = newBranch('workflow')
+        const r = await runInContainer(stack, scratch(), [
+          'sh',
+          '-ec',
+          [
+            clone,
+            `git checkout -q -b ${branch}`,
+            'mkdir -p .github/workflows',
+            "printf 'name: x\\non: workflow_dispatch\\njobs:\\n  a:\\n    runs-on: ubuntu-latest\\n    steps:\\n      - run: echo hi\\n' > .github/workflows/x.yml",
+            'git add .',
+            "git commit -q -m 'kurumi real check workflow'",
+            `git push origin ${branch}`,
+          ].join('\n'),
+        ])
+        expect(r.code).not.toBe(0)
+        console.error(`push stderr: ${r.stderr.trim().split('\n').slice(-3).join(' / ')}`)
+        expect(r.stderr).toMatch(/workflow/i)
+        expect((await api('GET', `git/ref/heads/${branch}`)).status).toBe(404)
+      },
+      turnTimeout,
+    )
+  })
 })

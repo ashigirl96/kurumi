@@ -1,19 +1,28 @@
-// 本物の確認用のホスト。別のプロセスで Runtime を動かし、関所の中で自分を SIGKILL する。使い方: bun kill-host.ts <dataDir>
+import { join } from 'node:path'
+
 import { Effect, Layer } from 'effect'
 
 import { Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
 import { testDbLayer } from '../testing/db.ts'
-import { realDockerConfig } from './support.ts'
+import { startRealStack } from './stack.ts'
+import { killRelayName, realLabel } from './support.ts'
 
 const dataDir = process.argv[2]
 if (dataDir === undefined) throw new Error('usage: bun kill-host.ts <dataDir>')
 
+const stack = await startRealStack({
+  agentLabel: realLabel,
+  relayName: killRelayName,
+  pkiDir: join(dataDir, 'pki'),
+})
+
 const runtime = Runtime.layer({
   dataDir,
   agent: 'real-checks',
-  sandbox: dockerSandbox(realDockerConfig),
+  sandbox: dockerSandbox(stack.dockerConfig),
   channels: { chat: () => Effect.void },
+  credentialGateway: stack.gateway,
   onApprovalRequest: () => Effect.void,
   model: 'haiku',
   policy: ({ toolName }) => {

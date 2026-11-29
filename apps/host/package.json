@@ -9,8 +9,11 @@
   "dependencies": {
     "@effect/sql-sqlite-bun": "catalog:",
     "@kurumi/agent-runtime": "workspace:*",
+    "@kurumi/credential-gateway": "workspace:*",
+    "@kurumi/slack-channel": "workspace:*",
     "drizzle-orm": "catalog:",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "drizzle-kit": "catalog:"

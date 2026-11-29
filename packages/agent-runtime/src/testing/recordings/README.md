@@ -24,12 +24,12 @@
 ## 流し直し
 
 ```sh
-docker build -t kurumi-agent:sdk-0.3.332 packages/agent-runtime/container
+docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 CLAUDE_REAL_TOKEN=<本物のトークン> bun packages/agent-runtime/src/testing/recordings/record.ts [a] [b] [c]
 ```
 
-引数なしで a〜c を全部流し、`a.jsonl` などを上書きする。`up` と `down`（`src/real/dev-env.ts`）で `kurumi-dev-internal`（`--internal`）と中継のコンテナを作り、終わると片付ける。
-本物のトークンは中継のコンテナの環境にだけ入る。流した後は、記録に入っていないことを `grep -F` で確かめる。
+引数なしで a〜c を全部流し、`a.jsonl` などを上書きする。Credential Gateway と中継、ターンごとの `--internal` ネットワークを作り、終わると片付ける（`src/real/stack.ts`）。
+本物のトークンはゲートウェイだけが持つ。流した後は、記録に入っていないことを `grep -F` で確かめる。
 
 ## 偽の CLI が返す形
 

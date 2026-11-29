@@ -9,20 +9,23 @@
 
 ## 流し方
 
-必要なもの: Docker、定額プランのトークン（`CLAUDE_REAL_TOKEN`）、モデルを呼べるネットワーク。
+必要なもの: Docker、定額プランのトークン、検証用リポジトリに書ける PAT、ネットワーク。
 
 ```sh
-docker build -t kurumi-agent:sdk-0.3.332 packages/agent-runtime/container
+docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
+GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
   KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/real.test.ts
 ```
 
-全部で 1 分ほどかかる。テストは自分で中継とネットワークを起こして片付けるので、手で `up` や `down` を流す必要はない。
+全部で 5 分ほどかかる。テストは自分でゲートウェイと中継を起こして片付けるので、手で起こす必要はない。
 
-- 本物のトークンは、中継のコンテナの環境にだけ入る（`dev-env.ts` の `up`）。テストのプロセスは、中継を起こした後で環境からトークンを消す。エージェントのコンテナには、ターンごとの偽トークン（`kurumi-fake-<uuid>`）だけが渡る。表示も記録もしない。
-- 中継は `kurumi-dev-relay`、ネットワークは `kurumi-dev-internal`（`--internal`）。中継を手で起こすときは `CLAUDE_REAL_TOKEN=… bun packages/agent-runtime/src/real/dev-env.ts up`、片付けは `… down`。
+- 本物の資格情報は、テストのプロセスだけが環境変数から読む。`startRealStack`（`stack.ts`）が Credential Gateway に渡した後で環境から消す。コンテナには、ターンごとの偽の token（プロキシの利用者情報）と、決まったダミーの値だけが渡る。表示も記録もしない。
+- 経路は本番と同じ形である。ゲートウェイはテストのプロセスの中で動き、`127.0.0.1` の空いている port で待つ。中継のコンテナ（`kurumi-real-relay`）が各ターンの `--internal` ネットワークに繋がり、`host.docker.internal` のゲートウェイに流す。CA は一時ディレクトリに作る。
+- ゲートウェイが通した宛先は、1 行ずつ標準エラー出力に `[gateway] {...}` と出る。
+- GitHub への書き込みは、検証用の非公開リポジトリ `ashigirl96/kurumi-sandbox` だけに限る。使い捨ての branch は `kurumi-check/<uuid>` で、テストの最後に PR を閉じて branch を消す。
 - エージェントのコンテナのラベルは `kurumi.agent=real-checks`。ふだんのラベル（`kurumi.agent=1`）と分けてあるので、`Runtime` の起動時の掃除が、手元の別のコンテナを巻き込まない。各テストの後と全部の後に、このラベルのコンテナと中継、ネットワーク、一時ディレクトリを消す。
-- 途中で落とした後に残ったものは `docker rm -f $(docker ps -aq --filter label=kurumi.agent=real-checks) kurumi-dev-relay; docker network rm kurumi-dev-internal` で消せる。
+- 途中で落とした後に残ったものは `docker rm -f $(docker ps -aq --filter label=kurumi.agent=real-checks) kurumi-real-relay kurumi-real-kill-relay; docker network rm $(docker network ls -q --filter label=kurumi.agent=real-checks)` で消せる。残った PR と branch は、検証用リポジトリで `kurumi-check/` の branch を探して消す。
 - ホストを強制終了するテストの後、`write /dev/stdout: broken pipe` という docker の行が出ることがある。ホストと一緒に死んだ docker の client が、読み手のいない pipe に書いた跡で、失敗ではない。
 
 ## 手元で使ってみる
@@ -31,22 +34,24 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 
 ```sh
 CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
+GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
   bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]
 ```
 
-- イメージがなければ、上の `docker build` を示して終わる。中継とネットワークは起動時に作り、終了時（Ctrl-C か入力の終わり）に片付ける。入力の終わりのときは、動いているターンが終わり、送信が届くのを待ってから閉じる。
+- `GITHUB_REAL_PAT` は GitHub を使わないなら要らない。
+- イメージがなければ、上の `docker build` を示して終わる。ゲートウェイと中継（`kurumi-try-relay`）は起動時に作り、終了時（Ctrl-C か入力の終わり）に片付ける。入力の終わりのときは、動いているターンが終わり、送信が届くのを待ってから閉じる。
 - 1 行が 1 つの受信になる。`/stop`（ターンを止める）と `/new`（`lost` になった会話を新しいセッションで始め直す）はそのまま `Runtime` に渡る。
 - `--ask` に並べたツールは承認依頼になり、ツール名と入力を表示する。`y` か `n` で答える。ほかのツールは許可する。
 - 状態は `KURUMI_TRY_DIR`（既定は `~/.kurumi/try`）の `try.db` と `data/` に残り、起こし直しても会話が続く。最初からやり直すには、このディレクトリを消す。
 - コンテナのラベルは `kurumi.agent=try`。
-- 隔離は Mac でしか確かめていない（#9）。
+- ゲートウェイは試用のプロセスの中で動く。プロセスが落ちると、エージェントの通信はすべて止まる。
 
 ## 確かめていること
 
 | テスト | 確かめること | 偽の CLI との対応・型定義に載っていない依存 |
 |---|---|---|
 | 遅れて押し込んだ `next` | ツール結果の後に押し込んだ受信が、別の `result` で答えられる。1 つのターン、2 つの `final`、受信は両方 `answered` | `priority: 'next'` と `command_lifecycle` の順序 |
-| ホストを関所の中で強制終了する | 別のプロセスで `Runtime` を起こし、関所（`policy`）の中で SIGKILL する（`kill-host.ts`）。ツールが動かない。コンテナも止まる（ユーザーストーリー 32） | `onFailure: 'block'` のフック |
+| ホストを関所の中で強制終了する | 別のプロセスでゲートウェイ、中継、`Runtime` を起こし、関所（`policy`）の中で SIGKILL する（`kill-host.ts`）。ツールが動かない。コンテナも止まる（ユーザーストーリー 32）。残ったターンのネットワークは、次の起動の掃除（`sweep`）で消える | `onFailure: 'block'` のフック |
 | `result` の直後にコンテナを捨てても `resume` できる | ターンの後にコンテナが残らず、次のターンが前の内容を覚えている。`claude_session_id` が変わらない | `resume` と会話記録の照合 |
 | `cancelQueued` | `/stop` で、待っていた押し込みが `cancelled` になり、実行されない（`started` は 1 つ、`result` は 1 つ） | `interrupt({ cancelQueued: true })`（型定義に無い） |
 | `_meta` | 送るツールの `progress` の冪等キーが、CLI の `tool_use` の id と `tool_calls` の行に一致する | `extra._meta["claudecode/toolUseId"]`（型定義に無い） |
@@ -54,6 +59,12 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 | 仕込まれた設定 | 作業場所と `CLAUDE_CONFIG_DIR` に置いたフックと MCP の設定が動かない。同じファイルは `settingSources` を開けると動く（対照） | `settingSources: []`、`strictMcpConfig` |
 | 止めてから `resume` | `/stop` の後の次のターンが、`lost` にならずに完了する | 照合（`transcriptHolds`） |
 | `/` で始まる文 | `/help` が CLI のコマンドとして実行されず、エージェントへの文として答えられる。`client_composed` を付けない対照では、コマンドとして実行されてモデルが呼ばれない | user のメッセージの `client_composed: true` |
+| 1 往復 | Claude Code と 1 往復でき、`api.anthropic.com` の呼び出しがゲートウェイで差し込まれて 200 になる | プロキシ越しの `CLAUDE_CODE_OAUTH_TOKEN`（ダミー）と CA の束 |
+| Web 検索と取得 | `WebSearch` と `WebFetch` が動く | プロキシ越しのモデルの外への通信 |
+| パッケージのインストール | `npm install -g`、`pip install`、`bun add -g` が HOME に入り、`/tmp` で作った実行ファイルが動く（`--tmpfs /tmp:exec`） | 読み取り専用のルートと HOME の prefix |
+| 応答に本物の資格情報が無い | 差し込む先の 3 つの API（`api.anthropic.com`、`api.github.com`、`github.com`）の応答のヘッダーと本文、コンテナの環境に、本物の資格情報（と PAT の Basic 形）が含まれない。GitHub の 2 つは 200 | ゲートウェイは応答を掃除しない（ADR-0011） |
+| clone、push、PR | 非公開の検証用リポジトリを clone し、`kurumi-check/<uuid>` に push し、`gh pr create` で PR を作れる。コミットの名前とメールアドレスは設定の値 | 資格情報の差し込み、`GH_TOKEN` のダミー、PAT の権限 |
+| ワークフローの push | `.github/workflows/` のファイルを含む push が拒まれ、branch ができない | PAT に Workflows の権限が無いこと |
 
 `CLAUDE_CODE_MAX_RETRIES`（型定義に載っていない 3 つ目の依存）は、仕様の 8 つの筋書きに入っていないので、ここでは確かめていない。
 
@@ -63,19 +74,19 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 
 ## SDK と CLI の版を上げるとき
 
-1. 次を一緒に変える: `container/Dockerfile` の版、イメージのタグ、root の `package.json` の catalog、`dev-env.ts` の `agentImage`、`container/README.md`、この README のコマンド。
+1. 次を一緒に変える: `container/Dockerfile` の版、イメージのタグ、root の `package.json` の catalog、`stack.ts` の `agentImage`、`container/README.md`、この README のコマンド。
 2. イメージを作り直す（上の `docker build`）。
 3. 上の「流し方」で本物の確認を流す。落ちたテストが、ずれた依存を指している。
 4. 偽の CLI がずれていないかを見る。`testing/recordings/record.ts` で記録を取り直し（`testing/recordings/README.md`）、`git diff` で形の変化を見て、`testing/fake-cli.ts` とそのテストを合わせる。
-5. 隔離の確認も流し直す（`docs/isolation-check.md`）: `bun packages/agent-runtime/src/real/isolation-check.ts --with-model`。
+5. 隔離の確認も流し直す（`docs/isolation-check.md`）。
 
 ## ファイル
 
 | file | 役割 |
 |---|---|
 | `real.test.ts` | 上の筋書き。`describe.skipIf` で環境変数がないと skip |
-| `support.ts` | 本物の Docker 用の `Runtime` の道具、CLI の出力を控える Sandbox の包み（`tappedSandbox`）、待つ関数 |
+| `support.ts` | 本物の Docker 用の `Runtime` の道具、CLI の出力を控える Sandbox の包み（`tappedSandbox`）、本番と同じ引数でコマンドを流す `runInContainer`、待つ関数 |
 | `kill-host.ts` | ホストを強制終了する筋書きで、別のプロセスとして起こすホスト |
-| `dev-env.ts`、`dev-relay.ts` | 開発用の中継と `--internal` ネットワーク。Credential Gateway の実装ではない |
+| `stack.ts` | Credential Gateway、中継、私設 CA を起こして片付ける（`startRealStack`）。確認と試用の script が使う |
 | `try.ts` | 手元で使ってみる script（上の「手元で使ってみる」） |
 | `isolation-check.ts` | 隔離の確認の script（`docs/isolation-check.md`） |
