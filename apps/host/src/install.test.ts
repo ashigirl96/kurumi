@@ -71,6 +71,8 @@ const launchd: Responder = ({ cmd }) => {
       return { code: 0 }
     }
     if (sub === 'bootstrap') {
+      if (!existsSync(cmd[3] ?? ''))
+        return { code: 5, stderr: 'Bootstrap failed: 5: Input/output error' }
       const plistName = (cmd[3] ?? '').split('/').at(-1) ?? ''
       const instance = plistName.replace(/^dev\.kurumi\.host\.|\.plist$/g, '')
       loaded.add(instance)
@@ -301,6 +303,18 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(r.err).toContain('sub')
     expect(r.err).toContain('foreground')
     expect(tags()).not.toContain('launchctl bootout')
+    expect(current()).toBe(join(h.places.releases, previous))
+    expect(existsSync(join(h.home, 'backups'))).toBe(false)
+  })
+
+  test('a host that launchd runs without a plist is refused and named, before anything is stopped', async () => {
+    await setup()
+    rmSync(join(h.places.launchAgents, `${label('sub')}.plist`))
+    const r = await install()
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('kurumi launch-agent install sub')
+    expect(tags()).not.toContain('launchctl bootout')
+    expect(loaded.size).toBe(2)
     expect(current()).toBe(join(h.places.releases, previous))
     expect(existsSync(join(h.home, 'backups'))).toBe(false)
   })

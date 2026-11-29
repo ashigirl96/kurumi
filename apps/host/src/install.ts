@@ -232,8 +232,19 @@ const applyUnderLock = async (
     throw new UserError(
       `instance ${foreground.join(', ')} runs in the foreground, outside launchd; stop it and run the update again`,
     )
-  // 前の実行が bootout の後で死ぬと、launchd には何も残らない。plist が管理の印になる。
-  const managed = instances.filter((n) => loaded.includes(n) || existsSync(plistPathOf(places, n)))
+  // 前の実行が bootout の後で死ぬと、launchd には何も残らない。plist が管理の印になり、戻すときも plist から登録する。
+  const managed = instances.filter((n) => existsSync(plistPathOf(places, n)))
+  const stray = loaded.filter((n) => !managed.includes(n))
+  if (stray.length > 0)
+    throw new UserError(
+      [
+        `instance ${stray.join(', ')} runs under launchd without a plist, which the update needs to start it again; run one of these for each and run the update again:`,
+        ...stray.flatMap((n) => [
+          `  kurumi launch-agent install ${n}`,
+          `  launchctl bootout gui/${process.getuid!()}/${labelOf(n)}`,
+        ]),
+      ].join('\n'),
+    )
 
   if (!flags.now) {
     const busy = () =>

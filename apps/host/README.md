@@ -185,7 +185,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 
 1. 新しい Release の Host を、空の Kurumi Home と存在しない Instance で起動し、終了コード 11 で止まることを確かめる。
 2. `~/.kurumi/update.lock` を排他で取る。状態を変える CLI の操作が動いていれば、何も変えずに止まる。
-3. launchd の外で前面に動いている Host があれば、何も変えずに止まる。
+3. launchd の外で前面に動いている Host か、plist の無いまま launchd で動いている Host があれば、何も変えずに止まる。後者は、`kurumi launch-agent install <instance>` で plist を置くか、`launchctl bootout` で launchd から外してから流し直す。
 4. Host が動いている Instance で、実行中のターンが無くなるまで待つ。2 秒ごとに見て、15 分で打ち切る。`--now` では待たない。
 5. LaunchAgent で動いている Host を `launchctl bootout` で止める。`host.lock` が離れるまで、最大 30 秒待つ。
 6. 台帳とすべての Instance の DB を backup する。
@@ -196,7 +196,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 11. plist のある Instance ごとに、plist を書き直して Host を登録する。各 Host の `host.log` に `"event":"connected"` が出るまで、最大 30 秒待つ。
 12. 古い Release と古い backup を消す。
 
-更新が扱う Host は、plist のある Instance（`launch-agent install` を流したもの）である。5 で止まっていた Host も 11 で起動するので、前の実行が 5 の後で落ちても、流し直せば起動する。plist の無い Instance も、DB にはマイグレーションが当たる。
+更新が扱う Host は、plist のある Instance（`launch-agent install` を流したもの）である。戻すときも plist から登録し直すので、plist の無いまま launchd で動いている Host があれば、3 で止まる。5 で止まっていた Host も 11 で起動するので、前の実行が 5 の後で落ちても、流し直せば起動する。plist の無い Instance も、DB にはマイグレーションが当たる。
 
 ### 失敗したとき
 
