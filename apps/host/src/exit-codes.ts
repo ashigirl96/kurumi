@@ -1,12 +1,12 @@
-import { Data } from 'effect'
+import { Data, Effect } from 'effect'
 
 export const exitCodes = {
   lock: 10,
   config: 11,
   docker: 12,
   image: 13,
-  keychain: 14,
-  onePassword: 15,
+  credential: 14,
+  slackApp: 15,
   ca: 16,
   relay: 17,
 } as const
@@ -34,3 +34,9 @@ const firstLine = (e: unknown) => {
 
 export const failure = (check: StartupCheck, e: unknown) =>
   new StartupFailure({ check, detail: firstLine(e) })
+
+export const exitOnFailure = (e: StartupFailure) =>
+  Effect.sync(() => {
+    console.error(e.message)
+    process.exit(exitCodes[e.check])
+  })

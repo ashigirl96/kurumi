@@ -18,6 +18,7 @@ export type FakeSlack = {
   readonly posts: z.infer<typeof Post>[]
   readonly acks: z.infer<typeof Ack>[]
   readonly failPostAttempts: Set<number>
+  readonly identity: { teamId: string; botId: string }
   readonly connections: () => number
   /** 開いたまま、まだ閉じていない接続の数 */
   readonly openConnections: () => number
@@ -54,6 +55,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const acks: FakeSlack['acks'] = []
   const sockets: ServerWebSocket[] = []
   const failPostAttempts = new Set<number>()
+  const identity = { teamId: 'T1', botId: 'B1' }
   let attempts = 0
   let opened = 0
   let closed = 0
@@ -70,6 +72,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       if (url.pathname === '/ws') return self.upgrade(request) ? undefined : new Response('no')
       if (url.pathname === '/api/apps.connections.open')
         return Response.json({ ok: true, url: `ws://127.0.0.1:${deaf?.port ?? self.port}/ws` })
+      if (url.pathname === '/api/auth.test')
+        return Response.json({ ok: true, team_id: identity.teamId, bot_id: identity.botId })
       if (url.pathname === '/api/chat.postMessage') {
         attempts += 1
         if (failPostAttempts.has(attempts))
@@ -98,6 +102,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     posts,
     acks,
     failPostAttempts,
+    identity,
     connections: () => opened,
     openConnections: () => opened - closed,
     send: (message) => sockets.at(-1)?.send(JSON.stringify(message)),

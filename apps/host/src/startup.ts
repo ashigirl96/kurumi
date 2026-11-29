@@ -1,0 +1,187 @@
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import { getSlackConnection, listAgentCredentials, listAgents } from '@kurumi/instance/store'
+import { Effect } from 'effect'
+
+import { type Keychain } from './credentials/keychain.ts'
+import { type CredentialRecord, readLedger } from './credentials/ledger.ts'
+import { nameRule } from './credentials/ops.ts'
+import { type SlackValue, slackValue } from './credentials/values.ts'
+import { dbLayer } from './db.ts'
+import { failure } from './exit-codes.ts'
+import { lockSupported, tryLock } from './lock.ts'
+import { agentDir, hostLockPath, instanceDbPath, instanceDir, slackLockPath } from './paths.ts'
+
+export type HostSettings = {
+  readonly agent: string
+  readonly model: string | undefined
+  readonly git: { readonly name: string; readonly email: string }
+  readonly instructions: string
+  readonly slackUserId: string
+  readonly credentials: {
+    readonly model: string
+    readonly github: string
+    readonly slack: string
+  }
+}
+
+export type HostValues = {
+  readonly modelToken: string
+  readonly githubPat: string
+  readonly slack: SlackValue
+}
+
+type SettingsRows = Effect.Success<ReturnType<typeof readRows>>
+
+const readRows = (path: string) =>
+  Effect.all({
+    agents: listAgents,
+    assignments: listAgentCredentials,
+    slack: getSlackConnection,
+  }).pipe(Effect.provide(dbLayer(path)))
+
+const settingsOf = (
+  rows: SettingsRows,
+  readInstructions: (agent: string) => string,
+): HostSettings => {
+  const [agent, ...others] = rows.agents
+  if (!agent) throw new Error('the instance has no agent')
+  if (others.length > 0)
+    throw new Error(`the instance has ${rows.agents.length} agents; only one is supported`)
+  const { name, model, gitName, gitEmail } = agent
+  if (!gitName || !gitEmail)
+    throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
+  const assigned = (purpose: 'model' | 'github') => {
+    const found = rows.assignments.find((a) => a.agent === name && a.purpose === purpose)
+    if (!found) throw new Error(`agent ${name} has no ${purpose} credential`)
+    return found.credentialId
+  }
+  if (!rows.slack) throw new Error('the instance is not connected to Slack')
+  return {
+    agent: name,
+    model: model ?? undefined,
+    git: { name: gitName, email: gitEmail },
+    instructions: readInstructions(name),
+    slackUserId: rows.slack.userId,
+    credentials: {
+      model: assigned('model'),
+      github: assigned('github'),
+      slack: rows.slack.credentialId,
+    },
+  }
+}
+
+const isKind = <K extends CredentialRecord['kind']>(
+  record: CredentialRecord,
+  kind: K,
+): record is Extract<CredentialRecord, { kind: K }> => record.kind === kind
+
+const recordOf = <K extends CredentialRecord['kind']>(
+  ledger: readonly CredentialRecord[],
+  id: string,
+  kind: K,
+) => {
+  const record = ledger.find((r) => r.id === id)
+  if (!record) throw new Error(`credential ${id} is not in the ledger`)
+  if (!isKind(record, kind))
+    throw new Error(`credential ${record.name} is a ${record.kind} credential, not ${kind}`)
+  return record
+}
+
+const readFromKeychain = (keychain: Keychain, timeoutMs: number) => (record: CredentialRecord) =>
+  Effect.tryPromise({
+    try: async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`no answer in ${timeoutMs} ms`)), timeoutMs)
+      })
+      const value = await Promise.race([keychain.get(record.id), timeout]).finally(() =>
+        clearTimeout(timer),
+      )
+      if (value === null) throw new Error('the keychain has no value')
+      return value
+    },
+    catch: (e) =>
+      failure(
+        'credential',
+        `cannot read credential ${record.name}: ${e instanceof Error ? e.message : String(e)}`,
+      ),
+  })
+
+export type StartupOptions = {
+  readonly home: string
+  readonly instance: string
+  readonly keychain: Keychain
+  /** 鍵束の読み取り 1 回ごとの打ち切り。許可の画面で止まった `get` を待ち続けないため。 */
+  readonly keychainTimeoutMs?: number
+}
+
+/** 鍵束を読むまでの起動。ロックの fd は閉じずに持ち続け、プロセスが終わればカーネルが手放す。 */
+export const startupHead = ({
+  home,
+  instance,
+  keychain,
+  keychainTimeoutMs = 5000,
+}: StartupOptions) =>
+  Effect.gen(function* () {
+    if (!lockSupported) yield* failure('config', 'the host needs macOS (file locks)')
+    if (!nameRule.test(instance)) yield* failure('config', `invalid instance name ${instance}`)
+    const dir = instanceDir(home, instance)
+    if (!existsSync(dir)) yield* failure('config', `no instance named ${instance}`)
+    const hostLock = yield* Effect.try({
+      try: () => tryLock(hostLockPath(home, instance)),
+      catch: (e) => failure('config', e),
+    })
+    if (hostLock === undefined)
+      yield* failure('lock', `another host holds the lock of instance ${instance}`)
+
+    const rows = yield* readRows(instanceDbPath(home, instance)).pipe(
+      Effect.mapError((e) => failure('config', e)),
+    )
+    const settings = yield* Effect.try({
+      try: () =>
+        settingsOf(rows, (agent) =>
+          readFileSync(join(agentDir(home, instance, agent), 'instructions.md'), 'utf8'),
+        ),
+      catch: (e) => failure('config', e),
+    })
+
+    const records = yield* Effect.try({
+      try: () => {
+        const ledger = readLedger(home)
+        return {
+          model: recordOf(ledger, settings.credentials.model, 'model'),
+          github: recordOf(ledger, settings.credentials.github, 'github'),
+          slack: recordOf(ledger, settings.credentials.slack, 'slack'),
+        }
+      },
+      catch: (e) => failure('credential', e),
+    })
+
+    // 目印は台帳の記録から作り、Slack には問い合わせない。
+    const slackLock = slackLockPath(home, records.slack.teamId, records.slack.botId)
+    const slackFd = yield* Effect.try({
+      try: () => {
+        mkdirSync(dirname(slackLock), { recursive: true })
+        return tryLock(slackLock)
+      },
+      catch: (e) => failure('slackApp', e),
+    })
+    if (slackFd === undefined)
+      yield* failure(
+        'slackApp',
+        `Slack app ${records.slack.name} is already used by another running instance`,
+      )
+
+    const read = readFromKeychain(keychain, keychainTimeoutMs)
+    const [modelToken, githubPat, slackStored] = yield* Effect.all(
+      [read(records.model), read(records.github), read(records.slack)],
+      { concurrency: 'unbounded' },
+    )
+    const slack = yield* Effect.try({
+      try: () => slackValue(slackStored),
+      catch: () => failure('credential', `credential ${records.slack.name} is not a Slack value`),
+    })
+    return { settings, values: { modelToken, githubPat, slack } satisfies HostValues, dir }
+  })

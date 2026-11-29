@@ -144,7 +144,7 @@ const program = Effect.gen(function* () {
 })
 
 const config = {
-  dataDir: join(stateDir, 'data'),
+  agentDir: join(stateDir, 'data'),
   agent: 'try',
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { [channel]: deliver },

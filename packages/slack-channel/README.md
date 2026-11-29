@@ -2,13 +2,9 @@
 
 Slack の Channel。Socket Mode で受け、Runtime の `receive` に渡し、Runtime の送信メッセージを `chat.postMessage` で投稿する。Mac に外からの受け口は要らない。
 
-## Slack の app に要る設定
+## Slack の app を作る
 
-- Socket Mode を有効にし、`connections:write` の app-level token（`xapp-`）を作る。
-- Bot Token Scopes に `chat:write`、`im:history`、`im:read`、`channels:history` を入れて、bot token（`xoxb-`）を得る。
-- Event Subscriptions で bot event の `message.im` と `message.channels` を購読する。リポジトリごとにチャンネルを分けるときは、そのチャンネルに bot を招待する（`/invite @Kurumi`）。
-- スラッシュコマンド `/stop` と `/new` を登録する（Socket Mode なので Request URL は何でもよい）。
-- App Home の Messages Tab を有効にし、DM を許す。
+`bun run kurumi slack create-app` が、Kurumi の設定（Socket Mode、bot の権限 `chat:write`・`im:history`・`im:read`・`channels:history`・`commands`、イベント `message.im`・`message.channels`、スラッシュコマンド `/stop`・`/new`、App Home の Messages Tab）を埋めた作成の画面を開く。設定の中身は `apps/host/src/slack-app.ts` にある。導入と app-level のトークン（`connections:write`）の発行、資格情報の登録は [`apps/host/README.md`](../../apps/host/README.md) の手順で行う。リポジトリごとにチャンネルを分けるときは、そのチャンネルに bot を招待する（`/invite @Kurumi`）。
 
 ## API
 

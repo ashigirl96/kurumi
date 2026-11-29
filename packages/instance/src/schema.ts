@@ -1,0 +1,42 @@
+import { sql } from 'drizzle-orm'
+import { check, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+
+export const credentialPurposes = ['model', 'github'] as const
+
+export type CredentialPurpose = (typeof credentialPurposes)[number]
+
+// 設定の列は NULL を許し、足りないことはホストの起動で見つける。
+export const agents = sqliteTable('agents', {
+  name: text().primaryKey(),
+  model: text(),
+  gitName: text('git_name'),
+  gitEmail: text('git_email'),
+})
+
+export const agentCredentials = sqliteTable(
+  'agent_credentials',
+  {
+    agent: text()
+      .notNull()
+      .references(() => agents.name, { onDelete: 'cascade' }),
+    purpose: text({ enum: credentialPurposes }).notNull(),
+    credentialId: text('credential_id').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.agent, t.purpose] }),
+    check(
+      'agent_credentials_purpose_check',
+      sql`${t.purpose} in (${sql.raw(credentialPurposes.map((v) => `'${v}'`).join(','))})`,
+    ),
+  ],
+)
+
+export const slackConnection = sqliteTable(
+  'slack_connection',
+  {
+    id: integer().primaryKey(),
+    credentialId: text('credential_id').notNull(),
+    userId: text('user_id').notNull(),
+  },
+  (t) => [check('slack_connection_single_row', sql`${t.id} = 1`)],
+)

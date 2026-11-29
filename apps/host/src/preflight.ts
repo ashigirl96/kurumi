@@ -5,7 +5,6 @@ import { agentImage } from '@kurumi/agent-runtime/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { Effect } from 'effect'
 
-import type { KurumiConfig } from './config.ts'
 import { failure } from './exit-codes.ts'
 
 const execFileAsync = promisify(execFile)
@@ -26,9 +25,9 @@ export const checkCa = (dir: string) =>
     Effect.mapError((e) => failure('ca', e.cause)),
   )
 
-export const preflight = (config: KurumiConfig) =>
+export const preflight = (caDir: string) =>
   Effect.gen(function* () {
     yield* checkDocker
     yield* checkImage(agentImage)
-    yield* checkCa(config.paths.ca)
+    yield* checkCa(caDir)
   })

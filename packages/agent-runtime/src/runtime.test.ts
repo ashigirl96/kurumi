@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, relative as relativePath } from 'node:path'
 
-import { Deferred, Effect, Exit, Fiber } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
@@ -18,6 +19,8 @@ import {
   eventually,
   harness,
   inbound,
+  onSharedDb,
+  pathsOf,
   parked,
   run,
   say,
@@ -29,7 +32,8 @@ const write = (name: string, file: string, input: Record<string, unknown> = {}) 
   ({ kind: 'tool', name, input, writes: { path: file, content: 'x' } }) as const
 const holdStep = { kind: 'park', name: 'hold' } as const
 const doneStep = { kind: 'say', text: 'done' } as const
-const workspace = Effect.map(allSessions, ([session]) => session!.workspaceDir)
+const workspace = (h: Harness) =>
+  Effect.map(allSessions, ([session]) => pathsOf(h, session!).workspaceDir)
 const InitializeLine = z.looseObject({
   type: z.literal('control_request'),
   request: z.looseObject({
@@ -46,7 +50,7 @@ const initialization = (h: Harness) =>
       return parsed.success ? [parsed.data.request] : []
     })
     .at(0)
-const relative = (h: Harness, dir: string) => relativePath(h.config.dataDir, dir)
+const relative = (h: Harness, dir: string) => relativePath(h.config.agentDir, dir)
 const ran = (dir: string) =>
   readdirSync(dir)
     .filter((f) => f.endsWith('.txt'))
@@ -112,17 +116,19 @@ const deliveredRows = (count: number) =>
       (rows) => rows.length === count && rows.every((r) => r.state === 'delivered'),
     ),
   )
-const toolResultErrors = Effect.map(allSessions, ([session]) =>
-  readdirSync(join(session!.configDir, 'projects'), { recursive: true })
-    .filter((f) => String(f).endsWith('.jsonl'))
-    .flatMap((f) =>
-      readFileSync(join(session!.configDir, 'projects', String(f)), 'utf8')
-        .split('\n')
-        .filter((line) => line !== '')
-        .map((line): unknown => JSON.parse(line)),
-    )
-    .filter((row) => JSON.stringify(row).includes('"is_error":true')),
-)
+const toolResultErrors = (h: Harness) =>
+  Effect.map(allSessions, ([session]) => {
+    const { configDir } = pathsOf(h, session!)
+    return readdirSync(join(configDir, 'projects'), { recursive: true })
+      .filter((f) => String(f).endsWith('.jsonl'))
+      .flatMap((f) =>
+        readFileSync(join(configDir, 'projects', String(f)), 'utf8')
+          .split('\n')
+          .filter((line) => line !== '')
+          .map((line): unknown => JSON.parse(line)),
+      )
+      .filter((row) => JSON.stringify(row).includes('"is_error":true'))
+  })
 
 const revokedOnce = (h: Harness) =>
   Effect.gen(function* () {
@@ -427,12 +433,59 @@ describe('Runtime', () => {
         expect(first?.resume).toBe(false)
         expect(second?.resume).toBe(true)
         expect(second?.args).toContain(`--resume=${session!.claudeSessionId}`)
-        expect(second?.turn.workspaceDir).toBe(session!.workspaceDir)
-        expect(readFileSync(join(session!.workspaceDir, 'note.txt'), 'utf8')).toBe(
+        expect(second?.turn.workspaceDir).toBe(pathsOf(h, session!).workspaceDir)
+        expect(readFileSync(join(pathsOf(h, session!).workspaceDir, 'note.txt'), 'utf8')).toBe(
           '前のターンのメモ',
         )
       }),
     )
+  })
+
+  test('Agent のディレクトリを別の場所へ移して Runtime を作り直しても、既存の Session のターンは resume で動き、作業場所のファイルが残っている', async () => {
+    const h = harness((n) =>
+      n === 0
+        ? {
+            first: {
+              steps: [
+                {
+                  kind: 'tool',
+                  name: 'Write',
+                  writes: { path: 'note.txt', content: '移す前のメモ' },
+                },
+                { kind: 'say', text: '書いた' },
+              ],
+            },
+          }
+        : say('読んだ'),
+    )
+    const moved = join(mkdtempSync(join(tmpdir(), 'kurumi-moved-')), 'agent')
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* boot(
+          Effect.gen(function* () {
+            const runtime = yield* Runtime
+            yield* runtime.receive(inbound('書いて'))
+            yield* eventually('first turn completed', turnsEnded(1))
+          }),
+        )
+        renameSync(h.config.agentDir, moved)
+        yield* Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('続けて'))
+          yield* eventually('second turn completed', turnsEnded(2))
+        }).pipe(
+          Effect.provide(
+            Runtime.layer({ ...h.config, agentDir: moved }).pipe(Layer.provideMerge(db)),
+          ),
+        )
+      }),
+    )
+    const [first, second] = h.sandbox.spawns
+    expect(second?.resume).toBe(true)
+    expect(second?.turn.workspaceDir).toBe(
+      first!.turn.workspaceDir.replace(h.config.agentDir, moved),
+    )
+    expect(readFileSync(join(second!.turn.workspaceDir, 'note.txt'), 'utf8')).toBe('移す前のメモ')
   })
 
   test('system/init の session_id が UUID の形でなければ記録せず、次のターンは resume しない', async () => {
@@ -497,11 +550,11 @@ describe('Runtime', () => {
         }),
       )
       const [first, second, other] = h.sandbox.spawns.map((s) => s.turn)
-      expect(relative(h, first!.workspaceDir)).toBe('workspaces/test-agent/chat/c1/work')
-      expect(relative(h, first!.homeDir)).toBe('workspaces/test-agent/chat/c1/home')
+      expect(relative(h, first!.workspaceDir)).toBe('workspaces/chat/c1/work')
+      expect(relative(h, first!.homeDir)).toBe('workspaces/chat/c1/home')
       expect(second?.workspaceDir).toBe(first!.workspaceDir)
       expect(second?.homeDir).toBe(first!.homeDir)
-      expect(other?.workspaceDir).toBe(join(h.config.dataDir, 'workspaces/test-agent/chat/c2/work'))
+      expect(other?.workspaceDir).toBe(join(h.config.agentDir, 'workspaces/chat/c2/work'))
       expect(other?.homeDir).not.toBe(first!.homeDir)
     })
 
@@ -516,7 +569,7 @@ describe('Runtime', () => {
         }),
       )
       const { turn } = h.sandbox.spawns[0]!
-      expect(relative(h, turn.workspaceDir)).toBe('workspaces/test-agent/chat/%2E%2E%2Fa%2Fb/work')
+      expect(relative(h, turn.workspaceDir)).toBe('workspaces/chat/%2E%2E%2Fa%2Fb/work')
       expect(relative(h, turn.configDir)).toMatch(/^sessions\/[^/]+\/cfg$/)
     })
 
@@ -530,7 +583,7 @@ describe('Runtime', () => {
         }),
       )
       expect(Exit.isFailure(exit)).toBe(true)
-      expect(existsSync(join(h.config.dataDir, 'workspaces'))).toBe(false)
+      expect(existsSync(join(h.config.agentDir, 'workspaces'))).toBe(false)
     })
   })
 
@@ -909,7 +962,7 @@ describe('Runtime', () => {
           const [session] = yield* allSessions
           yield* eventually(
             'tool started',
-            Effect.sync(() => existsSync(join(session!.workspaceDir, 'started.txt'))),
+            Effect.sync(() => existsSync(join(pathsOf(h, session!).workspaceDir, 'started.txt'))),
           )
           yield* runtime.receive(inbound('追加の指示'))
           expect((yield* allInbound).map((m) => m.turnId)).toEqual([
@@ -929,7 +982,7 @@ describe('Runtime', () => {
             Effect.map(allOutbound, (rows) => rows.length === 1 && rows[0]?.state === 'delivered'),
           )
           yield* Effect.sleep('300 millis')
-          expect(existsSync(join(session!.workspaceDir, 'pushed.txt'))).toBe(false)
+          expect(existsSync(join(pathsOf(h, session!).workspaceDir, 'pushed.txt'))).toBe(false)
           expect(h.sandbox.received(0)).toContainEqual(
             expect.objectContaining({
               request: expect.objectContaining({ subtype: 'interrupt', cancel_queued: true }),
@@ -1075,7 +1128,7 @@ describe('Runtime', () => {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('書いて'))
           yield* atHold(h)
-          expect(ran(yield* workspace)).toEqual(['ran.txt'])
+          expect(ran(yield* workspace(h))).toEqual(['ran.txt'])
           const [turn] = yield* allTurns
           const rows = yield* allToolCalls
           expect(rows).toHaveLength(1)
@@ -1120,7 +1173,7 @@ describe('Runtime', () => {
           yield* sql`DROP TABLE tool_calls`
           yield* runtime.receive(inbound('書けない'))
           yield* atHold(h)
-          expect(ran(yield* workspace)).toEqual([])
+          expect(ran(yield* workspace(h))).toEqual([])
           h.sandbox.gate(0).release('hold')
           yield* eventually('completed', turnsEnded(1))
         }),
@@ -1151,7 +1204,7 @@ describe('Runtime', () => {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('いろいろ'))
           yield* atHold(h)
-          expect(ran(yield* workspace)).toEqual(['ok.txt'])
+          expect(ran(yield* workspace(h))).toEqual(['ok.txt'])
           expect((yield* allToolCalls).map((r) => r.toolName)).toEqual(['Write'])
           h.sandbox.gate(0).release('hold')
           yield* eventually('completed', turnsEnded(1))
@@ -1208,14 +1261,14 @@ describe('Runtime', () => {
 
             yield* Effect.sleep('200 millis')
             expect((yield* allTurns)[0]?.state).toBe('running')
-            expect(ran(session!.workspaceDir)).toEqual([])
+            expect(ran(pathsOf(h, session!).workspaceDir)).toEqual([])
             expect(yield* allToolCalls).toHaveLength(0)
             expect(yield* runtime.answerApproval('unknown', 'allow')).toBe(false)
 
             const before = (yield* allInbound).length
             expect(yield* runtime.answerApproval(request!.id, 'allow')).toBe(true)
             yield* atHold(h)
-            expect(ran(session!.workspaceDir)).toEqual(['ask.txt'])
+            expect(ran(pathsOf(h, session!).workspaceDir)).toEqual(['ask.txt'])
             expect(yield* allToolCalls).toHaveLength(1)
             expect(yield* allInbound).toHaveLength(before)
             expect(yield* runtime.answerApproval(request!.id, 'allow')).toBe(false)
@@ -1237,7 +1290,7 @@ describe('Runtime', () => {
             yield* requested(requests)
             expect(yield* runtime.answerApproval(requests[0]!.id, 'deny')).toBe(true)
             yield* atHold(h)
-            expect(ran(yield* workspace)).toEqual([])
+            expect(ran(yield* workspace(h))).toEqual([])
             expect(yield* allToolCalls).toHaveLength(0)
             h.sandbox.gate(0).release('hold')
             yield* eventually('completed', turnsEnded(1))
@@ -1259,7 +1312,7 @@ describe('Runtime', () => {
             yield* runtime.receive(inbound('放っておく'))
             yield* requested(requests)
             yield* atHold(h)
-            expect(ran(yield* workspace)).toEqual([])
+            expect(ran(yield* workspace(h))).toEqual([])
             expect(yield* allToolCalls).toHaveLength(0)
             expect(yield* runtime.answerApproval(requests[0]!.id, 'allow')).toBe(false)
             h.sandbox.gate(0).release('hold')
@@ -1280,7 +1333,7 @@ describe('Runtime', () => {
             expect(yield* runtime.receive(inbound('/stop'))).toBe('stop')
             yield* eventually('interrupted', turnEnded('interrupted'))
             expect((yield* allTurns)[0]?.endReason).toBe('stopped')
-            expect(ran(yield* workspace)).toEqual([])
+            expect(ran(yield* workspace(h))).toEqual([])
             expect(yield* allToolCalls).toHaveLength(0)
             expect(yield* runtime.answerApproval(requests[0]!.id, 'allow')).toBe(false)
           }),
@@ -1308,7 +1361,7 @@ describe('Runtime', () => {
                 notified.resolve()
                 yield* Effect.sleep('200 millis')
                 expect(yield* allToolCalls).toHaveLength(0)
-                expect(ran(yield* workspace)).toEqual([])
+                expect(ran(yield* workspace(h))).toEqual([])
               }),
             )
           } finally {
@@ -1330,7 +1383,7 @@ describe('Runtime', () => {
                 const runtime = yield* Runtime
                 yield* runtime.receive(inbound('放っておく'))
                 yield* atHold(h).pipe(Effect.timeout('2 seconds'))
-                expect(ran(yield* workspace)).toEqual([])
+                expect(ran(yield* workspace(h))).toEqual([])
                 expect(yield* runtime.answerApproval(ids[0]!, 'allow')).toBe(false)
                 h.sandbox.gate(0).release('hold')
                 yield* eventually('completed', turnsEnded(1))
@@ -1383,7 +1436,7 @@ describe('Runtime', () => {
           const kinds = (yield* allOutbound).map((r) => r.kind)
           expect(kinds.filter((k) => k === 'progress')).toHaveLength(20)
           expect(kinds.filter((k) => k === 'final')).toHaveLength(1)
-          expect(yield* toolResultErrors).toHaveLength(2)
+          expect(yield* toolResultErrors(h)).toHaveLength(2)
         }),
       )
       expect(h.delivered.filter((m) => m.kind === 'progress').at(-1)?.body).toBe('経過20')
@@ -1406,7 +1459,7 @@ describe('Runtime', () => {
           yield* deliveredRows(21)
           yield* Effect.sleep('100 millis')
           expect((yield* allOutbound).filter((r) => r.kind === 'progress')).toHaveLength(20)
-          expect(yield* toolResultErrors).toHaveLength(10)
+          expect(yield* toolResultErrors(h)).toHaveLength(10)
         }),
       )
     })
@@ -1445,7 +1498,7 @@ describe('Runtime', () => {
           yield* runtime.receive(inbound('メタ無し'))
           yield* deliveredRows(1)
           expect((yield* allOutbound).map((r) => r.kind)).toEqual(['final'])
-          expect(yield* toolResultErrors).toHaveLength(1)
+          expect(yield* toolResultErrors(h)).toHaveLength(1)
         }),
       )
     })

@@ -1,6 +1,8 @@
 import { SqliteClient } from '@effect/sql-sqlite-bun'
 import { agentRuntimeMigrations } from '@kurumi/agent-runtime/migrations'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
+import { instanceMigrations } from '@kurumi/instance/migrations'
+import { InstanceDb } from '@kurumi/instance/store'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { migrate } from 'drizzle-orm/effect-sqlite-bun/migrator'
 import { Data, Effect, Layer } from 'effect'
@@ -12,7 +14,10 @@ export type PackageMigrations = {
 }
 
 // パッケージをまたぐ外部キーとトランザクションは使わず、並びの順に依らずに当てられるようにする。
-export const packageMigrations: readonly PackageMigrations[] = [agentRuntimeMigrations]
+export const packageMigrations: readonly PackageMigrations[] = [
+  agentRuntimeMigrations,
+  instanceMigrations,
+]
 
 type ForeignKeyViolation = {
   readonly table: string
@@ -31,34 +36,9 @@ export class ForeignKeyViolations extends Data.TaggedError('ForeignKeyViolations
   }
 }
 
-export class DatabaseLocked extends Data.TaggedError('DatabaseLocked')<{
-  readonly cause: unknown
-}> {
-  override get message() {
-    return 'another Kurumi process holds the database lock'
-  }
-}
-
-// 接続の既定の WAL 切り替えを止めて、EXCLUSIVE を先に設定する。逆の順序だと 2 つ目の接続も開けてしまう。
-const takeExclusiveLock = (sql: SqlClient.SqlClient) =>
-  Effect.gen(function* () {
-    yield* sql`PRAGMA locking_mode = EXCLUSIVE`
-    yield* sql`PRAGMA journal_mode = WAL`
-  }).pipe(
-    Effect.mapError((e) =>
-      e.reason._tag === 'LockTimeoutError' ? new DatabaseLocked({ cause: e }) : e,
-    ),
-  )
-
-// 接続は回収されると閉じて lock を手放すので、呼び出し側が処理を握っていなくても、層が生きている間は参照を残す。
-const heldClients = new Set<SqlClient.SqlClient>()
-
 const startup = (migrations: readonly PackageMigrations[]) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    heldClients.add(sql)
-    yield* Effect.addFinalizer(() => Effect.sync(() => heldClients.delete(sql)))
-    yield* takeExclusiveLock(sql)
     // 関所が先に書くツール呼び出しの記録を、電源断で失わないため。
     yield* sql`PRAGMA synchronous = FULL`
     // 外部キーが切れている間に流す。表の作り直しは、参照する行があると外部キーが有効なままでは失敗する。
@@ -74,7 +54,7 @@ export const dbLayer = (
   filename: string,
   migrations: readonly PackageMigrations[] = packageMigrations,
 ) =>
-  AgentRuntimeDb.layer.pipe(
+  Layer.mergeAll(AgentRuntimeDb.layer, InstanceDb.layer).pipe(
     Layer.provideMerge(Layer.effectDiscard(startup(migrations))),
-    Layer.provideMerge(SqliteClient.layer({ filename, disableWAL: true, busyTimeout: '0 millis' })),
+    Layer.provideMerge(SqliteClient.layer({ filename, busyTimeout: '5 seconds' })),
   )

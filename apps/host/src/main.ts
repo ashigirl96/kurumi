@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseArgs } from 'node:util'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
 import { Runtime } from '@kurumi/agent-runtime/runtime'
@@ -10,42 +10,37 @@ import { makeSlackDeliver } from '@kurumi/slack-channel/deliver'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
-import { kurumiHome, kurumiPaths, loadConfig } from './config.ts'
+import { bunKeychain } from './credentials/keychain.ts'
 import { dbLayer } from './db.ts'
-import { exitCodes, failure } from './exit-codes.ts'
+import { exitOnFailure, failure } from './exit-codes.ts'
+import { agentDir, instanceDbPath, kurumiHome } from './paths.ts'
 import { preflight } from './preflight.ts'
-import { readSecrets, readServiceAccountToken } from './secrets.ts'
+import { startupHead } from './startup.ts'
+
+const { instance } = parseArgs({ options: { instance: { type: 'string' } } }).values
+if (instance === undefined) {
+  console.error('usage: bun apps/host/src/main.ts --instance <name>')
+  process.exit(2)
+}
 
 const home = kurumiHome()
-mkdirSync(home, { recursive: true })
-
-// 起動時の掃除は名札の付いたものを全部消すので、置き場所ごとに名札と中継を分けて、ほかの Kurumi のターンを巻き込まない。
-const instance = createHash('sha256').update(home).digest('hex').slice(0, 12)
 const relayName = `kurumi-relay-${instance}`
-const agentLabel = `kurumi.agent=${instance}`
 const relayPort = 3128
 
 const logLine = (entry: object) =>
   console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
 
-const exit = (code: number) => Effect.sync(() => process.exit(code))
-
 const program = Effect.gen(function* () {
-  const config = yield* loadConfig(home)
-  const token = yield* readServiceAccountToken
-  const secrets = yield* readSecrets(token, config.secrets)
-  yield* preflight(config)
-  yield* Effect.sync(() => {
-    mkdirSync(config.paths.data, { recursive: true })
-    mkdirSync(config.paths.logs, { recursive: true })
-  })
+  const { settings, values, dir } = yield* startupHead({ home, instance, keychain: bunKeychain })
+  const caDir = join(dir, 'ca')
+  yield* preflight(caDir)
 
-  const ca = yield* ensureCa(config.paths.ca).pipe(Effect.mapError((e) => failure('ca', e.cause)))
+  const ca = yield* ensureCa(caDir).pipe(Effect.mapError((e) => failure('ca', e.cause)))
   // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
   const gateway = yield* startCredentialGateway({
     port: 0,
     ca,
-    credentials: { anthropic: secrets.modelToken, github: secrets.githubPat },
+    credentials: { anthropic: values.modelToken, github: values.githubPat },
     log: logLine,
   })
   const user = `${process.getuid!()}:${process.getgid!()}`
@@ -63,47 +58,38 @@ const program = Effect.gen(function* () {
   )
 
   const runtimeLayer = Runtime.layer({
-    dataDir: config.paths.data,
-    agent: config.agent.name,
-    instructions: config.instructions,
-    model: config.model,
+    agentDir: agentDir(home, instance, settings.agent),
+    agent: settings.agent,
+    instructions: settings.instructions,
+    model: settings.model,
     sandbox: dockerSandbox({
       image: agentImage,
       relay: { name: relayName, port: relayPort, start: startThisRelay },
       caBundlePath: ca.bundlePath,
-      git: config.git,
+      git: settings.git,
       user,
-      label: agentLabel,
+      // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
+      label: `kurumi.agent=${instance}`,
     }),
-    channels: { slack: makeSlackDeliver({ botToken: secrets.slackBotToken }) },
+    channels: { slack: makeSlackDeliver({ botToken: values.slack.botToken }) },
     onApprovalRequest: () => Effect.void,
     credentialGateway: gateway,
   })
   yield* Effect.gen(function* () {
     const runtime = yield* Runtime
     yield* connectSocketMode({
-      appToken: secrets.slackAppToken,
-      userId: config.slackUserId,
+      appToken: values.slack.appToken,
+      userId: settings.slackUserId,
       receive: runtime.receive,
       log: logLine,
     })
     yield* Effect.never
-  }).pipe(Effect.provide(runtimeLayer))
+  }).pipe(Effect.provide(runtimeLayer), Effect.provide(dbLayer(instanceDbPath(home, instance))))
 }).pipe(Effect.scoped)
 
 // Effect.never は event loop を握らないので、timer で process を生かす。
 setInterval(() => {}, 2 ** 30)
-const main = Effect.runFork(
-  program.pipe(
-    Effect.provide(dbLayer(kurumiPaths(home).db)),
-    Effect.catchTags({
-      DatabaseLocked: (e) =>
-        Effect.sync(() => console.error(e.message)).pipe(Effect.andThen(exit(exitCodes.lock))),
-      StartupFailure: (e) =>
-        Effect.sync(() => console.error(e.message)).pipe(Effect.andThen(exit(exitCodes[e.check]))),
-    }),
-  ),
-)
+const main = Effect.runFork(program.pipe(Effect.catchTags({ StartupFailure: exitOnFailure })))
 main.addObserver((result) => {
   const stopped = Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)
   if (Exit.isFailure(result) && !stopped) console.error(Cause.pretty(result.cause))

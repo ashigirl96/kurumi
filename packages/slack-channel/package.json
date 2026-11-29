@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     "./deliver": "./src/deliver.ts",
-    "./socket-mode": "./src/socket-mode.ts"
+    "./socket-mode": "./src/socket-mode.ts",
+    "./testing": "./src/testing.ts"
   },
   "dependencies": {
     "@kurumi/agent-runtime": "workspace:*",

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Effect, Layer } from 'effect'
 import type { SqlClient } from 'effect/sql'
 
+import { type SessionKey, sessionPaths } from '../paths.ts'
 import {
   type InboundInput,
   type OutboundToDeliver,
@@ -61,7 +62,7 @@ export const harness = (
   ;(sandbox as { dispose: typeof baseDispose }).dispose = (turn) =>
     Effect.sync(() => void gateway.order.push('dispose')).pipe(Effect.andThen(baseDispose(turn)))
   const config: RuntimeConfig = {
-    dataDir: mkdtempSync(join(tmpdir(), 'kurumi-runtime-')),
+    agentDir: mkdtempSync(join(tmpdir(), 'kurumi-runtime-')),
     agent: 'test-agent',
     sandbox,
     channels: {
@@ -123,6 +124,8 @@ export const allInbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db.select().from(inboundMessages)
 })
+
+export const pathsOf = (h: Harness, session: SessionKey) => sessionPaths(h.config.agentDir, session)
 
 export const allSessions = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
