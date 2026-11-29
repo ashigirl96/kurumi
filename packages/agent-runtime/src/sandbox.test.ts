@@ -1,11 +1,19 @@
 import { describe, expect, test } from 'bun:test'
 
-import { type DockerConfig, type TurnSandbox, dockerClientEnv, dockerRunArgs } from './sandbox.ts'
+import { relayRunArgs } from './relay.ts'
+import {
+  type DockerConfig,
+  type TurnSandbox,
+  dockerClientEnv,
+  dockerRunArgs,
+  turnNetwork,
+} from './sandbox.ts'
 
 const config: DockerConfig = {
-  image: 'kurumi-agent:sdk-0.3.332',
-  network: 'kurumi-egress',
-  anthropicBaseUrl: 'http://gateway:8080',
+  image: 'kurumi-agent:sdk-0.3.332-r2',
+  relay: { name: 'kurumi-relay', port: 3128 },
+  caBundlePath: '/host/pki/bundle.crt',
+  git: { name: 'Kurumi', email: 'kurumi@example.com' },
   user: '1001:1001',
   label: 'kurumi.agent=1',
 }
@@ -34,6 +42,8 @@ const envOf = (args: string[]) => args.filter((a, i) => args[i - 1] === '-e')
 
 const envNamesOf = (args: string[]) => envOf(args).filter((a) => !a.includes('='))
 
+const proxy = 'http://kurumi:fake-token-1@kurumi-relay:3128'
+
 const hostEnv = { PATH: '/usr/bin', HOME: '/home/svc', DOCKER_HOST: 'unix:///run/docker.sock' }
 
 const clientEnv = (env?: Record<string, string | undefined>) =>
@@ -54,9 +64,9 @@ describe('dockerRunArgs', () => {
     expect(valueOf(args, '--pids-limit')).toBe('256')
     expect(valueOf(args, '--memory')).toBe('2g')
     expect(valueOf(args, '--cpus')).toBe('2')
-    expect(valueOf(args, '--tmpfs')).toBe('/tmp')
+    expect(valueOf(args, '--tmpfs')).toBe('/tmp:exec')
     expect(valueOf(args, '-w')).toBe('/work')
-    expect(valueOf(args, '--network')).toBe('kurumi-egress')
+    expect(valueOf(args, '--network')).toBe(turnNetwork(turn))
   })
 
   test('caps swap at the memory limit so the limit cannot be escaped by swapping', () => {
@@ -66,10 +76,15 @@ describe('dockerRunArgs', () => {
     expect(valueOf(args, '--pids-limit')).toBe('64')
   })
 
-  test('mounts the session config, the workspace and the home and nothing else', () => {
+  test('mounts the session config, the workspace, the home and the read-only CA bundle and nothing else', () => {
     const args = run()
     const mounts = args.flatMap((a, i) => (args[i - 1] === '-v' ? [a] : []))
-    expect(mounts).toEqual(['/host/cfg:/cfg', '/host/work:/work', '/host/home:/home/kurumi'])
+    expect(mounts).toEqual([
+      '/host/cfg:/cfg',
+      '/host/work:/work',
+      '/host/home:/home/kurumi',
+      '/host/pki/bundle.crt:/etc/kurumi/ca.pem:ro',
+    ])
     expect(args.join(' ')).not.toContain('docker.sock')
   })
 
@@ -81,7 +96,7 @@ describe('dockerRunArgs', () => {
   test('puts the image first and the SDK arguments last, after the CLI command', () => {
     const args = run()
     expect(args.slice(-4)).toEqual([
-      'kurumi-agent:sdk-0.3.332',
+      'kurumi-agent:sdk-0.3.332-r2',
       'claude',
       '--output-format',
       'stream-json',
@@ -91,14 +106,67 @@ describe('dockerRunArgs', () => {
   test('names the container variables on the command line without their values', () => {
     const args = run({ CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' })
     expect(envNamesOf(args).toSorted()).toEqual([
-      'ANTHROPIC_BASE_URL',
       'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS',
       'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
       'CLAUDE_CODE_ENTRYPOINT',
       'CLAUDE_CODE_OAUTH_TOKEN',
       'CLAUDE_CONFIG_DIR',
+      'GH_TOKEN',
+      'GIT_AUTHOR_EMAIL',
+      'GIT_AUTHOR_NAME',
+      'GIT_COMMITTER_EMAIL',
+      'GIT_COMMITTER_NAME',
+      'GIT_SSL_CAINFO',
+      'HTTPS_PROXY',
+      'HTTP_PROXY',
+      'NODE_EXTRA_CA_CERTS',
+      'NODE_USE_ENV_PROXY',
+      'REQUESTS_CA_BUNDLE',
+      'SSL_CERT_FILE',
+      'http_proxy',
+      'https_proxy',
     ])
     expect(args.join(' ')).not.toContain('fake-token-1')
+  })
+
+  test('sends every outbound request through the relay with the turn token and never names the real API', () => {
+    const env = clientEnv({})
+    expect([env.HTTPS_PROXY, env.HTTP_PROXY, env.https_proxy, env.http_proxy]).toEqual([
+      proxy,
+      proxy,
+      proxy,
+      proxy,
+    ])
+    expect(env.NODE_USE_ENV_PROXY).toBe('1')
+    expect(env).not.toHaveProperty('ANTHROPIC_BASE_URL')
+    expect(
+      [
+        env.SSL_CERT_FILE,
+        env.NODE_EXTRA_CA_CERTS,
+        env.GIT_SSL_CAINFO,
+        env.REQUESTS_CA_BUNDLE,
+      ].every((v) => v === '/etc/kurumi/ca.pem'),
+    ).toBe(true)
+  })
+
+  test('gives the container only dummy credentials, the same for every turn', () => {
+    const other = dockerClientEnv(
+      config,
+      { ...turn, token: 'fake-token-2' },
+      spawnOptions({}),
+      hostEnv,
+    )
+    expect(clientEnv({}).CLAUDE_CODE_OAUTH_TOKEN).toBe(other.CLAUDE_CODE_OAUTH_TOKEN)
+    expect(clientEnv({}).GH_TOKEN).toBe(other.GH_TOKEN)
+  })
+
+  test('commits as the configured git identity', () => {
+    const env = clientEnv({})
+    expect([env.GIT_AUTHOR_NAME, env.GIT_COMMITTER_NAME]).toEqual(['Kurumi', 'Kurumi'])
+    expect([env.GIT_AUTHOR_EMAIL, env.GIT_COMMITTER_EMAIL]).toEqual([
+      'kurumi@example.com',
+      'kurumi@example.com',
+    ])
   })
 
   test('never lets a host secret reach the command line', () => {
@@ -129,8 +197,21 @@ describe('dockerRunArgs', () => {
       DOCKER_HOST: 'unix:///run/docker.sock',
       CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
       CLAUDE_CONFIG_DIR: '/cfg',
-      CLAUDE_CODE_OAUTH_TOKEN: 'fake-token-1',
-      ANTHROPIC_BASE_URL: 'http://gateway:8080',
+      CLAUDE_CODE_OAUTH_TOKEN: 'kurumi-dummy-oauth-token',
+      GH_TOKEN: 'kurumi-dummy-github-token',
+      HTTPS_PROXY: proxy,
+      HTTP_PROXY: proxy,
+      https_proxy: proxy,
+      http_proxy: proxy,
+      NODE_USE_ENV_PROXY: '1',
+      SSL_CERT_FILE: '/etc/kurumi/ca.pem',
+      NODE_EXTRA_CA_CERTS: '/etc/kurumi/ca.pem',
+      GIT_SSL_CAINFO: '/etc/kurumi/ca.pem',
+      REQUESTS_CA_BUNDLE: '/etc/kurumi/ca.pem',
+      GIT_AUTHOR_NAME: 'Kurumi',
+      GIT_AUTHOR_EMAIL: 'kurumi@example.com',
+      GIT_COMMITTER_NAME: 'Kurumi',
+      GIT_COMMITTER_EMAIL: 'kurumi@example.com',
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     })
@@ -139,5 +220,36 @@ describe('dockerRunArgs', () => {
   test('omits CLAUDE_CODE_ENTRYPOINT when the SDK did not set it', () => {
     expect(clientEnv({})).not.toHaveProperty('CLAUDE_CODE_ENTRYPOINT')
     expect(envNamesOf(run({}))).not.toContain('CLAUDE_CODE_ENTRYPOINT')
+  })
+})
+
+describe('relayRunArgs', () => {
+  const args = relayRunArgs({
+    image: 'kurumi-agent:sdk-0.3.332-r2',
+    name: 'kurumi-relay',
+    port: 3128,
+    gatewayPort: 18780,
+    label: 'kurumi.relay=1',
+    user: '1001:1001',
+  })
+
+  test('is a secret-less container that does not forward packets between networks', () => {
+    expect(args.filter((a, i) => args[i - 1] === '--sysctl')).toEqual([
+      'net.ipv4.ip_forward=0',
+      'net.ipv4.conf.all.forwarding=0',
+    ])
+    expect(valueOf(args, '--cap-drop')).toBe('ALL')
+    expect(valueOf(args, '--security-opt')).toBe('no-new-privileges')
+    expect(valueOf(args, '--network')).toBe('bridge')
+    expect(args).toContain('--read-only')
+    const flags = args.slice(0, args.indexOf('kurumi-agent:sdk-0.3.332-r2'))
+    expect(flags).not.toContain('-e')
+    expect(flags).not.toContain('-v')
+  })
+
+  test('forwards to the host gateway port and nothing else', () => {
+    const script = args.at(-1) ?? ''
+    expect(script).toContain("connect(18780, 'host.docker.internal')")
+    expect(script).toContain(".listen(3128, '0.0.0.0'")
   })
 })

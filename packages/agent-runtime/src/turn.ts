@@ -509,6 +509,19 @@ const executeTurn = (
 
     const end = yield* Effect.scoped(
       Effect.gen(function* () {
+        // ネットワークを作る途中で失敗や中断があっても、作った分を消せるよう、作る前に置く。
+        yield* Effect.addFinalizer(() =>
+          deps.sandbox
+            .dispose(sandboxTurn)
+            .pipe(Effect.catchCause((cause) => Effect.logError('sandbox dispose failed', cause))),
+        )
+        const networked = yield* deps.sandbox.createNetwork(sandboxTurn).pipe(
+          Effect.as(true),
+          Effect.catchTag('DockerCommandFailed', (error) =>
+            Effect.logError('turn network failed', error).pipe(Effect.as(false)),
+          ),
+        )
+        if (!networked) return { _tag: 'Interrupted', reason: 'host_error' } satisfies TurnEnd
         const q = yield* Effect.acquireRelease(
           Effect.sync(() =>
             query({
@@ -548,10 +561,7 @@ const executeTurn = (
             Effect.sync(() => {
               input.end()
               opened.close()
-            }).pipe(
-              Effect.andThen(deps.sandbox.dispose(sandboxTurn)),
-              Effect.catchCause((cause) => Effect.logError('sandbox dispose failed', cause)),
-            ),
+            }),
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(turnOver, undefined))
         const read = Stream.fromAsyncIterable(q, (cause) => new SdkStreamFailed({ cause })).pipe(

@@ -18,8 +18,11 @@ export type TurnSandbox = {
 
 export type DockerConfig = {
   readonly image: string
-  readonly network: string
-  readonly anthropicBaseUrl: string
+  /** 全ターンのネットワークに繋ぐ、秘密を持たない中継（`startRelay` が起こす） */
+  readonly relay: { readonly name: string; readonly port: number }
+  /** ホストの CA の束（`ensureCa` の `bundlePath`）。コンテナには読み取り専用で mount する */
+  readonly caBundlePath: string
+  readonly git: { readonly name: string; readonly email: string }
   /** `uid:gid` */
   readonly user: string
   readonly label?: string
@@ -32,10 +35,19 @@ export class DockerCommandFailed extends Data.TaggedError('DockerCommandFailed')
 }> {}
 
 export interface Sandbox {
+  /** `spawn` の前に呼ぶ。ターンだけの `--internal` ネットワークを作り、中継を繋ぐ */
+  createNetwork(turn: TurnSandbox): Effect.Effect<void, DockerCommandFailed>
   spawn(turn: TurnSandbox, options: SpawnOptions): SpawnedProcess
+  /** コンテナ、中継の切り離し、ネットワークを消す。何度呼んでも、途中まで作った状態からでも片付く */
   dispose(turn: TurnSandbox): Effect.Effect<void, DockerCommandFailed>
   readonly sweep: Effect.Effect<void, DockerCommandFailed>
 }
+
+const containerCaBundle = '/etc/kurumi/ca.pem'
+
+// コンテナの中の値は本物ではない。差し替えは Credential Gateway がする。
+const dummyOauthToken = 'kurumi-dummy-oauth-token'
+const dummyGithubToken = 'kurumi-dummy-github-token'
 
 // SDK はホストの環境変数を丸ごと渡してくるので、許可したものだけをホスト側で組み直す。
 const containerEnv = (
@@ -44,11 +56,26 @@ const containerEnv = (
   options: SpawnOptions,
 ): Record<string, string> => {
   const entrypoint = options.env['CLAUDE_CODE_ENTRYPOINT']
+  const proxy = `http://kurumi:${turn.token}@${config.relay.name}:${config.relay.port}`
   return {
     ...(entrypoint === undefined ? {} : { CLAUDE_CODE_ENTRYPOINT: entrypoint }),
     CLAUDE_CONFIG_DIR: '/cfg',
-    CLAUDE_CODE_OAUTH_TOKEN: turn.token,
-    ANTHROPIC_BASE_URL: config.anthropicBaseUrl,
+    CLAUDE_CODE_OAUTH_TOKEN: dummyOauthToken,
+    GH_TOKEN: dummyGithubToken,
+    // curl は小文字の http_proxy しか読まない
+    HTTPS_PROXY: proxy,
+    HTTP_PROXY: proxy,
+    https_proxy: proxy,
+    http_proxy: proxy,
+    NODE_USE_ENV_PROXY: '1',
+    SSL_CERT_FILE: containerCaBundle,
+    NODE_EXTRA_CA_CERTS: containerCaBundle,
+    GIT_SSL_CAINFO: containerCaBundle,
+    REQUESTS_CA_BUNDLE: containerCaBundle,
+    GIT_AUTHOR_NAME: config.git.name,
+    GIT_AUTHOR_EMAIL: config.git.email,
+    GIT_COMMITTER_NAME: config.git.name,
+    GIT_COMMITTER_EMAIL: config.git.email,
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   }
@@ -73,6 +100,9 @@ export const dockerClientEnv = (
   ),
   ...containerEnv(config, turn, options),
 })
+
+/** ターンのネットワークの名前。コンテナと同じ名前だが、Docker は別の名前空間で持つ */
+export const turnNetwork = (turn: TurnSandbox) => turn.name
 
 export const dockerRunArgs = (
   config: DockerConfig,
@@ -104,8 +134,9 @@ export const dockerRunArgs = (
     '--cpus',
     cpus,
     '--read-only',
+    // Docker の tmpfs は既定で noexec で、/tmp で作った実行ファイルが動かない。/work と HOME は実行できるので noexec は守りにならない
     '--tmpfs',
-    '/tmp',
+    '/tmp:exec',
     '--init',
     '-v',
     `${turn.configDir}:/cfg`,
@@ -113,10 +144,12 @@ export const dockerRunArgs = (
     `${turn.workspaceDir}:/work`,
     '-v',
     `${turn.homeDir}:${containerHome}`,
+    '-v',
+    `${config.caBundlePath}:${containerCaBundle}:ro`,
     '-w',
     '/work',
     '--network',
-    config.network,
+    turnNetwork(turn),
     // docker の client が使う HOME と別の値なので、`-e KEY` で受け渡さず値を直接渡す。
     '-e',
     `HOME=${containerHome}`,
@@ -127,24 +160,52 @@ export const dockerRunArgs = (
   ]
 }
 
-const docker = (...args: string[]) =>
+export const dockerOutput = (...args: string[]) =>
   Effect.tryPromise({
     try: async () => (await execFileAsync('docker', args)).stdout,
     catch: (cause) => new DockerCommandFailed({ args, cause }),
   })
 
+const missing = (error: DockerCommandFailed) =>
+  /No such (container|network)|network \S+ not found/i.test(String(error.cause))
+
+const removeNetwork = (name: string, relay: string) =>
+  dockerOutput('network', 'disconnect', '--force', name, relay).pipe(
+    Effect.ignore,
+    Effect.andThen(dockerOutput('network', 'rm', name)),
+    Effect.catchIf(missing, () => Effect.void),
+  )
+
 export const dockerSandbox = (config: DockerConfig): Sandbox => ({
+  createNetwork: (turn) =>
+    dockerOutput(
+      'network',
+      'create',
+      '--internal',
+      '--label',
+      config.label ?? defaultLabel,
+      turnNetwork(turn),
+    ).pipe(
+      Effect.andThen(dockerOutput('network', 'connect', turnNetwork(turn), config.relay.name)),
+      Effect.asVoid,
+    ),
   spawn: (turn, options) =>
     spawn('docker', dockerRunArgs(config, turn, options), {
       env: dockerClientEnv(config, turn, options),
       stdio: ['pipe', 'pipe', 'inherit'],
       signal: options.signal,
     }),
-  dispose: (turn) => Effect.asVoid(docker('rm', '-f', turn.name)),
+  dispose: (turn) =>
+    dockerOutput('rm', '-f', turn.name).pipe(
+      Effect.andThen(removeNetwork(turnNetwork(turn), config.relay.name)),
+    ),
   sweep: Effect.gen(function* () {
-    const ids = (yield* docker('ps', '-aq', '--filter', `label=${config.label ?? defaultLabel}`))
+    const label = `label=${config.label ?? defaultLabel}`
+    const ids = (yield* dockerOutput('ps', '-aq', '--filter', label)).split('\n').filter(Boolean)
+    if (ids.length > 0) yield* dockerOutput('rm', '-f', ...ids)
+    const networks = (yield* dockerOutput('network', 'ls', '-q', '--filter', label))
       .split('\n')
       .filter(Boolean)
-    if (ids.length > 0) yield* docker('rm', '-f', ...ids)
+    for (const network of networks) yield* removeNetwork(network, config.relay.name)
   }),
 })

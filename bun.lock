@@ -36,6 +36,7 @@
         "zod": "catalog:",
       },
       "devDependencies": {
+        "@kurumi/credential-gateway": "workspace:*",
         "drizzle-kit": "catalog:",
       },
     },

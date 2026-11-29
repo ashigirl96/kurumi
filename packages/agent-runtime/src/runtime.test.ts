@@ -548,6 +548,38 @@ describe('Runtime', () => {
     expect(h.sandbox.alive()).toBe(0)
     expect(h.sandbox.disposed).toHaveLength(1)
   })
+  test('ターンのネットワークは CLI を起こす前に 1 度作られ、ターンの後に片付く', async () => {
+    const h = harness(() => say('done'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('答えて'))
+        yield* eventually('completed', turnEnded('completed'))
+      }),
+    )
+    expect(h.sandbox.networks.map((t) => t.name)).toEqual(h.sandbox.spawns.map((s) => s.turn.name))
+    expect(h.sandbox.disposed.map((t) => t.name)).toEqual(h.sandbox.networks.map((t) => t.name))
+  })
+
+  test('ターンのネットワークを作れなければ、CLI を起こさず host_error の interrupted で閉じて片付ける', async () => {
+    const h = harness(() => say('起きない'))
+    h.sandbox.failNetworks()
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('答えて'))
+        yield* eventually('interrupted', turnEnded('interrupted'))
+        expect((yield* allTurns)[0]?.endReason).toBe('host_error')
+        expect((yield* allInbound).map((m) => m.outcome)).toEqual(['interrupted'])
+      }),
+    )
+    expect(h.sandbox.spawns).toHaveLength(0)
+    expect(h.sandbox.disposed).toHaveLength(1)
+    expect(h.gateway.revoked).toHaveLength(1)
+  })
+
   describe('ターンの終わり方', () => {
     test('閉じる時に DB のターンの状態が想定とずれていても、host_error の interrupted で閉じ直して知らせる', async () => {
       const h = harness(() => ({
