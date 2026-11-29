@@ -25,6 +25,7 @@ import {
   removeInstance,
   withInstanceDb,
 } from './instances.ts'
+import { createAppUrl } from './slack-app.ts'
 
 export type CliDeps = {
   home: string
@@ -33,6 +34,7 @@ export type CliDeps = {
   readValues: (prompts: readonly string[]) => Promise<string[]>
   out: (line: string) => void
   err: (line: string) => void
+  openUrl: (url: string) => Promise<void>
 }
 
 class UsageError extends Error {}
@@ -47,7 +49,8 @@ const usage = `usage:
   kurumi instance show <name>
   kurumi instance remove <name>
   kurumi agent set <instance> [--model m] [--git-name n] [--git-email e] [--model-credential c] [--github-credential c]
-  kurumi slack connect <instance> --app <credential> --user <Slack user id>`
+  kurumi slack connect <instance> --app <credential> --user <Slack user id>
+  kurumi slack create-app [--name <app name>]`
 
 const kinds = ['model', 'github', 'slack'] as const
 
@@ -212,6 +215,14 @@ const slackConnect = async (rest: readonly string[], deps: CliDeps) => {
   deps.out(`connected ${instance} to ${values.app}`)
 }
 
+const slackCreateApp = async (rest: readonly string[], deps: CliDeps) => {
+  const { values, positionals } = parse(rest, { name: { type: 'string' } })
+  none(positionals)
+  const url = createAppUrl(values.name ?? 'Kurumi')
+  deps.out(url)
+  await deps.openUrl(url)
+}
+
 /** 0 成功、1 失敗、2 使い方の誤り */
 export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<number> => {
   const [group, action, ...rest] = argv
@@ -220,6 +231,7 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
     else if (group === 'instance') await instanceCommand(action, rest, deps)
     else if (group === 'agent' && action === 'set') await agentSet(rest, deps)
     else if (group === 'slack' && action === 'connect') await slackConnect(rest, deps)
+    else if (group === 'slack' && action === 'create-app') await slackCreateApp(rest, deps)
     else throw new UsageError(`unknown command ${argv.join(' ')}`.trim())
     return 0
   } catch (e) {
@@ -275,6 +287,10 @@ if (import.meta.main) {
       readValues,
       out: (line) => console.log(line),
       err: (line) => console.error(line),
+      openUrl: async (url) => {
+        if ((await Bun.spawn(['open', url]).exited) !== 0)
+          throw new Error('could not open the browser')
+      },
     }),
   )
 }

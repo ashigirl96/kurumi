@@ -31,6 +31,7 @@ export const harness = () => {
   const home = mkdtempSync(join(tmpdir(), 'kurumi-cli-'))
   const keychain = memoryKeychain()
   const slack = fakeSlack()
+  const opened: string[] = []
   const run = async (
     argv: readonly string[],
     values: readonly string[] = [],
@@ -45,6 +46,7 @@ export const harness = () => {
       readValues: async () => [...values],
       out: (l) => out.push(l),
       err: (l) => err.push(l),
+      openUrl: async (url) => void opened.push(url),
       ...over,
     })
     return { code, out: out.join('\n'), err: err.join('\n') }
@@ -53,6 +55,7 @@ export const harness = () => {
     home,
     keychain,
     slack,
+    opened,
     run,
     cleanup: () => {
       slack.stop()

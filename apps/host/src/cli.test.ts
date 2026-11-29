@@ -155,6 +155,40 @@ describe('instance list and remove', () => {
   })
 })
 
+const manifestOf = (url: string) =>
+  JSON.parse(decodeURIComponent(new URL(url).search.split('manifest_json=')[1]!))
+
+describe('slack create-app', () => {
+  test('opens the creation screen with the manifest filled in and prints the URL', async () => {
+    const { code, out } = await h.run(['slack', 'create-app', '--name', 'Kurumi Dev'])
+    expect(code).toBe(0)
+    expect(h.opened).toEqual([out])
+    expect(out).toStartWith('https://api.slack.com/apps?new_app=1&manifest_json=')
+    const manifest = manifestOf(out)
+    expect(manifest.display_information.name).toBe('Kurumi Dev')
+    expect(manifest.settings.socket_mode_enabled).toBe(true)
+    expect(manifest.settings.token_rotation_enabled).toBe(false)
+    expect(manifest.settings.event_subscriptions.bot_events).toEqual([
+      'message.im',
+      'message.channels',
+    ])
+    expect(manifest.oauth_config.scopes).toEqual({
+      bot: ['chat:write', 'im:history', 'im:read', 'channels:history'],
+    })
+    expect(manifest.features.slash_commands.map((c: { command: string }) => c.command)).toEqual([
+      '/stop',
+      '/new',
+    ])
+    expect(manifest.features.app_home.messages_tab_enabled).toBe(true)
+    expect(manifest.features.app_home.messages_tab_read_only_enabled).toBe(false)
+  })
+
+  test('names the app Kurumi by default', async () => {
+    await h.run(['slack', 'create-app'])
+    expect(manifestOf(h.opened[0]!).display_information.name).toBe('Kurumi')
+  })
+})
+
 test.skipIf(!lockSupported)(
   'the CLI reads and writes the instance DB while the host has it open',
   async () => {
