@@ -24,6 +24,7 @@ Kurumi Home は、作られたときに `home.json` に識別子と所有者を�
 
 - `KURUMI_HOME` を設定すると、選んだ Kurumi Home の代わりにその directory を使う。空か、まだ無い directory なら、CLI は動いているコードの系統を所有者として新しい Kurumi Home を作る。
 - worktree のコードは、`KURUMI_HOME` で `~/.kurumi` を指しても止まる。
+- `kurumi update` は `KURUMI_HOME` を読まず、いつも `~/.kurumi` を更新する。`current`・wrapper・LaunchAgent は機械に 1 つずつしか無いためである。
 - `home.json` が無く、空でない directory は、どのコードも開かない。例外は `kurumi update --adopt` だけである。
 - `KURUMI_USER_HOME` を設定すると、`~` の代わりにその directory を使う。`~/.kurumi`、`~/.local/share/kurumi`、`~/.local/bin/kurumi`、`~/Library/LaunchAgents` がすべてその下に移る。本物での確認を本番から隔てるときにだけ使う。
 
@@ -135,7 +136,7 @@ plist は次を起動する。
 kurumi launch-agent remove prod
 ```
 
-`launch-agent` は Release の CLI でだけ動く。worktree のコードから流すと拒む。
+`launch-agent` は Release の CLI から、`~/.kurumi` に対してだけ動く。worktree のコードから流すと拒み、`KURUMI_HOME` でほかの Kurumi Home を指していても拒む。plist は `KURUMI_HOME` を持たず、Host は `~/.kurumi` で起動するためである。
 
 ## 6. zsh の補完を入れる
 
@@ -170,7 +171,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 
 新しい Release には、`kurumi update` を動かしている `bun` を写す。入っている CLI から流すと、今の Release の Bun の版を引き継ぐ。Bun の版を上げるときは、新しい `bun` で clone から `bun run kurumi update` を流す。
 
-同じ commit で流し直しても、同じ状態になる。途中で止まったときは、同じコマンドを流し直す。
+同じ commit で流し直しても、同じ状態になる。途中で止まったとき（端末を閉じた、プロセスが落ちた）は、同じコマンドを流し直す。流し直しは、前の実行が止めたままの Host も起動し直す。入れる部分は、`update.lock` を取ってから 11 を終えるまで SIGINT・SIGHUP・SIGTERM で止まらず、最後まで進むか前の状態に戻す。
 
 ### 更新の手順の中身
 
@@ -185,22 +186,22 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 1. 新しい Release の Host を、空の Kurumi Home と存在しない Instance で起動し、終了コード 11 で止まることを確かめる。
 2. `~/.kurumi/update.lock` を排他で取る。状態を変える CLI の操作が動いていれば、何も変えずに止まる。
 3. launchd の外で前面に動いている Host があれば、何も変えずに止まる。
-4. すべての Instance で実行中のターンが無くなるまで待つ。2 秒ごとに見て、15 分で打ち切る。`--now` では待たない。
+4. Host が動いている Instance で、実行中のターンが無くなるまで待つ。2 秒ごとに見て、15 分で打ち切る。`--now` では待たない。
 5. LaunchAgent で動いている Host を `launchctl bootout` で止める。`host.lock` が離れるまで、最大 30 秒待つ。
 6. 台帳とすべての Instance の DB を backup する。
 7. エージェントのイメージを用意し、ID を `~/.kurumi/images/<commit>` に記録する。タグは Dockerfile の hash から作り、そのタグのイメージがあれば build しない。
 8. 新しい Release のコードで、すべての Instance の DB にマイグレーションを当てる。
-9. wrapper を書き、`current` を新しい Release に切り替える。
+9. wrapper を書き、`current` を新しい Release に切り替える。切り替える前の行き先は `previous` に残す。
 10. `update.lock` を手放す。
-11. 5 で止めた Host の plist を書き直して登録する。各 Host の `host.log` に `"event":"connected"` が出るまで、最大 30 秒待つ。
+11. plist のある Instance ごとに、plist を書き直して Host を登録する。各 Host の `host.log` に `"event":"connected"` が出るまで、最大 30 秒待つ。
 12. 古い Release と古い backup を消す。
 
-11 で起動するのは、5 で止めた Host だけである。止まっていた Instance も、DB にはマイグレーションが当たる。
+更新が扱う Host は、plist のある Instance（`launch-agent install` を流したもの）である。5 で止まっていた Host も 11 で起動するので、前の実行が 5 の後で落ちても、流し直せば起動する。plist の無い Instance も、DB にはマイグレーションが当たる。
 
 ### 失敗したとき
 
 - 1 から 4 で止まると、何も変わらない。ターンが 15 分で終わらなかったときは、後で流し直すか、`--now` を付ける。
-- 5 から 9 で失敗すると、自動で前の状態に戻す。backup から DB と台帳を書き戻し、止めた Host を登録し直す。`current` は前の Release のままである。出力の `the state before the update is back` が戻ったことを示し、戻せなかったものは `could not undo:` の行に出る。
+- 5 から 9 で失敗すると、自動で前の状態に戻す。backup から DB と台帳を書き戻し、plist のある Instance の Host を登録し直す。`current` は前の Release のままである。出力の `the state before the update is back` が戻ったことを示し、戻せなかったものは `could not undo:` の行に出る。
 - 11 で接続しない Host があると、自動では戻さない。接続しなかった Host を `launchctl bootout` で止め、Instance の名前・理由・ログの場所・直前の Release・backup の場所・手で戻す手順を出して、終了コード 1 で終わる。接続した Host はそのまま動く。古い Release と backup は消さない。
 
 手で前の Release に戻すときは、出力の値を使って次を流す。
@@ -211,17 +212,17 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 1. 止めた Instance ごとに、`launchctl bootout gui/$(id -u)/dev.kurumi.host.<instance>` を流す。
 2. backup の `credentials.json` を `~/.kurumi/credentials.json` に写す。
 3. Instance ごとに、`~/.kurumi/instances/<instance>/kurumi.db-wal` と `kurumi.db-shm` を消し、backup の `instances/<instance>/kurumi.db` を `~/.kurumi/instances/<instance>/kurumi.db` に写す。
-4. `ln -sfh ~/.local/share/kurumi/releases/<直前の commit> ~/.local/share/kurumi/current` を流す。
+4. `ln -sfh "$(readlink ~/.local/share/kurumi/previous)" ~/.local/share/kurumi/current` を流す。
 5. 止めた Instance ごとに、`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.kurumi.host.<instance>.plist` を流す。
 
 ### backup と消すもの
 
-backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` に置く。直前の Release が無いときは、直前の commit の代わりに `none` と書く。中身は `credentials.json` と `instances/<instance>/kurumi.db` である。鍵束の値、Workspace、Session のファイル、私設 CA、ログは backup しない。
+backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` に置く。直前の Release は、`current` を切り替えたときに残した `previous` の行き先である。`current` がすでに入れる commit を指している流し直しでも、直前の Release は変わらない。直前の Release が無いときは、直前の commit の代わりに `none` と書く。中身は `credentials.json` と `instances/<instance>/kurumi.db` である。鍵束の値、Workspace、Session のファイル、私設 CA、ログは backup しない。
 
 更新が最後まで通ったときだけ、次を消す。
 
 - Release は、今のものと直前のものを残し、残りは新しい順に、合わせて 3 つになるまで残す。
-- backup は、新しい順に 3 つを残す。
+- backup は、新しい順に 3 つと、今の Release か直前の Release へ入れる前のもの（名前の `-to-<commit>` がそのどちらか）をすべて残す。流し直しを重ねても、マイグレーションの前の backup は消えない。
 
 イメージと `images/` の記録は消さない。
 
@@ -345,6 +346,7 @@ CLI は、成功で 0、失敗で 1、使い方の誤りで 2 を返す。`kurum
 | --- | --- |
 | Release | `~/.local/share/kurumi/releases/<commit>/` |
 | 今の Release | `~/.local/share/kurumi/current`（symlink） |
+| 直前の Release | `~/.local/share/kurumi/previous`（symlink） |
 | CLI の wrapper | `~/.local/bin/kurumi` |
 | Slack の app のロック | `~/.local/share/kurumi/locks/slack-<team_id>-<bot_id>.lock` |
 | LaunchAgent | `~/Library/LaunchAgents/dev.kurumi.host.<instance>.plist` |
