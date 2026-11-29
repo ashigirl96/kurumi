@@ -11,5 +11,6 @@ const program = Effect.gen(function* () {
   Effect.catchTag('DatabaseLocked', () => Effect.sync(() => process.exit(exitCodes.lock))),
 )
 
-setInterval(() => {}, 2 ** 30)
+// 回収で接続が閉じても lock が残ることを確かめるため、短い間隔で回収をかけ続ける。
+setInterval(() => Bun.gc(true), 50)
 void Effect.runPromise(program)
