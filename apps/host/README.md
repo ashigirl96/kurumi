@@ -78,6 +78,10 @@ sh apps/host/scripts/install-launch-agent.sh
 sh apps/host/scripts/uninstall-launch-agent.sh
 ```
 
+## 起動の順序
+
+DB の排他の lock、設定、鍵束、1Password、Docker、イメージ、私設 CA の順に確認し、通ったらゲートウェイ、中継、Runtime（掃除と復旧を含む）、Slack の受信を起こす。SIGTERM と SIGINT では、実行中のターンを閉じ、コンテナと中継を片付けて 0 で止まる。1Password を読めないときは、イメージが無くても 15 で止まる。
+
 ## ログ
 
 `~/.kurumi/logs/host.log`（標準出力と標準エラーの両方）を読む。起動前の確認に落ちると、何が欠けたかが 1 行で出る。
