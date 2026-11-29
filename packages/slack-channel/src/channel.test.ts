@@ -33,8 +33,11 @@ const until = async (condition: () => boolean) => {
   }
 }
 
-const start = async (outcome: ReceiveOutcome = 'stored'): Promise<Rig> => {
-  const slack = fakeSlack()
+const start = async (
+  outcome: ReceiveOutcome = 'stored',
+  options: { deaf?: boolean } = {},
+): Promise<Rig> => {
+  const slack = fakeSlack(options)
   const received: InboundInput[] = []
   const logs: SlackLog[] = []
   const failNext = { value: false }
@@ -45,6 +48,8 @@ const start = async (outcome: ReceiveOutcome = 'stored'): Promise<Rig> => {
       userId: me,
       apiBase: slack.apiBase,
       reconnectDelay: '10 millis',
+      pingInterval: '30 millis',
+      pongTimeout: '30 millis',
       log: (entry) => void logs.push(entry),
       receive: (input) =>
         Effect.suspend(() => {
@@ -149,6 +154,28 @@ describe('Socket Mode の受信', () => {
     expect(received[0]?.body).toBe('a < b && c > d')
   })
 
+  test('文ではない subtype のメッセージは receive に届かず、ack だけ返る', async () => {
+    const { slack, received, logs } = await start()
+    slack.send(message('e1', { subtype: 'channel_topic' }))
+    slack.send(message('e2', { subtype: 'channel_join' }))
+    slack.send(message('e3', { subtype: 'file_share', ts: '5.5' }))
+    slack.send(message('e4', { subtype: 'thread_broadcast', ts: '6.6' }))
+    await until(() => slack.acks.length === 4)
+    expect(received.map((r) => r.platformMessageId)).toEqual(['5.5', '6.6'])
+    expect(logs.filter((l) => l.event === 'ignored')).toHaveLength(2)
+  })
+
+  test('ping に pong を返さない相手とは接続を閉じて繋ぎ直す', async () => {
+    const { slack } = await start('stored', { deaf: true })
+    await until(() => slack.connections() >= 2)
+  })
+
+  test('pong を返す相手とは繋ぎ直さない', async () => {
+    const { slack } = await start()
+    await Bun.sleep(300)
+    expect(slack.connections()).toBe(1)
+  })
+
   test('disconnect の後に繋ぎ直し、新しい接続でも受信できる', async () => {
     const { slack, received } = await start()
     slack.send({ type: 'disconnect', reason: 'refresh_requested' })
@@ -158,6 +185,8 @@ describe('Socket Mode の受信', () => {
     expect(received[0]?.platformMessageId).toBe('2.2')
   })
 })
+
+const longBody = Array.from({ length: 400 }, (_, i) => `row ${i}`).join('\n')
 
 const post = async (kind: 'final' | 'progress' | 'notice', body: string) => {
   const slack = fakeSlack()
@@ -188,7 +217,7 @@ describe('makeSlackDeliver', () => {
   })
 
   test('長い知らせは複数の投稿に分かれ、見出しの context は先頭だけに付く', async () => {
-    const posts = await post('notice', Array.from({ length: 400 }, (_, i) => `row ${i}`).join('\n'))
+    const posts = await post('notice', longBody)
     expect(posts.length).toBeGreaterThan(1)
     expect(posts.every((p) => p.text.length <= 3000 && !p.unfurl_links)).toBe(true)
     expect(posts.map((p) => p.blocks?.map((b) => b.type))).toEqual([
@@ -203,5 +232,27 @@ describe('makeSlackDeliver', () => {
     const [progress] = await post('progress', header)
     expect(final?.blocks).toBeUndefined()
     expect(progress?.blocks).toBeUndefined()
+  })
+
+  test('分割した投稿の k 番目が 1 度失敗しても、送り直しは続きから投稿し各部分がちょうど 1 度ずつ届く', async () => {
+    const reference = await post('final', longBody)
+    for (const k of [1, 2, reference.length]) {
+      const slack = fakeSlack()
+      closers.push(() => slack.stop())
+      slack.failPostAttempts.add(k)
+      const deliver = makeSlackDeliver({ botToken: 'xoxb-test', apiBase: slack.apiBase })
+      const outbound = {
+        id: 7,
+        channel: 'slack',
+        conversation: dm,
+        sessionId: 's',
+        turnId: null,
+        kind: 'final' as const,
+        body: longBody,
+      }
+      expect(Exit.isFailure(await Effect.runPromiseExit(deliver(outbound)))).toBe(true)
+      await Effect.runPromise(deliver(outbound))
+      expect(slack.posts.map((p) => p.text)).toEqual(reference.map((p) => p.text))
+    }
   })
 })

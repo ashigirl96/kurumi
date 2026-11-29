@@ -22,7 +22,7 @@ export const callSlack = (
   body: Record<string, unknown>,
 ): Effect.Effect<z.infer<typeof SlackResponse>, Error> =>
   Effect.tryPromise({
-    try: async () => {
+    try: async (signal) => {
       const response = await fetch(`${apiBase}/${method}`, {
         method: 'POST',
         headers: {
@@ -30,6 +30,7 @@ export const callSlack = (
           'content-type': 'application/json; charset=utf-8',
         },
         body: JSON.stringify(body),
+        signal,
       })
       const json = SlackResponse.parse(await response.json())
       if (!response.ok || !json.ok)
@@ -49,18 +50,21 @@ const noticeBlocks = (text: string, first: boolean) => [
   { type: 'section', text: { type: 'mrkdwn', text } },
 ]
 
-export const makeSlackDeliver =
-  (options: { botToken: string } & SlackApiOptions): Deliver =>
-  (message) =>
+export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions): Deliver => {
+  const postedParts = new Map<number, number>()
+  return (message) =>
     Effect.forEach(
       renderOutbound(message),
       (text, index) =>
-        callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', options.botToken, {
-          channel: message.conversation,
-          text,
-          ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
-          unfurl_links: false,
-          unfurl_media: false,
-        }),
+        index < (postedParts.get(message.id) ?? 0)
+          ? Effect.void
+          : callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', options.botToken, {
+              channel: message.conversation,
+              text,
+              ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
+              unfurl_links: false,
+              unfurl_media: false,
+            }).pipe(Effect.tap(() => Effect.sync(() => postedParts.set(message.id, index + 1)))),
       { discard: true },
-    )
+    ).pipe(Effect.tap(() => Effect.sync(() => postedParts.delete(message.id))))
+}

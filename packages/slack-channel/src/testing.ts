@@ -17,25 +17,54 @@ export type FakeSlack = {
   readonly apiBase: string
   readonly posts: z.infer<typeof Post>[]
   readonly acks: z.infer<typeof Ack>[]
+  readonly failPostAttempts: Set<number>
   readonly connections: () => number
   readonly send: (message: Record<string, unknown>) => void
   readonly sendRaw: (frame: string) => void
   readonly stop: () => void
 }
 
-export const fakeSlack = (): FakeSlack => {
+const wsGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+
+// Bun の WebSocket サーバーは ping に必ず pong を返すので、返さない相手は生の TCP で作る。
+const startDeafSocket = (onOpen: () => void) =>
+  Bun.listen({
+    hostname: '127.0.0.1',
+    port: 0,
+    socket: {
+      data(socket, data) {
+        const key = /Sec-WebSocket-Key: (.+)\r\n/i.exec(Buffer.from(data).toString())?.[1]
+        if (!key) return
+        const accept = new Bun.CryptoHasher('sha1').update(key + wsGuid).digest('base64')
+        const hello = JSON.stringify({ type: 'hello' })
+        socket.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        )
+        socket.write(Buffer.concat([Buffer.from([0x81, hello.length]), Buffer.from(hello)]))
+        onOpen()
+      },
+    },
+  })
+
+export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const posts: FakeSlack['posts'] = []
   const acks: FakeSlack['acks'] = []
   const sockets: ServerWebSocket[] = []
+  const failPostAttempts = new Set<number>()
+  let attempts = 0
   let opened = 0
+  const deaf = options.deaf ? startDeafSocket(() => void (opened += 1)) : undefined
   const listener = Bun.serve({
     port: 0,
     async fetch(request, self) {
       const url = new URL(request.url)
       if (url.pathname === '/ws') return self.upgrade(request) ? undefined : new Response('no')
       if (url.pathname === '/api/apps.connections.open')
-        return Response.json({ ok: true, url: `ws://127.0.0.1:${self.port}/ws` })
+        return Response.json({ ok: true, url: `ws://127.0.0.1:${deaf?.port ?? self.port}/ws` })
       if (url.pathname === '/api/chat.postMessage') {
+        attempts += 1
+        if (failPostAttempts.has(attempts))
+          return Response.json({ ok: false, error: 'ratelimited' })
         posts.push(Post.parse(await request.json()))
         return Response.json({ ok: true })
       }
@@ -56,9 +85,13 @@ export const fakeSlack = (): FakeSlack => {
     apiBase: `http://127.0.0.1:${listener.port}/api`,
     posts,
     acks,
+    failPostAttempts,
     connections: () => opened,
     send: (message) => sockets.at(-1)?.send(JSON.stringify(message)),
     sendRaw: (frame) => sockets.at(-1)?.send(frame),
-    stop: () => void listener.stop(true),
+    stop: () => {
+      deaf?.stop(true)
+      void listener.stop(true)
+    },
   }
 }
