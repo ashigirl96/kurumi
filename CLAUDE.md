@@ -11,3 +11,14 @@ triage の 5 つの役割に、既定のラベル名（`needs-triage`・`needs-i
 ### Domain docs
 
 単一コンテキスト構成（ルートに `GLOSSARY.md` と `docs/adr/` を 1 組置く）。詳しくは `docs/agents/domain.md` を見る。
+
+## 繰り返した間違いと、それを止める仕組み
+
+この repo で 2 回以上起きた間違いと、それを止めているものの表。間違いを直したら、ここに行を足す。止める仕組みが「判断」の行は、何も落ちないので、PR を出す前に自分で確かめる。
+
+| 規則 | 止めるもの |
+| --- | --- |
+| イメージのタグと SDK の版は `packages/agent-runtime/src/sandbox.ts` の `agentImage` と root の `package.json` の catalog に揃える | `scripts/check-image-tag.sh`（`bun run check`）。ホストの設定にはタグを書く欄が無い |
+| コンテナの名札は Kurumi の置き場所ごとに分ける | `DockerConfig.label` が必須の型。既定の名札は無い |
+| DB の排他の lock は、ホストのプロセスが生きている間ずっと持つ | `apps/host/src/db.ts` がクライアントへの参照を握る。`db-lock.test.ts` は回収をかけ続けた子プロセスで確かめる |
+| PR に commit を足したら、本文の Evidence、残した危険、積み方の説明を読み直す | 判断 |
