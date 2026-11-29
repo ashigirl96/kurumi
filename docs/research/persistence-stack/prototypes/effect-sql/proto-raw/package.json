@@ -1,1 +1,0 @@
-{ "name": "kurumi-raw-proto", "private": true, "type": "module", "workspaces": ["apps/*", "packages/*"] }

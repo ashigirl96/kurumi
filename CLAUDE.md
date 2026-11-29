@@ -10,7 +10,7 @@ triage の 5 つの役割に、既定のラベル名（`needs-triage`・`needs-i
 
 ### Domain docs
 
-単一コンテキスト構成（ルートに `GLOSSARY.md` と `docs/adr/` を 1 組置く）。詳しくは `docs/agents/domain.md` を見る。
+単一コンテキスト構成で、ルートに `GLOSSARY.md` を 1 つ置き、ADR は置かない。grilling の時点の意図は issue に、実装でほかの選び方があったときは、選んだもの・選ばなかったもの・理由・証拠をその commit の本文に書く。詳しくは `docs/agents/domain.md` を見る。
 
 ## 繰り返した間違いと、それを止める仕組み
 

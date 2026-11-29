@@ -1,4 +1,4 @@
-// コンテナの隔離が効いているかを、動かしているホストの Docker で確かめる。手順は docs/isolation-check.md。
+// コンテナの隔離が効いているかを、動かしているホストの Docker で確かめる。手順は isolation-check.md。
 // 使い方: bun isolation-check.ts [--with-model]
 // --with-model は CLAUDE_REAL_TOKEN と haiku を使い、プロセスの数を使い切ったときの CLI の終了コードも見る。
 import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'

@@ -117,6 +117,7 @@ const isOnHostNetwork = (address: string, type: 'ipv4' | 'ipv6') => {
 
 const validPort = (port: number) => Number.isInteger(port) && port >= 1 && port <= 65535
 
+// 自分の公開の番地は知らないので、ルーターが折り返す環境では、公開 IP を経て port 転送した LAN の機器に届きうる。
 export const isDeniedAddress = (address: string, family: number) => {
   const type = family === 6 ? 'ipv6' : 'ipv4'
   return (

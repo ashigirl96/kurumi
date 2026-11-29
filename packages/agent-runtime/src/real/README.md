@@ -5,7 +5,7 @@
 
 ふだんの `bun run check` では流れない。`KURUMI_REAL_CHECKS=1` のときだけ流れ、それ以外は skip される。
 
-ホストは Docker Desktop for Mac だけを対象にする（ADR-0011）。確認は arm64 だけで行った。隔離の確認は `docs/isolation-check.md`。
+ホストは Docker Desktop for Mac だけを対象にする。確認は arm64 だけで行った。隔離の確認は `isolation-check.md`。
 
 ## 流し方
 
@@ -62,7 +62,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | 1 往復 | Claude Code と 1 往復でき、`api.anthropic.com` の呼び出しがゲートウェイで差し込まれて 200 になる | プロキシ越しの `CLAUDE_CODE_OAUTH_TOKEN`（ダミー）と CA の束 |
 | Web 検索と取得 | `WebSearch` と `WebFetch` が動く | プロキシ越しのモデルの外への通信 |
 | パッケージのインストール | `npm install -g`、`pip install`、`bun add -g` が HOME に入り、`/tmp` で作った実行ファイルが動く（`--tmpfs /tmp:exec`） | 読み取り専用のルートと HOME の prefix |
-| 応答に本物の資格情報が無い | 差し込む先の 3 つの API（`api.anthropic.com`、`api.github.com`、`github.com`）の応答のヘッダーと本文、コンテナの環境に、本物の資格情報（と PAT の Basic 形）が含まれない。GitHub の 2 つは 200 | ゲートウェイは応答を掃除しない（ADR-0011） |
+| 応答に本物の資格情報が無い | 差し込む先の 3 つの API（`api.anthropic.com`、`api.github.com`、`github.com`）の応答のヘッダーと本文、コンテナの環境に、本物の資格情報（と PAT の Basic 形）が含まれない。GitHub の 2 つは 200 | ゲートウェイは応答を掃除しない |
 | clone、push、PR | 非公開の検証用リポジトリを clone し、`kurumi-check/<uuid>` に push し、`gh pr create` で PR を作れる。コミットの名前とメールアドレスは設定の値 | 資格情報の差し込み、`GH_TOKEN` のダミー、PAT の権限 |
 | ワークフローの push | `.github/workflows/` のファイルを含む push が拒まれ、branch ができない | PAT に Workflows の権限が無いこと |
 
@@ -78,7 +78,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 2. イメージを作り直す（上の `docker build`）。
 3. 上の「流し方」で本物の確認を流す。落ちたテストが、ずれた依存を指している。
 4. 偽の CLI がずれていないかを見る。`testing/recordings/record.ts` で記録を取り直し（`testing/recordings/README.md`）、`git diff` で形の変化を見て、`testing/fake-cli.ts` とそのテストを合わせる。
-5. 隔離の確認も流し直す（`docs/isolation-check.md`）。
+5. 隔離の確認も流し直す（`isolation-check.md`）。
 
 ## ファイル
 
@@ -89,4 +89,4 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | `kill-host.ts` | ホストを強制終了する筋書きで、別のプロセスとして起こすホスト |
 | `stack.ts` | Credential Gateway、中継、私設 CA を起こして片付ける（`startRealStack`）。確認と試用の script が使う |
 | `try.ts` | 手元で使ってみる script（上の「手元で使ってみる」） |
-| `isolation-check.ts` | 隔離の確認の script（`docs/isolation-check.md`） |
+| `isolation-check.ts` | 隔離の確認の script（`isolation-check.md`） |

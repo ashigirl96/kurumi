@@ -30,6 +30,7 @@ export const sessionStatuses = ['active', 'lost', 'ended'] as const
 
 export type TurnState = (typeof turnStates)[number]
 
+// Drizzle の SQLite の表には STRICT が無いので、列の値は CHECK で縛る。
 const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[]) =>
   check(name, sql`${column} in (${sql.raw(values.map((v) => `'${v}'`).join(','))})`)
 
