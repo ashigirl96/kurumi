@@ -197,7 +197,7 @@ describe('slack create-app', () => {
       'message.channels',
     ])
     expect(manifest.oauth_config.scopes).toEqual({
-      bot: ['chat:write', 'im:history', 'im:read', 'channels:history'],
+      bot: ['chat:write', 'im:history', 'im:read', 'channels:history', 'commands'],
     })
     expect(manifest.features.slash_commands.map((c: { command: string }) => c.command)).toEqual([
       '/stop',

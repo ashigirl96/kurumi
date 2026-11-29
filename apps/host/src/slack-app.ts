@@ -13,7 +13,7 @@ export const slackManifest = (appName: string) => ({
     ],
   },
   oauth_config: {
-    scopes: { bot: ['chat:write', 'im:history', 'im:read', 'channels:history'] },
+    scopes: { bot: ['chat:write', 'im:history', 'im:read', 'channels:history', 'commands'] },
   },
   settings: {
     event_subscriptions: { bot_events: ['message.im', 'message.channels'] },

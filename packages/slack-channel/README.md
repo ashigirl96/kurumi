@@ -4,7 +4,7 @@ Slack の Channel。Socket Mode で受け、Runtime の `receive` に渡し、Ru
 
 ## Slack の app を作る
 
-`bun run kurumi slack create-app` が、Kurumi の設定（Socket Mode、bot の権限 `chat:write`・`im:history`・`im:read`・`channels:history`、イベント `message.im`・`message.channels`、スラッシュコマンド `/stop`・`/new`、App Home の Messages Tab）を埋めた作成の画面を開く。設定の中身は `apps/host/src/slack-app.ts` にある。導入と app-level のトークン（`connections:write`）の発行、資格情報の登録は [`apps/host/README.md`](../../apps/host/README.md) の手順で行う。リポジトリごとにチャンネルを分けるときは、そのチャンネルに bot を招待する（`/invite @Kurumi`）。
+`bun run kurumi slack create-app` が、Kurumi の設定（Socket Mode、bot の権限 `chat:write`・`im:history`・`im:read`・`channels:history`・`commands`、イベント `message.im`・`message.channels`、スラッシュコマンド `/stop`・`/new`、App Home の Messages Tab）を埋めた作成の画面を開く。設定の中身は `apps/host/src/slack-app.ts` にある。導入と app-level のトークン（`connections:write`）の発行、資格情報の登録は [`apps/host/README.md`](../../apps/host/README.md) の手順で行う。リポジトリごとにチャンネルを分けるときは、そのチャンネルに bot を招待する（`/invite @Kurumi`）。
 
 ## API
 
