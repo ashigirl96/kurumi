@@ -6,11 +6,11 @@ import { Effect } from 'effect'
 
 import { type Keychain } from './credentials/keychain.ts'
 import { type CredentialRecord, readLedger } from './credentials/ledger.ts'
-import { nameRule } from './credentials/ops.ts'
 import { type SlackValue, slackValue } from './credentials/values.ts'
 import { dbLayer } from './db.ts'
 import { failure } from './exit-codes.ts'
 import { lockSupported, tryLock } from './lock.ts'
+import { nameRule } from './names.ts'
 import { agentDir, hostLockPath, instanceDbPath, instanceDir, slackLockPath } from './paths.ts'
 
 export type HostSettings = {

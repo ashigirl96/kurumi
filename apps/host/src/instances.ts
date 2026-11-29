@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -12,11 +12,11 @@ import {
 } from '@kurumi/instance/store'
 import { Effect } from 'effect'
 
-import { nameRule } from './credentials/ops.ts'
 import { UserError } from './credentials/values.ts'
 import { dbLayer } from './db.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
-import { agentDir, hostLockPath, instanceDbPath, instanceDir } from './paths.ts'
+import { nameRule } from './names.ts'
+import { agentDir, hostLockPath, instanceDbPath, instanceDir, instanceNames } from './paths.ts'
 
 export const defaultAgent = 'kurumi'
 
@@ -39,13 +39,8 @@ export const isRunning = (home: string, name: string) => {
   return false
 }
 
-export const listInstances = (home: string) => {
-  const dir = join(home, 'instances')
-  if (!existsSync(dir)) return []
-  return readdirSync(dir)
-    .toSorted()
-    .map((name) => ({ name, running: lockSupported && isRunning(home, name) }))
-}
+export const listInstances = (home: string) =>
+  instanceNames(home).map((name) => ({ name, running: lockSupported && isRunning(home, name) }))
 
 export const createInstance = async (home: string, name: string, from?: string) => {
   if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)

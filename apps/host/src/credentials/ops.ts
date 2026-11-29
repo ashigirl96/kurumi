@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import { nameRule } from '../names.ts'
 import type { Keychain } from './keychain.ts'
 import {
   type CredentialKind,
@@ -11,8 +12,6 @@ import {
 import { UserError, parseValues, slackValue, verifySlack } from './values.ts'
 
 export type CredentialEnv = { home: string; keychain: Keychain; slackApiBase: string }
-
-export const nameRule = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 const find = (records: readonly CredentialRecord[], name: string) => {
   const record = records.find((r) => r.name === name)

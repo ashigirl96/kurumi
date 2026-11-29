@@ -160,6 +160,14 @@ describe('instance list and remove', () => {
     },
   )
 
+  test('list ignores files and directories that are not instances and creates no lock in them', async () => {
+    await create('dev')
+    writeFileSync(join(h.home, 'instances', '.DS_Store'), '')
+    mkdirSync(join(h.home, 'instances', 'Not_An_Instance'))
+    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped')
+    expect(existsSync(join(h.home, 'instances', 'Not_An_Instance', 'host.lock'))).toBe(false)
+  })
+
   test('names that break the rule touch nothing outside an instance', async () => {
     await register()
     await create('prod')

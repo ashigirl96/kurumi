@@ -1,5 +1,8 @@
+import { existsSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+
+import { nameRule } from './names.ts'
 
 export const kurumiHome = () => process.env.KURUMI_HOME ?? join(homedir(), '.kurumi')
 
@@ -16,3 +19,12 @@ export const instanceDbPath = (home: string, instance: string) =>
 
 export const slackLockPath = (home: string, teamId: string, botId: string) =>
   join(home, 'locks', `slack-${teamId}-${botId}.lock`)
+
+export const instanceNames = (home: string) => {
+  const dir = join(home, 'instances')
+  if (!existsSync(dir)) return []
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && nameRule.test(e.name))
+    .map((e) => e.name)
+    .toSorted()
+}
