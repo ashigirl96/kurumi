@@ -18,7 +18,6 @@ export type FakeSlack = {
   readonly posts: z.infer<typeof Post>[]
   readonly acks: z.infer<typeof Ack>[]
   readonly failPostAttempts: Set<number>
-  /** auth.test が返す値。試験ごとに替える */
   readonly identity: { teamId: string; botId: string }
   readonly connections: () => number
   /** 開いたまま、まだ閉じていない接続の数 */

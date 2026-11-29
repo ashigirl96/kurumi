@@ -23,7 +23,6 @@ const checked = (label: string, value: string, prefix: string) => {
   return value.trim()
 }
 
-/** 値の頭を確かめ、鍵束に入れる文字列にする。 */
 export const parseValues = (kind: CredentialKind, values: readonly string[]): string => {
   const [first = '', second = ''] = values
   if (kind === 'slack')

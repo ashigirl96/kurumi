@@ -30,7 +30,6 @@ export const withInstanceDb = <A, E>(
   effect: Effect.Effect<A, E, InstanceDb>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(dbLayer(instanceDbPath(home, name)))))
 
-/** host.lock が取れれば止まっている。取れなければ動いている。 */
 export const isRunning = (home: string, name: string) => {
   const fd = tryLock(hostLockPath(home, name))
   if (fd === undefined) return true

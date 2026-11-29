@@ -35,7 +35,6 @@ const firstLine = (e: unknown) => {
 export const failure = (check: StartupCheck, e: unknown) =>
   new StartupFailure({ check, detail: firstLine(e) })
 
-/** main と試験の fixture が、起動の失敗を終了コードに替えるのに使う。 */
 export const exitOnFailure = (e: StartupFailure) =>
   Effect.sync(() => {
     console.error(e.message)

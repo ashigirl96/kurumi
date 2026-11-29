@@ -17,7 +17,6 @@ afterEach(() => {
 
 const fixture = join(import.meta.dir, 'fixtures/start-host.ts')
 
-/** 台帳と Instance を CLI で用意する。Slack の app は identity ごとに別の資格情報になる。 */
 const register = async (slackApp: string, identity: { teamId: string; botId: string }) => {
   h.slack.identity.teamId = identity.teamId
   h.slack.identity.botId = identity.botId
