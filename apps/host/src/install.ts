@@ -174,14 +174,14 @@ const manualRestore = (
 /** 接続を確かめる。つながらなかった Host は止め、戻し方を示す。 */
 const restartHosts = async (
   deps: InstallDeps,
-  stopped: readonly string[],
+  managed: readonly string[],
   backup: string,
   previous: string | undefined,
 ) => {
   const { system, places, homePath } = deps
   const failed = new Map<string, string>()
   const offsets = new Map<string, number>()
-  for (const name of stopped) {
+  for (const name of managed) {
     try {
       await writePlist(system, {
         places,
@@ -196,7 +196,7 @@ const restartHosts = async (
     }
   }
   const waiting = () =>
-    stopped
+    managed
       .filter((n) => !failed.has(n))
       .filter((n) => !connected(hostLogPath(homePath, n), offsets.get(n) ?? 0))
   await waitUntil(system, connectWaitMs, 500, () => waiting().length === 0)
@@ -205,7 +205,7 @@ const restartHosts = async (
     await bootoutAgent(system, name)
     deps.err(`instance ${name}: ${why}\nlog: ${hostLogPath(homePath, name)}`)
   }
-  if (failed.size > 0) deps.err(manualRestore(deps, stopped, backup, previous))
+  if (failed.size > 0) deps.err(manualRestore(deps, managed, backup, previous))
   return failed.size === 0
 }
 
@@ -229,6 +229,8 @@ const applyUnderLock = async (
     throw new UserError(
       `instance ${foreground.join(', ')} runs in the foreground, outside launchd; stop it and run the update again`,
     )
+  // 前の実行が bootout の後で死ぬと、launchd には何も残らない。plist が管理の印になる。
+  const managed = instances.filter((n) => loaded.includes(n) || existsSync(plistPathOf(places, n)))
 
   if (!flags.now) {
     const busy = () => instances.filter((n) => activeTurns(instanceDbPath(homePath, n)) > 0)
@@ -244,7 +246,7 @@ const applyUnderLock = async (
     progress.push({ kind: 'recorded' })
   }
 
-  progress.push({ kind: 'stopped', instances: loaded })
+  progress.push({ kind: 'stopped', instances: managed })
   for (const name of loaded) await bootoutAgent(system, name)
   const released = await waitUntil(system, stopWaitMs, 200, () =>
     loaded.every((n) => !isRunning(homePath, n)),
@@ -276,29 +278,18 @@ const applyUnderLock = async (
   writeWrapper(places)
   switchCurrent(places, origin.root)
   out(`current: ${origin.root}`)
-  return { backup, stopped: loaded }
+  return { backup, managed }
 }
 
-export const installRelease = async (
+const holdSignals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const
+
+const installLocked = async (
   deps: InstallDeps,
   commit: string,
   flags: InstallFlags,
-): Promise<number> => {
-  const { system, origin, places, homePath, out } = deps
-  if (origin.kind !== 'release' || origin.commit !== commit)
-    throw new UserError('__install runs only from the release it installs; use kurumi update')
-  const adopting = isUnrecorded(homePath)
-  if (adopting && !flags.adopt)
-    throw new UserError(
-      `${homePath} has no owner record; if it is the production home, run kurumi update --adopt`,
-    )
-  await verifyHostEntry(deps)
-  out('the new release starts')
-  if (!adopting) openHome(homePath, origin, places, 'create')
-
-  const lock = takeUpdateLock(homePath)
-  if (lock === undefined)
-    throw new UserError('a CLI command is changing the home; run the update again when it ends')
+  lock: number,
+) => {
+  const { system, places, homePath, out } = deps
   const progress: Step[] = []
   const previous = currentCommit(places)
   let applied: Awaited<ReturnType<typeof applyUnderLock>>
@@ -323,13 +314,42 @@ export const installRelease = async (
     const left = await removeOldDockerResources(system, instanceNames(homePath))
     for (const p of left) deps.err(`left behind: ${p}`)
   }
-  const { backup, stopped } = applied
-  if (!(await restartHosts(deps, stopped, backup, previous))) return 1
-  for (const name of stopped) out(`connected ${name}`)
+  const { backup, managed } = applied
+  if (!(await restartHosts(deps, managed, backup, previous))) return 1
+  for (const name of managed) out(`connected ${name}`)
 
-  const removed = pruneReleases(places, [origin.commit, ...(previous ? [previous] : [])])
+  const removed = pruneReleases(places, [commit, ...(previous ? [previous] : [])])
   const oldBackups = pruneBackups(homePath)
   if (removed.length + oldBackups.length > 0)
     out(`removed ${removed.length} old releases and ${oldBackups.length} old backups`)
   return 0
+}
+
+export const installRelease = async (
+  deps: InstallDeps,
+  commit: string,
+  flags: InstallFlags,
+): Promise<number> => {
+  const { origin, places, homePath, out } = deps
+  if (origin.kind !== 'release' || origin.commit !== commit)
+    throw new UserError('__install runs only from the release it installs; use kurumi update')
+  const adopting = isUnrecorded(homePath)
+  if (adopting && !flags.adopt)
+    throw new UserError(
+      `${homePath} has no owner record; if it is the production home, run kurumi update --adopt`,
+    )
+  await verifyHostEntry(deps)
+  out('the new release starts')
+  if (!adopting) openHome(homePath, origin, places, 'create')
+
+  const lock = takeUpdateLock(homePath)
+  if (lock === undefined)
+    throw new UserError('a CLI command is changing the home; run the update again when it ends')
+  const onSignal = () => deps.err('the update will finish or roll back; wait for it to end')
+  for (const s of holdSignals) process.on(s, onSignal)
+  try {
+    return await installLocked(deps, commit, flags, lock)
+  } finally {
+    for (const s of holdSignals) process.off(s, onSignal)
+  }
 }

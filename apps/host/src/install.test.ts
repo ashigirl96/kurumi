@@ -45,13 +45,14 @@ let behavior: Behavior
 const loaded = new Set<string>()
 const holders = new Map<string, number>()
 
-afterEach(() => {
+const reset = () => {
   Bun.spawnSync(['chmod', '-R', 'u+w', h.dir])
   for (const fd of holders.values()) release(fd)
   holders.clear()
   loaded.clear()
   h.cleanup()
-})
+}
+afterEach(reset)
 
 const launchd: Responder = ({ cmd }) => {
   const [program, sub = '', target = ''] = cmd
@@ -134,6 +135,8 @@ const endState = () => ({
   image: readFileSync(join(h.home, 'images', commit), 'utf8'),
   loaded: [...loaded].toSorted(),
 })
+const normalized = (state: ReturnType<typeof endState>) =>
+  JSON.parse(JSON.stringify(state).replaceAll(h.dir, '<dir>'))
 const migrationState = async (name: string) => {
   const r = await h.run(['instance', 'show', name])
   return r.code === 0 ? 'ok' : r.err
@@ -207,6 +210,46 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect((await install()).code).toBe(0)
     expect(endState()).toEqual(first)
     expect(backups()).toHaveLength(2)
+  })
+
+  test('a rerun after a run that died with the hosts booted out rewrites the plists and restarts them', async () => {
+    await setup()
+    loaded.clear()
+    const r = await install()
+    expect(r.code).toBe(0)
+    for (const name of ['prod', 'sub']) {
+      expect(plist(name)).toContain(`${h.places.current}/bun`)
+      expect(loaded.has(name)).toBe(true)
+      expect(r.out).toContain(`connected ${name}`)
+    }
+  })
+
+  test('a run that fails, then dies after bootout, then runs again ends like a clean run', async () => {
+    await setup()
+    expect((await install()).code).toBe(0)
+    const clean = normalized(endState())
+    reset()
+
+    await setup()
+    behavior.connects = (instance) => instance === 'prod'
+    expect((await install()).code).toBe(1)
+    loaded.clear()
+    behavior.connects = () => true
+    expect((await install()).code).toBe(0)
+    expect(normalized(endState())).toEqual(clean)
+  })
+
+  test('signals during the update are reported and do not stop it', async () => {
+    await setup()
+    const before = ['SIGINT', 'SIGHUP', 'SIGTERM'].map((s) => process.listenerCount(s))
+    behavior.docker = ({ cmd }) => {
+      if (cmd[1] === 'image') for (const s of ['SIGINT', 'SIGHUP', 'SIGTERM']) process.emit(s)
+      return undefined
+    }
+    const r = await install()
+    expect(r.code).toBe(0)
+    expect(r.err).toContain('the update will finish or roll back')
+    expect(['SIGINT', 'SIGHUP', 'SIGTERM'].map((s) => process.listenerCount(s))).toEqual(before)
   })
 
   test('a release that does not start (exit other than 11) changes nothing', async () => {
