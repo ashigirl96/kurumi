@@ -98,6 +98,18 @@ export const commands = {
     options: [{ name: 'name', value: text }],
     access: 'none',
   },
+  'launch-agent install': {
+    words: ['launch-agent', 'install'],
+    args: [{ name: 'instance', value: instance }],
+    options: [],
+    access: 'write',
+  },
+  'launch-agent remove': {
+    words: ['launch-agent', 'remove'],
+    args: [{ name: 'instance', value: instance }],
+    options: [],
+    access: 'write',
+  },
   'image prepare': {
     words: ['image', 'prepare'],
     args: [],

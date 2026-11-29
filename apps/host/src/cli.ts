@@ -36,7 +36,9 @@ import {
   removeInstance,
   withInstanceDb,
 } from './instances.ts'
+import { installLaunchAgent, labelOf, removeLaunchAgent } from './launch-agent.ts'
 import { lockSupported, release } from './lock.ts'
+import { nameRule } from './names.ts'
 import { createAppUrl } from './slack-app.ts'
 import { type System, realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
@@ -134,6 +136,12 @@ const assigned = (home: string, name: string, kind: CredentialKind) => {
   return record.id
 }
 
+const releaseOnly = (deps: CliDeps, name: string) => {
+  if (deps.origin.kind !== 'release')
+    throw new UserError('launch agents run releases; run this from an installed release')
+  if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
+}
+
 const day = (iso: string) => iso.slice(0, 10)
 
 const handlers: { [K in CommandId]: Handler } = {
@@ -229,6 +237,22 @@ const handlers: { [K in CommandId]: Handler } = {
     const url = createAppUrl(options.name ?? 'Kurumi')
     deps.out(url)
     await deps.openUrl(url)
+  },
+  'launch-agent install': async ({ args: [name = ''], ctx: { deps, home } }) => {
+    releaseOnly(deps, name)
+    existingInstance(home.path, name)
+    await installLaunchAgent(deps.system, {
+      places: deps.places,
+      home: home.path,
+      instance: name,
+      slackApiBase: process.env.KURUMI_SLACK_API_BASE,
+    })
+    deps.out(`installed ${labelOf(name)}`)
+  },
+  'launch-agent remove': async ({ args: [name = ''], ctx: { deps } }) => {
+    releaseOnly(deps, name)
+    await removeLaunchAgent(deps.system, deps.places, name)
+    deps.out(`removed ${labelOf(name)}`)
   },
   'image prepare': async ({ options, ctx: { deps } }) => {
     const id = await prepareImage(deps.system, agentContainerDir, {
