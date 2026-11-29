@@ -124,13 +124,17 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const activeTurns = new Map<string, TurnControl>()
 
-    const processSession = (target: SessionTarget) => {
+    const processSessionOnce = (target: SessionTarget) => {
       const key = keyOf(target)
       return lockOf(key).withPermit(
         turnSlots.withPermit(
           Effect.gen(function* () {
             const session = yield* getSession(target.id)
-            if (session?.status !== 'active') return
+            if (session?.status === 'ended') {
+              const current = yield* findSession(target.channel, target.conversation)
+              return current?.status === 'active' ? current : undefined
+            }
+            if (session?.status !== 'active') return undefined
             // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
             const startTurn = Effect.gen(function* () {
               const [first, ...rest] = yield* listUnassignedInbound(
@@ -151,10 +155,18 @@ const makeRuntime = (config: RuntimeConfig) =>
               Effect.catchTag('InboundNotAssignable', () => startTurn),
               Effect.ensuring(Effect.sync(() => activeTurns.delete(key))),
             )
+            return undefined
           }),
         ),
       )
     }
+
+    // /new の差し替えと競って終了済みの Session を受けたら、今の Session へ引き直す。
+    const processSession = (target: SessionTarget) =>
+      processSessionOnce(target).pipe(
+        Effect.flatMap((next) => (next ? processSessionOnce(next) : Effect.succeed(undefined))),
+        Effect.asVoid,
+      )
 
     const kick = (target: SessionTarget) =>
       processSession(target).pipe(
