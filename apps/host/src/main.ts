@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
@@ -18,7 +19,10 @@ import { readSecrets, readServiceAccountToken } from './secrets.ts'
 const home = kurumiHome()
 mkdirSync(home, { recursive: true })
 
-const relayName = 'kurumi-relay'
+// 起動時の掃除は名札の付いたものを全部消すので、置き場所ごとに名札と中継を分けて、ほかの Kurumi のターンを巻き込まない。
+const instance = createHash('sha256').update(home).digest('hex').slice(0, 12)
+const relayName = `kurumi-relay-${instance}`
+const agentLabel = `kurumi.agent=${instance}`
 const relayPort = 3128
 
 const logLine = (entry: object) =>
@@ -50,7 +54,7 @@ const program = Effect.gen(function* () {
       name: relayName,
       port: relayPort,
       gatewayPort: gateway.port,
-      label: 'kurumi.relay=1',
+      label: `kurumi.relay=${instance}`,
       user,
     }).pipe(Effect.mapError((e) => failure('relay', e.cause))),
     () => stopRelay(relayName).pipe(Effect.ignore),
@@ -67,6 +71,7 @@ const program = Effect.gen(function* () {
       caBundlePath: ca.bundlePath,
       git: config.git,
       user,
+      label: agentLabel,
     }),
     channels: { slack: makeSlackDeliver({ botToken: secrets.slackBotToken }) },
     onApprovalRequest: () => Effect.void,

@@ -57,6 +57,12 @@ docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 
 DB、作業場所、私設 CA、ログは、すべて `~/.kurumi` の下に置く。
 
+本番を動かしたまま開発用の Kurumi を起こすときは、`KURUMI_HOME` を別のフォルダにし、そこに `config.json` を置く。コンテナの名札と中継の名前は `KURUMI_HOME` ごとに分かれるので、起動時の掃除はほかの Kurumi のターンを消さない。Slack の app は開発用に別に作り、その 2 つのトークンを開発用の `config.json` に書く。同じ app のトークンを使うと、Slack は届いたメッセージを本番と開発の接続に振り分ける。
+
+```sh
+KURUMI_HOME=~/.kurumi-dev bun apps/host/src/main.ts
+```
+
 | 内容 | path |
 | --- | --- |
 | DB | `~/.kurumi/kurumi.db` |
