@@ -6,10 +6,8 @@ import { harness, tokens } from './cli-harness.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof harness>
-const children: Bun.Subprocess<'ignore', 'pipe', 'inherit'>[] = []
 beforeEach(() => void (h = harness()))
 afterEach(() => {
-  for (const c of children.splice(0)) c.kill()
   h.cleanup()
 })
 
@@ -188,28 +186,3 @@ describe('slack create-app', () => {
     expect(manifestOf(h.opened[0]!).display_information.name).toBe('Kurumi')
   })
 })
-
-test.skipIf(!lockSupported)(
-  'the CLI reads and writes the instance DB while the host has it open',
-  async () => {
-    await register()
-    await create('dev')
-    const child = Bun.spawn(
-      ['bun', join(import.meta.dir, 'fixtures/hold-host.ts'), instance('dev')],
-      {
-        stdout: 'pipe',
-        stderr: 'inherit',
-      },
-    )
-    children.push(child)
-    const { value } = await child.stdout.getReader().read()
-    expect(new TextDecoder().decode(value)).toContain('held')
-
-    expect(
-      (await h.run(['agent', 'set', 'dev', '--model', 'opus', '--model-credential', 'claude']))
-        .code,
-    ).toBe(0)
-    expect((await h.run(['instance', 'show', 'dev'])).out).toContain('model: opus')
-    expect((await h.run(['instance', 'list'])).out).toBe('dev\trunning')
-  },
-)

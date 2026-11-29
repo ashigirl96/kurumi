@@ -1,0 +1,195 @@
+import { Database } from 'bun:sqlite'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { harness, tokens } from './cli-harness.ts'
+import { exitCodes } from './exit-codes.ts'
+import { lockSupported } from './lock.ts'
+
+let h: ReturnType<typeof harness>
+const children: Bun.Subprocess<'ignore', 'pipe', 'pipe'>[] = []
+beforeEach(() => void (h = harness()))
+afterEach(() => {
+  for (const c of children.splice(0)) c.kill()
+  h.cleanup()
+})
+
+const fixture = join(import.meta.dir, 'fixtures/start-host.ts')
+
+/** 台帳と Instance を CLI で用意する。Slack の app は identity ごとに別の資格情報になる。 */
+const register = async (slackApp: string, identity: { teamId: string; botId: string }) => {
+  h.slack.identity.teamId = identity.teamId
+  h.slack.identity.botId = identity.botId
+  expect(
+    (await h.run(['credential', 'add', slackApp, '--kind', 'slack'], [tokens.app, tokens.bot]))
+      .code,
+  ).toBe(0)
+}
+
+const setupBase = async () => {
+  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
+  await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+  await register('app-a', { teamId: 'T1', botId: 'B1' })
+  await register('app-b', { teamId: 'T1', botId: 'B2' })
+}
+
+const createInstance = async (name: string, app = 'app-a') => {
+  await h.run(['instance', 'create', name])
+  await h.run([
+    'agent',
+    'set',
+    name,
+    '--model',
+    'opus',
+    '--git-name',
+    'Kurumi',
+    '--git-email',
+    'k@example.com',
+    '--model-credential',
+    'claude',
+    '--github-credential',
+    'gh',
+  ])
+  await h.run(['slack', 'connect', name, '--app', app, '--user', 'U1'])
+}
+
+const start = (instance: string, options: { timeoutMs?: number; hang?: boolean } = {}) => {
+  const file = join(h.home, 'keychain.json')
+  writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
+  const child = Bun.spawn(
+    [
+      'bun',
+      fixture,
+      h.home,
+      instance,
+      file,
+      String(options.timeoutMs ?? 5000),
+      options.hang ? 'hang' : '',
+    ],
+    { stdout: 'pipe', stderr: 'pipe' },
+  )
+  children.push(child)
+  return child
+}
+
+const ready = async (child: (typeof children)[number]) => {
+  const { value } = await child.stdout.getReader().read()
+  expect(new TextDecoder().decode(value)).toContain('ready')
+}
+
+const stderrOf = (child: (typeof children)[number]) => new Response(child.stderr).text()
+
+describe.skipIf(!lockSupported)('host startup', () => {
+  test('a missing instance, a missing Slack connection and two agents exit with the config code', async () => {
+    await setupBase()
+    expect(await start('nope').exited).toBe(exitCodes.config)
+
+    await h.run(['instance', 'create', 'bare'])
+    expect(await start('bare').exited).toBe(exitCodes.config)
+
+    await createInstance('two')
+    const db = new Database(join(h.home, 'instances/two/kurumi.db'))
+    db.run("insert into agents (name) values ('second')")
+    db.close()
+    expect(await start('two').exited).toBe(exitCodes.config)
+  })
+
+  test('a name that breaks the rule exits with the config code', async () => {
+    expect(await start('../x').exited).toBe(exitCodes.config)
+  })
+
+  test('a value missing from the keychain exits with the credential code and names it', async () => {
+    await setupBase()
+    await createInstance('dev')
+    h.keychain.entries.delete(
+      JSON.parse(await Bun.file(join(h.home, 'credentials.json')).text()).credentials.find(
+        (r: { name: string }) => r.name === 'gh',
+      ).id,
+    )
+    const child = start('dev')
+    expect(await child.exited).toBe(exitCodes.credential)
+    expect(await stderrOf(child)).toContain('gh')
+  })
+
+  test('a credential that is not in the ledger exits with the credential code', async () => {
+    await setupBase()
+    await createInstance('dev')
+    rmSync(join(h.home, 'credentials.json'))
+    expect(await start('dev').exited).toBe(exitCodes.credential)
+  })
+
+  test('a keychain read that never returns is cut off and exits with the credential code', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const child = start('dev', { hang: true, timeoutMs: 300 })
+    expect(await child.exited).toBe(exitCodes.credential)
+    expect(await stderrOf(child)).toContain('300 ms')
+  })
+
+  test('a second host on the same instance exits with the lock code and the first keeps running', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const first = start('dev')
+    await ready(first)
+    expect(await start('dev').exited).toBe(exitCodes.lock)
+    expect(first.killed).toBe(false)
+    await Bun.sleep(500)
+    expect(await start('dev').exited).toBe(exitCodes.lock)
+  })
+
+  test('instances with different Slack apps run side by side', async () => {
+    await setupBase()
+    await createInstance('prod', 'app-a')
+    await createInstance('dev', 'app-b')
+    await ready(start('prod'))
+    await ready(start('dev'))
+  })
+
+  test('a second instance on the same Slack app exits with the Slack app code and the first keeps running', async () => {
+    await setupBase()
+    await createInstance('prod')
+    await createInstance('dev')
+    const first = start('prod')
+    await ready(first)
+    const second = start('dev')
+    expect(await second.exited).toBe(exitCodes.slackApp)
+    expect(await stderrOf(second)).toContain('app-a')
+    expect(first.killed).toBe(false)
+  })
+
+  test('an instance can be started again right after kill -9', async () => {
+    await setupBase()
+    await createInstance('prod')
+    const first = start('prod')
+    await ready(first)
+    first.kill('SIGKILL')
+    await first.exited
+    await ready(start('prod'))
+  })
+
+  test('the Slack app can be taken by another instance right after kill -9', async () => {
+    await setupBase()
+    await createInstance('prod')
+    await createInstance('dev')
+    const first = start('prod')
+    await ready(first)
+    first.kill('SIGKILL')
+    await first.exited
+    await ready(start('dev'))
+  })
+
+  test('another process can read and write the instance DB while the host holds it', async () => {
+    await setupBase()
+    await createInstance('dev')
+    await ready(start('dev'))
+    const reader = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    expect(
+      reader.query("select count(*) as n from sqlite_master where name = 'sessions'").get(),
+    ).toEqual({ n: 1 })
+    reader.close()
+    expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'])).code).toBe(0)
+    expect((await h.run(['instance', 'show', 'dev'])).out).toContain('model: sonnet')
+    expect((await h.run(['instance', 'list'])).out).toBe('dev\trunning')
+  })
+})

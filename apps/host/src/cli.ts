@@ -1,5 +1,3 @@
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { assignCredential, connectSlack, updateAgent } from '@kurumi/instance/store'
@@ -25,6 +23,7 @@ import {
   removeInstance,
   withInstanceDb,
 } from './instances.ts'
+import { kurumiHome } from './paths.ts'
 import { createAppUrl } from './slack-app.ts'
 
 export type CliDeps = {
@@ -281,7 +280,7 @@ const readValues = async (questions: readonly string[]) => {
 if (import.meta.main) {
   process.exit(
     await runCli(process.argv.slice(2), {
-      home: process.env.KURUMI_HOME ?? join(homedir(), '.kurumi'),
+      home: kurumiHome(),
       keychain: bunKeychain,
       slackApiBase: defaultApiBase,
       readValues,

@@ -16,12 +16,9 @@ import { nameRule } from './credentials/ops.ts'
 import { UserError } from './credentials/values.ts'
 import { dbLayer } from './db.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
+import { agentDir, hostLockPath, instanceDbPath, instanceDir } from './paths.ts'
 
 export const defaultAgent = 'kurumi'
-
-export const instanceDir = (home: string, name: string) => join(home, 'instances', name)
-const agentDir = (home: string, instance: string, agent: string) =>
-  join(instanceDir(home, instance), 'agents', agent)
 
 export const existingInstance = (home: string, name: string) => {
   if (!existsSync(instanceDir(home, name))) throw new UserError(`no instance named ${name}`)
@@ -31,14 +28,11 @@ export const withInstanceDb = <A, E>(
   home: string,
   name: string,
   effect: Effect.Effect<A, E, InstanceDb>,
-) =>
-  Effect.runPromise(
-    effect.pipe(Effect.provide(dbLayer(join(instanceDir(home, name), 'kurumi.db')))),
-  )
+) => Effect.runPromise(effect.pipe(Effect.provide(dbLayer(instanceDbPath(home, name)))))
 
 /** host.lock が取れれば止まっている。取れなければ動いている。 */
 export const isRunning = (home: string, name: string) => {
-  const fd = tryLock(join(instanceDir(home, name), 'host.lock'))
+  const fd = tryLock(hostLockPath(home, name))
   if (fd === undefined) return true
   release(fd)
   return false
@@ -97,7 +91,7 @@ export const createInstance = async (home: string, name: string, from?: string) 
 
 export const removeInstance = (home: string, name: string) => {
   existingInstance(home, name)
-  const fd = tryLock(join(instanceDir(home, name), 'host.lock'))
+  const fd = tryLock(hostLockPath(home, name))
   if (fd === undefined) throw new UserError(`instance ${name} is running`)
   try {
     rmSync(instanceDir(home, name), { recursive: true, force: true })
