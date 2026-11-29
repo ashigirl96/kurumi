@@ -121,22 +121,37 @@ export const ensureRelease = async (
   return build(system, places, source, commit)
 }
 
-export const currentCommit = (places: Places) => {
+const targetOf = (link: string) => {
   try {
-    const name = basename(readlinkSync(places.current))
-    return /^[0-9a-f]{40}$/.test(name) ? name : undefined
+    return readlinkSync(link)
   } catch {
     return undefined
   }
 }
 
+const commitOf = (link: string) => {
+  const name = basename(targetOf(link) ?? '')
+  return /^[0-9a-f]{40}$/.test(name) ? name : undefined
+}
+
+export const currentCommit = (places: Places) => commitOf(places.current)
+
+export const previousCommit = (places: Places) => commitOf(places.previous)
+
 // rename(2) は symlink 自体を置き換える。シェルの `mv -h` が呼ぶのと同じ呼び出し。
-export const switchCurrent = (places: Places, target: string) => {
-  const temp = `${places.current}.new`
-  mkdirSync(dirname(places.current), { recursive: true })
+const replaceLink = (link: string, target: string) => {
+  const temp = `${link}.new`
+  mkdirSync(dirname(link), { recursive: true })
   rmSync(temp, { force: true })
   symlinkSync(target, temp)
-  renameSync(temp, places.current)
+  renameSync(temp, link)
+}
+
+/** 切り替える前の行き先を `previous` に残す。同じ所への切り替えでは残さない。 */
+export const switchCurrent = (places: Places, target: string) => {
+  const old = targetOf(places.current)
+  if (old !== undefined && old !== target) replaceLink(places.previous, old)
+  replaceLink(places.current, target)
 }
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`

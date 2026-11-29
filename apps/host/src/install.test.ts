@@ -418,6 +418,36 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(readdirSync(join(h.home, 'images')).toSorted()).toEqual([old[0]!, commit].toSorted())
   })
 
+  test('a rerun after current was switched still names and keeps the release before it', async () => {
+    await setup()
+    utimesSync(join(h.places.releases, previous), 1000, 1000)
+    for (const [i, name] of ['1', '2'].map((c) => c.repeat(40)).entries()) {
+      mkdirSync(join(h.places.releases, name))
+      utimesSync(join(h.places.releases, name), 2000 + i, 2000 + i)
+    }
+    behavior.connects = (instance) => instance === 'prod'
+    expect((await install()).code).toBe(1)
+    behavior.connects = () => true
+    expect((await install()).code).toBe(0)
+    expect(backups().toSorted().at(-1)).toMatch(new RegExp(`-${previous}-to-${commit}$`))
+    expect(readdirSync(h.places.releases)).toContain(previous)
+  })
+
+  test('reruns keep every backup made for the current or the previous release', async () => {
+    await setup()
+    const unrelated = `19600101T000000Z-none-to-${'1'.repeat(40)}`
+    const forPrevious = `19600102T000000Z-none-to-${previous}`
+    mkdirSync(join(h.home, 'backups', unrelated), { recursive: true })
+    mkdirSync(join(h.home, 'backups', forPrevious))
+    for (let i = 0; i < 4; i++) {
+      h.clock.ms += 1000
+      expect((await install()).code).toBe(0)
+    }
+    expect(backups()).toContain(forPrevious)
+    expect(backups()).not.toContain(unrelated)
+    expect(backups().filter((b) => b.endsWith(`-to-${commit}`))).toHaveLength(4)
+  })
+
   test('refuses to run from another release or from a worktree', async () => {
     await setup()
     const other = await h.run(['__install', 'd'.repeat(40)], [], {

@@ -32,6 +32,7 @@ import { imageRecordPath, instanceDbPath, instanceNames } from './paths.ts'
 import {
   type InstallFlags,
   currentCommit,
+  previousCommit,
   pruneReleases,
   switchCurrent,
   writeWrapper,
@@ -291,7 +292,8 @@ const installLocked = async (
 ) => {
   const { system, places, homePath, out } = deps
   const progress: Step[] = []
-  const previous = currentCommit(places)
+  const before = currentCommit(places)
+  const previous = before === commit ? previousCommit(places) : before
   let applied: Awaited<ReturnType<typeof applyUnderLock>>
   try {
     applied = await applyUnderLock(deps, commit, flags, progress, previous)
@@ -318,8 +320,9 @@ const installLocked = async (
   if (!(await restartHosts(deps, managed, backup, previous))) return 1
   for (const name of managed) out(`connected ${name}`)
 
-  const removed = pruneReleases(places, [commit, ...(previous ? [previous] : [])])
-  const oldBackups = pruneBackups(homePath)
+  const kept = [commit, ...(previous ? [previous] : [])]
+  const removed = pruneReleases(places, kept)
+  const oldBackups = pruneBackups(homePath, kept)
   if (removed.length + oldBackups.length > 0)
     out(`removed ${removed.length} old releases and ${oldBackups.length} old backups`)
   return 0

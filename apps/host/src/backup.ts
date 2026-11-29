@@ -57,10 +57,16 @@ export const restoreDatabases = (home: string, backup: string) => {
   }
 }
 
-/** 名前の先頭が UTC の時刻なので、名前の順が新しい順になる。 */
-export const pruneBackups = (home: string, keep = 3) => {
+const targetOf = (name: string) => /-to-([0-9a-f]{40})(-\d+)?$/.exec(name)?.[1]
+
+/** 新しい `keep` 個と、`targets` へ入れる前の backup を残す。名前の先頭が UTC の時刻なので、名前の順が新しい順になる。 */
+export const pruneBackups = (home: string, targets: readonly string[], keep = 3) => {
   if (!existsSync(backupsOf(home))) return []
-  const removed = readdirSync(backupsOf(home)).toSorted().toReversed().slice(keep)
+  const removed = readdirSync(backupsOf(home))
+    .toSorted()
+    .toReversed()
+    .slice(keep)
+    .filter((name) => !targets.includes(targetOf(name) ?? ''))
   for (const name of removed) rmSync(join(backupsOf(home), name), { recursive: true, force: true })
   return removed
 }

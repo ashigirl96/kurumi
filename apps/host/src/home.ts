@@ -26,6 +26,7 @@ export type Places = {
   readonly productionHome: string
   readonly releases: string
   readonly current: string
+  readonly previous: string
   readonly wrapper: string
   readonly launchAgents: string
   readonly locks: string
@@ -38,6 +39,7 @@ export const placesOf = (userHome: string): Places => {
     productionHome: join(userHome, '.kurumi'),
     releases: join(share, 'releases'),
     current: join(share, 'current'),
+    previous: join(share, 'previous'),
     wrapper: join(userHome, '.local/bin/kurumi'),
     launchAgents: join(userHome, 'Library/LaunchAgents'),
     locks: join(share, 'locks'),
