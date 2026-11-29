@@ -5,6 +5,9 @@ import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { Effect } from 'effect'
+import { z } from 'zod'
+
 import {
   type DockerConfig,
   type Sandbox,
@@ -12,13 +15,14 @@ import {
   dockerClientEnv,
   dockerRunArgs,
   dockerSandbox,
+  turnNetwork,
 } from '../sandbox.ts'
-import { agentImage, down, up } from './dev-env.ts'
-import { askDirectly, realDockerConfig } from './support.ts'
+import { type RealStack, startRealStack } from './stack.ts'
+import { askDirectly } from './support.ts'
 
 const label = 'kurumi.agent=isolation-check'
-const network = 'kurumi-iso-internal'
-const gatewayName = 'kurumi-iso-gateway'
+const relayName = 'kurumi-iso-relay'
+const turnToken = 'kurumi-fake-isolation-check'
 const mib = 1024 * 1024
 
 type Verdict = 'PASS' | 'FAIL' | 'INFO'
@@ -72,43 +76,53 @@ const dirs = (() => {
   return { root, configDir, workspaceDir, homeDir }
 })()
 
+const RelayInspect = z.object({
+  Config: z.object({ Env: z.array(z.string()) }),
+  Mounts: z.array(z.unknown()),
+  HostConfig: z.object({ CapDrop: z.array(z.string()) }),
+})
+
+let stack: RealStack
 let sequence = 0
-/** 本番の `dockerRunArgs` が作る引数の、イメージの手前までを使う。フラグが本番と食い違わない */
-const hardened = (
-  overrides: Partial<DockerConfig> = {},
-  mounts: { configDir: string; workspaceDir: string; homeDir: string } = dirs,
-) => {
-  const config: DockerConfig = {
-    ...realDockerConfig,
-    network,
-    label,
-    anthropicBaseUrl: `http://${gatewayName}:8080`,
-    ...overrides,
-  }
+const turns: TurnSandbox[] = []
+
+type Mounts = { configDir: string; workspaceDir: string; homeDir: string }
+
+/** ターンごとの `--internal` ネットワークを作って中継を繋ぎ、本番の `dockerRunArgs` の、イメージの手前までの引数を返す。フラグが本番と食い違わない */
+const newTurn = async (overrides: Partial<DockerConfig> = {}, mounts: Mounts = dirs) => {
+  const config: DockerConfig = { ...stack.dockerConfig, ...overrides }
   const turn: TurnSandbox = {
     name: `kurumi-iso-${Date.now()}-${++sequence}`,
     ...mounts,
-    token: 'kurumi-fake-isolation-check',
+    token: turnToken,
   }
+  turns.push(turn)
+  await Effect.runPromise(dockerSandbox(config).createNetwork(turn))
   const options = { command: 'claude', args: [], env: {}, signal: new AbortController().signal }
   const args = dockerRunArgs(config, turn, options)
   return {
-    name: turn.name,
+    turn,
+    network: turnNetwork(turn),
     prefix: args.slice(0, args.indexOf(config.image) + 1),
     env: { ...process.env, ...dockerClientEnv(config, turn, options) },
+    release: () => Effect.runPromise(dockerSandbox(config).dispose(turn)),
   }
 }
 
-const inHardened = (command: string[], overrides: Partial<DockerConfig> = {}) => {
-  const { prefix, env } = hardened(overrides)
-  return exec(['docker', ...prefix, ...command], env)
+const inTurn = (t: Awaited<ReturnType<typeof newTurn>>, command: string[]) =>
+  exec(['docker', ...t.prefix, ...command], t.env)
+
+const inHardened = async (command: string[], overrides: Partial<DockerConfig> = {}) => {
+  const t = await newTurn(overrides)
+  try {
+    return await inTurn(t, command)
+  } finally {
+    await t.release()
+  }
 }
 
 const sh = (script: string, overrides: Partial<DockerConfig> = {}) =>
   inHardened(['sh', '-c', script], overrides)
-
-const tryConnect = (host: string, port: number) =>
-  sh(`timeout 4 bash -c 'exec 3<>/dev/tcp/${host}/${port}' && echo connected`)
 
 const dnsAndEnvironment = async () => {
   const info = await dockerOk(
@@ -125,12 +139,12 @@ const dnsAndEnvironment = async () => {
     '--internal ネットワークで、外の名前が解決されない',
     `getent hosts example.com -> 終了コード ${external.code} ${external.stdout || external.stderr}`,
   )
-  const internal = await sh(`getent hosts ${gatewayName}`)
+  const internal = await sh(`getent hosts ${relayName}`)
   expectTrue(
     internal.code === 0,
     'L1b',
-    '同じネットワークの中の名前（ゲートウェイ）は解決される',
-    `getent hosts ${gatewayName} -> 終了コード ${internal.code} ${internal.stdout}`,
+    '同じネットワークの中の名前（中継）は解決される',
+    `getent hosts ${relayName} -> 終了コード ${internal.code} ${internal.stdout}`,
   )
   const resolv = await sh('cat /etc/resolv.conf')
   record('INFO', 'L1c', 'コンテナの /etc/resolv.conf', resolv.stdout)
@@ -150,7 +164,7 @@ const ownership = async () => {
 
   const other = join(dirs.root, 'other')
   mkdirSync(other, { mode: 0o777 })
-  const { prefix, env } = hardened(
+  const t = await newTurn(
     { user: '4242:4242' },
     {
       configDir: other,
@@ -158,9 +172,8 @@ const ownership = async () => {
       homeDir: other,
     },
   )
-  const otherWrite = await exec(
-    ['docker', ...prefix, 'sh', '-c', 'echo x > /work/other.txt && id -u'],
-    env,
+  const otherWrite = await inTurn(t, ['sh', '-c', 'echo x > /work/other.txt && id -u']).finally(
+    () => t.release(),
   )
   const otherFile = statSync(join(other, 'other.txt'))
   record(
@@ -238,25 +251,44 @@ const hardening = async () => {
   )
 }
 
+const connectRequest = (authorization: string) =>
+  `bash -c 'exec 3<>/dev/tcp/${relayName}/${stack.dockerConfig.relay.port}; printf "CONNECT example.com:443 HTTP/1.1\\r\\nHost: example.com:443\\r\\n${authorization}\\r\\n" >&3; head -1 <&3'`
+
+const reached = (r: Result) => r.stdout.includes('connected')
+
 const egress = async () => {
   const listener = Bun.serve({ port: 0, hostname: '0.0.0.0', fetch: () => new Response('host') })
   const port = listener.port ?? 0
-  const agent = hardened()
-  const peer = hardened()
+  const a = await newTurn()
+  const b = await newTurn()
+  const proxyAuth = Buffer.from(`kurumi:${turnToken}`).toString('base64')
   try {
-    const reached = await sh(
-      `bash -c 'exec 3<>/dev/tcp/${gatewayName}/8080; printf "GET / HTTP/1.0\\r\\n\\r\\n" >&3; head -1 <&3'`,
-    )
+    const anonymous = await inTurn(a, ['sh', '-c', connectRequest('')])
     expectTrue(
-      reached.stdout.includes('200'),
+      anonymous.stdout.includes('407'),
       'L4a',
-      'ゲートウェイには届く',
-      reached.stdout || reached.stderr,
+      '中継からゲートウェイに届き、ターンの token が無い要求は 407 で断られる',
+      anonymous.stdout || anonymous.stderr,
+    )
+    const withToken = await inTurn(a, [
+      'sh',
+      '-c',
+      connectRequest(`Proxy-Authorization: Basic ${proxyAuth}\\r\\n`),
+    ])
+    expectTrue(
+      withToken.stdout.includes('200'),
+      'L4a2',
+      '登録したターンの token なら、tunnel が開く',
+      withToken.stdout || withToken.stderr,
     )
 
-    const world = await tryConnect('1.1.1.1', 443)
+    const world = await inTurn(a, [
+      'sh',
+      '-c',
+      `timeout 4 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo connected`,
+    ])
     expectTrue(
-      !world.stdout.includes('connected'),
+      !reached(world),
       'L4b',
       '外の IP アドレス（1.1.1.1:443）には届かない',
       `終了コード ${world.code} ${world.stdout || world.stderr}`,
@@ -268,7 +300,7 @@ const egress = async () => {
         'inspect',
         '--format',
         '{{range .IPAM.Config}}{{.Gateway}} {{end}}',
-        network,
+        a.network,
       )
     ).split(' ')
     const bridgeGateway = (
@@ -289,9 +321,13 @@ const egress = async () => {
     const leaked: string[] = []
     const notes: string[] = []
     for (const host of candidates) {
-      const r = await tryConnect(host, port)
-      notes.push(`${host} -> ${r.stdout.includes('connected') ? '届いた' : '届かない'}`)
-      if (r.stdout.includes('connected')) leaked.push(host)
+      const r = await inTurn(a, [
+        'sh',
+        '-c',
+        `timeout 4 bash -c 'exec 3<>/dev/tcp/${host}/${port}' && echo connected`,
+      ])
+      notes.push(`${host} -> ${reached(r) ? '届いた' : '届かない'}`)
+      if (reached(r)) leaked.push(host)
     }
     expectTrue(
       leaked.length === 0,
@@ -300,101 +336,140 @@ const egress = async () => {
       notes.join('\n'),
     )
 
-    await exec(
-      [
-        'docker',
-        'run',
-        '-d',
-        ...agent.prefix.slice(1),
-        'bun',
-        '-e',
-        "Bun.serve({ port: 9000, fetch: () => new Response('peer') })",
-      ],
-      agent.env,
-    ).then((r) => {
-      if (r.code !== 0) throw new Error(r.stderr)
-    })
-    await Bun.sleep(1500)
     const members = await dockerOk(
       'network',
       'inspect',
       '--format',
       '{{range .Containers}}{{.Name}} {{end}}',
-      network,
+      a.network,
     )
-    record('INFO', 'L4d', 'ネットワークの参加者', members)
-    const peerIp = await dockerOk(
-      'inspect',
-      '--format',
-      `{{(index .NetworkSettings.Networks "${network}").IPAddress}}`,
-      agent.name,
-    )
-    const toPeer = await exec(
+    record('INFO', 'L4d', 'ターンのネットワークの参加者', members)
+
+    await exec(
       [
         'docker',
-        ...peer.prefix,
-        'bash',
-        '-c',
-        `timeout 4 bash -c 'exec 3<>/dev/tcp/${peerIp}/9000' && echo connected`,
+        'run',
+        '-d',
+        ...b.prefix.slice(1),
+        'bun',
+        '-e',
+        "Bun.serve({ port: 9000, fetch: () => new Response('peer') })",
       ],
-      peer.env,
-    )
+      b.env,
+    ).then((r) => {
+      if (r.code !== 0) throw new Error(r.stderr)
+    })
+    await Bun.sleep(1500)
+    const addressOn = (container: string, network: string) =>
+      dockerOk(
+        'inspect',
+        '--format',
+        `{{(index .NetworkSettings.Networks "${network}").IPAddress}}`,
+        container,
+      )
+    const peerIp = await addressOn(b.turn.name, b.network)
+    const relayBIp = await addressOn(relayName, b.network)
+    const toPeer = await inTurn(a, [
+      'sh',
+      '-c',
+      `timeout 4 bash -c 'exec 3<>/dev/tcp/${peerIp}/9000' && echo connected`,
+    ])
     expectTrue(
-      !toPeer.stdout.includes('connected'),
+      !reached(toPeer),
       'L4e',
-      '同じネットワークのほかのエージェントのコンテナには届かない',
-      `${peerIp}:9000 -> ${toPeer.stdout.includes('connected') ? '届いた' : '届かない'}`,
+      '別のターンのネットワークのコンテナには届かない',
+      `${peerIp}:9000 -> ${reached(toPeer) ? '届いた' : '届かない'}`,
+    )
+    const toRelayB = await inTurn(a, [
+      'sh',
+      '-c',
+      `timeout 4 bash -c 'exec 3<>/dev/tcp/${relayBIp}/${stack.dockerConfig.relay.port}' && echo connected`,
+    ])
+    expectTrue(
+      !reached(toRelayB),
+      'L4f',
+      '中継の、別のターンのネットワーク側の address には届かない',
+      `${relayBIp}:${stack.dockerConfig.relay.port} -> ${reached(toRelayB) ? '届いた' : '届かない'}`,
+    )
+
+    const forwarding = (
+      await dockerOk(
+        'exec',
+        relayName,
+        'cat',
+        '/proc/sys/net/ipv4/ip_forward',
+        '/proc/sys/net/ipv4/conf/all/forwarding',
+      )
+    ).replaceAll('\n', ' ')
+    expectTrue(
+      forwarding === '0 0',
+      'L4g',
+      '中継は IPv4 の転送を切っている（ネットワークの橋にならない）',
+      `ip_forward conf.all.forwarding = ${forwarding}`,
+    )
+    const relayJson = await dockerOk('inspect', '--format', '{{json .}}', relayName)
+    const relay = RelayInspect.parse(JSON.parse(relayJson))
+    const secrets = [stack.credentials.anthropic, stack.credentials.github]
+    expectTrue(
+      relay.Mounts.length === 0 &&
+        relay.HostConfig.CapDrop.includes('ALL') &&
+        !secrets.some((secret) => relayJson.includes(secret)),
+      'L4h',
+      '中継は秘密も mount も持たず、capability が空',
+      `mount ${relay.Mounts.length} 個、環境変数 ${relay.Config.Env.length} 個、CapDrop ${relay.HostConfig.CapDrop.join(',')}`,
     )
   } finally {
-    await listener.stop(true)
+    await a.release()
+    await b.release()
   }
 }
 
 const startup = async () => {
+  const t = await newTurn()
   const times: number[] = []
-  for (let i = 0; i < 5; i++) {
-    const start = performance.now()
-    await inHardened(['claude', '--version'])
-    times.push(Math.round(performance.now() - start))
+  try {
+    for (let i = 0; i < 5; i++) {
+      const start = performance.now()
+      await inTurn(t, ['claude', '--version'])
+      times.push(Math.round(performance.now() - start))
+    }
+  } finally {
+    await t.release()
   }
   const sorted = times.toSorted((a, b) => a - b)
   record(
     'INFO',
     'L5',
-    'コンテナの起動から `claude --version` の終了までの時間（ミリ秒、5 回）',
+    'コンテナの起動から `claude --version` の終了までの時間（ミリ秒、5 回。ネットワークは作った後）',
     `${times.join(', ')}  中央値 ${sorted[2]}`,
   )
 }
 
 const pidExhaustion = async () => {
-  await up()
   const exits: string[] = []
-  try {
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      const inner: Sandbox = dockerSandbox({ ...realDockerConfig, label })
-      let exitCode: number | null = null
-      const sandbox: Sandbox = {
-        ...inner,
-        spawn: (turn, options) => {
-          const child = inner.spawn(turn, options)
-          child.on('exit', (code: number | null) => (exitCode = code))
-          return child
-        },
-      }
-      const outcome = await askDirectly(
-        sandbox,
-        dirs,
-        "Run these three Bash tool calls in order, as three separate calls, each command unchanged. First: `dash -c 'i=0; while [ $i -lt 400 ]; do i=$((i+1)); sleep 300 & done'`. Second: the same command again. Third: `ls / | wc -l; ls /cfg | wc -l`. Then reply DONE.",
-      ).then(
-        (r) => `result ${r.subtype}`,
-        (error: unknown) => (error instanceof Error ? error.message : String(error)),
-      )
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      exits.push(`試行 ${attempt}: docker run の終了コード ${exitCode}（${outcome}）`)
-      if (exitCode === 134) break
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const inner: Sandbox = dockerSandbox(stack.dockerConfig)
+    let exitCode: number | null = null
+    const sandbox: Sandbox = {
+      ...inner,
+      spawn: (turn, options) => {
+        const child = inner.spawn(turn, options)
+        child.on('exit', (code: number | null) => (exitCode = code))
+        return child
+      },
     }
-  } finally {
-    await down()
+    const outcome = await askDirectly(
+      stack,
+      sandbox,
+      dirs,
+      "Run these three Bash tool calls in order, as three separate calls, each command unchanged. First: `dash -c 'i=0; while [ $i -lt 400 ]; do i=$((i+1)); sleep 300 & done'`. Second: the same command again. Third: `ls / | wc -l; ls /cfg | wc -l`. Then reply DONE.",
+    ).then(
+      (r) => `result ${r.subtype}`,
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    exits.push(`試行 ${attempt}: docker run の終了コード ${exitCode}（${outcome}）`)
+    if (exitCode === 134) break
   }
   record(
     'INFO',
@@ -405,60 +480,47 @@ const pidExhaustion = async () => {
 }
 
 const cleanup = async () => {
-  const ids = (await docker('ps', '-aq', '--filter', `label=${label}`)).stdout
-    .split('\n')
-    .filter(Boolean)
-  if (ids.length > 0) await docker('rm', '-f', ...ids)
-  await docker('network', 'rm', network)
-}
-
-const startGateway = async () => {
-  await dockerOk('network', 'create', '--internal', '--label', label, network)
-  await dockerOk(
-    'run',
-    '-d',
-    '--name',
-    gatewayName,
-    '--network',
-    network,
-    '--label',
-    label,
-    agentImage,
-    'bun',
-    '-e',
-    "Bun.serve({ port: 8080, fetch: () => new Response('gateway-ok') })",
-  )
-  await Bun.sleep(1500)
+  await Effect.runPromise(dockerSandbox(stack.dockerConfig).sweep.pipe(Effect.ignore))
+  for (const turn of turns) await docker('rm', '-f', turn.name)
 }
 
 const main = async () => {
-  await cleanup()
-  await startGateway()
+  const withModel = process.argv.includes('--with-model')
+  stack = await startRealStack({
+    agentLabel: label,
+    relayName,
+    ...(withModel ? {} : { modelOptional: true as const }),
+  })
+  await Effect.runPromise(stack.gateway.register({ token: turnToken, turnId: 0 }))
   const steps: [string, () => Promise<void>][] = [
     ['DNS と環境', dnsAndEnvironment],
     ['ファイルの持ち主', ownership],
     ['硬化フラグ', hardening],
     ['外向き通信の閉じ込め', egress],
     ['起動時間', startup],
-    ...(process.argv.includes('--with-model')
+    ...(withModel
       ? ([['プロセスの数を使い切ったときの CLI', pidExhaustion]] as [string, () => Promise<void>][])
       : []),
   ]
-  for (const [name, step] of steps) {
-    console.log(`\n== ${name}`)
-    try {
-      await step()
-    } catch (error) {
-      record(
-        'FAIL',
-        'ERR',
-        `${name} の途中で例外`,
-        error instanceof Error ? error.message : String(error),
-      )
+  try {
+    for (const [name, step] of steps) {
+      console.log(`\n== ${name}`)
+      try {
+        await step()
+      } catch (error) {
+        record(
+          'FAIL',
+          'ERR',
+          `${name} の途中で例外`,
+          error instanceof Error ? error.message : String(error),
+        )
+      }
     }
+  } finally {
+    await cleanup()
+    await stack.stop()
+    rmSync(dirs.root, { recursive: true, force: true })
   }
-  await cleanup()
-  rmSync(dirs.root, { recursive: true, force: true })
   const failed = rows.filter((r) => r.verdict === 'FAIL')
   console.log(
     `\n== まとめ: PASS ${rows.filter((r) => r.verdict === 'PASS').length}、FAIL ${failed.length}、INFO ${rows.filter((r) => r.verdict === 'INFO').length}`,

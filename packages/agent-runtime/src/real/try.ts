@@ -11,10 +11,9 @@ import { SqlClient } from 'effect/sql'
 import { type ApprovalRequest, type OutboundToDeliver, Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
 import { sqliteDbLayer } from '../testing/db.ts'
-import { agentImage, down, up } from './dev-env.ts'
-import { realDockerConfig } from './support.ts'
+import { agentImage, startRealStack } from './stack.ts'
 
-const usage = `usage: CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]`
+const usage = `usage: CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> [GITHUB_REAL_PAT=<PAT>] bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]`
 
 const args = process.argv.slice(2)
 const option = (name: string) => {
@@ -35,9 +34,11 @@ if (!execFileSync('docker', ['images', '-q', agentImage]).toString().trim()) {
   process.exit(1)
 }
 
-await up()
-// 本物のトークンは中継だけが持つ。このプロセスと子のコンテナには残さない。
-delete process.env['CLAUDE_REAL_TOKEN']
+// 本物の資格情報はゲートウェイだけが持つ。stack が環境から消すので、子のコンテナには残らない。
+const stack = await startRealStack({
+  agentLabel: 'kurumi.agent=try',
+  relayName: 'kurumi-try-relay',
+})
 
 const stateDir = process.env['KURUMI_TRY_DIR'] ?? join(homedir(), '.kurumi', 'try')
 mkdirSync(stateDir, { recursive: true })
@@ -145,9 +146,9 @@ const program = Effect.gen(function* () {
 const config = {
   dataDir: join(stateDir, 'data'),
   agent: 'try',
-  sandbox: dockerSandbox({ ...realDockerConfig, label: 'kurumi.agent=try' }),
+  sandbox: dockerSandbox(stack.dockerConfig),
   channels: { [channel]: deliver },
-  credentialGateway: { register: () => Effect.void, revoke: () => Effect.void },
+  credentialGateway: stack.gateway,
   onApprovalRequest: (request: ApprovalRequest) =>
     Effect.sync(() => {
       pendingApprovals.push(request)
@@ -171,5 +172,5 @@ try {
   )
 } finally {
   rl.close()
-  await down()
+  await stack.stop()
 }
