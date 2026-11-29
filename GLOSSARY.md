@@ -54,11 +54,19 @@ _Avoid_: messages_out、reply、output
 _Avoid_: proxy、vault、OneCLI
 
 **Credential（資格情報）**:
-Kurumi が外のサービスに自分を証明するための 1 つ以上の値と、その名前と種類のひと組。種類は、モデルのトークン、GitHub のトークン、Slack の app（app-level のトークンと bot のトークンの組）のいずれか。利用者に 1 つの台帳で管理し、どの Instance からも使える。
+Kurumi が外のサービスに自分を証明するための 1 つ以上の値と、その名前と種類のひと組。種類は、モデルのトークン、GitHub のトークン、Slack の app（app-level のトークンと bot のトークンの組）のいずれか。Kurumi Home ごとの 1 つの台帳で管理し、同じ Kurumi Home のどの Instance からも使える。
 _Avoid_: secret、token、key
 
 ## 運用
 
+**Kurumi Home（Kurumi ホーム）**:
+1 つの台帳と、そこに属する Instance 群を持つ置き場所。本番の Release か 1 つの worktree の、どちらか 1 つのコードの系統だけが扱う。
+_Avoid_: data dir、environment、profile
+
+**Release（リリース）**:
+main の 1 つの commit から作った、書き換えないコード・依存・Bun のひと組。本番の CLI と Host は、いつも同じ Release で動く。
+_Avoid_: deploy、build、version、app worktree
+
 **Instance（インスタンス）**:
-自分の置き場所を持ち、1 つの Kurumi のホストとして動くもの。本番も開発も同じ扱いで、別々の Instance なら同時にいくつも動かせる。同じ Instance は同時に 1 つしか動かない。チャンネルとの接続と会話の記録を持ち、その中で Agent が依頼を処理する。
+1 つの Kurumi Home に属し、自分の置き場所を持ち、1 つの Kurumi のホストとして動くもの。本番も開発も同じ扱いで、別々の Instance なら同時にいくつも動かせる。同じ Instance は同時に 1 つしか動かない。チャンネルとの接続と会話の記録を持ち、その中で Agent が依頼を処理する。
 _Avoid_: environment、home、deployment
