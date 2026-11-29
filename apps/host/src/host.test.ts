@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { harness, tokens } from './cli-harness.ts'
@@ -53,14 +53,19 @@ const createInstance = async (name: string, app = 'app-a') => {
   await h.run(['slack', 'connect', name, '--app', app, '--user', 'U1'])
 }
 
-const start = (instance: string, options: { timeoutMs?: number; hang?: boolean } = {}) => {
-  const file = join(h.home, 'keychain.json')
+const hostConfig = () => ({ origin: h.origin, places: h.places, homePath: h.home })
+
+const start = (
+  instance: string,
+  options: { timeoutMs?: number; hang?: boolean; config?: object } = {},
+) => {
+  const file = join(h.dir, 'keychain.json')
   writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
   const child = Bun.spawn(
     [
       'bun',
       fixture,
-      h.home,
+      JSON.stringify(options.config ?? hostConfig()),
       instance,
       file,
       String(options.timeoutMs ?? 5000),
@@ -92,6 +97,30 @@ describe.skipIf(!lockSupported)('host startup', () => {
     db.run("insert into agents (name) values ('second')")
     db.close()
     expect(await start('two').exited).toBe(exitCodes.config)
+  })
+
+  test('a home the host may not open exits with the config code and is never created', async () => {
+    const stray = join(h.dir, 'stray')
+    mkdirSync(stray)
+    writeFileSync(join(stray, 'credentials.json'), '{}')
+    await h.run(['instance', 'create', 'dev'])
+    const config = (origin: object, homePath: string) => ({ origin, places: h.places, homePath })
+    const cases = [
+      config(h.origin, join(h.dir, 'missing')),
+      config(h.origin, join(h.dir, 'empty-dir')),
+      config(h.otherWorktree(), h.home),
+      config(h.releaseOrigin(), h.home),
+      config(h.origin, stray),
+      config(h.origin, h.places.productionHome),
+    ]
+    mkdirSync(join(h.dir, 'empty-dir'))
+    for (const c of cases) {
+      const child = start('dev', { config: c })
+      expect(await child.exited).toBe(exitCodes.config)
+    }
+    for (const path of ['missing', 'empty-dir', 'stray'])
+      expect(existsSync(join(h.dir, path, 'home.json'))).toBe(false)
+    expect(existsSync(h.places.productionHome)).toBe(false)
   })
 
   test('a name that breaks the rule exits with the config code', async () => {

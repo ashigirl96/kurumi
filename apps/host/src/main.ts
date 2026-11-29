@@ -13,7 +13,8 @@ import { Cause, Effect, Exit, Fiber } from 'effect'
 import { bunKeychain } from './credentials/keychain.ts'
 import { dbLayer } from './db.ts'
 import { exitOnFailure, failure } from './exit-codes.ts'
-import { agentDir, instanceDbPath, kurumiHome } from './paths.ts'
+import { detectEntry, homePathOf } from './home.ts'
+import { agentDir, instanceDbPath } from './paths.ts'
 import { preflight } from './preflight.ts'
 import { startupHead } from './startup.ts'
 
@@ -23,7 +24,8 @@ if (instance === undefined) {
   process.exit(2)
 }
 
-const home = kurumiHome()
+const { origin, places, homeOverride } = detectEntry()
+const homePath = homePathOf(origin, places, homeOverride)
 const relayName = `kurumi-relay-${instance}`
 const relayPort = 3128
 
@@ -31,7 +33,13 @@ const logLine = (entry: object) =>
   console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
 
 const program = Effect.gen(function* () {
-  const { settings, values, dir } = yield* startupHead({ home, instance, keychain: bunKeychain })
+  const { settings, values, dir, home } = yield* startupHead({
+    origin,
+    places,
+    homePath,
+    instance,
+    keychain: bunKeychain,
+  })
   const caDir = join(dir, 'ca')
   yield* preflight(caDir)
 
@@ -58,7 +66,7 @@ const program = Effect.gen(function* () {
   )
 
   const runtimeLayer = Runtime.layer({
-    agentDir: agentDir(home, instance, settings.agent),
+    agentDir: agentDir(home.path, instance, settings.agent),
     agent: settings.agent,
     instructions: settings.instructions,
     model: settings.model,
@@ -84,7 +92,10 @@ const program = Effect.gen(function* () {
       log: logLine,
     })
     yield* Effect.never
-  }).pipe(Effect.provide(runtimeLayer), Effect.provide(dbLayer(instanceDbPath(home, instance))))
+  }).pipe(
+    Effect.provide(runtimeLayer),
+    Effect.provide(dbLayer(instanceDbPath(home.path, instance))),
+  )
 }).pipe(Effect.scoped)
 
 // Effect.never は event loop を握らないので、timer で process を生かす。

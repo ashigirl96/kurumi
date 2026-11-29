@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -6,6 +6,7 @@ import { fakeSlack } from '@kurumi/slack-channel/testing'
 
 import { type CliDeps, runCli } from './cli.ts'
 import { type Keychain, memoryKeychain } from './credentials/keychain.ts'
+import { type Origin, placesOf } from './home.ts'
 
 export const tokens = {
   model: 'sk-ant-oat01-model',
@@ -27,8 +28,14 @@ export const failingOn = (keychain: Keychain, method: keyof Keychain, nth = 1): 
   }
 }
 
+export const fakeWorktree = '00000000-0000-4000-8000-000000000001'
+
 export const harness = () => {
-  const home = mkdtempSync(join(tmpdir(), 'kurumi-cli-'))
+  const dir = mkdtempSync(join(tmpdir(), 'kurumi-cli-'))
+  const home = join(dir, 'home')
+  mkdirSync(home)
+  const places = placesOf(join(dir, 'user'))
+  const origin: Origin = { kind: 'worktree', root: join(dir, 'code'), worktree: fakeWorktree }
   const keychain = memoryKeychain()
   const slack = fakeSlack()
   const opened: string[] = []
@@ -40,7 +47,9 @@ export const harness = () => {
     const out: string[] = []
     const err: string[] = []
     const code = await runCli(argv, {
-      home,
+      origin,
+      places,
+      homeOverride: home,
       keychain,
       slackApiBase: slack.apiBase,
       readValues: async () => [...values],
@@ -51,15 +60,30 @@ export const harness = () => {
     })
     return { code, out: out.join('\n'), err: err.join('\n') }
   }
+  const releaseOrigin = (): Origin => ({
+    kind: 'release',
+    root: join(dir, 'release'),
+    commit: 'a'.repeat(40),
+  })
+  const otherWorktree = (): Origin => ({
+    kind: 'worktree',
+    root: join(dir, 'other'),
+    worktree: '00000000-0000-4000-8000-000000000002',
+  })
   return {
+    dir,
+    releaseOrigin,
+    otherWorktree,
     home,
+    origin,
+    places,
     keychain,
     slack,
     opened,
     run,
     cleanup: () => {
       slack.stop()
-      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
     },
   }
 }

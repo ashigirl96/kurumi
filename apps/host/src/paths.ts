@@ -1,10 +1,7 @@
 import { existsSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { nameRule } from './names.ts'
-
-export const kurumiHome = () => process.env.KURUMI_HOME ?? join(homedir(), '.kurumi')
 
 export const instanceDir = (home: string, instance: string) => join(home, 'instances', instance)
 

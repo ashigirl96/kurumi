@@ -9,7 +9,8 @@ import { instanceDbPath } from '../paths.ts'
 import { startupHead } from '../startup.ts'
 
 // 起動の前半を本物のまま呼び、鍵束だけをファイルから作ったメモリ上のものに替える。
-const [home = '', instance = '', keychainFile = '', timeoutMs = '', mode] = process.argv.slice(2)
+const [config = '', instance = '', keychainFile = '', timeoutMs = '', mode] = process.argv.slice(2)
+const { origin, places, homePath } = JSON.parse(config)
 const entries: Record<string, string> = JSON.parse(readFileSync(keychainFile, 'utf8'))
 const never = () => Promise.reject(new Error('fixture keychains are read only'))
 const keychain: Keychain = {
@@ -22,10 +23,17 @@ const keychain: Keychain = {
 setInterval(() => Bun.gc(true), 50)
 
 const program = Effect.gen(function* () {
-  yield* startupHead({ home, instance, keychain, keychainTimeoutMs: Number(timeoutMs) })
+  const { home } = yield* startupHead({
+    origin,
+    places,
+    homePath,
+    instance,
+    keychain,
+    keychainTimeoutMs: Number(timeoutMs),
+  })
   yield* Effect.gen(function* () {
     console.log('ready')
     yield* Effect.never
-  }).pipe(Effect.provide(dbLayer(instanceDbPath(home, instance))))
+  }).pipe(Effect.provide(dbLayer(instanceDbPath(home.path, instance))))
 }).pipe(Effect.catchTags({ StartupFailure: exitOnFailure }))
 void Effect.runPromise(program)
