@@ -71,7 +71,7 @@ const program = Effect.gen(function* () {
   )
 
   const runtimeLayer = Runtime.layer({
-    dataDir: config.paths.data,
+    agentDir: join(config.paths.data, 'agents', config.agent.name),
     agent: config.agent.name,
     instructions: config.instructions,
     model: config.model,

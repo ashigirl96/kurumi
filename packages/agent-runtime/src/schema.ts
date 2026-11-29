@@ -109,9 +109,6 @@ export const sessions = sqliteTable(
     conversation: text().notNull(),
     agent: text().notNull(),
     claudeSessionId: text('claude_session_id'),
-    configDir: text('config_dir').notNull(),
-    workspaceDir: text('workspace_dir').notNull(),
-    homeDir: text('home_dir').notNull(),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [

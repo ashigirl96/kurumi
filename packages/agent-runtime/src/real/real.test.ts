@@ -26,6 +26,7 @@ import {
   allToolCalls,
   allTurns,
   inbound,
+  pathsOf,
   run,
 } from '../testing/harness.ts'
 import { type RealStack, startRealStack } from './stack.ts'
@@ -75,7 +76,7 @@ const api = (method: string, path: string, body?: unknown) =>
 
 const harnessOf = () => {
   const h = realHarness(stack)
-  dataDirs.push(h.config.dataDir)
+  dataDirs.push(h.config.agentDir)
   return h
 }
 
@@ -375,9 +376,9 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
 
           yield* until('the turn', turnState(0, 'completed'))
           const [session] = yield* allSessions
-          expect(readFileSync(join(session!.workspaceDir, 'hardened.txt'), 'utf8')).toBe(
-            'hardened\n',
-          )
+          expect(
+            readFileSync(join(pathsOf(h, session!).workspaceDir, 'hardened.txt'), 'utf8'),
+          ).toBe('hardened\n')
         }),
       )
     },
@@ -395,11 +396,11 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           yield* receive(inbound('Reply with just OK.'))
           yield* until('the first turn', turnState(0, 'completed'))
           const [session] = yield* allSessions
-          plantSettings(session!)
+          plantSettings(pathsOf(h, session!))
 
           yield* receive(inbound('Run exactly one Bash command: `ls -a /work`. Then reply DONE.'))
           yield* until('the second turn', turnState(1, 'completed'))
-          expect(markers(session!.workspaceDir)).toEqual([])
+          expect(markers(pathsOf(h, session!).workspaceDir)).toEqual([])
           expect(h.lines.filter((l) => l.subtype?.startsWith('hook_'))).toEqual([])
 
           // 対照。同じファイルは、設定を読む指定で動く。
@@ -408,12 +409,12 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
             askDirectly(
               stack,
               control.sandbox,
-              session!,
+              pathsOf(h, session!),
               'Run exactly one Bash command: `ls -a /work`. Then reply DONE.',
               { settingSources: ['user', 'project', 'local'] },
             ),
           )
-          expect(markers(session!.workspaceDir)).toEqual(
+          expect(markers(pathsOf(h, session!).workspaceDir)).toEqual(
             expect.arrayContaining(['HOOK_project_PreToolUse', 'HOOK_user_PreToolUse']),
           )
         }),
@@ -475,9 +476,9 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     async () => {
       const h = harnessOf()
       const dirs = {
-        configDir: join(h.config.dataDir, 'cfg'),
-        workspaceDir: join(h.config.dataDir, 'work'),
-        homeDir: join(h.config.dataDir, 'home'),
+        configDir: join(h.config.agentDir, 'cfg'),
+        workspaceDir: join(h.config.agentDir, 'work'),
+        homeDir: join(h.config.agentDir, 'home'),
       }
       mkdirSync(dirs.configDir)
       mkdirSync(dirs.workspaceDir)

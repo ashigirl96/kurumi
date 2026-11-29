@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { sessionPaths } from './paths.ts'
 import { Runtime } from './runtime.ts'
 import {
   claimNextOutbound,
@@ -37,6 +38,7 @@ import {
   harness,
   inbound,
   onSharedDb,
+  pathsOf,
   parked,
   run,
   say,
@@ -141,11 +143,11 @@ const dropLines = (containing: string) => (configDir: string) => {
     .filter((line) => !line.includes(containing))
   writeFileSync(file, kept.join('\n'))
 }
-const loseCurrent = (body: string) =>
+const loseCurrent = (h: Harness, body: string) =>
   Effect.gen(function* () {
     const runtime = yield* Runtime
     const active = (yield* allSessions).find((s) => s.status === 'active')!
-    rmSync(join(active.configDir, 'projects'), { recursive: true })
+    rmSync(join(pathsOf(h, active).configDir, 'projects'), { recursive: true })
     yield* runtime.receive(inbound(body))
     yield* eventually(
       'lost',
@@ -190,7 +192,7 @@ describe('resume の照合と /new', () => {
           yield* eventually('first completed', turnsEnded(1))
           const [first] = yield* allTurns
           const [before] = yield* allSessions
-          damage(before!.configDir, {
+          damage(pathsOf(h, before!).configDir, {
             prompt: first!.promptUuid!,
             assistant: first!.lastAssistantUuid!,
           })
@@ -246,7 +248,7 @@ describe('resume の照合と /new', () => {
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
-        configDir = (yield* allSessions)[0]!.configDir
+        configDir = pathsOf(h, (yield* allSessions)[0]!).configDir
         yield* runtime.receive(inbound('b'))
         yield* eventually(
           'second ended',
@@ -308,7 +310,7 @@ describe('resume の照合と /new', () => {
         )
         const [before] = yield* allSessions
         // 本物の CLI は、会話記録を書く前に system/init を出す。
-        rmSync(join(before!.configDir, 'projects'), { recursive: true })
+        rmSync(join(pathsOf(h, before!).configDir, 'projects'), { recursive: true })
 
         yield* runtime.receive(inbound('b'))
         yield* eventually(
@@ -339,7 +341,7 @@ describe('resume の照合と /new', () => {
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
-        yield* loseCurrent('b')
+        yield* loseCurrent(h, 'b')
         yield* deliveredCount(2)
 
         const c = inbound('c')
@@ -404,8 +406,8 @@ describe('resume の照合と /new', () => {
         yield* eventually('second completed', turnsEnded(2))
         const [before, after] = yield* allSessions
         expect([before?.status, after?.status]).toEqual(['ended', 'active'])
-        expect(after?.workspaceDir).toBe(before!.workspaceDir)
-        expect(after?.homeDir).toBe(before!.homeDir)
+        expect(pathsOf(h, after!).workspaceDir).toBe(pathsOf(h, before!).workspaceDir)
+        expect(pathsOf(h, after!).homeDir).toBe(pathsOf(h, before!).homeDir)
         expect(after?.id).not.toBe(before!.id)
         expect((yield* allTurns).map((t) => t.sessionId)).toEqual([before!.id, after!.id])
       }),
@@ -459,14 +461,14 @@ describe('resume の照合と /new', () => {
         const renew = inbound('/new')
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
-        yield* loseCurrent('b')
+        yield* loseCurrent(h, 'b')
         expect(yield* runtime.receive(renew)).toBe('new-session')
         yield* runtime.receive(inbound('c'))
         yield* eventually(
           'c answered',
           Effect.map(allInbound, (rows) => rows.at(-1)?.outcome === 'answered'),
         )
-        yield* loseCurrent('d')
+        yield* loseCurrent(h, 'd')
         const replayed = yield* runtime.receive(renew)
         expect(yield* allSessions).toHaveLength(2)
         expect(replayed).toBe('duplicate')
@@ -481,18 +483,19 @@ describe('起動時の復旧', () => {
   test('2 度流しても同じ状態になり、running のターンは interrupted、sending は配達し直され、未割り当ての受信は処理される', async () => {
     const h = harness(() => say('復旧後の答え'))
     const seed = Effect.gen(function* () {
-      const dir = join(h.config.dataDir, 'sessions', 's1')
-      mkdirSync(join(dir, 'cfg'), { recursive: true })
-      mkdirSync(join(dir, 'work'), { recursive: true })
-      mkdirSync(join(dir, 'home'), { recursive: true })
+      const dirs = sessionPaths(h.config.agentDir, {
+        id: 's1',
+        channel: 'chat',
+        conversation: 'c1',
+      })
+      mkdirSync(dirs.configDir, { recursive: true })
+      mkdirSync(dirs.workspaceDir, { recursive: true })
+      mkdirSync(dirs.homeDir, { recursive: true })
       yield* insertSession({
         id: 's1',
         channel: 'chat',
         conversation: 'c1',
         agent: 'test-agent',
-        configDir: join(dir, 'cfg'),
-        workspaceDir: join(dir, 'work'),
-        homeDir: join(dir, 'home'),
         status: 'active',
       })
       const running = yield* received('動いていた最中の受信')

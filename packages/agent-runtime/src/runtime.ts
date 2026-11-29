@@ -1,5 +1,4 @@
 import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
 
 import { Context, Deferred, type Duration, Effect, Layer, Semaphore } from 'effect'
 
@@ -10,6 +9,7 @@ import {
   type ToolDecision,
 } from './gate.ts'
 import { type Deliver, type OutboundToDeliver, makeOutbox } from './outbound.ts'
+import { sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
 import {
@@ -51,8 +51,8 @@ export type InboundInput = {
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'stop' | 'new-session'
 
 export type RuntimeConfig = {
-  /** `sessions/<sessionId>/cfg` と `workspaces/<agent>/<channel>/<conversation>/{work,home}` を置く */
-  readonly dataDir: string
+  /** `sessions/<sessionId>/cfg` と `workspaces/<channel>/<conversation>/{work,home}` を置く、Agent のディレクトリ */
+  readonly agentDir: string
   readonly agent: string
   /** エージェントの指示。Claude Code の既定のシステムプロンプトの後ろに足す */
   readonly instructions?: string
@@ -84,8 +84,6 @@ const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const lostPendingNotice =
   '会話の記録を読めないため、今は答えられません。/new で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
 
-const encodePathSegment = (segment: string) => encodeURIComponent(segment).replaceAll('.', '%2E')
-
 type Conversation = { readonly channel: string; readonly conversation: string }
 const keyOf = (target: Conversation) => JSON.stringify([target.channel, target.conversation])
 
@@ -110,6 +108,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     const approvals = new Map<string, Deferred.Deferred<ApprovalDecision>>()
 
     const turnDeps = {
+      agentDir: config.agentDir,
       sandbox: config.sandbox,
       credentialGateway: config.credentialGateway,
       model: config.model,
@@ -179,23 +178,13 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const newSessionRow = (channel: string, conversation: string) =>
       Effect.gen(function* () {
-        const segments = [config.agent, channel, conversation]
-        if (segments.includes('')) yield* Effect.die(new Error('empty workspace key'))
-        const id = crypto.randomUUID()
-        const conversationDir = join(
-          config.dataDir,
-          'workspaces',
-          ...segments.map(encodePathSegment),
-        )
+        if (channel === '' || conversation === '')
+          yield* Effect.die(new Error('empty workspace key'))
         return {
-          id,
+          id: crypto.randomUUID(),
           channel,
           conversation,
           agent: config.agent,
-          configDir: join(config.dataDir, 'sessions', id, 'cfg'),
-          // Session ごとに分けると /new のたびに clone し直しになり、エージェントごとにまとめると別の会話のターンが同時に書く。
-          workspaceDir: join(conversationDir, 'work'),
-          homeDir: join(conversationDir, 'home'),
           status: 'active',
         } as const
       })
@@ -209,9 +198,10 @@ const makeRuntime = (config: RuntimeConfig) =>
         }
         const found = session!
         yield* Effect.promise(async () => {
-          await mkdir(found.configDir, { recursive: true })
-          await mkdir(found.workspaceDir, { recursive: true })
-          await mkdir(found.homeDir, { recursive: true })
+          const dirs = sessionPaths(config.agentDir, found)
+          await mkdir(dirs.configDir, { recursive: true })
+          await mkdir(dirs.workspaceDir, { recursive: true })
+          await mkdir(dirs.homeDir, { recursive: true })
         })
         return found
       })

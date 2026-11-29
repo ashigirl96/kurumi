@@ -3,6 +3,7 @@ import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
 import { type GateDeps, type Policy, forbiddenTools, makeGate } from './gate.ts'
+import { sessionPaths } from './paths.ts'
 import type { Sandbox, TurnSandbox } from './sandbox.ts'
 import type { InboundMessageId, TurnId } from './schema.ts'
 import { sendMessageServer } from './send-tool.ts'
@@ -39,6 +40,7 @@ export type CredentialGatewayPort = {
 }
 
 export type TurnDeps = {
+  readonly agentDir: string
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
   readonly model?: string
@@ -323,7 +325,11 @@ const prepare = (
       )
       // CLI は利用者の発言の行が壊れた会話記録でも resume を成功扱いにして、空の会話から始める。
       const readable = yield* Effect.promise(() =>
-        transcriptHolds(session.configDir, session.claudeSessionId!, required),
+        transcriptHolds(
+          sessionPaths(deps.agentDir, session).configDir,
+          session.claudeSessionId!,
+          required,
+        ),
       )
       if (readable) resume = session.claudeSessionId
       // 完了したターンが無ければ失う文脈も無いので、会話記録が無くても新しく始める。
@@ -358,9 +364,7 @@ const executeTurn = (
 
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,
-      configDir: session.configDir,
-      workspaceDir: session.workspaceDir,
-      homeDir: session.homeDir,
+      ...sessionPaths(deps.agentDir, session),
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
     let revoked = false

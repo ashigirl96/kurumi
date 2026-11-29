@@ -18,7 +18,7 @@ const stack = await startRealStack({
 })
 
 const runtime = Runtime.layer({
-  dataDir,
+  agentDir: dataDir,
   agent: 'real-checks',
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { chat: () => Effect.void },
