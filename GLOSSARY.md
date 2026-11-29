@@ -6,6 +6,7 @@
 
 **Agent（エージェント）**:
 指示と権限をひと組にした、依頼を処理する主体。
+1 つの Instance に属し、自分の作業場所と、使ってよい資格情報の割り当てを持つ。
 _Avoid_: agent group、bot
 
 **Channel（チャンネル）**:
@@ -51,3 +52,13 @@ _Avoid_: messages_out、reply、output
 **Credential Gateway（資格情報ゲートウェイ）**:
 エージェントの外への通信をすべて受け、許可した宛先にだけ本物の資格情報を差し込んで通すもの。エージェントは本物の資格情報を持たない。
 _Avoid_: proxy、vault、OneCLI
+
+**Credential（資格情報）**:
+Kurumi が外のサービスに自分を証明するための 1 つ以上の値と、その名前と種類のひと組。種類は、モデルのトークン、GitHub のトークン、Slack の app（app-level のトークンと bot のトークンの組）のいずれか。利用者に 1 つの台帳で管理し、どの Instance からも使える。
+_Avoid_: secret、token、key
+
+## 運用
+
+**Instance（インスタンス）**:
+自分の置き場所を持ち、1 つの Kurumi のホストとして動くもの。本番も開発も同じ扱いで、別々の Instance なら同時にいくつも動かせる。同じ Instance は同時に 1 つしか動かない。チャンネルとの接続と会話の記録を持ち、その中で Agent が依頼を処理する。
+_Avoid_: environment、home、deployment

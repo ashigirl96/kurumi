@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
 import { Runtime } from '@kurumi/agent-runtime/runtime'
@@ -13,11 +14,18 @@ import { Cause, Effect, Exit, Fiber } from 'effect'
 import { kurumiHome, kurumiPaths, loadConfig } from './config.ts'
 import { dbLayer } from './db.ts'
 import { exitCodes, failure } from './exit-codes.ts'
+import { tryLock } from './lock.ts'
 import { preflight } from './preflight.ts'
 import { readSecrets, readServiceAccountToken } from './secrets.ts'
 
 const home = kurumiHome()
 mkdirSync(home, { recursive: true })
+
+// fd は閉じずに持ち続ける。プロセスが終わればカーネルが手放す。
+if (tryLock(join(home, 'host.lock')) === undefined) {
+  console.error('another Kurumi host holds host.lock')
+  process.exit(exitCodes.lock)
+}
 
 // 起動時の掃除は名札の付いたものを全部消すので、置き場所ごとに名札と中継を分けて、ほかの Kurumi のターンを巻き込まない。
 const instance = createHash('sha256').update(home).digest('hex').slice(0, 12)
@@ -97,8 +105,6 @@ const main = Effect.runFork(
   program.pipe(
     Effect.provide(dbLayer(kurumiPaths(home).db)),
     Effect.catchTags({
-      DatabaseLocked: (e) =>
-        Effect.sync(() => console.error(e.message)).pipe(Effect.andThen(exit(exitCodes.lock))),
       StartupFailure: (e) =>
         Effect.sync(() => console.error(e.message)).pipe(Effect.andThen(exit(exitCodes[e.check]))),
     }),
