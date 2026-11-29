@@ -1,8 +1,8 @@
 export type Run = {
   readonly cmd: readonly string[]
   readonly cwd?: string | undefined
-  /** process.env の上に重ねる */
-  readonly env?: Readonly<Record<string, string>> | undefined
+  /** process.env の上に重ねる。undefined の変数は子に渡さない */
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined
   /** 端末にそのまま流す。stdout と stderr は空で返る */
   readonly inherit?: true | undefined
 }

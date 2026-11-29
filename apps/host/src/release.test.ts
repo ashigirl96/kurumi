@@ -96,7 +96,10 @@ describe('update (building a release)', () => {
       '--rebuild-image',
       '--adopt',
     ])
-    expect(handoff!.env).toEqual({ KURUMI_USER_HOME: h.places.userHome })
+    expect(handoff!.env).toStrictEqual({
+      KURUMI_USER_HOME: h.places.userHome,
+      KURUMI_HOME: undefined,
+    })
     expect(handoff!.inherit).toBe(true)
   })
 

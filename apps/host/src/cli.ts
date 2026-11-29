@@ -140,9 +140,13 @@ const assigned = (home: string, name: string, kind: CredentialKind) => {
   return record.id
 }
 
-const releaseOnly = (deps: CliDeps, name: string) => {
+const releaseOnly = (deps: CliDeps, home: KurumiHome, name: string) => {
   if (deps.origin.kind !== 'release')
     throw new UserError('launch agents run releases; run this from an installed release')
+  if (home.path !== deps.places.productionHome)
+    throw new UserError(
+      `launch agents run the production home ${deps.places.productionHome}, not ${home.path}; unset KURUMI_HOME`,
+    )
   if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
 }
 
@@ -249,7 +253,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     await deps.openUrl(url)
   },
   'launch-agent install': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    releaseOnly(deps, name)
+    releaseOnly(deps, home, name)
     existingInstance(home.path, name)
     await installLaunchAgent(deps.system, {
       places: deps.places,
@@ -259,8 +263,8 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     })
     deps.out(`installed ${labelOf(name)}`)
   },
-  'launch-agent remove': async ({ args: [name = ''], ctx: { deps } }) => {
-    releaseOnly(deps, name)
+  'launch-agent remove': async ({ args: [name = ''], ctx: { deps, home } }) => {
+    releaseOnly(deps, home, name)
     await removeLaunchAgent(deps.system, deps.places, name)
     deps.out(`removed ${labelOf(name)}`)
   },
@@ -270,11 +274,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       flags: flagsOf(options),
     }),
   __install: ({ args: [commit = ''], options, ctx: { deps } }) =>
-    installRelease(
-      { ...deps, homePath: homePathOf(deps.origin, deps.places, deps.homeOverride) },
-      commit,
-      flagsOf(options),
-    ),
+    installRelease({ ...deps, homePath: deps.places.productionHome }, commit, flagsOf(options)),
   'completion zsh': async ({ ctx: { deps } }) => {
     deps.out(zshScript.trimEnd())
   },

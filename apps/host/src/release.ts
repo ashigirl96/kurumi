@@ -225,7 +225,7 @@ export const update = async (
       join(dir, 'apps/host/src/cli.ts'),
       ...installArgv(commit, options.flags),
     ],
-    env: { KURUMI_USER_HOME: places.userHome },
+    env: { KURUMI_USER_HOME: places.userHome, KURUMI_HOME: undefined },
     inherit: true,
   })
   return code

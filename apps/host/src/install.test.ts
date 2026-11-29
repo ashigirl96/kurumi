@@ -448,6 +448,20 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(backups().filter((b) => b.endsWith(`-to-${commit}`))).toHaveLength(4)
   })
 
+  test('KURUMI_HOME is ignored: the production home is updated and the other home is not touched', async () => {
+    await setup()
+    breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
+    const other = join(h.dir, 'other-home')
+    const r = await h.run(['__install', commit], [], {
+      origin: { kind: 'release', root: newRoot(), commit },
+      homeOverride: other,
+    })
+    expect(r.code).toBe(0)
+    expect(existsSync(other)).toBe(false)
+    expect(await migrationState('prod')).toBe('ok')
+    expect(backups()).toHaveLength(1)
+  })
+
   test('refuses to run from another release or from a worktree', async () => {
     await setup()
     const other = await h.run(['__install', 'd'.repeat(40)], [], {

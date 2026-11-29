@@ -54,6 +54,19 @@ describe('launch-agent install', () => {
     expect(existsSync(`${plist()}.tmp`)).toBe(false)
   })
 
+  test('a home other than the production home is refused: nothing written, launchctl not called', async () => {
+    h = harness('release')
+    const other = join(h.dir, 'other-home')
+    await h.run(['instance', 'create', 'prod'], [], { homeOverride: other })
+    for (const sub of ['install', 'remove']) {
+      const r = await h.run(['launch-agent', sub, 'prod'], [], { homeOverride: other })
+      expect(r.code).toBe(1)
+      expect(r.err).toContain(h.places.productionHome)
+    }
+    expect(existsSync(h.places.launchAgents)).toBe(false)
+    expect(h.calls).toEqual([])
+  })
+
   test('a failing lint leaves the old plist and does not touch launchctl', async () => {
     h = harness('release', ({ cmd }) => (cmd[0] === 'plutil' ? { code: 1 } : undefined))
     await h.run(['instance', 'create', 'prod'])
