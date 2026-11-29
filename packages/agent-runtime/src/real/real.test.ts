@@ -176,9 +176,17 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       sawContainer: boolean
       gone: boolean
       sideEffect: boolean
+      workspaces: number
       leftNetworks: number
       sweptNetworks: number
-    } = { sawContainer: false, gone: false, sideEffect: true, leftNetworks: 0, sweptNetworks: -1 }
+    } = {
+      sawContainer: false,
+      gone: false,
+      sideEffect: true,
+      workspaces: 0,
+      leftNetworks: 0,
+      sweptNetworks: -1,
+    }
 
     beforeAll(async () => {
       const dataDir = mkdtempSync(join(tmpdir(), 'kurumi-real-kill-'))
@@ -198,9 +206,12 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       while ((await agentContainers()).length > 0 && Date.now() < deadline) await Bun.sleep(250)
       outcome.gone = (await agentContainers()).length === 0
       await Bun.sleep(3_000)
-      const sessionsDir = join(dataDir, 'sessions')
-      outcome.sideEffect = readdirSync(sessionsDir).some((id) =>
-        existsSync(join(sessionsDir, id, 'work', 'sideeffect.txt')),
+      const workspaces = [
+        ...new Bun.Glob('workspaces/**/work').scanSync({ cwd: dataDir, onlyFiles: false }),
+      ]
+      outcome.workspaces = workspaces.length
+      outcome.sideEffect = workspaces.some((dir) =>
+        existsSync(join(dataDir, dir, 'sideeffect.txt')),
       )
       outcome.leftNetworks = (await agentNetworks()).length
       await Effect.runPromise(
@@ -215,6 +226,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
 
     test('ツールが動かない', () => {
       expect(outcome.sawContainer).toBe(true)
+      expect(outcome.workspaces).toBe(1)
       expect(outcome.sideEffect).toBe(false)
     })
 

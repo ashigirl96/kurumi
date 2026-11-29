@@ -15,7 +15,7 @@ Kurumi の Host Application。Mac の上で常駐し、Slack から届いた文�
    - GitHub の PAT
    - Slack の app-level のトークン
    - Slack の bot のトークン
-4. GitHub の PAT は Kurumi 専用の Fine-grained PAT にする。対象は検証用などの非公開リポジトリだけに絞り、権限は `Contents`（読み書き）、`Pull requests`（読み書き）、`Metadata`（読み取り）だけにする。`Workflows` と `Secrets` は付けない。
+4. GitHub の PAT は Kurumi 専用の Fine-grained PAT にする。対象は検証用などの非公開リポジトリだけに絞り、権限は `Contents`（読み書き）、`Pull requests`（読み書き）、`Issues`（読み書き）、`Metadata`（読み取り）だけにする。`Workflows` と `Secrets` は付けない。
 
 ## 3. 鍵束に Service Account のトークンを登録する
 
@@ -30,7 +30,7 @@ printf 'add-generic-password -U -s kurumi -a op-service-account -w %s\n' "$(pbpa
 ## 4. イメージを build する
 
 ```sh
-docker build -t kurumi-agent:sdk-0.3.332 packages/agent-runtime/container
+docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 ```
 
 付けた名前を `config.json` の `image` に書く。
@@ -41,7 +41,7 @@ docker build -t kurumi-agent:sdk-0.3.332 packages/agent-runtime/container
 
 ```json
 {
-  "image": "kurumi-agent:sdk-0.3.332",
+  "image": "kurumi-agent:sdk-0.3.332-r2",
   "agent": { "name": "kurumi", "instructionsPath": "agents/kurumi.md" },
   "slackUserId": "U0123456789",
   "secrets": {

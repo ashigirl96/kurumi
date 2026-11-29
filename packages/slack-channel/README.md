@@ -5,8 +5,8 @@ Slack の Channel。Socket Mode で受け、Runtime の `receive` に渡し、Ru
 ## Slack の app に要る設定
 
 - Socket Mode を有効にし、`connections:write` の app-level token（`xapp-`）を作る。
-- Bot Token Scopes に `chat:write`、`im:history`、`im:read` を入れて、bot token（`xoxb-`）を得る。
-- Event Subscriptions で bot event の `message.im` を購読する。
+- Bot Token Scopes に `chat:write`、`im:history`、`im:read`、`channels:history` を入れて、bot token（`xoxb-`）を得る。
+- Event Subscriptions で bot event の `message.im` と `message.channels` を購読する。リポジトリごとにチャンネルを分けるときは、そのチャンネルに bot を招待する（`/invite @Kurumi`）。
 - スラッシュコマンド `/stop` と `/new` を登録する（Socket Mode なので Request URL は何でもよい）。
 - App Home の Messages Tab を有効にし、DM を許す。
 

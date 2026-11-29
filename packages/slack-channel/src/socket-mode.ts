@@ -137,6 +137,7 @@ export const connectSocketMode = (
 
   const openUrl = callSlack(apiBase, 'apps.connections.open', options.appToken, {}).pipe(
     Effect.map((json) => json.url ?? ''),
+    Effect.timeout('10 seconds'),
   )
 
   const session = (url: string) =>
