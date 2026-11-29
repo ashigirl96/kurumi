@@ -1,0 +1,15 @@
+bootstrap rc=0
+kickstart rc=0
+waited 6s
+--- job log
+P2B security rc=0 len=819
+P2B op whoami rc=0 user_type=SERVICE_ACCOUNT
+P2B op item list rc=0 count=0
+--- launchctl print
+	state = not running
+	runs = 1
+	last exit code = 0
+		state = active
+		state = active
+PASS P2b launchd job read the secret non-interactively :: P2B security rc=0 len=819 P2B op whoami rc=0 user_type=SERVICE_ACCOUNT P2B op item list rc=0 count=0 
+cleanup: plist exists? no; job loaded? no
