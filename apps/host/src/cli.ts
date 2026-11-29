@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util'
 
-import { assignCredential, connectSlack, updateAgent } from '@kurumi/instance/store'
+import { assignCredential, connectSlack, ensureAgent, updateAgent } from '@kurumi/instance/store'
 import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
@@ -192,6 +192,7 @@ const agentSet = async (rest: readonly string[], deps: CliDeps) => {
     deps.home,
     instance,
     Effect.gen(function* () {
+      yield* ensureAgent(defaultAgent)
       yield* updateAgent(defaultAgent, {
         ...(values.model !== undefined && { model: values.model }),
         ...(values['git-name'] !== undefined && { gitName: values['git-name'] }),

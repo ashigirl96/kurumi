@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -122,6 +123,18 @@ describe('agent set and slack connect', () => {
     expect((await h.run(['agent', 'create', 'dev', 'second'])).code).toBe(2)
     expect((await h.run(['instance', 'show', 'dev'])).out.match(/^agent /gm)).toHaveLength(1)
   })
+})
+
+test('agent set adds the default agent row when a migrated DB has none', async () => {
+  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
+  await create('prod')
+  const db = new Database(join(instance('prod'), 'kurumi.db'))
+  db.run('delete from agents')
+  db.close()
+  expect(
+    (await h.run(['agent', 'set', 'prod', '--model', 'opus', '--model-credential', 'claude'])).code,
+  ).toBe(0)
+  expect((await h.run(['instance', 'show', 'prod'])).out).toContain('model: opus')
 })
 
 describe('instance list and remove', () => {
