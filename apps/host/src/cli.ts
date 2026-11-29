@@ -1,5 +1,7 @@
+import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
+import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
 import { assignCredential, connectSlack, ensureAgent, updateAgent } from '@kurumi/instance/store'
 import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
@@ -22,6 +24,7 @@ import {
   homePathOf,
   openHome,
 } from './home.ts'
+import { prepareImage } from './image.ts'
 import {
   createInstance,
   defaultAgent,
@@ -226,6 +229,12 @@ const handlers: { [K in CommandId]: Handler } = {
     const url = createAppUrl(options.name ?? 'Kurumi')
     deps.out(url)
     await deps.openUrl(url)
+  },
+  'image prepare': async ({ options, ctx: { deps } }) => {
+    const id = await prepareImage(deps.system, agentContainerDir, {
+      rebuild: options.rebuild === 'true',
+    })
+    deps.out(`${agentImageTag(join(agentContainerDir, 'Dockerfile'))}\t${id}`)
   },
 }
 

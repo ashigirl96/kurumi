@@ -98,6 +98,12 @@ export const commands = {
     options: [{ name: 'name', value: text }],
     access: 'none',
   },
+  'image prepare': {
+    words: ['image', 'prepare'],
+    args: [],
+    options: [{ name: 'rebuild', value: 'flag' }],
+    access: 'none',
+  },
 } as const satisfies Record<string, CommandSpec>
 
 export type CommandId = keyof typeof commands
