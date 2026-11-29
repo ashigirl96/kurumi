@@ -1,0 +1,122 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { type Responder, harness } from './cli-harness.ts'
+
+const sha = 'c'.repeat(40)
+
+let h: ReturnType<typeof harness>
+afterEach(() => {
+  Bun.spawnSync(['chmod', '-R', 'u+w', h.dir])
+  h.cleanup()
+})
+
+const source = () => join(h.dir, 'repo/.git')
+
+const scripted =
+  ({ onMain = true, installCode = 0, handoffCode = 0 } = {}): Responder =>
+  ({ cmd }) => {
+    if (cmd.includes('--git-common-dir')) return { stdout: `${source()}\n` }
+    if (cmd[0] === 'git') {
+      const sub = cmd[3]
+      if (sub === 'rev-parse') return { stdout: `${sha}\n` }
+      if (sub === 'merge-base') return { code: onMain ? 0 : 1 }
+      return undefined
+    }
+    if (cmd[1] === 'install') return { code: installCode, stderr: installCode ? 'no network' : '' }
+    if (cmd[1] === '--version') return { stdout: '1.4.4\n' }
+    if (cmd[3] === '__install') return { code: handoffCode }
+    return undefined
+  }
+
+const releaseDir = () => join(h.places.releases, sha)
+
+describe('update (building a release)', () => {
+  test('a commit that is not on origin/main builds nothing and hands off nothing', async () => {
+    h = harness('worktree', scripted({ onMain: false }))
+    const r = await h.run(['update'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('not on origin/main')
+    expect(h.calls.some((c) => c.cmd[1] === 'archive' || c.cmd[1] === 'install')).toBe(false)
+    expect(existsSync(h.places.releases)).toBe(false)
+  })
+
+  test('builds with archive, tar, install in order, ends read-only with release.json and the copied bun, then hands off with the flags', async () => {
+    h = harness('worktree', scripted({ handoffCode: 5 }))
+    const r = await h.run(['update', '--now', '--rebuild-image', '--adopt'])
+    expect(r.code).toBe(5)
+
+    const [common, fetch, parse, ancestor, archive, tar, install, version, handoff] = h.calls
+    expect(common!.cmd).toEqual(['git', '-C', h.origin.root, 'rev-parse', '--git-common-dir'])
+    expect(fetch!.cmd).toEqual(['git', '--git-dir', source(), 'fetch', 'origin', 'main'])
+    expect(parse!.cmd.slice(3)).toEqual([
+      'rev-parse',
+      '--verify',
+      '--end-of-options',
+      'origin/main^{commit}',
+    ])
+    expect(ancestor!.cmd.slice(3)).toEqual(['merge-base', '--is-ancestor', sha, 'origin/main'])
+    expect(archive!.cmd.slice(0, 4)).toEqual(['git', '--git-dir', source(), 'archive'])
+    expect(archive!.cmd.at(-1)).toBe(sha)
+    expect(tar!.cmd[0]).toBe('tar')
+    const stem = tar!.cmd.at(-1)!
+    expect(stem.startsWith(join(h.places.releases, `.tmp-${sha}-`))).toBe(true)
+    expect(install!.cmd).toEqual([h.systemBun, 'install', '--frozen-lockfile', '--production'])
+    expect(install!.cwd).toBe(stem)
+    expect(version!.cmd).toEqual([h.systemBun, '--version'])
+
+    const dir = releaseDir()
+    expect(JSON.parse(readFileSync(join(dir, 'release.json'), 'utf8'))).toEqual({
+      commit: sha,
+      source: source(),
+      bun: '1.4.4',
+    })
+    expect(readFileSync(join(dir, 'bun'), 'utf8')).toBe('fake bun')
+    for (const file of [dir, join(dir, 'release.json'), join(dir, 'bun')])
+      expect(statSync(file).mode & 0o222).toBe(0)
+    expect(readdirSync(h.places.releases)).toEqual([sha])
+
+    expect(handoff!.cmd).toEqual([
+      join(dir, 'bun'),
+      '--no-env-file',
+      join(dir, 'apps/host/src/cli.ts'),
+      '__install',
+      sha,
+      '--now',
+      '--rebuild-image',
+      '--adopt',
+    ])
+    expect(handoff!.env).toEqual({ KURUMI_USER_HOME: h.places.userHome })
+    expect(handoff!.inherit).toBe(true)
+  })
+
+  test('a second run with the same commit reuses the release and hands off again', async () => {
+    h = harness('worktree', scripted())
+    await h.run(['update'])
+    h.calls.length = 0
+    expect((await h.run(['update'])).code).toBe(0)
+    expect(h.calls.some((c) => c.cmd[1] === 'archive' || c.cmd[1] === 'install')).toBe(false)
+    expect(h.calls.at(-1)!.cmd.slice(3, 5)).toEqual(['__install', sha])
+    expect(readdirSync(h.places.releases)).toEqual([sha])
+  })
+
+  test('a failing install leaves no release and no temporary directory, and hands off nothing', async () => {
+    h = harness('worktree', scripted({ installCode: 1 }))
+    const r = await h.run(['update'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('bun install failed')
+    expect(readdirSync(h.places.releases)).toEqual([])
+    expect(h.calls.some((c) => c.cmd[3] === '__install')).toBe(false)
+  })
+
+  test('a release takes its source repository from release.json and builds the commit asked for', async () => {
+    h = harness('release', scripted())
+    mkdirSync(h.origin.root, { recursive: true })
+    writeFileSync(join(h.origin.root, 'release.json'), JSON.stringify({ source: source() }))
+    expect((await h.run(['update', '--commit', 'v1'])).code).toBe(0)
+    expect(h.calls.some((c) => c.cmd.includes('--git-common-dir'))).toBe(false)
+    expect(h.calls[0]!.cmd).toEqual(['git', '--git-dir', source(), 'fetch', 'origin', 'main'])
+    expect(h.calls[1]!.cmd.at(-1)).toBe('v1^{commit}')
+  })
+})

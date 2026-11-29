@@ -110,6 +110,17 @@ export const commands = {
     options: [],
     access: 'write',
   },
+  update: {
+    words: ['update'],
+    args: [],
+    options: [
+      { name: 'commit', value: text },
+      { name: 'now', value: 'flag' },
+      { name: 'rebuild-image', value: 'flag' },
+      { name: 'adopt', value: 'flag' },
+    ],
+    access: 'none',
+  },
   'image prepare': {
     words: ['image', 'prepare'],
     args: [],

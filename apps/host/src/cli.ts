@@ -39,6 +39,7 @@ import {
 import { installLaunchAgent, labelOf, removeLaunchAgent } from './launch-agent.ts'
 import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
+import { update } from './release.ts'
 import { createAppUrl } from './slack-app.ts'
 import { type System, realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
@@ -63,7 +64,7 @@ type Input = {
   options: Record<string, string | undefined>
   ctx: { deps: CliDeps; home: KurumiHome }
 }
-type Handler = (input: Input) => Promise<void>
+type Handler = (input: Input) => Promise<number | void>
 
 const envOf = (deps: CliDeps, home: KurumiHome) => ({
   home: home.path,
@@ -254,6 +255,15 @@ const handlers: { [K in CommandId]: Handler } = {
     await removeLaunchAgent(deps.system, deps.places, name)
     deps.out(`removed ${labelOf(name)}`)
   },
+  update: async ({ options, ctx: { deps } }) =>
+    update(deps.system, deps.origin, deps.places, {
+      rev: options.commit ?? 'origin/main',
+      flags: {
+        now: options.now === 'true',
+        rebuildImage: options['rebuild-image'] === 'true',
+        adopt: options.adopt === 'true',
+      },
+    }),
   'image prepare': async ({ options, ctx: { deps } }) => {
     const id = await prepareImage(deps.system, agentContainerDir, {
       rebuild: options.rebuild === 'true',
@@ -290,7 +300,7 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
     try {
       if (updateFd !== undefined && home && deps.origin.kind === 'release')
         assertSameRelease(home.path, deps.origin.commit)
-      await handlers[id]({
+      const code = await handlers[id]({
         args,
         options,
         ctx: {
@@ -300,10 +310,10 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
           },
         },
       })
+      return code ?? 0
     } finally {
       if (updateFd !== undefined) release(updateFd)
     }
-    return 0
   } catch (e) {
     if (e instanceof UsageError) {
       deps.err(`${e.message}\n${usage}`)

@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -33,7 +33,7 @@ export const failingOn = (keychain: Keychain, method: keyof Keychain, nth = 1): 
 type Result = { code: number; stdout: string; stderr: string }
 export type Responder = (r: Run) => Partial<Result> | undefined
 
-export const fakeSystem = (respond: Responder = () => undefined) => {
+export const fakeSystem = (respond: Responder = () => undefined, bun = '/fake/bun') => {
   const calls: Run[] = []
   const system: System = {
     run: async (r) => {
@@ -42,7 +42,7 @@ export const fakeSystem = (respond: Responder = () => undefined) => {
     },
     sleep: async () => {},
     now: () => 0,
-    bun: '/fake/bun',
+    bun,
   }
   return { system, calls }
 }
@@ -66,8 +66,10 @@ export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) =
 export const fakeWorktree = '00000000-0000-4000-8000-000000000001'
 
 export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Responder) => {
-  const sys = fakeSystem(respond)
   const dir = mkdtempSync(join(tmpdir(), 'kurumi-cli-'))
+  const systemBun = join(dir, 'system-bun')
+  writeFileSync(systemBun, 'fake bun')
+  const sys = fakeSystem(respond, systemBun)
   const places = placesOf(join(dir, 'user'))
   const home = kind === 'release' ? places.productionHome : join(dir, 'home')
   mkdirSync(home, { recursive: true })
@@ -112,6 +114,7 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
   })
   return {
     dir,
+    systemBun,
     releaseOrigin,
     otherWorktree,
     home,
