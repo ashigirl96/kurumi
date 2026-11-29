@@ -263,8 +263,8 @@ const applyUnderLock = async (
 
   hold()
   if (isUnrecorded(homePath)) {
-    openHome(homePath, origin, places, 'adopt')
     progress.push({ kind: 'recorded' })
+    openHome(homePath, origin, places, 'adopt')
   }
 
   progress.push({ kind: 'stopped', instances: managed })
