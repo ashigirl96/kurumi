@@ -8,6 +8,9 @@ const execFileAsync = promisify(execFile)
 
 export const defaultLabel = 'kurumi.agent=1'
 
+// タグはイメージの中の CLI の版を表し、ホストの SDK の版と揃える（`scripts/check-image-tag.sh`）。
+export const agentImage = 'kurumi-agent:sdk-0.3.332-r2'
+
 export type TurnSandbox = {
   readonly name: string
   readonly configDir: string

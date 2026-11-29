@@ -5,8 +5,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 
 import { type RelayConfig, startRelay, stopRelay } from '../relay.ts'
-import { dockerSandbox } from '../sandbox.ts'
-import { agentImage } from './stack.ts'
+import { agentImage, dockerSandbox } from '../sandbox.ts'
 import { docker, realChecksEnabled } from './support.ts'
 
 const relay: RelayConfig = {

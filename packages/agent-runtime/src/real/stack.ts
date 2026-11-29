@@ -11,9 +11,8 @@ import {
 import { Effect, Exit, Scope } from 'effect'
 
 import { startRelay, stopRelay } from '../relay.ts'
-import type { DockerConfig } from '../sandbox.ts'
+import { agentImage, type DockerConfig } from '../sandbox.ts'
 
-export const agentImage = 'kurumi-agent:sdk-0.3.332-r2'
 const relayPort = 3128
 
 export type RealStack = {
