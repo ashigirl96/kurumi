@@ -145,22 +145,8 @@ export const startupHead = ({
       catch: (e) => failure('config', e),
     })
     const home = kurumiHome.path
-    const updating = yield* Effect.try({
-      try: () => {
-        const fd = tryLock(updateLockPath(home), 'shared')
-        if (fd !== undefined) release(fd)
-        return fd === undefined
-      },
-      catch: (e) => failure('config', e),
-    })
-    if (updating)
-      yield* failure('lock', 'an update is running; start the host after it has finished')
     const dir = instanceDir(home, instance)
     if (!existsSync(dir)) yield* failure('config', `no instance named ${instance}`)
-    const image = yield* Effect.try({
-      try: () => hostImage(origin, home),
-      catch: (e) => failure('image', e),
-    })
     const hostLock = yield* Effect.try({
       try: () => {
         const fd = tryLock(hostLockPath(home, instance))
@@ -173,6 +159,21 @@ export const startupHead = ({
     })
     if (hostLock === undefined)
       yield* failure('lock', `another host holds the lock of instance ${instance}`)
+    // host.lock を取ってから見るので、更新はこの Host を見落とさない。
+    const updating = yield* Effect.try({
+      try: () => {
+        const fd = tryLock(updateLockPath(home), 'shared')
+        if (fd !== undefined) release(fd)
+        return fd === undefined
+      },
+      catch: (e) => failure('config', e),
+    })
+    if (updating)
+      yield* failure('lock', 'an update is running; start the host after it has finished')
+    const image = yield* Effect.try({
+      try: () => hostImage(origin, home),
+      catch: (e) => failure('image', e),
+    })
 
     const rows = yield* readRows(instanceDbPath(home, instance)).pipe(
       Effect.mapError((e) => failure('config', e)),

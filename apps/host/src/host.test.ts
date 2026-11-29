@@ -195,6 +195,15 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe('worktree')
   })
 
+  test('a host refused for a running update has taken its host lock before it looked', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const fd = tryLock(join(h.home, 'update.lock'))!
+    expect(await start('dev').exited).toBe(exitCodes.lock)
+    release(fd)
+    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe('worktree')
+  })
+
   test('a development host runs the image of its own Dockerfile hash', async () => {
     await setupBase()
     await createInstance('dev')

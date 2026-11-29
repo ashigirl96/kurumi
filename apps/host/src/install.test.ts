@@ -290,6 +290,7 @@ describe.skipIf(!lockSupported)('__install', () => {
 
   test('running turns are waited for; past the limit the update gives up without changes', async () => {
     await setup()
+    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
     await startTurn('prod')
     const r = await install()
     expect(r.code).toBe(1)
@@ -302,6 +303,7 @@ describe.skipIf(!lockSupported)('__install', () => {
 
   test('the update goes on once the turns have ended', async () => {
     await setup()
+    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
     await startTurn('prod')
     let sleeps = 0
     h.clock.onSleep = () => {
@@ -313,8 +315,17 @@ describe.skipIf(!lockSupported)('__install', () => {
 
   test('--now does not wait for turns', async () => {
     await setup()
+    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
     await startTurn('prod')
     expect((await install('--now')).code).toBe(0)
+    expect(h.clock.ms).toBeLessThan(2000)
+  })
+
+  test('a turn left running by a stopped host does not hold the update', async () => {
+    await setup()
+    loaded.delete('sub')
+    await startTurn('sub')
+    expect((await install()).code).toBe(0)
     expect(h.clock.ms).toBeLessThan(2000)
   })
 

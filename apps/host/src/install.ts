@@ -234,7 +234,10 @@ const applyUnderLock = async (
   const managed = instances.filter((n) => loaded.includes(n) || existsSync(plistPathOf(places, n)))
 
   if (!flags.now) {
-    const busy = () => instances.filter((n) => activeTurns(instanceDbPath(homePath, n)) > 0)
+    const busy = () =>
+      instances.filter(
+        (n) => isRunning(homePath, n) && activeTurns(instanceDbPath(homePath, n)) > 0,
+      )
     if (busy().length > 0) out(`waiting for turns to end: ${busy().join(', ')}`)
     if (!(await waitUntil(system, turnWaitMs, turnPollMs, () => busy().length === 0)))
       throw new UserError(
