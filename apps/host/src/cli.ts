@@ -241,7 +241,10 @@ const readHidden = (prompt: string) =>
     process.stdin.resume()
     const onData = (chunk: string) => {
       for (const ch of chunk) {
-        if (ch === '\u0003') process.exit(130)
+        if (ch === '\u0003') {
+          process.stdin.setRawMode(false)
+          process.exit(130)
+        }
         if (ch === '\r' || ch === '\n') {
           process.stdin.off('data', onData)
           process.stdin.setRawMode(false)
