@@ -4,10 +4,10 @@ import { assignCredential, connectSlack, ensureAgent, updateAgent } from '@kurum
 import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
+import { type CommandId, type CommandSpec, commands, credentialKinds } from './commands.ts'
 import { type Keychain, bunKeychain } from './credentials/keychain.ts'
 import { type CredentialKind, readLedger } from './credentials/ledger.ts'
 import {
-  type CredentialEnv,
   addCredential,
   listCredentials,
   removeCredential,
@@ -38,41 +38,64 @@ export type CliDeps = {
 
 class UsageError extends Error {}
 
-const usage = `usage:
-  kurumi credential add <name> --kind model|github|slack [--expires YYYY-MM-DD]
-  kurumi credential list
-  kurumi credential replace <name>
-  kurumi credential remove <name>
-  kurumi instance create <name> [--from <instance>]
-  kurumi instance list
-  kurumi instance show <name>
-  kurumi instance remove <name>
-  kurumi agent set <instance> [--model m] [--git-name n] [--git-email e] [--model-credential c] [--github-credential c]
-  kurumi slack connect <instance> --app <credential> --user <Slack user id>
-  kurumi slack create-app [--name <app name>]`
+type Input = { args: string[]; options: Record<string, string | undefined>; ctx: { deps: CliDeps } }
+type Handler = (input: Input) => Promise<void>
 
-const kinds = ['model', 'github', 'slack'] as const
+const placeholder = (o: CommandSpec['options'][number]) =>
+  o.value === 'flag'
+    ? ''
+    : o.value.kind === 'choice'
+      ? ` ${o.value.values.join('|')}`
+      : ` <${o.name}>`
 
-const parse = <O extends Record<string, { type: 'string' }>>(
-  argv: readonly string[],
-  options: O,
-) => {
+const usage = `usage:\n${Object.values<CommandSpec>(commands)
+  .filter((c) => !c.hidden)
+  .map((c) =>
+    [
+      '  kurumi',
+      ...c.words,
+      ...c.args.map((a) => `<${a.name}>`),
+      ...c.options.map((o) => {
+        const flag = `--${o.name}${placeholder(o)}`
+        return o.required ? flag : `[${flag}]`
+      }),
+    ].join(' '),
+  )
+  .join('\n')}`
+
+const parseCommand = (spec: CommandSpec, rest: readonly string[]) => {
+  let parsed: ReturnType<typeof parseArgs>
   try {
-    const { values, positionals } = parseArgs({ args: [...argv], options, allowPositionals: true })
-    return { values, positionals }
+    parsed = parseArgs({
+      args: [...rest],
+      options: Object.fromEntries(
+        spec.options.map((o) => [o.name, { type: o.value === 'flag' ? 'boolean' : 'string' }]),
+      ),
+      allowPositionals: true,
+    })
   } catch (e) {
     throw new UsageError(e instanceof Error ? e.message : String(e))
   }
-}
-
-const none = (positionals: readonly string[]) => {
-  if (positionals.length !== 0) throw new UsageError('unexpected argument')
-}
-
-const one = (positionals: readonly string[]) => {
-  const [first] = positionals
-  if (first === undefined || positionals.length !== 1) throw new UsageError('expected 1 argument')
-  return first
+  const args = parsed.positionals
+  if (args.length !== spec.args.length)
+    throw new UsageError(
+      spec.args.length === 0 ? 'unexpected argument' : `expected ${spec.args.length} argument`,
+    )
+  const options: Record<string, string | undefined> = {}
+  for (const o of spec.options) {
+    const raw = parsed.values[o.name]
+    const value = raw === true ? 'true' : typeof raw === 'string' ? raw : undefined
+    if (value === undefined && o.required) throw new UsageError(`--${o.name} is required`)
+    if (
+      value !== undefined &&
+      o.value !== 'flag' &&
+      o.value.kind === 'choice' &&
+      !o.value.values.includes(value)
+    )
+      throw new UsageError(`--${o.name} must be ${o.value.values.join('|')}`)
+    options[o.name] = value
+  }
+  return { args, options }
 }
 
 const assigned = (home: string, name: string, kind: CredentialKind) => {
@@ -85,71 +108,39 @@ const assigned = (home: string, name: string, kind: CredentialKind) => {
 
 const day = (iso: string) => iso.slice(0, 10)
 
-const credentialCommand = async (
-  action: string | undefined,
-  rest: readonly string[],
-  deps: CliDeps,
-) => {
-  const env: CredentialEnv = deps
-  if (action === 'list') {
-    none(parse(rest, {}).positionals)
-    const rows = await listCredentials(env)
-    for (const { record: r, status } of rows)
+const handlers: { [K in CommandId]: Handler } = {
+  'credential add': async ({ args: [name = ''], options, ctx: { deps } }) => {
+    const kind = credentialKinds.find((k) => k === options.kind)
+    if (!kind) throw new UsageError('--kind is required')
+    const input = await deps.readValues(prompts[kind])
+    await addCredential(deps, { name, kind, expiresAt: options.expires, values: input })
+    deps.out(`added ${name} (${kind})`)
+  },
+  'credential list': async ({ ctx: { deps } }) => {
+    for (const { record: r, status } of await listCredentials(deps))
       deps.out(
         [r.name, r.kind, day(r.createdAt), day(r.updatedAt), r.expiresAt ?? '-', status].join('\t'),
       )
-    return
-  }
-  if (action === 'add') {
-    const { values, positionals } = parse(rest, {
-      kind: { type: 'string' },
-      expires: { type: 'string' },
-    })
-    const name = one(positionals)
-    const kind = kinds.find((k) => k === values.kind)
-    if (!kind) throw new UsageError('--kind must be model, github or slack')
-    const input = await deps.readValues(prompts[kind])
-    await addCredential(env, { name, kind, expiresAt: values.expires, values: input })
-    deps.out(`added ${name} (${kind})`)
-    return
-  }
-  if (action === 'replace') {
-    const name = one(parse(rest, {}).positionals)
+  },
+  'credential replace': async ({ args: [name = ''], ctx: { deps } }) => {
     const kind = readLedger(deps.home).find((r) => r.name === name)?.kind
     if (!kind) throw new UserError(`no credential named ${name}`)
-    await replaceCredential(env, name, await deps.readValues(prompts[kind]))
+    await replaceCredential(deps, name, await deps.readValues(prompts[kind]))
     deps.out(`replaced ${name}`)
-    return
-  }
-  if (action === 'remove') {
-    const name = one(parse(rest, {}).positionals)
-    await removeCredential(env, name)
+  },
+  'credential remove': async ({ args: [name = ''], ctx: { deps } }) => {
+    await removeCredential(deps, name)
     deps.out(`removed ${name}`)
-    return
-  }
-  throw new UsageError(`unknown command credential ${action ?? ''}`)
-}
-
-const instanceCommand = async (
-  action: string | undefined,
-  rest: readonly string[],
-  deps: CliDeps,
-) => {
-  if (action === 'create') {
-    const { values, positionals } = parse(rest, { from: { type: 'string' } })
-    const name = one(positionals)
-    await createInstance(deps.home, name, values.from)
+  },
+  'instance create': async ({ args: [name = ''], options, ctx: { deps } }) => {
+    await createInstance(deps.home, name, options.from)
     deps.out(`created ${name}`)
-    return
-  }
-  if (action === 'list') {
-    none(parse(rest, {}).positionals)
+  },
+  'instance list': async ({ ctx: { deps } }) => {
     for (const i of listInstances(deps.home))
       deps.out(`${i.name}\t${i.running ? 'running' : 'stopped'}`)
-    return
-  }
-  if (action === 'show') {
-    const name = one(parse(rest, {}).positionals)
+  },
+  'instance show': async ({ args: [name = ''], ctx: { deps } }) => {
     const { agents, assignments, slack } = await readInstance(deps.home, name)
     const names = new Map(readLedger(deps.home).map((r) => [r.id, r.name]))
     const label = (id: string) => names.get(id) ?? `${id} (not in the ledger)`
@@ -163,76 +154,59 @@ const instanceCommand = async (
     deps.out(
       slack ? `slack: ${label(slack.credentialId)} (user ${slack.userId})` : 'slack: not connected',
     )
-    return
-  }
-  if (action === 'remove') {
-    const name = one(parse(rest, {}).positionals)
+  },
+  'instance remove': async ({ args: [name = ''], ctx: { deps } }) => {
     removeInstance(deps.home, name)
     deps.out(`removed ${name}`)
-    return
-  }
-  throw new UsageError(`unknown command instance ${action ?? ''}`)
+  },
+  'agent set': async ({ args: [instance = ''], options, ctx: { deps } }) => {
+    existingInstance(deps.home, instance)
+    const modelId =
+      options['model-credential'] && assigned(deps.home, options['model-credential'], 'model')
+    const githubId =
+      options['github-credential'] && assigned(deps.home, options['github-credential'], 'github')
+    await withInstanceDb(
+      deps.home,
+      instance,
+      Effect.gen(function* () {
+        yield* ensureAgent(defaultAgent)
+        yield* updateAgent(defaultAgent, {
+          ...(options.model !== undefined && { model: options.model }),
+          ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
+          ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
+        })
+        if (modelId) yield* assignCredential(defaultAgent, 'model', modelId)
+        if (githubId) yield* assignCredential(defaultAgent, 'github', githubId)
+      }),
+    )
+    deps.out(`updated agent ${defaultAgent} of ${instance}`)
+  },
+  'slack connect': async ({ args: [instance = ''], options, ctx: { deps } }) => {
+    existingInstance(deps.home, instance)
+    const app = options.app ?? ''
+    const id = assigned(deps.home, app, 'slack')
+    await withInstanceDb(deps.home, instance, connectSlack(id, options.user ?? ''))
+    deps.out(`connected ${instance} to ${app}`)
+  },
+  'slack create-app': async ({ options, ctx: { deps } }) => {
+    const url = createAppUrl(options.name ?? 'Kurumi')
+    deps.out(url)
+    await deps.openUrl(url)
+  },
 }
 
-const agentSet = async (rest: readonly string[], deps: CliDeps) => {
-  const { values, positionals } = parse(rest, {
-    model: { type: 'string' },
-    'git-name': { type: 'string' },
-    'git-email': { type: 'string' },
-    'model-credential': { type: 'string' },
-    'github-credential': { type: 'string' },
-  })
-  const instance = one(positionals)
-  existingInstance(deps.home, instance)
-  const modelId =
-    values['model-credential'] && assigned(deps.home, values['model-credential'], 'model')
-  const githubId =
-    values['github-credential'] && assigned(deps.home, values['github-credential'], 'github')
-  await withInstanceDb(
-    deps.home,
-    instance,
-    Effect.gen(function* () {
-      yield* ensureAgent(defaultAgent)
-      yield* updateAgent(defaultAgent, {
-        ...(values.model !== undefined && { model: values.model }),
-        ...(values['git-name'] !== undefined && { gitName: values['git-name'] }),
-        ...(values['git-email'] !== undefined && { gitEmail: values['git-email'] }),
-      })
-      if (modelId) yield* assignCredential(defaultAgent, 'model', modelId)
-      if (githubId) yield* assignCredential(defaultAgent, 'github', githubId)
-    }),
-  )
-  deps.out(`updated agent ${defaultAgent} of ${instance}`)
-}
-
-const slackConnect = async (rest: readonly string[], deps: CliDeps) => {
-  const { values, positionals } = parse(rest, { app: { type: 'string' }, user: { type: 'string' } })
-  const instance = one(positionals)
-  if (!values.app || !values.user) throw new UsageError('--app and --user are required')
-  existingInstance(deps.home, instance)
-  const id = assigned(deps.home, values.app, 'slack')
-  await withInstanceDb(deps.home, instance, connectSlack(id, values.user))
-  deps.out(`connected ${instance} to ${values.app}`)
-}
-
-const slackCreateApp = async (rest: readonly string[], deps: CliDeps) => {
-  const { values, positionals } = parse(rest, { name: { type: 'string' } })
-  none(positionals)
-  const url = createAppUrl(values.name ?? 'Kurumi')
-  deps.out(url)
-  await deps.openUrl(url)
-}
+const isCommandId = (id: string): id is CommandId => id in commands
 
 /** 0 成功、1 失敗、2 使い方の誤り */
 export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<number> => {
-  const [group, action, ...rest] = argv
   try {
-    if (group === 'credential') await credentialCommand(action, rest, deps)
-    else if (group === 'instance') await instanceCommand(action, rest, deps)
-    else if (group === 'agent' && action === 'set') await agentSet(rest, deps)
-    else if (group === 'slack' && action === 'connect') await slackConnect(rest, deps)
-    else if (group === 'slack' && action === 'create-app') await slackCreateApp(rest, deps)
-    else throw new UsageError(`unknown command ${argv.join(' ')}`.trim())
+    const id = Object.keys(commands)
+      .filter(isCommandId)
+      .find((c) => commands[c].words.every((w, i) => argv[i] === w))
+    if (!id) throw new UsageError(`unknown command ${argv.join(' ')}`.trim())
+    const spec: CommandSpec = commands[id]
+    const { args, options } = parseCommand(spec, argv.slice(spec.words.length))
+    await handlers[id]({ args, options, ctx: { deps } })
     return 0
   } catch (e) {
     if (e instanceof UsageError) {

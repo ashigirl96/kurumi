@@ -1,0 +1,102 @@
+import type { CredentialKind } from './credentials/ledger.ts'
+
+type Value =
+  | { readonly kind: 'instance' }
+  | { readonly kind: 'credential'; readonly of?: CredentialKind }
+  | { readonly kind: 'new' }
+  | { readonly kind: 'choice'; readonly values: readonly string[] }
+  | { readonly kind: 'text' }
+type Arg = { readonly name: string; readonly value: Value }
+type Option = { readonly name: string; readonly value: Value | 'flag'; readonly required?: true }
+
+export type CommandSpec = {
+  readonly words: readonly [string, ...string[]]
+  readonly args: readonly Arg[]
+  readonly options: readonly Option[]
+  /** 'write': DB・台帳・鍵束を変える。'read': Kurumi Home を開く。'none': 開かない。 */
+  readonly access: 'write' | 'read' | 'none'
+  readonly hidden?: true
+}
+
+export const credentialKinds = ['model', 'github', 'slack'] as const
+
+const instance = { kind: 'instance' } as const
+const text = { kind: 'text' } as const
+const credentialOf = (of: CredentialKind) => ({ kind: 'credential', of }) as const
+
+export const commands = {
+  'credential add': {
+    words: ['credential', 'add'],
+    args: [{ name: 'name', value: { kind: 'new' } }],
+    options: [
+      {
+        name: 'kind',
+        value: { kind: 'choice', values: credentialKinds },
+        required: true,
+      },
+      { name: 'expires', value: text },
+    ],
+    access: 'write',
+  },
+  'credential list': { words: ['credential', 'list'], args: [], options: [], access: 'read' },
+  'credential replace': {
+    words: ['credential', 'replace'],
+    args: [{ name: 'name', value: { kind: 'credential' } }],
+    options: [],
+    access: 'write',
+  },
+  'credential remove': {
+    words: ['credential', 'remove'],
+    args: [{ name: 'name', value: { kind: 'credential' } }],
+    options: [],
+    access: 'write',
+  },
+  'instance create': {
+    words: ['instance', 'create'],
+    args: [{ name: 'name', value: { kind: 'new' } }],
+    options: [{ name: 'from', value: instance }],
+    access: 'write',
+  },
+  'instance list': { words: ['instance', 'list'], args: [], options: [], access: 'read' },
+  'instance show': {
+    words: ['instance', 'show'],
+    args: [{ name: 'name', value: instance }],
+    options: [],
+    access: 'read',
+  },
+  'instance remove': {
+    words: ['instance', 'remove'],
+    args: [{ name: 'name', value: instance }],
+    options: [],
+    access: 'write',
+  },
+  'agent set': {
+    words: ['agent', 'set'],
+    args: [{ name: 'instance', value: instance }],
+    options: [
+      { name: 'model', value: text },
+      { name: 'git-name', value: text },
+      { name: 'git-email', value: text },
+      { name: 'model-credential', value: credentialOf('model') },
+      { name: 'github-credential', value: credentialOf('github') },
+    ],
+    access: 'write',
+  },
+  'slack connect': {
+    words: ['slack', 'connect'],
+    args: [{ name: 'instance', value: instance }],
+    options: [
+      { name: 'app', value: credentialOf('slack'), required: true },
+      { name: 'user', value: text, required: true },
+    ],
+    access: 'write',
+  },
+  'slack create-app': {
+    words: ['slack', 'create-app'],
+    args: [],
+    options: [{ name: 'name', value: text }],
+    access: 'none',
+  },
+} as const satisfies Record<string, CommandSpec>
+
+export type CommandId = keyof typeof commands

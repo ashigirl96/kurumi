@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { harness, tokens } from './cli-harness.ts'
+import { type CommandSpec, commands } from './commands.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof harness>
@@ -218,5 +219,24 @@ describe('slack create-app', () => {
   test('names the app Kurumi by default', async () => {
     await h.run(['slack', 'create-app'])
     expect(manifestOf(h.opened[0]!).display_information.name).toBe('Kurumi')
+  })
+})
+
+describe('command table', () => {
+  test('every command is in the usage text', async () => {
+    const { code, err } = await h.run([])
+    expect(code).toBe(2)
+    for (const c of Object.values<CommandSpec>(commands))
+      if (!c.hidden) expect(err).toContain(`kurumi ${c.words.join(' ')}`)
+  })
+
+  test('a missing required option, a bad choice and an unknown option are usage errors', async () => {
+    const credential = await h.run(['credential', 'add', 'x'], [tokens.model])
+    expect(credential.code).toBe(2)
+    expect(credential.err).toContain('--kind is required')
+    expect((await h.run(['credential', 'add', 'x', '--kind', 'other'])).code).toBe(2)
+    expect((await h.run(['slack', 'connect', 'dev', '--user', 'U1'])).code).toBe(2)
+    expect((await h.run(['instance', 'list', '--all'])).code).toBe(2)
+    expect(h.keychain.entries.size).toBe(0)
   })
 })
