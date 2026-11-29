@@ -20,7 +20,7 @@ case "$image" in
 	;;
 esac
 
-stale=$(git grep -n -o -E 'kurumi-agent:sdk-[0-9.]*[0-9](-r[0-9]+)?' -- ':!docs/research' | grep -v ":$image\$" || true)
+stale=$(git grep -n -o -E 'kurumi-agent:sdk-[0-9.]*[0-9](-r[0-9]+)?' | grep -v ":$image\$" || true)
 if [ -n "$stale" ]; then
 	echo "$stale"
 	echo "these tags differ from agentImage ($image) in packages/agent-runtime/src/sandbox.ts"
