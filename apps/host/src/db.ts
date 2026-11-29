@@ -1,6 +1,8 @@
 import { SqliteClient } from '@effect/sql-sqlite-bun'
 import { agentRuntimeMigrations } from '@kurumi/agent-runtime/migrations'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
+import { instanceMigrations } from '@kurumi/instance/migrations'
+import { InstanceDb } from '@kurumi/instance/store'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { migrate } from 'drizzle-orm/effect-sqlite-bun/migrator'
 import { Data, Effect, Layer } from 'effect'
@@ -12,7 +14,10 @@ export type PackageMigrations = {
 }
 
 // パッケージをまたぐ外部キーとトランザクションは使わず、並びの順に依らずに当てられるようにする。
-export const packageMigrations: readonly PackageMigrations[] = [agentRuntimeMigrations]
+export const packageMigrations: readonly PackageMigrations[] = [
+  agentRuntimeMigrations,
+  instanceMigrations,
+]
 
 type ForeignKeyViolation = {
   readonly table: string
@@ -49,7 +54,7 @@ export const dbLayer = (
   filename: string,
   migrations: readonly PackageMigrations[] = packageMigrations,
 ) =>
-  AgentRuntimeDb.layer.pipe(
+  Layer.mergeAll(AgentRuntimeDb.layer, InstanceDb.layer).pipe(
     Layer.provideMerge(Layer.effectDiscard(startup(migrations))),
     Layer.provideMerge(SqliteClient.layer({ filename, busyTimeout: '5 seconds' })),
   )
