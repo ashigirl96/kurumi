@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+# drizzle-kit の版を上げたら流し直し、表を作り直す SQL の見本を今の版の出力に揃える。
 cd "$(dirname "$0")/../.."
 dir=fixtures/rebuild
 rm -rf "$dir/migrations-v1" "$dir/migrations-v2"

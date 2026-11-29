@@ -134,6 +134,7 @@ const step = (p: TurnProgress, e: TurnEvent): TurnProgress => {
 
 const settled = (state: CommandState) => state === 'completed' || state === 'cancelled'
 
+// 押し込んだ受信は同じ query の中で別の CLI ターンとして答えられるので、最初の result では閉じない。
 export const advance = (p: TurnProgress, e: TurnEvent): TurnProgress => {
   const next = step(p, e)
   const ready =

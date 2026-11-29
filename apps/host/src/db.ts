@@ -11,6 +11,7 @@ export type PackageMigrations = {
   readonly migrationsTable: string
 }
 
+// パッケージをまたぐ外部キーとトランザクションは使わず、並びの順に依らずに当てられるようにする。
 export const packageMigrations: readonly PackageMigrations[] = [agentRuntimeMigrations]
 
 type ForeignKeyViolation = {
