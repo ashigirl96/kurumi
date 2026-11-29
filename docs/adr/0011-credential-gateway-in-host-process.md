@@ -16,7 +16,7 @@ Kurumi のホストは macOS だけで、Linux は対象にしない。Credentia
 
 - ゲートウェイの TLS と HTTP の解析に欠陥があれば、ホストのプロセスごと侵害され、全部の資格情報に届く。
 - ゲートウェイの port と鍵束の項目は、同じ利用者で動くほかのプロセスからも届く。守りはトークンだけである。
-- `security add-generic-password -w` の端末入力は 128 バイトで値を切る（実測）。長いトークンは `security -i` に、コマンドの行として標準入力から渡す。
+- `security add-generic-password -w` の端末入力は 128 バイトで値を切る（手で登録したときに見た。記録した出力はない）。長いトークンは `security -i` に、コマンドの行として標準入力から渡す。
 - 中継のコンテナでは、IPv4 の転送が既定で有効だった（実測）。起動の旗で切る。
 - 応答の中の資格情報の掃除はしない。差し込む先の API が認証ヘッダーを返さないことを、実装の中で確かめる。
 - ブラウザを足すときは、イメージに `chromium`、`libnss3-tools`、`fonts-liberation`、agent-browser を足し（約 314 MB）、`AGENT_BROWSER_CA_CERT` で CA を渡す。Chromium は自分の sandbox を使えず `--no-sandbox` で動くので、Chromium が破られたときの守りはコンテナだけになる。Chromium は自分から Google の宛先にも出る（実測）。
