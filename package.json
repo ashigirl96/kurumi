@@ -19,6 +19,7 @@
   "scripts": {
     "generate": "bun run --filter './packages/*' generate",
     "check": "oxlint --no-error-on-unmatched-pattern --report-unused-disable-directives-severity=error && oxfmt --check && sh scripts/check-image-tag.sh && tsc --noEmit && bun run test",
+    "check:linux": "sh scripts/check-linux.sh",
     "test": "bun test ./apps ./packages"
   },
   "devDependencies": {

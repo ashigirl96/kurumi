@@ -21,4 +21,5 @@ triage の 5 つの役割に、既定のラベル名（`needs-triage`・`needs-i
 | イメージのタグと SDK の版は `packages/agent-runtime/src/sandbox.ts` の `agentImage` と root の `package.json` の catalog に揃える | `scripts/check-image-tag.sh`（`bun run check`）。ホストの設定にはタグを書く欄が無い |
 | コンテナの名札は Kurumi の置き場所ごとに分ける | `DockerConfig.label` が必須の型。既定の名札は無い |
 | DB の排他の lock は、ホストのプロセスが生きている間ずっと持つ | `apps/host/src/db.ts` がクライアントへの参照を握る。`db-lock.test.ts` は回収をかけ続けた子プロセスで確かめる |
+| PR を開く前と、CI だけが落ちたときに `bun run check:linux` を流す。macOS の `bun run check` では、Linux でだけ出る失敗が見えない | 判断。`scripts/check-linux.sh` が CI と同じ版の Bun のコンテナで `bun run check` を流す |
 | PR に commit を足したら、本文の Evidence、残した危険、積み方の説明を読み直す | 判断 |
