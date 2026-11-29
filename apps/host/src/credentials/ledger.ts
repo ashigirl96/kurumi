@@ -20,6 +20,9 @@ export const CredentialRecord = z.discriminatedUnion('kind', [
 export type CredentialRecord = z.infer<typeof CredentialRecord>
 export type CredentialKind = CredentialRecord['kind']
 
+export const ledgerVersion = 1
+
+const Version = z.object({ version: z.number().int().optional() })
 const Ledger = z.object({ credentials: z.array(CredentialRecord) })
 
 export const ledgerPath = (home: string) => join(home, 'credentials.json')
@@ -32,12 +35,20 @@ export const readLedger = (home: string): CredentialRecord[] => {
     if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return []
     throw e
   }
-  return Ledger.parse(JSON.parse(text)).credentials
+  const json: unknown = JSON.parse(text)
+  const version = Version.parse(json).version ?? 1
+  if (version > ledgerVersion)
+    throw new Error(
+      `${ledgerPath(home)} is version ${version}, but this Kurumi reads up to version ${ledgerVersion}`,
+    )
+  return Ledger.parse(json).credentials
 }
 
 export const writeLedger = (home: string, credentials: readonly CredentialRecord[]) => {
   const temp = `${ledgerPath(home)}.tmp`
-  writeFileSync(temp, `${JSON.stringify({ credentials }, null, 2)}\n`, { mode: 0o600 })
+  writeFileSync(temp, `${JSON.stringify({ version: ledgerVersion, credentials }, null, 2)}\n`, {
+    mode: 0o600,
+  })
   renameSync(temp, ledgerPath(home))
 }
 

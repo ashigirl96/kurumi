@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { failingOn, harness, tokens } from '../cli-harness.ts'
@@ -228,4 +228,44 @@ test.skipIf(!lockSupported)('two CLIs at once do not lose a ledger write', async
       .map((r) => r.name)
       .toSorted(),
   ).toEqual(names)
+})
+
+const ledgerFile = () => join(h.home, 'credentials.json')
+
+const rewrite = (change: (ledger: Record<string, unknown>) => void) => {
+  const ledger = JSON.parse(readFileSync(ledgerFile(), 'utf8'))
+  change(ledger)
+  writeFileSync(ledgerFile(), JSON.stringify(ledger))
+}
+
+describe('ledger version', () => {
+  test('a ledger without a version reads as version 1 and the next write adds the version', async () => {
+    await addModel('claude')
+    expect(JSON.parse(readFileSync(ledgerFile(), 'utf8')).version).toBe(1)
+    rewrite((ledger) => delete ledger.version)
+    expect((await h.run(['credential', 'list'])).out).toContain('claude')
+    expect((await addModel('other')).code).toBe(0)
+    const written = JSON.parse(readFileSync(ledgerFile(), 'utf8'))
+    expect(written.version).toBe(1)
+    expect(written.credentials).toHaveLength(2)
+  })
+
+  test('a newer version is refused with the file and both versions, and nothing is written', async () => {
+    await addModel('claude')
+    rewrite((ledger) => (ledger.version = 2))
+    const before = readFileSync(ledgerFile(), 'utf8')
+    const entries = h.keychain.entries.size
+    for (const argv of [
+      ['credential', 'list'],
+      ['credential', 'add', 'other', '--kind', 'model'],
+    ]) {
+      const r = await h.run(argv, [tokens.model])
+      expect(r.code).toBe(1)
+      expect(r.err).toContain(ledgerFile())
+      expect(r.err).toContain('version 2')
+      expect(r.err).toContain('version 1')
+    }
+    expect(readFileSync(ledgerFile(), 'utf8')).toBe(before)
+    expect(h.keychain.entries.size).toBe(entries)
+  })
 })

@@ -118,6 +118,16 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(await start('dev').exited).toBe(exitCodes.credential)
   })
 
+  test('a ledger newer than this code exits with the credential code and names the reason', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const file = join(h.home, 'credentials.json')
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(await Bun.file(file).text()), version: 99 }))
+    const child = start('dev')
+    expect(await child.exited).toBe(exitCodes.credential)
+    expect(await stderrOf(child)).toContain('version 99')
+  })
+
   test('a keychain read that never returns is cut off and exits with the credential code', async () => {
     await setupBase()
     await createInstance('dev')
