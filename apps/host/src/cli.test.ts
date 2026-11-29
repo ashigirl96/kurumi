@@ -160,6 +160,19 @@ describe('instance list and remove', () => {
     },
   )
 
+  test('names that break the rule touch nothing outside an instance', async () => {
+    await register()
+    await create('prod')
+    for (const name of ['.', '..', '../..', 'prod/..']) {
+      expect((await h.run(['instance', 'remove', name])).code).toBe(1)
+      expect((await h.run(['agent', 'set', name, '--model', 'x'])).code).toBe(1)
+      expect((await h.run(['instance', 'create', 'copy', '--from', name])).code).toBe(1)
+    }
+    expect(existsSync(instance('prod'))).toBe(true)
+    expect(existsSync(join(h.home, 'credentials.json'))).toBe(true)
+    expect(existsSync(join(h.home, 'kurumi.db'))).toBe(false)
+  })
+
   test('an unknown command is a usage error', async () => {
     expect((await h.run(['instance'])).code).toBe(2)
     expect((await h.run([])).code).toBe(2)

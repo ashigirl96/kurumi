@@ -21,7 +21,9 @@ import { agentDir, hostLockPath, instanceDbPath, instanceDir } from './paths.ts'
 export const defaultAgent = 'kurumi'
 
 export const existingInstance = (home: string, name: string) => {
-  if (!existsSync(instanceDir(home, name))) throw new UserError(`no instance named ${name}`)
+  // `.` や `..` は置き場所の外を指し、remove がほかの Instance や台帳ごと消す。
+  if (!nameRule.test(name) || !existsSync(instanceDir(home, name)))
+    throw new UserError(`no instance named ${name}`)
 }
 
 export const withInstanceDb = <A, E>(
