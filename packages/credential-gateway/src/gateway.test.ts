@@ -7,7 +7,12 @@ import { join } from 'node:path'
 import { Effect, Exit, Scope } from 'effect'
 
 import { ensureCa } from './ca.ts'
-import { type GatewayLog, type MitmHost, startCredentialGateway } from './gateway.ts'
+import {
+  type GatewayLog,
+  type MitmHost,
+  isDeniedAddress,
+  startCredentialGateway,
+} from './gateway.ts'
 
 const anthropic = 'ANTHROPIC_OAUTH_CANARY'
 const github = 'GITHUB_PAT_CANARY'
@@ -326,6 +331,20 @@ const rawVia = (port: number, head: string) =>
   })
 
 describe('Credential Gateway の宛先検査', () => {
+  test('公開の IPv4 と IPv6 の番地は通し、内部の範囲と IPv4 を写した IPv6 は拒む', () => {
+    expect(isDeniedAddress('104.20.23.154', 4)).toBe(false)
+    expect(isDeniedAddress('2606:4700:10::6814:179a', 6)).toBe(false)
+    for (const [address, family] of [
+      ['224.0.0.1', 4],
+      ['198.18.0.1', 4],
+      ['127.0.0.1', 4],
+      ['::1', 6],
+      ['fe80::1', 6],
+      ['::ffff:104.20.23.154', 6],
+    ] as const)
+      expect(isDeniedAddress(address, family)).toBe(true)
+  })
+
   test('loopback への CONNECT と平文の転送は 403 になり、待ち受けに接続が届かない', async () => {
     let accepted = 0
     const victim = createServer((s) => {

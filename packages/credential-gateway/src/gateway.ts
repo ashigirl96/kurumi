@@ -75,7 +75,8 @@ const authorizationFor = (host: MitmHost, c: GatewayOptions['credentials']) =>
       ? `Basic ${Buffer.from(`x-access-token:${c.github}`).toString('base64')}`
       : `Bearer ${c.github}`
 
-const internal = new BlockList()
+// IPv4 の番地は、同じ BlockList の `::ffff:0:0/96` に IPv4 写しとして当たってしまうので、版ごとに分ける。
+const internal4 = new BlockList()
 for (const [net, prefix] of [
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
@@ -88,16 +89,18 @@ for (const [net, prefix] of [
   ['224.0.0.0', 4],
   ['240.0.0.0', 4],
 ] as const)
-  internal.addSubnet(net, prefix, 'ipv4')
-internal.addAddress('::', 'ipv6')
-internal.addAddress('::1', 'ipv6')
-internal.addSubnet('fc00::', 7, 'ipv6')
-internal.addSubnet('fe80::', 10, 'ipv6')
-internal.addSubnet('::ffff:0:0', 96, 'ipv6')
-internal.addSubnet('::', 96, 'ipv6')
-internal.addSubnet('64:ff9b::', 96, 'ipv6')
-internal.addSubnet('2002::', 16, 'ipv6')
-internal.addSubnet('ff00::', 8, 'ipv6')
+  internal4.addSubnet(net, prefix, 'ipv4')
+
+const internal6 = new BlockList()
+internal6.addAddress('::', 'ipv6')
+internal6.addAddress('::1', 'ipv6')
+internal6.addSubnet('fc00::', 7, 'ipv6')
+internal6.addSubnet('fe80::', 10, 'ipv6')
+internal6.addSubnet('::ffff:0:0', 96, 'ipv6')
+internal6.addSubnet('::', 96, 'ipv6')
+internal6.addSubnet('64:ff9b::', 96, 'ipv6')
+internal6.addSubnet('2002::', 16, 'ipv6')
+internal6.addSubnet('ff00::', 8, 'ipv6')
 
 // インターフェースは増減するので、繋ぐたびに読む。
 const isOwnAddress = (address: string, type: 'ipv4' | 'ipv6') => {
@@ -110,12 +113,12 @@ const isOwnAddress = (address: string, type: 'ipv4' | 'ipv6') => {
 
 const validPort = (port: number) => Number.isInteger(port) && port >= 1 && port <= 65535
 
-const isDeniedAddress = (address: string, family: number) => {
+export const isDeniedAddress = (address: string, family: number) => {
   const type = family === 6 ? 'ipv6' : 'ipv4'
   return (
     address.includes('%') ||
     address === '255.255.255.255' ||
-    internal.check(address, type) ||
+    (type === 'ipv6' ? internal6 : internal4).check(address, type) ||
     isOwnAddress(address, type)
   )
 }
