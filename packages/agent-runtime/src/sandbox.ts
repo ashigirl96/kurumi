@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile)
 
 export const agentContainerDir = join(import.meta.dir, '..', 'container')
 
-// タグを Dockerfile の中身から作るので、Dockerfile を変えると別のイメージになり、既存のタグを作り直さない。
+// Dockerfile を変えるとタグも変わるので、同じタグのイメージがあれば作り直さずに使える。
 export const agentImageTag = (dockerfilePath = join(agentContainerDir, 'Dockerfile')) =>
   `kurumi-agent:${createHash('sha256').update(readFileSync(dockerfilePath)).digest('hex').slice(0, 12)}`
 

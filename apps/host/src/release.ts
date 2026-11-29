@@ -42,7 +42,6 @@ export const sourceOf = async (system: System, origin: Origin): Promise<string> 
   return resolve(origin.root, r.stdout.trim())
 }
 
-/** origin/main に含まれる commit だけを返す。 */
 export const resolveCommit = async (system: System, source: string, rev: string) => {
   const fetch = await git(system, source, ['fetch', 'origin', 'main'])
   if (fetch.code !== 0) throw new Error(`git fetch failed: ${fetch.stderr.trim()}`)
@@ -75,7 +74,7 @@ const succeeded = async (run: ReturnType<System['run']>, what: string) => {
   return r
 }
 
-/** 作り途中の directory は release の名前では見えない。失敗したら一時の物を全部消す。 */
+// 作り途中の物が release に見えないよう、一時の名前で作ってから移す。
 const build = async (system: System, places: Places, source: string, commit: string) => {
   const dest = releaseDirOf(places, commit)
   const stem = join(places.releases, `.tmp-${commit}-${crypto.randomUUID().slice(0, 8)}`)
@@ -139,7 +138,7 @@ export const currentCommit = (places: Places) => commitOf(places.current)
 
 export const previousCommit = (places: Places) => commitOf(places.previous)
 
-// rename(2) は symlink 自体を置き換える。シェルの `mv -h` が呼ぶのと同じ呼び出し。
+// rename(2) は symlink をたどらずに置き換え、置き換えの途中でも link が無くならない。
 const replaceLink = (link: string, target: string) => {
   const temp = `${link}.new`
   mkdirSync(dirname(link), { recursive: true })
@@ -148,7 +147,6 @@ const replaceLink = (link: string, target: string) => {
   renameSync(temp, link)
 }
 
-/** 切り替える前の行き先を `previous` に残す。同じ所への切り替えでは残さない。 */
 export const switchCurrent = (places: Places, target: string) => {
   const old = targetOf(places.current)
   if (old !== undefined && old !== target) replaceLink(places.previous, old)
@@ -157,7 +155,6 @@ export const switchCurrent = (places: Places, target: string) => {
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`
 
-/** 中身は release によらないので、何度書いても同じになる。 */
 export const writeWrapper = (places: Places) => {
   const current = shellQuote(places.current)
   const script = `#!/bin/sh
@@ -176,7 +173,6 @@ exec "$current/bun" --no-env-file "$current/apps/host/src/cli.ts" "$@"
   renameSync(temp, places.wrapper)
 }
 
-/** 今のものと直前のものを守り、残りは新しい順に、合わせて `total` 個になるまで残す。 */
 export const pruneReleases = (places: Places, protectedCommits: readonly string[], total = 3) => {
   if (!existsSync(places.releases)) return []
   const found = readdirSync(places.releases)
@@ -218,7 +214,6 @@ export const holdSignals = (onSignal: () => void) => {
   }
 }
 
-/** 新しい release の CLI に入れる部分を任せ、その終了コードを返す。 */
 export const update = async (
   system: System,
   origin: Origin,
@@ -228,7 +223,7 @@ export const update = async (
   const source = await sourceOf(system, origin)
   const commit = await resolveCommit(system, source, options.rev)
   const dir = await ensureRelease(system, places, source, commit)
-  // 端末のシグナルは子にも届く。親が先に終わると、子が動いたままシェルに戻り、終了コードも失われる。
+  // 端末のシグナルは子にも届くので、親が先に終わって子を残し終了コードを失わないよう子を待つ。
   const unhold = holdSignals(() => {})
   try {
     const { code } = await system.run({

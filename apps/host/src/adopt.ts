@@ -9,7 +9,6 @@ export const rewriteLedger = (home: string) => {
 
 const lines = (text: string) => text.split('\n').filter(Boolean)
 
-/** 旧い名札（Instance の名前だけ）の中継・コンテナ・ネットワークを消す。消せなかったものの説明を返す。 */
 export const removeOldDockerResources = async (system: System, instances: readonly string[]) => {
   const problems: string[] = []
   const docker = async (...args: string[]) => {

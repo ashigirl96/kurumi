@@ -13,7 +13,6 @@ export type CommandSpec = {
   readonly words: readonly [string, ...string[]]
   readonly args: readonly Arg[]
   readonly options: readonly Option[]
-  /** 'write': DB・台帳・鍵束を変える。'read': Kurumi Home を開く。'none': 開かない。 */
   readonly access: 'write' | 'read' | 'none'
   readonly hidden?: true
 }

@@ -26,7 +26,6 @@ const valuesOf = (value: Value, sources: Sources): readonly string[] => {
 const optionOf = (spec: CommandSpec, token: string) =>
   token.startsWith('--') ? spec.options.find((o) => o.name === token.slice(2)) : undefined
 
-/** `words` は `kurumi` の後ろの語で、最後の 1 語がカーソルの位置の途中の語（空でもよい）。 */
 export const complete = (words: readonly string[], sources: Sources): string[] => {
   const partial = words.at(-1) ?? ''
   const before = words.slice(0, -1)

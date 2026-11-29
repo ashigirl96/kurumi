@@ -63,7 +63,6 @@ const stopWaitMs = 30_000
 // launchd は直前の起動から 10 秒以内の起動し直しを約 9 秒遅らせるので、それより長く待つ。
 const connectWaitMs = 30_000
 
-/** 前の状態へ戻すのに要る記録。各段の前に足すので、途中で落ちた段も戻す対象になる。 */
 export type Step =
   | { readonly kind: 'recorded' }
   | { readonly kind: 'stopped'; readonly instances: readonly string[] }
@@ -179,7 +178,6 @@ const manualRestore = (
     'writes made after the update released its lock are lost when the backup is copied back',
   ].join('\n')
 
-/** 接続を確かめる。つながらなかった Host は止め、戻し方を示す。 */
 const restartHosts = async (
   deps: InstallDeps,
   managed: readonly string[],
@@ -217,7 +215,6 @@ const restartHosts = async (
   return failed.size === 0
 }
 
-/** 排他の錠を持ったまま、Host を止めてから `current` を切り替えるまで。進み具合は `progress` に足す。 */
 const applyUnderLock = async (
   deps: InstallDeps,
   commit: string,
@@ -238,7 +235,7 @@ const applyUnderLock = async (
     throw new UserError(
       `instance ${foreground.join(', ')} runs in the foreground, outside launchd; stop it and run the update again`,
     )
-  // 前の実行が bootout の後で死ぬと、launchd には何も残らない。plist が管理の印になり、戻すときも plist から登録する。
+  // 前の実行が bootout の後で死ぬと launchd には何も残らないので、plist のある Instance を管理下とみなす。
   const managed = instances.filter((n) => existsSync(plistPathOf(places, n)))
   const stray = loaded.filter((n) => !managed.includes(n))
   if (stray.length > 0)

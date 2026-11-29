@@ -6,7 +6,7 @@ import type { Origin } from './home.ts'
 import { imageRecordPath } from './paths.ts'
 import type { System } from './system.ts'
 
-// 本番はタグではなく ID で動かす。タグは開発の build で別の中身に付け替わる。
+// タグは開発の build で別の中身に付け替わるので、release は記録したイメージの ID で動かす。
 export const hostImage = (origin: Origin, home: string): string => {
   if (origin.kind === 'worktree') return agentImageTag()
   const file = imageRecordPath(home, origin.commit)

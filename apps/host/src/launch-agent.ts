@@ -59,7 +59,6 @@ ${Object.entries(environment)
 `
 }
 
-/** 検証に通ったときだけ置き換えるので、失敗しても今の plist は残る。 */
 export const writePlist = async (system: System, input: PlistInput) => {
   const path = plistPathOf(input.places, input.instance)
   const temp = `${path}.tmp`

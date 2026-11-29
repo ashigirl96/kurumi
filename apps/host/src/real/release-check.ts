@@ -16,10 +16,6 @@ import { basename, join, resolve } from 'node:path'
 
 import { fakeSlack } from '@kurumi/slack-channel/testing'
 
-// 本物の git・bun・tar・launchd・Docker で `kurumi update` と `__install` を流す。
-// 手順は README.md。`bun apps/host/src/real/release-check.ts [--only 1|2|3|4]` で流す。
-// 本物の ~/.kurumi・~/.local/*・~/Library/LaunchAgents には触らない。
-
 const repo = resolve(import.meta.dir, '../../../..')
 const interimCommit = 'd3bfe9c'
 const tag = `kcheck-${randomBytes(3).toString('hex')}`

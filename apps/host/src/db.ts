@@ -98,7 +98,7 @@ const startup = (mode: DbMode, migrations: readonly PackageMigrations[]) =>
     // 関所が先に書くツール呼び出しの記録を、電源断で失わないため。
     yield* sql`PRAGMA synchronous = FULL`
     if (mode === 'migrate') {
-      // 外部キーが切れている間に流す。表の作り直しは、参照する行があると外部キーが有効なままでは失敗する。
+      // 表の作り直しは、参照される行があると外部キーが有効なままでは失敗するので、有効にする前に流す。
       const db = yield* Drizzle.makeWithDefaults()
       for (const m of migrations) yield* migrate(db, m)
     }

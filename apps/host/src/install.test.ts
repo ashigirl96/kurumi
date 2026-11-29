@@ -33,9 +33,7 @@ const label = (name: string) => `dev.kurumi.host.${name}`
 type Behavior = {
   verifyCode: number
   imageFails: boolean
-  /** その Instance の bootstrap の後にログへ接続を書くか */
   connects: (instance: string) => boolean
-  /** bootout しても host.lock を手放さない */
   stubborn: boolean
   docker: Responder | undefined
 }

@@ -13,7 +13,6 @@ const stampOf = (ms: number) =>
     .replace(/\.\d+Z$/, 'Z')
     .replaceAll(/[-:]/g, '')
 
-/** 台帳と、すべての Instance の DB を写す。どの更新の前のものかを名前に残す。 */
 export const createBackup = (
   home: string,
   { now, previous, commit }: { now: number; previous: string | undefined; commit: string },
@@ -66,13 +65,12 @@ const sortedNames = (home: string) =>
 const oldestTo = (names: readonly string[], commit: string) =>
   names.find((name) => targetOf(name) === commit)
 
-/** `commit` へ入れる最初の backup。流し直しの backup と違い、その commit のマイグレーションの前の DB を持つ。 */
+// 流し直しの backup と違い、最初のものだけがその commit の移行の前の DB を持つ。
 export const firstBackupTo = (home: string, commit: string) => {
   const name = oldestTo(sortedNames(home), commit)
   return name === undefined ? undefined : join(backupsOf(home), name)
 }
 
-/** 新しい `keep` 個と、`targets` のそれぞれへ入れる最初の backup を残す。 */
 export const pruneBackups = (home: string, targets: readonly string[], keep = 3) => {
   const names = sortedNames(home)
   const kept = new Set([
