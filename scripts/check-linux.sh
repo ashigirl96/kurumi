@@ -1,0 +1,23 @@
+#!/bin/sh
+# CI（ubuntu-latest）と同じ版の Bun を Linux のコンテナで動かし、作業ツリーの写しで bun run check を流す。
+set -eu
+cd "$(dirname "$0")/.."
+
+version=$(sed -n 's/.*"packageManager": "bun@\([^"]*\)".*/\1/p' package.json)
+image="kurumi-check:bun-$version"
+
+# ubuntu-latest にあって slim に無い道具を足す。git は check-image-tag.sh が、curl は gateway の試験が使う。
+docker build -q -t "$image" - >/dev/null <<EOF
+FROM oven/bun:$version-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*
+EOF
+
+exec docker run --rm --init -v "$PWD:/src:ro" "$image" sh -c '
+set -eu
+mkdir /work
+tar -C /src --exclude=node_modules --exclude=.git -cf - . | tar -C /work -xf -
+cd /work
+git init -q && git add -A
+bun install --frozen-lockfile
+bun run check
+'
