@@ -161,7 +161,7 @@ export const dockerRunArgs = (
 
 export const dockerOutput = (...args: string[]) =>
   Effect.tryPromise({
-    try: async () => (await execFileAsync('docker', args)).stdout,
+    try: async () => (await execFileAsync('docker', args, { timeout: 60_000 })).stdout,
     catch: (cause) => new DockerCommandFailed({ args, cause }),
   })
 

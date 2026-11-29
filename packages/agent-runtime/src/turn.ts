@@ -359,7 +359,11 @@ const executeTurn = (
       homeDir: session.homeDir,
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
-    yield* Effect.addFinalizer(() => deps.credentialGateway.revoke(sandboxTurn.token))
+    let revoked = false
+    const revokeOnce = Effect.suspend(() =>
+      revoked ? Effect.void : ((revoked = true), deps.credentialGateway.revoke(sandboxTurn.token)),
+    )
+    yield* Effect.addFinalizer(() => revokeOnce)
     const prepared = yield* Effect.raceFirst(
       prepare(deps, session, turnId, sandboxTurn.token),
       Deferred.await(control.stop).pipe(
@@ -512,6 +516,8 @@ const executeTurn = (
             .dispose(sandboxTurn)
             .pipe(Effect.catchCause((cause) => Effect.logError('sandbox dispose failed', cause))),
         )
+        // 後に足した finalizer が先に走るので、片付けが固まっても token は先に取り消される。
+        yield* Effect.addFinalizer(() => revokeOnce)
         const networked = yield* deps.sandbox.createNetwork(sandboxTurn).pipe(
           Effect.as(true),
           Effect.catchTag('DockerCommandFailed', (error) =>

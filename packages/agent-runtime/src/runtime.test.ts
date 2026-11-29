@@ -580,6 +580,27 @@ describe('Runtime', () => {
     expect(h.gateway.revoked).toHaveLength(1)
   })
 
+  test('どの終わり方でも、token の取り消しはコンテナの片付けより先に呼ばれる', async () => {
+    const completed = harness(() => say('答え'))
+    const failedNetwork = harness(() => say('起きない'))
+    failedNetwork.sandbox.failNetworks()
+    for (const h of [completed, failedNetwork]) {
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('答えて'))
+          yield* eventually(
+            'disposed',
+            Effect.sync(() => h.gateway.order.includes('dispose')),
+          )
+        }),
+      )
+      expect(h.gateway.order.indexOf('revoke')).toBeGreaterThanOrEqual(0)
+      expect(h.gateway.order.indexOf('revoke')).toBeLessThan(h.gateway.order.indexOf('dispose'))
+    }
+  })
+
   describe('ターンの終わり方', () => {
     test('閉じる時に DB のターンの状態が想定とずれていても、host_error の interrupted で閉じ直して知らせる', async () => {
       const h = harness(() => ({

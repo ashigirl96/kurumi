@@ -12,6 +12,7 @@ import {
   type RuntimeConfig,
   type TurnGrant,
 } from '../runtime.ts'
+import type { TurnSandbox } from '../sandbox.ts'
 import { inboundMessages, outboundMessages, sessions, toolCalls, turns } from '../schema.ts'
 import { AgentRuntimeDb } from '../store.ts'
 import { testDbLayer } from './db.ts'
@@ -53,7 +54,12 @@ export const harness = (
   const gateway = {
     registered: [] as TurnGrant[],
     revoked: [] as string[],
+    order: [] as string[],
   }
+  const baseDispose: (turn: TurnSandbox) => ReturnType<typeof sandbox.dispose> =
+    sandbox.dispose.bind(sandbox)
+  ;(sandbox as { dispose: typeof baseDispose }).dispose = (turn) =>
+    Effect.sync(() => void gateway.order.push('dispose')).pipe(Effect.andThen(baseDispose(turn)))
   const config: RuntimeConfig = {
     dataDir: mkdtempSync(join(tmpdir(), 'kurumi-runtime-')),
     agent: 'test-agent',
@@ -72,7 +78,8 @@ export const harness = (
         Effect.sync(() => void gateway.registered.push(grant)).pipe(
           Effect.andThen(register?.(grant) ?? Effect.void),
         ),
-      revoke: (token) => Effect.sync(() => void gateway.revoked.push(token)),
+      revoke: (token) =>
+        Effect.sync(() => void (gateway.revoked.push(token), gateway.order.push('revoke'))),
     },
     ...rest,
   }
