@@ -10,8 +10,9 @@ import { SqlClient } from 'effect/sql'
 
 import { type ApprovalRequest, type OutboundToDeliver, Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
+import { agentImage } from '../sandbox.ts'
 import { sqliteDbLayer } from '../testing/db.ts'
-import { agentImage, startRealStack } from './stack.ts'
+import { startRealStack } from './stack.ts'
 
 const usage = `usage: CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> [GITHUB_REAL_PAT=<PAT>] bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]`
 

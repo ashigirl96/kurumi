@@ -33,7 +33,7 @@ printf 'add-generic-password -U -s kurumi -a op-service-account -w %s\n' "$(pbpa
 docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 ```
 
-付けた名前を `config.json` の `image` に書く。
+タグは `packages/agent-runtime/src/sandbox.ts` の `agentImage` で決まる。ホストは起動時にこのタグのイメージがあるかを確かめる。
 
 ## 5. `~/.kurumi/config.json` を書く
 
@@ -41,7 +41,6 @@ docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
 
 ```json
 {
-  "image": "kurumi-agent:sdk-0.3.332-r2",
   "agent": { "name": "kurumi", "instructionsPath": "agents/kurumi.md" },
   "slackUserId": "U0123456789",
   "secrets": {
@@ -101,7 +100,7 @@ DB の排他の lock、設定、鍵束、1Password、Docker、イメージ、私
 | 10 | 別の Kurumi が DB の排他の lock を持っている |
 | 11 | `config.json` か指示のファイルを読めない、または中身が不正 |
 | 12 | Docker が動いていない |
-| 13 | `image` のイメージがない |
+| 13 | `agentImage` のイメージがない |
 | 14 | 鍵束から Service Account のトークンを読めない、または切れている |
 | 15 | 1Password の項目を読めない |
 | 16 | 私設 CA を用意できない |

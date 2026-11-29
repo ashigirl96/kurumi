@@ -10,7 +10,6 @@ import { failure } from './exit-codes.ts'
 const opRef = z.string().regex(/^op:\/\/.+/, 'must be an op:// reference')
 
 const fileSchema = z.object({
-  image: z.string().min(1),
   agent: z.object({ name: z.string().min(1), instructionsPath: z.string().min(1) }),
   slackUserId: z.string().min(1),
   secrets: z.object({

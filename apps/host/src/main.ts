@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
 import { Runtime } from '@kurumi/agent-runtime/runtime'
-import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
+import { agentImage, dockerSandbox } from '@kurumi/agent-runtime/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { makeSlackDeliver } from '@kurumi/slack-channel/deliver'
@@ -49,7 +49,7 @@ const program = Effect.gen(function* () {
   })
   const user = `${process.getuid!()}:${process.getgid!()}`
   const startThisRelay = startRelay({
-    image: config.image,
+    image: agentImage,
     name: relayName,
     port: relayPort,
     gatewayPort: gateway.port,
@@ -67,7 +67,7 @@ const program = Effect.gen(function* () {
     instructions: config.instructions,
     model: config.model,
     sandbox: dockerSandbox({
-      image: config.image,
+      image: agentImage,
       relay: { name: relayName, port: relayPort, start: startThisRelay },
       caBundlePath: ca.bundlePath,
       git: config.git,

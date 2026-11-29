@@ -24,7 +24,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 - 経路は本番と同じ形である。ゲートウェイはテストのプロセスの中で動き、`127.0.0.1` の空いている port で待つ。中継のコンテナ（`kurumi-real-relay`）が各ターンの `--internal` ネットワークに繋がり、`host.docker.internal` のゲートウェイに流す。CA は一時ディレクトリに作る。
 - ゲートウェイが通した宛先は、1 行ずつ標準エラー出力に `[gateway] {...}` と出る。
 - GitHub への書き込みは、検証用の非公開リポジトリ `ashigirl96/kurumi-sandbox` だけに限る。使い捨ての branch は `kurumi-check/<uuid>` で、テストの最後に PR を閉じて branch を消す。
-- エージェントのコンテナのラベルは `kurumi.agent=real-checks`。ふだんのラベル（`kurumi.agent=1`）と分けてあるので、`Runtime` の起動時の掃除が、手元の別のコンテナを巻き込まない。各テストの後と全部の後に、このラベルのコンテナと中継、ネットワーク、一時ディレクトリを消す。
+- エージェントのコンテナのラベルは `kurumi.agent=real-checks`。ホストのラベル（置き場所ごとの `kurumi.agent=<印>`）と分けてあるので、`Runtime` の起動時の掃除が、手元の別のコンテナを巻き込まない。各テストの後と全部の後に、このラベルのコンテナと中継、ネットワーク、一時ディレクトリを消す。
 - 途中で落とした後に残ったものは `docker rm -f $(docker ps -aq --filter label=kurumi.agent=real-checks) kurumi-real-relay kurumi-real-kill-relay; docker network rm $(docker network ls -q --filter label=kurumi.agent=real-checks)` で消せる。残った PR と branch は、検証用リポジトリで `kurumi-check/` の branch を探して消す。
 - ホストを強制終了するテストの後、`write /dev/stdout: broken pipe` という docker の行が出ることがある。ホストと一緒に死んだ docker の client が、読み手のいない pipe に書いた跡で、失敗ではない。
 
@@ -74,7 +74,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 
 ## SDK と CLI の版を上げるとき
 
-1. 次を一緒に変える: `container/Dockerfile` の版、イメージのタグ、root の `package.json` の catalog、`stack.ts` の `agentImage`、`container/README.md`、この README のコマンド。
+1. root の `package.json` の catalog と `sandbox.ts` の `agentImage` を変え、`bun run check` を流す。`scripts/check-image-tag.sh` が、`container/Dockerfile` の版と、文書と試験に残る古いタグを指す。
 2. イメージを作り直す（上の `docker build`）。
 3. 上の「流し方」で本物の確認を流す。落ちたテストが、ずれた依存を指している。
 4. 偽の CLI がずれていないかを見る。`testing/recordings/record.ts` で記録を取り直し（`testing/recordings/README.md`）、`git diff` で形の変化を見て、`testing/fake-cli.ts` とそのテストを合わせる。
