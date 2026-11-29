@@ -15,7 +15,7 @@ import { agentDir, hostLockPath, instanceDbPath, instanceDir, slackLockPath } fr
 
 export type HostSettings = {
   readonly agent: string
-  readonly model: string
+  readonly model: string | undefined
   readonly git: { readonly name: string; readonly email: string }
   readonly instructions: string
   readonly slackUserId: string
@@ -50,7 +50,6 @@ const settingsOf = (
   if (others.length > 0)
     throw new Error(`the instance has ${rows.agents.length} agents; only one is supported`)
   const { name, model, gitName, gitEmail } = agent
-  if (!model) throw new Error(`agent ${name} has no model; set it with kurumi agent set`)
   if (!gitName || !gitEmail)
     throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
   const assigned = (purpose: 'model' | 'github') => {
@@ -61,7 +60,7 @@ const settingsOf = (
   if (!rows.slack) throw new Error('the instance is not connected to Slack')
   return {
     agent: name,
-    model,
+    model: model ?? undefined,
     git: { name: gitName, email: gitEmail },
     instructions: readInstructions(name),
     slackUserId: rows.slack.userId,

@@ -66,6 +66,7 @@ bun run kurumi instance show prod
 
 - `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent `kurumi` の置き場所を作る。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・指示のファイルを写す（Slack の接続・作業場所・Session は写さない）。
 - Agent の指示は `instances/prod/agents/kurumi/instructions.md` に書く。起動時に読み、システムプロンプトの末尾に足す。
+- `--model` は省ける。省くと Claude Code の既定のモデルを使う。git の名前とメールアドレス、2 つの割り当て、Slack の接続が無いと、ホストは終了コード 11 で止まる。
 - 割り当てられるのは、台帳にある名前で、種類が合う資格情報だけである。
 - `instance list` は Instance の名前と `running`・`stopped` を出す。`instance remove <name>` は、止まっている Instance の置き場所を消す。
 
