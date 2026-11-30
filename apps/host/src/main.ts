@@ -1,4 +1,3 @@
-import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
@@ -6,7 +5,7 @@ import { Runtime } from '@kurumi/agent-runtime/runtime'
 import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import { defaultApiBase, makeSlackDeliver } from '@kurumi/slack-channel/deliver'
+import { defaultApiBase, makeSlackDeliver, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
@@ -15,7 +14,7 @@ import { dbLayer } from './db.ts'
 import { dockerNames } from './docker-names.ts'
 import { exitOnFailure, failure } from './exit-codes.ts'
 import { detectEntry, homePathOf } from './home.ts'
-import { agentDir, instanceDbPath } from './paths.ts'
+import { agentDir, caDir, instanceDbPath } from './paths.ts'
 import { preflight } from './preflight.ts'
 import { startupHead } from './startup.ts'
 
@@ -34,7 +33,7 @@ const logLine = (entry: object) =>
   console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
 
 const program = Effect.gen(function* () {
-  const { settings, values, dir, home, image } = yield* startupHead({
+  const { settings, values, home, image } = yield* startupHead({
     origin,
     places,
     homePath,
@@ -42,10 +41,11 @@ const program = Effect.gen(function* () {
     keychain: bunKeychain,
   })
   const names = dockerNames(home.id, instance)
-  const caDir = join(dir, 'ca')
-  yield* preflight(caDir, image)
+  yield* preflight(image)
 
-  const ca = yield* ensureCa(caDir).pipe(Effect.mapError((e) => failure('ca', e.cause)))
+  const ca = yield* ensureCa(caDir(home.path, instance)).pipe(
+    Effect.mapError((e) => failure('ca', e.cause)),
+  )
   // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
   const gateway = yield* startCredentialGateway({
     port: 0,
@@ -82,7 +82,10 @@ const program = Effect.gen(function* () {
       label: names.agentLabel,
     }),
     channels: {
-      slack: makeSlackDeliver({ botToken: values.slack.botToken, apiBase: slackApiBase }),
+      [slackChannelName]: makeSlackDeliver({
+        botToken: values.slack.botToken,
+        apiBase: slackApiBase,
+      }),
     },
     onApprovalRequest: () => Effect.void,
     credentialGateway: gateway,

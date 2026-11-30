@@ -2,12 +2,11 @@ import { Effect } from 'effect'
 
 import type { Sandbox } from './sandbox.ts'
 import {
-  closeTurn,
   listSessionsWithUnassignedInbound,
   listUnfinishedTurns,
   releaseAllSendingOutbound,
 } from './store.ts'
-import { closing } from './turn.ts'
+import { closeTurnAs } from './turn.ts'
 
 export const recover = (sandbox: Sandbox) =>
   Effect.gen(function* () {
@@ -15,12 +14,10 @@ export const recover = (sandbox: Sandbox) =>
       Effect.catchCause((cause) => Effect.logError('sandbox sweep failed', cause)),
     )
     for (const turn of yield* listUnfinishedTurns) {
-      yield* closeTurn({
-        turnId: turn.id,
-        sessionId: turn.sessionId,
-        lastAssistantUuid: turn.lastAssistantUuid,
-        ...closing(turn.id, turn.sessionId, { _tag: 'Interrupted', reason: 'host_stopped' }),
-      })
+      yield* closeTurnAs(
+        { turnId: turn.id, sessionId: turn.sessionId, lastAssistantUuid: turn.lastAssistantUuid },
+        { _tag: 'Interrupted', reason: 'host_stopped' },
+      )
     }
     yield* releaseAllSendingOutbound
     return yield* listSessionsWithUnassignedInbound
