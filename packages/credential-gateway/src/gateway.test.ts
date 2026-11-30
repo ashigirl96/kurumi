@@ -16,6 +16,13 @@ import {
 
 const anthropic = 'ANTHROPIC_OAUTH_CANARY'
 const github = 'GITHUB_PAT_CANARY'
+const workAnthropic = 'WORK_ANTHROPIC_OAUTH_CANARY'
+const workGithub = 'WORK_GITHUB_PAT_CANARY'
+const credentials = new Map([
+  ['personal', { model: anthropic, github }],
+  ['work', { model: workAnthropic, github: workGithub }],
+  ['model-only', { model: workAnthropic }],
+])
 
 const logs: GatewayLog[] = []
 const scope = Scope.makeUnsafe()
@@ -63,7 +70,7 @@ const slowPort = () => {
 
 let gatewayPort = 0
 let bundlePath = ''
-let register: (token: string, turnId: number) => Promise<void>
+let register: (token: string, turnId: number, agent?: string) => Promise<void>
 let revoke: (token: string) => Promise<void>
 
 beforeAll(async () => {
@@ -74,7 +81,7 @@ beforeAll(async () => {
     startCredentialGateway({
       port: 0,
       ca,
-      credentials: { anthropic, github },
+      credentials,
       upstreams: Object.fromEntries(
         (['api.anthropic.com', 'github.com', 'api.github.com'] as MitmHost[]).map((h) => [
           h,
@@ -91,7 +98,8 @@ beforeAll(async () => {
     }).pipe(Scope.provide(scope)),
   )
   gatewayPort = gateway.port
-  register = (token, turnId) => Effect.runPromise(gateway.register({ token, turnId }))
+  register = (token, turnId, agent = 'personal') =>
+    Effect.runPromise(gateway.register({ token, turnId, agent }))
   revoke = (token) => Effect.runPromise(gateway.revoke(token))
 })
 
@@ -130,6 +138,12 @@ const rawRequest = (head: string) =>
 
 const connectHead = (target: string, token?: string) =>
   `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${token ? `Proxy-Authorization: Basic ${btoa(`turn:${token}`)}\r\n` : ''}\r\n`
+
+const expectAuthorization = async (host: string, token: string, expected: string | null) => {
+  const r = await curl(['-H', 'Authorization: Bearer container-fake', `https://${host}/a`], token)
+  expect(r.code).toBe(0)
+  expect(JSON.parse(r.stdout)).toMatchObject({ authorization: expected })
+}
 
 describe('Credential Gateway', () => {
   test('トークンが無い、または知らないと 407 と Proxy-Authenticate を返す', async () => {
@@ -178,6 +192,30 @@ describe('Credential Gateway', () => {
         status: 200,
       })
     }
+  })
+
+  test('2 つの Agent のターンには、それぞれ自分の Agent の資格情報だけを差し込む', async () => {
+    await register('t-personal', 4, 'personal')
+    await register('t-work', 5, 'work')
+    await expectAuthorization('api.anthropic.com', 't-personal', `Bearer ${anthropic}`)
+    await expectAuthorization('api.anthropic.com', 't-work', `Bearer ${workAnthropic}`)
+    await expectAuthorization('api.github.com', 't-personal', `Bearer ${github}`)
+    await expectAuthorization('api.github.com', 't-work', `Bearer ${workGithub}`)
+    await expectAuthorization(
+      'github.com',
+      't-work',
+      `Basic ${btoa(`x-access-token:${workGithub}`)}`,
+    )
+  })
+
+  test('割り当ての無い用途と、資格情報の無い Agent の宛先へは、何も差し込まない', async () => {
+    await register('t-model-only', 6, 'model-only')
+    await register('t-unknown', 7, 'unknown')
+    await expectAuthorization('api.anthropic.com', 't-model-only', `Bearer ${workAnthropic}`)
+    for (const host of ['github.com', 'api.github.com'])
+      await expectAuthorization(host, 't-model-only', null)
+    for (const host of ['api.anthropic.com', 'github.com', 'api.github.com'])
+      await expectAuthorization(host, 't-unknown', null)
   })
 
   test('宛先は CONNECT の宛先で決まり、Host ヘッダーでは変えられない', async () => {
@@ -271,12 +309,21 @@ describe('Credential Gateway', () => {
     const ok = await curl(['https://api.anthropic.com/again'], 't-other')
     expect(ok.code).toBe(0)
     const ids = new Set(logs.flatMap((e) => ('turnId' in e ? [e.turnId] : [])))
-    expect([...ids].toSorted((a, b) => a - b)).toEqual([1, 2, 3])
+    expect([...ids].toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7])
   })
 
   test('ログに資格情報とトークンを出さない', () => {
     const text = JSON.stringify(logs)
-    for (const secret of [anthropic, github, 't-inject', 't-revoke', 't-other'])
+    for (const secret of [
+      anthropic,
+      github,
+      workAnthropic,
+      workGithub,
+      't-inject',
+      't-revoke',
+      't-other',
+      't-work',
+    ])
       expect(text).not.toContain(secret)
   })
 })
@@ -304,7 +351,7 @@ const withGateway = async (
     startCredentialGateway({
       port: 0,
       ca,
-      credentials: { anthropic, github },
+      credentials,
       ...(connectTo ? { connectTo } : {}),
       log: () => {},
     }).pipe(Scope.provide(gScope)),
@@ -312,7 +359,7 @@ const withGateway = async (
   try {
     await fn({
       port: gw.port,
-      register: (token) => Effect.runPromise(gw.register({ token, turnId: 1 })),
+      register: (token) => Effect.runPromise(gw.register({ token, turnId: 1, agent: 'personal' })),
       revoke: (token) => Effect.runPromise(gw.revoke(token)),
     })
   } finally {
@@ -372,11 +419,11 @@ describe('Credential Gateway の宛先検査', () => {
       startCredentialGateway({
         port: 0,
         ca,
-        credentials: { anthropic, github },
+        credentials,
         log: (e) => void denyLogs.push(e),
       }).pipe(Scope.provide(guardScope)),
     )
-    await Effect.runPromise(guarded.register({ token: 't-guard', turnId: 9 }))
+    await Effect.runPromise(guarded.register({ token: 't-guard', turnId: 9, agent: 'personal' }))
     const proxy = `http://turn:t-guard@127.0.0.1:${guarded.port}`
     expect(await statusVia(['-p', '-x', proxy, `http://127.0.0.1:${victimPort}/`])).toContain('403')
     expect(await statusVia(['-p', '-x', proxy, `http://localhost:${victimPort}/`])).toContain('403')

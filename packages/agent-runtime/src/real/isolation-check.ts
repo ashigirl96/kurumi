@@ -17,7 +17,7 @@ import {
   dockerSandbox,
   turnNetwork,
 } from '../sandbox.ts'
-import { type RealStack, startRealStack } from './stack.ts'
+import { type RealStack, realAgent, startRealStack } from './stack.ts'
 import { askDirectly } from './support.ts'
 
 const label = 'kurumi.agent=isolation-check'
@@ -490,7 +490,7 @@ const main = async () => {
     relayName,
     ...(withModel ? {} : { modelOptional: true as const }),
   })
-  await Effect.runPromise(stack.gateway.register({ token: turnToken, turnId: 0 }))
+  await Effect.runPromise(stack.gateway.register({ token: turnToken, turnId: 0, agent: realAgent }))
   const steps: [string, () => Promise<void>][] = [
     ['DNS と環境', dnsAndEnvironment],
     ['ファイルの持ち主', ownership],

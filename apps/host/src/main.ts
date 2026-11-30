@@ -50,7 +50,9 @@ const program = Effect.gen(function* () {
   const gateway = yield* startCredentialGateway({
     port: 0,
     ca,
-    credentials: { anthropic: values.modelToken, github: values.githubPat },
+    credentials: new Map([
+      [settings.agent, { model: values.modelToken, github: values.githubPat }],
+    ]),
     log: logLine,
   })
   const user = `${process.getuid!()}:${process.getgid!()}`

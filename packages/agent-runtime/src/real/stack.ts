@@ -15,6 +15,9 @@ import { agentImageTag, type DockerConfig } from '../sandbox.ts'
 
 const relayPort = 3128
 
+/** 本物での確認のターンを登録する Agent。ゲートウェイはこの Agent にだけ資格情報を差し込む。 */
+export const realAgent = 'real'
+
 export type RealStack = {
   readonly dockerConfig: DockerConfig
   readonly gateway: CredentialGateway
@@ -45,7 +48,7 @@ export const startRealStack = async (options: {
     startCredentialGateway({
       port: 0,
       ca,
-      credentials: { anthropic, github },
+      credentials: new Map([[realAgent, { model: anthropic, github }]]),
       log: (entry) => {
         gatewayLogs.push(entry)
         console.error(`[gateway] ${JSON.stringify(entry)}`)

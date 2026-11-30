@@ -166,6 +166,18 @@ describe('Runtime', () => {
     expect(h.sandbox.spawns).toHaveLength(1)
     expect(h.sandbox.alive()).toBe(0)
   })
+  test('ターンの登録に Session の Agent が入り、ゲートウェイはその Agent の資格情報を選べる', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('やあ'))
+        yield* eventually('turn completed', turnsEnded(1))
+      }),
+    )
+    expect(h.gateway.registered.map((g) => g.agent)).toEqual(['test-agent'])
+  })
   test('同じ platform_message_id の 2 度目は duplicate で、ターンに渡る受信は 1 つ', async () => {
     const h = harness(() => say('一度だけ'))
     await run(
