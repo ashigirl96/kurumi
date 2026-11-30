@@ -51,6 +51,33 @@ export const callSlack = (
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   })
 
+const ReadResponse = z.looseObject({ ok: z.boolean(), error: z.string().optional() })
+
+/** 読むだけのメソッドは JSON の本文を受けないので、引数を query に入れて GET で呼ぶ。 */
+export const readSlack = <T>(
+  apiBase: string,
+  method: string,
+  token: string,
+  params: Record<string, string>,
+  schema: z.ZodType<T>,
+): Effect.Effect<T, Error> =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch(
+        `${apiBase}/${method}?${new URLSearchParams(params).toString()}`,
+        {
+          headers: { authorization: `Bearer ${token}` },
+          signal,
+        },
+      )
+      const json = ReadResponse.parse(await response.json())
+      if (!response.ok || !json.ok)
+        throw new SlackApiError(method, json.error ?? String(response.status))
+      return schema.parse(json)
+    },
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  })
+
 const noticeHeader = {
   type: 'context',
   elements: [{ type: 'mrkdwn', text: ':seedling: *Kurumi からのお知らせ*' }],

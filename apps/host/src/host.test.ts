@@ -371,7 +371,31 @@ const until = async (what: string, condition: () => boolean) => {
 const dm = (id: string, conversation: string, ts: string) => ({
   type: 'events_api',
   envelope_id: id,
-  payload: { event: { type: 'message', channel: conversation, ts, text: 'やあ', user: 'U1' } },
+  payload: {
+    event: {
+      type: 'message',
+      channel: conversation,
+      channel_type: 'im',
+      ts,
+      text: 'やあ',
+      user: 'U1',
+    },
+  },
+})
+
+const mention = (id: string, user: string) => ({
+  type: 'events_api',
+  envelope_id: id,
+  payload: {
+    event: {
+      type: 'message',
+      channel: 'C1',
+      channel_type: 'channel',
+      ts: id,
+      text: `<@${h.slack.identity.botUserId}> 手伝って`,
+      user,
+    },
+  },
 })
 
 describe.skipIf(!lockSupported)('host with Slack', () => {
@@ -418,6 +442,42 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
         .map((l) => `${l.agent} ${l.botUserId}`)
         .toSorted(),
     ).toEqual(['kurumi UBOT1', 'work UBOT1'])
+  })
+
+  test('access set takes effect from the next message without a restart, and an unallowed mention is answered to the user only', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const host = serveHost('dev')
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1.1', 'U1'))
+    h.slack.send(mention('1.2', 'UOTHER'))
+    await until('both acked', () => h.slack.acks.length === 2)
+    await until('guidance', () => h.slack.ephemerals.length === 1)
+    expect(h.slack.ephemerals[0]).toMatchObject({ channel: 'C1', user: 'U1', token: tokens.bot })
+    expect(h.slack.ephemerals[0]?.text).toContain(
+      'kurumi access set dev --agent kurumi --conversation C1 --access user',
+    )
+
+    const set = await h.run([
+      'access',
+      'set',
+      'dev',
+      '--agent',
+      'kurumi',
+      '--conversation',
+      'C1',
+      '--access',
+      'everyone',
+    ])
+    expect(set.code).toBe(0)
+    expect((await h.run(['access', 'list', 'dev'])).out).toBe('kurumi\tC1\teveryone')
+
+    h.slack.send(mention('1.3', 'UOTHER'))
+    await until('replied', () => h.slack.posts.length === 1)
+    expect(h.slack.posts[0]).toMatchObject({ channel: 'C1', text: '返事' })
+    expect(h.slack.ephemerals).toHaveLength(1)
+    host.kill()
   })
 })
 

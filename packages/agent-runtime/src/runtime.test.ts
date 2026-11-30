@@ -38,6 +38,7 @@ import {
 
 const write = (name: string, file: string, input: Record<string, unknown> = {}) =>
   ({ kind: 'tool', name, input, writes: { path: file, content: 'x' } }) as const
+const textOf = (text: string) => expect.stringContaining(`"text":${JSON.stringify(text)}`)
 const holdStep = { kind: 'park', name: 'hold' } as const
 const doneStep = { kind: 'say', text: 'done' } as const
 const workspace = (h: Harness) =>
@@ -1042,7 +1043,7 @@ describe('Runtime', () => {
       expect(h.sandbox.received(0)).toContainEqual(
         expect.objectContaining({
           priority: 'next',
-          message: expect.objectContaining({ content: '途中で追加' }),
+          message: expect.objectContaining({ content: textOf('途中で追加') }),
         }),
       )
       expect(h.sandbox.alive()).toBe(0)
@@ -1073,12 +1074,12 @@ describe('Runtime', () => {
       expect(users).toEqual([
         expect.objectContaining({
           client_composed: true,
-          message: expect.objectContaining({ content: '/help' }),
+          message: expect.objectContaining({ content: textOf('/help') }),
         }),
         expect.objectContaining({
           client_composed: true,
           priority: 'next',
-          message: expect.objectContaining({ content: '/compact' }),
+          message: expect.objectContaining({ content: textOf('/compact') }),
         }),
       ])
     })

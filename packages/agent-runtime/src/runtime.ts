@@ -12,12 +12,15 @@ import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from 
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
+import { conversationKinds } from './schema.ts'
 import {
+  type Access,
   AgentRuntimeDb,
   type ConversationKey,
   type SessionRow,
   type DbError,
   findSession,
+  getAccess,
   getSession,
   insertOutbound,
   insertSession,
@@ -55,12 +58,30 @@ export type InboundInput = {
   readonly agent: string
   readonly platformMessageId: string
   readonly sender: string
+  readonly senderName: string
+  /** 送り手が Instance の利用者か */
+  readonly fromUser: boolean
+  readonly conversationKind: ConversationKind
+  readonly conversationName: string
+  /** 本文がこの Agent の bot へのメンションを含むか。チャンネルではメンションの無い受信で動かない */
+  readonly mentioned: boolean
   readonly body: string
   readonly receivedAt: Date
 }
 
-/** `receive` が成功で返った時点で、受信は DB にコミット済み。チャンネルはこれを待ってから ack する。 */
-export type ReceiveOutcome = 'stored' | 'duplicate' | 'stop' | 'new-session'
+export type ConversationKind = (typeof conversationKinds)[number]
+
+/**
+ * `receive` が成功で返った時点で、受信は DB にコミット済み。チャンネルはこれを待ってから ack する。
+ * `ignored` と `not-allowed` は保存していない。`not-allowed` は未許可の会話での利用者のメンションで、設定の仕方を本人に返す。
+ */
+export type ReceiveOutcome =
+  | 'stored'
+  | 'duplicate'
+  | 'stop'
+  | 'new-session'
+  | 'ignored'
+  | 'not-allowed'
 
 export type RuntimeConfig = {
   /** 受信の `agent` で引く。載っていない Agent の受信は受け取らず、その Session のターンも動かさない */
@@ -91,6 +112,18 @@ const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const lostPendingNotice =
   '会話の記録を読めないため、今は答えられません。/new で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
+
+type Admission = 'run' | 'command' | 'ignored' | 'not-allowed'
+
+// DM の利用許可は表に載せず、いつも利用者のみ。コマンドは利用許可によらず利用者だけが使える。
+const admission = (message: InboundInput, access: Access | undefined): Admission => {
+  if (message.conversationKind === 'channel' && !message.mentioned) return 'ignored'
+  const command = message.body.trim()
+  if (command === '/stop' || command === '/new') return message.fromUser ? 'command' : 'ignored'
+  const level = message.conversationKind === 'dm' ? 'user' : access
+  if (level === 'everyone' || (level === 'user' && message.fromUser)) return 'run'
+  return level === undefined && message.fromUser ? 'not-allowed' : 'ignored'
+}
 
 const keyOf = (target: ConversationKey) =>
   JSON.stringify([target.channel, target.conversation, target.agent])
@@ -237,8 +270,10 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const receive = (message: InboundInput) =>
       Effect.gen(function* () {
-        const command = message.body.trim()
-        if (command === '/stop' || command === '/new') {
+        // 利用許可は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
+        const admitted = admission(message, yield* getAccess(message))
+        if (admitted === 'ignored' || admitted === 'not-allowed') return admitted
+        if (admitted === 'command') {
           // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。
           const fresh = yield* storeInbound({
             ...message,
@@ -246,7 +281,7 @@ const makeRuntime = (config: RuntimeConfig) =>
             answeredAt: new Date(),
           })
           if (!fresh) return 'duplicate' as const
-          return command === '/stop' ? yield* stop(message) : yield* newSession(message)
+          return message.body.trim() === '/stop' ? yield* stop(message) : yield* newSession(message)
         }
         const session = yield* ensureSession(message)
         const stored = yield* storeInbound(message)

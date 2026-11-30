@@ -18,6 +18,8 @@ export type CommandSpec = {
 }
 
 export const credentialKinds = ['model', 'github', 'slack'] as const
+/** `none` は未許可に戻す */
+export const accessChoices = ['none', 'user', 'everyone'] as const
 
 const instance = { kind: 'instance' } as const
 const text = { kind: 'text' } as const
@@ -88,6 +90,22 @@ export const commands = {
       { name: 'slack-credential', value: credentialOf('slack') },
     ],
     access: 'write',
+  },
+  'access set': {
+    words: ['access', 'set'],
+    args: [{ name: 'instance', value: instance }],
+    options: [
+      { name: 'agent', value: text },
+      { name: 'conversation', value: text, required: true },
+      { name: 'access', value: { kind: 'choice', values: accessChoices }, required: true },
+    ],
+    access: 'write',
+  },
+  'access list': {
+    words: ['access', 'list'],
+    args: [{ name: 'instance', value: instance }],
+    options: [],
+    access: 'read',
   },
   migrate: { words: ['migrate'], args: [], options: [], access: 'write' },
   'slack create-app': {

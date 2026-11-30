@@ -125,3 +125,35 @@ describe('Agent をキーに含める migration', () => {
     ])
   })
 })
+
+describe('利用許可を入れる migration', () => {
+  test('Session を持つ会話は利用者のみになり、DM は表に載らず、待っている受信は利用者のものになる', async () => {
+    const { levels, inbound } = await migratedFrom(
+      '20261130110824',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s1', 'slack', 'C1', 'kurumi', 'ended')`
+        yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s2', 'slack', 'C1', 'kurumi', 'active')`
+        yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s3', 'slack', 'G1', 'kurumi', 'lost')`
+        yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s4', 'slack', 'D1', 'kurumi', 'active')`
+        yield* sql`INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, body, received_at) VALUES ('slack', 'C1', 'kurumi', 'm1', 'U1', '待っている', 0)`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        return {
+          levels: yield* sql<{
+            conversation: string
+            agent: string
+            level: string
+          }>`SELECT conversation, agent, level FROM access ORDER BY conversation`,
+          inbound: yield* sql<{ from_user: number }>`SELECT from_user FROM inbound_messages`,
+        }
+      }),
+    )
+    expect(levels.map((r) => `${r.conversation} ${r.agent} ${r.level}`)).toEqual([
+      'C1 kurumi user',
+      'G1 kurumi user',
+    ])
+    expect(inbound).toEqual([{ from_user: 1 }])
+  })
+})

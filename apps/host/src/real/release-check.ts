@@ -276,6 +276,7 @@ const askAndWait = async (note: (s: string) => void, what: string) => {
         user: 'U1',
         text: 'Reply with exactly the single word pong and nothing else.',
         channel: 'D1',
+        channel_type: 'im',
         ts: `${dmCount}.0001`,
       },
     },

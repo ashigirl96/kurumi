@@ -1,4 +1,8 @@
-import { type CredentialGatewayPort, Runtime } from '@kurumi/agent-runtime/runtime'
+import {
+  type CredentialGatewayPort,
+  type InboundInput,
+  Runtime,
+} from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
 import { callSlack, makeSlackDeliver, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
@@ -29,6 +33,13 @@ const botUserIdOf = (apiBase: string, agent: string, botToken: string) =>
       failure('credential', `cannot read the bot user of agent ${agent}: ${e.message}`),
     ),
   )
+
+const accessGuidance = (instance: string, input: InboundInput) =>
+  [
+    `この会話では、まだ ${input.agent} を使えません。Kurumi を動かしているマシンで、次のどちらかを流してください。`,
+    `利用者のみ: \`kurumi access set ${instance} --agent ${input.agent} --conversation ${input.conversation} --access user\``,
+    `全員: \`kurumi access set ${instance} --agent ${input.agent} --conversation ${input.conversation} --access everyone\`（その Agent の記憶、作業場所、資格情報をこの会話のメンバーに見せてよい場合だけ）`,
+  ].join('\n')
 
 /** 1 つの Runtime で Agent ごとの値を持ち、Slack の app ごとに Socket Mode で繋ぐ。受信の宛先は届いた app の Agent。 */
 export const serve = (options: ServeOptions) =>
@@ -71,12 +82,32 @@ export const serve = (options: ServeOptions) =>
       const runtime = yield* Runtime
       for (const app of apps) {
         options.log({ event: 'slack-app', agent: app.agent, botUserId: app.botUserId })
+        // 未許可の会話での利用者のメンションには、利用許可の設定の仕方を本人にだけ返す。
+        const guide = (input: InboundInput) =>
+          callSlack(apiBase, 'chat.postEphemeral', app.slack.botToken, {
+            channel: input.conversation,
+            user: input.sender,
+            text: accessGuidance(options.instance, input),
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                options.log({ event: 'guidance-failed', agent: app.agent, detail: error.message }),
+              ),
+            ),
+          )
         yield* connectSocketMode({
           appToken: app.slack.appToken,
+          botToken: app.slack.botToken,
+          botUserId: app.botUserId,
           apiBase,
           userId: settings.slackUserId,
           agent: app.agent,
-          receive: runtime.receive,
+          receive: (input) =>
+            runtime
+              .receive(input)
+              .pipe(
+                Effect.tap((outcome) => (outcome === 'not-allowed' ? guide(input) : Effect.void)),
+              ),
           log: (entry) => options.log({ ...entry, agent: app.agent }),
         })
       }

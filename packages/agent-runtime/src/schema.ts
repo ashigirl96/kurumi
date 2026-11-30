@@ -3,6 +3,7 @@ import {
   type AnySQLiteColumn,
   check,
   integer,
+  primaryKey,
   sqliteTable,
   text,
   unique,
@@ -27,6 +28,9 @@ export const inboundOutcomes = ['answered', 'interrupted', 'failed'] as const
 export const outboundKinds = ['final', 'progress', 'notice'] as const
 export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as const
 export const sessionStatuses = ['active', 'lost', 'ended'] as const
+/** 行の無い組は未許可 */
+export const accessLevels = ['user', 'everyone'] as const
+export const conversationKinds = ['dm', 'channel'] as const
 
 export type TurnState = (typeof turnStates)[number]
 
@@ -60,6 +64,11 @@ export const inboundMessages = sqliteTable(
     agent: text().notNull(),
     platformMessageId: text('platform_message_id').notNull(),
     sender: text().notNull(),
+    // 次の 4 つは利用許可を入れる前の行に無い。その頃の受信は利用者のものだけだった。
+    senderName: text('sender_name'),
+    fromUser: integer('from_user', { mode: 'boolean' }).notNull().default(true),
+    conversationKind: text('conversation_kind', { enum: conversationKinds }),
+    conversationName: text('conversation_name'),
     body: text().notNull(),
     receivedAt: timestamp('received_at').notNull(),
     turnId: integer('turn_id')
@@ -71,6 +80,21 @@ export const inboundMessages = sqliteTable(
   (t) => [
     unique().on(t.channel, t.agent, t.platformMessageId),
     oneOf('inbound_messages_outcome_check', t.outcome, inboundOutcomes),
+    oneOf('inbound_messages_conversation_kind_check', t.conversationKind, conversationKinds),
+  ],
+)
+
+export const access = sqliteTable(
+  'access',
+  {
+    channel: text().notNull(),
+    conversation: text().notNull(),
+    agent: text().notNull(),
+    level: text({ enum: accessLevels }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.channel, t.conversation, t.agent] }),
+    oneOf('access_level_check', t.level, accessLevels),
   ],
 )
 

@@ -278,6 +278,9 @@ describe('slack create-app', () => {
         'im:read',
         'channels:history',
         'groups:history',
+        'channels:read',
+        'groups:read',
+        'users:read',
         'commands',
       ],
     })

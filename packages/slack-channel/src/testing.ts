@@ -8,6 +8,7 @@ const Post = z.object({
   unfurl_links: z.boolean(),
   unfurl_media: z.boolean(),
 })
+const Ephemeral = z.object({ channel: z.string(), user: z.string(), text: z.string() })
 const Ack = z.object({
   envelope_id: z.string(),
   payload: z.object({ response_type: z.string(), text: z.string() }).optional(),
@@ -18,6 +19,12 @@ export type FakeSlack = {
   /** `token` は投稿に使った bot のトークン */
   readonly posts: (z.infer<typeof Post> & { readonly token: string })[]
   readonly acks: z.infer<typeof Ack>[]
+  /** `chat.postEphemeral` で送った、1 人にだけ見える文 */
+  readonly ephemerals: (z.infer<typeof Ephemeral> & { readonly token: string })[]
+  /** `users.info` が返す名前。無い id は `user_not_found` */
+  readonly users: Map<string, string>
+  /** `conversations.info` が返す名前。無い id は `channel_not_found` */
+  readonly conversations: Map<string, string>
   readonly failPostAttempts: Set<number>
   /** bot が外された会話。投稿は `not_in_channel` で失敗する */
   readonly notInChannel: Set<string>
@@ -57,6 +64,9 @@ const startDeafSocket = (onOpen: () => void, onClose: () => void) =>
 export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const posts: FakeSlack['posts'] = []
   const acks: FakeSlack['acks'] = []
+  const ephemerals: FakeSlack['ephemerals'] = []
+  const users = new Map<string, string>()
+  const conversations = new Map<string, string>()
   const sockets: ServerWebSocket<{ appToken: string }>[] = []
   const failPostAttempts = new Set<number>()
   const notInChannel = new Set<string>()
@@ -93,6 +103,24 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           bot_id: identity.botId,
           user_id: identity.botUserId,
         })
+      if (url.pathname === '/api/users.info') {
+        const name = users.get(url.searchParams.get('user') ?? '')
+        return Response.json(
+          name
+            ? { ok: true, user: { name, profile: { display_name: name } } }
+            : { ok: false, error: 'user_not_found' },
+        )
+      }
+      if (url.pathname === '/api/conversations.info') {
+        const name = conversations.get(url.searchParams.get('channel') ?? '')
+        return Response.json(
+          name ? { ok: true, channel: { name } } : { ok: false, error: 'channel_not_found' },
+        )
+      }
+      if (url.pathname === '/api/chat.postEphemeral') {
+        ephemerals.push({ ...Ephemeral.parse(await request.json()), token })
+        return Response.json({ ok: true })
+      }
       if (url.pathname === '/api/chat.postMessage') {
         attempts += 1
         if (failPostAttempts.has(attempts))
@@ -123,6 +151,9 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     apiBase: `http://127.0.0.1:${listener.port}/api`,
     posts,
     acks,
+    ephemerals,
+    users,
+    conversations,
     failPostAttempts,
     notInChannel,
     identity,

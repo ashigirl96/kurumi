@@ -49,6 +49,8 @@ const start = async (
   await Effect.runPromise(
     connectSocketMode({
       appToken: 'xapp-test',
+      botToken: 'xoxb-test',
+      botUserId: slack.identity.botUserId,
       userId: me,
       agent: 'personal',
       apiBase: slack.apiBase,
@@ -85,6 +87,30 @@ const message = (envelopeId: string, event: Record<string, unknown>) => ({
   payload: { event: { type: 'message', channel: dm, ts: '1.1', text: 'hi', user: me, ...event } },
 })
 
+const pick = (r: InboundInput) => ({
+  id: r.platformMessageId,
+  kind: r.conversationKind,
+  name: r.conversationName,
+  sender: r.senderName,
+  fromUser: r.fromUser,
+  mentioned: r.mentioned,
+})
+
+const slash = (id: string, name: string, text: string, user = me) => ({
+  type: 'slash_commands',
+  envelope_id: id,
+  accepts_response_payload: true,
+  payload: {
+    command: name,
+    text,
+    user_id: user,
+    user_name: user === me ? '持ち主' : 'Alice',
+    channel_id: dm,
+    channel_name: 'directmessage',
+    trigger_id: `t-${id}`,
+  },
+})
+
 describe('Socket Mode の受信', () => {
   test('設定した利用者のメッセージが、接続の Agent の受信として receive に届き、成功の後に ack される', async () => {
     const { slack, received } = await start()
@@ -102,14 +128,59 @@ describe('Socket Mode の受信', () => {
     })
   })
 
-  test('ほかの利用者と bot 自身のメッセージは receive に届かず、ack だけ返る', async () => {
+  test('bot のメッセージは receive に届かず、ack だけ返る。ほかの人のメッセージは利用者でない受信として届く', async () => {
     const { slack, received, logs } = await start()
-    slack.send(message('e1', { user: 'UOTHER' }))
+    slack.send(message('e1', { user: 'UOTHER', ts: '7.7' }))
     slack.send(message('e2', { user: undefined, bot_id: 'B1', subtype: 'bot_message' }))
     slack.send(message('e3', { bot_id: 'B1' }))
     await until(() => slack.acks.length === 3)
-    expect(received).toHaveLength(0)
-    expect(logs.filter((l) => l.event === 'ignored')).toHaveLength(3)
+    expect(received.map((r) => [r.platformMessageId, r.sender, r.fromUser])).toEqual([
+      ['7.7', 'UOTHER', false],
+    ])
+    expect(logs.filter((l) => l.event === 'ignored')).toHaveLength(2)
+  })
+
+  test('DM とチャンネルを見分け、bot へのメンションと、送り手と会話の名前を受信に入れる', async () => {
+    const { slack, received } = await start()
+    slack.users.set(me, '持ち主')
+    slack.users.set('UOTHER', 'Alice')
+    slack.conversations.set('C1', 'general')
+    slack.send(message('e1', { channel_type: 'im', ts: '1.1', text: 'やあ' }))
+    slack.send(
+      message('e2', {
+        channel: 'C1',
+        channel_type: 'channel',
+        user: 'UOTHER',
+        ts: '2.2',
+        text: `<@${slack.identity.botUserId}> 調べて`,
+      }),
+    )
+    slack.send(message('e3', { channel: 'C1', channel_type: 'channel', ts: '3.3', text: '雑談' }))
+    await until(() => received.length === 3)
+    expect(received.map(pick).toSorted((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: '1.1', kind: 'dm', name: '持ち主', sender: '持ち主', fromUser: true, mentioned: false },
+      {
+        id: '2.2',
+        kind: 'channel',
+        name: 'general',
+        sender: 'Alice',
+        fromUser: false,
+        mentioned: true,
+      },
+      // メンションの無いチャンネルの受信は動かないので、名前を引かない。
+      { id: '3.3', kind: 'channel', name: 'C1', sender: me, fromUser: true, mentioned: false },
+    ])
+  })
+
+  test('名前を引けないときは id を名前にして受信する', async () => {
+    const { slack, received, logs } = await start()
+    const text = `<@${slack.identity.botUserId}> 調べて`
+    slack.send(
+      message('e1', { channel: 'C9', channel_type: 'channel', user: 'U9', ts: '1.1', text }),
+    )
+    await until(() => received.length === 1)
+    expect(received[0]).toMatchObject({ senderName: 'U9', conversationName: 'C9', mentioned: true })
+    expect(logs.filter((l) => l.event === 'lookup-failed')).toHaveLength(2)
   })
 
   test('receive が失敗したら ack しない。送り直しは受け付ける', async () => {
@@ -127,32 +198,26 @@ describe('Socket Mode の受信', () => {
 
   test('Agent の名前のコマンドの stop と new が /stop と /new の受信になり、利用者だけに見える返事を ack に付ける', async () => {
     const { slack, received } = await start('stop')
-    const slash = (id: string, name: string, text: string, user = me) => ({
-      type: 'slash_commands',
-      envelope_id: id,
-      accepts_response_payload: true,
-      payload: { command: name, text, user_id: user, channel_id: dm, trigger_id: `t-${id}` },
-    })
     slack.send(slash('c1', '/personal', 'stop'))
     slack.send(slash('c2', '/personal', ' new '))
+    // 利用者かどうかは Runtime が見るので、ほかの人のコマンドも受信になる。
     slack.send(slash('c3', '/personal', 'stop', 'UOTHER'))
     slack.send(slash('c4', '/work', 'stop'))
     slack.send(slash('c5', '/stop', ''))
     slack.send(slash('c6', '/personal', 'restart'))
     await until(() => slack.acks.length === 6)
     expect(
-      received.map((r) => [r.body, r.platformMessageId, r.sender, r.conversation, r.agent]),
+      received.map((r) => [r.body, r.platformMessageId, r.senderName, r.fromUser, r.mentioned]),
     ).toEqual([
-      ['/stop', 't-c1', me, dm, 'personal'],
-      ['/new', 't-c2', me, dm, 'personal'],
+      ['/stop', 't-c1', '持ち主', true, true],
+      ['/new', 't-c2', '持ち主', true, true],
+      ['/stop', 't-c3', 'Alice', false, true],
     ])
+    expect(received.map((r) => [r.conversation, r.conversationKind, r.agent])).toEqual(
+      Array.from({ length: 3 }, () => [dm, 'dm', 'personal']),
+    )
     expect(slack.acks[0]?.payload?.response_type).toBe('ephemeral')
-    expect(slack.acks.slice(2).map((a) => a.payload)).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ])
+    expect(slack.acks.slice(3).map((a) => a.payload)).toEqual([undefined, undefined, undefined])
   })
 
   test('非公開チャンネルのメッセージも受信になる', async () => {

@@ -120,6 +120,11 @@ const program = Effect.gen(function* () {
         agent: realAgent,
         platformMessageId: crypto.randomUUID(),
         sender: 'terminal-user',
+        senderName: 'terminal-user',
+        fromUser: true,
+        conversationKind: 'dm',
+        conversationName: 'terminal',
+        mentioned: false,
         body: text,
         receivedAt: new Date(),
       })

@@ -2,8 +2,9 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
+import { listAccess, setAccess } from '@kurumi/agent-runtime/store'
 import { assignCredential, ensureAgent, setSlackUser, updateAgent } from '@kurumi/instance/store'
-import { defaultApiBase } from '@kurumi/slack-channel/deliver'
+import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
 import { type CommandId, type CommandSpec, commands, credentialKinds } from './commands.ts'
@@ -249,6 +250,27 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       }),
     )
     deps.out(`updated agent ${agent} of ${instance}`)
+  },
+  'access set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+    const agent = options.agent ?? defaultAgent
+    const level = options.access
+    const conversation = options.conversation ?? ''
+    if (!(await readInstance(home.path, instance)).agents.some((a) => a.name === agent))
+      throw new UserError(`no agent named ${agent} in ${instance}`)
+    await withInstanceDb(
+      home.path,
+      instance,
+      setAccess(
+        { channel: slackChannelName, conversation, agent },
+        level === 'user' || level === 'everyone' ? level : undefined,
+      ),
+    )
+    deps.out(`access of agent ${agent} in ${conversation}: ${level}`)
+  },
+  'access list': async ({ args: [instance = ''], ctx: { deps, home } }) => {
+    existingInstance(home.path, instance)
+    for (const row of await withInstanceDb(home.path, instance, listAccess))
+      deps.out([row.agent, row.conversation, row.level].join('\t'))
   },
   migrate: async ({ ctx: { deps, home } }) => {
     if (deps.origin.kind === 'release') throw new UserError('use kurumi update in production')

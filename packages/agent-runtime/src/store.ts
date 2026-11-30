@@ -20,6 +20,8 @@ import {
   type InboundMessageId,
   type TurnId,
   type TurnState,
+  access,
+  accessLevels,
   inboundMessages,
   outboundMessages,
   sessions,
@@ -52,7 +54,17 @@ export const turnTransitions = {
 
 export type NewInboundMessage = Pick<
   typeof inboundMessages.$inferInsert,
-  'channel' | 'conversation' | 'agent' | 'platformMessageId' | 'sender' | 'body' | 'receivedAt'
+  | 'channel'
+  | 'conversation'
+  | 'agent'
+  | 'platformMessageId'
+  | 'sender'
+  | 'senderName'
+  | 'fromUser'
+  | 'conversationKind'
+  | 'conversationName'
+  | 'body'
+  | 'receivedAt'
 >
 
 /** Session と受信を分ける単位。同じ会話でも Agent が違えば別の Session で、受信は受け取った Agent にだけ渡る。 */
@@ -68,6 +80,48 @@ const inboundOf = (key: ConversationKey) =>
     eq(inboundMessages.conversation, key.conversation),
     eq(inboundMessages.agent, key.agent),
   )
+
+export type Access = (typeof accessLevels)[number]
+
+const accessOf = (key: ConversationKey) =>
+  and(
+    eq(access.channel, key.channel),
+    eq(access.conversation, key.conversation),
+    eq(access.agent, key.agent),
+  )
+
+/** 行の無い組は未許可で、undefined を返す */
+export const getAccess = (key: ConversationKey) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db.select({ level: access.level }).from(access).where(accessOf(key))
+    return row?.level
+  })
+
+/** undefined は未許可に戻し、行を消す */
+export const setAccess = (key: ConversationKey, level: Access | undefined) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    if (level === undefined) {
+      yield* db.delete(access).where(accessOf(key))
+      return
+    }
+    yield* db
+      .insert(access)
+      .values({ ...key, level })
+      .onConflictDoUpdate({
+        target: [access.channel, access.conversation, access.agent],
+        set: { level },
+      })
+  })
+
+export const listAccess = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db
+    .select()
+    .from(access)
+    .orderBy(asc(access.agent), asc(access.channel), asc(access.conversation))
+})
 
 export type NewToolCall = Pick<
   typeof toolCalls.$inferInsert,

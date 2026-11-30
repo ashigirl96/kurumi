@@ -263,6 +263,14 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   }
 }
 
+// 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
+const promptOf = (row: InboundRow) =>
+  JSON.stringify({
+    conversation: { kind: row.conversationKind, name: row.conversationName, id: row.conversation },
+    sender: { name: row.senderName, id: row.sender, isUser: row.fromUser },
+    text: row.body,
+  })
+
 // ツールの入力と送った文はエージェントが書けるので、引用すると知らせの中に攻撃者の文が入る。
 const interruptionNotice = (previous: PreviousInterruption) =>
   [
@@ -414,7 +422,7 @@ const executeTurn = (
         role: 'user',
         content: [
           ...(previous ? [interruptionNotice(previous)] : []),
-          ...inbound.map((m) => m.body),
+          ...inbound.map(promptOf),
         ].join('\n\n'),
       },
       parent_tool_use_id: null,
@@ -457,7 +465,7 @@ const executeTurn = (
         inboundOfPush.set(uuid, row.id)
         input.push({
           type: 'user',
-          message: { role: 'user', content: row.body },
+          message: { role: 'user', content: promptOf(row) },
           parent_tool_use_id: null,
           uuid,
           priority: 'next',

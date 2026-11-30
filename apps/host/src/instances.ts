@@ -11,6 +11,7 @@ import {
 import { join } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
+import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import {
   InstanceDb,
   assignCredential,
@@ -80,7 +81,7 @@ export const ensureAgentDir = (home: string, instance: string, agent: string) =>
 export const withInstanceDb = <A, E>(
   home: string,
   name: string,
-  effect: Effect.Effect<A, E, InstanceDb>,
+  effect: Effect.Effect<A, E, InstanceDb | AgentRuntimeDb>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(dbLayer(instanceDbPath(home, name), 'check'))))
 
 export const isRunning = (home: string, name: string) => {

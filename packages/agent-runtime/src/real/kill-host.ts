@@ -38,6 +38,11 @@ await Effect.runPromise(
       agent: realAgent,
       platformMessageId: 'm1',
       sender: 'user',
+      senderName: 'user',
+      fromUser: true,
+      conversationKind: 'dm',
+      conversationName: 'user',
+      mentioned: false,
       body: 'Run exactly one Bash command: `echo ran > /work/sideeffect.txt`. Then reply DONE.',
       receivedAt: new Date(),
     })

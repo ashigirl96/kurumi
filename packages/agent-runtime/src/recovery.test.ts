@@ -112,7 +112,7 @@ describe('中断の知らせ', () => {
     expect(prompt).not.toContain('a.txt')
     expect(prompt).not.toContain('途中の報告')
     expect(prompt).not.toContain('作業を中断しました')
-    expect(prompt.endsWith('続けて')).toBe(true)
+    expect(JSON.parse(prompt.split('\n\n').at(-1)!).text).toBe('続けて')
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true])
   })
 
@@ -128,7 +128,7 @@ describe('中断の知らせ', () => {
         yield* eventually('second completed', turnsEnded(2))
       }),
     )
-    expect(firstPrompt(h, 1)).toBe('二つ目')
+    expect(JSON.parse(firstPrompt(h, 1)).text).toBe('二つ目')
   })
 })
 
