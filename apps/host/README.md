@@ -103,7 +103,7 @@ kurumi slack connect prod --app slack-prod --user <Slack の利用者の id>
 kurumi instance show prod
 ```
 
-- `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent（エージェント）`kurumi` の置き場所を作り、DB にマイグレーションを当てる。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・指示のファイルを写す。Slack の接続・Workspace（作業場所）・Session（セッション）は写さない。
+- `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent（エージェント）`kurumi` の置き場所を作り、DB にマイグレーションを当てる。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・指示のファイルを写す。Slack の接続・Workspace（作業場所）・HOME・Session（セッション）は写さない。
 - Agent の指示は `instances/prod/agents/kurumi/instructions.md` に書く。Host は起動時に読み、システムプロンプトの末尾に足す。
 - `--model` は省ける。省くと Claude Code の既定のモデルを使う。git の名前とメールアドレス、2 つの割り当て、Slack の接続が無いと、Host は終了コード 11 で止まる。
 - 割り当てられるのは、台帳にある名前で、種類が合う Credential だけである。
@@ -217,7 +217,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 
 ### backup と消すもの
 
-backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` に置く。直前の Release は、`current` を切り替えたときに残した `previous` の行き先である。`current` がすでに入れる commit を指している流し直しでも、直前の Release は変わらない。直前の Release が無いときは、直前の commit の代わりに `none` と書く。中身は `credentials.json` と `instances/<instance>/kurumi.db` である。鍵束の値、Workspace、Session のファイル、私設 CA、ログは backup しない。
+backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` に置く。直前の Release は、`current` を切り替えたときに残した `previous` の行き先である。`current` がすでに入れる commit を指している流し直しでも、直前の Release は変わらない。直前の Release が無いときは、直前の commit の代わりに `none` と書く。中身は `credentials.json` と `instances/<instance>/kurumi.db` である。鍵束の値、Workspace、HOME、Session のファイル、私設 CA、ログは backup しない。
 
 更新が最後まで通ったときだけ、次を消す。
 
@@ -362,8 +362,13 @@ CLI は、成功で 0、失敗で 1、使い方の誤りで 2 を返す。`kurum
 | 私設 CA | `<Kurumi Home>/instances/<instance>/ca/` |
 | ログ | `<Kurumi Home>/instances/<instance>/logs/host.log` |
 | 指示のファイル | `<Kurumi Home>/instances/<instance>/agents/<agent>/instructions.md` |
-| Workspace | `<Kurumi Home>/instances/<instance>/agents/<agent>/workspaces/` |
+| Workspace | `<Kurumi Home>/instances/<instance>/agents/<agent>/work/` |
+| HOME | `<Kurumi Home>/instances/<instance>/agents/<agent>/home/` |
 | Session のファイル | `<Kurumi Home>/instances/<instance>/agents/<agent>/sessions/<id>/cfg` |
+
+Workspace と HOME は Agent ごとに 1 つで、その Agent のすべての会話のターンが使う。Workspace はターンの作業ディレクトリになる。`cfg` だけが Session ごとで、`/new` で新しくなる。
+
+会話ごとだった `workspaces/<channel>/<conversation>/{work,home}` は、Host の起動で、Workspace と HOME の `conversations/<channel>/<conversation>/` へ移る。移す先が既にあれば、元の場所に残す。
 
 ## 本物での確認の手順
 

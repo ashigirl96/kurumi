@@ -12,7 +12,7 @@ bun run kurumi image prepare
 
 - `claude`、`git`、`gh`、`curl`、`ca-certificates`、`python3`、`pip`、`build-essential`、`nodejs`、`npm`、`bun`（土台のイメージ）。ブラウザは入れない。
 - OS の道具はここに足す。実行時の `apt-get` はしない（ルートは読み取り専用で、利用者は root ではない）。
-- 言語のパッケージは HOME（`/home/kurumi`、Workspace の `home`）の下に入る。`NPM_CONFIG_PREFIX`、`PIP_USER`、`PIP_BREAK_SYSTEM_PACKAGES`、`BUN_INSTALL`、`BUN_INSTALL_BIN` がそこを向き、PATH に HOME の下の `bin` が入っている。土台のイメージは `BUN_INSTALL_BIN` を `/usr/local/bin` に向けているので、上書きしないと `bun add -g` が読み取り専用で落ちる。
+- 言語のパッケージは HOME（`/home/kurumi`、Agent の `home`）の下に入る。`NPM_CONFIG_PREFIX`、`PIP_USER`、`PIP_BREAK_SYSTEM_PACKAGES`、`BUN_INSTALL`、`BUN_INSTALL_BIN` がそこを向き、PATH に HOME の下の `bin` が入っている。土台のイメージは `BUN_INSTALL_BIN` を `/usr/local/bin` に向けているので、上書きしないと `bun add -g` が読み取り専用で落ちる。
 - 外への通信、CA の束、git の名前は、イメージではなく `docker run` の環境変数と mount で渡る（`src/sandbox.ts`）。
 
 ## 版を上げる

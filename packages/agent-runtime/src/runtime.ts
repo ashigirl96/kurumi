@@ -9,7 +9,7 @@ import {
   type ToolDecision,
 } from './gate.ts'
 import { type Deliver, type OutboundToDeliver, makeOutbox } from './outbound.ts'
-import { sessionPaths } from './paths.ts'
+import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
 import {
@@ -51,7 +51,7 @@ export type InboundInput = {
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'stop' | 'new-session'
 
 export type RuntimeConfig = {
-  /** `sessions/<sessionId>/cfg` と `workspaces/<channel>/<conversation>/{work,home}` を置く、Agent のディレクトリ */
+  /** Session ごとの `sessions/<sessionId>/cfg` と、すべての会話で共有する `work` と `home` を置く、Agent のディレクトリ */
   readonly agentDir: string
   readonly agent: string
   /** エージェントの指示。Claude Code の既定のシステムプロンプトの後ろに足す */
@@ -179,7 +179,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     const newSessionRow = (channel: string, conversation: string) =>
       Effect.gen(function* () {
         if (channel === '' || conversation === '')
-          yield* Effect.die(new Error('empty workspace key'))
+          yield* Effect.die(new Error('empty conversation key'))
         return {
           id: crypto.randomUUID(),
           channel,
@@ -277,6 +277,8 @@ const makeRuntime = (config: RuntimeConfig) =>
       return answer ? Deferred.succeed(answer, decision) : Effect.succeed(false)
     }
 
+    // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
+    yield* Effect.promise(() => moveConversationDirs(config.agentDir))
     const wakeSessions = yield* recover(config.sandbox).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,
