@@ -1,7 +1,7 @@
 # Kurumi
 
 ```mermaid
-flowchart TD
+flowchart LR
     Slack["Slack<br/>DM, channels"]
     Keychain["Keychain<br/>real credentials"]
 
