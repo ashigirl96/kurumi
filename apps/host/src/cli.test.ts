@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
@@ -16,6 +16,11 @@ afterEach(() => {
 const instance = (name: string) => join(h.home, 'instances', name)
 const create = (name: string, ...rest: string[]) => h.run(['instance', 'create', name, ...rest])
 
+const pluginName = (name: string) =>
+  JSON.parse(
+    readFileSync(join(instance(name), 'agents/kurumi/config/.claude-plugin/plugin.json'), 'utf8'),
+  ).name
+
 const register = async () => {
   await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
   await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
@@ -28,7 +33,9 @@ describe('instance create', () => {
   test('makes the directory, the DB and the default agent', async () => {
     expect((await create('dev')).code).toBe(0)
     expect(existsSync(join(instance('dev'), 'kurumi.db'))).toBe(true)
-    expect(existsSync(join(instance('dev'), 'agents/kurumi/instructions.md'))).toBe(true)
+    expect(readFileSync(join(instance('dev'), 'agents/kurumi/config/CLAUDE.md'), 'utf8')).toBe('')
+    expect(pluginName('dev')).toBe('agent')
+    expect(existsSync(join(instance('dev'), 'agents/kurumi/instructions.md'))).toBe(false)
     expect((await h.run(['instance', 'show', 'dev'])).out).toContain('agent kurumi')
   })
 
@@ -40,7 +47,7 @@ describe('instance create', () => {
     expect((await create('dev')).code).toBe(1)
   })
 
-  test('--from copies agents, settings, instructions and assignments but not Slack, workspaces or sessions', async () => {
+  test('--from copies agents, settings, the agent config and assignments but not Slack, workspaces or sessions', async () => {
     await register()
     await create('prod')
     await h.run([
@@ -61,7 +68,9 @@ describe('instance create', () => {
       'slack-app',
     ])
     await h.run(['instance', 'set', 'prod', '--slack-user', 'U1'])
-    writeFileSync(join(instance('prod'), 'agents/kurumi/instructions.md'), 'be nice')
+    writeFileSync(join(instance('prod'), 'agents/kurumi/config/CLAUDE.md'), 'be nice')
+    mkdirSync(join(instance('prod'), 'agents/kurumi/config/skills/greet'), { recursive: true })
+    writeFileSync(join(instance('prod'), 'agents/kurumi/config/skills/greet/SKILL.md'), 'hello')
     mkdirSync(join(instance('prod'), 'agents/kurumi/work/repo'), { recursive: true })
     mkdirSync(join(instance('prod'), 'agents/kurumi/home'), { recursive: true })
     mkdirSync(join(instance('prod'), 'agents/kurumi/sessions/s1'), { recursive: true })
@@ -74,9 +83,13 @@ describe('instance create', () => {
     expect(shown).toContain('github credential: gh')
     expect(shown).not.toContain('slack credential:')
     expect(shown).toContain('slack user: -')
-    expect(readFileSync(join(instance('dev'), 'agents/kurumi/instructions.md'), 'utf8')).toBe(
+    expect(readFileSync(join(instance('dev'), 'agents/kurumi/config/CLAUDE.md'), 'utf8')).toBe(
       'be nice',
     )
+    expect(
+      readFileSync(join(instance('dev'), 'agents/kurumi/config/skills/greet/SKILL.md'), 'utf8'),
+    ).toBe('hello')
+    expect(pluginName('dev')).toBe('agent')
     expect(existsSync(join(instance('dev'), 'agents/kurumi/work'))).toBe(false)
     expect(existsSync(join(instance('dev'), 'agents/kurumi/home'))).toBe(false)
     expect(existsSync(join(instance('dev'), 'agents/kurumi/sessions'))).toBe(false)
@@ -145,7 +158,7 @@ describe('agent set and instance set', () => {
     expect(shown).toContain(
       'agent work\n  model: sonnet\n  git: - <->\n  slack credential: slack-work\n',
     )
-    expect(existsSync(join(instance('dev'), 'agents/work/instructions.md'))).toBe(true)
+    expect(existsSync(join(instance('dev'), 'agents/work/config/CLAUDE.md'))).toBe(true)
     expect((await h.run(['agent', 'set', 'dev', '--agent', 'Work_2'])).code).toBe(1)
   })
 
@@ -335,6 +348,21 @@ describe('schema check and kurumi migrate', () => {
         expect((await h.run(['instance', 'show', 'dev'])).code).toBe(1)
       }
     })
+
+  test('migrate turns the instructions of an instance made before the agent config into its CLAUDE.md', async () => {
+    await create('dev')
+    const agent = join(instance('dev'), 'agents/kurumi')
+    rmSync(join(agent, 'config'), { recursive: true })
+    writeFileSync(join(agent, 'instructions.md'), 'be nice')
+
+    expect((await h.run(['migrate'])).code).toBe(0)
+    expect(readFileSync(join(agent, 'config/CLAUDE.md'), 'utf8')).toBe('be nice')
+    expect(pluginName('dev')).toBe('agent')
+
+    writeFileSync(join(agent, 'config/CLAUDE.md'), 'edited')
+    expect((await h.run(['migrate'])).code).toBe(0)
+    expect(readFileSync(join(agent, 'config/CLAUDE.md'), 'utf8')).toBe('edited')
+  })
 
   test('migrate is refused from a release and points at kurumi update', async () => {
     const over = { origin: h.releaseOrigin(), homeOverride: h.places.productionHome }

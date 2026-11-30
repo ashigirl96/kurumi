@@ -1,11 +1,11 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Effect, Layer } from 'effect'
 import type { SqlClient } from 'effect/sql'
 
-import { type SessionKey, sessionPaths } from '../paths.ts'
+import { type SessionKey, agentConfigDir, sessionPaths } from '../paths.ts'
 import {
   type AgentConfig,
   type InboundInput,
@@ -58,11 +58,14 @@ export const harness = (
   const delivered: OutboundToDeliver[] = []
   const { deliver, register, agentName = 'test-agent', agent, ...rest } = overrides
   const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
-  const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => ({
-    dir: join(agentsDir, name),
-    git: { name: `Agent ${name}`, email: `${name}@example.com` },
-    ...settings,
-  })
+  const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => {
+    mkdirSync(agentConfigDir(join(agentsDir, name)), { recursive: true })
+    return {
+      dir: join(agentsDir, name),
+      git: { name: `Agent ${name}`, email: `${name}@example.com` },
+      ...settings,
+    }
+  }
   const gateway = {
     registered: [] as TurnGrant[],
     revoked: [] as string[],
@@ -140,7 +143,10 @@ export const allInbound = Effect.gen(function* () {
   return yield* db.select().from(inboundMessages)
 })
 
-export const pathsOf = (h: Harness, session: SessionKey) => sessionPaths(h.agentDir, session)
+export const pathsOf = (h: Harness, session: SessionKey) => ({
+  ...sessionPaths(h.agentDir, session),
+  agentConfigDir: agentConfigDir(h.agentDir),
+})
 
 export const allSessions = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb

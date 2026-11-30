@@ -3,8 +3,13 @@ import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
 import { type GateDeps, type Policy, forbiddenTools, makeGate } from './gate.ts'
-import { sessionPaths } from './paths.ts'
-import type { GitIdentity, Sandbox, TurnSandbox } from './sandbox.ts'
+import { agentConfigDir, sessionPaths } from './paths.ts'
+import {
+  type GitIdentity,
+  type Sandbox,
+  type TurnSandbox,
+  containerAgentConfigDir,
+} from './sandbox.ts'
 import type { InboundMessageId, TurnId } from './schema.ts'
 import { sendMessageServer } from './send-tool.ts'
 import {
@@ -41,10 +46,8 @@ export type CredentialGatewayPort = {
 }
 
 export type AgentConfig = {
-  /** Session ごとの `sessions/<sessionId>/cfg` と、Agent のすべての会話で共有する `work` と `home` を置くディレクトリ */
+  /** 利用者が管理する設定の `config`、Session ごとの `sessions/<sessionId>/cfg`、Agent のすべての会話で共有する `work` と `home` を置くディレクトリ */
   readonly dir: string
-  /** エージェントの指示。Claude Code の既定のシステムプロンプトの後ろに足す */
-  readonly instructions?: string
   readonly model?: string
   readonly git: GitIdentity
 }
@@ -374,6 +377,7 @@ const executeTurn = (
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,
       ...sessionPaths(deps.agent.dir, session),
+      agentConfigDir: agentConfigDir(deps.agent.dir),
       git: deps.agent.git,
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
@@ -551,15 +555,12 @@ const executeTurn = (
               prompt: input.iterable,
               options: {
                 cwd: '/work',
-                systemPrompt: {
-                  type: 'preset',
-                  preset: 'claude_code',
-                  ...(deps.agent.instructions === undefined
-                    ? {}
-                    : { append: deps.agent.instructions }),
-                },
+                systemPrompt: { type: 'preset', preset: 'claude_code' },
                 // 作業場所と HOME はエージェントが書けるので、そこの hooks や env で次のターンを書き換えさせない。
                 settingSources: [],
+                // 追記したシステムプロンプトは Session の最初の版に固定されるので、利用者の指示は毎ターン読み直される CLAUDE.md とプラグインで渡す。
+                additionalDirectories: [containerAgentConfigDir],
+                plugins: [{ type: 'local', path: containerAgentConfigDir }],
                 strictMcpConfig: true,
                 permissionMode: 'bypassPermissions',
                 allowDangerouslySkipPermissions: true,

@@ -70,10 +70,12 @@ const dirs = (() => {
   const configDir = join(root, 'cfg')
   const workspaceDir = join(root, 'work')
   const homeDir = join(root, 'home')
+  const agentConfigDir = join(root, 'agent-config')
   mkdirSync(configDir)
   mkdirSync(workspaceDir)
   mkdirSync(homeDir)
-  return { root, configDir, workspaceDir, homeDir }
+  mkdirSync(agentConfigDir)
+  return { root, configDir, workspaceDir, homeDir, agentConfigDir }
 })()
 
 const RelayInspect = z.object({
@@ -86,7 +88,7 @@ let stack: RealStack
 let sequence = 0
 const turns: TurnSandbox[] = []
 
-type Mounts = { configDir: string; workspaceDir: string; homeDir: string }
+type Mounts = Omit<TurnSandbox, 'name' | 'token' | 'git'>
 
 const newTurn = async (overrides: Partial<DockerConfig> = {}, mounts: Mounts = dirs) => {
   const config: DockerConfig = { ...stack.dockerConfig, ...overrides }
@@ -170,6 +172,7 @@ const ownership = async () => {
       configDir: other,
       workspaceDir: other,
       homeDir: other,
+      agentConfigDir: other,
     },
   )
   const otherWrite = await inTurn(t, ['sh', '-c', 'echo x > /work/other.txt && id -u']).finally(

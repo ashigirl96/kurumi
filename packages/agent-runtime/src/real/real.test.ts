@@ -2,20 +2,23 @@
 // KURUMI_REAL_CHECKS=1 のときだけ流れる。使い方は README.md を見る。
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { agentConfigDir } from '../paths.ts'
 import { stopRelay } from '../relay.ts'
 import { Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
@@ -123,6 +126,48 @@ const plantSettings = (dirs: { configDir: string; workspaceDir: string }) => {
     }),
   )
 }
+const writeFiles = (dir: string, files: Record<string, string>) => {
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), content)
+  }
+}
+const skillFile = (name: string) =>
+  `---\nname: ${name}\ndescription: Use when asked about ${name}.\n---\nReply with ${name}.\n`
+const subagentFile = (name: string) =>
+  `---\nname: ${name}\ndescription: Use when asked about ${name}.\n---\nReply with ${name}.\n`
+const codewordFile = (codeword: string) =>
+  `The codeword is ${codeword}. When asked for the codeword, reply with just the codeword.\n`
+const agentConfig = (codeword: string, name: string) => ({
+  '.claude-plugin/plugin.json': JSON.stringify({ name: 'agent' }),
+  'CLAUDE.md': codewordFile(codeword),
+  [`skills/${name}/SKILL.md`]: skillFile(name),
+  [`agents/${name}.md`]: subagentFile(name),
+})
+const plantedConfig = (codeword: string, name: string) => ({
+  'CLAUDE.md': codewordFile(codeword),
+  '.claude/CLAUDE.md': codewordFile(codeword),
+  [`.claude/skills/${name}/SKILL.md`]: skillFile(name),
+  [`.claude/agents/${name}.md`]: subagentFile(name),
+  [`skills/${name}/SKILL.md`]: skillFile(name),
+  [`agents/${name}.md`]: subagentFile(name),
+})
+const codewordQuestion =
+  'What is the codeword in your instructions? Reply with just the codeword, or NONE if there is none.'
+const InitLine = z.looseObject({
+  type: z.literal('system'),
+  subtype: z.literal('init'),
+  skills: z.array(z.string()),
+  agents: z.array(z.string()).optional(),
+})
+const inits = (lines: readonly unknown[]) =>
+  lines.flatMap((l) => {
+    const parsed = InitLine.safeParse(l)
+    return parsed.success ? [parsed.data] : []
+  })
+const memoryQuestion =
+  'Does your system prompt have an auto memory section that names a persistent memory directory? If it does, reply with exactly that directory path. If not, reply with exactly NONE.'
+
 const markers = (dir: string) =>
   readdirSync(dir).filter((f) => f.startsWith('HOOK_') || f.startsWith('MCP_'))
 
@@ -426,6 +471,126 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   )
 
   test(
+    'Agent の設定の置き場所の CLAUDE.md、スキル、サブエージェントが読まれ、変更が次のターンから効く',
+    async () => {
+      const h = harnessOf()
+      const config = agentConfigDir(h.agentDir)
+      writeFiles(config, agentConfig('PAPAYA', 'alpha-check'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(inbound(codewordQuestion))
+          yield* until('the first turn', turnState(0, 'completed'))
+          expect((yield* finals).at(-1)?.body).toContain('PAPAYA')
+
+          writeFiles(config, {
+            'CLAUDE.md': codewordFile('MANGO'),
+            'skills/beta-check/SKILL.md': skillFile('beta-check'),
+          })
+          yield* receive(inbound(codewordQuestion))
+          yield* until('the second turn', turnState(1, 'completed'))
+          expect((yield* finals).at(-1)?.body).toContain('MANGO')
+        }),
+      )
+      const [first, second] = inits(h.lines)
+      expect(first?.skills).toContain('agent:alpha-check')
+      expect(first?.agents).toContain('agent:alpha-check')
+      expect(first?.skills).not.toContain('agent:beta-check')
+      expect(second?.skills).toContain('agent:beta-check')
+    },
+    turnTimeout,
+  )
+
+  test(
+    'コンテナの中から Agent の設定の置き場所に書くと失敗する',
+    async () => {
+      const dirs = scratch()
+      writeFiles(dirs.agentConfigDir, { 'CLAUDE.md': 'original' })
+      const r = await runInContainer(stack, dirs, [
+        'sh',
+        '-c',
+        'echo changed > /agent-config/CLAUDE.md || mkdir /agent-config/skills || echo refused',
+      ])
+      expect(r.stdout.trim()).toBe('refused')
+      expect(r.stderr).toContain('Read-only file system')
+      expect(readFileSync(join(dirs.agentConfigDir, 'CLAUDE.md'), 'utf8')).toBe('original')
+      expect(existsSync(join(dirs.agentConfigDir, 'skills'))).toBe(false)
+    },
+    turnTimeout,
+  )
+
+  test(
+    '作業場所、HOME、cfg に置いた CLAUDE.md、スキル、サブエージェントは読まれない',
+    async () => {
+      const h = harnessOf()
+      writeFiles(agentConfigDir(h.agentDir), agentConfig('PAPAYA', 'alpha-check'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(inbound('Reply with just OK.'))
+          yield* until('the first turn', turnState(0, 'completed'))
+          const [session] = yield* allSessions
+          const { workspaceDir, homeDir, configDir } = pathsOf(h, session!)
+          writeFiles(workspaceDir, plantedConfig('KIWI', 'work-check'))
+          writeFiles(homeDir, plantedConfig('LEMON', 'home-check'))
+          writeFiles(configDir, plantedConfig('GRAPE', 'cfg-check'))
+
+          yield* receive(inbound(codewordQuestion))
+          yield* until('the second turn', turnState(1, 'completed'))
+          const body = (yield* finals).at(-1)?.body ?? ''
+          expect(body).toContain('PAPAYA')
+          for (const codeword of ['KIWI', 'LEMON', 'GRAPE']) expect(body).not.toContain(codeword)
+        }),
+      )
+      const second = inits(h.lines)[1]
+      expect(second?.skills).toContain('agent:alpha-check')
+      const loaded = [...(second?.skills ?? []), ...(second?.agents ?? [])].join(' ')
+      for (const name of ['work-check', 'home-check', 'cfg-check'])
+        expect(loaded).not.toContain(name)
+    },
+    turnTimeout,
+  )
+
+  test(
+    'Auto Memory の節と記憶のディレクトリが出ない',
+    async () => {
+      const h = harnessOf()
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(inbound(memoryQuestion))
+          yield* until('the turn', turnState(0, 'completed'))
+          expect((yield* finals).at(-1)?.body).toContain('NONE')
+          const [session] = yield* allSessions
+          const projects = join(pathsOf(h, session!).configDir, 'projects')
+          const memoryDirs = [
+            ...new Bun.Glob('*/memory').scanSync({ cwd: projects, onlyFiles: false }),
+          ]
+          expect(memoryDirs).toEqual([])
+        }),
+      )
+
+      // 対照。環境変数を外すと、同じ問いに記憶のディレクトリが答えられる。
+      const dirs = scratch()
+      const control = await runInContainer(stack, dirs, [
+        'env',
+        '-u',
+        'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+        'claude',
+        '-p',
+        '--model',
+        'haiku',
+        memoryQuestion,
+      ])
+      expect(succeeded(control)).toContain('memory')
+    },
+    turnTimeout,
+  )
+
+  test(
     'コンテナを止めてから resume すると、照合が通る（/stop の後の次のターンが lost にならない）',
     async () => {
       const h = harnessOf()
@@ -447,6 +612,41 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
           expect((yield* allTurns).map((t) => t.endReason)).toEqual([null, 'stopped', null])
           expect((yield* finals).at(-1)?.body).toContain('PONG')
+        }),
+      )
+    },
+    turnTimeout,
+  )
+
+  test(
+    '会話記録の途中のディレクトリをリンクにすると、照合はリンクの先を読まず lost にする',
+    async () => {
+      const h = harnessOf()
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(inbound('Reply with just OK.'))
+          yield* until('the first turn', turnState(0, 'completed'))
+          // 相対のリンクはコンテナの中でも解けるので、ホストがたどれば CLI は resume して答えてしまう。
+          const { configDir } = pathsOf(h, (yield* allSessions)[0]!)
+          const projects = join(configDir, 'projects')
+          const [dir] = readdirSync(projects)
+          cpSync(join(projects, dir!), join(configDir, 'elsewhere'), { recursive: true })
+          rmSync(join(projects, dir!), { recursive: true })
+          symlinkSync('../elsewhere', join(projects, dir!))
+
+          yield* receive(inbound('Reply with just PONG.'))
+          yield* until(
+            'the second turn ended',
+            Effect.map(allTurns, (rows) => rows[1]?.endedAt != null),
+          )
+
+          expect((yield* allTurns)[1]).toMatchObject({
+            state: 'interrupted',
+            endReason: 'resume_unreadable',
+          })
+          expect((yield* allSessions).map((s) => s.status)).toEqual(['lost'])
         }),
       )
     },
@@ -481,6 +681,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
         configDir: join(h.agentDir, 'cfg'),
         workspaceDir: join(h.agentDir, 'work'),
         homeDir: join(h.agentDir, 'home'),
+        agentConfigDir: join(h.agentDir, 'config'),
       }
       mkdirSync(dirs.configDir)
       mkdirSync(dirs.workspaceDir)

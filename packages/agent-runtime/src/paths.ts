@@ -42,3 +42,6 @@ export const moveConversationDirs = async (agentDir: string) => {
   }
   await removeIfEmpty(legacy)
 }
+
+/** 利用者が管理する設定の置き場所。Session と会話によらず Agent に 1 つ */
+export const agentConfigDir = (agentDir: string) => join(agentDir, 'config')

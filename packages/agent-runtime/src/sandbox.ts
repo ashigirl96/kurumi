@@ -22,6 +22,8 @@ export type TurnSandbox = {
   readonly configDir: string
   readonly workspaceDir: string
   readonly homeDir: string
+  /** 利用者が管理する Agent の設定の置き場所。コンテナには読み取り専用で mount する */
+  readonly agentConfigDir: string
   readonly token: string
   /** ターンの Agent の git の名前とメール */
   readonly git: GitIdentity
@@ -60,6 +62,8 @@ export interface Sandbox {
 
 const containerCaBundle = '/etc/kurumi/ca.pem'
 
+export const containerAgentConfigDir = '/agent-config'
+
 const dummyOauthToken = 'kurumi-dummy-oauth-token'
 const dummyGithubToken = 'kurumi-dummy-github-token'
 
@@ -93,6 +97,9 @@ const containerEnv = (
     // 裏の仕事が残ると、result の後に CLI が自分で次のターンを始める。
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    // settingSources: [] の下では、設定ファイルの autoMemoryEnabled は読まれない。
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
   }
 }
 
@@ -159,6 +166,8 @@ export const dockerRunArgs = (
     `${turn.workspaceDir}:/work`,
     '-v',
     `${turn.homeDir}:${containerHome}`,
+    '-v',
+    `${turn.agentConfigDir}:${containerAgentConfigDir}:ro`,
     '-v',
     `${config.caBundlePath}:${containerCaBundle}:ro`,
     '-w',

@@ -31,11 +31,13 @@ const makeTurn = (): TurnSandbox => {
   mkdirSync(join(root, 'cfg'))
   mkdirSync(join(root, 'work'))
   mkdirSync(join(root, 'home'))
+  mkdirSync(join(root, 'agent-config'))
   return {
     name: `turn-${crypto.randomUUID()}`,
     configDir: join(root, 'cfg'),
     workspaceDir: join(root, 'work'),
     homeDir: join(root, 'home'),
+    agentConfigDir: join(root, 'agent-config'),
     token: 'x',
     git: { name: 'Kurumi', email: 'kurumi@example.com' },
   }

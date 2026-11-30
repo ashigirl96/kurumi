@@ -231,7 +231,7 @@ describe('Runtime', () => {
     expect(h.sandbox.spawns).toHaveLength(0)
   })
 
-  test('ターンは、Session の Agent の作業場所、HOME、モデル、git の名前とメールで動く', async () => {
+  test('ターンは、Session の Agent の作業場所、HOME、設定の置き場所、モデル、git の名前とメールで動く', async () => {
     const h = harness(() => say('はい'))
     await run(
       h,
@@ -248,12 +248,14 @@ describe('Runtime', () => {
     expect(a?.turn).toMatchObject({
       workspaceDir: join(agentA!.dir, 'work'),
       homeDir: join(agentA!.dir, 'home'),
+      agentConfigDir: join(agentA!.dir, 'config'),
       git: { name: 'Agent a', email: 'a@example.com' },
     })
     expect(a?.args).toContain('--model=model-a')
     expect(b?.turn).toMatchObject({
       workspaceDir: join(agentB!.dir, 'work'),
       homeDir: join(agentB!.dir, 'home'),
+      agentConfigDir: join(agentB!.dir, 'config'),
       git: { name: 'Agent b', email: 'b@example.com' },
     })
     expect(b?.args).toContain('--model=model-b')
@@ -701,22 +703,8 @@ describe('Runtime', () => {
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
   })
 
-  describe('指示', () => {
-    test('instructions は Claude Code の既定のシステムプロンプトの後ろに足される', async () => {
-      const h = harness(() => say('答え'), { agent: { instructions: '三人称で答えること。' } })
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('やあ'))
-          yield* eventually('completed', turnsEnded(1))
-        }),
-      )
-      expect(initialization(h)).toMatchObject({ appendSystemPrompt: '三人称で答えること。' })
-      expect(initialization(h)?.systemPrompt).toBeUndefined()
-    })
-
-    test('instructions が無ければ何も足さない', async () => {
+  describe('Agent の設定', () => {
+    test('設定の置き場所を追加のディレクトリとプラグインで読ませ、書ける場所の設定とシステムプロンプトへの追記は使わない', async () => {
       const h = harness(() => say('答え'))
       await run(
         h,
@@ -726,8 +714,15 @@ describe('Runtime', () => {
           yield* eventually('completed', turnsEnded(1))
         }),
       )
+      const { turn, args } = h.sandbox.spawns[0]!
+      expect(turn.agentConfigDir).toBe(join(h.agentDir, 'config'))
+      expect(args).toContain('--add-dir=/agent-config')
+      expect(args).toContain('--plugin-dir=/agent-config')
+      expect(args).toContain('--setting-sources=')
+      expect(args).toContain('--strict-mcp-config')
       expect(initialization(h)).toBeDefined()
       expect(initialization(h)?.appendSystemPrompt).toBeUndefined()
+      expect(initialization(h)?.systemPrompt).toBeUndefined()
     })
   })
 

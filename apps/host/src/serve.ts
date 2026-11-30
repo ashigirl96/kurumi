@@ -53,7 +53,6 @@ export const serve = (options: ServeOptions) =>
           agent.name,
           {
             dir: agentDir(options.home, options.instance, agent.name),
-            instructions: agent.instructions,
             model: agent.model,
             git: agent.git,
           },
