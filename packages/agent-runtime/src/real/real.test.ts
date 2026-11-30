@@ -211,9 +211,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       while ((await agentContainers()).length > 0 && Date.now() < deadline) await Bun.sleep(250)
       outcome.gone = (await agentContainers()).length === 0
       await Bun.sleep(3_000)
-      const workspaces = [
-        ...new Bun.Glob('workspaces/**/work').scanSync({ cwd: dataDir, onlyFiles: false }),
-      ]
+      const workspaces = [...new Bun.Glob('work').scanSync({ cwd: dataDir, onlyFiles: false })]
       outcome.workspaces = workspaces.length
       outcome.sideEffect = workspaces.some((dir) =>
         existsSync(join(dataDir, dir, 'sideeffect.txt')),
