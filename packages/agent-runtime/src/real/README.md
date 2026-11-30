@@ -58,6 +58,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | 硬化フラグ | 動いているコンテナを `docker inspect` で見て、フラグが付いている。そのうえで 1 つのターンが完走する | `dockerRunArgs` のフラグ一式 |
 | 仕込まれた設定 | 作業場所と `CLAUDE_CONFIG_DIR` に置いたフックと MCP の設定が動かない。同じファイルは `settingSources` を開けると動く（対照） | `settingSources: []`、`strictMcpConfig` |
 | 止めてから `resume` | `/stop` の後の次のターンが、`lost` にならずに完了する | 照合（`transcriptHolds`） |
+| 途中のディレクトリのリンク | 本物の CLI が書いた会話記録の `projects` の下のディレクトリを、同じ中身を置いた場所への相対のリンクにすると（コンテナの中でも解けるので、たどれば resume が通る）、次のターンが `resume_unreadable` で止まり、セッションが `lost` になる | 照合がリンクをたどらないこと |
 | `/` で始まる文 | `/help` が CLI のコマンドとして実行されず、エージェントへの文として答えられる。`client_composed` を付けない対照では、コマンドとして実行されてモデルが呼ばれない | user のメッセージの `client_composed: true` |
 | 1 往復 | Claude Code と 1 往復でき、`api.anthropic.com` の呼び出しがゲートウェイで差し込まれて 200 になる | プロキシ越しの `CLAUDE_CODE_OAUTH_TOKEN`（ダミー）と CA の束 |
 | Web 検索と取得 | `WebSearch` と `WebFetch` が動く | プロキシ越しのモデルの外への通信 |

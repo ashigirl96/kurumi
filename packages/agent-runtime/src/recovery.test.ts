@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  cpSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -9,7 +10,7 @@ import {
   truncateSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { Effect } from 'effect'
 import { z } from 'zod'
@@ -143,6 +144,13 @@ const dropLines = (containing: string) => (configDir: string) => {
     .filter((line) => !line.includes(containing))
   writeFileSync(file, kept.join('\n'))
 }
+// 中身はそのまま cfg の外へ移すので、リンクをたどれば照合は通ってしまう。
+const linkAway = (configDir: string, dir: string) => {
+  const elsewhere = join(configDir, '..', `elsewhere-${crypto.randomUUID()}`)
+  cpSync(dir, elsewhere, { recursive: true })
+  rmSync(dir, { recursive: true })
+  symlinkSync(elsewhere, dir)
+}
 const loseCurrent = (h: Harness, body: string) =>
   Effect.gen(function* () {
     const runtime = yield* Runtime
@@ -179,6 +187,14 @@ describe('resume の照合と /new', () => {
         },
       ],
       ['会話記録が大きすぎる', (dir) => truncateSync(transcriptFile(dir), 64 * 1024 * 1024 + 1)],
+      [
+        'projects がほかの場所へのリンクになっている',
+        (dir) => linkAway(dir, join(dir, 'projects')),
+      ],
+      [
+        'projects の下のディレクトリがほかの場所へのリンクになっている',
+        (dir) => linkAway(dir, dirname(transcriptFile(dir))),
+      ],
     ]
 
   for (const [label, damage] of damages) {
