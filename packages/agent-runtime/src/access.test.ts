@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { accessWatch } from './access-watch.ts'
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
 import { type Access, insertSession, setAccess, storeInbound } from './store.ts'
@@ -308,5 +309,25 @@ describe('利用許可を下げたとき', () => {
         )
       }),
     )
+  })
+})
+
+describe('利用許可の読み直しと受信が重なったとき', () => {
+  test('表を読んでから比べるまでに上げた許可で受信を通しても、下げたとは見なさない', () => {
+    const watch = accessWatch()
+    watch.admit('C1', 'user')
+    const settle = watch.begin()
+    watch.admit('C1', 'everyone')
+    expect(settle(new Map([['C1', 'user']]))).toEqual([])
+    expect(watch.begin()(new Map([['C1', 'everyone']]))).toEqual([])
+    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual(['C1'])
+  })
+
+  test('表を読んでから比べるまでに足した許可で受信を通しても、次の読みで下げたことを見逃さない', () => {
+    const watch = accessWatch()
+    const settle = watch.begin()
+    watch.admit('C1', 'user')
+    expect(settle(new Map())).toEqual([])
+    expect(watch.begin()(new Map())).toEqual(['C1'])
   })
 })

@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises'
 
 import { Context, Deferred, type Duration, Effect, Layer, Semaphore } from 'effect'
 
+import { accessWatch } from './access-watch.ts'
 import {
   type ApprovalDecision,
   type ApprovalRequest,
@@ -128,9 +129,6 @@ const admission = (message: InboundInput, access: Access | undefined): Admission
   return level === undefined && message.fromUser ? 'not-allowed' : 'ignored'
 }
 
-const accessRank = (level: Access | undefined) =>
-  level === undefined ? 0 : level === 'user' ? 1 : 2
-
 const keyOf = (target: ConversationKey) =>
   JSON.stringify([target.channel, target.conversation, target.agent])
 
@@ -254,18 +252,14 @@ const makeRuntime = (config: RuntimeConfig) =>
     }
     const stopActiveTurn = (target: ConversationKey) => stopTurnOf(keyOf(target))
 
-    // CLI は別のプロセスで DB を書くので、表を読み直し、受信を通した時と前の読みの利用許可より下がった組のターンを止める。
-    // 取り消しを止めるより先に行い、止めたターンの後に、許されない待ちの受信が回らないようにする。
-    let knownAccess = new Map<string, Access>()
+    const watch = accessWatch()
     const enforceAccess = Effect.gen(function* () {
+      const settle = watch.begin()
       const rows = yield* listAccess
+      // 止めたターンの後に、許されない待ちの受信が回らないよう、止めるより先に取り消す。
       yield* interruptDisallowedInbound
-      const current = new Map(rows.map((row) => [keyOf(row), row.level]))
-      const lowered = [...knownAccess].filter(
-        ([key, level]) => accessRank(current.get(key)) < accessRank(level),
-      )
-      knownAccess = current
-      for (const [key] of lowered) yield* stopTurnOf(key)
+      for (const key of settle(new Map(rows.map((row) => [keyOf(row), row.level]))))
+        yield* stopTurnOf(key)
     })
 
     const newSession = (message: InboundInput) =>
@@ -296,9 +290,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         const admitted = admission(message, access)
         if (admitted === 'ignored' || admitted === 'not-allowed') return admitted
         // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
-        const key = keyOf(message)
-        if (access && accessRank(access) > accessRank(knownAccess.get(key)))
-          knownAccess.set(key, access)
+        if (access) watch.admit(keyOf(message), access)
         if (admitted === 'command') {
           // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。
           const fresh = yield* storeInbound({
