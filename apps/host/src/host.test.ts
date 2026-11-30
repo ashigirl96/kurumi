@@ -143,6 +143,17 @@ describe.skipIf(!lockSupported)('host startup', () => {
       await ready(start('dev'))
     })
 
+  test('an agent without its config directory exits with the config code until kurumi migrate makes it', async () => {
+    await setupBase()
+    await createInstance('dev')
+    rmSync(join(h.home, 'instances/dev/agents/kurumi/config'), { recursive: true })
+    const child = start('dev')
+    expect(await child.exited).toBe(exitCodes.config)
+    expect(await stderrOf(child)).toContain('kurumi migrate')
+    expect((await h.run(['migrate'])).code).toBe(0)
+    await ready(start('dev'))
+  })
+
   test('a name that breaks the rule exits with the config code', async () => {
     expect(await start('../x').exited).toBe(exitCodes.config)
   })

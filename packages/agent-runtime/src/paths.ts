@@ -22,3 +22,6 @@ export const sessionPaths = (agentDir: string, session: SessionKey) => {
     homeDir: join(conversationDir, 'home'),
   }
 }
+
+/** 利用者が管理する設定の置き場所。Session と会話によらず Agent に 1 つ */
+export const agentConfigDir = (agentDir: string) => join(agentDir, 'config')

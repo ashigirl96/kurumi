@@ -128,11 +128,14 @@ const record = async (stack: RealStack, name: string, scenario: Scenario) => {
   await mkdir(workspaceDir)
   const homeDir = join(root, 'home')
   await mkdir(homeDir)
+  const agentConfigDir = join(root, 'agent-config')
+  await mkdir(agentConfigDir)
   const turn = {
     name: `kurumi-rec-${name}-${Date.now()}`,
     configDir,
     workspaceDir,
     homeDir,
+    agentConfigDir,
     token: `kurumi-fake-${crypto.randomUUID()}`,
   }
 

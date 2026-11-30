@@ -29,6 +29,7 @@ const turn: TurnSandbox = {
   configDir: '/host/cfg',
   workspaceDir: '/host/work',
   homeDir: '/host/home',
+  agentConfigDir: '/host/agent/config',
   token: 'fake-token-1',
 }
 
@@ -82,13 +83,14 @@ describe('dockerRunArgs', () => {
     expect(valueOf(args, '--pids-limit')).toBe('64')
   })
 
-  test('mounts the session config, the workspace, the home and the read-only CA bundle and nothing else', () => {
+  test('mounts the session config, the workspace, the home, the read-only agent config and CA bundle and nothing else', () => {
     const args = run()
     const mounts = args.flatMap((a, i) => (args[i - 1] === '-v' ? [a] : []))
     expect(mounts).toEqual([
       '/host/cfg:/cfg',
       '/host/work:/work',
       '/host/home:/home/kurumi',
+      '/host/agent/config:/agent-config:ro',
       '/host/pki/bundle.crt:/etc/kurumi/ca.pem:ro',
     ])
     expect(args.join(' ')).not.toContain('docker.sock')
@@ -112,6 +114,8 @@ describe('dockerRunArgs', () => {
   test('names the container variables on the command line without their values', () => {
     const args = run({ CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' })
     expect(envNamesOf(args).toSorted()).toEqual([
+      'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD',
+      'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
       'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS',
       'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
       'CLAUDE_CODE_ENTRYPOINT',
@@ -220,6 +224,8 @@ describe('dockerRunArgs', () => {
       GIT_COMMITTER_EMAIL: 'kurumi@example.com',
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
     })
   })
 

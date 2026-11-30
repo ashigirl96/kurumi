@@ -57,6 +57,10 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | `_meta` | 送るツールの `progress` の冪等キーが、CLI の `tool_use` の id と `tool_calls` の行に一致する | `extra._meta["claudecode/toolUseId"]`（型定義に無い） |
 | 硬化フラグ | 動いているコンテナを `docker inspect` で見て、フラグが付いている。そのうえで 1 つのターンが完走する | `dockerRunArgs` のフラグ一式 |
 | 仕込まれた設定 | 作業場所と `CLAUDE_CONFIG_DIR` に置いたフックと MCP の設定が動かない。同じファイルは `settingSources` を開けると動く（対照） | `settingSources: []`、`strictMcpConfig` |
+| Agent の設定の置き場所 | 読み取り専用の置き場所の `CLAUDE.md`（合言葉を答える）、スキル、サブエージェント（`init` の `skills`・`agents` に `agent:<名前>`）が読まれる。`CLAUDE.md` の書き換えとスキルの追加が、同じ Session の次のターンから効く | `additionalDirectories` と `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`、`plugins`（local） |
+| 設定の置き場所に書く | コンテナの中から `/agent-config` に書くと `Read-only file system` で失敗し、ホストのファイルが変わらない | `:ro` のマウント |
+| 書ける場所の設定 | 作業場所、HOME、`cfg` に置いた `CLAUDE.md`、スキル、サブエージェントが読まれない（合言葉も名前も出ない） | `settingSources: []` |
+| Auto Memory | 記憶の節を尋ねても無いと答え、`cfg/projects/*/memory` ができない。環境変数を外した対照では、記憶のディレクトリを答える | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` |
 | 止めてから `resume` | `/stop` の後の次のターンが、`lost` にならずに完了する | 照合（`transcriptHolds`） |
 | `/` で始まる文 | `/help` が CLI のコマンドとして実行されず、エージェントへの文として答えられる。`client_composed` を付けない対照では、コマンドとして実行されてモデルが呼ばれない | user のメッセージの `client_composed: true` |
 | 1 往復 | Claude Code と 1 往復でき、`api.anthropic.com` の呼び出しがゲートウェイで差し込まれて 200 になる | プロキシ越しの `CLAUDE_CODE_OAUTH_TOKEN`（ダミー）と CA の束 |

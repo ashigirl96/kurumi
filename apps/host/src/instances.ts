@@ -1,6 +1,16 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 
+import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import {
   InstanceDb,
   assignCredential,
@@ -19,6 +29,41 @@ import { nameRule } from './names.ts'
 import { agentDir, hostLockPath, instanceDbPath, instanceDir, instanceNames } from './paths.ts'
 
 export const defaultAgent = 'kurumi'
+
+// スキルとサブエージェントの名前は `<name>:<名前>` になるので、置き場所の名前によらず固定する。
+const pluginManifest = `${JSON.stringify({ name: 'agent' }, null, 2)}\n`
+
+/** 置き場所が無いときだけ作り、利用者が書き換えた設定には触れない */
+const ensureAgentConfig = (dir: string, claudeMd: string) => {
+  if (existsSync(dir)) return
+  const partial = `${dir}.partial`
+  rmSync(partial, { recursive: true, force: true })
+  mkdirSync(join(partial, '.claude-plugin'), { recursive: true })
+  writeFileSync(join(partial, '.claude-plugin', 'plugin.json'), pluginManifest)
+  writeFileSync(join(partial, 'CLAUDE.md'), claudeMd)
+  renameSync(partial, dir)
+}
+
+// 戻したときに前の Release が読めるよう、instructions.md は消さずに残す。
+const migrateAgentConfigs = (home: string, name: string) => {
+  const agents = join(instanceDir(home, name), 'agents')
+  if (!existsSync(agents)) return
+  for (const agent of readdirSync(agents, { withFileTypes: true })) {
+    if (!agent.isDirectory()) continue
+    const dir = join(agents, agent.name)
+    const instructions = join(dir, 'instructions.md')
+    ensureAgentConfig(
+      agentConfigDir(dir),
+      existsSync(instructions) ? readFileSync(instructions, 'utf8') : '',
+    )
+  }
+}
+
+/** DB と Agent の設定の置き場所を、このコードの形にする */
+export const migrateInstance = async (home: string, name: string) => {
+  await migrateDb(instanceDbPath(home, name))
+  migrateAgentConfigs(home, name)
+}
 
 export const existingInstance = (home: string, name: string) => {
   // `.` や `..` は置き場所の外を指し、remove がほかの Instance や台帳ごと消す。
@@ -73,10 +118,10 @@ export const createInstance = async (home: string, name: string, from?: string) 
       mkdirSync(join(instanceDir(home, name), dir), { recursive: true })
     for (const agent of source.agents) {
       mkdirSync(agentDir(home, name, agent.name), { recursive: true })
-      const instructions = from && join(agentDir(home, from, agent.name), 'instructions.md')
-      if (instructions && existsSync(instructions))
-        cpSync(instructions, join(agentDir(home, name, agent.name), 'instructions.md'))
-      else writeFileSync(join(agentDir(home, name, agent.name), 'instructions.md'), '')
+      const config = agentConfigDir(agentDir(home, name, agent.name))
+      const copied = from && agentConfigDir(agentDir(home, from, agent.name))
+      if (copied && existsSync(copied)) cpSync(copied, config, { recursive: true })
+      else ensureAgentConfig(config, '')
     }
     await migrateDb(instanceDbPath(home, name))
     await withInstanceDb(
@@ -114,7 +159,7 @@ export const migrateInstances = async (home: string) => {
     throw new UserError(`stop ${running.join(', ')} before migrating: the host is running`)
   const migrated: string[] = []
   for (const name of instanceNames(home)) {
-    await migrateDb(instanceDbPath(home, name))
+    await migrateInstance(home, name)
     migrated.push(name)
   }
   return migrated

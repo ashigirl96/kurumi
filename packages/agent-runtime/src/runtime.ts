@@ -51,11 +51,9 @@ export type InboundInput = {
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'stop' | 'new-session'
 
 export type RuntimeConfig = {
-  /** `sessions/<sessionId>/cfg` と `workspaces/<channel>/<conversation>/{work,home}` を置く、Agent のディレクトリ */
+  /** `config`（利用者が管理する設定）、`sessions/<sessionId>/cfg`、`workspaces/<channel>/<conversation>/{work,home}` を置く、Agent のディレクトリ */
   readonly agentDir: string
   readonly agent: string
-  /** エージェントの指示。Claude Code の既定のシステムプロンプトの後ろに足す */
-  readonly instructions?: string
   readonly sandbox: Sandbox
   readonly channels: Readonly<Record<string, Deliver>>
   readonly onApprovalRequest: (request: ApprovalRequest) => Effect.Effect<void>
@@ -112,7 +110,6 @@ const makeRuntime = (config: RuntimeConfig) =>
       sandbox: config.sandbox,
       credentialGateway: config.credentialGateway,
       model: config.model,
-      instructions: config.instructions,
       notifyOutbound: outbox.notify,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。

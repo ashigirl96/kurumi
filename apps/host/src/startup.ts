@@ -1,6 +1,7 @@
-import { existsSync, ftruncateSync, mkdirSync, readFileSync, writeSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, ftruncateSync, mkdirSync, writeSync } from 'node:fs'
+import { dirname } from 'node:path'
 
+import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import { getSlackConnection, listAgentCredentials, listAgents } from '@kurumi/instance/store'
 import { Effect } from 'effect'
 
@@ -26,7 +27,6 @@ export type HostSettings = {
   readonly agent: string
   readonly model: string | undefined
   readonly git: { readonly name: string; readonly email: string }
-  readonly instructions: string
   readonly slackUserId: string
   readonly credentials: {
     readonly model: string
@@ -50,10 +50,7 @@ const readRows = (path: string) =>
     slack: getSlackConnection,
   }).pipe(Effect.provide(dbLayer(path, 'check')))
 
-const settingsOf = (
-  rows: SettingsRows,
-  readInstructions: (agent: string) => string,
-): HostSettings => {
+const settingsOf = (rows: SettingsRows, hasConfig: (agent: string) => boolean): HostSettings => {
   const [agent, ...others] = rows.agents
   if (!agent) throw new Error('the instance has no agent')
   if (others.length > 0)
@@ -67,11 +64,14 @@ const settingsOf = (
     return found.credentialId
   }
   if (!rows.slack) throw new Error('the instance is not connected to Slack')
+  if (!hasConfig(name))
+    throw new Error(
+      `agent ${name} has no config directory; apply the migrations with kurumi migrate in development, or kurumi update in production`,
+    )
   return {
     agent: name,
     model: model ?? undefined,
     git: { name: gitName, email: gitEmail },
-    instructions: readInstructions(name),
     slackUserId: rows.slack.userId,
     credentials: {
       model: assigned('model'),
@@ -180,9 +180,7 @@ export const startupHead = ({
     )
     const settings = yield* Effect.try({
       try: () =>
-        settingsOf(rows, (agent) =>
-          readFileSync(join(agentDir(home, instance, agent), 'instructions.md'), 'utf8'),
-        ),
+        settingsOf(rows, (agent) => existsSync(agentConfigDir(agentDir(home, instance, agent)))),
       catch: (e) => failure('config', e),
     })
 

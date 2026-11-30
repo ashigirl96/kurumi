@@ -24,7 +24,14 @@ const sandbox = dockerSandbox({
   user: relay.user,
   label: 'kurumi.agent=real-gone',
 })
-const turn = (name: string) => ({ name, configDir: '', workspaceDir: '', homeDir: '', token: 't' })
+const turn = (name: string) => ({
+  name,
+  configDir: '',
+  workspaceDir: '',
+  homeDir: '',
+  agentConfigDir: '',
+  token: 't',
+})
 const attached = (network: string) =>
   docker('network', 'inspect', '--format', '{{range .Containers}}{{.Name}} {{end}}', network)
 

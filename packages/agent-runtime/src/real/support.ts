@@ -9,7 +9,7 @@ import { type SDKUserMessage, type SpawnedProcess, query } from '@anthropic-ai/c
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import type { Sandbox } from '../sandbox.ts'
+import type { Sandbox, TurnSandbox } from '../sandbox.ts'
 import { dockerClientEnv, dockerRunArgs, dockerSandbox } from '../sandbox.ts'
 import { harness } from '../testing/harness.ts'
 import { type RealStack, realAgent } from './stack.ts'
@@ -38,12 +38,15 @@ export const Line = z.looseObject({
 })
 export type Line = z.infer<typeof Line>
 
+export type TurnDirs = Omit<TurnSandbox, 'name' | 'token'>
+
 export const scratchDirs = () => {
   const root = mkdtempSync(join(tmpdir(), 'kurumi-real-'))
   const dirs = {
     configDir: join(root, 'cfg'),
     workspaceDir: join(root, 'work'),
     homeDir: join(root, 'home'),
+    agentConfigDir: join(root, 'agent-config'),
   }
   for (const dir of Object.values(dirs)) mkdirSync(dir)
   return { root, ...dirs }
@@ -152,7 +155,7 @@ export const agentContainers = () =>
 export const askDirectly = async (
   stack: RealStack,
   sandbox: Sandbox,
-  dirs: { configDir: string; workspaceDir: string; homeDir: string },
+  dirs: TurnDirs,
   prompt: string,
   options: { settingSources?: ('user' | 'project' | 'local')[]; clientComposed?: true } = {},
 ) => {
@@ -200,7 +203,7 @@ export const askDirectly = async (
 
 export const runInContainer = async (
   stack: RealStack,
-  dirs: { configDir: string; workspaceDir: string; homeDir: string },
+  dirs: TurnDirs,
   command: string[],
   timeoutMs = 180_000,
 ) => {

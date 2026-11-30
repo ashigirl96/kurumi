@@ -206,6 +206,16 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(r.out).toContain('connected prod')
   })
 
+  test('the update turns the instructions of an earlier release into the agent CLAUDE.md and keeps them for a rollback', async () => {
+    await setup()
+    const agent = join(h.home, 'instances/prod/agents/kurumi')
+    rmSync(join(agent, 'config'), { recursive: true })
+    writeFileSync(join(agent, 'instructions.md'), 'be nice')
+    expect((await install()).code).toBe(0)
+    expect(readFileSync(join(agent, 'config/CLAUDE.md'), 'utf8')).toBe('be nice')
+    expect(readFileSync(join(agent, 'instructions.md'), 'utf8')).toBe('be nice')
+  })
+
   test('the same commit twice ends in the same state', async () => {
     await setup()
     await install()

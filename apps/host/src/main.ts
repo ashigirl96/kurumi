@@ -72,7 +72,6 @@ const program = Effect.gen(function* () {
   const runtimeLayer = Runtime.layer({
     agentDir: agentDir(home.path, instance, settings.agent),
     agent: settings.agent,
-    instructions: settings.instructions,
     model: settings.model,
     sandbox: dockerSandbox({
       image,

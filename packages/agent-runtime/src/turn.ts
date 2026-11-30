@@ -3,8 +3,8 @@ import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
 import { type GateDeps, type Policy, forbiddenTools, makeGate } from './gate.ts'
-import { sessionPaths } from './paths.ts'
-import type { Sandbox, TurnSandbox } from './sandbox.ts'
+import { agentConfigDir, sessionPaths } from './paths.ts'
+import { type Sandbox, type TurnSandbox, containerAgentConfigDir } from './sandbox.ts'
 import type { InboundMessageId, TurnId } from './schema.ts'
 import { sendMessageServer } from './send-tool.ts'
 import {
@@ -45,7 +45,6 @@ export type TurnDeps = {
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
   readonly model?: string
-  readonly instructions?: string
   readonly notifyOutbound: Effect.Effect<void>
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
@@ -367,6 +366,7 @@ const executeTurn = (
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,
       ...sessionPaths(deps.agentDir, session),
+      agentConfigDir: agentConfigDir(deps.agentDir),
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
     let revoked = false
@@ -543,13 +543,12 @@ const executeTurn = (
               prompt: input.iterable,
               options: {
                 cwd: '/work',
-                systemPrompt: {
-                  type: 'preset',
-                  preset: 'claude_code',
-                  ...(deps.instructions === undefined ? {} : { append: deps.instructions }),
-                },
+                systemPrompt: { type: 'preset', preset: 'claude_code' },
                 // 作業場所と HOME はエージェントが書けるので、そこの hooks や env で次のターンを書き換えさせない。
                 settingSources: [],
+                // 追記したシステムプロンプトは Session の最初の版に固定されるので、利用者の指示は毎ターン読み直される CLAUDE.md とプラグインで渡す。
+                additionalDirectories: [containerAgentConfigDir],
+                plugins: [{ type: 'local', path: containerAgentConfigDir }],
                 strictMcpConfig: true,
                 permissionMode: 'bypassPermissions',
                 allowDangerouslySkipPermissions: true,

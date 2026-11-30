@@ -103,8 +103,17 @@ kurumi slack connect prod --app slack-prod --user <Slack の利用者の id>
 kurumi instance show prod
 ```
 
-- `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent（エージェント）`kurumi` の置き場所を作り、DB にマイグレーションを当てる。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・指示のファイルを写す。Slack の接続・Workspace（作業場所）・Session（セッション）は写さない。
-- Agent の指示は `instances/prod/agents/kurumi/instructions.md` に書く。Host は起動時に読み、システムプロンプトの末尾に足す。
+- `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent（エージェント）`kurumi` の置き場所を作り、DB にマイグレーションを当てる。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・設定の置き場所（`config/`）を写す。Slack の接続・Workspace（作業場所）・Session（セッション）は写さない。
+- Agent の指示・スキル・サブエージェントは、設定の置き場所 `instances/prod/agents/kurumi/config/` に Claude Code の標準の形で置く。
+
+  | 内容 | path（`config/` から） | 読まれ方 |
+  | --- | --- | --- |
+  | 指示 | `CLAUDE.md` | 追加のディレクトリの `CLAUDE.md` として読まれる |
+  | スキル | `skills/<名前>/SKILL.md` | `agent:<名前>` として読まれる |
+  | サブエージェント | `agents/<名前>.md` | `agent:<名前>` として読まれる |
+  | プラグインの宣言 | `.claude-plugin/plugin.json` | `instance create` が `name` を `agent` にして置く。名前空間を決めるので書き換えない |
+
+  コンテナには `/agent-config` に読み取り専用でマウントするので、エージェントは書き換えられない。`CLAUDE.md` とスキルの変更は次のターンから効き、サブエージェントの説明の書き換えは圧縮か次の Session から効く。作業場所、HOME、Session ごとの `cfg` に置いた `CLAUDE.md`、スキル、フック、設定は読まない。Claude Code の Auto Memory は止めてある。
 - `--model` は省ける。省くと Claude Code の既定のモデルを使う。git の名前とメールアドレス、2 つの割り当て、Slack の接続が無いと、Host は終了コード 11 で止まる。
 - 割り当てられるのは、台帳にある名前で、種類が合う Credential だけである。
 - `instance list` は Instance の名前と `running`・`stopped` を出す。`instance remove <name>` は、止まっている Instance の置き場所を消す。
@@ -190,7 +199,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 5. LaunchAgent で動いている Host を `launchctl bootout` で止める。`host.lock` が離れるまで、最大 30 秒待つ。
 6. 台帳とすべての Instance の DB を backup する。
 7. エージェントのイメージを用意し、ID を `~/.kurumi/images/<commit>` に記録する。タグは Dockerfile の hash から作り、そのタグのイメージがあれば build しない。
-8. 新しい Release のコードで、すべての Instance の DB にマイグレーションを当てる。
+8. 新しい Release のコードで、すべての Instance の DB にマイグレーションを当て、設定の置き場所の無い Agent に作る。前の版の `instructions.md` があれば、その中身を `config/CLAUDE.md` にする。`instructions.md` は、戻したときに前の Release が読めるよう消さずに残す。
 9. wrapper を書き、`current` を新しい Release に切り替える。切り替える前の行き先は `previous` に残す。
 10. `update.lock` を手放す。
 11. plist のある Instance ごとに、plist を書き直して Host を登録する。各 Host の `host.log` に `"event":"connected"` が出るまで、最大 30 秒待つ。
@@ -282,7 +291,7 @@ backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` �
   bun run kurumi migrate
   ```
 
-  `migrate` は、動いている Host があれば拒む。本番では拒み、`kurumi update` を示す。
+  `migrate` は、動いている Host があれば拒む。本番では拒み、`kurumi update` を示す。DB と一緒に、設定の置き場所の無い Agent に作る（更新の 8 と同じ）。
 
 ## 起動の順序
 
@@ -295,7 +304,7 @@ Host は次の順に確かめ、最初に落ちた確認の終了コードで止
 5. イメージ。本番は `images/<commit>` の記録が無ければ 13。開発は Dockerfile の hash のタグを使う
 6. `instances/<instance>/host.lock`。ほかのホストが持っていれば 10。取れたら、本番は Release の commit、開発は `worktree` を書く
 7. Instance の DB。マイグレーションの照合と外部キーの検査に落ちれば 11
-8. Instance と Agent の設定と、指示のファイル（11）
+8. Instance と Agent の設定と、Agent の設定の置き場所（11）
 9. 台帳。読めない、版がコードより新しい、割り当てた Credential が無い、種類が合わない、のいずれかで 14
 10. `~/.local/share/kurumi/locks/slack-<team_id>-<bot_id>.lock`。Slack の app が別の Instance に使われていれば 15
 11. 鍵束から 3 つの値（model、github、slack）を並列に読む。それぞれ 5 秒で打ち切る（14）
@@ -328,7 +337,7 @@ Host の終了コードを次に示す。
 | コード | 意味 |
 | --- | --- |
 | 10 | 更新が `update.lock` を排他で持っている。または、同じ Instance の別のホストが `host.lock` を持っている |
-| 11 | macOS ではない。Instance の名前が不正、または Instance が無い。Kurumi Home を開けない（所有者が違う、`home.json` が不正、無いか空の置き場所）。DB のマイグレーションが合わない。Instance か Agent の設定が足りないか不正（Agent が 0 か 2 つ以上、git の名前かメールが無い、モデルか GitHub の割り当てが無い、Slack の接続が無い）。指示のファイルを読めない |
+| 11 | macOS ではない。Instance の名前が不正、または Instance が無い。Kurumi Home を開けない（所有者が違う、`home.json` が不正、無いか空の置き場所）。DB のマイグレーションが合わない。Instance か Agent の設定が足りないか不正（Agent が 0 か 2 つ以上、git の名前かメールが無い、モデルか GitHub の割り当てが無い、Slack の接続が無い）。Agent の設定の置き場所が無い |
 | 12 | Docker が動いていない |
 | 13 | 本番で、今の Release のイメージの記録が無い。または、イメージが Docker に無い |
 | 14 | 台帳を読めないか、台帳の版がコードより新しい。割り当てた Credential が台帳に無いか、種類が合わない。鍵束から値を読めない（値が無い、5 秒で返らない）。Credential の名前を出す |
@@ -361,7 +370,7 @@ CLI は、成功で 0、失敗で 1、使い方の誤りで 2 を返す。`kurum
 | DB | `<Kurumi Home>/instances/<instance>/kurumi.db` |
 | 私設 CA | `<Kurumi Home>/instances/<instance>/ca/` |
 | ログ | `<Kurumi Home>/instances/<instance>/logs/host.log` |
-| 指示のファイル | `<Kurumi Home>/instances/<instance>/agents/<agent>/instructions.md` |
+| Agent の設定の置き場所 | `<Kurumi Home>/instances/<instance>/agents/<agent>/config/` |
 | Workspace | `<Kurumi Home>/instances/<instance>/agents/<agent>/workspaces/` |
 | Session のファイル | `<Kurumi Home>/instances/<instance>/agents/<agent>/sessions/<id>/cfg` |
 
