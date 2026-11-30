@@ -136,6 +136,7 @@ kurumi agent set prod --agent work \
   | プラグインの宣言 | `.claude-plugin/plugin.json` | `instance create` が `name` を `agent` にして置く。名前空間を決めるので書き換えない |
 
   コンテナには `/agent-config` に読み取り専用でマウントするので、エージェントは書き換えられない。`CLAUDE.md` とスキルの変更は次のターンから効き、サブエージェントの説明の書き換えは圧縮か次の Session から効く。作業場所、HOME、Session ごとの `cfg` に置いた `CLAUDE.md`、スキル、フック、設定は読まない。Claude Code の Auto Memory は止めてある。
+- Agent の Memory（記憶）は、作業場所の `memory/` にエージェントが書く Markdown で、`memory/MEMORY.md` がその目次である。目次と記憶の書き方の案内は、新しい Session の始まりと圧縮の後に、8000 バイトを上限として文脈に入る。resume では入らないので、目次の変更は次の圧縮か次の Session から効く。Host は記憶のファイルを読まない。
 - Host が動かすのは、Slack の app を割り当てた Agent だけである。app の無い Agent は設定が足りなくても起動を止めない。
 - `--model` は省ける。省くと Claude Code の既定のモデルを使う。app を割り当てた Agent に git の名前とメールアドレス、モデルと GitHub の割り当て、設定の置き場所が無いとき、app を割り当てた Agent が 1 つも無いとき、Slack の利用者が無いとき、Host は終了コード 11 で止まる。
 - 割り当てられるのは、台帳にある名前で、種類が合う Credential だけである。
@@ -422,6 +423,7 @@ CLI は、成功で 0、失敗で 1、使い方の誤りで 2 を返す。`kurum
 | ログ | `<Kurumi Home>/instances/<instance>/logs/host.log` |
 | Agent の設定の置き場所 | `<Kurumi Home>/instances/<instance>/agents/<agent>/config/` |
 | Workspace | `<Kurumi Home>/instances/<instance>/agents/<agent>/work/` |
+| Memory | `<Kurumi Home>/instances/<instance>/agents/<agent>/work/memory/`（目次は `MEMORY.md`） |
 | HOME | `<Kurumi Home>/instances/<instance>/agents/<agent>/home/` |
 | Session のファイル | `<Kurumi Home>/instances/<instance>/agents/<agent>/sessions/<id>/cfg` |
 
