@@ -5,7 +5,7 @@ import { Runtime } from '@kurumi/agent-runtime/runtime'
 import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import { defaultApiBase, makeSlackDeliver } from '@kurumi/slack-channel/deliver'
+import { defaultApiBase, makeSlackDeliver, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
@@ -82,7 +82,10 @@ const program = Effect.gen(function* () {
       label: names.agentLabel,
     }),
     channels: {
-      slack: makeSlackDeliver({ botToken: values.slack.botToken, apiBase: slackApiBase }),
+      [slackChannelName]: makeSlackDeliver({
+        botToken: values.slack.botToken,
+        apiBase: slackApiBase,
+      }),
     },
     onApprovalRequest: () => Effect.void,
     credentialGateway: gateway,
