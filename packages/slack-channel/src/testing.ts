@@ -18,6 +18,8 @@ export type FakeSlack = {
   readonly posts: z.infer<typeof Post>[]
   readonly acks: z.infer<typeof Ack>[]
   readonly failPostAttempts: Set<number>
+  /** bot が外された会話。投稿は `not_in_channel` で失敗する */
+  readonly notInChannel: Set<string>
   readonly identity: { teamId: string; botId: string }
   readonly connections: () => number
   /** 開いたまま、まだ閉じていない接続の数 */
@@ -55,6 +57,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const acks: FakeSlack['acks'] = []
   const sockets: ServerWebSocket[] = []
   const failPostAttempts = new Set<number>()
+  const notInChannel = new Set<string>()
   const identity = { teamId: 'T1', botId: 'B1' }
   let attempts = 0
   let opened = 0
@@ -80,7 +83,10 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         attempts += 1
         if (failPostAttempts.has(attempts))
           return Response.json({ ok: false, error: 'ratelimited' })
-        posts.push(Post.parse(await request.json()))
+        const post = Post.parse(await request.json())
+        if (notInChannel.has(post.channel))
+          return Response.json({ ok: false, error: 'not_in_channel' })
+        posts.push(post)
         return Response.json({ ok: true })
       }
       return new Response('not found', { status: 404 })
@@ -104,6 +110,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     posts,
     acks,
     failPostAttempts,
+    notInChannel,
     identity,
     connections: () => opened,
     openConnections: () => opened - closed,

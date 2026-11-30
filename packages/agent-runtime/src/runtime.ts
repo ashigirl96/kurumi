@@ -8,7 +8,7 @@ import {
   type Policy,
   type ToolDecision,
 } from './gate.ts'
-import { type Deliver, type OutboundToDeliver, makeOutbox } from './outbound.ts'
+import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
@@ -33,6 +33,8 @@ import {
   type TurnGrant,
   runTurn,
 } from './turn.ts'
+
+export { Undeliverable }
 
 export type {
   AgentConfig,

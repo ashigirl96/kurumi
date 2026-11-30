@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import type { InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
+import {
+  type InboundInput,
+  type ReceiveOutcome,
+  Undeliverable,
+} from '@kurumi/agent-runtime/runtime'
 import { Effect, Exit, Scope } from 'effect'
 
 import { makeSlackDeliver } from './deliver.ts'
@@ -264,5 +268,27 @@ describe('makeSlackDeliver', () => {
       await Effect.runPromise(deliver(outbound))
       expect(slack.posts.map((p) => p.text)).toEqual(reference.map((p) => p.text))
     }
+  })
+
+  test('bot が外された会話への投稿は Undeliverable で失敗し、ほかの失敗はそうならない', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    slack.notInChannel.add('C-LEFT')
+    slack.failPostAttempts.add(2)
+    const deliver = makeSlackDeliver({ botToken: 'xoxb-test', apiBase: slack.apiBase })
+    const to = (conversation: string) =>
+      Effect.runPromise(
+        deliver({
+          id: 1,
+          channel: 'slack',
+          conversation,
+          sessionId: 's',
+          turnId: null,
+          kind: 'final',
+          body: 'x',
+        }).pipe(Effect.flip),
+      )
+    expect(await to('C-LEFT')).toBeInstanceOf(Undeliverable)
+    expect(await to(dm)).not.toBeInstanceOf(Undeliverable)
   })
 })

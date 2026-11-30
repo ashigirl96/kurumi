@@ -15,7 +15,7 @@ import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
-import { type ApprovalRequest, Runtime } from './runtime.ts'
+import { type ApprovalRequest, Runtime, Undeliverable } from './runtime.ts'
 import {
   type Harness,
   allInbound,
@@ -421,6 +421,39 @@ describe('Runtime', () => {
       expect(h.sandbox.alive()).toBe(0)
     })
   })
+  test('配達関数が届けられないと答えた行は、送り直さずに failed で終え、Session は続く', async () => {
+    let attempts = 0
+    const h = harness((n) => say(`答え ${n}`), {
+      deliver: (m) =>
+        Effect.suspend(() => {
+          attempts++
+          return m.body === '答え 0'
+            ? Effect.fail(new Undeliverable({ reason: 'not_in_channel' }))
+            : Effect.void
+        }),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('外された後'))
+        yield* eventually(
+          'failed',
+          Effect.map(allOutbound, (rows) => rows[0]?.state === 'failed'),
+        )
+        yield* runtime.receive(inbound('招き直した後'))
+        yield* eventually(
+          'delivered',
+          Effect.map(allOutbound, (rows) => rows[1]?.state === 'delivered'),
+        )
+        yield* Effect.sleep('1500 millis')
+        expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
+      }),
+    )
+    expect(attempts).toBe(2)
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true])
+  })
+
   test('配達関数が 1 度失敗しても、後で配達されて delivered になる', async () => {
     let attempts = 0
     const succeeded: string[] = []

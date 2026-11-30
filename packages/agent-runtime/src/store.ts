@@ -503,7 +503,7 @@ export const releaseAllSendingOutbound = Effect.gen(function* () {
     .where(eq(outboundMessages.state, 'sending'))
 })
 
-const moveOutbound = (id: number, from: 'sending', to: 'delivered' | 'pending') =>
+const moveOutbound = (id: number, from: 'sending', to: 'delivered' | 'pending' | 'failed') =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
@@ -515,3 +515,5 @@ const moveOutbound = (id: number, from: 'sending', to: 'delivered' | 'pending') 
 export const markDelivered = (id: number) => moveOutbound(id, 'sending', 'delivered')
 
 export const releaseOutbound = (id: number) => moveOutbound(id, 'sending', 'pending')
+
+export const markUndeliverable = (id: number) => moveOutbound(id, 'sending', 'failed')
