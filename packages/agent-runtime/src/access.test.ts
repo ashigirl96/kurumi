@@ -1,18 +1,22 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdirSync } from 'node:fs'
 
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { sessionPaths } from './paths.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
-import { type Access, setAccess } from './store.ts'
+import { type Access, insertSession, setAccess, storeInbound } from './store.ts'
 import {
   type Harness,
   allInbound,
   allSessions,
+  allTurns,
   disposeSandboxes,
   eventually,
   harness,
   inbound,
+  onSharedDb,
   parked,
   run,
   say,
@@ -195,5 +199,114 @@ describe('Agent への入力', () => {
       { conversation, sender: { name: 'Alice', id: 'U2', isUser: false }, text: '<@UBOT> 調べて' },
       { conversation, sender: { name: '持ち主', id: 'U1', isUser: true }, text: '<@UBOT> 待って' },
     ])
+  })
+})
+
+const ask = (body: string, conversation: string, overrides: Partial<InboundInput> = {}) =>
+  fromChannel(`<@UBOT> ${body}`, { conversation, ...overrides })
+
+describe('利用許可を下げたとき', () => {
+  test('未許可に下げると、その会話のその Agent のターンだけが止まって知らされ、戻すと同じ Session の文脈で答える', async () => {
+    const h = harness((n) => (n === 3 ? say('続きです') : parked()))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        const targets = [
+          { conversation: 'C1', agent: 'test-agent' },
+          { conversation: 'C2', agent: 'test-agent' },
+          { conversation: 'C1', agent: 'a' },
+        ]
+        for (const [n, target] of targets.entries()) {
+          yield* setAccess({ channel: 'chat', ...target }, 'user')
+          yield* runtime.receive(ask('作業', target.conversation, { agent: target.agent }))
+          yield* Effect.promise(() => h.sandbox.gate(n).reached('hold'))
+        }
+
+        yield* setAccess(keyOf('C1'), undefined)
+        yield* eventually(
+          'stopped',
+          Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'interrupted')),
+        )
+        yield* Effect.sleep('300 millis')
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['interrupted', 'running', 'running'])
+        expect(h.delivered.map((m) => [m.conversation, m.agent, m.body])).toEqual([
+          ['C1', 'test-agent', '作業を中断しました。'],
+        ])
+
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* runtime.receive(ask('続けて', 'C1'))
+        yield* eventually(
+          'answered',
+          Effect.sync(() => h.delivered.some((m) => m.body === '続きです')),
+        )
+        expect((yield* allSessions).map((s) => s.status)).toEqual(['active', 'active', 'active'])
+        h.sandbox.gate(1).release('hold')
+        h.sandbox.gate(2).release('hold')
+        yield* eventually(
+          'others completed',
+          Effect.map(allTurns, (rows) => rows.filter((t) => t.state === 'completed').length === 3),
+        )
+      }),
+    )
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, false, true])
+  })
+
+  test('全員から利用者のみに下げると、ほかの人の待ちの受信は取り消され、利用者の待ちの受信は答えられる', async () => {
+    const h = harness(() => say('答え'))
+    const hold = h.sandbox.holdDispose()
+    const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        yield* runtime.receive(ask('最初', 'C1', other))
+        yield* Effect.promise(() => hold.entered)
+        yield* runtime.receive(ask('ほかの人の依頼', 'C1', other))
+        yield* runtime.receive(ask('利用者の依頼', 'C1'))
+
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* eventually(
+          'cancelled',
+          Effect.map(allInbound, (rows) => rows.some((m) => m.outcome === 'interrupted')),
+        )
+        hold.release()
+        yield* eventually('two turns completed', turnsEnded(2))
+        expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+          ['<@UBOT> 最初', 'answered'],
+          ['<@UBOT> ほかの人の依頼', 'interrupted'],
+          ['<@UBOT> 利用者の依頼', 'answered'],
+        ])
+      }),
+    )
+  })
+
+  test('Host が止まっている間に下げた利用許可でも、起動時に、動かない待ちの受信を取り消す', async () => {
+    const h = harness(() => say('答え'))
+    const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
+    const seed = Effect.gen(function* () {
+      const dirs = sessionPaths(h.agentDir, { id: 's1' })
+      for (const dir of [dirs.configDir, dirs.workspaceDir, dirs.homeDir])
+        mkdirSync(dir, { recursive: true })
+      yield* insertSession({ id: 's1', ...keyOf('C1'), status: 'active' })
+      yield* storeInbound(ask('止まる前のほかの人の依頼', 'C1', other))
+      yield* storeInbound(ask('止まる前の利用者の依頼', 'C1'))
+      yield* setAccess(keyOf('C1'), 'user')
+    })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* seed.pipe(Effect.provide(db))
+        yield* boot(
+          Effect.gen(function* () {
+            yield* eventually('turn completed', turnsEnded(1))
+            expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+              ['<@UBOT> 止まる前のほかの人の依頼', 'interrupted'],
+              ['<@UBOT> 止まる前の利用者の依頼', 'answered'],
+            ])
+          }),
+        )
+      }),
+    )
   })
 })

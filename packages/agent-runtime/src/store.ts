@@ -10,7 +10,9 @@ import {
   isNull,
   lt,
   ne,
+  notExists,
   notInArray,
+  or,
 } from 'drizzle-orm'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { Context, Data, Effect, Layer } from 'effect'
@@ -176,6 +178,36 @@ export const interruptUnassignedInbound = (key: ConversationKey) =>
       .set({ outcome: 'interrupted' })
       .where(and(inboundOf(key), isNull(inboundMessages.turnId), isNull(inboundMessages.outcome)))
   })
+
+/** 今の利用許可では動かない、ターンに渡していないチャンネルの受信を取り消す。DM は表を見ずにいつも利用者のみ。 */
+export const interruptDisallowedInbound = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  const allowed = db
+    .select({ level: access.level })
+    .from(access)
+    .where(
+      and(
+        eq(access.channel, inboundMessages.channel),
+        eq(access.conversation, inboundMessages.conversation),
+        eq(access.agent, inboundMessages.agent),
+        or(
+          eq(access.level, 'everyone'),
+          and(eq(access.level, 'user'), eq(inboundMessages.fromUser, true)),
+        ),
+      ),
+    )
+  yield* db
+    .update(inboundMessages)
+    .set({ outcome: 'interrupted' })
+    .where(
+      and(
+        isNull(inboundMessages.turnId),
+        isNull(inboundMessages.outcome),
+        eq(inboundMessages.conversationKind, 'channel'),
+        notExists(allowed),
+      ),
+    )
+})
 
 export const createTurn = (input: {
   readonly sessionId: string

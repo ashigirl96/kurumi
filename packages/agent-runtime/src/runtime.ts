@@ -24,7 +24,9 @@ import {
   getSession,
   insertOutbound,
   insertSession,
+  interruptDisallowedInbound,
   interruptUnassignedInbound,
+  listAccess,
   listUnassignedInbound,
   replaceSession,
   storeInbound,
@@ -108,6 +110,7 @@ export type RuntimeApi = {
 }
 
 const deliveryRetryDelay = '1 second'
+const accessCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const lostPendingNotice =
@@ -124,6 +127,9 @@ const admission = (message: InboundInput, access: Access | undefined): Admission
   if (level === 'everyone' || (level === 'user' && message.fromUser)) return 'run'
   return level === undefined && message.fromUser ? 'not-allowed' : 'ignored'
 }
+
+const accessRank = (level: Access | undefined) =>
+  level === undefined ? 0 : level === 'user' ? 1 : 2
 
 const keyOf = (target: ConversationKey) =>
   JSON.stringify([target.channel, target.conversation, target.agent])
@@ -242,10 +248,25 @@ const makeRuntime = (config: RuntimeConfig) =>
         return found
       })
 
-    const stopActiveTurn = (target: ConversationKey) => {
-      const control = activeTurns.get(keyOf(target))
+    const stopTurnOf = (key: string) => {
+      const control = activeTurns.get(key)
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
     }
+    const stopActiveTurn = (target: ConversationKey) => stopTurnOf(keyOf(target))
+
+    // CLI は別のプロセスで DB を書くので、表を読み直し、受信を通した時と前の読みの利用許可より下がった組のターンを止める。
+    // 取り消しを止めるより先に行い、止めたターンの後に、許されない待ちの受信が回らないようにする。
+    let knownAccess = new Map<string, Access>()
+    const enforceAccess = Effect.gen(function* () {
+      const rows = yield* listAccess
+      yield* interruptDisallowedInbound
+      const current = new Map(rows.map((row) => [keyOf(row), row.level]))
+      const lowered = [...knownAccess].filter(
+        ([key, level]) => accessRank(current.get(key)) < accessRank(level),
+      )
+      knownAccess = current
+      for (const [key] of lowered) yield* stopTurnOf(key)
+    })
 
     const newSession = (message: InboundInput) =>
       Effect.gen(function* () {
@@ -271,8 +292,13 @@ const makeRuntime = (config: RuntimeConfig) =>
     const receive = (message: InboundInput) =>
       Effect.gen(function* () {
         // 利用許可は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
-        const admitted = admission(message, yield* getAccess(message))
+        const access = yield* getAccess(message)
+        const admitted = admission(message, access)
         if (admitted === 'ignored' || admitted === 'not-allowed') return admitted
+        // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
+        const key = keyOf(message)
+        if (access && accessRank(access) > accessRank(knownAccess.get(key)))
+          knownAccess.set(key, access)
         if (admitted === 'command') {
           // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。
           const fresh = yield* storeInbound({
@@ -315,11 +341,18 @@ const makeRuntime = (config: RuntimeConfig) =>
     // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
     for (const agent of Object.values(config.agents))
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
+    const checkAccess = enforceAccess.pipe(
+      Effect.catchCause((cause) => Effect.logError('access check failed', cause)),
+      Effect.provideService(AgentRuntimeDb, db),
+    )
+    // 止まっている間に下げた利用許可も、復旧で待ちの受信を回す前に効かせる。
+    yield* checkAccess
     const wakeSessions = yield* recover(config.sandbox).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,
     )
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
+    yield* checkAccess.pipe(Effect.delay(accessCheckInterval), Effect.forever, Effect.forkIn(scope))
     for (const session of wakeSessions) yield* kick(session)
 
     return { receive, answerApproval } satisfies RuntimeApi

@@ -9,7 +9,8 @@ import { serve } from '../serve.ts'
 import { startupHead } from '../startup.ts'
 
 // Host の起動から受信、ターン、返事までを本物のまま動かし、鍵束、Sandbox、ゲートウェイだけを偽物にする。
-const [config = '', instance = '', keychainFile = '', slackApiBase = ''] = process.argv.slice(2)
+const [config = '', instance = '', keychainFile = '', slackApiBase = '', script = 'reply'] =
+  process.argv.slice(2)
 const { origin, places, homePath } = JSON.parse(config)
 const entries: Record<string, string> = JSON.parse(readFileSync(keychainFile, 'utf8'))
 const never = () => Promise.reject(new Error('fixture keychains are read only'))
@@ -28,7 +29,14 @@ const program = Effect.gen(function* () {
     instance,
     settings,
     values,
-    sandbox: fakeSandbox(() => ({ first: { steps: [{ kind: 'say', text: '返事' }] } })),
+    sandbox: fakeSandbox(() => ({
+      first: {
+        steps: [
+          ...(script === 'parked' ? [{ kind: 'park', name: 'hold' } as const] : []),
+          { kind: 'say', text: '返事' },
+        ],
+      },
+    })),
     credentialGateway: { register: () => Effect.void, revoke: () => Effect.void },
     slackApiBase,
     log: (entry) => console.log(JSON.stringify(entry)),

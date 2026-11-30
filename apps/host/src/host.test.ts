@@ -349,11 +349,12 @@ describe.skipIf(!lockSupported)('host startup', () => {
 
 const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
 
-const serveHost = (instance: string) => {
+/** `parked` は、最初のターンを止められるまで答えさせない */
+const serveHost = (instance: string, script: 'reply' | 'parked' = 'reply') => {
   const file = join(h.dir, 'keychain.json')
   writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
   const child = Bun.spawn(
-    ['bun', serveFixture, JSON.stringify(hostConfig()), instance, file, h.slack.apiBase],
+    ['bun', serveFixture, JSON.stringify(hostConfig()), instance, file, h.slack.apiBase, script],
     { stdout: 'pipe', stderr: 'pipe' },
   )
   children.push(child)
@@ -477,6 +478,29 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     await until('replied', () => h.slack.posts.length === 1)
     expect(h.slack.posts[0]).toMatchObject({ channel: 'C1', text: '返事' })
     expect(h.slack.ephemerals).toHaveLength(1)
+    host.kill()
+  })
+
+  test('access lowered with the CLI while a turn runs stops that turn and tells the conversation', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const access = (level: string) =>
+      h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', level])
+    expect((await access('everyone')).code).toBe(0)
+    const host = serveHost('dev', 'parked')
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1.1', 'UOTHER'))
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const turnStates = () => db.query('select state from turns').all()
+    await until('turn running', () => turnStates().length === 1)
+
+    expect((await access('none')).code).toBe(0)
+    await until('stopped', () => h.slack.posts.length === 1)
+    expect(h.slack.posts[0]).toMatchObject({ channel: 'C1', text: '作業を中断しました。' })
+    expect(turnStates()).toEqual([{ state: 'interrupted' }])
+    expect(db.query('select status from sessions').all()).toEqual([{ status: 'active' }])
+    db.close()
     host.kill()
   })
 })
