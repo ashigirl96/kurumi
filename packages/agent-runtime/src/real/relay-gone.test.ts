@@ -20,7 +20,6 @@ const sandbox = dockerSandbox({
   image: agentImageTag(),
   relay: { name: relay.name, port: relay.port, start: startRelay(relay) },
   caBundlePath: '/dev/null',
-  git: { name: 'Kurumi', email: 'kurumi@example.invalid' },
   user: relay.user,
   label: 'kurumi.agent=real-gone',
 })
@@ -29,8 +28,9 @@ const turn = (name: string) => ({
   configDir: '',
   workspaceDir: '',
   homeDir: '',
-  agentConfigDir: '',
   token: 't',
+  git: { name: 'Kurumi', email: 'kurumi@example.invalid' },
+  agentConfigDir: '',
 })
 const attached = (network: string) =>
   docker('network', 'inspect', '--format', '{{range .Containers}}{{.Name}} {{end}}', network)

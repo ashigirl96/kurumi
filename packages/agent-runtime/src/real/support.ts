@@ -12,7 +12,7 @@ import { z } from 'zod'
 import type { Sandbox, TurnSandbox } from '../sandbox.ts'
 import { dockerClientEnv, dockerRunArgs, dockerSandbox } from '../sandbox.ts'
 import { harness } from '../testing/harness.ts'
-import { type RealStack, realAgent } from './stack.ts'
+import { type RealStack, realAgent, realGit } from './stack.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -38,7 +38,7 @@ export const Line = z.looseObject({
 })
 export type Line = z.infer<typeof Line>
 
-export type TurnDirs = Omit<TurnSandbox, 'name' | 'token'>
+export type TurnDirs = Omit<TurnSandbox, 'name' | 'token' | 'git'>
 
 export const scratchDirs = () => {
   const root = mkdtempSync(join(tmpdir(), 'kurumi-real-'))
@@ -116,7 +116,8 @@ export const realHarness = (stack: RealStack) => {
   return {
     ...harness(() => ({ first: { steps: [] } }), {
       sandbox,
-      model: 'haiku',
+      agentName: realAgent,
+      agent: { model: 'haiku', git: realGit },
       credentialGateway: stack.gateway,
     }),
     lines,
@@ -167,6 +168,7 @@ export const askDirectly = async (
     name: `kurumi-real-control-${crypto.randomUUID()}`,
     ...dirs,
     token: `kurumi-fake-${crypto.randomUUID()}`,
+    git: realGit,
   }
   const message: SDKUserMessage = {
     type: 'user',
@@ -218,6 +220,7 @@ export const runInContainer = async (
     name: `kurumi-real-exec-${crypto.randomUUID()}`,
     ...dirs,
     token: `kurumi-fake-${crypto.randomUUID()}`,
+    git: realGit,
   }
   const options = { command: 'claude', args: [], env: {}, signal: new AbortController().signal }
   try {

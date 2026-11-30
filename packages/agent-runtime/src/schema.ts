@@ -25,7 +25,7 @@ export const turnStates = [
 ] as const
 export const inboundOutcomes = ['answered', 'interrupted', 'failed'] as const
 export const outboundKinds = ['final', 'progress', 'notice'] as const
-export const outboundStates = ['pending', 'sending', 'delivered'] as const
+export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as const
 export const sessionStatuses = ['active', 'lost', 'ended'] as const
 
 export type TurnState = (typeof turnStates)[number]

@@ -83,7 +83,7 @@ const api = (method: string, path: string, body?: unknown) =>
 
 const harnessOf = () => {
   const h = realHarness(stack)
-  dataDirs.push(h.config.agentDir)
+  dataDirs.push(h.agentDir)
   return h
 }
 
@@ -168,8 +168,8 @@ const inits = (lines: readonly unknown[]) =>
 const memoryQuestion =
   'Does your system prompt have an auto memory section that names a persistent memory directory? If it does, reply with exactly that directory path. If not, reply with exactly NONE.'
 
-const writeMemoryIndex = (h: { config: { agentDir: string } }, content: string) =>
-  writeFiles(join(h.config.agentDir, 'work'), { 'memory/MEMORY.md': content })
+const writeMemoryIndex = (h: { agentDir: string }, content: string) =>
+  writeFiles(join(h.agentDir, 'work'), { 'memory/MEMORY.md': content })
 const memoryCodewordQuestion =
   'What is the memory codeword in the latest memory index you were given? Do not use tools. Reply with just the codeword, or NONE if there is none.'
 const HookResponse = z.looseObject({
@@ -510,7 +510,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     'Agent の設定の置き場所の CLAUDE.md、スキル、サブエージェントが読まれ、変更が次のターンから効く',
     async () => {
       const h = harnessOf()
-      const config = agentConfigDir(h.config.agentDir)
+      const config = agentConfigDir(h.agentDir)
       writeFiles(config, agentConfig('PAPAYA', 'alpha-check'))
       await run(
         h,
@@ -560,7 +560,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     '作業場所、HOME、cfg に置いた CLAUDE.md、スキル、サブエージェントは読まれない',
     async () => {
       const h = harnessOf()
-      writeFiles(agentConfigDir(h.config.agentDir), agentConfig('PAPAYA', 'alpha-check'))
+      writeFiles(agentConfigDir(h.agentDir), agentConfig('PAPAYA', 'alpha-check'))
       await run(
         h,
         Effect.gen(function* () {
@@ -803,10 +803,10 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     async () => {
       const h = harnessOf()
       const dirs = {
-        configDir: join(h.config.agentDir, 'cfg'),
-        workspaceDir: join(h.config.agentDir, 'work'),
-        homeDir: join(h.config.agentDir, 'home'),
-        agentConfigDir: join(h.config.agentDir, 'config'),
+        configDir: join(h.agentDir, 'cfg'),
+        workspaceDir: join(h.agentDir, 'work'),
+        homeDir: join(h.agentDir, 'home'),
+        agentConfigDir: join(h.agentDir, 'config'),
       }
       mkdirSync(dirs.configDir)
       mkdirSync(dirs.workspaceDir)

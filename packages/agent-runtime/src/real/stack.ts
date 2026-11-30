@@ -17,6 +17,7 @@ const relayPort = 3128
 
 /** 本物での確認のターンを登録する Agent。ゲートウェイはこの Agent にだけ資格情報を差し込む。 */
 export const realAgent = 'real'
+export const realGit = { name: 'Kurumi', email: '29683674+ashigirl96@users.noreply.github.com' }
 
 export type RealStack = {
   readonly dockerConfig: DockerConfig
@@ -70,7 +71,6 @@ export const startRealStack = async (options: {
       image: agentImageTag(),
       relay: { name: options.relayName, port: relayPort, start },
       caBundlePath: ca.bundlePath,
-      git: { name: 'Kurumi', email: '29683674+ashigirl96@users.noreply.github.com' },
       user,
       label: options.agentLabel,
     },

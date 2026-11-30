@@ -69,24 +69,23 @@ export const commands = {
     options: [],
     access: 'write',
   },
+  'instance set': {
+    words: ['instance', 'set'],
+    args: [{ name: 'name', value: instance }],
+    options: [{ name: 'slack-user', value: text, required: true }],
+    access: 'write',
+  },
   'agent set': {
     words: ['agent', 'set'],
     args: [{ name: 'instance', value: instance }],
     options: [
+      { name: 'agent', value: text },
       { name: 'model', value: text },
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
       { name: 'model-credential', value: credentialOf('model') },
       { name: 'github-credential', value: credentialOf('github') },
-    ],
-    access: 'write',
-  },
-  'slack connect': {
-    words: ['slack', 'connect'],
-    args: [{ name: 'instance', value: instance }],
-    options: [
-      { name: 'app', value: credentialOf('slack'), required: true },
-      { name: 'user', value: text, required: true },
+      { name: 'slack-credential', value: credentialOf('slack') },
     ],
     access: 'write',
   },
@@ -94,7 +93,10 @@ export const commands = {
   'slack create-app': {
     words: ['slack', 'create-app'],
     args: [],
-    options: [{ name: 'name', value: text }],
+    options: [
+      { name: 'agent', value: text },
+      { name: 'name', value: text },
+    ],
     access: 'none',
   },
   'launch-agent install': {

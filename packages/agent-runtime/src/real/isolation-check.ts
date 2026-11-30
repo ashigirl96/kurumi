@@ -17,7 +17,7 @@ import {
   dockerSandbox,
   turnNetwork,
 } from '../sandbox.ts'
-import { type RealStack, realAgent, startRealStack } from './stack.ts'
+import { type RealStack, realAgent, realGit, startRealStack } from './stack.ts'
 import { askDirectly } from './support.ts'
 
 const label = 'kurumi.agent=isolation-check'
@@ -88,7 +88,7 @@ let stack: RealStack
 let sequence = 0
 const turns: TurnSandbox[] = []
 
-type Mounts = Omit<TurnSandbox, 'name' | 'token'>
+type Mounts = Omit<TurnSandbox, 'name' | 'token' | 'git'>
 
 const newTurn = async (overrides: Partial<DockerConfig> = {}, mounts: Mounts = dirs) => {
   const config: DockerConfig = { ...stack.dockerConfig, ...overrides }
@@ -96,6 +96,7 @@ const newTurn = async (overrides: Partial<DockerConfig> = {}, mounts: Mounts = d
     name: `kurumi-iso-${Date.now()}-${++sequence}`,
     ...mounts,
     token: turnToken,
+    git: realGit,
   }
   turns.push(turn)
   await Effect.runPromise(dockerSandbox(config).createNetwork(turn))

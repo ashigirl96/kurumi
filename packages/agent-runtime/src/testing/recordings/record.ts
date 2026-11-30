@@ -15,7 +15,7 @@ import {
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { type RealStack, realAgent, startRealStack } from '../../real/stack.ts'
+import { type RealStack, realAgent, realGit, startRealStack } from '../../real/stack.ts'
 import { dockerSandbox } from '../../sandbox.ts'
 
 type Direction = 'sdk->cli' | 'cli->sdk'
@@ -137,6 +137,7 @@ const record = async (stack: RealStack, name: string, scenario: Scenario) => {
     homeDir,
     agentConfigDir,
     token: `kurumi-fake-${crypto.randomUUID()}`,
+    git: realGit,
   }
 
   const entries: Entry[] = []

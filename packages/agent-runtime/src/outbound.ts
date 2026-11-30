@@ -1,19 +1,28 @@
-import { Duration, Effect, Exit, Queue, Schedule } from 'effect'
+import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'effect'
 
 import type { TurnId } from './schema.ts'
-import { claimNextOutbound, markDelivered, releaseOutbound } from './store.ts'
+import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
 
 export type OutboundToDeliver = {
   readonly id: number
   readonly channel: string
   readonly conversation: string
+  /** Session の Agent。チャンネルはこの Agent の接続で送る */
+  readonly agent: string
   readonly sessionId: string
   readonly turnId: TurnId | null
   readonly kind: 'final' | 'progress' | 'notice'
   readonly body: string
 }
 
+/** 送り直しても届かない失敗。行は failed で終え、送り直さない */
+export class Undeliverable extends Data.TaggedError('Undeliverable')<{ readonly reason: string }> {}
+
 export type Deliver = (message: OutboundToDeliver) => Effect.Effect<void, unknown>
+
+const undeliverable = (exit: Exit.Exit<unknown, unknown>) =>
+  Exit.isFailure(exit) &&
+  Option.getOrUndefined(Cause.findErrorOption(exit.cause)) instanceof Undeliverable
 
 export const makeOutbox = (
   channels: Readonly<Record<string, Deliver>>,
@@ -42,12 +51,19 @@ export const makeOutbox = (
         deliver ? deliver(next) : Effect.fail(new Error(`unknown channel: ${next.channel}`))
       ).pipe(Effect.timeout(deliverTimeout), Effect.exit)
       // 配達し直しも取りこぼしもしないよう、記録だけをやり直す。
-      const record = Exit.isSuccess(exit) ? markDelivered(next.id) : releaseOutbound(next.id)
+      const gaveUp = undeliverable(exit)
+      const record = Exit.isSuccess(exit)
+        ? markDelivered(next.id)
+        : gaveUp
+          ? markUndeliverable(next.id)
+          : releaseOutbound(next.id)
       yield* record.pipe(
         Effect.tapError((error) => Effect.logWarning(`outbound ${next.id} not recorded`, error)),
         Effect.retry(Schedule.spaced(retryDelay)),
       )
-      if (Exit.isFailure(exit)) {
+      if (Exit.isFailure(exit) && gaveUp)
+        yield* Effect.logWarning(`outbound ${next.id} is undeliverable`, exit.cause)
+      else if (Exit.isFailure(exit)) {
         backoffUntil.set(next.sessionId, Date.now() + Duration.toMillis(retryDelay))
         yield* Effect.logWarning(`outbound ${next.id} was not delivered`, exit.cause)
       }

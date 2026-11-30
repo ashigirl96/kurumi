@@ -5,7 +5,7 @@ import { Effect, Layer } from 'effect'
 import { Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
 import { testDbLayer } from '../testing/db.ts'
-import { realAgent, startRealStack } from './stack.ts'
+import { realAgent, realGit, startRealStack } from './stack.ts'
 import { killRelayName, realLabel } from './support.ts'
 
 const dataDir = process.argv[2]
@@ -18,12 +18,11 @@ const stack = await startRealStack({
 })
 
 const runtime = Runtime.layer({
-  agentDir: dataDir,
+  agents: { [realAgent]: { dir: dataDir, model: 'haiku', git: realGit } },
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { chat: () => Effect.void },
   credentialGateway: stack.gateway,
   onApprovalRequest: () => Effect.void,
-  model: 'haiku',
   policy: ({ toolName }) => {
     if (toolName === 'Bash') process.kill(process.pid, 'SIGKILL')
     return 'allow'

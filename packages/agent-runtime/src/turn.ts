@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { type GateDeps, type Policy, forbiddenTools, makeGate } from './gate.ts'
 import { agentConfigDir, sessionPaths } from './paths.ts'
 import {
+  type GitIdentity,
   type Sandbox,
   type TurnSandbox,
   containerAgentConfigDir,
@@ -45,11 +46,17 @@ export type CredentialGatewayPort = {
   readonly revoke: (token: string) => Effect.Effect<void>
 }
 
+export type AgentConfig = {
+  /** 利用者が管理する設定の `config`、Session ごとの `sessions/<sessionId>/cfg`、Agent のすべての会話で共有する `work` と `home` を置くディレクトリ */
+  readonly dir: string
+  readonly model?: string
+  readonly git: GitIdentity
+}
+
 export type TurnDeps = {
-  readonly agentDir: string
+  readonly agent: AgentConfig
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
-  readonly model?: string
   readonly notifyOutbound: Effect.Effect<void>
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
@@ -331,7 +338,7 @@ const prepare = (
       // CLI は利用者の発言の行が壊れた会話記録でも resume を成功扱いにして、空の会話から始める。
       const readable = yield* Effect.promise(() =>
         transcriptHolds(
-          sessionPaths(deps.agentDir, session).configDir,
+          sessionPaths(deps.agent.dir, session).configDir,
           session.claudeSessionId!,
           required,
         ),
@@ -370,8 +377,9 @@ const executeTurn = (
 
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,
-      ...sessionPaths(deps.agentDir, session),
-      agentConfigDir: agentConfigDir(deps.agentDir),
+      ...sessionPaths(deps.agent.dir, session),
+      agentConfigDir: agentConfigDir(deps.agent.dir),
+      git: deps.agent.git,
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
     let revoked = false
@@ -575,7 +583,7 @@ const executeTurn = (
                     run,
                   }),
                 },
-                ...(deps.model === undefined ? {} : { model: deps.model }),
+                ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),
                 ...(resume === undefined ? {} : { resume }),
                 // SDK はホストに残して CLI だけをコンテナで動かすと、許可判定と割り込みを SDK のまま使え、ターンの終わりにコンテナごと消せる。
                 spawnClaudeCodeProcess: (options) => deps.sandbox.spawn(sandboxTurn, options),

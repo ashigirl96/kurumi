@@ -15,7 +15,7 @@ import {
   InstanceDb,
   assignCredential,
   ensureAgent,
-  getSlackConnection,
+  getSlackUser,
   listAgentCredentials,
   listAgents,
   updateAgent,
@@ -69,6 +69,12 @@ export const existingInstance = (home: string, name: string) => {
   // `.` や `..` は置き場所の外を指し、remove がほかの Instance や台帳ごと消す。
   if (!nameRule.test(name) || !existsSync(instanceDir(home, name)))
     throw new UserError(`no instance named ${name}`)
+}
+
+/** 足した Agent の置き場所と、空の設定の置き場所を作る。起動は設定の置き場所の無い Agent で止まる */
+export const ensureAgentDir = (home: string, instance: string, agent: string) => {
+  mkdirSync(agentDir(home, instance, agent), { recursive: true })
+  ensureAgentConfig(agentConfigDir(agentDir(home, instance, agent)), '')
 }
 
 export const withInstanceDb = <A, E>(
@@ -132,7 +138,8 @@ export const createInstance = async (home: string, name: string, from?: string) 
           yield* ensureAgent(a.name)
           yield* updateAgent(a.name, { model: a.model, gitName: a.gitName, gitEmail: a.gitEmail })
         }
-        for (const c of source.assignments)
+        // Slack の app は動いている Instance の 1 つの Agent にだけ届くので写さない。
+        for (const c of source.assignments.filter((a) => a.purpose !== 'slack'))
           yield* assignCredential(c.agent, c.purpose, c.credentialId)
       }),
     )
@@ -173,7 +180,7 @@ export const readInstance = (home: string, name: string) => {
     Effect.all({
       agents: listAgents,
       assignments: listAgentCredentials,
-      slack: getSlackConnection,
+      slackUser: getSlackUser,
     }),
   )
 }

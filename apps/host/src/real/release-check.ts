@@ -392,8 +392,10 @@ const main = async () => {
           modelCredential,
           '--github-credential',
           githubCredential,
+          '--slack-credential',
+          slackCredential,
         ])
-        await cli(['slack', 'connect', instance, '--app', slackCredential, '--user', 'U1'])
+        await cli(['instance', 'set', instance, '--slack-user', 'U1'])
         modelCredentialId = readJson(join(homeOf(root1), 'credentials.json')).credentials.find(
           (c: { name: string }) => c.name === modelCredential,
         ).id

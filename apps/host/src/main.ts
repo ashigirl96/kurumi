@@ -2,21 +2,18 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
-import { Runtime } from '@kurumi/agent-runtime/runtime'
 import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import { defaultApiBase, makeSlackDeliver } from '@kurumi/slack-channel/deliver'
-import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
+import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
 import { bunKeychain } from './credentials/keychain.ts'
-import { dbLayer } from './db.ts'
 import { dockerNames } from './docker-names.ts'
 import { exitOnFailure, failure } from './exit-codes.ts'
 import { detectEntry, homePathOf } from './home.ts'
-import { agentDir, instanceDbPath } from './paths.ts'
 import { preflight } from './preflight.ts'
+import { serve } from './serve.ts'
 import { startupHead } from './startup.ts'
 
 const { instance } = parseArgs({ options: { instance: { type: 'string' } } }).values
@@ -50,9 +47,12 @@ const program = Effect.gen(function* () {
   const gateway = yield* startCredentialGateway({
     port: 0,
     ca,
-    credentials: new Map([
-      [settings.agent, { model: values.modelToken, github: values.githubPat }],
-    ]),
+    credentials: new Map(
+      Object.entries(values).map(([agent, v]) => [
+        agent,
+        { model: v.modelToken, github: v.githubPat },
+      ]),
+    ),
     log: logLine,
   })
   const user = `${process.getuid!()}:${process.getgid!()}`
@@ -69,39 +69,23 @@ const program = Effect.gen(function* () {
     () => stopRelay(names.relay).pipe(Effect.ignore),
   )
 
-  const runtimeLayer = Runtime.layer({
-    agentDir: agentDir(home.path, instance, settings.agent),
-    model: settings.model,
+  yield* serve({
+    home: home.path,
+    instance,
+    settings,
+    values,
     sandbox: dockerSandbox({
       image,
       relay: { name: names.relay, port: relayPort, start: startThisRelay },
       caBundlePath: ca.bundlePath,
-      git: settings.git,
       user,
       // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
       label: names.agentLabel,
     }),
-    channels: {
-      slack: makeSlackDeliver({ botToken: values.slack.botToken, apiBase: slackApiBase }),
-    },
-    onApprovalRequest: () => Effect.void,
     credentialGateway: gateway,
+    slackApiBase,
+    log: logLine,
   })
-  yield* Effect.gen(function* () {
-    const runtime = yield* Runtime
-    yield* connectSocketMode({
-      appToken: values.slack.appToken,
-      apiBase: slackApiBase,
-      userId: settings.slackUserId,
-      agent: settings.agent,
-      receive: runtime.receive,
-      log: logLine,
-    })
-    yield* Effect.never
-  }).pipe(
-    Effect.provide(runtimeLayer),
-    Effect.provide(dbLayer(instanceDbPath(home.path, instance), 'check')),
-  )
 }).pipe(Effect.scoped)
 
 // Effect.never は event loop を握らないので、timer で process を生かす。
