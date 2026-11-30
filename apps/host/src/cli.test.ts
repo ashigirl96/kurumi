@@ -67,7 +67,8 @@ describe('instance create', () => {
     writeFileSync(join(instance('prod'), 'agents/kurumi/config/CLAUDE.md'), 'be nice')
     mkdirSync(join(instance('prod'), 'agents/kurumi/config/skills/greet'), { recursive: true })
     writeFileSync(join(instance('prod'), 'agents/kurumi/config/skills/greet/SKILL.md'), 'hello')
-    mkdirSync(join(instance('prod'), 'agents/kurumi/workspaces/c1'), { recursive: true })
+    mkdirSync(join(instance('prod'), 'agents/kurumi/work/repo'), { recursive: true })
+    mkdirSync(join(instance('prod'), 'agents/kurumi/home'), { recursive: true })
     mkdirSync(join(instance('prod'), 'agents/kurumi/sessions/s1'), { recursive: true })
 
     expect((await create('dev', '--from', 'prod')).code).toBe(0)
@@ -84,7 +85,8 @@ describe('instance create', () => {
       readFileSync(join(instance('dev'), 'agents/kurumi/config/skills/greet/SKILL.md'), 'utf8'),
     ).toBe('hello')
     expect(pluginName('dev')).toBe('agent')
-    expect(existsSync(join(instance('dev'), 'agents/kurumi/workspaces'))).toBe(false)
+    expect(existsSync(join(instance('dev'), 'agents/kurumi/work'))).toBe(false)
+    expect(existsSync(join(instance('dev'), 'agents/kurumi/home'))).toBe(false)
     expect(existsSync(join(instance('dev'), 'agents/kurumi/sessions'))).toBe(false)
   })
 

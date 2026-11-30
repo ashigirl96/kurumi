@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  cpSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -9,7 +10,7 @@ import {
   truncateSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { Effect } from 'effect'
 import { z } from 'zod'
@@ -143,6 +144,13 @@ const dropLines = (containing: string) => (configDir: string) => {
     .filter((line) => !line.includes(containing))
   writeFileSync(file, kept.join('\n'))
 }
+// 中身はそのまま cfg の外へ移すので、リンクをたどれば照合は通ってしまう。
+const linkAway = (configDir: string, dir: string) => {
+  const elsewhere = join(configDir, '..', `elsewhere-${crypto.randomUUID()}`)
+  cpSync(dir, elsewhere, { recursive: true })
+  rmSync(dir, { recursive: true })
+  symlinkSync(elsewhere, dir)
+}
 const loseCurrent = (h: Harness, body: string) =>
   Effect.gen(function* () {
     const runtime = yield* Runtime
@@ -179,6 +187,14 @@ describe('resume の照合と /new', () => {
         },
       ],
       ['会話記録が大きすぎる', (dir) => truncateSync(transcriptFile(dir), 64 * 1024 * 1024 + 1)],
+      [
+        'projects がほかの場所へのリンクになっている',
+        (dir) => linkAway(dir, join(dir, 'projects')),
+      ],
+      [
+        'projects の下のディレクトリがほかの場所へのリンクになっている',
+        (dir) => linkAway(dir, dirname(transcriptFile(dir))),
+      ],
     ]
 
   for (const [label, damage] of damages) {
@@ -408,6 +424,7 @@ describe('resume の照合と /new', () => {
         expect([before?.status, after?.status]).toEqual(['ended', 'active'])
         expect(pathsOf(h, after!).workspaceDir).toBe(pathsOf(h, before!).workspaceDir)
         expect(pathsOf(h, after!).homeDir).toBe(pathsOf(h, before!).homeDir)
+        expect(pathsOf(h, after!).configDir).not.toBe(pathsOf(h, before!).configDir)
         expect(after?.id).not.toBe(before!.id)
         expect((yield* allTurns).map((t) => t.sessionId)).toEqual([before!.id, after!.id])
       }),
@@ -415,6 +432,7 @@ describe('resume の照合と /new', () => {
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
     expect(h.sandbox.spawns[1]?.turn.workspaceDir).toBe(h.sandbox.spawns[0]!.turn.workspaceDir)
     expect(h.sandbox.spawns[1]?.turn.homeDir).toBe(h.sandbox.spawns[0]!.turn.homeDir)
+    expect(h.sandbox.spawns[1]?.turn.configDir).not.toBe(h.sandbox.spawns[0]!.turn.configDir)
   })
 
   test('/new は動いているターンを止め、古いターンが閉じるまで新しいターンを始めず、待っていた受信に新しい Session が答える', async () => {
@@ -483,11 +501,7 @@ describe('起動時の復旧', () => {
   test('2 度流しても同じ状態になり、running のターンは interrupted、sending は配達し直され、未割り当ての受信は処理される', async () => {
     const h = harness(() => say('復旧後の答え'))
     const seed = Effect.gen(function* () {
-      const dirs = sessionPaths(h.config.agentDir, {
-        id: 's1',
-        channel: 'chat',
-        conversation: 'c1',
-      })
+      const dirs = sessionPaths(h.config.agentDir, { id: 's1' })
       mkdirSync(dirs.configDir, { recursive: true })
       mkdirSync(dirs.workspaceDir, { recursive: true })
       mkdirSync(dirs.homeDir, { recursive: true })

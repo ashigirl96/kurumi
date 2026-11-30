@@ -19,7 +19,6 @@ const stack = await startRealStack({
 
 const runtime = Runtime.layer({
   agentDir: dataDir,
-  agent: realAgent,
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { chat: () => Effect.void },
   credentialGateway: stack.gateway,
@@ -37,6 +36,7 @@ await Effect.runPromise(
     yield* receive({
       channel: 'chat',
       conversation: 'c1',
+      agent: realAgent,
       platformMessageId: 'm1',
       sender: 'user',
       body: 'Run exactly one Bash command: `echo ran > /work/sideeffect.txt`. Then reply DONE.',

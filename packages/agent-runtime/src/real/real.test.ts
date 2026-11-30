@@ -2,12 +2,14 @@
 // KURUMI_REAL_CHECKS=1 のときだけ流れる。使い方は README.md を見る。
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,11 +28,11 @@ import {
   allSessions,
   allToolCalls,
   allTurns,
-  inbound,
+  inbound as fakeInbound,
   pathsOf,
   run,
 } from '../testing/harness.ts'
-import { type RealStack, startRealStack } from './stack.ts'
+import { type RealStack, realAgent, startRealStack } from './stack.ts'
 import {
   agentContainers,
   agentNetworks,
@@ -48,6 +50,10 @@ import {
   toolUseNames,
   until,
 } from './support.ts'
+
+// ゲートウェイは realAgent にだけ資格情報を差し込むので、受信もその Agent で受ける。
+const inbound: typeof fakeInbound = (body, overrides) =>
+  fakeInbound(body, { agent: realAgent, ...overrides })
 
 const turnTimeout = 300_000
 const sandboxRepo = 'ashigirl96/kurumi-sandbox'
@@ -250,9 +256,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       while ((await agentContainers()).length > 0 && Date.now() < deadline) await Bun.sleep(250)
       outcome.gone = (await agentContainers()).length === 0
       await Bun.sleep(3_000)
-      const workspaces = [
-        ...new Bun.Glob('workspaces/**/work').scanSync({ cwd: dataDir, onlyFiles: false }),
-      ]
+      const workspaces = [...new Bun.Glob('work').scanSync({ cwd: dataDir, onlyFiles: false })]
       outcome.workspaces = workspaces.length
       outcome.sideEffect = workspaces.some((dir) =>
         existsSync(join(dataDir, dir, 'sideeffect.txt')),
@@ -608,6 +612,41 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
           expect((yield* allTurns).map((t) => t.endReason)).toEqual([null, 'stopped', null])
           expect((yield* finals).at(-1)?.body).toContain('PONG')
+        }),
+      )
+    },
+    turnTimeout,
+  )
+
+  test(
+    '会話記録の途中のディレクトリをリンクにすると、照合はリンクの先を読まず lost にする',
+    async () => {
+      const h = harnessOf()
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(inbound('Reply with just OK.'))
+          yield* until('the first turn', turnState(0, 'completed'))
+          // 相対のリンクはコンテナの中でも解けるので、ホストがたどれば CLI は resume して答えてしまう。
+          const { configDir } = pathsOf(h, (yield* allSessions)[0]!)
+          const projects = join(configDir, 'projects')
+          const [dir] = readdirSync(projects)
+          cpSync(join(projects, dir!), join(configDir, 'elsewhere'), { recursive: true })
+          rmSync(join(projects, dir!), { recursive: true })
+          symlinkSync('../elsewhere', join(projects, dir!))
+
+          yield* receive(inbound('Reply with just PONG.'))
+          yield* until(
+            'the second turn ended',
+            Effect.map(allTurns, (rows) => rows[1]?.endedAt != null),
+          )
+
+          expect((yield* allTurns)[1]).toMatchObject({
+            state: 'interrupted',
+            endReason: 'resume_unreadable',
+          })
+          expect((yield* allSessions).map((s) => s.status)).toEqual(['lost'])
         }),
       )
     },

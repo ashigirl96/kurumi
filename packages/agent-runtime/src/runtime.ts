@@ -9,11 +9,12 @@ import {
   type ToolDecision,
 } from './gate.ts'
 import { type Deliver, type OutboundToDeliver, makeOutbox } from './outbound.ts'
-import { sessionPaths } from './paths.ts'
+import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
 import {
   AgentRuntimeDb,
+  type ConversationKey,
   type SessionRow,
   type DbError,
   findSession,
@@ -41,6 +42,8 @@ export type {
 export type InboundInput = {
   readonly channel: string
   readonly conversation: string
+  /** 受け取った Agent。受信はこの Agent の Session のターンにだけ渡る */
+  readonly agent: string
   readonly platformMessageId: string
   readonly sender: string
   readonly body: string
@@ -51,9 +54,8 @@ export type InboundInput = {
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'stop' | 'new-session'
 
 export type RuntimeConfig = {
-  /** `config`（利用者が管理する設定）、`sessions/<sessionId>/cfg`、`workspaces/<channel>/<conversation>/{work,home}` を置く、Agent のディレクトリ */
+  /** 利用者が管理する設定の `config`、Session ごとの `sessions/<sessionId>/cfg`、すべての会話で共有する `work` と `home` を置く、Agent のディレクトリ */
   readonly agentDir: string
-  readonly agent: string
   readonly sandbox: Sandbox
   readonly channels: Readonly<Record<string, Deliver>>
   readonly onApprovalRequest: (request: ApprovalRequest) => Effect.Effect<void>
@@ -82,10 +84,17 @@ const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const lostPendingNotice =
   '会話の記録を読めないため、今は答えられません。/new で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
 
-type Conversation = { readonly channel: string; readonly conversation: string }
-const keyOf = (target: Conversation) => JSON.stringify([target.channel, target.conversation])
+const keyOf = (target: ConversationKey) =>
+  JSON.stringify([target.channel, target.conversation, target.agent])
 
-type SessionTarget = Conversation & { readonly id: string }
+type SessionTarget = ConversationKey & { readonly id: string }
+
+const newSessionRow = ({ channel, conversation, agent }: ConversationKey) =>
+  Effect.gen(function* () {
+    if (channel === '' || conversation === '' || agent === '')
+      yield* Effect.die(new Error('empty conversation key'))
+    return { id: crypto.randomUUID(), channel, conversation, agent, status: 'active' } as const
+  })
 
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
@@ -128,16 +137,13 @@ const makeRuntime = (config: RuntimeConfig) =>
           Effect.gen(function* () {
             const session = yield* getSession(target.id)
             if (session?.status === 'ended') {
-              const current = yield* findSession(target.channel, target.conversation)
+              const current = yield* findSession(target)
               return current?.status === 'active' ? current : undefined
             }
             if (session?.status !== 'active') return undefined
             // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
             const startTurn = Effect.gen(function* () {
-              const [first, ...rest] = yield* listUnassignedInbound(
-                session.channel,
-                session.conversation,
-              )
+              const [first, ...rest] = yield* listUnassignedInbound(session)
               if (!first) return
               const control: TurnControl = {
                 stop: yield* Deferred.make<'stopped' | 'timeout'>(),
@@ -173,25 +179,12 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.asVoid,
       )
 
-    const newSessionRow = (channel: string, conversation: string) =>
+    const ensureSession = (key: ConversationKey) =>
       Effect.gen(function* () {
-        if (channel === '' || conversation === '')
-          yield* Effect.die(new Error('empty workspace key'))
-        return {
-          id: crypto.randomUUID(),
-          channel,
-          conversation,
-          agent: config.agent,
-          status: 'active',
-        } as const
-      })
-
-    const ensureSession = (channel: string, conversation: string) =>
-      Effect.gen(function* () {
-        let session: SessionRow | undefined = yield* findSession(channel, conversation)
+        let session: SessionRow | undefined = yield* findSession(key)
         if (!session) {
-          yield* insertSession(yield* newSessionRow(channel, conversation))
-          session = yield* findSession(channel, conversation)
+          yield* insertSession(yield* newSessionRow(key))
+          session = yield* findSession(key)
         }
         const found = session!
         yield* Effect.promise(async () => {
@@ -203,31 +196,28 @@ const makeRuntime = (config: RuntimeConfig) =>
         return found
       })
 
-    const stopActiveTurn = (target: Conversation) => {
+    const stopActiveTurn = (target: ConversationKey) => {
       const control = activeTurns.get(keyOf(target))
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
     }
 
     const newSession = (message: InboundInput) =>
       Effect.gen(function* () {
-        const current = yield* findSession(message.channel, message.conversation)
+        const current = yield* findSession(message)
         if (current) {
-          yield* replaceSession(
-            current.id,
-            yield* newSessionRow(message.channel, message.conversation),
-          )
+          yield* replaceSession(current.id, yield* newSessionRow(message))
           yield* stopActiveTurn(message)
-          yield* kick(yield* ensureSession(message.channel, message.conversation))
+          yield* kick(yield* ensureSession(message))
         }
         return 'new-session' as const
       })
 
     const stop = (message: InboundInput) =>
       Effect.gen(function* () {
-        const session = yield* findSession(message.channel, message.conversation)
+        const session = yield* findSession(message)
         if (session) {
           yield* stopActiveTurn(message)
-          yield* interruptUnassignedInbound(message.channel, message.conversation)
+          yield* interruptUnassignedInbound(message)
         }
         return 'stop' as const
       })
@@ -245,7 +235,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           if (!fresh) return 'duplicate' as const
           return command === '/stop' ? yield* stop(message) : yield* newSession(message)
         }
-        const session = yield* ensureSession(message.channel, message.conversation)
+        const session = yield* ensureSession(message)
         const stored = yield* storeInbound(message)
         if (stored && session.status === 'lost') {
           yield* insertOutbound({
@@ -274,6 +264,8 @@ const makeRuntime = (config: RuntimeConfig) =>
       return answer ? Deferred.succeed(answer, decision) : Effect.succeed(false)
     }
 
+    // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
+    yield* Effect.promise(() => moveConversationDirs(config.agentDir))
     const wakeSessions = yield* recover(config.sandbox).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,

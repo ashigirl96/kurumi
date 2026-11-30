@@ -117,6 +117,7 @@ const program = Effect.gen(function* () {
       yield* runtime.receive({
         channel,
         conversation: 'terminal',
+        agent: realAgent,
         platformMessageId: crypto.randomUUID(),
         sender: 'terminal-user',
         body: text,
@@ -145,7 +146,6 @@ const program = Effect.gen(function* () {
 
 const config = {
   agentDir: join(stateDir, 'data'),
-  agent: realAgent,
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { [channel]: deliver },
   credentialGateway: stack.gateway,

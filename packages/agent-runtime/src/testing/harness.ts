@@ -65,7 +65,6 @@ export const harness = (
   mkdirSync(agentConfigDir(agentDir))
   const config: RuntimeConfig = {
     agentDir,
-    agent: 'test-agent',
     sandbox,
     channels: {
       chat:
@@ -101,6 +100,7 @@ let sequence = 0
 export const inbound = (body: string, overrides: Partial<InboundInput> = {}): InboundInput => ({
   channel: 'chat',
   conversation: 'c1',
+  agent: 'test-agent',
   platformMessageId: `m${++sequence}`,
   sender: 'user',
   body,
