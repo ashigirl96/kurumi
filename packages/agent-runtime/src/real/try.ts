@@ -9,8 +9,7 @@ import { Effect, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 
 import { type ApprovalRequest, type OutboundToDeliver, Runtime } from '../runtime.ts'
-import { dockerSandbox } from '../sandbox.ts'
-import { agentImage } from '../sandbox.ts'
+import { agentImageTag, dockerSandbox } from '../sandbox.ts'
 import { sqliteDbLayer } from '../testing/db.ts'
 import { startRealStack } from './stack.ts'
 
@@ -28,9 +27,10 @@ if (!process.env['CLAUDE_REAL_TOKEN']) {
   console.error(usage)
   process.exit(1)
 }
-if (!execFileSync('docker', ['images', '-q', agentImage]).toString().trim()) {
+const image = agentImageTag()
+if (!execFileSync('docker', ['images', '-q', image]).toString().trim()) {
   console.error(
-    `イメージ ${agentImage} がありません。先に作ってください:\n  docker build -t ${agentImage} packages/agent-runtime/container`,
+    `イメージ ${image} がありません。先に作ってください:\n  bun run kurumi image prepare`,
   )
   process.exit(1)
 }

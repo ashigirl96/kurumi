@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -12,11 +12,11 @@ import {
 } from '@kurumi/instance/store'
 import { Effect } from 'effect'
 
-import { nameRule } from './credentials/ops.ts'
 import { UserError } from './credentials/values.ts'
-import { dbLayer } from './db.ts'
+import { dbLayer, migrateDb } from './db.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
-import { agentDir, hostLockPath, instanceDbPath, instanceDir } from './paths.ts'
+import { nameRule } from './names.ts'
+import { agentDir, hostLockPath, instanceDbPath, instanceDir, instanceNames } from './paths.ts'
 
 export const defaultAgent = 'kurumi'
 
@@ -30,7 +30,7 @@ export const withInstanceDb = <A, E>(
   home: string,
   name: string,
   effect: Effect.Effect<A, E, InstanceDb>,
-) => Effect.runPromise(effect.pipe(Effect.provide(dbLayer(instanceDbPath(home, name)))))
+) => Effect.runPromise(effect.pipe(Effect.provide(dbLayer(instanceDbPath(home, name), 'check'))))
 
 export const isRunning = (home: string, name: string) => {
   const fd = tryLock(hostLockPath(home, name))
@@ -39,13 +39,19 @@ export const isRunning = (home: string, name: string) => {
   return false
 }
 
-export const listInstances = (home: string) => {
-  const dir = join(home, 'instances')
-  if (!existsSync(dir)) return []
-  return readdirSync(dir)
-    .toSorted()
-    .map((name) => ({ name, running: lockSupported && isRunning(home, name) }))
+export const assertSameRelease = (home: string, commit: string) => {
+  for (const name of instanceNames(home)) {
+    if (!isRunning(home, name)) continue
+    const running = readFileSync(hostLockPath(home, name), 'utf8').trim() || 'not recorded yet'
+    if (running !== commit)
+      throw new UserError(
+        `instance ${name} runs release ${running}, but this is release ${commit}; run kurumi update or stop the instance`,
+      )
+  }
 }
+
+export const listInstances = (home: string) =>
+  instanceNames(home).map((name) => ({ name, running: lockSupported && isRunning(home, name) }))
 
 export const createInstance = async (home: string, name: string, from?: string) => {
   if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
@@ -72,6 +78,7 @@ export const createInstance = async (home: string, name: string, from?: string) 
         cpSync(instructions, join(agentDir(home, name, agent.name), 'instructions.md'))
       else writeFileSync(join(agentDir(home, name, agent.name), 'instructions.md'), '')
     }
+    await migrateDb(instanceDbPath(home, name))
     await withInstanceDb(
       home,
       name,
@@ -99,6 +106,18 @@ export const removeInstance = (home: string, name: string) => {
   } finally {
     release(fd)
   }
+}
+
+export const migrateInstances = async (home: string) => {
+  const running = instanceNames(home).filter((n) => lockSupported && isRunning(home, n))
+  if (running.length > 0)
+    throw new UserError(`stop ${running.join(', ')} before migrating: the host is running`)
+  const migrated: string[] = []
+  for (const name of instanceNames(home)) {
+    await migrateDb(instanceDbPath(home, name))
+    migrated.push(name)
+  }
+  return migrated
 }
 
 export const readInstance = (home: string, name: string) => {

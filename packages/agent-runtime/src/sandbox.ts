@@ -1,4 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
@@ -6,8 +9,11 @@ import { Data, Effect, Semaphore } from 'effect'
 
 const execFileAsync = promisify(execFile)
 
-// タグはイメージの中の CLI の版を表し、ホストの SDK の版と揃える（`scripts/check-image-tag.sh`）。
-export const agentImage = 'kurumi-agent:sdk-0.3.332-r2'
+export const agentContainerDir = join(import.meta.dir, '..', 'container')
+
+// Dockerfile を変えるとタグも変わるので、同じタグのイメージがあれば作り直さずに使える。
+export const agentImageTag = (dockerfilePath = join(agentContainerDir, 'Dockerfile')) =>
+  `kurumi-agent:${createHash('sha256').update(readFileSync(dockerfilePath)).digest('hex').slice(0, 12)}`
 
 export type TurnSandbox = {
   readonly name: string

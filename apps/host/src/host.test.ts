@@ -1,11 +1,13 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { harness, tokens } from './cli-harness.ts'
+import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
+
+import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { exitCodes } from './exit-codes.ts'
-import { lockSupported } from './lock.ts'
+import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof harness>
 const children: Bun.Subprocess<'ignore', 'pipe', 'pipe'>[] = []
@@ -35,6 +37,10 @@ const setupBase = async () => {
 
 const createInstance = async (name: string, app = 'app-a') => {
   await h.run(['instance', 'create', name])
+  await configureInstance(name, app)
+}
+
+const configureInstance = async (name: string, app: string) => {
   await h.run([
     'agent',
     'set',
@@ -53,14 +59,19 @@ const createInstance = async (name: string, app = 'app-a') => {
   await h.run(['slack', 'connect', name, '--app', app, '--user', 'U1'])
 }
 
-const start = (instance: string, options: { timeoutMs?: number; hang?: boolean } = {}) => {
-  const file = join(h.home, 'keychain.json')
+const hostConfig = () => ({ origin: h.origin, places: h.places, homePath: h.home })
+
+const start = (
+  instance: string,
+  options: { timeoutMs?: number; hang?: boolean; config?: object } = {},
+) => {
+  const file = join(h.dir, 'keychain.json')
   writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
   const child = Bun.spawn(
     [
       'bun',
       fixture,
-      h.home,
+      JSON.stringify(options.config ?? hostConfig()),
       instance,
       file,
       String(options.timeoutMs ?? 5000),
@@ -94,6 +105,44 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(await start('two').exited).toBe(exitCodes.config)
   })
 
+  test('a home the host may not open exits with the config code and is never created', async () => {
+    const stray = join(h.dir, 'stray')
+    mkdirSync(stray)
+    writeFileSync(join(stray, 'credentials.json'), '{}')
+    await h.run(['instance', 'create', 'dev'])
+    const config = (origin: object, homePath: string) => ({ origin, places: h.places, homePath })
+    const cases = [
+      config(h.origin, join(h.dir, 'missing')),
+      config(h.origin, join(h.dir, 'empty-dir')),
+      config(h.otherWorktree(), h.home),
+      config(h.releaseOrigin(), h.home),
+      config(h.origin, stray),
+      config(h.origin, h.places.productionHome),
+    ]
+    mkdirSync(join(h.dir, 'empty-dir'))
+    for (const c of cases) {
+      const child = start('dev', { config: c })
+      expect(await child.exited).toBe(exitCodes.config)
+    }
+    for (const path of ['missing', 'empty-dir', 'stray'])
+      expect(existsSync(join(h.dir, path, 'home.json'))).toBe(false)
+    expect(existsSync(h.places.productionHome)).toBe(false)
+  })
+
+  for (const kind of schemaBreaks)
+    test(`a ${kind} migration exits with the config code until kurumi migrate fixes it`, async () => {
+      await setupBase()
+      await createInstance('dev')
+      breakSchema(join(h.home, 'instances/dev/kurumi.db'), kind)
+      const child = start('dev')
+      expect(await child.exited).toBe(exitCodes.config)
+      expect(await stderrOf(child)).toContain('does not match this code')
+      if (kind !== 'pending') return
+      expect((await h.run(['migrate'])).code).toBe(0)
+      await configureInstance('dev', 'app-a')
+      await ready(start('dev'))
+    })
+
   test('a name that breaks the rule exits with the config code', async () => {
     expect(await start('../x').exited).toBe(exitCodes.config)
   })
@@ -118,12 +167,49 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(await start('dev').exited).toBe(exitCodes.credential)
   })
 
+  test('a ledger newer than this code exits with the credential code and names the reason', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const file = join(h.home, 'credentials.json')
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(await Bun.file(file).text()), version: 99 }))
+    const child = start('dev')
+    expect(await child.exited).toBe(exitCodes.credential)
+    expect(await stderrOf(child)).toContain('version 99')
+  })
+
   test('a keychain read that never returns is cut off and exits with the credential code', async () => {
     await setupBase()
     await createInstance('dev')
     const child = start('dev', { hang: true, timeoutMs: 300 })
     expect(await child.exited).toBe(exitCodes.credential)
     expect(await stderrOf(child)).toContain('300 ms')
+  })
+
+  test('a host does not start while an update holds the lock, and writes its release when it runs', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const fd = tryLock(join(h.home, 'update.lock'))!
+    expect(await start('dev').exited).toBe(exitCodes.lock)
+    release(fd)
+    await ready(start('dev'))
+    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe('worktree')
+  })
+
+  test('a host refused for a running update has taken its host lock before it looked', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const fd = tryLock(join(h.home, 'update.lock'))!
+    expect(await start('dev').exited).toBe(exitCodes.lock)
+    release(fd)
+    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe('worktree')
+  })
+
+  test('a development host runs the image of its own Dockerfile hash', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const child = start('dev')
+    const { value } = await child.stdout.getReader().read()
+    expect(new TextDecoder().decode(value).trim()).toBe(`ready ${agentImageTag()}`)
   })
 
   test('a second host on the same instance exits with the lock code and the first keeps running', async () => {
@@ -152,6 +238,40 @@ describe.skipIf(!lockSupported)('host startup', () => {
     const first = start('prod')
     await ready(first)
     const second = start('dev')
+    expect(await second.exited).toBe(exitCodes.slackApp)
+    expect(await stderrOf(second)).toContain('app-a')
+    expect(first.killed).toBe(false)
+  })
+
+  test('two Kurumi Homes of one user cannot run the same Slack app at once', async () => {
+    await setupBase()
+    await createInstance('prod')
+    const other = { origin: h.otherWorktree(), homeOverride: join(h.dir, 'home2') }
+    const run = (argv: string[], values: string[] = []) => h.run(argv, values, other)
+    await run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
+    await run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+    h.slack.identity.botId = 'B1'
+    await run(['credential', 'add', 'app-a', '--kind', 'slack'], [tokens.app, tokens.bot])
+    await run(['instance', 'create', 'dev'])
+    await run([
+      'agent',
+      'set',
+      'dev',
+      '--git-name',
+      'K',
+      '--git-email',
+      'k@example.com',
+      '--model-credential',
+      'claude',
+      '--github-credential',
+      'gh',
+    ])
+    await run(['slack', 'connect', 'dev', '--app', 'app-a', '--user', 'U1'])
+    const first = start('prod')
+    await ready(first)
+    const second = start('dev', {
+      config: { origin: other.origin, places: h.places, homePath: other.homeOverride },
+    })
     expect(await second.exited).toBe(exitCodes.slackApp)
     expect(await stderrOf(second)).toContain('app-a')
     expect(first.killed).toBe(false)
@@ -190,5 +310,54 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'])).code).toBe(0)
     expect((await h.run(['instance', 'show', 'dev'])).out).toContain('model: sonnet')
     expect((await h.run(['instance', 'list'])).out).toBe('dev\trunning')
+  })
+})
+
+const recordImage = (id: string) => {
+  mkdirSync(join(h.home, 'images'), { recursive: true })
+  writeFileSync(join(h.home, 'images', 'a'.repeat(40)), `${id}\n`)
+}
+
+describe.skipIf(!lockSupported)('host release', () => {
+  beforeEach(() => {
+    h.cleanup()
+    h = harness('release')
+  })
+
+  test('a release host runs the recorded image ID, and without a record exits with the image code', async () => {
+    await setupBase()
+    await createInstance('prod')
+    const child = start('prod')
+    expect(await child.exited).toBe(exitCodes.image)
+    expect(await stderrOf(child)).toContain('kurumi update')
+
+    recordImage('sha256:0123abcd')
+    const running = start('prod')
+    const { value } = await running.stdout.getReader().read()
+    expect(new TextDecoder().decode(value).trim()).toBe('ready sha256:0123abcd')
+  })
+
+  test('write commands of another release are refused while the host runs, and pass once it is killed', async () => {
+    await setupBase()
+    await createInstance('dev')
+    recordImage('sha256:0123abcd')
+    const host = start('dev')
+    await ready(host)
+    const commit = 'a'.repeat(40)
+    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe(commit)
+
+    const elsewhere = {
+      origin: { kind: 'release', root: h.origin.root, commit: 'b'.repeat(40) },
+    } as const
+    const refused = await h.run(['agent', 'set', 'dev', '--model', 'opus'], [], elsewhere)
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain(commit)
+    expect(refused.err).toContain('b'.repeat(40))
+    expect((await h.run(['instance', 'list'], [], elsewhere)).code).toBe(0)
+    expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
+
+    host.kill('SIGKILL')
+    await host.exited
+    expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'], [], elsewhere)).code).toBe(0)
   })
 })

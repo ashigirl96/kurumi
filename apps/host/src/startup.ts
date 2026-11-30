@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, ftruncateSync, mkdirSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { getSlackConnection, listAgentCredentials, listAgents } from '@kurumi/instance/store'
@@ -6,12 +6,21 @@ import { Effect } from 'effect'
 
 import { type Keychain } from './credentials/keychain.ts'
 import { type CredentialRecord, readLedger } from './credentials/ledger.ts'
-import { nameRule } from './credentials/ops.ts'
 import { type SlackValue, slackValue } from './credentials/values.ts'
 import { dbLayer } from './db.ts'
 import { failure } from './exit-codes.ts'
-import { lockSupported, tryLock } from './lock.ts'
-import { agentDir, hostLockPath, instanceDbPath, instanceDir, slackLockPath } from './paths.ts'
+import { type Origin, type Places, openHome } from './home.ts'
+import { hostImage } from './image.ts'
+import { lockSupported, release, tryLock } from './lock.ts'
+import { nameRule } from './names.ts'
+import {
+  agentDir,
+  hostLockPath,
+  instanceDbPath,
+  instanceDir,
+  slackLockPath,
+  updateLockPath,
+} from './paths.ts'
 
 export type HostSettings = {
   readonly agent: string
@@ -39,7 +48,7 @@ const readRows = (path: string) =>
     agents: listAgents,
     assignments: listAgentCredentials,
     slack: getSlackConnection,
-  }).pipe(Effect.provide(dbLayer(path)))
+  }).pipe(Effect.provide(dbLayer(path, 'check')))
 
 const settingsOf = (
   rows: SettingsRows,
@@ -110,7 +119,9 @@ const readFromKeychain = (keychain: Keychain, timeoutMs: number) => (record: Cre
   })
 
 export type StartupOptions = {
-  readonly home: string
+  readonly origin: Origin
+  readonly places: Places
+  readonly homePath: string
   readonly instance: string
   readonly keychain: Keychain
   /** 鍵束の読み取り 1 回ごとの打ち切り。許可の画面で止まった `get` を待ち続けないため。 */
@@ -119,7 +130,9 @@ export type StartupOptions = {
 
 /** 鍵束を読むまでの起動。ロックの fd は閉じずに持ち続け、プロセスが終わればカーネルが手放す。 */
 export const startupHead = ({
-  home,
+  origin,
+  places,
+  homePath,
   instance,
   keychain,
   keychainTimeoutMs = 5000,
@@ -127,14 +140,40 @@ export const startupHead = ({
   Effect.gen(function* () {
     if (!lockSupported) yield* failure('config', 'the host needs macOS (file locks)')
     if (!nameRule.test(instance)) yield* failure('config', `invalid instance name ${instance}`)
+    const kurumiHome = yield* Effect.try({
+      try: () => openHome(homePath, origin, places, 'open'),
+      catch: (e) => failure('config', e),
+    })
+    const home = kurumiHome.path
     const dir = instanceDir(home, instance)
     if (!existsSync(dir)) yield* failure('config', `no instance named ${instance}`)
     const hostLock = yield* Effect.try({
-      try: () => tryLock(hostLockPath(home, instance)),
+      try: () => {
+        const fd = tryLock(hostLockPath(home, instance))
+        if (fd === undefined) return fd
+        ftruncateSync(fd, 0)
+        writeSync(fd, origin.kind === 'release' ? origin.commit : 'worktree', 0)
+        return fd
+      },
       catch: (e) => failure('config', e),
     })
     if (hostLock === undefined)
       yield* failure('lock', `another host holds the lock of instance ${instance}`)
+    // host.lock を取ってから見るので、更新はこの Host を見落とさない。
+    const updating = yield* Effect.try({
+      try: () => {
+        const fd = tryLock(updateLockPath(home), 'shared')
+        if (fd !== undefined) release(fd)
+        return fd === undefined
+      },
+      catch: (e) => failure('config', e),
+    })
+    if (updating)
+      yield* failure('lock', 'an update is running; start the host after it has finished')
+    const image = yield* Effect.try({
+      try: () => hostImage(origin, home),
+      catch: (e) => failure('image', e),
+    })
 
     const rows = yield* readRows(instanceDbPath(home, instance)).pipe(
       Effect.mapError((e) => failure('config', e)),
@@ -160,7 +199,7 @@ export const startupHead = ({
     })
 
     // 目印は台帳の記録から作り、Slack には問い合わせない。
-    const slackLock = slackLockPath(home, records.slack.teamId, records.slack.botId)
+    const slackLock = slackLockPath(places.locks, records.slack.teamId, records.slack.botId)
     const slackFd = yield* Effect.try({
       try: () => {
         mkdirSync(dirname(slackLock), { recursive: true })
@@ -183,5 +222,11 @@ export const startupHead = ({
       try: () => slackValue(slackStored),
       catch: () => failure('credential', `credential ${records.slack.name} is not a Slack value`),
     })
-    return { settings, values: { modelToken, githubPat, slack } satisfies HostValues, dir }
+    return {
+      settings,
+      values: { modelToken, githubPat, slack } satisfies HostValues,
+      dir,
+      home: kurumiHome,
+      image,
+    }
   })

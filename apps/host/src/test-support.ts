@@ -12,7 +12,7 @@ import { SqlClient } from 'effect/sql'
 import { dbLayer } from './db.ts'
 
 export const inMemory = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb | SqlClient.SqlClient>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(dbLayer(':memory:'))))
+  Effect.runPromise(effect.pipe(Effect.provide(dbLayer(':memory:', 'migrate'))))
 
 export const message = (platformMessageId: string, channel = 'slack'): NewInboundMessage => ({
   channel,

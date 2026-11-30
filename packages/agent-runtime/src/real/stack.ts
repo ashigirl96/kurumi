@@ -11,7 +11,7 @@ import {
 import { Effect, Exit, Scope } from 'effect'
 
 import { startRelay, stopRelay } from '../relay.ts'
-import { agentImage, type DockerConfig } from '../sandbox.ts'
+import { agentImageTag, type DockerConfig } from '../sandbox.ts'
 
 const relayPort = 3128
 
@@ -54,7 +54,7 @@ export const startRealStack = async (options: {
   )
   const user = `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`
   const start = startRelay({
-    image: agentImage,
+    image: agentImageTag(),
     name: options.relayName,
     port: relayPort,
     gatewayPort: gateway.port,
@@ -64,7 +64,7 @@ export const startRealStack = async (options: {
   await Effect.runPromise(start)
   return {
     dockerConfig: {
-      image: agentImage,
+      image: agentImageTag(),
       relay: { name: options.relayName, port: relayPort, start },
       caBundlePath: ca.bundlePath,
       git: { name: 'Kurumi', email: '29683674+ashigirl96@users.noreply.github.com' },

@@ -1,10 +1,14 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { Effect } from 'effect'
 
 import { relayRunArgs } from './relay.ts'
 import {
   type DockerConfig,
+  agentImageTag,
   type TurnSandbox,
   dockerClientEnv,
   dockerRunArgs,
@@ -12,7 +16,7 @@ import {
 } from './sandbox.ts'
 
 const config: DockerConfig = {
-  image: 'kurumi-agent:sdk-0.3.332-r2',
+  image: 'kurumi-agent:0123456789ab',
   relay: { name: 'kurumi-relay', port: 3128, start: Effect.void },
   caBundlePath: '/host/pki/bundle.crt',
   git: { name: 'Kurumi', email: 'kurumi@example.com' },
@@ -98,7 +102,7 @@ describe('dockerRunArgs', () => {
   test('puts the image first and the SDK arguments last, after the CLI command', () => {
     const args = run()
     expect(args.slice(-4)).toEqual([
-      'kurumi-agent:sdk-0.3.332-r2',
+      'kurumi-agent:0123456789ab',
       'claude',
       '--output-format',
       'stream-json',
@@ -227,7 +231,7 @@ describe('dockerRunArgs', () => {
 
 describe('relayRunArgs', () => {
   const args = relayRunArgs({
-    image: 'kurumi-agent:sdk-0.3.332-r2',
+    image: 'kurumi-agent:0123456789ab',
     name: 'kurumi-relay',
     port: 3128,
     gatewayPort: 18780,
@@ -244,7 +248,7 @@ describe('relayRunArgs', () => {
     expect(valueOf(args, '--security-opt')).toBe('no-new-privileges')
     expect(valueOf(args, '--network')).toBe('bridge')
     expect(args).toContain('--read-only')
-    const flags = args.slice(0, args.indexOf('kurumi-agent:sdk-0.3.332-r2'))
+    const flags = args.slice(0, args.indexOf('kurumi-agent:0123456789ab'))
     expect(flags).not.toContain('-e')
     expect(flags).not.toContain('-v')
   })
@@ -253,5 +257,31 @@ describe('relayRunArgs', () => {
     const script = args.at(-1) ?? ''
     expect(script).toContain("connect(18780, 'host.docker.internal')")
     expect(script).toContain(".listen(3128, '0.0.0.0'")
+  })
+})
+
+const tagOf = (content: string) => {
+  const dir = mkdtempSync(join(tmpdir(), 'kurumi-dockerfile-'))
+  try {
+    writeFileSync(join(dir, 'Dockerfile'), content)
+    return agentImageTag(join(dir, 'Dockerfile'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+describe('agentImageTag', () => {
+  test('Dockerfile の中身の hash から作る', () => {
+    expect(tagOf('FROM scratch\n')).toMatch(/^kurumi-agent:[0-9a-f]{12}$/)
+    expect(tagOf('FROM scratch\n')).toBe(tagOf('FROM scratch\n'))
+  })
+
+  test('Dockerfile が変わるとタグも変わる', () => {
+    expect(tagOf('FROM scratch\n')).not.toBe(tagOf('FROM scratch\nRUN true\n'))
+  })
+
+  test('この repo の Dockerfile のタグは暫定の本番のタグと違う', () => {
+    expect(agentImageTag()).toMatch(/^kurumi-agent:[0-9a-f]{12}$/)
+    expect(agentImageTag()).not.toBe('kurumi-agent:sdk-0.3.332-r2')
   })
 })

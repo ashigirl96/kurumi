@@ -3,17 +3,19 @@ import { parseArgs } from 'node:util'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
 import { Runtime } from '@kurumi/agent-runtime/runtime'
-import { agentImage, dockerSandbox } from '@kurumi/agent-runtime/sandbox'
+import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import { makeSlackDeliver } from '@kurumi/slack-channel/deliver'
+import { defaultApiBase, makeSlackDeliver } from '@kurumi/slack-channel/deliver'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
 import { bunKeychain } from './credentials/keychain.ts'
 import { dbLayer } from './db.ts'
+import { dockerNames } from './docker-names.ts'
 import { exitOnFailure, failure } from './exit-codes.ts'
-import { agentDir, instanceDbPath, kurumiHome } from './paths.ts'
+import { detectEntry, homePathOf } from './home.ts'
+import { agentDir, instanceDbPath } from './paths.ts'
 import { preflight } from './preflight.ts'
 import { startupHead } from './startup.ts'
 
@@ -23,17 +25,25 @@ if (instance === undefined) {
   process.exit(2)
 }
 
-const home = kurumiHome()
-const relayName = `kurumi-relay-${instance}`
+const { origin, places, homeOverride } = detectEntry()
+const homePath = homePathOf(origin, places, homeOverride)
 const relayPort = 3128
+const slackApiBase = process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase
 
 const logLine = (entry: object) =>
   console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
 
 const program = Effect.gen(function* () {
-  const { settings, values, dir } = yield* startupHead({ home, instance, keychain: bunKeychain })
+  const { settings, values, dir, home, image } = yield* startupHead({
+    origin,
+    places,
+    homePath,
+    instance,
+    keychain: bunKeychain,
+  })
+  const names = dockerNames(home.id, instance)
   const caDir = join(dir, 'ca')
-  yield* preflight(caDir)
+  yield* preflight(caDir, image)
 
   const ca = yield* ensureCa(caDir).pipe(Effect.mapError((e) => failure('ca', e.cause)))
   // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
@@ -45,33 +55,35 @@ const program = Effect.gen(function* () {
   })
   const user = `${process.getuid!()}:${process.getgid!()}`
   const startThisRelay = startRelay({
-    image: agentImage,
-    name: relayName,
+    image,
+    name: names.relay,
     port: relayPort,
     gatewayPort: gateway.port,
-    label: `kurumi.relay=${instance}`,
+    label: names.relayLabel,
     user,
   })
   yield* Effect.acquireRelease(
     startThisRelay.pipe(Effect.mapError((e) => failure('relay', e.cause))),
-    () => stopRelay(relayName).pipe(Effect.ignore),
+    () => stopRelay(names.relay).pipe(Effect.ignore),
   )
 
   const runtimeLayer = Runtime.layer({
-    agentDir: agentDir(home, instance, settings.agent),
+    agentDir: agentDir(home.path, instance, settings.agent),
     agent: settings.agent,
     instructions: settings.instructions,
     model: settings.model,
     sandbox: dockerSandbox({
-      image: agentImage,
-      relay: { name: relayName, port: relayPort, start: startThisRelay },
+      image,
+      relay: { name: names.relay, port: relayPort, start: startThisRelay },
       caBundlePath: ca.bundlePath,
       git: settings.git,
       user,
       // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
-      label: `kurumi.agent=${instance}`,
+      label: names.agentLabel,
     }),
-    channels: { slack: makeSlackDeliver({ botToken: values.slack.botToken }) },
+    channels: {
+      slack: makeSlackDeliver({ botToken: values.slack.botToken, apiBase: slackApiBase }),
+    },
     onApprovalRequest: () => Effect.void,
     credentialGateway: gateway,
   })
@@ -79,12 +91,16 @@ const program = Effect.gen(function* () {
     const runtime = yield* Runtime
     yield* connectSocketMode({
       appToken: values.slack.appToken,
+      apiBase: slackApiBase,
       userId: settings.slackUserId,
       receive: runtime.receive,
       log: logLine,
     })
     yield* Effect.never
-  }).pipe(Effect.provide(runtimeLayer), Effect.provide(dbLayer(instanceDbPath(home, instance))))
+  }).pipe(
+    Effect.provide(runtimeLayer),
+    Effect.provide(dbLayer(instanceDbPath(home.path, instance), 'check')),
+  )
 }).pipe(Effect.scoped)
 
 // Effect.never は event loop を握らないので、timer で process を生かす。

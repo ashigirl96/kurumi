@@ -65,7 +65,9 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         () => void (closed += 1),
       )
     : undefined
+  // すべてのアドレスで待つと、macOS は 127.0.0.1 で待つ別のプロセスのポートも渡し、apiBase への要求はそちらに届く。
   const listener = Bun.serve({
+    hostname: '127.0.0.1',
     port: 0,
     async fetch(request, self) {
       const url = new URL(request.url)

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { harness, tokens } from './cli-harness.ts'
+import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
+import { type CommandSpec, commands } from './commands.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof harness>
@@ -160,6 +161,14 @@ describe('instance list and remove', () => {
     },
   )
 
+  test('list ignores files and directories that are not instances and creates no lock in them', async () => {
+    await create('dev')
+    writeFileSync(join(h.home, 'instances', '.DS_Store'), '')
+    mkdirSync(join(h.home, 'instances', 'Not_An_Instance'))
+    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped')
+    expect(existsSync(join(h.home, 'instances', 'Not_An_Instance', 'host.lock'))).toBe(false)
+  })
+
   test('names that break the rule touch nothing outside an instance', async () => {
     await register()
     await create('prod')
@@ -210,5 +219,111 @@ describe('slack create-app', () => {
   test('names the app Kurumi by default', async () => {
     await h.run(['slack', 'create-app'])
     expect(manifestOf(h.opened[0]!).display_information.name).toBe('Kurumi')
+  })
+})
+
+describe('command table', () => {
+  test('every command is in the usage text', async () => {
+    const { code, err } = await h.run([])
+    expect(code).toBe(2)
+    for (const c of Object.values<CommandSpec>(commands))
+      if (!c.hidden) expect(err).toContain(`kurumi ${c.words.join(' ')}`)
+  })
+
+  test('a missing required option, a bad choice and an unknown option are usage errors', async () => {
+    const credential = await h.run(['credential', 'add', 'x'], [tokens.model])
+    expect(credential.code).toBe(2)
+    expect(credential.err).toContain('--kind is required')
+    expect((await h.run(['credential', 'add', 'x', '--kind', 'other'])).code).toBe(2)
+    expect((await h.run(['slack', 'connect', 'dev', '--user', 'U1'])).code).toBe(2)
+    expect((await h.run(['instance', 'list', '--all'])).code).toBe(2)
+    expect(h.keychain.entries.size).toBe(0)
+  })
+})
+
+describe('schema check and kurumi migrate', () => {
+  test('a DB made by instance create passes the check', async () => {
+    await create('dev')
+    expect((await h.run(['instance', 'show', 'dev'])).code).toBe(0)
+    expect((await h.run(['migrate'])).out).toBe('migrated dev')
+  })
+
+  for (const kind of schemaBreaks)
+    test(`a ${kind} migration stops a read command and a write command`, async () => {
+      await create('dev')
+      breakSchema(join(instance('dev'), 'kurumi.db'), kind)
+      const read = await h.run(['instance', 'show', 'dev'])
+      expect(read.code).toBe(1)
+      expect(read.err).toContain('does not match this code')
+      expect(read.err).toContain('kurumi migrate')
+      expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(1)
+
+      const migrated = await h.run(['migrate'])
+      if (kind === 'pending') {
+        expect(migrated.code).toBe(0)
+        expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
+        expect((await h.run(['instance', 'show', 'dev'])).out).toContain('model: opus')
+      } else {
+        expect(migrated.code).toBe(1)
+        expect((await h.run(['instance', 'show', 'dev'])).code).toBe(1)
+      }
+    })
+
+  test('migrate is refused from a release and points at kurumi update', async () => {
+    const over = { origin: h.releaseOrigin(), homeOverride: h.places.productionHome }
+    const refused = await h.run(['migrate'], [], over)
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('kurumi update')
+  })
+
+  test.skipIf(!lockSupported)(
+    'migrate is refused while a host runs and touches no instance',
+    async () => {
+      await create('dev')
+      await create('prod')
+      breakSchema(join(instance('dev'), 'kurumi.db'), 'pending')
+      const fd = tryLock(join(instance('prod'), 'host.lock'))!
+      const refused = await h.run(['migrate'])
+      expect(refused.code).toBe(1)
+      expect(refused.err).toContain('prod')
+      expect((await h.run(['instance', 'show', 'dev'])).code).toBe(1)
+      release(fd)
+      expect((await h.run(['migrate'])).code).toBe(0)
+      expect((await h.run(['instance', 'show', 'dev'])).code).toBe(0)
+    },
+  )
+})
+
+const updateLock = () => join(h.home, 'update.lock')
+
+describe.skipIf(!lockSupported)('update lock', () => {
+  test('a write command is refused while an update holds the lock, and read commands pass', async () => {
+    await create('dev')
+    const fd = tryLock(updateLock())!
+    const refused = await h.run(['agent', 'set', 'dev', '--model', 'opus'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('an update is running')
+    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped')
+    expect((await h.run(['instance', 'show', 'dev'])).code).toBe(0)
+    release(fd)
+    expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
+  })
+
+  test('the lock cannot be taken exclusively while a write command runs, and can afterwards', async () => {
+    await create('dev')
+    let reading!: () => void
+    let answer!: (values: string[]) => void
+    const started = new Promise<void>((r) => (reading = r))
+    const finish = new Promise<string[]>((r) => (answer = r))
+    const running = h.run(['credential', 'add', 'claude', '--kind', 'model'], [], {
+      readValues: () => (reading(), finish),
+    })
+    await started
+    expect(tryLock(updateLock())).toBeUndefined()
+    answer([tokens.model])
+    expect((await running).code).toBe(0)
+    const fd = tryLock(updateLock())
+    expect(fd).toBeDefined()
+    release(fd!)
   })
 })

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 version=$(sed -n 's/.*"packageManager": "bun@\([^"]*\)".*/\1/p' package.json)
 image="kurumi-check:bun-$version"
 
-# ubuntu-latest にあって slim に無い道具を足す。git は check-image-tag.sh が、curl は gateway の試験が使う。
+# ubuntu-latest にあって slim に無い道具を足す。git は check-image-sdk.sh が、curl は gateway の試験が使う。
 docker build -q -t "$image" - >/dev/null <<EOF
 FROM oven/bun:$version-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*

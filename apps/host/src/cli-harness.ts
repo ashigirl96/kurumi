@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { Database } from 'bun:sqlite'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -6,6 +7,8 @@ import { fakeSlack } from '@kurumi/slack-channel/testing'
 
 import { type CliDeps, runCli } from './cli.ts'
 import { type Keychain, memoryKeychain } from './credentials/keychain.ts'
+import { type Origin, placesOf } from './home.ts'
+import type { Run, System } from './system.ts'
 
 export const tokens = {
   model: 'sk-ant-oat01-model',
@@ -27,8 +30,57 @@ export const failingOn = (keychain: Keychain, method: keyof Keychain, nth = 1): 
   }
 }
 
-export const harness = () => {
-  const home = mkdtempSync(join(tmpdir(), 'kurumi-cli-'))
+type Result = { code: number; stdout: string; stderr: string }
+export type Responder = (r: Run) => Partial<Result> | undefined
+
+export const fakeSystem = (respond: Responder = () => undefined, bun = '/fake/bun') => {
+  const calls: Run[] = []
+  const clock = { ms: 0, onSleep: (): void => {} }
+  const system: System = {
+    run: async (r) => {
+      calls.push({ cmd: r.cmd, cwd: r.cwd, env: r.env, inherit: r.inherit })
+      return { code: 0, stdout: '', stderr: '', ...respond(r) }
+    },
+    sleep: async (ms) => {
+      clock.ms += ms
+      clock.onSleep()
+    },
+    now: () => clock.ms,
+    bun,
+  }
+  return { system, calls, clock }
+}
+
+export const schemaBreaks = ['pending', 'unknown', 'changed'] as const
+
+export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) => {
+  const db = new Database(file)
+  if (kind === 'pending')
+    db.run(
+      'DROP TABLE agent_credentials; DROP TABLE agents; DROP TABLE slack_connection; DELETE FROM __drizzle_migrations_instance',
+    )
+  else if (kind === 'unknown')
+    db.run(
+      "INSERT INTO __drizzle_migrations_instance (hash, created_at, name) VALUES ('h', 1, '20990101000000_from_the_future')",
+    )
+  else db.run("UPDATE __drizzle_migrations_instance SET hash = 'edited'")
+  db.close()
+}
+
+export const fakeWorktree = '00000000-0000-4000-8000-000000000001'
+
+export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Responder) => {
+  const dir = mkdtempSync(join(tmpdir(), 'kurumi-cli-'))
+  const systemBun = join(dir, 'system-bun')
+  writeFileSync(systemBun, 'fake bun')
+  const sys = fakeSystem(respond, systemBun)
+  const places = placesOf(join(dir, 'user'))
+  const home = kind === 'release' ? places.productionHome : join(dir, 'home')
+  mkdirSync(home, { recursive: true })
+  const origin: Origin =
+    kind === 'release'
+      ? { kind: 'release', root: join(dir, 'release'), commit: 'a'.repeat(40) }
+      : { kind: 'worktree', root: join(dir, 'code'), worktree: fakeWorktree }
   const keychain = memoryKeychain()
   const slack = fakeSlack()
   const opened: string[] = []
@@ -40,8 +92,11 @@ export const harness = () => {
     const out: string[] = []
     const err: string[] = []
     const code = await runCli(argv, {
-      home,
+      origin,
+      places,
+      homeOverride: home,
       keychain,
+      system: sys.system,
       slackApiBase: slack.apiBase,
       readValues: async () => [...values],
       out: (l) => out.push(l),
@@ -51,15 +106,33 @@ export const harness = () => {
     })
     return { code, out: out.join('\n'), err: err.join('\n') }
   }
+  const releaseOrigin = (): Origin => ({
+    kind: 'release',
+    root: join(dir, 'release'),
+    commit: 'a'.repeat(40),
+  })
+  const otherWorktree = (): Origin => ({
+    kind: 'worktree',
+    root: join(dir, 'other'),
+    worktree: '00000000-0000-4000-8000-000000000002',
+  })
   return {
+    dir,
+    systemBun,
+    releaseOrigin,
+    otherWorktree,
     home,
+    origin,
+    places,
     keychain,
     slack,
     opened,
+    calls: sys.calls,
+    clock: sys.clock,
     run,
     cleanup: () => {
       slack.stop()
-      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
     },
   }
 }

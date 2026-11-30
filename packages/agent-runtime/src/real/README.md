@@ -12,7 +12,7 @@
 必要なもの: Docker、定額プランのトークン、検証用リポジトリに書ける PAT、ネットワーク。
 
 ```sh
-docker build -t kurumi-agent:sdk-0.3.332-r2 packages/agent-runtime/container
+bun run kurumi image prepare
 CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
   KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/real.test.ts
@@ -74,8 +74,8 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 
 ## SDK と CLI の版を上げるとき
 
-1. root の `package.json` の catalog と `sandbox.ts` の `agentImage` を変え、`bun run check` を流す。`scripts/check-image-tag.sh` が、`container/Dockerfile` の版と、文書と試験に残る古いタグを指す。
-2. イメージを作り直す（上の `docker build`）。
+1. root の `package.json` の catalog と `container/Dockerfile` の版を変え、`bun run check` を流す。`scripts/check-image-sdk.sh` が、2 つの版のずれを指す。
+2. イメージを作り直す（`bun run kurumi image prepare --rebuild`）。
 3. 上の「流し方」で本物の確認を流す。落ちたテストが、ずれた依存を指している。
 4. 偽の CLI がずれていないかを見る。`testing/recordings/record.ts` で記録を取り直し（`testing/recordings/README.md`）、`git diff` で形の変化を見て、`testing/fake-cli.ts` とそのテストを合わせる。
 5. 隔離の確認も流し直す（`isolation-check.md`）。
