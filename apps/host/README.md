@@ -81,7 +81,7 @@ Slack の作成の画面が、その Agent の設定を埋めた状態でブラ�
 - Socket Mode と、App Home の Messages Tab を使う。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
 - スラッシュコマンドは Agent の名前の `/<agent>` の 1 つで、`/<agent> stop` と `/<agent> new` を受ける。その会話のその Agent のターンと Session にだけ効く。複数の app を同じワークスペースに入れても、コマンドの名前はぶつからない。
-- bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`commands` だけである。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
+- bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`commands` だけである。`*:read` の 3 つは、Agent に伝える会話と送り手の名前を引くために使う。名前を引けないと、名前の代わりに id を伝える。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
 
 1. 画面の内容を確かめて app を作り、`Install to Workspace` で導入する。
 2. `OAuth & Permissions` の `Bot User OAuth Token`（`xoxb-`）を控える。
@@ -125,7 +125,7 @@ kurumi agent set prod --agent work \
 - `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent（エージェント）`kurumi` の置き場所を作り、DB にマイグレーションを当てる。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・設定の置き場所（`config/`）を写す。Slack の app の割り当て・Slack の利用者・Workspace（作業場所）・HOME・Session（セッション）は写さない。
 - `agent set` は、`--agent` を省くと既定の Agent の `kurumi` を変える。無い Agent の名前を渡すと、その Agent と、空の設定の置き場所を作る。
 - 1 つの Slack の app は、1 つの Agent にだけ割り当てられる。ほかの Agent が持つ app を割り当てようとすると拒む。
-- Slack の利用者の id（`instance set --slack-user`）は Instance に 1 つで、すべての Agent に共通である。Host はこの利用者の発言にだけ応答する。
+- Slack の利用者の id（`instance set --slack-user`）は Instance に 1 つで、すべての Agent に共通である。どの会話で誰の発言に応答するかは、次の利用許可で決める。
 - Agent の指示・スキル・サブエージェントは、設定の置き場所 `instances/prod/agents/<agent>/config/` に Claude Code の標準の形で置く。
 
   | 内容 | path（`config/` から） | 読まれ方 |
@@ -140,6 +140,31 @@ kurumi agent set prod --agent work \
 - `--model` は省ける。省くと Claude Code の既定のモデルを使う。app を割り当てた Agent に git の名前とメールアドレス、モデルと GitHub の割り当て、設定の置き場所が無いとき、app を割り当てた Agent が 1 つも無いとき、Slack の利用者が無いとき、Host は終了コード 11 で止まる。
 - 割り当てられるのは、台帳にある名前で、種類が合う Credential だけである。
 - `instance list` は Instance の名前と `running`・`stopped` を出す。`instance remove <name>` は、止まっている Instance の置き場所を消す。
+
+### 会話で動かす（利用許可）
+
+Agent が会話で動いてよいかと、誰の発言で動くかを、Agent と会話の組ごとに Access（利用許可）として決める。値は次の 3 つで、設定していない組は未許可である。
+
+| 値 | 動く発言 |
+| --- | --- |
+| `none`（未許可） | どの発言でも動かない |
+| `user`（利用者のみ） | `instance set --slack-user` の利用者の発言だけ |
+| `everyone`（全員） | bot 以外の人の発言。ゲストと外部の組織の人も含む |
+
+```sh
+kurumi access set prod --agent work --conversation <チャンネルの id> --access user
+kurumi access list prod
+```
+
+- `--agent` を省くと既定の Agent の `kurumi` に効く。`--access none` は設定を消して未許可に戻す。チャンネルの id は、Slack のチャンネルの詳細の一番下にある `C` か `G` で始まる値である。
+- Host は受信のたびに DB の利用許可を読むので、変更は Host を再起動せずに次の発言から効く。
+- **`everyone` は、その Agent の記憶、作業場所、資格情報をその会話のメンバーに見せてよい場合にだけ使う。** メンバーは Agent に頼んで、記憶と作業場所のファイルを読ませ、その Agent の資格情報で GitHub などを操作させられる。見せたくないものを持つ Agent には、別の Agent を作ってその会話に招く。
+- DM は表に載せず、いつも利用者のみである。
+- DM ではすべての発言で動く。チャンネルでは、その Agent の bot へのメンションを含む発言でだけ動き、メンションの無い発言は保存せずに捨てる。
+- 未許可の会話で利用者が bot にメンションすると、この設定の仕方を、利用者にだけ見える文で返す。ほかの人のメンションは黙って捨てる。bot は自分からは会話を抜けない。
+- `/<agent> stop`・`/<agent> new` は、利用許可によらず利用者だけが使える。
+- Agent には発言ごとに、会話の種類（DM かチャンネルか）、名前、id と、送り手の名前、id、利用者かどうかを JSON で渡す。
+- 利用許可を入れる前から Session を持っていた DM 以外の会話には、更新のマイグレーションで `user` が入る。
 
 ## 5. 常駐させる
 
