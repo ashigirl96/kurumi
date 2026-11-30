@@ -1,5 +1,5 @@
 import { existsSync, ftruncateSync, mkdirSync, readFileSync, writeSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 
 import { getSlackConnection, listAgentCredentials, listAgents } from '@kurumi/instance/store'
 import { Effect } from 'effect'
@@ -14,10 +14,10 @@ import { hostImage } from './image.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
 import {
-  agentDir,
   hostLockPath,
   instanceDbPath,
   instanceDir,
+  instructionsPath,
   slackLockPath,
   updateLockPath,
 } from './paths.ts'
@@ -180,9 +180,7 @@ export const startupHead = ({
     )
     const settings = yield* Effect.try({
       try: () =>
-        settingsOf(rows, (agent) =>
-          readFileSync(join(agentDir(home, instance, agent), 'instructions.md'), 'utf8'),
-        ),
+        settingsOf(rows, (agent) => readFileSync(instructionsPath(home, instance, agent), 'utf8')),
       catch: (e) => failure('config', e),
     })
 

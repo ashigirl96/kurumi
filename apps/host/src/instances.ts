@@ -1,5 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname } from 'node:path'
 
 import {
   InstanceDb,
@@ -16,7 +16,16 @@ import { UserError } from './credentials/values.ts'
 import { dbLayer, migrateDb } from './db.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
-import { agentDir, hostLockPath, instanceDbPath, instanceDir, instanceNames } from './paths.ts'
+import {
+  agentDir,
+  caDir,
+  hostLockPath,
+  hostLogPath,
+  instanceDbPath,
+  instanceDir,
+  instanceNames,
+  instructionsPath,
+} from './paths.ts'
 
 export const defaultAgent = 'kurumi'
 
@@ -69,14 +78,14 @@ export const createInstance = async (home: string, name: string, from?: string) 
           Effect.all({ agents: listAgents, assignments: listAgentCredentials }),
         )
   try {
-    for (const dir of ['ca', 'logs'])
-      mkdirSync(join(instanceDir(home, name), dir), { recursive: true })
+    for (const dir of [caDir(home, name), dirname(hostLogPath(home, name))])
+      mkdirSync(dir, { recursive: true })
     for (const agent of source.agents) {
       mkdirSync(agentDir(home, name, agent.name), { recursive: true })
-      const instructions = from && join(agentDir(home, from, agent.name), 'instructions.md')
+      const instructions = from && instructionsPath(home, from, agent.name)
       if (instructions && existsSync(instructions))
-        cpSync(instructions, join(agentDir(home, name, agent.name), 'instructions.md'))
-      else writeFileSync(join(agentDir(home, name, agent.name), 'instructions.md'), '')
+        cpSync(instructions, instructionsPath(home, name, agent.name))
+      else writeFileSync(instructionsPath(home, name, agent.name), '')
     }
     await migrateDb(instanceDbPath(home, name))
     await withInstanceDb(

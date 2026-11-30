@@ -1,4 +1,3 @@
-import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
@@ -15,7 +14,7 @@ import { dbLayer } from './db.ts'
 import { dockerNames } from './docker-names.ts'
 import { exitOnFailure, failure } from './exit-codes.ts'
 import { detectEntry, homePathOf } from './home.ts'
-import { agentDir, instanceDbPath } from './paths.ts'
+import { agentDir, caDir, instanceDbPath } from './paths.ts'
 import { preflight } from './preflight.ts'
 import { startupHead } from './startup.ts'
 
@@ -34,7 +33,7 @@ const logLine = (entry: object) =>
   console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
 
 const program = Effect.gen(function* () {
-  const { settings, values, dir, home, image } = yield* startupHead({
+  const { settings, values, home, image } = yield* startupHead({
     origin,
     places,
     homePath,
@@ -44,7 +43,9 @@ const program = Effect.gen(function* () {
   const names = dockerNames(home.id, instance)
   yield* preflight(image)
 
-  const ca = yield* ensureCa(join(dir, 'ca')).pipe(Effect.mapError((e) => failure('ca', e.cause)))
+  const ca = yield* ensureCa(caDir(home.path, instance)).pipe(
+    Effect.mapError((e) => failure('ca', e.cause)),
+  )
   // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
   const gateway = yield* startCredentialGateway({
     port: 0,
