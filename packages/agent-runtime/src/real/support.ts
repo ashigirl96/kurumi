@@ -156,7 +156,12 @@ export const askDirectly = async (
   sandbox: Sandbox,
   dirs: TurnDirs,
   prompt: string,
-  options: { settingSources?: ('user' | 'project' | 'local')[]; clientComposed?: true } = {},
+  options: {
+    settingSources?: ('user' | 'project' | 'local')[]
+    clientComposed?: true
+    resume?: string
+    plugins?: { type: 'local'; path: string }[]
+  } = {},
 ) => {
   const turn = {
     name: `kurumi-real-control-${crypto.randomUUID()}`,
@@ -185,6 +190,8 @@ export const askDirectly = async (
         cwd: '/work',
         model: 'haiku',
         settingSources: options.settingSources ?? [],
+        ...(options.resume === undefined ? {} : { resume: options.resume }),
+        ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
         permissionMode: 'bypassPermissions',
         allowDangerouslySkipPermissions: true,
         spawnClaudeCodeProcess: (spawnOptions) => sandbox.spawn(turn, spawnOptions),

@@ -4,7 +4,12 @@ import { z } from 'zod'
 
 import { type GateDeps, type Policy, forbiddenTools, makeGate } from './gate.ts'
 import { agentConfigDir, sessionPaths } from './paths.ts'
-import { type Sandbox, type TurnSandbox, containerAgentConfigDir } from './sandbox.ts'
+import {
+  type Sandbox,
+  type TurnSandbox,
+  containerAgentConfigDir,
+  containerMemoryPluginDir,
+} from './sandbox.ts'
 import type { InboundMessageId, TurnId } from './schema.ts'
 import { sendMessageServer } from './send-tool.ts'
 import {
@@ -548,7 +553,10 @@ const executeTurn = (
                 settingSources: [],
                 // 追記したシステムプロンプトは Session の最初の版に固定されるので、利用者の指示は毎ターン読み直される CLAUDE.md とプラグインで渡す。
                 additionalDirectories: [containerAgentConfigDir],
-                plugins: [{ type: 'local', path: containerAgentConfigDir }],
+                plugins: [
+                  { type: 'local', path: containerAgentConfigDir },
+                  { type: 'local', path: containerMemoryPluginDir },
+                ],
                 strictMcpConfig: true,
                 permissionMode: 'bypassPermissions',
                 allowDangerouslySkipPermissions: true,

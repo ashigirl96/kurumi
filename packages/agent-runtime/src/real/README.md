@@ -61,6 +61,9 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | 設定の置き場所に書く | コンテナの中から `/agent-config` に書くと `Read-only file system` で失敗し、ホストのファイルが変わらない | `:ro` のマウント |
 | 書ける場所の設定 | 作業場所、HOME、`cfg` に置いた `CLAUDE.md`、スキル、サブエージェントが読まれない（合言葉も名前も出ない） | `settingSources: []` |
 | Auto Memory | 記憶の節を尋ねても無いと答え、`cfg/projects/*/memory` ができない。環境変数を外した対照では、記憶のディレクトリを答える | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` |
+| 記憶の目次（始まりと resume） | 新しい Session の最初のターンで、記憶の目次の合言葉を答える。目次を書き換えた後の resume のターンでは、古い合言葉を答え、`SessionStart` のフックの出力は `startup` の 1 つだけ | イメージに焼いたプラグインの `SessionStart` の `matcher`（`startup\|compact`） |
+| 記憶の目次（圧縮） | 目次を書き換えてから同じ Session を `/compact` で圧縮すると、`SessionStart:compact` の出力に新しい目次が入り、次のターンで新しい合言葉を答える。Kurumi は利用者の `/compact` をコマンドにしないので、圧縮は SDK から直接行う。自動の圧縮は試していない | 圧縮の後の `SessionStart` |
+| 記憶の目次が無い、大きすぎる | 目次が無くても、8000 バイトを超えても、ターンが完了する。大きいときは上限の手前の行までを出し、切ったことを書く。文字の途中で切らない | フックのスクリプト |
 | 止めてから `resume` | `/stop` の後の次のターンが、`lost` にならずに完了する | 照合（`transcriptHolds`） |
 | 途中のディレクトリのリンク | 本物の CLI が書いた会話記録の `projects` の下のディレクトリを、同じ中身を置いた場所への相対のリンクにすると（コンテナの中でも解けるので、たどれば resume が通る）、次のターンが `resume_unreadable` で止まり、セッションが `lost` になる | 照合がリンクをたどらないこと |
 | `/` で始まる文 | `/help` が CLI のコマンドとして実行されず、エージェントへの文として答えられる。`client_composed` を付けない対照では、コマンドとして実行されてモデルが呼ばれない | user のメッセージの `client_composed: true` |

@@ -61,6 +61,9 @@ const containerCaBundle = '/etc/kurumi/ca.pem'
 
 export const containerAgentConfigDir = '/agent-config'
 
+/** イメージに焼いた記憶のプラグイン（`container/Dockerfile`）。ルートは読み取り専用なので、エージェントは書き換えられない */
+export const containerMemoryPluginDir = '/opt/kurumi/memory-plugin'
+
 const dummyOauthToken = 'kurumi-dummy-oauth-token'
 const dummyGithubToken = 'kurumi-dummy-github-token'
 

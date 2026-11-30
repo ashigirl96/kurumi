@@ -646,6 +646,19 @@ describe('Runtime', () => {
       expect(initialization(h)?.appendSystemPrompt).toBeUndefined()
       expect(initialization(h)?.systemPrompt).toBeUndefined()
     })
+
+    test('イメージに焼いた記憶のプラグインを、設定の置き場所と並べて読ませる', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('やあ'))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      expect(h.sandbox.spawns[0]!.args).toContain('--plugin-dir=/opt/kurumi/memory-plugin')
+    })
   })
 
   describe('作業場所と HOME', () => {
