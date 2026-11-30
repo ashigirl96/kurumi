@@ -27,12 +27,12 @@ import {
   homePathOf,
   openHome,
 } from './home.ts'
+import { assertSameRelease } from './host-lock.ts'
 import { prepareImage } from './image.ts'
 import { installRelease } from './install.ts'
 import {
   createInstance,
   defaultAgent,
-  assertSameRelease,
   ensureAgentDir,
   existingInstance,
   listInstances,

@@ -1,4 +1,4 @@
-import { existsSync, ftruncateSync, mkdirSync, writeSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
@@ -12,17 +12,12 @@ import { type SlackValue, slackValue } from './credentials/values.ts'
 import { dbLayer } from './db.ts'
 import { failure } from './exit-codes.ts'
 import { type Origin, type Places, openHome } from './home.ts'
+import { lockAndRecordRelease } from './host-lock.ts'
 import { hostImage } from './image.ts'
-import { lockSupported, release, tryLock } from './lock.ts'
+import { lockSupported, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
-import {
-  agentDir,
-  hostLockPath,
-  instanceDbPath,
-  instanceDir,
-  slackLockPath,
-  updateLockPath,
-} from './paths.ts'
+import { agentDir, instanceDbPath, instanceDir, slackLockPath } from './paths.ts'
+import { isUpdating } from './update-lock.ts'
 
 export type AgentSettings = {
   readonly name: string
@@ -157,24 +152,14 @@ export const startupHead = ({
     const dir = instanceDir(home, instance)
     if (!existsSync(dir)) yield* failure('config', `no instance named ${instance}`)
     const hostLock = yield* Effect.try({
-      try: () => {
-        const fd = tryLock(hostLockPath(home, instance))
-        if (fd === undefined) return fd
-        ftruncateSync(fd, 0)
-        writeSync(fd, origin.kind === 'release' ? origin.commit : 'worktree', 0)
-        return fd
-      },
+      try: () => lockAndRecordRelease(home, instance, origin),
       catch: (e) => failure('config', e),
     })
     if (hostLock === undefined)
       yield* failure('lock', `another host holds the lock of instance ${instance}`)
     // host.lock を取ってから見るので、更新はこの Host を見落とさない。
     const updating = yield* Effect.try({
-      try: () => {
-        const fd = tryLock(updateLockPath(home), 'shared')
-        if (fd !== undefined) release(fd)
-        return fd === undefined
-      },
+      try: () => isUpdating(home),
       catch: (e) => failure('config', e),
     })
     if (updating)

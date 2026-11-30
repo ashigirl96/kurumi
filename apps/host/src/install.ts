@@ -21,8 +21,9 @@ import {
 import { UserError } from './credentials/values.ts'
 import { exitCodes } from './exit-codes.ts'
 import { type Origin, type Places, isUnrecorded, openHome } from './home.ts'
+import { isRunning } from './host-lock.ts'
 import { prepareImage } from './image.ts'
-import { isRunning, migrateInstance } from './instances.ts'
+import { migrateInstance } from './instances.ts'
 import {
   bootoutAgent,
   bootstrapAgent,
