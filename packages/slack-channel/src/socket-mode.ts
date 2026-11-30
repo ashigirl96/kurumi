@@ -12,6 +12,8 @@ export type SlackLog = {
 export type SocketModeOptions = {
   readonly appToken: string
   readonly userId: string
+  /** この app が属する Agent。受信はこの Agent の受信になる */
+  readonly agent: string
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
   readonly log: (entry: SlackLog) => void
@@ -65,7 +67,11 @@ const unescapeEntities = (text: string) =>
   text.replace(/&(lt|gt|amp);/g, (_, name: string) => ({ lt: '<', gt: '>', amp: '&' })[name] ?? '')
 
 /** 送り主の確認と変換だけをする。ack と receive は呼ばない。 */
-export const toInbound = (envelope: Envelope, userId: string, now = new Date()): Handled => {
+export const toInbound = (
+  envelope: Envelope,
+  { userId, agent }: Pick<SocketModeOptions, 'userId' | 'agent'>,
+  now = new Date(),
+): Handled => {
   if (envelope.type === 'slash_commands') {
     const slash = SlashPayload.safeParse(envelope.payload)
     if (!slash.success || !commands.has(slash.data.command)) return ignore('unsupported command')
@@ -75,6 +81,7 @@ export const toInbound = (envelope: Envelope, userId: string, now = new Date()):
       input: {
         channel: slackChannelName,
         conversation: slash.data.channel_id,
+        agent,
         platformMessageId: slash.data.trigger_id,
         sender: slash.data.user_id,
         body: slash.data.command,
@@ -94,6 +101,7 @@ export const toInbound = (envelope: Envelope, userId: string, now = new Date()):
     input: {
       channel: slackChannelName,
       conversation: channel,
+      agent,
       platformMessageId: ts,
       sender: user,
       body: unescapeEntities(text),
@@ -116,7 +124,7 @@ export const connectSocketMode = (
         if (ws.readyState === WebSocket.OPEN)
           ws.send(JSON.stringify({ envelope_id: envelope.envelope_id, payload }))
       }
-      const handled = toInbound(envelope, options.userId)
+      const handled = toInbound(envelope, options)
       if (handled.kind === 'ignore') {
         options.log({ event: 'ignored', detail: handled.reason })
         ack()

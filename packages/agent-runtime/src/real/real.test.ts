@@ -27,11 +27,11 @@ import {
   allSessions,
   allToolCalls,
   allTurns,
-  inbound,
+  inbound as fakeInbound,
   pathsOf,
   run,
 } from '../testing/harness.ts'
-import { type RealStack, startRealStack } from './stack.ts'
+import { type RealStack, realAgent, startRealStack } from './stack.ts'
 import {
   agentContainers,
   agentNetworks,
@@ -49,6 +49,10 @@ import {
   toolUseNames,
   until,
 } from './support.ts'
+
+// ゲートウェイは realAgent にだけ資格情報を差し込むので、受信もその Agent で受ける。
+const inbound: typeof fakeInbound = (body, overrides) =>
+  fakeInbound(body, { agent: realAgent, ...overrides })
 
 const turnTimeout = 300_000
 const sandboxRepo = 'ashigirl96/kurumi-sandbox'
@@ -209,9 +213,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       while ((await agentContainers()).length > 0 && Date.now() < deadline) await Bun.sleep(250)
       outcome.gone = (await agentContainers()).length === 0
       await Bun.sleep(3_000)
-      const workspaces = [
-        ...new Bun.Glob('workspaces/**/work').scanSync({ cwd: dataDir, onlyFiles: false }),
-      ]
+      const workspaces = [...new Bun.Glob('work').scanSync({ cwd: dataDir, onlyFiles: false })]
       outcome.workspaces = workspaces.length
       outcome.sideEffect = workspaces.some((dir) =>
         existsSync(join(dataDir, dir, 'sideeffect.txt')),

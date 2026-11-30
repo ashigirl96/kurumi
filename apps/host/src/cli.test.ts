@@ -58,7 +58,8 @@ describe('instance create', () => {
     ])
     await h.run(['slack', 'connect', 'prod', '--app', 'slack-app', '--user', 'U1'])
     writeFileSync(join(instance('prod'), 'agents/kurumi/instructions.md'), 'be nice')
-    mkdirSync(join(instance('prod'), 'agents/kurumi/workspaces/c1'), { recursive: true })
+    mkdirSync(join(instance('prod'), 'agents/kurumi/work/repo'), { recursive: true })
+    mkdirSync(join(instance('prod'), 'agents/kurumi/home'), { recursive: true })
     mkdirSync(join(instance('prod'), 'agents/kurumi/sessions/s1'), { recursive: true })
 
     expect((await create('dev', '--from', 'prod')).code).toBe(0)
@@ -71,7 +72,8 @@ describe('instance create', () => {
     expect(readFileSync(join(instance('dev'), 'agents/kurumi/instructions.md'), 'utf8')).toBe(
       'be nice',
     )
-    expect(existsSync(join(instance('dev'), 'agents/kurumi/workspaces'))).toBe(false)
+    expect(existsSync(join(instance('dev'), 'agents/kurumi/work'))).toBe(false)
+    expect(existsSync(join(instance('dev'), 'agents/kurumi/home'))).toBe(false)
     expect(existsSync(join(instance('dev'), 'agents/kurumi/sessions'))).toBe(false)
   })
 

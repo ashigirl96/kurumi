@@ -5,7 +5,7 @@ import { Effect, Layer } from 'effect'
 import { Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
 import { testDbLayer } from '../testing/db.ts'
-import { startRealStack } from './stack.ts'
+import { realAgent, startRealStack } from './stack.ts'
 import { killRelayName, realLabel } from './support.ts'
 
 const dataDir = process.argv[2]
@@ -19,7 +19,6 @@ const stack = await startRealStack({
 
 const runtime = Runtime.layer({
   agentDir: dataDir,
-  agent: 'real-checks',
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { chat: () => Effect.void },
   credentialGateway: stack.gateway,
@@ -37,6 +36,7 @@ await Effect.runPromise(
     yield* receive({
       channel: 'chat',
       conversation: 'c1',
+      agent: realAgent,
       platformMessageId: 'm1',
       sender: 'user',
       body: 'Run exactly one Bash command: `echo ran > /work/sideeffect.txt`. Then reply DONE.',

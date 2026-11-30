@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative as relativePath } from 'node:path'
 
@@ -166,6 +174,18 @@ describe('Runtime', () => {
     expect(h.sandbox.spawns).toHaveLength(1)
     expect(h.sandbox.alive()).toBe(0)
   })
+  test('ターンの登録に Session の Agent が入り、ゲートウェイはその Agent の資格情報を選べる', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('やあ'))
+        yield* eventually('turn completed', turnsEnded(1))
+      }),
+    )
+    expect(h.gateway.registered.map((g) => g.agent)).toEqual(['test-agent'])
+  })
   test('同じ platform_message_id の 2 度目は duplicate で、ターンに渡る受信は 1 つ', async () => {
     const h = harness(() => say('一度だけ'))
     await run(
@@ -209,6 +229,107 @@ describe('Runtime', () => {
       }),
     )
     expect(h.sandbox.spawns).toHaveLength(0)
+  })
+
+  describe('同じ会話の 2 つの Agent', () => {
+    test('それぞれの Session を持ち、自分の Session の文脈で再開する', async () => {
+      const h = harness(() => say('はい'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('a への 1 つ目', { agent: 'a' }))
+          yield* eventually('a turn', turnsEnded(1))
+          yield* runtime.receive(inbound('b への 1 つ目', { agent: 'b' }))
+          yield* eventually('b turn', turnsEnded(2))
+          yield* runtime.receive(inbound('a への 2 つ目', { agent: 'a' }))
+          yield* eventually('a again', turnsEnded(3))
+
+          const sessions = yield* allSessions
+          expect(sessions.map((s) => `${s.agent} ${s.status}`).toSorted()).toEqual([
+            'a active',
+            'b active',
+          ])
+          const a = sessions.find((s) => s.agent === 'a')!
+          expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, true])
+          expect(h.sandbox.spawns[2]?.args).toContain(`--resume=${a.claudeSessionId}`)
+        }),
+      )
+      expect(h.gateway.registered.map((g) => g.agent)).toEqual(['a', 'b', 'a'])
+    })
+
+    test('ターンは並べて動き、受信は受け取った Agent のターンにだけ渡る', async () => {
+      const h = harness(() => parked())
+      const saw = (n: number, body: string) => JSON.stringify(h.sandbox.received(n)).includes(body)
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('a への依頼', { agent: 'a' }))
+          yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+          yield* runtime.receive(inbound('b への依頼', { agent: 'b' }))
+          yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+          expect(h.sandbox.alive()).toBe(2)
+
+          yield* runtime.receive(inbound('a への追加', { agent: 'a' }))
+          yield* eventually(
+            'pushed to a',
+            Effect.sync(() => saw(0, 'a への追加')),
+          )
+          h.sandbox.gate(0).release('hold')
+          h.sandbox.gate(1).release('hold')
+          yield* eventually('both completed', turnsEnded(2))
+        }),
+      )
+      expect(h.sandbox.spawns).toHaveLength(2)
+      expect([saw(0, 'b への依頼'), saw(1, 'a への依頼'), saw(1, 'a への追加')]).toEqual([
+        false,
+        false,
+        false,
+      ])
+      expect(saw(1, 'b への依頼')).toBe(true)
+    })
+
+    test('/stop と /new は、その Agent の Session とターンにだけ効く', async () => {
+      const h = harness(() => parked())
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('a への依頼', { agent: 'a' }))
+          yield* runtime.receive(inbound('b への依頼', { agent: 'b' }))
+          yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+          yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+          const bTurn = [0, 1].find((n) =>
+            JSON.stringify(h.sandbox.received(n)).includes('b への'),
+          )!
+
+          expect(yield* runtime.receive(inbound('/stop', { agent: 'a' }))).toBe('stop')
+          yield* eventually(
+            'a interrupted',
+            Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'interrupted')),
+          )
+          expect(yield* runtime.receive(inbound('/new', { agent: 'a' }))).toBe('new-session')
+          yield* Effect.sleep('200 millis')
+          expect((yield* allTurns).map((t) => t.state).toSorted()).toEqual([
+            'interrupted',
+            'running',
+          ])
+          const sessions = yield* allSessions
+          expect(sessions.map((s) => `${s.agent} ${s.status}`).toSorted()).toEqual([
+            'a active',
+            'a ended',
+            'b active',
+          ])
+
+          h.sandbox.gate(bTurn).release('hold')
+          yield* eventually(
+            'b completed',
+            Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'completed')),
+          )
+        }),
+      )
+    })
   })
   describe('同時実行', () => {
     test('1 つのセッションで同時に動くターンは 1 つで、閉じ始めたターンの後に届いた受信は次のターンで回る', async () => {
@@ -535,30 +656,32 @@ describe('Runtime', () => {
   })
 
   describe('作業場所と HOME', () => {
-    test('作業場所と HOME は会話ごとに決まり、同じ会話のターンでは同じで、別の会話では別', async () => {
-      const h = harness(() => say('答え'))
+    test('別の会話のターンも同じ作業場所と HOME をマウントし、ある会話で書いたファイルを別の会話のターンが読める', async () => {
+      const h = harness((n) =>
+        n === 0 ? { first: { steps: [write('Write', 'shared.txt'), doneStep] } } : say('読んだ'),
+      )
+      let seenByOther = false
       await run(
         h,
         Effect.gen(function* () {
           const runtime = yield* Runtime
-          yield* runtime.receive(inbound('一つ目'))
+          yield* runtime.receive(inbound('書いて'))
           yield* eventually('first completed', turnsEnded(1))
-          yield* runtime.receive(inbound('二つ目'))
-          yield* eventually('second completed', turnsEnded(2))
-          yield* runtime.receive(inbound('別の会話', { conversation: 'c2' }))
-          yield* eventually('third completed', turnsEnded(3))
+          yield* runtime.receive(inbound('読んで', { conversation: 'c2' }))
+          yield* eventually('other completed', turnsEnded(2))
+          seenByOther = existsSync(join(h.sandbox.spawns[1]!.turn.workspaceDir, 'shared.txt'))
         }),
       )
-      const [first, second, other] = h.sandbox.spawns.map((s) => s.turn)
-      expect(relative(h, first!.workspaceDir)).toBe('workspaces/chat/c1/work')
-      expect(relative(h, first!.homeDir)).toBe('workspaces/chat/c1/home')
-      expect(second?.workspaceDir).toBe(first!.workspaceDir)
-      expect(second?.homeDir).toBe(first!.homeDir)
-      expect(other?.workspaceDir).toBe(join(h.config.agentDir, 'workspaces/chat/c2/work'))
-      expect(other?.homeDir).not.toBe(first!.homeDir)
+      const [first, other] = h.sandbox.spawns.map((s) => s.turn)
+      expect(relative(h, first!.workspaceDir)).toBe('work')
+      expect(relative(h, first!.homeDir)).toBe('home')
+      expect(other?.workspaceDir).toBe(first!.workspaceDir)
+      expect(other?.homeDir).toBe(first!.homeDir)
+      expect(other?.configDir).not.toBe(first!.configDir)
+      expect(seenByOther).toBe(true)
     })
 
-    test('Session ごとに持つのは cfg だけで、会話の名前の / や .. は作業場所の外に出ない', async () => {
+    test('Session ごとに持つのは cfg だけ', async () => {
       const h = harness(() => say('答え'))
       await run(
         h,
@@ -569,11 +692,60 @@ describe('Runtime', () => {
         }),
       )
       const { turn } = h.sandbox.spawns[0]!
-      expect(relative(h, turn.workspaceDir)).toBe('workspaces/chat/%2E%2E%2Fa%2Fb/work')
+      expect(relative(h, turn.workspaceDir)).toBe('work')
       expect(relative(h, turn.configDir)).toMatch(/^sessions\/[^/]+\/cfg$/)
     })
 
-    test('空の会話の id は欠陥として落ち、作業場所を作らない', async () => {
+    test('起動すると、会話ごとだった作業場所と HOME を Agent の作業場所と HOME の下へ失わずに移す', async () => {
+      const h = harness(() => say('答え'))
+      const old = (conversation: string, kind: string) =>
+        join(h.config.agentDir, 'workspaces', 'slack', conversation, kind)
+      for (const conversation of ['D1', 'C%2E2']) {
+        mkdirSync(join(old(conversation, 'work'), 'repo'), { recursive: true })
+        writeFileSync(join(old(conversation, 'work'), 'repo', 'note.txt'), conversation)
+        mkdirSync(old(conversation, 'home'), { recursive: true })
+        writeFileSync(join(old(conversation, 'home'), '.profile'), conversation)
+      }
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('やあ'))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      const { turn } = h.sandbox.spawns[0]!
+      for (const conversation of ['D1', 'C%2E2']) {
+        const moved = join('conversations', 'slack', conversation)
+        expect(readFileSync(join(turn.workspaceDir, moved, 'repo', 'note.txt'), 'utf8')).toBe(
+          conversation,
+        )
+        expect(readFileSync(join(turn.homeDir, moved, '.profile'), 'utf8')).toBe(conversation)
+      }
+      expect(existsSync(join(h.config.agentDir, 'workspaces'))).toBe(false)
+    })
+
+    test('移す先が既にあれば、会話ごとの作業場所を消さずに残す', async () => {
+      const h = harness(() => say('答え'))
+      const old = join(h.config.agentDir, 'workspaces', 'slack', 'D1', 'work')
+      mkdirSync(old, { recursive: true })
+      writeFileSync(join(old, 'note.txt'), '古い')
+      const taken = join(h.config.agentDir, 'work', 'conversations', 'slack', 'D1')
+      mkdirSync(taken, { recursive: true })
+      writeFileSync(join(taken, 'note.txt'), '先客')
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('やあ'))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      expect(readFileSync(join(old, 'note.txt'), 'utf8')).toBe('古い')
+      expect(readFileSync(join(taken, 'note.txt'), 'utf8')).toBe('先客')
+    })
+
+    test('空の会話の id は欠陥として落ち、Session を作らない', async () => {
       const h = harness(() => say('答え'))
       const exit = await run(
         h,
@@ -583,7 +755,7 @@ describe('Runtime', () => {
         }),
       )
       expect(Exit.isFailure(exit)).toBe(true)
-      expect(existsSync(join(h.config.agentDir, 'workspaces'))).toBe(false)
+      expect(existsSync(join(h.config.agentDir, 'sessions'))).toBe(false)
     })
   })
 

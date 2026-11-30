@@ -32,7 +32,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
   Effect.runPromise(effect.pipe(Effect.provide(testDbLayer)))
 
 describe('sessions の active 一意制約', () => {
-  test('同じ channel と conversation に active を 2 つ入れると失敗する', async () => {
+  test('同じ channel と conversation と Agent に active を 2 つ入れると失敗する', async () => {
     const failure = await run(
       Effect.flip(insertAll(session('s1', 'slack'), session('s2', 'slack'))),
     )
@@ -46,36 +46,82 @@ describe('sessions の active 一意制約', () => {
   test('channel が違えば同じ conversation に active を入れられる', async () => {
     await run(insertAll(session('s1', 'slack'), session('s2', 'discord')))
   })
+
+  test('Agent が違えば同じ会話に active を入れられる', async () => {
+    await run(insertAll(session('s1', 'slack'), { ...session('s2', 'slack'), agent: 'b' }))
+  })
 })
+
+// 名前が `name` より前のマイグレーションだけを当てた DB で `body` を流し、残りを当てた後の値を返す。
+const migratedFrom = <A>(
+  name: string,
+  before: Effect.Effect<void, unknown, SqlClient.SqlClient>,
+  after: Effect.Effect<A, unknown, SqlClient.SqlClient>,
+) => {
+  const folder = mkdtempSync(join(tmpdir(), 'kurumi-migrations-'))
+  for (const applied of readdirSync(agentRuntimeMigrations.migrationsFolder).filter(
+    (n) => n < name,
+  ))
+    cpSync(join(agentRuntimeMigrations.migrationsFolder, applied), join(folder, applied), {
+      recursive: true,
+    })
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const db = yield* Drizzle.makeWithDefaults()
+      yield* migrate(db, { ...agentRuntimeMigrations, migrationsFolder: folder })
+      yield* before
+      yield* migrate(db, agentRuntimeMigrations)
+      return yield* after
+    }).pipe(Effect.provide(SqliteClient.layer({ filename: ':memory:' }))),
+  ).finally(() => rmSync(folder, { recursive: true, force: true }))
+}
 
 describe('sessions の path 列を消す migration', () => {
   test('path 列を持つ既存の行を残したまま当たり、列が無くなる', async () => {
-    const all = readdirSync(agentRuntimeMigrations.migrationsFolder).toSorted()
-    const before = mkdtempSync(join(tmpdir(), 'kurumi-migrations-'))
-    for (const name of all.slice(0, -1)) {
-      cpSync(join(agentRuntimeMigrations.migrationsFolder, name), join(before, name), {
-        recursive: true,
-      })
-    }
-    try {
-      const columns = await Effect.runPromise(
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient
-          const db = yield* Drizzle.makeWithDefaults()
-          yield* migrate(db, { ...agentRuntimeMigrations, migrationsFolder: before })
-          yield* sql`INSERT INTO sessions (id, channel, conversation, agent, config_dir, workspace_dir, home_dir, status) VALUES ('s1', 'slack', 'c1', 'a', '/cfg', '/work', '/home', 'active')`
-          yield* migrate(db, agentRuntimeMigrations)
-          const kept = yield* sql<{ id: string }>`SELECT id FROM sessions`
-          const info = yield* sql<{ name: string }>`PRAGMA table_info(sessions)`
-          expect(kept.map((r) => r.id)).toEqual(['s1'])
-          return info.map((c) => c.name)
-        }).pipe(Effect.provide(SqliteClient.layer({ filename: ':memory:' }))),
-      )
-      expect(columns).not.toContain('config_dir')
-      expect(columns).not.toContain('workspace_dir')
-      expect(columns).not.toContain('home_dir')
-    } finally {
-      rmSync(before, { recursive: true, force: true })
-    }
+    const { kept, columns } = await migratedFrom(
+      '20261129110248',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO sessions (id, channel, conversation, agent, config_dir, workspace_dir, home_dir, status) VALUES ('s1', 'slack', 'c1', 'a', '/cfg', '/work', '/home', 'active')`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const ids = yield* sql<{ id: string }>`SELECT id FROM sessions`
+        const info = yield* sql<{ name: string }>`PRAGMA table_info(sessions)`
+        return { kept: ids.map((r) => r.id), columns: info.map((c) => c.name) }
+      }),
+    )
+    expect(kept).toEqual(['s1'])
+    expect(columns).not.toContain('config_dir')
+    expect(columns).not.toContain('workspace_dir')
+    expect(columns).not.toContain('home_dir')
+  })
+})
+
+describe('Agent をキーに含める migration', () => {
+  test('既存の受信は同じ会話の Session の Agent を持ち、別の Agent は同じメッセージの受信と Session を並べて持てる', async () => {
+    const rows = await migratedFrom(
+      '20261130103408',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s1', 'slack', 'D1', 'mine', 'active')`
+        yield* sql`INSERT INTO inbound_messages (channel, conversation, platform_message_id, sender, body, received_at) VALUES ('slack', 'D1', 'm1', 'u', '待っている', 0)`
+        yield* sql`INSERT INTO inbound_messages (channel, conversation, platform_message_id, sender, body, received_at, outcome) VALUES ('slack', 'C9', 't1', 'u', '/stop', 0, 'answered')`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s2', 'slack', 'D1', 'work', 'active')`
+        yield* sql`INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, body, received_at) VALUES ('slack', 'D1', 'work', 'm1', 'u', '同じメッセージ', 0)`
+        return yield* sql<{
+          platform_message_id: string
+          agent: string
+        }>`SELECT platform_message_id, agent FROM inbound_messages ORDER BY id`
+      }),
+    )
+    expect(rows.map((r) => [r.platform_message_id, r.agent])).toEqual([
+      ['m1', 'mine'],
+      ['t1', 'mine'],
+      ['m1', 'work'],
+    ])
   })
 })

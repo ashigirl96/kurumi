@@ -27,6 +27,7 @@ import { transcriptHolds } from './transcript.ts'
 
 export type TurnGrant = {
   readonly token: string
+  readonly agent: string
   readonly channel: string
   readonly conversation: string
   readonly sessionId: string
@@ -339,6 +340,7 @@ const prepare = (
     const previous = yield* findPreviousInterruption(session.id, turnId)
     yield* deps.credentialGateway.register({
       token,
+      agent: session.agent,
       channel: session.channel,
       conversation: session.conversation,
       sessionId: session.id,

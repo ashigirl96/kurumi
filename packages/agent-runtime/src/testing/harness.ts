@@ -63,7 +63,6 @@ export const harness = (
     Effect.sync(() => void gateway.order.push('dispose')).pipe(Effect.andThen(baseDispose(turn)))
   const config: RuntimeConfig = {
     agentDir: mkdtempSync(join(tmpdir(), 'kurumi-runtime-')),
-    agent: 'test-agent',
     sandbox,
     channels: {
       chat:
@@ -99,6 +98,7 @@ let sequence = 0
 export const inbound = (body: string, overrides: Partial<InboundInput> = {}): InboundInput => ({
   channel: 'chat',
   conversation: 'c1',
+  agent: 'test-agent',
   platformMessageId: `m${++sequence}`,
   sender: 'user',
   body,

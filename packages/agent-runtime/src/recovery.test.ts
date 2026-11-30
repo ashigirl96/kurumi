@@ -424,6 +424,7 @@ describe('resume の照合と /new', () => {
         expect([before?.status, after?.status]).toEqual(['ended', 'active'])
         expect(pathsOf(h, after!).workspaceDir).toBe(pathsOf(h, before!).workspaceDir)
         expect(pathsOf(h, after!).homeDir).toBe(pathsOf(h, before!).homeDir)
+        expect(pathsOf(h, after!).configDir).not.toBe(pathsOf(h, before!).configDir)
         expect(after?.id).not.toBe(before!.id)
         expect((yield* allTurns).map((t) => t.sessionId)).toEqual([before!.id, after!.id])
       }),
@@ -431,6 +432,7 @@ describe('resume の照合と /new', () => {
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
     expect(h.sandbox.spawns[1]?.turn.workspaceDir).toBe(h.sandbox.spawns[0]!.turn.workspaceDir)
     expect(h.sandbox.spawns[1]?.turn.homeDir).toBe(h.sandbox.spawns[0]!.turn.homeDir)
+    expect(h.sandbox.spawns[1]?.turn.configDir).not.toBe(h.sandbox.spawns[0]!.turn.configDir)
   })
 
   test('/new は動いているターンを止め、古いターンが閉じるまで新しいターンを始めず、待っていた受信に新しい Session が答える', async () => {
@@ -499,11 +501,7 @@ describe('起動時の復旧', () => {
   test('2 度流しても同じ状態になり、running のターンは interrupted、sending は配達し直され、未割り当ての受信は処理される', async () => {
     const h = harness(() => say('復旧後の答え'))
     const seed = Effect.gen(function* () {
-      const dirs = sessionPaths(h.config.agentDir, {
-        id: 's1',
-        channel: 'chat',
-        conversation: 'c1',
-      })
+      const dirs = sessionPaths(h.config.agentDir, { id: 's1' })
       mkdirSync(dirs.configDir, { recursive: true })
       mkdirSync(dirs.workspaceDir, { recursive: true })
       mkdirSync(dirs.homeDir, { recursive: true })

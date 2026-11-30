@@ -50,7 +50,9 @@ const program = Effect.gen(function* () {
   const gateway = yield* startCredentialGateway({
     port: 0,
     ca,
-    credentials: { anthropic: values.modelToken, github: values.githubPat },
+    credentials: new Map([
+      [settings.agent, { model: values.modelToken, github: values.githubPat }],
+    ]),
     log: logLine,
   })
   const user = `${process.getuid!()}:${process.getgid!()}`
@@ -69,7 +71,6 @@ const program = Effect.gen(function* () {
 
   const runtimeLayer = Runtime.layer({
     agentDir: agentDir(home.path, instance, settings.agent),
-    agent: settings.agent,
     instructions: settings.instructions,
     model: settings.model,
     sandbox: dockerSandbox({
@@ -93,6 +94,7 @@ const program = Effect.gen(function* () {
       appToken: values.slack.appToken,
       apiBase: slackApiBase,
       userId: settings.slackUserId,
+      agent: settings.agent,
       receive: runtime.receive,
       log: logLine,
     })

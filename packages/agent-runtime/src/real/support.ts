@@ -12,7 +12,7 @@ import { z } from 'zod'
 import type { Sandbox } from '../sandbox.ts'
 import { dockerClientEnv, dockerRunArgs, dockerSandbox } from '../sandbox.ts'
 import { harness } from '../testing/harness.ts'
-import type { RealStack } from './stack.ts'
+import { type RealStack, realAgent } from './stack.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -170,7 +170,7 @@ export const askDirectly = async (
   try {
     await Effect.runPromise(
       stack.gateway
-        .register({ token: turn.token, turnId: 0 })
+        .register({ token: turn.token, turnId: 0, agent: realAgent })
         .pipe(Effect.andThen(sandbox.createNetwork(turn))),
     )
     q = query({
@@ -213,7 +213,7 @@ export const runInContainer = async (
   try {
     await Effect.runPromise(
       stack.gateway
-        .register({ token: turn.token, turnId: 0 })
+        .register({ token: turn.token, turnId: 0, agent: realAgent })
         .pipe(Effect.andThen(sandbox.createNetwork(turn))),
     )
     const child = Bun.spawn(
