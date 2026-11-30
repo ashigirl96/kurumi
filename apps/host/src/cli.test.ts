@@ -309,6 +309,19 @@ describe.skipIf(!lockSupported)('update lock', () => {
     expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
   })
 
+  test('a host lock held before its release is written refuses write commands of a release', async () => {
+    h.cleanup()
+    h = harness('release')
+    await create('dev')
+    const fd = tryLock(join(instance('dev'), 'host.lock'))!
+    const elsewhere = { origin: { ...h.origin, commit: 'b'.repeat(40) } }
+    const refused = await h.run(['agent', 'set', 'dev', '--model', 'opus'], [], elsewhere)
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('runs release not recorded yet')
+    release(fd)
+    expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'], [], elsewhere)).code).toBe(0)
+  })
+
   test('the lock cannot be taken exclusively while a write command runs, and can afterwards', async () => {
     await create('dev')
     let reading!: () => void
