@@ -1,4 +1,5 @@
 import {
+  type AnyColumn,
   and,
   asc,
   count,
@@ -70,38 +71,39 @@ export type NewInboundMessage = Pick<
   | 'receivedAt'
 >
 
-/** Session と受信を分ける単位。同じ会話でも Agent が違えば別の Session で、受信は受け取った Agent にだけ渡る。 */
-export type ConversationKey = {
+/** 同じ会話でも Agent が違えば別の Session で、受信は受け取った Agent にだけ渡る */
+export type AgentConversation = {
   readonly channel: string
   readonly conversation: string
   readonly agent: string
 }
 
-const inboundOf = (key: ConversationKey) =>
+type AgentConversationColumns = { readonly [K in keyof AgentConversation]: AnyColumn }
+
+const sameAgentConversation = (
+  columns: AgentConversationColumns,
+  key: AgentConversation | AgentConversationColumns,
+) =>
   and(
-    eq(inboundMessages.channel, key.channel),
-    eq(inboundMessages.conversation, key.conversation),
-    eq(inboundMessages.agent, key.agent),
+    eq(columns.channel, key.channel),
+    eq(columns.conversation, key.conversation),
+    eq(columns.agent, key.agent),
   )
+
+const inboundOf = (key: AgentConversation) => sameAgentConversation(inboundMessages, key)
 
 export type Access = (typeof accessLevels)[number]
 
-const accessOf = (key: ConversationKey) =>
-  and(
-    eq(access.channel, key.channel),
-    eq(access.conversation, key.conversation),
-    eq(access.agent, key.agent),
-  )
+const accessOf = (key: AgentConversation) => sameAgentConversation(access, key)
 
-/** 行の無い組は未許可で、undefined を返す */
-export const getAccess = (key: ConversationKey) =>
+export const getAccess = (key: AgentConversation) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const [row] = yield* db.select({ level: access.level }).from(access).where(accessOf(key))
     return row?.level
   })
 
-export const setAccess = (key: ConversationKey, level: Access | undefined) =>
+export const setAccess = (key: AgentConversation, level: Access | undefined) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     if (level === undefined) {
@@ -170,7 +172,7 @@ export const assignInboundToRunningTurn = (inboundId: InboundMessageId, turnId: 
     return assigned.length === 1
   })
 
-export const interruptUnassignedInbound = (key: ConversationKey) =>
+export const interruptUnassignedInbound = (key: AgentConversation) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
@@ -187,9 +189,7 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
     .from(access)
     .where(
       and(
-        eq(access.channel, inboundMessages.channel),
-        eq(access.conversation, inboundMessages.conversation),
-        eq(access.agent, inboundMessages.agent),
+        sameAgentConversation(access, inboundMessages),
         or(
           eq(access.level, 'everyone'),
           and(eq(access.level, 'user'), eq(inboundMessages.fromUser, true)),
@@ -280,20 +280,13 @@ export type InboundRow = typeof inboundMessages.$inferSelect
 export type DbError = Effect.Error<ReturnType<typeof closeTurn>>
 export type StoreError = DbError | InboundNotAssignable
 
-export const findSession = (key: ConversationKey) =>
+export const findSession = (key: AgentConversation) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const [row] = yield* db
       .select()
       .from(sessions)
-      .where(
-        and(
-          eq(sessions.channel, key.channel),
-          eq(sessions.conversation, key.conversation),
-          eq(sessions.agent, key.agent),
-          ne(sessions.status, 'ended'),
-        ),
-      )
+      .where(and(sameAgentConversation(sessions, key), ne(sessions.status, 'ended')))
       .orderBy(asc(sessions.status))
       .limit(1)
     return row
@@ -392,14 +385,7 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
       agent: sessions.agent,
     })
     .from(sessions)
-    .innerJoin(
-      inboundMessages,
-      and(
-        eq(inboundMessages.channel, sessions.channel),
-        eq(inboundMessages.conversation, sessions.conversation),
-        eq(inboundMessages.agent, sessions.agent),
-      ),
-    )
+    .innerJoin(inboundMessages, sameAgentConversation(inboundMessages, sessions))
     .where(
       and(
         eq(sessions.status, 'active'),
@@ -409,7 +395,7 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
     )
 })
 
-export const listUnassignedInbound = (key: ConversationKey) =>
+export const listUnassignedInbound = (key: AgentConversation) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db

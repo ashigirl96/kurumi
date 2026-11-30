@@ -1,4 +1,4 @@
-import type { InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
+import { type InboundInput, type ReceiveOutcome, commandNames } from '@kurumi/agent-runtime/runtime'
 import { Duration, Effect, type Scope } from 'effect'
 import { z } from 'zod'
 
@@ -67,8 +67,6 @@ const ignore = (reason: string): Handled => ({ kind: 'ignore', reason })
 
 const sentenceSubtypes = new Set(['file_share', 'thread_broadcast'])
 
-const commands = new Set(['stop', 'new'])
-
 const outcomeReplies: Partial<Record<ReceiveOutcome, string>> = {
   stop: '停止を受け付けました。',
   'new-session': '新しい会話を始めます。',
@@ -95,7 +93,11 @@ export const toInbound = (
   if (envelope.type === 'slash_commands') {
     const slash = SlashPayload.safeParse(envelope.payload)
     const command = slash.data?.text?.trim() ?? ''
-    if (!slash.success || slash.data.command !== `/${agent}` || !commands.has(command))
+    if (
+      !slash.success ||
+      slash.data.command !== `/${agent}` ||
+      !commandNames.some((name) => name === command)
+    )
       return ignore('unsupported command')
     const { user_id, user_name, channel_id, channel_name } = slash.data
     return {

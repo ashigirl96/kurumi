@@ -17,7 +17,7 @@ import { conversationKinds } from './schema.ts'
 import {
   type Access,
   AgentRuntimeDb,
-  type ConversationKey,
+  type AgentConversation,
   type SessionRow,
   type DbError,
   findSession,
@@ -110,26 +110,29 @@ const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const lostPendingNotice =
   '会話の記録を読めないため、今は答えられません。/new で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
 
+export const commandNames = ['stop', 'new'] as const
+
+const commandOf = (body: string) => commandNames.find((name) => body.trim() === `/${name}`)
+
 type Admission = 'run' | 'command' | 'ignored' | 'not-allowed'
 
 const admission = (message: InboundInput, access: Access | undefined): Admission => {
   if (message.conversationKind === 'channel' && !message.mentioned) return 'ignored'
-  const command = message.body.trim()
-  if (command === '/stop' || command === '/new') return message.fromUser ? 'command' : 'ignored'
+  if (commandOf(message.body)) return message.fromUser ? 'command' : 'ignored'
   const level = message.conversationKind === 'dm' ? 'user' : access
   if (level === 'everyone' || (level === 'user' && message.fromUser)) return 'run'
   return level === undefined && message.fromUser ? 'not-allowed' : 'ignored'
 }
 
-const keyOf = (target: ConversationKey) =>
+const keyOf = (target: AgentConversation) =>
   JSON.stringify([target.channel, target.conversation, target.agent])
 
-type SessionTarget = ConversationKey & { readonly id: string }
+type SessionTarget = AgentConversation & { readonly id: string }
 
-const newSessionRow = ({ channel, conversation, agent }: ConversationKey) =>
+const newSessionRow = ({ channel, conversation, agent }: AgentConversation) =>
   Effect.gen(function* () {
     if (channel === '' || conversation === '' || agent === '')
-      yield* Effect.die(new Error('empty conversation key'))
+      yield* Effect.die(new Error('empty agent conversation'))
     return { id: crypto.randomUUID(), channel, conversation, agent, status: 'active' } as const
   })
 
@@ -220,7 +223,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.asVoid,
       )
 
-    const ensureSession = (key: ConversationKey) =>
+    const ensureSession = (key: AgentConversation) =>
       Effect.gen(function* () {
         const agent = config.agents[key.agent]
         if (!agent) return yield* Effect.die(new Error(`no agent named ${key.agent}`))
@@ -243,7 +246,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       const control = activeTurns.get(key)
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
     }
-    const stopActiveTurn = (target: ConversationKey) => stopTurnOf(keyOf(target))
+    const stopActiveTurn = (target: AgentConversation) => stopTurnOf(keyOf(target))
 
     const watch = accessWatch()
     const enforceAccess = Effect.gen(function* () {
@@ -293,7 +296,9 @@ const makeRuntime = (config: RuntimeConfig) =>
             answeredAt: new Date(),
           })
           if (!fresh) return 'duplicate' as const
-          return message.body.trim() === '/stop' ? yield* stop(message) : yield* newSession(message)
+          return commandOf(message.body) === 'stop'
+            ? yield* stop(message)
+            : yield* newSession(message)
         }
         const session = yield* ensureSession(message)
         const stored = yield* storeInbound(message)

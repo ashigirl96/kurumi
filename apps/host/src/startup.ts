@@ -2,6 +2,7 @@ import { existsSync, ftruncateSync, mkdirSync, writeSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
+import type { CredentialPurpose } from '@kurumi/instance/schema'
 import { getSlackUser, listAgentCredentials, listAgents } from '@kurumi/instance/store'
 import { Effect } from 'effect'
 
@@ -56,7 +57,7 @@ const readRows = (path: string) =>
   }).pipe(Effect.provide(dbLayer(path, 'check')))
 
 const settingsOf = (rows: SettingsRows, hasConfig: (agent: string) => boolean): HostSettings => {
-  const assigned = (agent: string, purpose: 'model' | 'github' | 'slack') =>
+  const assigned = (agent: string, purpose: CredentialPurpose) =>
     rows.assignments.find((a) => a.agent === agent && a.purpose === purpose)?.credentialId
   const running = rows.agents.filter((a) => assigned(a.name, 'slack') !== undefined)
   if (running.length === 0)
@@ -66,7 +67,7 @@ const settingsOf = (rows: SettingsRows, hasConfig: (agent: string) => boolean): 
   const agents = running.map(({ name, model, gitName, gitEmail }) => {
     if (!gitName || !gitEmail)
       throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
-    const required = (purpose: 'model' | 'github' | 'slack') => {
+    const required = (purpose: CredentialPurpose) => {
       const id = assigned(name, purpose)
       if (id === undefined) throw new Error(`agent ${name} has no ${purpose} credential`)
       return id
