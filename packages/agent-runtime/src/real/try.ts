@@ -11,7 +11,7 @@ import { SqlClient } from 'effect/sql'
 import { type ApprovalRequest, type OutboundToDeliver, Runtime } from '../runtime.ts'
 import { agentImageTag, dockerSandbox } from '../sandbox.ts'
 import { sqliteDbLayer } from '../testing/db.ts'
-import { startRealStack } from './stack.ts'
+import { realAgent, startRealStack } from './stack.ts'
 
 const usage = `usage: CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> [GITHUB_REAL_PAT=<PAT>] bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]`
 
@@ -145,7 +145,7 @@ const program = Effect.gen(function* () {
 
 const config = {
   agentDir: join(stateDir, 'data'),
-  agent: 'try',
+  agent: realAgent,
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { [channel]: deliver },
   credentialGateway: stack.gateway,

@@ -112,6 +112,7 @@ export const realHarness = (stack: RealStack) => {
   const { sandbox, lines } = tappedSandbox(dockerSandbox(stack.dockerConfig))
   return {
     ...harness(() => ({ first: { steps: [] } }), {
+      agent: realAgent,
       sandbox,
       model: 'haiku',
       credentialGateway: stack.gateway,

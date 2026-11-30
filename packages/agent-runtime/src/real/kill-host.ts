@@ -5,7 +5,7 @@ import { Effect, Layer } from 'effect'
 import { Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
 import { testDbLayer } from '../testing/db.ts'
-import { startRealStack } from './stack.ts'
+import { realAgent, startRealStack } from './stack.ts'
 import { killRelayName, realLabel } from './support.ts'
 
 const dataDir = process.argv[2]
@@ -19,7 +19,7 @@ const stack = await startRealStack({
 
 const runtime = Runtime.layer({
   agentDir: dataDir,
-  agent: 'real-checks',
+  agent: realAgent,
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { chat: () => Effect.void },
   credentialGateway: stack.gateway,
