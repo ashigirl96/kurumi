@@ -42,10 +42,9 @@ const program = Effect.gen(function* () {
     keychain: bunKeychain,
   })
   const names = dockerNames(home.id, instance)
-  const caDir = join(dir, 'ca')
-  yield* preflight(caDir, image)
+  yield* preflight(image)
 
-  const ca = yield* ensureCa(caDir).pipe(Effect.mapError((e) => failure('ca', e.cause)))
+  const ca = yield* ensureCa(join(dir, 'ca')).pipe(Effect.mapError((e) => failure('ca', e.cause)))
   // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
   const gateway = yield* startCredentialGateway({
     port: 0,

@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
-import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { Effect } from 'effect'
 
 import { failure } from './exit-codes.ts'
@@ -14,19 +13,8 @@ const docker = (check: 'docker' | 'image', args: string[]) =>
     catch: (e) => failure(check, e),
   }).pipe(Effect.asVoid)
 
-export const checkDocker = docker('docker', ['version'])
-
-export const checkImage = (image: string) => docker('image', ['image', 'inspect', image])
-
-export const checkCa = (dir: string) =>
-  ensureCa(dir).pipe(
-    Effect.asVoid,
-    Effect.mapError((e) => failure('ca', e.cause)),
-  )
-
-export const preflight = (caDir: string, image: string) =>
+export const preflight = (image: string) =>
   Effect.gen(function* () {
-    yield* checkDocker
-    yield* checkImage(image)
-    yield* checkCa(caDir)
+    yield* docker('docker', ['version'])
+    yield* docker('image', ['image', 'inspect', image])
   })
