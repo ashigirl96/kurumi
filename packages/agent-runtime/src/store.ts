@@ -177,14 +177,6 @@ export const recordToolCall = (call: NewToolCall) =>
     yield* db.insert(toolCalls).values({ ...call, startedAt: new Date() })
   })
 
-export const listInFlightTurns = Effect.gen(function* () {
-  const db = yield* AgentRuntimeDb
-  return yield* db
-    .select()
-    .from(turns)
-    .where(inArray(turns.state, ['running', 'closing']))
-})
-
 export const listUnfinishedTurns = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db

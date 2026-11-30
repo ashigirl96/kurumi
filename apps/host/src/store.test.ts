@@ -4,7 +4,6 @@ import { InboundMessageId, TurnId, inboundMessages, turns } from '@kurumi/agent-
 import {
   AgentRuntimeDb,
   createTurn,
-  listInFlightTurns,
   recordToolCall,
   saveInbound,
   transitionTurn,
@@ -168,25 +167,5 @@ describe('recordToolCall', () => {
   test('a call for a turn that does not exist is refused', async () => {
     const result = await inMemory(Effect.flip(recordToolCall(call(TurnId(999)))))
     expect(result._tag).toBe('EffectDrizzleQueryError')
-  })
-})
-
-describe('listInFlightTurns', () => {
-  test('lists only running and closing turns', async () => {
-    const result = await inMemory(
-      Effect.gen(function* () {
-        const [, running, closing, completed, interrupted] = yield* Effect.all(
-          ['q', 'r', 'cl', 'co', 'i'].map((p) => newTurn(p)),
-        )
-        yield* transitionTurn(running!, 'queued', 'running')
-        yield* advance(closing!)
-        yield* advance(completed!)
-        yield* transitionTurn(completed!, 'closing', 'completed')
-        yield* transitionTurn(interrupted!, 'queued', 'interrupted')
-        const inFlight = yield* listInFlightTurns
-        return { ids: inFlight.map((t) => t.id).toSorted((a, b) => a - b), running, closing }
-      }),
-    )
-    expect(result.ids).toEqual([result.running!, result.closing!])
   })
 })
