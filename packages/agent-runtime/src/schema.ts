@@ -33,6 +33,11 @@ export const accessLevels = ['user', 'everyone'] as const
 export const conversationKinds = ['dm', 'channel'] as const
 
 export type TurnState = (typeof turnStates)[number]
+export const unfinishedTurnStates = [
+  'queued',
+  'running',
+  'closing',
+] as const satisfies readonly TurnState[]
 
 // Drizzle の SQLite の表には STRICT が無いので、列の値は CHECK で縛る。
 const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[]) =>

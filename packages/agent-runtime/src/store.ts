@@ -29,6 +29,7 @@ import {
   sessions,
   toolCalls,
   turns,
+  unfinishedTurnStates,
 } from './schema.ts'
 
 const relations = defineRelations(schema)
@@ -270,20 +271,9 @@ export const recordToolCall = (call: NewToolCall) =>
     yield* db.insert(toolCalls).values({ ...call, startedAt: new Date() })
   })
 
-export const listInFlightTurns = Effect.gen(function* () {
-  const db = yield* AgentRuntimeDb
-  return yield* db
-    .select()
-    .from(turns)
-    .where(inArray(turns.state, ['running', 'closing']))
-})
-
 export const listUnfinishedTurns = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
-  return yield* db
-    .select()
-    .from(turns)
-    .where(inArray(turns.state, ['queued', 'running', 'closing']))
+  return yield* db.select().from(turns).where(inArray(turns.state, unfinishedTurnStates))
 })
 
 export type SessionRow = typeof sessions.$inferSelect
@@ -476,7 +466,7 @@ export const insertProgress = (
 export type TurnClosing = {
   readonly turnId: TurnId
   readonly sessionId: string
-  readonly from: readonly ('queued' | 'running' | 'closing')[]
+  readonly from: readonly (typeof unfinishedTurnStates)[number][]
   readonly to: 'completed' | 'failed' | 'interrupted'
   readonly endReason: string | null
   readonly lastAssistantUuid: string | null

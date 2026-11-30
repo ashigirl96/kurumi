@@ -11,6 +11,8 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
+import { homeRecordPath } from './paths.ts'
+
 export type Origin =
   | { readonly kind: 'release'; readonly root: string; readonly commit: string }
   | { readonly kind: 'worktree'; readonly root: string; readonly worktree: string }
@@ -96,21 +98,19 @@ const describeOwner = (owner: Owner) =>
 
 const canonical = (path: string) => (existsSync(path) ? realpathSync(path) : resolve(path))
 
-const recordPath = (path: string) => join(path, 'home.json')
-
 const writeRecord = (path: string, owner: Owner): KurumiHome => {
   const id = randomBytes(6).toString('hex')
-  mkdirSync(dirname(recordPath(path)), { recursive: true, mode: 0o700 })
-  writeFileSync(recordPath(path), `${JSON.stringify({ version: 1, id, owner })}\n`)
+  mkdirSync(dirname(homeRecordPath(path)), { recursive: true, mode: 0o700 })
+  writeFileSync(homeRecordPath(path), `${JSON.stringify({ version: 1, id, owner })}\n`)
   return { path, id, owner }
 }
 
 const readRecord = (path: string): KurumiHome | undefined => {
-  if (!existsSync(recordPath(path))) return undefined
+  if (!existsSync(homeRecordPath(path))) return undefined
   const refused = (why: string) => new HomeRefused(`cannot use ${path}: home.json ${why}`)
   let parsed: { id?: unknown; owner?: { kind?: unknown; worktree?: unknown } }
   try {
-    parsed = JSON.parse(readFileSync(recordPath(path), 'utf8'))
+    parsed = JSON.parse(readFileSync(homeRecordPath(path), 'utf8'))
   } catch {
     throw refused('is not valid JSON')
   }
@@ -123,7 +123,7 @@ const readRecord = (path: string): KurumiHome | undefined => {
 }
 
 export const isUnrecorded = (path: string) =>
-  existsSync(path) && readdirSync(path).length > 0 && !existsSync(recordPath(path))
+  existsSync(path) && readdirSync(path).length > 0 && !existsSync(homeRecordPath(path))
 
 export const openHome = (
   path: string,

@@ -2,16 +2,13 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import type { Places } from './home.ts'
-import { instanceDir } from './paths.ts'
+import { hostLogPath } from './paths.ts'
 import type { System } from './system.ts'
 
 export const labelOf = (instance: string) => `dev.kurumi.host.${instance}`
 
 export const plistPathOf = (places: Places, instance: string) =>
   join(places.launchAgents, `${labelOf(instance)}.plist`)
-
-export const hostLogPath = (home: string, instance: string) =>
-  join(instanceDir(home, instance), 'logs', 'host.log')
 
 const domain = () => `gui/${process.getuid!()}`
 

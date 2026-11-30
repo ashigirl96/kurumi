@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { removeOldDockerResources, rewriteLedger } from './adopt.ts'
 import {
@@ -26,14 +26,19 @@ import { isRunning, migrateInstance } from './instances.ts'
 import {
   bootoutAgent,
   bootstrapAgent,
-  hostLogPath,
   isLoaded,
   labelOf,
   plistPathOf,
   writePlist,
 } from './launch-agent.ts'
 import { release } from './lock.ts'
-import { imageRecordPath, instanceDbPath, instanceNames } from './paths.ts'
+import {
+  homeRecordPath,
+  hostLogPath,
+  imageRecordPath,
+  instanceDbPath,
+  instanceNames,
+} from './paths.ts'
 import {
   type InstallFlags,
   currentCommit,
@@ -128,7 +133,7 @@ const rollback = async (deps: InstallDeps, progress: readonly Step[]) => {
     try {
       switch (undo.kind) {
         case 'unrecord':
-          rmSync(join(deps.homePath, 'home.json'), { force: true })
+          rmSync(homeRecordPath(deps.homePath), { force: true })
           break
         case 'restoreLedger':
           restoreLedger(deps.homePath, undo.backup)
@@ -281,7 +286,7 @@ const applyUnderLock = async (
   const id = await prepareImage(system, join(origin.root, 'packages/agent-runtime/container'), {
     rebuild: flags.rebuildImage,
   })
-  mkdirSync(join(homePath, 'images'), { recursive: true })
+  mkdirSync(dirname(imageRecordPath(homePath, commit)), { recursive: true })
   writeFileSync(imageRecordPath(homePath, commit), `${id}\n`)
   out(`image: ${id}`)
   if (flags.adopt) {

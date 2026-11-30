@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
@@ -27,7 +27,16 @@ import { UserError } from './credentials/values.ts'
 import { dbLayer, migrateDb } from './db.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
-import { agentDir, hostLockPath, instanceDbPath, instanceDir, instanceNames } from './paths.ts'
+import {
+  agentDir,
+  caDir,
+  hostLockPath,
+  hostLogPath,
+  instanceDbPath,
+  instanceDir,
+  instanceNames,
+  instructionsPath,
+} from './paths.ts'
 
 export const defaultAgent = 'kurumi'
 
@@ -51,10 +60,9 @@ const migrateAgentConfigs = (home: string, name: string) => {
   if (!existsSync(agents)) return
   for (const agent of readdirSync(agents, { withFileTypes: true })) {
     if (!agent.isDirectory()) continue
-    const dir = join(agents, agent.name)
-    const instructions = join(dir, 'instructions.md')
+    const instructions = instructionsPath(home, name, agent.name)
     ensureAgentConfig(
-      agentConfigDir(dir),
+      agentConfigDir(agentDir(home, name, agent.name)),
       existsSync(instructions) ? readFileSync(instructions, 'utf8') : '',
     )
   }
@@ -121,8 +129,8 @@ export const createInstance = async (home: string, name: string, from?: string) 
           Effect.all({ agents: listAgents, assignments: listAgentCredentials }),
         )
   try {
-    for (const dir of ['ca', 'logs'])
-      mkdirSync(join(instanceDir(home, name), dir), { recursive: true })
+    for (const dir of [caDir(home, name), dirname(hostLogPath(home, name))])
+      mkdirSync(dir, { recursive: true })
     for (const agent of source.agents) {
       mkdirSync(agentDir(home, name, agent.name), { recursive: true })
       const config = agentConfigDir(agentDir(home, name, agent.name))

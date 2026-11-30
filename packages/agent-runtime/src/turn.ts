@@ -11,7 +11,7 @@ import {
   containerAgentConfigDir,
   containerMemoryPluginDir,
 } from './sandbox.ts'
-import type { InboundMessageId, TurnId } from './schema.ts'
+import { type InboundMessageId, type TurnId, unfinishedTurnStates } from './schema.ts'
 import { sendMessageServer } from './send-tool.ts'
 import {
   type AgentRuntimeDb,
@@ -222,7 +222,7 @@ const interruptAndCancelQueued = (q: CancelQueuedInterrupt) =>
 const lostNotice =
   '会話の記録を読めませんでした。/new で新しいセッションを始められます（これまでの会話の文脈は引き継がれません）。'
 
-export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
+const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   switch (end._tag) {
     case 'Completed':
       return {
@@ -243,7 +243,7 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
     default:
       if (end.reason === 'resume_unreadable') {
         return {
-          from: ['queued', 'running', 'closing'],
+          from: unfinishedTurnStates,
           to: 'interrupted',
           endReason: end.reason,
           inboundOutcome: 'interrupted',
@@ -252,7 +252,7 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
         } as const
       }
       return {
-        from: ['queued', 'running', 'closing'],
+        from: unfinishedTurnStates,
         to: 'interrupted',
         endReason: end.reason,
         inboundOutcome: 'interrupted',
@@ -270,6 +270,17 @@ const promptOf = (row: InboundRow) =>
     conversation: { kind: row.conversationKind, name: row.conversationName, id: row.conversation },
     sender: { name: row.senderName, id: row.sender, isUser: row.fromUser },
     text: row.body,
+  })
+
+export const closeTurnAs = (
+  turn: { turnId: TurnId; sessionId: string; lastAssistantUuid: string | null },
+  end: TurnEnd,
+  cancelledInbound?: readonly InboundMessageId[],
+) =>
+  closeTurn({
+    ...turn,
+    ...closing(turn.turnId, turn.sessionId, end),
+    ...(cancelledInbound && { cancelledInbound }),
   })
 
 // ツールの入力と送った文はエージェントが書けるので、引用すると知らせの中に攻撃者の文が入る。
@@ -301,23 +312,19 @@ export const runTurn = (
       Effect.catch((error) =>
         Effect.logError('turn hit a store error', error).pipe(
           Effect.andThen(
-            closeTurn({
-              turnId,
-              sessionId: session.id,
-              lastAssistantUuid: null,
-              ...closing(turnId, session.id, { _tag: 'Interrupted', reason: 'host_error' }),
-            }),
+            closeTurnAs(
+              { turnId, sessionId: session.id, lastAssistantUuid: null },
+              { _tag: 'Interrupted', reason: 'host_error' },
+            ),
           ),
           Effect.andThen(deps.notifyOutbound),
         ),
       ),
       Effect.onInterrupt(() =>
-        closeTurn({
-          turnId,
-          sessionId: session.id,
-          lastAssistantUuid: null,
-          ...closing(turnId, session.id, { _tag: 'Interrupted', reason: 'host_stopped' }),
-        }).pipe(Effect.ignore),
+        closeTurnAs(
+          { turnId, sessionId: session.id, lastAssistantUuid: null },
+          { _tag: 'Interrupted', reason: 'host_stopped' },
+        ).pipe(Effect.ignore),
       ),
     )
   })
@@ -402,12 +409,7 @@ const executeTurn = (
       ),
     )
     if (prepared._tag !== 'Ready') {
-      yield* closeTurn({
-        turnId,
-        sessionId: session.id,
-        lastAssistantUuid: null,
-        ...closing(turnId, session.id, prepared),
-      })
+      yield* closeTurnAs({ turnId, sessionId: session.id, lastAssistantUuid: null }, prepared)
       yield* deps.notifyOutbound
       return
     }
@@ -638,16 +640,14 @@ const executeTurn = (
 
     const { lastAssistantUuid, pushed } = yield* Ref.get(progress)
     const closeAs = (ended: TurnEnd) =>
-      closeTurn({
-        turnId,
-        sessionId: session.id,
-        lastAssistantUuid,
-        ...closing(turnId, session.id, ended),
-        cancelledInbound: [...pushed].flatMap(([uuid, state]) => {
+      closeTurnAs(
+        { turnId, sessionId: session.id, lastAssistantUuid },
+        ended,
+        [...pushed].flatMap(([uuid, state]) => {
           const id = inboundOfPush.get(uuid)
           return state === 'cancelled' && id !== undefined ? [id] : []
         }),
-      })
+      )
     if (!(yield* closeAs(end))) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
       yield* closeAs({ _tag: 'Interrupted', reason: 'host_error' })
