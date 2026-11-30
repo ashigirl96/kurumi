@@ -19,7 +19,6 @@ import { SqlClient } from 'effect/sql'
 
 const applied = readdirSync(instanceMigrations.migrationsFolder).toSorted()
 
-// 名前が `name` より前のマイグレーションだけを当てた DB で `before` を流し、残りを当てた後に `after` を流す。
 const migratedFrom = <A>(
   name: string,
   before: Effect.Effect<void, unknown, SqlClient.SqlClient>,

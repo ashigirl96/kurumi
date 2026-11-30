@@ -10,7 +10,7 @@ export const accessWatch = () => {
     admit: (key: string, level: Access) => {
       if (rank(level) >= rank(known.get(key)?.level)) known.set(key, { level })
     },
-    // 表を読む前に呼ぶ。読みより後に通した受信の利用許可は、読みより新しいので上書きしない。
+    // 読みより後に通した受信の利用許可は読みより新しいので、表を読む前に写しを取り、それだけを比べて上書きする。
     begin: () => {
       const seen = new Map(known)
       return (current: ReadonlyMap<string, Access>) => {

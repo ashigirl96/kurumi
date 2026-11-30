@@ -47,9 +47,7 @@ export const harness = (
   overrides: Partial<RuntimeConfig> & {
     deliver?: RuntimeConfig['channels'][string]
     register?: (grant: TurnGrant) => Effect.Effect<void>
-    /** 既定の Agent の名前。既定は `test-agent` */
     agentName?: string
-    /** 既定の Agent の設定に重ねる */
     agent?: Partial<AgentConfig>
   } = {},
 ) => {

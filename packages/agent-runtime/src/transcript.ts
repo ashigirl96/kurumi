@@ -17,14 +17,14 @@ const uuidsIn = (text: string) => {
 }
 
 const { O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants
-// fs.constants に無いので macOS の値を書く。途中のどのリンクでも ELOOP にする。
+// fs.constants に無いので macOS の値を書く。
 const O_NOFOLLOW_ANY = 0x20000000
 
-// 開くのと確かめるのが 1 回の open なので、確かめた後の差し替えでほかの場所を読まされない。
-// Linux には O_NOFOLLOW_ANY が無いので、/proc の fd から 1 段ずつ O_NOFOLLOW で開く。
+// 確かめた後の差し替えでほかの場所を読まされないよう、開くのと確かめるのを 1 回の open にする。
 const openWithoutLinks = async (root: string, parts: readonly string[], flags: number) => {
   if (process.platform === 'darwin')
     return open(join(await realpath(root), ...parts), flags | O_NOFOLLOW_ANY)
+  // Linux には O_NOFOLLOW_ANY が無いので、1 段ずつ O_NOFOLLOW で開く。
   let dir = await open(root, O_RDONLY | O_DIRECTORY)
   try {
     for (const part of parts.slice(0, -1)) {

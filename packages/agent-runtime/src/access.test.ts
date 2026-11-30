@@ -39,7 +39,6 @@ type Case = {
 const cases: readonly Case[] = [
   { name: 'dm-user', kind: 'dm', fromUser: true, mentioned: false, outcome: 'stored' },
   { name: 'dm-other', kind: 'dm', fromUser: false, mentioned: true, outcome: 'ignored' },
-  // DM の利用許可はいつも利用者のみで、表の行を見ない。
   {
     name: 'dm-everyone-other',
     kind: 'dm',

@@ -7,7 +7,6 @@ export type OutboundToDeliver = {
   readonly id: number
   readonly channel: string
   readonly conversation: string
-  /** Session の Agent。チャンネルはこの Agent の接続で送る */
   readonly agent: string
   readonly sessionId: string
   readonly turnId: TurnId | null
@@ -15,7 +14,7 @@ export type OutboundToDeliver = {
   readonly body: string
 }
 
-/** 送り直しても届かない失敗。行は failed で終え、送り直さない */
+/** 送り直しても届かないので、行を failed で終えて送り直さない */
 export class Undeliverable extends Data.TaggedError('Undeliverable')<{ readonly reason: string }> {}
 
 export type Deliver = (message: OutboundToDeliver) => Effect.Effect<void, unknown>

@@ -178,7 +178,7 @@ const HookResponse = z.looseObject({
   hook_name: z.string(),
   stdout: z.string(),
 })
-// 記憶のプラグインの SessionStart の出力。テストで仕込む設定には SessionStart のフックが無い。
+// テストで仕込む設定には SessionStart のフックが無いので、SessionStart の出力は記憶のプラグインのもの。
 const memoryHookOutputs = (lines: readonly unknown[]) =>
   lines.flatMap((l) => {
     const parsed = HookResponse.safeParse(l)
@@ -479,7 +479,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           yield* receive(inbound('Run exactly one Bash command: `ls -a /work`. Then reply DONE.'))
           yield* until('the second turn', turnState(1, 'completed'))
           expect(markers(pathsOf(h, session!).workspaceDir)).toEqual([])
-          // 最初のターンの startup は、イメージに焼いた記憶のプラグインのもの。仕込んだフックは 2 つ目のターン（resume）で動きうる。
+          // SessionStart:startup はイメージに焼いた記憶のプラグインのものなので除く。
           expect(
             h.lines.filter(
               (l) => l.subtype?.startsWith('hook_') && l['hook_name'] !== 'SessionStart:startup',
@@ -609,7 +609,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
         }),
       )
 
-      // 対照。環境変数を外すと、同じ問いに記憶のディレクトリが答えられる。
+      // 対照として、環境変数を外せば同じ問いに記憶のディレクトリが答えられることを見る。
       const dirs = scratch()
       const control = await runInContainer(stack, dirs, [
         'env',

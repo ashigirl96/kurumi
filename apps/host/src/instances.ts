@@ -68,7 +68,6 @@ const migrateAgentConfigs = (home: string, name: string) => {
   }
 }
 
-/** DB と Agent の設定の置き場所を、このコードの形にする */
 export const migrateInstance = async (home: string, name: string) => {
   await migrateDb(instanceDbPath(home, name))
   migrateAgentConfigs(home, name)
@@ -80,7 +79,7 @@ export const existingInstance = (home: string, name: string) => {
     throw new UserError(`no instance named ${name}`)
 }
 
-/** 足した Agent の置き場所と、空の設定の置き場所を作る。起動は設定の置き場所の無い Agent で止まる */
+/** 起動は設定の置き場所の無い Agent で止まるので、空の置き場所も作る */
 export const ensureAgentDir = (home: string, instance: string, agent: string) => {
   mkdirSync(agentDir(home, instance, agent), { recursive: true })
   ensureAgentConfig(agentConfigDir(agentDir(home, instance, agent)), '')

@@ -57,16 +57,13 @@ export type {
 export type InboundInput = {
   readonly channel: string
   readonly conversation: string
-  /** 受け取った Agent。受信はこの Agent の Session のターンにだけ渡る */
   readonly agent: string
   readonly platformMessageId: string
   readonly sender: string
   readonly senderName: string
-  /** 送り手が Instance の利用者か */
   readonly fromUser: boolean
   readonly conversationKind: ConversationKind
   readonly conversationName: string
-  /** 本文がこの Agent の bot へのメンションを含むか。チャンネルではメンションの無い受信で動かない */
   readonly mentioned: boolean
   readonly body: string
   readonly receivedAt: Date
@@ -74,10 +71,7 @@ export type InboundInput = {
 
 export type ConversationKind = (typeof conversationKinds)[number]
 
-/**
- * `receive` が成功で返った時点で、受信は DB にコミット済み。チャンネルはこれを待ってから ack する。
- * `ignored` と `not-allowed` は保存していない。`not-allowed` は未許可の会話での利用者のメンションで、設定の仕方を本人に返す。
- */
+/** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
 export type ReceiveOutcome =
   | 'stored'
   | 'duplicate'
@@ -87,7 +81,6 @@ export type ReceiveOutcome =
   | 'not-allowed'
 
 export type RuntimeConfig = {
-  /** 受信の `agent` で引く。載っていない Agent の受信は受け取らず、その Session のターンも動かさない */
   readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
   readonly channels: Readonly<Record<string, Deliver>>
@@ -119,7 +112,6 @@ const lostPendingNotice =
 
 type Admission = 'run' | 'command' | 'ignored' | 'not-allowed'
 
-// DM の利用許可は表に載せず、いつも利用者のみ。コマンドは利用許可によらず利用者だけが使える。
 const admission = (message: InboundInput, access: Access | undefined): Admission => {
   if (message.conversationKind === 'channel' && !message.mentioned) return 'ignored'
   const command = message.body.trim()

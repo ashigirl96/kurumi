@@ -18,7 +18,6 @@ export type CommandSpec = {
 }
 
 export const credentialKinds = ['model', 'github', 'slack'] as const
-/** `none` は未許可に戻す */
 export const accessChoices = ['none', 'user', 'everyone'] as const
 
 const instance = { kind: 'instance' } as const

@@ -35,7 +35,6 @@ export const agentCredentials = sqliteTable(
   ],
 )
 
-/** Instance の利用者の Slack の id。Slack の app は Agent ごとの割り当て（`slack`）に持つ */
 export const slackUser = sqliteTable(
   'slack_connection',
   {

@@ -17,12 +17,9 @@ export type SlackLog = {
 
 export type SocketModeOptions = {
   readonly appToken: string
-  /** 送り手と会話の名前を引く */
   readonly botToken: string
-  /** この app の bot の user id。本文にこれへのメンションがあれば `mentioned` */
   readonly botUserId: string
   readonly userId: string
-  /** この app が属する Agent。受信はこの Agent の受信になる */
   readonly agent: string
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
@@ -89,7 +86,7 @@ const UserInfo = z.object({
 })
 const ConversationInfo = z.object({ channel: z.object({ name: z.string() }) })
 
-/** 変換だけをする。利用者かどうか、メンションの有無で捨てるのは Runtime。名前は id のままにする。 */
+/** 捨てるかの判断と名前の引き直しは後でするので、ここでは変換だけをする */
 export const toInbound = (
   envelope: Envelope,
   { userId, agent, botUserId }: Pick<SocketModeOptions, 'userId' | 'agent' | 'botUserId'>,
@@ -98,7 +95,6 @@ export const toInbound = (
   if (envelope.type === 'slash_commands') {
     const slash = SlashPayload.safeParse(envelope.payload)
     const command = slash.data?.text?.trim() ?? ''
-    // コマンドは Agent ごとの `/<agent>` で、`stop` と `new` を受ける。
     if (!slash.success || slash.data.command !== `/${agent}` || !commands.has(command))
       return ignore('unsupported command')
     const { user_id, user_name, channel_id, channel_name } = slash.data
@@ -164,7 +160,6 @@ export const connectSocketMode = (
       Effect.option,
     )
 
-  // 動かない受信（メンションの無いチャンネルの受信）では、名前を引かない。
   const withNames = (input: InboundInput) =>
     Effect.gen(function* () {
       if (input.conversationKind === 'channel' && !input.mentioned) return input

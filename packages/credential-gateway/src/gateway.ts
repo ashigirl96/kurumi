@@ -29,7 +29,6 @@ export type GatewayLog =
 
 export class GatewayError extends Data.TaggedError('GatewayError')<{ readonly cause: unknown }> {}
 
-/** Agent に割り当てた用途ごとの資格情報。割り当ての無い用途の宛先には何も差し込まない。 */
 export type AgentCredentials = { readonly model?: string; readonly github?: string }
 
 export type CredentialGateway = {
@@ -42,7 +41,6 @@ export type GatewayOptions = {
   /** 0 なら空いている port。 */
   port: number
   ca: Ca
-  /** Agent の名前ごと。載っていない Agent のターンには何も差し込まない。 */
   credentials: ReadonlyMap<string, AgentCredentials>
   upstreams?: Partial<Record<MitmHost, string>>
   connectTo?: (

@@ -12,7 +12,6 @@ afterEach(() => {
 
 const line = (uuid: string) => `${JSON.stringify({ uuid })}\n`
 
-// 差し替えは照合と別のプロセスが繰り返す。ファイルは rename で、リンクと 1 度に入れ替える。
 const swaps = {
   会話記録のファイル: `
     const file = 'projects/-work/s.jsonl'

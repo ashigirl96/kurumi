@@ -8,7 +8,6 @@ import { exitOnFailure } from '../exit-codes.ts'
 import { serve } from '../serve.ts'
 import { startupHead } from '../startup.ts'
 
-// Host の起動から受信、ターン、返事までを本物のまま動かし、鍵束、Sandbox、ゲートウェイだけを偽物にする。
 const [config = '', instance = '', keychainFile = '', slackApiBase = '', script = 'reply'] =
   process.argv.slice(2)
 const { origin, places, homePath } = JSON.parse(config)

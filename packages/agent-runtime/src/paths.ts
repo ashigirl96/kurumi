@@ -19,7 +19,6 @@ const removeIfEmpty = (dir: string) =>
     if (e.code !== 'ENOTEMPTY') throw e
   })
 
-/** 会話ごとだった `workspaces/<channel>/<conversation>/{work,home}` を、共有の作業場所と HOME の `conversations/<channel>/<conversation>` へ移す。 */
 export const moveConversationDirs = async (agentDir: string) => {
   const legacy = join(agentDir, 'workspaces')
   if (!existsSync(legacy)) return
@@ -43,5 +42,4 @@ export const moveConversationDirs = async (agentDir: string) => {
   await removeIfEmpty(legacy)
 }
 
-/** 利用者が管理する設定の置き場所。Session と会話によらず Agent に 1 つ */
 export const agentConfigDir = (agentDir: string) => join(agentDir, 'config')

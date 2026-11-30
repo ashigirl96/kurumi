@@ -349,7 +349,6 @@ describe.skipIf(!lockSupported)('host startup', () => {
 
 const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
 
-/** `parked` は、最初のターンを止められるまで答えさせない */
 const serveHost = (instance: string, script: 'reply' | 'parked' = 'reply') => {
   const file = join(h.dir, 'keychain.json')
   writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))

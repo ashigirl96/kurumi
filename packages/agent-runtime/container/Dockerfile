@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends procps git gh c
 ENV HOME=/home/kurumi NPM_CONFIG_PREFIX=/home/kurumi/.npm-global PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1 \
     BUN_INSTALL=/home/kurumi/.bun BUN_INSTALL_BIN=/home/kurumi/.bun/bin \
     PATH=/home/kurumi/.npm-global/bin:/home/kurumi/.local/bin:/home/kurumi/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# 記憶の目次を、新しい Session の始まりと圧縮の後にだけ文脈に入れる。resume でも出すと、目次が変わるたびに全文が履歴に積もる
+# resume でも目次を出すと、目次が変わるたびに全文が履歴に積もるので、Session の始まりと圧縮の後にだけ出す
 # 中身をここに書くのは、タグが Dockerfile の hash だけから決まるため
 COPY <<'JSON' /opt/kurumi/memory-plugin/.claude-plugin/plugin.json
 { "name": "kurumi-memory" }

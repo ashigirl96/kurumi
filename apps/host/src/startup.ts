@@ -34,7 +34,7 @@ export type AgentSettings = {
   }
 }
 
-/** 動かすのは Slack の app を割り当てた Agent だけで、app の無い Agent は会話を持たない */
+/** app の無い Agent は会話を持たないので、動かすのは Slack の app を割り当てた Agent だけ */
 export type HostSettings = {
   readonly agents: readonly AgentSettings[]
   readonly slackUserId: string

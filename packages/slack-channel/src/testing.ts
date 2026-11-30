@@ -16,23 +16,17 @@ const Ack = z.object({
 
 export type FakeSlack = {
   readonly apiBase: string
-  /** `token` は投稿に使った bot のトークン */
   readonly posts: (z.infer<typeof Post> & { readonly token: string })[]
   readonly acks: z.infer<typeof Ack>[]
-  /** `chat.postEphemeral` で送った、1 人にだけ見える文 */
   readonly ephemerals: (z.infer<typeof Ephemeral> & { readonly token: string })[]
-  /** `users.info` が返す名前。無い id は `user_not_found` */
   readonly users: Map<string, string>
-  /** `conversations.info` が返す名前。無い id は `channel_not_found` */
   readonly conversations: Map<string, string>
   readonly failPostAttempts: Set<number>
-  /** bot が外された会話。投稿は `not_in_channel` で失敗する */
   readonly notInChannel: Set<string>
   readonly identity: { teamId: string; botId: string; botUserId: string }
   readonly connections: () => number
   /** 開いたまま、まだ閉じていない接続の数 */
   readonly openConnections: () => number
-  /** `appToken` を渡すと、その app-level のトークンで開いた最後の接続に送る */
   readonly send: (message: Record<string, unknown>, appToken?: string) => void
   readonly sendRaw: (frame: string) => void
   readonly stop: () => void

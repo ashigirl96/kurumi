@@ -52,7 +52,6 @@ describe('sessions の active 一意制約', () => {
   })
 })
 
-// 名前が `name` より前のマイグレーションだけを当てた DB で `body` を流し、残りを当てた後の値を返す。
 const migratedFrom = <A>(
   name: string,
   before: Effect.Effect<void, unknown, SqlClient.SqlClient>,

@@ -41,7 +41,6 @@ const accessGuidance = (instance: string, input: InboundInput) =>
     `全員: \`kurumi access set ${instance} --agent ${input.agent} --conversation ${input.conversation} --access everyone\`（その Agent の記憶、作業場所、資格情報をこの会話のメンバーに見せてよい場合だけ）`,
   ].join('\n')
 
-/** 1 つの Runtime で Agent ごとの値を持ち、Slack の app ごとに Socket Mode で繋ぐ。受信の宛先は届いた app の Agent。 */
 export const serve = (options: ServeOptions) =>
   Effect.gen(function* () {
     const { settings, values, slackApiBase: apiBase } = options
@@ -82,7 +81,6 @@ export const serve = (options: ServeOptions) =>
       const runtime = yield* Runtime
       for (const app of apps) {
         options.log({ event: 'slack-app', agent: app.agent, botUserId: app.botUserId })
-        // 未許可の会話での利用者のメンションには、利用許可の設定の仕方を本人にだけ返す。
         const guide = (input: InboundInput) =>
           callSlack(apiBase, 'chat.postEphemeral', app.slack.botToken, {
             channel: input.conversation,

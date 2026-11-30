@@ -69,7 +69,7 @@ export const inboundMessages = sqliteTable(
     agent: text().notNull(),
     platformMessageId: text('platform_message_id').notNull(),
     sender: text().notNull(),
-    // 次の 4 つは利用許可を入れる前の行に無い。その頃の受信は利用者のものだけだった。
+    // 既存の行には次の 4 つの値が無く、それらはどれも利用者の受信である。
     senderName: text('sender_name'),
     fromUser: integer('from_user', { mode: 'boolean' }).notNull().default(true),
     conversationKind: text('conversation_kind', { enum: conversationKinds }),

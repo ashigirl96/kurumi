@@ -47,7 +47,6 @@ export type CredentialGatewayPort = {
 }
 
 export type AgentConfig = {
-  /** 利用者が管理する設定の `config`、Session ごとの `sessions/<sessionId>/cfg`、Agent のすべての会話で共有する `work` と `home` を置くディレクトリ */
   readonly dir: string
   readonly model?: string
   readonly git: GitIdentity

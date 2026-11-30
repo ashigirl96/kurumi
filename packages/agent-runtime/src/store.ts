@@ -101,7 +101,6 @@ export const getAccess = (key: ConversationKey) =>
     return row?.level
   })
 
-/** undefined は未許可に戻し、行を消す */
 export const setAccess = (key: ConversationKey, level: Access | undefined) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -180,7 +179,7 @@ export const interruptUnassignedInbound = (key: ConversationKey) =>
       .where(and(inboundOf(key), isNull(inboundMessages.turnId), isNull(inboundMessages.outcome)))
   })
 
-/** 今の利用許可では動かない、ターンに渡していないチャンネルの受信を取り消す。DM は表を見ずにいつも利用者のみ。 */
+/** DM は表に載らず利用者の受信だけが入るので、チャンネルの受信だけを見る */
 export const interruptDisallowedInbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   const allowed = db

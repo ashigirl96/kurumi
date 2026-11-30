@@ -22,10 +22,8 @@ export type TurnSandbox = {
   readonly configDir: string
   readonly workspaceDir: string
   readonly homeDir: string
-  /** 利用者が管理する Agent の設定の置き場所。コンテナには読み取り専用で mount する */
   readonly agentConfigDir: string
   readonly token: string
-  /** ターンの Agent の git の名前とメール */
   readonly git: GitIdentity
 }
 
@@ -64,7 +62,7 @@ const containerCaBundle = '/etc/kurumi/ca.pem'
 
 export const containerAgentConfigDir = '/agent-config'
 
-/** イメージに焼いた記憶のプラグイン（`container/Dockerfile`）。ルートは読み取り専用なので、エージェントは書き換えられない */
+/** ルートは読み取り専用なので、イメージに焼いた記憶のプラグインはエージェントが書き換えられない */
 export const containerMemoryPluginDir = '/opt/kurumi/memory-plugin'
 
 const dummyOauthToken = 'kurumi-dummy-oauth-token'
