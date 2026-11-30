@@ -57,6 +57,7 @@ export const inboundMessages = sqliteTable(
     id: integer().$type<InboundMessageId>().primaryKey({ autoIncrement: true }),
     channel: text().notNull(),
     conversation: text().notNull(),
+    agent: text().notNull(),
     platformMessageId: text('platform_message_id').notNull(),
     sender: text().notNull(),
     body: text().notNull(),
@@ -68,7 +69,7 @@ export const inboundMessages = sqliteTable(
     outcome: text({ enum: inboundOutcomes }),
   },
   (t) => [
-    unique().on(t.channel, t.platformMessageId),
+    unique().on(t.channel, t.agent, t.platformMessageId),
     oneOf('inbound_messages_outcome_check', t.outcome, inboundOutcomes),
   ],
 )
@@ -113,8 +114,8 @@ export const sessions = sqliteTable(
   },
   (t) => [
     oneOf('sessions_status_check', t.status, sessionStatuses),
-    uniqueIndex('sessions_active_channel_conversation')
-      .on(t.channel, t.conversation)
+    uniqueIndex('sessions_active_channel_conversation_agent')
+      .on(t.channel, t.conversation, t.agent)
       .where(sql`${t.status} = 'active'`),
   ],
 )

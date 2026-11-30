@@ -71,7 +71,6 @@ const program = Effect.gen(function* () {
 
   const runtimeLayer = Runtime.layer({
     agentDir: agentDir(home.path, instance, settings.agent),
-    agent: settings.agent,
     instructions: settings.instructions,
     model: settings.model,
     sandbox: dockerSandbox({
@@ -95,6 +94,7 @@ const program = Effect.gen(function* () {
       appToken: values.slack.appToken,
       apiBase: slackApiBase,
       userId: settings.slackUserId,
+      agent: settings.agent,
       receive: runtime.receive,
       log: logLine,
     })

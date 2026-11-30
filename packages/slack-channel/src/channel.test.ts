@@ -46,6 +46,7 @@ const start = async (
     connectSocketMode({
       appToken: 'xapp-test',
       userId: me,
+      agent: 'personal',
       apiBase: slack.apiBase,
       reconnectDelay: '10 millis',
       pingInterval: '30 millis',
@@ -81,7 +82,7 @@ const message = (envelopeId: string, event: Record<string, unknown>) => ({
 })
 
 describe('Socket Mode の受信', () => {
-  test('設定した利用者のメッセージが receive に届き、成功の後に ack される', async () => {
+  test('設定した利用者のメッセージが、接続の Agent の受信として receive に届き、成功の後に ack される', async () => {
     const { slack, received } = await start()
     slack.send(message('e1', { ts: '1700.5', text: 'こんにちは' }))
     await until(() => slack.acks.length === 1)
@@ -90,6 +91,7 @@ describe('Socket Mode の受信', () => {
     expect(received[0]).toMatchObject({
       channel: 'slack',
       conversation: dm,
+      agent: 'personal',
       platformMessageId: '1700.5',
       sender: me,
       body: 'こんにちは',
@@ -131,9 +133,11 @@ describe('Socket Mode の受信', () => {
     slack.send(slash('c2', '/new', me))
     slack.send(slash('c3', '/stop', 'UOTHER'))
     await until(() => slack.acks.length === 3)
-    expect(received.map((r) => [r.body, r.platformMessageId, r.sender, r.conversation])).toEqual([
-      ['/stop', 't-c1', me, dm],
-      ['/new', 't-c2', me, dm],
+    expect(
+      received.map((r) => [r.body, r.platformMessageId, r.sender, r.conversation, r.agent]),
+    ).toEqual([
+      ['/stop', 't-c1', me, dm, 'personal'],
+      ['/new', 't-c2', me, dm, 'personal'],
     ])
     expect(slack.acks[0]?.payload?.response_type).toBe('ephemeral')
     expect(slack.acks[2]).toEqual({ envelope_id: 'c3' })

@@ -25,11 +25,11 @@ import {
   allSessions,
   allToolCalls,
   allTurns,
-  inbound,
+  inbound as fakeInbound,
   pathsOf,
   run,
 } from '../testing/harness.ts'
-import { type RealStack, startRealStack } from './stack.ts'
+import { type RealStack, realAgent, startRealStack } from './stack.ts'
 import {
   agentContainers,
   agentNetworks,
@@ -47,6 +47,10 @@ import {
   toolUseNames,
   until,
 } from './support.ts'
+
+// ゲートウェイは realAgent にだけ資格情報を差し込むので、受信もその Agent で受ける。
+const inbound: typeof fakeInbound = (body, overrides) =>
+  fakeInbound(body, { agent: realAgent, ...overrides })
 
 const turnTimeout = 300_000
 const sandboxRepo = 'ashigirl96/kurumi-sandbox'

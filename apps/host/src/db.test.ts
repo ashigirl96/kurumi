@@ -94,7 +94,7 @@ describe('dbLayer startup', () => {
     const raw = new Database(file)
     raw.run('PRAGMA foreign_keys = OFF')
     raw.run(
-      "INSERT INTO inbound_messages (channel, conversation, platform_message_id, sender, body, received_at, turn_id) VALUES ('c', 'v', 'm', 's', 'b', 0, 999)",
+      "INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, body, received_at, turn_id) VALUES ('c', 'v', 'a', 'm', 's', 'b', 0, 999)",
     )
     const rowid = raw
       .query<{ rowid: number }, []>('SELECT max(rowid) AS rowid FROM inbound_messages')

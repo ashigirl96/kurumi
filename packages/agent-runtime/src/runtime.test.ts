@@ -222,6 +222,107 @@ describe('Runtime', () => {
     )
     expect(h.sandbox.spawns).toHaveLength(0)
   })
+
+  describe('同じ会話の 2 つの Agent', () => {
+    test('それぞれの Session を持ち、自分の Session の文脈で再開する', async () => {
+      const h = harness(() => say('はい'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('a への 1 つ目', { agent: 'a' }))
+          yield* eventually('a turn', turnsEnded(1))
+          yield* runtime.receive(inbound('b への 1 つ目', { agent: 'b' }))
+          yield* eventually('b turn', turnsEnded(2))
+          yield* runtime.receive(inbound('a への 2 つ目', { agent: 'a' }))
+          yield* eventually('a again', turnsEnded(3))
+
+          const sessions = yield* allSessions
+          expect(sessions.map((s) => `${s.agent} ${s.status}`).toSorted()).toEqual([
+            'a active',
+            'b active',
+          ])
+          const a = sessions.find((s) => s.agent === 'a')!
+          expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, true])
+          expect(h.sandbox.spawns[2]?.args).toContain(`--resume=${a.claudeSessionId}`)
+        }),
+      )
+      expect(h.gateway.registered.map((g) => g.agent)).toEqual(['a', 'b', 'a'])
+    })
+
+    test('ターンは並べて動き、受信は受け取った Agent のターンにだけ渡る', async () => {
+      const h = harness(() => parked())
+      const saw = (n: number, body: string) => JSON.stringify(h.sandbox.received(n)).includes(body)
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('a への依頼', { agent: 'a' }))
+          yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+          yield* runtime.receive(inbound('b への依頼', { agent: 'b' }))
+          yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+          expect(h.sandbox.alive()).toBe(2)
+
+          yield* runtime.receive(inbound('a への追加', { agent: 'a' }))
+          yield* eventually(
+            'pushed to a',
+            Effect.sync(() => saw(0, 'a への追加')),
+          )
+          h.sandbox.gate(0).release('hold')
+          h.sandbox.gate(1).release('hold')
+          yield* eventually('both completed', turnsEnded(2))
+        }),
+      )
+      expect(h.sandbox.spawns).toHaveLength(2)
+      expect([saw(0, 'b への依頼'), saw(1, 'a への依頼'), saw(1, 'a への追加')]).toEqual([
+        false,
+        false,
+        false,
+      ])
+      expect(saw(1, 'b への依頼')).toBe(true)
+    })
+
+    test('/stop と /new は、その Agent の Session とターンにだけ効く', async () => {
+      const h = harness(() => parked())
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('a への依頼', { agent: 'a' }))
+          yield* runtime.receive(inbound('b への依頼', { agent: 'b' }))
+          yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+          yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+          const bTurn = [0, 1].find((n) =>
+            JSON.stringify(h.sandbox.received(n)).includes('b への'),
+          )!
+
+          expect(yield* runtime.receive(inbound('/stop', { agent: 'a' }))).toBe('stop')
+          yield* eventually(
+            'a interrupted',
+            Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'interrupted')),
+          )
+          expect(yield* runtime.receive(inbound('/new', { agent: 'a' }))).toBe('new-session')
+          yield* Effect.sleep('200 millis')
+          expect((yield* allTurns).map((t) => t.state).toSorted()).toEqual([
+            'interrupted',
+            'running',
+          ])
+          const sessions = yield* allSessions
+          expect(sessions.map((s) => `${s.agent} ${s.status}`).toSorted()).toEqual([
+            'a active',
+            'a ended',
+            'b active',
+          ])
+
+          h.sandbox.gate(bTurn).release('hold')
+          yield* eventually(
+            'b completed',
+            Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'completed')),
+          )
+        }),
+      )
+    })
+  })
   describe('同時実行', () => {
     test('1 つのセッションで同時に動くターンは 1 つで、閉じ始めたターンの後に届いた受信は次のターンで回る', async () => {
       const h = harness(() => say('答え'))
