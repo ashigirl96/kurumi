@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import {
@@ -14,12 +14,12 @@ import { Effect } from 'effect'
 
 import { UserError } from './credentials/values.ts'
 import { dbLayer, migrateDb } from './db.ts'
-import { lockSupported, release, tryLock } from './lock.ts'
+import { isRunning, tryHostLock } from './host-lock.ts'
+import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
 import {
   agentDir,
   caDir,
-  hostLockPath,
   hostLogPath,
   instanceDbPath,
   instanceDir,
@@ -40,24 +40,6 @@ export const withInstanceDb = <A, E>(
   name: string,
   effect: Effect.Effect<A, E, InstanceDb>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(dbLayer(instanceDbPath(home, name), 'check'))))
-
-export const isRunning = (home: string, name: string) => {
-  const fd = tryLock(hostLockPath(home, name))
-  if (fd === undefined) return true
-  release(fd)
-  return false
-}
-
-export const assertSameRelease = (home: string, commit: string) => {
-  for (const name of instanceNames(home)) {
-    if (!isRunning(home, name)) continue
-    const running = readFileSync(hostLockPath(home, name), 'utf8').trim() || 'not recorded yet'
-    if (running !== commit)
-      throw new UserError(
-        `instance ${name} runs release ${running}, but this is release ${commit}; run kurumi update or stop the instance`,
-      )
-  }
-}
 
 export const listInstances = (home: string) =>
   instanceNames(home).map((name) => ({ name, running: lockSupported && isRunning(home, name) }))
@@ -108,7 +90,7 @@ export const createInstance = async (home: string, name: string, from?: string) 
 
 export const removeInstance = (home: string, name: string) => {
   existingInstance(home, name)
-  const fd = tryLock(hostLockPath(home, name))
+  const fd = tryHostLock(home, name)
   if (fd === undefined) throw new UserError(`instance ${name} is running`)
   try {
     rmSync(instanceDir(home, name), { recursive: true, force: true })
