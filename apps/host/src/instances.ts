@@ -5,7 +5,7 @@ import {
   InstanceDb,
   assignCredential,
   ensureAgent,
-  getSlackConnection,
+  getSlackUser,
   listAgentCredentials,
   listAgents,
   updateAgent,
@@ -24,6 +24,14 @@ export const existingInstance = (home: string, name: string) => {
   // `.` や `..` は置き場所の外を指し、remove がほかの Instance や台帳ごと消す。
   if (!nameRule.test(name) || !existsSync(instanceDir(home, name)))
     throw new UserError(`no instance named ${name}`)
+}
+
+/** 指示のファイルを置く。起動は Agent ごとに `instructions.md` を読む */
+export const ensureAgentDir = (home: string, instance: string, agent: string) => {
+  const instructions = join(agentDir(home, instance, agent), 'instructions.md')
+  if (existsSync(instructions)) return
+  mkdirSync(agentDir(home, instance, agent), { recursive: true })
+  writeFileSync(instructions, '')
 }
 
 export const withInstanceDb = <A, E>(
@@ -76,7 +84,7 @@ export const createInstance = async (home: string, name: string, from?: string) 
       const instructions = from && join(agentDir(home, from, agent.name), 'instructions.md')
       if (instructions && existsSync(instructions))
         cpSync(instructions, join(agentDir(home, name, agent.name), 'instructions.md'))
-      else writeFileSync(join(agentDir(home, name, agent.name), 'instructions.md'), '')
+      else ensureAgentDir(home, name, agent.name)
     }
     await migrateDb(instanceDbPath(home, name))
     await withInstanceDb(
@@ -87,7 +95,8 @@ export const createInstance = async (home: string, name: string, from?: string) 
           yield* ensureAgent(a.name)
           yield* updateAgent(a.name, { model: a.model, gitName: a.gitName, gitEmail: a.gitEmail })
         }
-        for (const c of source.assignments)
+        // Slack の app は動いている Instance の 1 つの Agent にだけ届くので写さない。
+        for (const c of source.assignments.filter((a) => a.purpose !== 'slack'))
           yield* assignCredential(c.agent, c.purpose, c.credentialId)
       }),
     )
@@ -128,7 +137,7 @@ export const readInstance = (home: string, name: string) => {
     Effect.all({
       agents: listAgents,
       assignments: listAgentCredentials,
-      slack: getSlackConnection,
+      slackUser: getSlackUser,
     }),
   )
 }

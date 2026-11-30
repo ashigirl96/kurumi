@@ -7,6 +7,8 @@ export type OutboundToDeliver = {
   readonly id: number
   readonly channel: string
   readonly conversation: string
+  /** Session の Agent。チャンネルはこの Agent の接続で送る */
+  readonly agent: string
   readonly sessionId: string
   readonly turnId: TurnId | null
   readonly kind: 'final' | 'progress' | 'notice'

@@ -1,7 +1,7 @@
 import { existsSync, ftruncateSync, mkdirSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { getSlackConnection, listAgentCredentials, listAgents } from '@kurumi/instance/store'
+import { getSlackUser, listAgentCredentials, listAgents } from '@kurumi/instance/store'
 import { Effect } from 'effect'
 
 import { type Keychain } from './credentials/keychain.ts'
@@ -22,12 +22,11 @@ import {
   updateLockPath,
 } from './paths.ts'
 
-export type HostSettings = {
-  readonly agent: string
+export type AgentSettings = {
+  readonly name: string
   readonly model: string | undefined
   readonly git: { readonly name: string; readonly email: string }
   readonly instructions: string
-  readonly slackUserId: string
   readonly credentials: {
     readonly model: string
     readonly github: string
@@ -35,7 +34,13 @@ export type HostSettings = {
   }
 }
 
-export type HostValues = {
+/** 動かすのは Slack の app を割り当てた Agent だけで、app の無い Agent は会話を持たない */
+export type HostSettings = {
+  readonly agents: readonly AgentSettings[]
+  readonly slackUserId: string
+}
+
+export type AgentValues = {
   readonly modelToken: string
   readonly githubPat: string
   readonly slack: SlackValue
@@ -47,38 +52,41 @@ const readRows = (path: string) =>
   Effect.all({
     agents: listAgents,
     assignments: listAgentCredentials,
-    slack: getSlackConnection,
+    slackUser: getSlackUser,
   }).pipe(Effect.provide(dbLayer(path, 'check')))
 
 const settingsOf = (
   rows: SettingsRows,
   readInstructions: (agent: string) => string,
 ): HostSettings => {
-  const [agent, ...others] = rows.agents
-  if (!agent) throw new Error('the instance has no agent')
-  if (others.length > 0)
-    throw new Error(`the instance has ${rows.agents.length} agents; only one is supported`)
-  const { name, model, gitName, gitEmail } = agent
-  if (!gitName || !gitEmail)
-    throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
-  const assigned = (purpose: 'model' | 'github') => {
-    const found = rows.assignments.find((a) => a.agent === name && a.purpose === purpose)
-    if (!found) throw new Error(`agent ${name} has no ${purpose} credential`)
-    return found.credentialId
-  }
-  if (!rows.slack) throw new Error('the instance is not connected to Slack')
-  return {
-    agent: name,
-    model: model ?? undefined,
-    git: { name: gitName, email: gitEmail },
-    instructions: readInstructions(name),
-    slackUserId: rows.slack.userId,
-    credentials: {
-      model: assigned('model'),
-      github: assigned('github'),
-      slack: rows.slack.credentialId,
-    },
-  }
+  const assigned = (agent: string, purpose: 'model' | 'github' | 'slack') =>
+    rows.assignments.find((a) => a.agent === agent && a.purpose === purpose)?.credentialId
+  const running = rows.agents.filter((a) => assigned(a.name, 'slack') !== undefined)
+  if (running.length === 0)
+    throw new Error('no agent has a Slack app; assign one with kurumi agent set --slack-credential')
+  if (rows.slackUser === undefined)
+    throw new Error('the instance has no Slack user; set it with kurumi instance set --slack-user')
+  const agents = running.map(({ name, model, gitName, gitEmail }) => {
+    if (!gitName || !gitEmail)
+      throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
+    const required = (purpose: 'model' | 'github' | 'slack') => {
+      const id = assigned(name, purpose)
+      if (id === undefined) throw new Error(`agent ${name} has no ${purpose} credential`)
+      return id
+    }
+    return {
+      name,
+      model: model ?? undefined,
+      git: { name: gitName, email: gitEmail },
+      instructions: readInstructions(name),
+      credentials: {
+        model: required('model'),
+        github: required('github'),
+        slack: required('slack'),
+      },
+    }
+  })
+  return { agents, slackUserId: rows.slackUser }
 }
 
 const isKind = <K extends CredentialRecord['kind']>(
@@ -189,42 +197,53 @@ export const startupHead = ({
     const records = yield* Effect.try({
       try: () => {
         const ledger = readLedger(home)
-        return {
-          model: recordOf(ledger, settings.credentials.model, 'model'),
-          github: recordOf(ledger, settings.credentials.github, 'github'),
-          slack: recordOf(ledger, settings.credentials.slack, 'slack'),
-        }
+        return settings.agents.map((agent) => ({
+          model: recordOf(ledger, agent.credentials.model, 'model'),
+          github: recordOf(ledger, agent.credentials.github, 'github'),
+          slack: recordOf(ledger, agent.credentials.slack, 'slack'),
+        }))
       },
       catch: (e) => failure('credential', e),
     })
 
     // 目印は台帳の記録から作り、Slack には問い合わせない。
-    const slackLock = slackLockPath(places.locks, records.slack.teamId, records.slack.botId)
-    const slackFd = yield* Effect.try({
-      try: () => {
-        mkdirSync(dirname(slackLock), { recursive: true })
-        return tryLock(slackLock)
-      },
-      catch: (e) => failure('slackApp', e),
-    })
-    if (slackFd === undefined)
-      yield* failure(
-        'slackApp',
-        `Slack app ${records.slack.name} is already used by another running instance`,
-      )
+    for (const { slack } of records) {
+      const slackLock = slackLockPath(places.locks, slack.teamId, slack.botId)
+      const slackFd = yield* Effect.try({
+        try: () => {
+          mkdirSync(dirname(slackLock), { recursive: true })
+          return tryLock(slackLock)
+        },
+        catch: (e) => failure('slackApp', e),
+      })
+      if (slackFd === undefined)
+        yield* failure(
+          'slackApp',
+          `Slack app ${slack.name} is already used by another running instance`,
+        )
+    }
 
     const read = readFromKeychain(keychain, keychainTimeoutMs)
-    const [modelToken, githubPat, slackStored] = yield* Effect.all(
-      [read(records.model), read(records.github), read(records.slack)],
+    const values = yield* Effect.forEach(
+      records,
+      (record) =>
+        Effect.gen(function* () {
+          const [modelToken, githubPat, slackStored] = yield* Effect.all(
+            [read(record.model), read(record.github), read(record.slack)],
+            { concurrency: 'unbounded' },
+          )
+          const slack = yield* Effect.try({
+            try: () => slackValue(slackStored),
+            catch: () =>
+              failure('credential', `credential ${record.slack.name} is not a Slack value`),
+          })
+          return { modelToken, githubPat, slack } satisfies AgentValues
+        }),
       { concurrency: 'unbounded' },
     )
-    const slack = yield* Effect.try({
-      try: () => slackValue(slackStored),
-      catch: () => failure('credential', `credential ${records.slack.name} is not a Slack value`),
-    })
     return {
       settings,
-      values: { modelToken, githubPat, slack } satisfies HostValues,
+      values: Object.fromEntries(settings.agents.map((agent, i) => [agent.name, values[i]!])),
       dir,
       home: kurumiHome,
       image,

@@ -20,6 +20,8 @@ const register = async () => {
   await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
   await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
   await h.run(['credential', 'add', 'slack-app', '--kind', 'slack'], [tokens.app, tokens.bot])
+  h.slack.identity.botId = 'B2'
+  await h.run(['credential', 'add', 'slack-work', '--kind', 'slack'], [tokens.app, tokens.bot])
 }
 
 describe('instance create', () => {
@@ -55,8 +57,10 @@ describe('instance create', () => {
       'claude',
       '--github-credential',
       'gh',
+      '--slack-credential',
+      'slack-app',
     ])
-    await h.run(['slack', 'connect', 'prod', '--app', 'slack-app', '--user', 'U1'])
+    await h.run(['instance', 'set', 'prod', '--slack-user', 'U1'])
     writeFileSync(join(instance('prod'), 'agents/kurumi/instructions.md'), 'be nice')
     mkdirSync(join(instance('prod'), 'agents/kurumi/work/repo'), { recursive: true })
     mkdirSync(join(instance('prod'), 'agents/kurumi/home'), { recursive: true })
@@ -68,7 +72,8 @@ describe('instance create', () => {
     expect(shown).toContain('git: Kurumi <k@example.com>')
     expect(shown).toContain('model credential: claude')
     expect(shown).toContain('github credential: gh')
-    expect(shown).toContain('slack: not connected')
+    expect(shown).not.toContain('slack credential:')
+    expect(shown).toContain('slack user: -')
     expect(readFileSync(join(instance('dev'), 'agents/kurumi/instructions.md'), 'utf8')).toBe(
       'be nice',
     )
@@ -83,8 +88,8 @@ describe('instance create', () => {
   })
 })
 
-describe('agent set and slack connect', () => {
-  test('changes settings, assignments and the Slack connection', async () => {
+describe('agent set and instance set', () => {
+  test('changes settings, assignments and the Slack user', async () => {
     await register()
     await create('dev')
     const set = await h.run([
@@ -97,13 +102,13 @@ describe('agent set and slack connect', () => {
       'claude',
     ])
     expect(set.code).toBe(0)
-    expect(
-      (await h.run(['slack', 'connect', 'dev', '--app', 'slack-app', '--user', 'U1'])).code,
-    ).toBe(0)
+    expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])).code).toBe(0)
+    expect((await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])).code).toBe(0)
     const shown = (await h.run(['instance', 'show', 'dev'])).out
     expect(shown).toContain('model: opus')
     expect(shown).toContain('model credential: claude')
-    expect(shown).toContain('slack: slack-app (user U1)')
+    expect(shown).toContain('slack credential: slack-app')
+    expect(shown).toContain('slack user: U1')
   })
 
   test('rejects unknown credentials and credentials of the wrong kind', async () => {
@@ -112,19 +117,57 @@ describe('agent set and slack connect', () => {
     expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'nope'])).code).toBe(1)
     expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'gh'])).code).toBe(1)
     expect((await h.run(['agent', 'set', 'dev', '--github-credential', 'claude'])).code).toBe(1)
-    expect((await h.run(['slack', 'connect', 'dev', '--app', 'claude', '--user', 'U1'])).code).toBe(
-      1,
-    )
+    expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'claude'])).code).toBe(1)
     const shown = (await h.run(['instance', 'show', 'dev'])).out
     expect(shown).not.toContain('credential:')
-    expect(shown).toContain('slack: not connected')
   })
 
-  test('there is no way to add a second agent', async () => {
+  test('--agent adds another agent with its own settings and Slack app', async () => {
+    await register()
     await create('dev')
-    expect((await h.run(['agent', 'add', 'dev', 'second'])).code).toBe(2)
-    expect((await h.run(['agent', 'create', 'dev', 'second'])).code).toBe(2)
-    expect((await h.run(['instance', 'show', 'dev'])).out.match(/^agent /gm)).toHaveLength(1)
+    await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])
+    const added = await h.run([
+      'agent',
+      'set',
+      'dev',
+      '--agent',
+      'work',
+      '--model',
+      'sonnet',
+      '--slack-credential',
+      'slack-work',
+    ])
+    expect(added).toMatchObject({ code: 0, out: 'updated agent work of dev' })
+    const shown = (await h.run(['instance', 'show', 'dev'])).out
+    expect(shown).toContain(
+      'agent kurumi\n  model: -\n  git: - <->\n  slack credential: slack-app\n',
+    )
+    expect(shown).toContain(
+      'agent work\n  model: sonnet\n  git: - <->\n  slack credential: slack-work\n',
+    )
+    expect(existsSync(join(instance('dev'), 'agents/work/instructions.md'))).toBe(true)
+    expect((await h.run(['agent', 'set', 'dev', '--agent', 'Work_2'])).code).toBe(1)
+  })
+
+  test('a Slack app belongs to one agent only', async () => {
+    await register()
+    await create('dev')
+    await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])
+    const taken = await h.run([
+      'agent',
+      'set',
+      'dev',
+      '--agent',
+      'work',
+      '--slack-credential',
+      'slack-app',
+    ])
+    expect(taken.code).toBe(1)
+    expect(taken.err).toContain('slack-app is already the Slack app of agent kurumi')
+    expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])).code).toBe(0)
+    const shown = (await h.run(['instance', 'show', 'dev'])).out
+    expect(shown.match(/slack credential: slack-app/g)).toHaveLength(1)
+    expect(shown).not.toContain('agent work')
   })
 })
 
@@ -194,33 +237,55 @@ const manifestOf = (url: string) =>
   JSON.parse(decodeURIComponent(new URL(url).search.split('manifest_json=')[1]!))
 
 describe('slack create-app', () => {
-  test('opens the creation screen with the manifest filled in and prints the URL', async () => {
-    const { code, out } = await h.run(['slack', 'create-app', '--name', 'Kurumi Dev'])
+  test('opens the creation screen with the agent manifest filled in and prints the URL', async () => {
+    const { code, out } = await h.run([
+      'slack',
+      'create-app',
+      '--agent',
+      'work',
+      '--name',
+      'Kurumi Work',
+    ])
     expect(code).toBe(0)
     expect(h.opened).toEqual([out])
     expect(out).toStartWith('https://api.slack.com/apps?new_app=1&manifest_json=')
     const manifest = manifestOf(out)
-    expect(manifest.display_information.name).toBe('Kurumi Dev')
+    expect(manifest.display_information.name).toBe('Kurumi Work')
     expect(manifest.settings.socket_mode_enabled).toBe(true)
     expect(manifest.settings.token_rotation_enabled).toBe(false)
     expect(manifest.settings.event_subscriptions.bot_events).toEqual([
       'message.im',
       'message.channels',
+      'message.groups',
     ])
     expect(manifest.oauth_config.scopes).toEqual({
-      bot: ['chat:write', 'im:history', 'im:read', 'channels:history', 'commands'],
+      bot: [
+        'chat:write',
+        'im:history',
+        'im:read',
+        'channels:history',
+        'groups:history',
+        'commands',
+      ],
     })
     expect(manifest.features.slash_commands.map((c: { command: string }) => c.command)).toEqual([
-      '/stop',
-      '/new',
+      '/work',
     ])
+    expect(manifest.features.slash_commands[0].usage_hint).toBe('stop | new')
     expect(manifest.features.app_home.messages_tab_enabled).toBe(true)
     expect(manifest.features.app_home.messages_tab_read_only_enabled).toBe(false)
   })
 
-  test('names the app Kurumi by default', async () => {
+  test('makes the app of the default agent, named after the agent, by default', async () => {
     await h.run(['slack', 'create-app'])
-    expect(manifestOf(h.opened[0]!).display_information.name).toBe('Kurumi')
+    const manifest = manifestOf(h.opened[0]!)
+    expect(manifest.display_information.name).toBe('kurumi')
+    expect(manifest.features.slash_commands[0].command).toBe('/kurumi')
+  })
+
+  test('rejects an agent name that cannot be a slash command', async () => {
+    expect((await h.run(['slack', 'create-app', '--agent', 'Work_2'])).code).toBe(1)
+    expect(h.opened).toEqual([])
   })
 })
 
@@ -237,7 +302,7 @@ describe('command table', () => {
     expect(credential.code).toBe(2)
     expect(credential.err).toContain('--kind is required')
     expect((await h.run(['credential', 'add', 'x', '--kind', 'other'])).code).toBe(2)
-    expect((await h.run(['slack', 'connect', 'dev', '--user', 'U1'])).code).toBe(2)
+    expect((await h.run(['instance', 'set', 'dev'])).code).toBe(2)
     expect((await h.run(['instance', 'list', '--all'])).code).toBe(2)
     expect(h.keychain.entries.size).toBe(0)
   })

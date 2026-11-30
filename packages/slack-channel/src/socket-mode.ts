@@ -43,6 +43,7 @@ const MessagePayload = z.object({
 
 const SlashPayload = z.object({
   command: z.string(),
+  text: z.string().optional(),
   user_id: z.string(),
   channel_id: z.string(),
   trigger_id: z.string(),
@@ -56,7 +57,7 @@ const ignore = (reason: string): Handled => ({ kind: 'ignore', reason })
 
 const sentenceSubtypes = new Set(['file_share', 'thread_broadcast'])
 
-const commands = new Set(['/stop', '/new'])
+const commands = new Set(['stop', 'new'])
 
 const outcomeReplies: Partial<Record<ReceiveOutcome, string>> = {
   stop: '停止を受け付けました。',
@@ -74,7 +75,10 @@ export const toInbound = (
 ): Handled => {
   if (envelope.type === 'slash_commands') {
     const slash = SlashPayload.safeParse(envelope.payload)
-    if (!slash.success || !commands.has(slash.data.command)) return ignore('unsupported command')
+    const command = slash.data?.text?.trim() ?? ''
+    // コマンドは Agent ごとの `/<agent>` で、`stop` と `new` を受ける。
+    if (!slash.success || slash.data.command !== `/${agent}` || !commands.has(command))
+      return ignore('unsupported command')
     if (slash.data.user_id !== userId) return ignore('sender')
     return {
       kind: 'receive',
@@ -84,7 +88,7 @@ export const toInbound = (
         agent,
         platformMessageId: slash.data.trigger_id,
         sender: slash.data.user_id,
-        body: slash.data.command,
+        body: `/${command}`,
         receivedAt: now,
       },
     }

@@ -125,18 +125,21 @@ describe('Socket Mode の受信', () => {
     expect(received.map((r) => r.platformMessageId)).toEqual(['9.9'])
   })
 
-  test('/stop と /new が本文がそのコマンドの受信になり、利用者だけに見える返事を ack に付ける', async () => {
+  test('Agent の名前のコマンドの stop と new が /stop と /new の受信になり、利用者だけに見える返事を ack に付ける', async () => {
     const { slack, received } = await start('stop')
-    const slash = (id: string, name: string, user: string) => ({
+    const slash = (id: string, name: string, text: string, user = me) => ({
       type: 'slash_commands',
       envelope_id: id,
       accepts_response_payload: true,
-      payload: { command: name, user_id: user, channel_id: dm, trigger_id: `t-${id}` },
+      payload: { command: name, text, user_id: user, channel_id: dm, trigger_id: `t-${id}` },
     })
-    slack.send(slash('c1', '/stop', me))
-    slack.send(slash('c2', '/new', me))
-    slack.send(slash('c3', '/stop', 'UOTHER'))
-    await until(() => slack.acks.length === 3)
+    slack.send(slash('c1', '/personal', 'stop'))
+    slack.send(slash('c2', '/personal', ' new '))
+    slack.send(slash('c3', '/personal', 'stop', 'UOTHER'))
+    slack.send(slash('c4', '/work', 'stop'))
+    slack.send(slash('c5', '/stop', ''))
+    slack.send(slash('c6', '/personal', 'restart'))
+    await until(() => slack.acks.length === 6)
     expect(
       received.map((r) => [r.body, r.platformMessageId, r.sender, r.conversation, r.agent]),
     ).toEqual([
@@ -144,7 +147,19 @@ describe('Socket Mode の受信', () => {
       ['/new', 't-c2', me, dm, 'personal'],
     ])
     expect(slack.acks[0]?.payload?.response_type).toBe('ephemeral')
-    expect(slack.acks[2]).toEqual({ envelope_id: 'c3' })
+    expect(slack.acks.slice(2).map((a) => a.payload)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ])
+  })
+
+  test('非公開チャンネルのメッセージも受信になる', async () => {
+    const { slack, received } = await start()
+    slack.send(message('e1', { channel: 'G1', channel_type: 'group', ts: '4.4' }))
+    await until(() => received.length === 1)
+    expect(received[0]).toMatchObject({ conversation: 'G1', platformMessageId: '4.4' })
   })
 
   test('JSON でない frame は読み捨て、次のイベントを受けて ack する', async () => {
@@ -210,6 +225,7 @@ const post = async (kind: 'final' | 'progress' | 'notice', body: string) => {
       id: 1,
       channel: 'slack',
       conversation: dm,
+      agent: 'personal',
       sessionId: 's',
       turnId: null,
       kind,
@@ -259,6 +275,7 @@ describe('makeSlackDeliver', () => {
         id: 7,
         channel: 'slack',
         conversation: dm,
+        agent: 'personal',
         sessionId: 's',
         turnId: null,
         kind: 'final' as const,
@@ -282,6 +299,7 @@ describe('makeSlackDeliver', () => {
           id: 1,
           channel: 'slack',
           conversation,
+          agent: 'personal',
           sessionId: 's',
           turnId: null,
           kind: 'final',

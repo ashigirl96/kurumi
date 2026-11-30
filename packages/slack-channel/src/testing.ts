@@ -15,16 +15,18 @@ const Ack = z.object({
 
 export type FakeSlack = {
   readonly apiBase: string
-  readonly posts: z.infer<typeof Post>[]
+  /** `token` は投稿に使った bot のトークン */
+  readonly posts: (z.infer<typeof Post> & { readonly token: string })[]
   readonly acks: z.infer<typeof Ack>[]
   readonly failPostAttempts: Set<number>
   /** bot が外された会話。投稿は `not_in_channel` で失敗する */
   readonly notInChannel: Set<string>
-  readonly identity: { teamId: string; botId: string }
+  readonly identity: { teamId: string; botId: string; botUserId: string }
   readonly connections: () => number
   /** 開いたまま、まだ閉じていない接続の数 */
   readonly openConnections: () => number
-  readonly send: (message: Record<string, unknown>) => void
+  /** `appToken` を渡すと、その app-level のトークンで開いた最後の接続に送る */
+  readonly send: (message: Record<string, unknown>, appToken?: string) => void
   readonly sendRaw: (frame: string) => void
   readonly stop: () => void
 }
@@ -55,10 +57,10 @@ const startDeafSocket = (onOpen: () => void, onClose: () => void) =>
 export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const posts: FakeSlack['posts'] = []
   const acks: FakeSlack['acks'] = []
-  const sockets: ServerWebSocket[] = []
+  const sockets: ServerWebSocket<{ appToken: string }>[] = []
   const failPostAttempts = new Set<number>()
   const notInChannel = new Set<string>()
-  const identity = { teamId: 'T1', botId: 'B1' }
+  const identity = { teamId: 'T1', botId: 'B1', botUserId: 'UBOT1' }
   let attempts = 0
   let opened = 0
   let closed = 0
@@ -69,16 +71,28 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       )
     : undefined
   // すべてのアドレスで待つと、macOS は 127.0.0.1 で待つ別のプロセスのポートも渡し、apiBase への要求はそちらに届く。
-  const listener = Bun.serve({
+  const listener = Bun.serve<{ appToken: string }>({
     hostname: '127.0.0.1',
     port: 0,
     async fetch(request, self) {
       const url = new URL(request.url)
-      if (url.pathname === '/ws') return self.upgrade(request) ? undefined : new Response('no')
+      const token = request.headers.get('authorization')?.replace(/^Bearer /, '') ?? ''
+      if (url.pathname === '/ws')
+        return self.upgrade(request, { data: { appToken: url.searchParams.get('app') ?? '' } })
+          ? undefined
+          : new Response('no')
       if (url.pathname === '/api/apps.connections.open')
-        return Response.json({ ok: true, url: `ws://127.0.0.1:${deaf?.port ?? self.port}/ws` })
+        return Response.json({
+          ok: true,
+          url: `ws://127.0.0.1:${deaf?.port ?? self.port}/ws?app=${encodeURIComponent(token)}`,
+        })
       if (url.pathname === '/api/auth.test')
-        return Response.json({ ok: true, team_id: identity.teamId, bot_id: identity.botId })
+        return Response.json({
+          ok: true,
+          team_id: identity.teamId,
+          bot_id: identity.botId,
+          user_id: identity.botUserId,
+        })
       if (url.pathname === '/api/chat.postMessage') {
         attempts += 1
         if (failPostAttempts.has(attempts))
@@ -86,7 +100,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         const post = Post.parse(await request.json())
         if (notInChannel.has(post.channel))
           return Response.json({ ok: false, error: 'not_in_channel' })
-        posts.push(post)
+        posts.push({ ...post, token })
         return Response.json({ ok: true })
       }
       return new Response('not found', { status: 404 })
@@ -114,7 +128,10 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     identity,
     connections: () => opened,
     openConnections: () => opened - closed,
-    send: (message) => sockets.at(-1)?.send(JSON.stringify(message)),
+    send: (message, appToken) =>
+      sockets
+        .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
+        ?.send(JSON.stringify(message)),
     sendRaw: (frame) => sockets.at(-1)?.send(frame),
     stop: () => {
       deaf?.stop(true)

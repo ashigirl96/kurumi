@@ -471,6 +471,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
         id: outboundMessages.id,
         channel: sessions.channel,
         conversation: sessions.conversation,
+        agent: sessions.agent,
         sessionId: outboundMessages.sessionId,
         turnId: outboundMessages.turnId,
         kind: outboundMessages.kind,

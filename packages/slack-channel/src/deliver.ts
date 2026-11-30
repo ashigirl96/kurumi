@@ -13,6 +13,7 @@ const SlackResponse = z.object({
   url: z.string().optional(),
   team_id: z.string().optional(),
   bot_id: z.string().optional(),
+  user_id: z.string().optional(),
 })
 
 export type SlackApiOptions = { readonly apiBase?: string }

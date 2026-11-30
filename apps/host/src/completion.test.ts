@@ -23,8 +23,8 @@ describe('complete', () => {
       expect.arrayContaining(['credential', 'instance', 'agent', 'slack', 'completion', 'migrate']),
     )
     expect(at('in')).toEqual(['instance'])
-    expect(at('instance ')).toEqual(['create', 'list', 'show', 'remove'])
-    expect(at('slack c')).toEqual(['connect', 'create-app'])
+    expect(at('instance ')).toEqual(['create', 'list', 'show', 'remove', 'set'])
+    expect(at('slack c')).toEqual(['create-app'])
   })
 
   test('hidden rows are never offered', () => {
@@ -54,7 +54,7 @@ describe('complete', () => {
   test('credentials are filtered by the kind the position wants', () => {
     expect(at('agent set dev --model-credential ')).toEqual(['claude'])
     expect(at('agent set dev --github-credential ')).toEqual(['gh'])
-    expect(at('slack connect dev --app ')).toEqual(['app'])
+    expect(at('agent set dev --slack-credential ')).toEqual(['app'])
     expect(at('credential remove ')).toEqual(['claude', 'gh', 'app'])
     expect(at('credential replace ')).toEqual(['claude', 'gh', 'app'])
   })
@@ -95,14 +95,14 @@ describe('real entry', () => {
     await h.run(['credential', 'add', 'app', '--kind', 'slack'], [tokens.app, tokens.bot], over)
     rmSync(join(h.home, 'update.lock'), { force: true })
     expect(await run('instance', 'show', '')).toEqual({ code: 0, lines: ['dev'] })
-    expect((await run('slack', 'connect', 'dev', '--app', '')).lines).toEqual(['app'])
+    expect((await run('agent', 'set', 'dev', '--slack-credential', '')).lines).toEqual(['app'])
     expect((await run('credential', 'remove', '')).lines).toEqual(['claude', 'app'])
     expect(existsSync(join(h.home, 'update.lock'))).toBe(false)
     expect(existsSync(join(h.home, 'instances/dev/host.lock'))).toBe(false)
   })
 
   test('still completes commands when there is no home', async () => {
-    expect(await run('instance', 's')).toEqual({ code: 0, lines: ['show'] })
+    expect(await run('instance', 's')).toEqual({ code: 0, lines: ['show', 'set'] })
     expect(await run('instance', 'show', '')).toEqual({ code: 0, lines: [] })
   })
 })
