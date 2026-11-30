@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { type GateDeps, type Policy, forbiddenTools, makeGate } from './gate.ts'
 import { sessionPaths } from './paths.ts'
 import type { Sandbox, TurnSandbox } from './sandbox.ts'
-import type { InboundMessageId, TurnId } from './schema.ts'
+import { type InboundMessageId, type TurnId, unfinishedTurnStates } from './schema.ts'
 import { sendMessageServer } from './send-tool.ts'
 import {
   type AgentRuntimeDb,
@@ -231,7 +231,7 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
     default:
       if (end.reason === 'resume_unreadable') {
         return {
-          from: ['queued', 'running', 'closing'],
+          from: unfinishedTurnStates,
           to: 'interrupted',
           endReason: end.reason,
           inboundOutcome: 'interrupted',
@@ -240,7 +240,7 @@ export const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
         } as const
       }
       return {
-        from: ['queued', 'running', 'closing'],
+        from: unfinishedTurnStates,
         to: 'interrupted',
         endReason: end.reason,
         inboundOutcome: 'interrupted',
