@@ -171,7 +171,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       approvals,
     }
 
-    const activeTurns = new Map<string, TurnControl>()
+    const activeTurns = new Map<string, TurnControl & { readonly dm: boolean }>()
 
     const processSessionOnce = (target: SessionTarget) => {
       const key = keyOf(target)
@@ -193,9 +193,10 @@ const makeRuntime = (config: RuntimeConfig) =>
             const startTurn = Effect.gen(function* () {
               const [first, ...rest] = yield* listUnassignedInbound(session)
               if (!first) return
-              const control: TurnControl = {
+              const control = {
                 stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                 accept: undefined,
+                dm: first.conversationKind === 'dm',
               }
               activeTurns.set(key, control)
               if ((yield* getSession(session.id))?.status !== 'active') return
@@ -258,8 +259,9 @@ const makeRuntime = (config: RuntimeConfig) =>
       const rows = yield* listAccess
       // 止めたターンの後に、許されない待ちの受信が回らないよう、止めるより先に取り消す。
       yield* interruptDisallowedInbound
+      // DM はいつも利用者のみなので、表に行があっても下げたことにしない。
       for (const key of settle(new Map(rows.map((row) => [keyOf(row), row.level]))))
-        yield* stopTurnOf(key)
+        if (!activeTurns.get(key)?.dm) yield* stopTurnOf(key)
     })
 
     const newSession = (message: InboundInput) =>

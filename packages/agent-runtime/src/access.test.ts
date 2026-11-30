@@ -283,6 +283,24 @@ describe('利用許可を下げたとき', () => {
     )
   })
 
+  test('DM の会話に表の行があっても、それを下げて DM のターンを止めない', async () => {
+    const h = harness(() => parked())
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('D1'), 'everyone')
+        yield* runtime.receive(inbound('作業', { conversation: 'D1' }))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* setAccess(keyOf('D1'), undefined)
+        yield* Effect.sleep('1500 millis')
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+      }),
+    )
+  })
+
   test('Host が止まっている間に下げた利用許可でも、起動時に、動かない待ちの受信を取り消す', async () => {
     const h = harness(() => say('答え'))
     const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }

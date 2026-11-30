@@ -425,3 +425,13 @@ describe.skipIf(!lockSupported)('update lock', () => {
     release(fd!)
   })
 })
+
+describe('access set', () => {
+  test('rejects a DM conversation, whose access is always the user only', async () => {
+    await create('dev')
+    const dm = await h.run(['access', 'set', 'dev', '--conversation', 'D1', '--access', 'everyone'])
+    expect(dm.code).toBe(1)
+    expect(dm.err).toContain('DM')
+    expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
+  })
+})
