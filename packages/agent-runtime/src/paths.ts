@@ -19,12 +19,15 @@ const removeIfEmpty = (dir: string) =>
     if (e.code !== 'ENOTEMPTY') throw e
   })
 
+const subdirs = async (dir: string) =>
+  (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name)
+
 export const moveConversationDirs = async (agentDir: string) => {
   const legacy = join(agentDir, 'workspaces')
   if (!existsSync(legacy)) return
   const shared = sharedPaths(agentDir)
-  for (const channel of await readdir(legacy)) {
-    for (const conversation of await readdir(join(legacy, channel))) {
+  for (const channel of await subdirs(legacy)) {
+    for (const conversation of await subdirs(join(legacy, channel))) {
       const from = join(legacy, channel, conversation)
       for (const [kind, root] of [
         ['work', shared.workspaceDir],
