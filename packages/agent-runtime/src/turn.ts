@@ -3,8 +3,14 @@ import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
 import { type GateDeps, type Policy, forbiddenTools, makeGate } from './gate.ts'
-import { sessionPaths } from './paths.ts'
-import type { Sandbox, TurnSandbox } from './sandbox.ts'
+import { agentConfigDir, sessionPaths } from './paths.ts'
+import {
+  type GitIdentity,
+  type Sandbox,
+  type TurnSandbox,
+  containerAgentConfigDir,
+  containerMemoryPluginDir,
+} from './sandbox.ts'
 import { type InboundMessageId, type TurnId, unfinishedTurnStates } from './schema.ts'
 import { sendMessageServer } from './send-tool.ts'
 import {
@@ -27,6 +33,7 @@ import { transcriptHolds } from './transcript.ts'
 
 export type TurnGrant = {
   readonly token: string
+  readonly agent: string
   readonly channel: string
   readonly conversation: string
   readonly sessionId: string
@@ -39,12 +46,16 @@ export type CredentialGatewayPort = {
   readonly revoke: (token: string) => Effect.Effect<void>
 }
 
+export type AgentConfig = {
+  readonly dir: string
+  readonly model?: string
+  readonly git: GitIdentity
+}
+
 export type TurnDeps = {
-  readonly agentDir: string
+  readonly agent: AgentConfig
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
-  readonly model?: string
-  readonly instructions?: string
   readonly notifyOutbound: Effect.Effect<void>
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
@@ -252,6 +263,14 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   }
 }
 
+// 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
+const promptOf = (row: InboundRow) =>
+  JSON.stringify({
+    conversation: { kind: row.conversationKind, name: row.conversationName, id: row.conversation },
+    sender: { name: row.senderName, id: row.sender, isUser: row.fromUser },
+    text: row.body,
+  })
+
 export const closeTurnAs = (
   turn: { turnId: TurnId; sessionId: string; lastAssistantUuid: string | null },
   end: TurnEnd,
@@ -333,7 +352,7 @@ const prepare = (
       // CLI は利用者の発言の行が壊れた会話記録でも resume を成功扱いにして、空の会話から始める。
       const readable = yield* Effect.promise(() =>
         transcriptHolds(
-          sessionPaths(deps.agentDir, session).configDir,
+          sessionPaths(deps.agent.dir, session).configDir,
           session.claudeSessionId!,
           required,
         ),
@@ -346,6 +365,7 @@ const prepare = (
     const previous = yield* findPreviousInterruption(session.id, turnId)
     yield* deps.credentialGateway.register({
       token,
+      agent: session.agent,
       channel: session.channel,
       conversation: session.conversation,
       sessionId: session.id,
@@ -371,7 +391,9 @@ const executeTurn = (
 
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,
-      ...sessionPaths(deps.agentDir, session),
+      ...sessionPaths(deps.agent.dir, session),
+      agentConfigDir: agentConfigDir(deps.agent.dir),
+      git: deps.agent.git,
       token: `kurumi-fake-${crypto.randomUUID()}`,
     }
     let revoked = false
@@ -402,7 +424,7 @@ const executeTurn = (
         role: 'user',
         content: [
           ...(previous ? [interruptionNotice(previous)] : []),
-          ...inbound.map((m) => m.body),
+          ...inbound.map(promptOf),
         ].join('\n\n'),
       },
       parent_tool_use_id: null,
@@ -445,7 +467,7 @@ const executeTurn = (
         inboundOfPush.set(uuid, row.id)
         input.push({
           type: 'user',
-          message: { role: 'user', content: row.body },
+          message: { role: 'user', content: promptOf(row) },
           parent_tool_use_id: null,
           uuid,
           priority: 'next',
@@ -543,13 +565,15 @@ const executeTurn = (
               prompt: input.iterable,
               options: {
                 cwd: '/work',
-                systemPrompt: {
-                  type: 'preset',
-                  preset: 'claude_code',
-                  ...(deps.instructions === undefined ? {} : { append: deps.instructions }),
-                },
+                systemPrompt: { type: 'preset', preset: 'claude_code' },
                 // 作業場所と HOME はエージェントが書けるので、そこの hooks や env で次のターンを書き換えさせない。
                 settingSources: [],
+                // 追記したシステムプロンプトは Session の最初の版に固定されるので、利用者の指示は毎ターン読み直される CLAUDE.md とプラグインで渡す。
+                additionalDirectories: [containerAgentConfigDir],
+                plugins: [
+                  { type: 'local', path: containerAgentConfigDir },
+                  { type: 'local', path: containerMemoryPluginDir },
+                ],
                 strictMcpConfig: true,
                 permissionMode: 'bypassPermissions',
                 allowDangerouslySkipPermissions: true,
@@ -568,7 +592,7 @@ const executeTurn = (
                     run,
                   }),
                 },
-                ...(deps.model === undefined ? {} : { model: deps.model }),
+                ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),
                 ...(resume === undefined ? {} : { resume }),
                 // SDK はホストに残して CLI だけをコンテナで動かすと、許可判定と割り込みを SDK のまま使え、ターンの終わりにコンテナごと消せる。
                 spawnClaudeCodeProcess: (options) => deps.sandbox.spawn(sandboxTurn, options),

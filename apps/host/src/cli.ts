@@ -2,8 +2,9 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
-import { assignCredential, connectSlack, ensureAgent, updateAgent } from '@kurumi/instance/store'
-import { defaultApiBase } from '@kurumi/slack-channel/deliver'
+import { listAccess, setAccess } from '@kurumi/agent-runtime/store'
+import { assignCredential, ensureAgent, setSlackUser, updateAgent } from '@kurumi/instance/store'
+import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
 import { type CommandId, type CommandSpec, commands, credentialKinds } from './commands.ts'
@@ -32,6 +33,7 @@ import { installRelease } from './install.ts'
 import {
   createInstance,
   defaultAgent,
+  ensureAgentDir,
   existingInstance,
   listInstances,
   migrateInstances,
@@ -196,7 +198,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       deps.out(`${i.name}\t${i.running ? 'running' : 'stopped'}`)
   },
   'instance show': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    const { agents, assignments, slack } = await readInstance(home.path, name)
+    const { agents, assignments, slackUser } = await readInstance(home.path, name)
     const names = new Map(readLedger(home.path).map((r) => [r.id, r.name]))
     const label = (id: string) => names.get(id) ?? `${id} (not in the ledger)`
     for (const a of agents) {
@@ -206,9 +208,12 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       for (const c of assignments.filter((x) => x.agent === a.name))
         deps.out(`  ${c.purpose} credential: ${label(c.credentialId)}`)
     }
-    deps.out(
-      slack ? `slack: ${label(slack.credentialId)} (user ${slack.userId})` : 'slack: not connected',
-    )
+    deps.out(`slack user: ${slackUser ?? '-'}`)
+  },
+  'instance set': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+    existingInstance(home.path, name)
+    await withInstanceDb(home.path, name, setSlackUser(options['slack-user'] ?? ''))
+    deps.out(`updated ${name}`)
   },
   'instance remove': async ({ args: [name = ''], ctx: { deps, home } }) => {
     removeInstance(home.path, name)
@@ -216,39 +221,68 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   },
   'agent set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
     existingInstance(home.path, instance)
+    const agent = options.agent ?? defaultAgent
+    if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
     const modelId =
       options['model-credential'] && assigned(home.path, options['model-credential'], 'model')
     const githubId =
       options['github-credential'] && assigned(home.path, options['github-credential'], 'github')
+    const slackApp = options['slack-credential']
+    const slackId = slackApp && assigned(home.path, slackApp, 'slack')
+    const owner = (await readInstance(home.path, instance)).assignments.find(
+      (a) => a.purpose === 'slack' && a.credentialId === slackId && a.agent !== agent,
+    )
+    if (owner) throw new UserError(`${slackApp} is already the Slack app of agent ${owner.agent}`)
+    ensureAgentDir(home.path, instance, agent)
     await withInstanceDb(
       home.path,
       instance,
       Effect.gen(function* () {
-        yield* ensureAgent(defaultAgent)
-        yield* updateAgent(defaultAgent, {
+        yield* ensureAgent(agent)
+        yield* updateAgent(agent, {
           ...(options.model !== undefined && { model: options.model }),
           ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
           ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
         })
-        if (modelId) yield* assignCredential(defaultAgent, 'model', modelId)
-        if (githubId) yield* assignCredential(defaultAgent, 'github', githubId)
+        if (modelId) yield* assignCredential(agent, 'model', modelId)
+        if (githubId) yield* assignCredential(agent, 'github', githubId)
+        if (slackId) yield* assignCredential(agent, 'slack', slackId)
       }),
     )
-    deps.out(`updated agent ${defaultAgent} of ${instance}`)
+    deps.out(`updated agent ${agent} of ${instance}`)
   },
-  'slack connect': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+  'access set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+    const agent = options.agent ?? defaultAgent
+    const level = options.access
+    const conversation = options.conversation ?? ''
+    if (conversation.startsWith('D'))
+      throw new UserError(`${conversation} is a DM; its access is always the user only`)
+    if (!(await readInstance(home.path, instance)).agents.some((a) => a.name === agent))
+      throw new UserError(`no agent named ${agent} in ${instance}`)
+    await withInstanceDb(
+      home.path,
+      instance,
+      setAccess(
+        { channel: slackChannelName, conversation, agent },
+        level === 'user' || level === 'everyone' ? level : undefined,
+      ),
+    )
+    deps.out(`access of agent ${agent} in ${conversation}: ${level}`)
+  },
+  'access list': async ({ args: [instance = ''], ctx: { deps, home } }) => {
     existingInstance(home.path, instance)
-    const app = options.app ?? ''
-    const id = assigned(home.path, app, 'slack')
-    await withInstanceDb(home.path, instance, connectSlack(id, options.user ?? ''))
-    deps.out(`connected ${instance} to ${app}`)
+    for (const row of await withInstanceDb(home.path, instance, listAccess))
+      deps.out([row.agent, row.conversation, row.level].join('\t'))
   },
   migrate: async ({ ctx: { deps, home } }) => {
     if (deps.origin.kind === 'release') throw new UserError('use kurumi update in production')
     for (const name of await migrateInstances(home.path)) deps.out(`migrated ${name}`)
   },
   'slack create-app': async ({ options, ctx: { deps } }) => {
-    const url = createAppUrl(options.name ?? 'Kurumi')
+    const agent = options.agent ?? defaultAgent
+    // スラッシュコマンドは Agent の名前なので、名前の規則がそのままコマンドの規則になる。
+    if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
+    const url = createAppUrl(agent, options.name ?? agent)
     deps.out(url)
     await deps.openUrl(url)
   },

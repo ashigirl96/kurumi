@@ -18,6 +18,7 @@ export type CommandSpec = {
 }
 
 export const credentialKinds = ['model', 'github', 'slack'] as const
+export const accessChoices = ['none', 'user', 'everyone'] as const
 
 const instance = { kind: 'instance' } as const
 const text = { kind: 'text' } as const
@@ -69,32 +70,50 @@ export const commands = {
     options: [],
     access: 'write',
   },
+  'instance set': {
+    words: ['instance', 'set'],
+    args: [{ name: 'name', value: instance }],
+    options: [{ name: 'slack-user', value: text, required: true }],
+    access: 'write',
+  },
   'agent set': {
     words: ['agent', 'set'],
     args: [{ name: 'instance', value: instance }],
     options: [
+      { name: 'agent', value: text },
       { name: 'model', value: text },
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
       { name: 'model-credential', value: credentialOf('model') },
       { name: 'github-credential', value: credentialOf('github') },
+      { name: 'slack-credential', value: credentialOf('slack') },
     ],
     access: 'write',
   },
-  'slack connect': {
-    words: ['slack', 'connect'],
+  'access set': {
+    words: ['access', 'set'],
     args: [{ name: 'instance', value: instance }],
     options: [
-      { name: 'app', value: credentialOf('slack'), required: true },
-      { name: 'user', value: text, required: true },
+      { name: 'agent', value: text },
+      { name: 'conversation', value: text, required: true },
+      { name: 'access', value: { kind: 'choice', values: accessChoices }, required: true },
     ],
     access: 'write',
+  },
+  'access list': {
+    words: ['access', 'list'],
+    args: [{ name: 'instance', value: instance }],
+    options: [],
+    access: 'read',
   },
   migrate: { words: ['migrate'], args: [], options: [], access: 'write' },
   'slack create-app': {
     words: ['slack', 'create-app'],
     args: [],
-    options: [{ name: 'name', value: text }],
+    options: [
+      { name: 'agent', value: text },
+      { name: 'name', value: text },
+    ],
     access: 'none',
   },
   'launch-agent install': {

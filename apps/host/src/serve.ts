@@ -1,0 +1,117 @@
+import {
+  type CredentialGatewayPort,
+  type InboundInput,
+  Runtime,
+} from '@kurumi/agent-runtime/runtime'
+import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
+import { callSlack, makeSlackDeliver, slackChannelName } from '@kurumi/slack-channel/deliver'
+import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
+import { Effect } from 'effect'
+
+import { dbLayer } from './db.ts'
+import { failure } from './exit-codes.ts'
+import { agentDir, instanceDbPath } from './paths.ts'
+import type { AgentValues, HostSettings } from './startup.ts'
+
+export type ServeOptions = {
+  readonly home: string
+  readonly instance: string
+  readonly settings: HostSettings
+  readonly values: Readonly<Record<string, AgentValues>>
+  readonly sandbox: Sandbox
+  readonly credentialGateway: CredentialGatewayPort
+  readonly slackApiBase: string
+  readonly log: (entry: object) => void
+}
+
+const botUserIdOf = (apiBase: string, agent: string, botToken: string) =>
+  callSlack(apiBase, 'auth.test', botToken, {}).pipe(
+    Effect.flatMap((auth) =>
+      auth.user_id ? Effect.succeed(auth.user_id) : Effect.fail(new Error('no user_id')),
+    ),
+    Effect.mapError((e) =>
+      failure('credential', `cannot read the bot user of agent ${agent}: ${e.message}`),
+    ),
+  )
+
+const accessGuidance = (instance: string, input: InboundInput) =>
+  [
+    `この会話では、まだ ${input.agent} を使えません。Kurumi を動かしているマシンで、次のどちらかを流してください。`,
+    `利用者のみ: \`kurumi access set ${instance} --agent ${input.agent} --conversation ${input.conversation} --access user\``,
+    `全員: \`kurumi access set ${instance} --agent ${input.agent} --conversation ${input.conversation} --access everyone\`（その Agent の記憶、作業場所、資格情報をこの会話のメンバーに見せてよい場合だけ）`,
+  ].join('\n')
+
+export const serve = (options: ServeOptions) =>
+  Effect.gen(function* () {
+    const { settings, values, slackApiBase: apiBase } = options
+    const apps = yield* Effect.forEach(
+      settings.agents,
+      (agent) => {
+        const { slack } = values[agent.name]!
+        return botUserIdOf(apiBase, agent.name, slack.botToken).pipe(
+          Effect.map((botUserId) => ({ agent: agent.name, slack, botUserId })),
+        )
+      },
+      { concurrency: 'unbounded' },
+    )
+    const delivers = new Map(
+      apps.map((app) => [app.agent, makeSlackDeliver({ botToken: app.slack.botToken, apiBase })]),
+    )
+    const runtimeLayer = Runtime.layer({
+      agents: Object.fromEntries(
+        settings.agents.map((agent) => [
+          agent.name,
+          {
+            dir: agentDir(options.home, options.instance, agent.name),
+            model: agent.model,
+            git: agent.git,
+          },
+        ]),
+      ),
+      sandbox: options.sandbox,
+      channels: {
+        [slackChannelName]: (message) =>
+          delivers.get(message.agent)?.(message) ??
+          Effect.fail(new Error(`agent ${message.agent} has no Slack app`)),
+      },
+      onApprovalRequest: () => Effect.void,
+      credentialGateway: options.credentialGateway,
+    })
+    yield* Effect.gen(function* () {
+      const runtime = yield* Runtime
+      for (const app of apps) {
+        options.log({ event: 'slack-app', agent: app.agent, botUserId: app.botUserId })
+        const guide = (input: InboundInput) =>
+          callSlack(apiBase, 'chat.postEphemeral', app.slack.botToken, {
+            channel: input.conversation,
+            user: input.sender,
+            text: accessGuidance(options.instance, input),
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                options.log({ event: 'guidance-failed', agent: app.agent, detail: error.message }),
+              ),
+            ),
+          )
+        yield* connectSocketMode({
+          appToken: app.slack.appToken,
+          botToken: app.slack.botToken,
+          botUserId: app.botUserId,
+          apiBase,
+          userId: settings.slackUserId,
+          agent: app.agent,
+          receive: (input) =>
+            runtime
+              .receive(input)
+              .pipe(
+                Effect.tap((outcome) => (outcome === 'not-allowed' ? guide(input) : Effect.void)),
+              ),
+          log: (entry) => options.log({ ...entry, agent: app.agent }),
+        })
+      }
+      yield* Effect.never
+    }).pipe(
+      Effect.provide(runtimeLayer),
+      Effect.provide(dbLayer(instanceDbPath(options.home, options.instance), 'check')),
+    )
+  })

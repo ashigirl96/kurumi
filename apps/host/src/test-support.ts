@@ -17,6 +17,7 @@ export const inMemory = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb | SqlC
 export const message = (platformMessageId: string, channel = 'slack'): NewInboundMessage => ({
   channel,
   conversation: 'c1',
+  agent: 'kurumi',
   platformMessageId,
   sender: 'u1',
   body: 'hello',

@@ -1,4 +1,4 @@
-import type { Deliver } from '@kurumi/agent-runtime/runtime'
+import { type Deliver, Undeliverable } from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
@@ -13,9 +13,18 @@ const SlackResponse = z.object({
   url: z.string().optional(),
   team_id: z.string().optional(),
   bot_id: z.string().optional(),
+  user_id: z.string().optional(),
 })
 
 export type SlackApiOptions = { readonly apiBase?: string }
+
+export class SlackApiError extends Error {
+  readonly code: string
+  constructor(method: string, code: string) {
+    super(`slack ${method}: ${code}`)
+    this.code = code
+  }
+}
 
 export const callSlack = (
   apiBase: string,
@@ -36,8 +45,35 @@ export const callSlack = (
       })
       const json = SlackResponse.parse(await response.json())
       if (!response.ok || !json.ok)
-        throw new Error(`slack ${method}: ${json.error ?? response.status}`)
+        throw new SlackApiError(method, json.error ?? String(response.status))
       return json
+    },
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  })
+
+const ReadResponse = z.looseObject({ ok: z.boolean(), error: z.string().optional() })
+
+/** 読むだけのメソッドは JSON の本文を受けないので、引数を query に入れて GET で呼ぶ。 */
+export const readSlack = <T>(
+  apiBase: string,
+  method: string,
+  token: string,
+  params: Record<string, string>,
+  schema: z.ZodType<T>,
+): Effect.Effect<T, Error> =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const response = await fetch(
+        `${apiBase}/${method}?${new URLSearchParams(params).toString()}`,
+        {
+          headers: { authorization: `Bearer ${token}` },
+          signal,
+        },
+      )
+      const json = ReadResponse.parse(await response.json())
+      if (!response.ok || !json.ok)
+        throw new SlackApiError(method, json.error ?? String(response.status))
+      return schema.parse(json)
     },
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   })
@@ -68,5 +104,13 @@ export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions
               unfurl_media: false,
             }).pipe(Effect.tap(() => Effect.sync(() => postedParts.set(message.id, index + 1)))),
       { discard: true },
-    ).pipe(Effect.tap(() => Effect.sync(() => postedParts.delete(message.id))))
+    ).pipe(
+      Effect.tap(() => Effect.sync(() => postedParts.delete(message.id))),
+      // bot が外された会話には、招き直されるまで何度送っても届かない。
+      Effect.mapError((error) =>
+        error instanceof SlackApiError && error.code === 'not_in_channel'
+          ? new Undeliverable({ reason: error.code })
+          : error,
+      ),
+    )
 }

@@ -2,32 +2,48 @@ import { mkdir } from 'node:fs/promises'
 
 import { Context, Deferred, type Duration, Effect, Layer, Semaphore } from 'effect'
 
+import { accessWatch } from './access-watch.ts'
 import {
   type ApprovalDecision,
   type ApprovalRequest,
   type Policy,
   type ToolDecision,
 } from './gate.ts'
-import { type Deliver, type OutboundToDeliver, makeOutbox } from './outbound.ts'
-import { sessionPaths } from './paths.ts'
+import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
+import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
+import { conversationKinds } from './schema.ts'
 import {
+  type Access,
   AgentRuntimeDb,
+  type AgentConversation,
   type SessionRow,
   type DbError,
   findSession,
+  getAccess,
   getSession,
   insertOutbound,
   insertSession,
+  interruptDisallowedInbound,
   interruptUnassignedInbound,
+  listAccess,
   listUnassignedInbound,
   replaceSession,
   storeInbound,
 } from './store.ts'
-import { type CredentialGatewayPort, type TurnControl, type TurnGrant, runTurn } from './turn.ts'
+import {
+  type AgentConfig,
+  type CredentialGatewayPort,
+  type TurnControl,
+  type TurnGrant,
+  runTurn,
+} from './turn.ts'
+
+export { Undeliverable }
 
 export type {
+  AgentConfig,
   ApprovalDecision,
   ApprovalRequest,
   CredentialGatewayPort,
@@ -41,27 +57,36 @@ export type {
 export type InboundInput = {
   readonly channel: string
   readonly conversation: string
+  readonly agent: string
   readonly platformMessageId: string
   readonly sender: string
+  readonly senderName: string
+  readonly fromUser: boolean
+  readonly conversationKind: ConversationKind
+  readonly conversationName: string
+  readonly mentioned: boolean
   readonly body: string
   readonly receivedAt: Date
 }
 
-/** `receive` が成功で返った時点で、受信は DB にコミット済み。チャンネルはこれを待ってから ack する。 */
-export type ReceiveOutcome = 'stored' | 'duplicate' | 'stop' | 'new-session'
+export type ConversationKind = (typeof conversationKinds)[number]
+
+/** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
+export type ReceiveOutcome =
+  | 'stored'
+  | 'duplicate'
+  | 'stop'
+  | 'new-session'
+  | 'ignored'
+  | 'not-allowed'
 
 export type RuntimeConfig = {
-  /** `sessions/<sessionId>/cfg` と `workspaces/<channel>/<conversation>/{work,home}` を置く、Agent のディレクトリ */
-  readonly agentDir: string
-  readonly agent: string
-  /** エージェントの指示。Claude Code の既定のシステムプロンプトの後ろに足す */
-  readonly instructions?: string
+  readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
   readonly channels: Readonly<Record<string, Deliver>>
   readonly onApprovalRequest: (request: ApprovalRequest) => Effect.Effect<void>
   readonly policy?: Policy
   readonly credentialGateway: CredentialGatewayPort
-  readonly model?: string
   /** 既定は 3 */
   readonly maxConcurrentTurns?: number
   /** 既定は 30 分 */
@@ -79,15 +104,37 @@ export type RuntimeApi = {
 }
 
 const deliveryRetryDelay = '1 second'
+const accessCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const lostPendingNotice =
   '会話の記録を読めないため、今は答えられません。/new で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
 
-type Conversation = { readonly channel: string; readonly conversation: string }
-const keyOf = (target: Conversation) => JSON.stringify([target.channel, target.conversation])
+export const commandNames = ['stop', 'new'] as const
 
-type SessionTarget = Conversation & { readonly id: string }
+const commandOf = (body: string) => commandNames.find((name) => body.trim() === `/${name}`)
+
+type Admission = 'run' | 'command' | 'ignored' | 'not-allowed'
+
+const admission = (message: InboundInput, access: Access | undefined): Admission => {
+  if (message.conversationKind === 'channel' && !message.mentioned) return 'ignored'
+  if (commandOf(message.body)) return message.fromUser ? 'command' : 'ignored'
+  const level = message.conversationKind === 'dm' ? 'user' : access
+  if (level === 'everyone' || (level === 'user' && message.fromUser)) return 'run'
+  return level === undefined && message.fromUser ? 'not-allowed' : 'ignored'
+}
+
+const keyOf = (target: AgentConversation) =>
+  JSON.stringify([target.channel, target.conversation, target.agent])
+
+type SessionTarget = AgentConversation & { readonly id: string }
+
+const newSessionRow = ({ channel, conversation, agent }: AgentConversation) =>
+  Effect.gen(function* () {
+    if (channel === '' || conversation === '' || agent === '')
+      yield* Effect.die(new Error('empty agent conversation'))
+    return { id: crypto.randomUUID(), channel, conversation, agent, status: 'active' } as const
+  })
 
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
@@ -108,11 +155,8 @@ const makeRuntime = (config: RuntimeConfig) =>
     const approvals = new Map<string, Deferred.Deferred<ApprovalDecision>>()
 
     const turnDeps = {
-      agentDir: config.agentDir,
       sandbox: config.sandbox,
       credentialGateway: config.credentialGateway,
-      model: config.model,
-      instructions: config.instructions,
       notifyOutbound: outbox.notify,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
@@ -122,7 +166,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       approvals,
     }
 
-    const activeTurns = new Map<string, TurnControl>()
+    const activeTurns = new Map<string, TurnControl & { readonly dm: boolean }>()
 
     const processSessionOnce = (target: SessionTarget) => {
       const key = keyOf(target)
@@ -131,24 +175,27 @@ const makeRuntime = (config: RuntimeConfig) =>
           Effect.gen(function* () {
             const session = yield* getSession(target.id)
             if (session?.status === 'ended') {
-              const current = yield* findSession(target.channel, target.conversation)
+              const current = yield* findSession(target)
               return current?.status === 'active' ? current : undefined
             }
             if (session?.status !== 'active') return undefined
+            const agent = config.agents[session.agent]
+            if (!agent) {
+              yield* Effect.logWarning(`no agent named ${session.agent}; its turns wait`)
+              return undefined
+            }
             // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
             const startTurn = Effect.gen(function* () {
-              const [first, ...rest] = yield* listUnassignedInbound(
-                session.channel,
-                session.conversation,
-              )
+              const [first, ...rest] = yield* listUnassignedInbound(session)
               if (!first) return
-              const control: TurnControl = {
+              const control = {
                 stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                 accept: undefined,
+                dm: first.conversationKind === 'dm',
               }
               activeTurns.set(key, control)
               if ((yield* getSession(session.id))?.status !== 'active') return
-              yield* runTurn(turnDeps, session, [first, ...rest], control)
+              yield* runTurn({ ...turnDeps, agent }, session, [first, ...rest], control)
             })
             // 読んでから割り当てるまでに /stop が受信を取り消したら、新しい合図で読み直す。
             yield* startTurn.pipe(
@@ -176,29 +223,18 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.asVoid,
       )
 
-    const newSessionRow = (channel: string, conversation: string) =>
+    const ensureSession = (key: AgentConversation) =>
       Effect.gen(function* () {
-        if (channel === '' || conversation === '')
-          yield* Effect.die(new Error('empty workspace key'))
-        return {
-          id: crypto.randomUUID(),
-          channel,
-          conversation,
-          agent: config.agent,
-          status: 'active',
-        } as const
-      })
-
-    const ensureSession = (channel: string, conversation: string) =>
-      Effect.gen(function* () {
-        let session: SessionRow | undefined = yield* findSession(channel, conversation)
+        const agent = config.agents[key.agent]
+        if (!agent) return yield* Effect.die(new Error(`no agent named ${key.agent}`))
+        let session: SessionRow | undefined = yield* findSession(key)
         if (!session) {
-          yield* insertSession(yield* newSessionRow(channel, conversation))
-          session = yield* findSession(channel, conversation)
+          yield* insertSession(yield* newSessionRow(key))
+          session = yield* findSession(key)
         }
         const found = session!
         yield* Effect.promise(async () => {
-          const dirs = sessionPaths(config.agentDir, found)
+          const dirs = sessionPaths(agent.dir, found)
           await mkdir(dirs.configDir, { recursive: true })
           await mkdir(dirs.workspaceDir, { recursive: true })
           await mkdir(dirs.homeDir, { recursive: true })
@@ -206,39 +242,53 @@ const makeRuntime = (config: RuntimeConfig) =>
         return found
       })
 
-    const stopActiveTurn = (target: Conversation) => {
-      const control = activeTurns.get(keyOf(target))
+    const stopTurnOf = (key: string) => {
+      const control = activeTurns.get(key)
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
     }
+    const stopActiveTurn = (target: AgentConversation) => stopTurnOf(keyOf(target))
+
+    const watch = accessWatch()
+    const enforceAccess = Effect.gen(function* () {
+      const settle = watch.begin()
+      const rows = yield* listAccess
+      // 止めたターンの後に、許されない待ちの受信が回らないよう、止めるより先に取り消す。
+      yield* interruptDisallowedInbound
+      // DM はいつも利用者のみなので、表に行があっても下げたことにしない。
+      for (const key of settle(new Map(rows.map((row) => [keyOf(row), row.level]))))
+        if (!activeTurns.get(key)?.dm) yield* stopTurnOf(key)
+    })
 
     const newSession = (message: InboundInput) =>
       Effect.gen(function* () {
-        const current = yield* findSession(message.channel, message.conversation)
+        const current = yield* findSession(message)
         if (current) {
-          yield* replaceSession(
-            current.id,
-            yield* newSessionRow(message.channel, message.conversation),
-          )
+          yield* replaceSession(current.id, yield* newSessionRow(message))
           yield* stopActiveTurn(message)
-          yield* kick(yield* ensureSession(message.channel, message.conversation))
+          yield* kick(yield* ensureSession(message))
         }
         return 'new-session' as const
       })
 
     const stop = (message: InboundInput) =>
       Effect.gen(function* () {
-        const session = yield* findSession(message.channel, message.conversation)
+        const session = yield* findSession(message)
         if (session) {
           yield* stopActiveTurn(message)
-          yield* interruptUnassignedInbound(message.channel, message.conversation)
+          yield* interruptUnassignedInbound(message)
         }
         return 'stop' as const
       })
 
     const receive = (message: InboundInput) =>
       Effect.gen(function* () {
-        const command = message.body.trim()
-        if (command === '/stop' || command === '/new') {
+        // 利用許可は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
+        const access = yield* getAccess(message)
+        const admitted = admission(message, access)
+        if (admitted === 'ignored' || admitted === 'not-allowed') return admitted
+        // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
+        if (access) watch.admit(keyOf(message), access)
+        if (admitted === 'command') {
           // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。
           const fresh = yield* storeInbound({
             ...message,
@@ -246,9 +296,11 @@ const makeRuntime = (config: RuntimeConfig) =>
             answeredAt: new Date(),
           })
           if (!fresh) return 'duplicate' as const
-          return command === '/stop' ? yield* stop(message) : yield* newSession(message)
+          return commandOf(message.body) === 'stop'
+            ? yield* stop(message)
+            : yield* newSession(message)
         }
-        const session = yield* ensureSession(message.channel, message.conversation)
+        const session = yield* ensureSession(message)
         const stored = yield* storeInbound(message)
         if (stored && session.status === 'lost') {
           yield* insertOutbound({
@@ -277,11 +329,21 @@ const makeRuntime = (config: RuntimeConfig) =>
       return answer ? Deferred.succeed(answer, decision) : Effect.succeed(false)
     }
 
+    // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
+    for (const agent of Object.values(config.agents))
+      yield* Effect.promise(() => moveConversationDirs(agent.dir))
+    const checkAccess = enforceAccess.pipe(
+      Effect.catchCause((cause) => Effect.logError('access check failed', cause)),
+      Effect.provideService(AgentRuntimeDb, db),
+    )
+    // 止まっている間に下げた利用許可も、復旧で待ちの受信を回す前に効かせる。
+    yield* checkAccess
     const wakeSessions = yield* recover(config.sandbox).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,
     )
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
+    yield* checkAccess.pipe(Effect.delay(accessCheckInterval), Effect.forever, Effect.forkIn(scope))
     for (const session of wakeSessions) yield* kick(session)
 
     return { receive, answerApproval } satisfies RuntimeApi

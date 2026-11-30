@@ -3,7 +3,7 @@ import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { Context, Effect, Layer } from 'effect'
 
 import * as schema from './schema.ts'
-import { type CredentialPurpose, agentCredentials, agents, slackConnection } from './schema.ts'
+import { type CredentialPurpose, agentCredentials, agents, slackUser } from './schema.ts'
 
 const relations = defineRelations(schema)
 
@@ -53,16 +53,16 @@ export const listAgentCredentials = Effect.gen(function* () {
   return yield* db.select().from(agentCredentials)
 })
 
-export const connectSlack = (credentialId: string, userId: string) =>
+export const setSlackUser = (userId: string) =>
   Effect.gen(function* () {
     const db = yield* InstanceDb
     yield* db
-      .insert(slackConnection)
-      .values({ id: 1, credentialId, userId })
-      .onConflictDoUpdate({ target: slackConnection.id, set: { credentialId, userId } })
+      .insert(slackUser)
+      .values({ id: 1, userId })
+      .onConflictDoUpdate({ target: slackUser.id, set: { userId } })
   })
 
-export const getSlackConnection = Effect.gen(function* () {
+export const getSlackUser = Effect.gen(function* () {
   const db = yield* InstanceDb
-  return (yield* db.select().from(slackConnection))[0]
+  return (yield* db.select().from(slackUser))[0]?.userId
 })

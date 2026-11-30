@@ -15,12 +15,16 @@ export const agentContainerDir = join(import.meta.dir, '..', 'container')
 export const agentImageTag = (dockerfilePath = join(agentContainerDir, 'Dockerfile')) =>
   `kurumi-agent:${createHash('sha256').update(readFileSync(dockerfilePath)).digest('hex').slice(0, 12)}`
 
+export type GitIdentity = { readonly name: string; readonly email: string }
+
 export type TurnSandbox = {
   readonly name: string
   readonly configDir: string
   readonly workspaceDir: string
   readonly homeDir: string
+  readonly agentConfigDir: string
   readonly token: string
+  readonly git: GitIdentity
 }
 
 export type DockerConfig = {
@@ -33,7 +37,6 @@ export type DockerConfig = {
   }
   /** ホストの CA の束（`ensureCa` の `bundlePath`）。コンテナには読み取り専用で mount する */
   readonly caBundlePath: string
-  readonly git: { readonly name: string; readonly email: string }
   /** `uid:gid` */
   readonly user: string
   /** 起動時の掃除はこの名札のコンテナとネットワークを全部消すので、Kurumi の置き場所ごとに別の値にする */
@@ -56,6 +59,11 @@ export interface Sandbox {
 }
 
 const containerCaBundle = '/etc/kurumi/ca.pem'
+
+export const containerAgentConfigDir = '/agent-config'
+
+/** ルートは読み取り専用なので、イメージに焼いた記憶のプラグインはエージェントが書き換えられない */
+export const containerMemoryPluginDir = '/opt/kurumi/memory-plugin'
 
 const dummyOauthToken = 'kurumi-dummy-oauth-token'
 const dummyGithubToken = 'kurumi-dummy-github-token'
@@ -83,13 +91,16 @@ const containerEnv = (
     NODE_EXTRA_CA_CERTS: containerCaBundle,
     GIT_SSL_CAINFO: containerCaBundle,
     REQUESTS_CA_BUNDLE: containerCaBundle,
-    GIT_AUTHOR_NAME: config.git.name,
-    GIT_AUTHOR_EMAIL: config.git.email,
-    GIT_COMMITTER_NAME: config.git.name,
-    GIT_COMMITTER_EMAIL: config.git.email,
+    GIT_AUTHOR_NAME: turn.git.name,
+    GIT_AUTHOR_EMAIL: turn.git.email,
+    GIT_COMMITTER_NAME: turn.git.name,
+    GIT_COMMITTER_EMAIL: turn.git.email,
     // 裏の仕事が残ると、result の後に CLI が自分で次のターンを始める。
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    // settingSources: [] の下では、設定ファイルの autoMemoryEnabled は読まれない。
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
   }
 }
 
@@ -156,6 +167,8 @@ export const dockerRunArgs = (
     `${turn.workspaceDir}:/work`,
     '-v',
     `${turn.homeDir}:${containerHome}`,
+    '-v',
+    `${turn.agentConfigDir}:${containerAgentConfigDir}:ro`,
     '-v',
     `${config.caBundlePath}:${containerCaBundle}:ro`,
     '-w',

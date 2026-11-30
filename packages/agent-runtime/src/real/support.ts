@@ -9,10 +9,10 @@ import { type SDKUserMessage, type SpawnedProcess, query } from '@anthropic-ai/c
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import type { Sandbox } from '../sandbox.ts'
+import type { Sandbox, TurnSandbox } from '../sandbox.ts'
 import { dockerClientEnv, dockerRunArgs, dockerSandbox } from '../sandbox.ts'
 import { harness } from '../testing/harness.ts'
-import type { RealStack } from './stack.ts'
+import { type RealStack, realAgent, realGit } from './stack.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -38,12 +38,15 @@ export const Line = z.looseObject({
 })
 export type Line = z.infer<typeof Line>
 
+export type TurnDirs = Omit<TurnSandbox, 'name' | 'token' | 'git'>
+
 export const scratchDirs = () => {
   const root = mkdtempSync(join(tmpdir(), 'kurumi-real-'))
   const dirs = {
     configDir: join(root, 'cfg'),
     workspaceDir: join(root, 'work'),
     homeDir: join(root, 'home'),
+    agentConfigDir: join(root, 'agent-config'),
   }
   for (const dir of Object.values(dirs)) mkdirSync(dir)
   return { root, ...dirs }
@@ -113,7 +116,8 @@ export const realHarness = (stack: RealStack) => {
   return {
     ...harness(() => ({ first: { steps: [] } }), {
       sandbox,
-      model: 'haiku',
+      agentName: realAgent,
+      agent: { model: 'haiku', git: realGit },
       credentialGateway: stack.gateway,
     }),
     lines,
@@ -151,14 +155,20 @@ export const agentContainers = () =>
 export const askDirectly = async (
   stack: RealStack,
   sandbox: Sandbox,
-  dirs: { configDir: string; workspaceDir: string; homeDir: string },
+  dirs: TurnDirs,
   prompt: string,
-  options: { settingSources?: ('user' | 'project' | 'local')[]; clientComposed?: true } = {},
+  options: {
+    settingSources?: ('user' | 'project' | 'local')[]
+    clientComposed?: true
+    resume?: string
+    plugins?: { type: 'local'; path: string }[]
+  } = {},
 ) => {
   const turn = {
     name: `kurumi-real-control-${crypto.randomUUID()}`,
     ...dirs,
     token: `kurumi-fake-${crypto.randomUUID()}`,
+    git: realGit,
   }
   const message: SDKUserMessage = {
     type: 'user',
@@ -170,7 +180,7 @@ export const askDirectly = async (
   try {
     await Effect.runPromise(
       stack.gateway
-        .register({ token: turn.token, turnId: 0 })
+        .register({ token: turn.token, turnId: 0, agent: realAgent })
         .pipe(Effect.andThen(sandbox.createNetwork(turn))),
     )
     q = query({
@@ -182,6 +192,8 @@ export const askDirectly = async (
         cwd: '/work',
         model: 'haiku',
         settingSources: options.settingSources ?? [],
+        ...(options.resume === undefined ? {} : { resume: options.resume }),
+        ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
         permissionMode: 'bypassPermissions',
         allowDangerouslySkipPermissions: true,
         spawnClaudeCodeProcess: (spawnOptions) => sandbox.spawn(turn, spawnOptions),
@@ -199,7 +211,7 @@ export const askDirectly = async (
 
 export const runInContainer = async (
   stack: RealStack,
-  dirs: { configDir: string; workspaceDir: string; homeDir: string },
+  dirs: TurnDirs,
   command: string[],
   timeoutMs = 180_000,
 ) => {
@@ -208,12 +220,13 @@ export const runInContainer = async (
     name: `kurumi-real-exec-${crypto.randomUUID()}`,
     ...dirs,
     token: `kurumi-fake-${crypto.randomUUID()}`,
+    git: realGit,
   }
   const options = { command: 'claude', args: [], env: {}, signal: new AbortController().signal }
   try {
     await Effect.runPromise(
       stack.gateway
-        .register({ token: turn.token, turnId: 0 })
+        .register({ token: turn.token, turnId: 0, agent: realAgent })
         .pipe(Effect.andThen(sandbox.createNetwork(turn))),
     )
     const child = Bun.spawn(

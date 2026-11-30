@@ -1,0 +1,350 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdirSync } from 'node:fs'
+
+import { Effect } from 'effect'
+import { z } from 'zod'
+
+import { accessWatch } from './access-watch.ts'
+import { sessionPaths } from './paths.ts'
+import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
+import { type Access, insertSession, setAccess, storeInbound } from './store.ts'
+import {
+  type Harness,
+  allInbound,
+  allSessions,
+  allTurns,
+  disposeSandboxes,
+  eventually,
+  harness,
+  inbound,
+  onSharedDb,
+  parked,
+  run,
+  say,
+  turnEnded,
+  turnsEnded,
+} from './testing/harness.ts'
+
+afterEach(disposeSandboxes)
+
+type Case = {
+  readonly name: string
+  readonly kind: 'dm' | 'channel'
+  readonly access?: Access
+  readonly fromUser: boolean
+  readonly mentioned: boolean
+  readonly outcome: ReceiveOutcome
+}
+
+const cases: readonly Case[] = [
+  { name: 'dm-user', kind: 'dm', fromUser: true, mentioned: false, outcome: 'stored' },
+  { name: 'dm-other', kind: 'dm', fromUser: false, mentioned: true, outcome: 'ignored' },
+  {
+    name: 'dm-everyone-other',
+    kind: 'dm',
+    access: 'everyone',
+    fromUser: false,
+    mentioned: true,
+    outcome: 'ignored',
+  },
+  { name: 'none-user', kind: 'channel', fromUser: true, mentioned: true, outcome: 'not-allowed' },
+  { name: 'none-other', kind: 'channel', fromUser: false, mentioned: true, outcome: 'ignored' },
+  {
+    name: 'user-user',
+    kind: 'channel',
+    access: 'user',
+    fromUser: true,
+    mentioned: true,
+    outcome: 'stored',
+  },
+  {
+    name: 'user-other',
+    kind: 'channel',
+    access: 'user',
+    fromUser: false,
+    mentioned: true,
+    outcome: 'ignored',
+  },
+  {
+    name: 'everyone-user',
+    kind: 'channel',
+    access: 'everyone',
+    fromUser: true,
+    mentioned: true,
+    outcome: 'stored',
+  },
+  {
+    name: 'everyone-other',
+    kind: 'channel',
+    access: 'everyone',
+    fromUser: false,
+    mentioned: true,
+    outcome: 'stored',
+  },
+  {
+    name: 'everyone-unmentioned',
+    kind: 'channel',
+    access: 'everyone',
+    fromUser: true,
+    mentioned: false,
+    outcome: 'ignored',
+  },
+]
+
+const keyOf = (conversation: string) => ({ channel: 'chat', conversation, agent: 'test-agent' })
+
+const command = (body: string, conversation: string, fromUser: boolean) =>
+  inbound(body, {
+    conversation,
+    conversationKind: 'channel',
+    mentioned: true,
+    fromUser,
+    sender: fromUser ? 'user' : 'someone',
+  })
+
+const fromChannel = (body: string, overrides: Partial<InboundInput>) =>
+  inbound(body, {
+    conversation: 'C1',
+    conversationKind: 'channel',
+    conversationName: 'general',
+    mentioned: true,
+    ...overrides,
+  })
+
+describe('利用許可と応答の規則', () => {
+  test('会話の種類、利用許可、送り手、メンションで、動くか捨てるかが決まり、捨てた受信は保存されない', async () => {
+    const h = harness(() => say('はい'))
+    const runs = cases.filter((c) => c.outcome === 'stored').map((c) => c.name)
+    const outcomes: Record<string, ReceiveOutcome> = {}
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        for (const c of cases) {
+          if (c.access) yield* setAccess(keyOf(c.name), c.access)
+          outcomes[c.name] = yield* runtime.receive(
+            inbound('やあ', {
+              conversation: c.name,
+              conversationKind: c.kind,
+              fromUser: c.fromUser,
+              mentioned: c.mentioned,
+              sender: c.fromUser ? 'user' : 'someone',
+            }),
+          )
+        }
+        yield* eventually('turns completed', turnsEnded(runs.length))
+        expect((yield* allInbound).map((m) => m.conversation).toSorted()).toEqual(runs.toSorted())
+      }),
+    )
+    expect(outcomes).toEqual(Object.fromEntries(cases.map((c) => [c.name, c.outcome])))
+    expect(h.delivered.map((m) => m.conversation).toSorted()).toEqual(runs.toSorted())
+  })
+
+  test('/stop と /new は、全員の会話でも利用者だけが使え、未許可の会話でも利用者は使える', async () => {
+    const h = harness(() => parked())
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('open'), 'everyone')
+        yield* runtime.receive(command('作業', 'open', false))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        expect(yield* runtime.receive(command('/stop', 'open', false))).toBe('ignored')
+        expect(yield* runtime.receive(command('/new', 'open', false))).toBe('ignored')
+        expect(yield* runtime.receive(command('/stop', 'open', true))).toBe('stop')
+        yield* eventually('interrupted', turnEnded('interrupted'))
+        expect(yield* runtime.receive(command('/new', 'closed', true))).toBe('new-session')
+        expect((yield* allSessions).map((s) => s.conversation)).toEqual(['open'])
+      }),
+    )
+  })
+})
+
+const UserLine = z.object({
+  type: z.literal('user'),
+  message: z.object({ content: z.string() }),
+})
+
+const promptsOf = (h: Harness) =>
+  h.sandbox.received(0).flatMap((line) => {
+    const parsed = UserLine.safeParse(line)
+    return parsed.success ? parsed.data.message.content.split('\n\n').map((m) => JSON.parse(m)) : []
+  })
+
+describe('Agent への入力', () => {
+  test('受信ごとに、会話の種類、名前、id と、送り手の名前、id、利用者かどうかが入る', async () => {
+    const h = harness(() => parked())
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        yield* runtime.receive(
+          fromChannel('<@UBOT> 調べて', { sender: 'U2', senderName: 'Alice', fromUser: false }),
+        )
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* runtime.receive(
+          fromChannel('<@UBOT> 待って', { sender: 'U1', senderName: '持ち主', fromUser: true }),
+        )
+        yield* eventually(
+          'pushed',
+          Effect.sync(() => promptsOf(h).length === 2),
+        )
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+      }),
+    )
+    const conversation = { kind: 'channel', name: 'general', id: 'C1' }
+    expect(promptsOf(h)).toEqual([
+      { conversation, sender: { name: 'Alice', id: 'U2', isUser: false }, text: '<@UBOT> 調べて' },
+      { conversation, sender: { name: '持ち主', id: 'U1', isUser: true }, text: '<@UBOT> 待って' },
+    ])
+  })
+})
+
+const ask = (body: string, conversation: string, overrides: Partial<InboundInput> = {}) =>
+  fromChannel(`<@UBOT> ${body}`, { conversation, ...overrides })
+
+describe('利用許可を下げたとき', () => {
+  test('未許可に下げると、その会話のその Agent のターンだけが止まって知らされ、戻すと同じ Session の文脈で答える', async () => {
+    const h = harness((n) => (n === 3 ? say('続きです') : parked()))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        const targets = [
+          { conversation: 'C1', agent: 'test-agent' },
+          { conversation: 'C2', agent: 'test-agent' },
+          { conversation: 'C1', agent: 'a' },
+        ]
+        for (const [n, target] of targets.entries()) {
+          yield* setAccess({ channel: 'chat', ...target }, 'user')
+          yield* runtime.receive(ask('作業', target.conversation, { agent: target.agent }))
+          yield* Effect.promise(() => h.sandbox.gate(n).reached('hold'))
+        }
+
+        yield* setAccess(keyOf('C1'), undefined)
+        yield* eventually(
+          'stopped',
+          Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'interrupted')),
+        )
+        yield* Effect.sleep('300 millis')
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['interrupted', 'running', 'running'])
+        expect(h.delivered.map((m) => [m.conversation, m.agent, m.body])).toEqual([
+          ['C1', 'test-agent', '作業を中断しました。'],
+        ])
+
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* runtime.receive(ask('続けて', 'C1'))
+        yield* eventually(
+          'answered',
+          Effect.sync(() => h.delivered.some((m) => m.body === '続きです')),
+        )
+        expect((yield* allSessions).map((s) => s.status)).toEqual(['active', 'active', 'active'])
+        h.sandbox.gate(1).release('hold')
+        h.sandbox.gate(2).release('hold')
+        yield* eventually(
+          'others completed',
+          Effect.map(allTurns, (rows) => rows.filter((t) => t.state === 'completed').length === 3),
+        )
+      }),
+    )
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, false, true])
+  })
+
+  test('全員から利用者のみに下げると、ほかの人の待ちの受信は取り消され、利用者の待ちの受信は答えられる', async () => {
+    const h = harness(() => say('答え'))
+    const hold = h.sandbox.holdDispose()
+    const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        yield* runtime.receive(ask('最初', 'C1', other))
+        yield* Effect.promise(() => hold.entered)
+        yield* runtime.receive(ask('ほかの人の依頼', 'C1', other))
+        yield* runtime.receive(ask('利用者の依頼', 'C1'))
+
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* eventually(
+          'cancelled',
+          Effect.map(allInbound, (rows) => rows.some((m) => m.outcome === 'interrupted')),
+        )
+        hold.release()
+        yield* eventually('two turns completed', turnsEnded(2))
+        expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+          ['<@UBOT> 最初', 'answered'],
+          ['<@UBOT> ほかの人の依頼', 'interrupted'],
+          ['<@UBOT> 利用者の依頼', 'answered'],
+        ])
+      }),
+    )
+  })
+
+  test('DM の会話に表の行があっても、それを下げて DM のターンを止めない', async () => {
+    const h = harness(() => parked())
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('D1'), 'everyone')
+        yield* runtime.receive(inbound('作業', { conversation: 'D1' }))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* setAccess(keyOf('D1'), undefined)
+        yield* Effect.sleep('1500 millis')
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+      }),
+    )
+  })
+
+  test('Host が止まっている間に下げた利用許可でも、起動時に、動かない待ちの受信を取り消す', async () => {
+    const h = harness(() => say('答え'))
+    const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
+    const seed = Effect.gen(function* () {
+      const dirs = sessionPaths(h.agentDir, { id: 's1' })
+      for (const dir of [dirs.configDir, dirs.workspaceDir, dirs.homeDir])
+        mkdirSync(dir, { recursive: true })
+      yield* insertSession({ id: 's1', ...keyOf('C1'), status: 'active' })
+      yield* storeInbound(ask('止まる前のほかの人の依頼', 'C1', other))
+      yield* storeInbound(ask('止まる前の利用者の依頼', 'C1'))
+      yield* setAccess(keyOf('C1'), 'user')
+    })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* seed.pipe(Effect.provide(db))
+        yield* boot(
+          Effect.gen(function* () {
+            yield* eventually('turn completed', turnsEnded(1))
+            expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+              ['<@UBOT> 止まる前のほかの人の依頼', 'interrupted'],
+              ['<@UBOT> 止まる前の利用者の依頼', 'answered'],
+            ])
+          }),
+        )
+      }),
+    )
+  })
+})
+
+describe('利用許可の読み直しと受信が重なったとき', () => {
+  test('表を読んでから比べるまでに上げた許可で受信を通しても、下げたとは見なさない', () => {
+    const watch = accessWatch()
+    watch.admit('C1', 'user')
+    const settle = watch.begin()
+    watch.admit('C1', 'everyone')
+    expect(settle(new Map([['C1', 'user']]))).toEqual([])
+    expect(watch.begin()(new Map([['C1', 'everyone']]))).toEqual([])
+    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual(['C1'])
+  })
+
+  test('表を読んでから比べるまでに足した許可で受信を通しても、次の読みで下げたことを見逃さない', () => {
+    const watch = accessWatch()
+    const settle = watch.begin()
+    watch.admit('C1', 'user')
+    expect(settle(new Map())).toEqual([])
+    expect(watch.begin()(new Map())).toEqual(['C1'])
+  })
+})

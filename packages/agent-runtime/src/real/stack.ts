@@ -15,6 +15,10 @@ import { agentImageTag, type DockerConfig } from '../sandbox.ts'
 
 const relayPort = 3128
 
+/** ゲートウェイはこの Agent にだけ資格情報を差し込む */
+export const realAgent = 'real'
+export const realGit = { name: 'Kurumi', email: '29683674+ashigirl96@users.noreply.github.com' }
+
 export type RealStack = {
   readonly dockerConfig: DockerConfig
   readonly gateway: CredentialGateway
@@ -45,7 +49,7 @@ export const startRealStack = async (options: {
     startCredentialGateway({
       port: 0,
       ca,
-      credentials: { anthropic, github },
+      credentials: new Map([[realAgent, { model: anthropic, github }]]),
       log: (entry) => {
         gatewayLogs.push(entry)
         console.error(`[gateway] ${JSON.stringify(entry)}`)
@@ -67,7 +71,6 @@ export const startRealStack = async (options: {
       image: agentImageTag(),
       relay: { name: options.relayName, port: relayPort, start },
       caBundlePath: ca.bundlePath,
-      git: { name: 'Kurumi', email: '29683674+ashigirl96@users.noreply.github.com' },
       user,
       label: options.agentLabel,
     },

@@ -19,11 +19,11 @@ import {
   restoreLedger,
 } from './backup.ts'
 import { UserError } from './credentials/values.ts'
-import { migrateDb } from './db.ts'
 import { exitCodes } from './exit-codes.ts'
 import { type Origin, type Places, isUnrecorded, openHome } from './home.ts'
 import { isRunning } from './host-lock.ts'
 import { prepareImage } from './image.ts'
+import { migrateInstance } from './instances.ts'
 import {
   bootoutAgent,
   bootstrapAgent,
@@ -297,7 +297,7 @@ const applyUnderLock = async (
 
   progress.push({ kind: 'migrationStarted', backup })
   for (const name of instances) {
-    await migrateDb(instanceDbPath(homePath, name))
+    await migrateInstance(homePath, name)
     out(`migrated ${name}`)
   }
 

@@ -11,7 +11,7 @@ import { SqlClient } from 'effect/sql'
 import { type ApprovalRequest, type OutboundToDeliver, Runtime } from '../runtime.ts'
 import { agentImageTag, dockerSandbox } from '../sandbox.ts'
 import { sqliteDbLayer } from '../testing/db.ts'
-import { startRealStack } from './stack.ts'
+import { realAgent, realGit, startRealStack } from './stack.ts'
 
 const usage = `usage: CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> [GITHUB_REAL_PAT=<PAT>] bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]`
 
@@ -117,8 +117,14 @@ const program = Effect.gen(function* () {
       yield* runtime.receive({
         channel,
         conversation: 'terminal',
+        agent: realAgent,
         platformMessageId: crypto.randomUUID(),
         sender: 'terminal-user',
+        senderName: 'terminal-user',
+        fromUser: true,
+        conversationKind: 'dm',
+        conversationName: 'terminal',
+        mentioned: false,
         body: text,
         receivedAt: new Date(),
       })
@@ -144,8 +150,7 @@ const program = Effect.gen(function* () {
 })
 
 const config = {
-  agentDir: join(stateDir, 'data'),
-  agent: 'try',
+  agents: { [realAgent]: { dir: join(stateDir, 'data'), model, git: realGit } },
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { [channel]: deliver },
   credentialGateway: stack.gateway,
@@ -159,7 +164,6 @@ const config = {
     }),
   policy: ({ toolName }: { toolName: string }) =>
     ask.has(toolName) ? ('ask' as const) : ('allow' as const),
-  model,
 }
 
 try {

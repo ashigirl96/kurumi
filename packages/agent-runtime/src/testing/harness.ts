@@ -1,12 +1,13 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Effect, Layer } from 'effect'
 import type { SqlClient } from 'effect/sql'
 
-import { type SessionKey, sessionPaths } from '../paths.ts'
+import { type SessionKey, agentConfigDir, sessionPaths } from '../paths.ts'
 import {
+  type AgentConfig,
   type InboundInput,
   type OutboundToDeliver,
   Runtime,
@@ -46,12 +47,23 @@ export const harness = (
   overrides: Partial<RuntimeConfig> & {
     deliver?: RuntimeConfig['channels'][string]
     register?: (grant: TurnGrant) => Effect.Effect<void>
+    agentName?: string
+    agent?: Partial<AgentConfig>
   } = {},
 ) => {
   const sandbox = fakeSandbox(scriptFor)
   sandboxes.push(sandbox)
   const delivered: OutboundToDeliver[] = []
-  const { deliver, register, ...rest } = overrides
+  const { deliver, register, agentName = 'test-agent', agent, ...rest } = overrides
+  const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
+  const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => {
+    mkdirSync(agentConfigDir(join(agentsDir, name)), { recursive: true })
+    return {
+      dir: join(agentsDir, name),
+      git: { name: `Agent ${name}`, email: `${name}@example.com` },
+      ...settings,
+    }
+  }
   const gateway = {
     registered: [] as TurnGrant[],
     revoked: [] as string[],
@@ -62,8 +74,11 @@ export const harness = (
   ;(sandbox as { dispose: typeof baseDispose }).dispose = (turn) =>
     Effect.sync(() => void gateway.order.push('dispose')).pipe(Effect.andThen(baseDispose(turn)))
   const config: RuntimeConfig = {
-    agentDir: mkdtempSync(join(tmpdir(), 'kurumi-runtime-')),
-    agent: 'test-agent',
+    agents: {
+      [agentName]: agentNamed(agentName, agent),
+      a: agentNamed('a', { model: 'model-a' }),
+      b: agentNamed('b', { model: 'model-b' }),
+    },
     sandbox,
     channels: {
       chat:
@@ -84,7 +99,7 @@ export const harness = (
     },
     ...rest,
   }
-  return { sandbox, delivered, gateway, config }
+  return { sandbox, delivered, gateway, config, agentDir: config.agents[agentName]!.dir }
 }
 
 export const run = <A, E>(
@@ -99,8 +114,14 @@ let sequence = 0
 export const inbound = (body: string, overrides: Partial<InboundInput> = {}): InboundInput => ({
   channel: 'chat',
   conversation: 'c1',
+  agent: 'test-agent',
   platformMessageId: `m${++sequence}`,
   sender: 'user',
+  senderName: '利用者',
+  fromUser: true,
+  conversationKind: 'dm',
+  conversationName: '利用者',
+  mentioned: false,
   body,
   receivedAt: new Date(),
   ...overrides,
@@ -125,7 +146,10 @@ export const allInbound = Effect.gen(function* () {
   return yield* db.select().from(inboundMessages)
 })
 
-export const pathsOf = (h: Harness, session: SessionKey) => sessionPaths(h.config.agentDir, session)
+export const pathsOf = (h: Harness, session: SessionKey) => ({
+  ...sessionPaths(h.agentDir, session),
+  agentConfigDir: agentConfigDir(h.agentDir),
+})
 
 export const allSessions = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb

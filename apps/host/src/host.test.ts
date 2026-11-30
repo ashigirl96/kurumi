@@ -40,11 +40,13 @@ const createInstance = async (name: string, app = 'app-a') => {
   await configureInstance(name, app)
 }
 
-const configureInstance = async (name: string, app: string) => {
-  await h.run([
+const configureAgent = (instance: string, agent: string, app?: string) =>
+  h.run([
     'agent',
     'set',
-    name,
+    instance,
+    '--agent',
+    agent,
     '--model',
     'opus',
     '--git-name',
@@ -55,8 +57,12 @@ const configureInstance = async (name: string, app: string) => {
     'claude',
     '--github-credential',
     'gh',
+    ...(app ? ['--slack-credential', app] : []),
   ])
-  await h.run(['slack', 'connect', name, '--app', app, '--user', 'U1'])
+
+const configureInstance = async (name: string, app: string) => {
+  await configureAgent(name, 'kurumi', app)
+  await h.run(['instance', 'set', name, '--slack-user', 'U1'])
 }
 
 const hostConfig = () => ({ origin: h.origin, places: h.places, homePath: h.home })
@@ -91,18 +97,33 @@ const ready = async (child: (typeof children)[number]) => {
 const stderrOf = (child: (typeof children)[number]) => new Response(child.stderr).text()
 
 describe.skipIf(!lockSupported)('host startup', () => {
-  test('a missing instance, a missing Slack connection and two agents exit with the config code', async () => {
+  test('a missing instance, an instance with no Slack app and a Slack app with no Slack user exit with the config code', async () => {
     await setupBase()
     expect(await start('nope').exited).toBe(exitCodes.config)
 
     await h.run(['instance', 'create', 'bare'])
     expect(await start('bare').exited).toBe(exitCodes.config)
 
-    await createInstance('two')
-    const db = new Database(join(h.home, 'instances/two/kurumi.db'))
-    db.run("insert into agents (name) values ('second')")
-    db.close()
-    expect(await start('two').exited).toBe(exitCodes.config)
+    await h.run(['instance', 'create', 'nouser'])
+    await configureAgent('nouser', 'kurumi', 'app-a')
+    expect(await start('nouser').exited).toBe(exitCodes.config)
+  })
+
+  test('an instance with two agents starts, even when one has no Slack app and no settings', async () => {
+    await setupBase()
+    await createInstance('dev', 'app-a')
+    await configureAgent('dev', 'work', 'app-b')
+    await h.run(['agent', 'set', 'dev', '--agent', 'idle'])
+    await ready(start('dev'))
+  })
+
+  test('an agent with a Slack app but no git name exits with the config code and names the agent', async () => {
+    await setupBase()
+    await createInstance('dev', 'app-a')
+    await h.run(['agent', 'set', 'dev', '--agent', 'work', '--slack-credential', 'app-b'])
+    const child = start('dev')
+    expect(await child.exited).toBe(exitCodes.config)
+    expect(await stderrOf(child)).toContain('agent work')
   })
 
   test('a home the host may not open exits with the config code and is never created', async () => {
@@ -142,6 +163,17 @@ describe.skipIf(!lockSupported)('host startup', () => {
       await configureInstance('dev', 'app-a')
       await ready(start('dev'))
     })
+
+  test('an agent without its config directory exits with the config code until kurumi migrate makes it', async () => {
+    await setupBase()
+    await createInstance('dev')
+    rmSync(join(h.home, 'instances/dev/agents/kurumi/config'), { recursive: true })
+    const child = start('dev')
+    expect(await child.exited).toBe(exitCodes.config)
+    expect(await stderrOf(child)).toContain('kurumi migrate')
+    expect((await h.run(['migrate'])).code).toBe(0)
+    await ready(start('dev'))
+  })
 
   test('a name that breaks the rule exits with the config code', async () => {
     expect(await start('../x').exited).toBe(exitCodes.config)
@@ -265,8 +297,10 @@ describe.skipIf(!lockSupported)('host startup', () => {
       'claude',
       '--github-credential',
       'gh',
+      '--slack-credential',
+      'app-a',
     ])
-    await run(['slack', 'connect', 'dev', '--app', 'app-a', '--user', 'U1'])
+    await run(['instance', 'set', 'dev', '--slack-user', 'U1'])
     const first = start('prod')
     await ready(first)
     const second = start('dev', {
@@ -310,6 +344,163 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'])).code).toBe(0)
     expect((await h.run(['instance', 'show', 'dev'])).out).toContain('model: sonnet')
     expect((await h.run(['instance', 'list'])).out).toBe('dev\trunning')
+  })
+})
+
+const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
+
+const serveHost = (instance: string, script: 'reply' | 'parked' = 'reply') => {
+  const file = join(h.dir, 'keychain.json')
+  writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
+  const child = Bun.spawn(
+    ['bun', serveFixture, JSON.stringify(hostConfig()), instance, file, h.slack.apiBase, script],
+    { stdout: 'pipe', stderr: 'pipe' },
+  )
+  children.push(child)
+  return child
+}
+
+const until = async (what: string, condition: () => boolean) => {
+  const deadline = Date.now() + 10_000
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out: ${what}`)
+    await Bun.sleep(20)
+  }
+}
+
+const dm = (id: string, conversation: string, ts: string) => ({
+  type: 'events_api',
+  envelope_id: id,
+  payload: {
+    event: {
+      type: 'message',
+      channel: conversation,
+      channel_type: 'im',
+      ts,
+      text: 'やあ',
+      user: 'U1',
+    },
+  },
+})
+
+const mention = (id: string, user: string) => ({
+  type: 'events_api',
+  envelope_id: id,
+  payload: {
+    event: {
+      type: 'message',
+      channel: 'C1',
+      channel_type: 'channel',
+      ts: id,
+      text: `<@${h.slack.identity.botUserId}> 手伝って`,
+      user,
+    },
+  },
+})
+
+describe.skipIf(!lockSupported)('host with Slack', () => {
+  test('two agents receive on their own Slack apps at the same time and reply through them', async () => {
+    await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
+    await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+    for (const [agent, botId] of [
+      ['personal', 'B1'],
+      ['work', 'B2'],
+    ] as const) {
+      h.slack.identity.botId = botId
+      await h.run(
+        ['credential', 'add', `app-${agent}`, '--kind', 'slack'],
+        [`xapp-${agent}`, `xoxb-${agent}`],
+      )
+    }
+    await h.run(['instance', 'create', 'dev'])
+    await configureAgent('dev', 'kurumi', 'app-personal')
+    await configureAgent('dev', 'work', 'app-work')
+    await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
+
+    const host = serveHost('dev')
+    await until('both apps connected', () => h.slack.openConnections() === 2)
+    h.slack.send(dm('e1', 'D-PERSONAL', '1.1'), 'xapp-personal')
+    h.slack.send(dm('e2', 'D-WORK', '1.1'), 'xapp-work')
+    await until('both replied', () => h.slack.posts.length === 2)
+
+    expect(h.slack.posts.map((p) => `${p.token} ${p.channel} ${p.text}`).toSorted()).toEqual([
+      'xoxb-personal D-PERSONAL 返事',
+      'xoxb-work D-WORK 返事',
+    ])
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    expect(db.query('select agent, conversation from sessions order by agent').all()).toEqual([
+      { agent: 'kurumi', conversation: 'D-PERSONAL' },
+      { agent: 'work', conversation: 'D-WORK' },
+    ])
+    db.close()
+    host.kill()
+    const logs = (await new Response(host.stdout).text()).split('\n').filter(Boolean)
+    expect(
+      logs
+        .map((l) => JSON.parse(l))
+        .filter((l) => l.event === 'slack-app')
+        .map((l) => `${l.agent} ${l.botUserId}`)
+        .toSorted(),
+    ).toEqual(['kurumi UBOT1', 'work UBOT1'])
+  })
+
+  test('access set takes effect from the next message without a restart, and an unallowed mention is answered to the user only', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const host = serveHost('dev')
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1.1', 'U1'))
+    h.slack.send(mention('1.2', 'UOTHER'))
+    await until('both acked', () => h.slack.acks.length === 2)
+    await until('guidance', () => h.slack.ephemerals.length === 1)
+    expect(h.slack.ephemerals[0]).toMatchObject({ channel: 'C1', user: 'U1', token: tokens.bot })
+    expect(h.slack.ephemerals[0]?.text).toContain(
+      'kurumi access set dev --agent kurumi --conversation C1 --access user',
+    )
+
+    const set = await h.run([
+      'access',
+      'set',
+      'dev',
+      '--agent',
+      'kurumi',
+      '--conversation',
+      'C1',
+      '--access',
+      'everyone',
+    ])
+    expect(set.code).toBe(0)
+    expect((await h.run(['access', 'list', 'dev'])).out).toBe('kurumi\tC1\teveryone')
+
+    h.slack.send(mention('1.3', 'UOTHER'))
+    await until('replied', () => h.slack.posts.length === 1)
+    expect(h.slack.posts[0]).toMatchObject({ channel: 'C1', text: '返事' })
+    expect(h.slack.ephemerals).toHaveLength(1)
+    host.kill()
+  })
+
+  test('access lowered with the CLI while a turn runs stops that turn and tells the conversation', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const access = (level: string) =>
+      h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', level])
+    expect((await access('everyone')).code).toBe(0)
+    const host = serveHost('dev', 'parked')
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1.1', 'UOTHER'))
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const turnStates = () => db.query('select state from turns').all()
+    await until('turn running', () => turnStates().length === 1)
+
+    expect((await access('none')).code).toBe(0)
+    await until('stopped', () => h.slack.posts.length === 1)
+    expect(h.slack.posts[0]).toMatchObject({ channel: 'C1', text: '作業を中断しました。' })
+    expect(turnStates()).toEqual([{ state: 'interrupted' }])
+    expect(db.query('select status from sessions').all()).toEqual([{ status: 'active' }])
+    db.close()
+    host.kill()
   })
 })
 

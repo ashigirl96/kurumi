@@ -276,6 +276,7 @@ const askAndWait = async (note: (s: string) => void, what: string) => {
         user: 'U1',
         text: 'Reply with exactly the single word pong and nothing else.',
         channel: 'D1',
+        channel_type: 'im',
         ts: `${dmCount}.0001`,
       },
     },
@@ -392,8 +393,10 @@ const main = async () => {
           modelCredential,
           '--github-credential',
           githubCredential,
+          '--slack-credential',
+          slackCredential,
         ])
-        await cli(['slack', 'connect', instance, '--app', slackCredential, '--user', 'U1'])
+        await cli(['instance', 'set', instance, '--slack-user', 'U1'])
         modelCredentialId = readJson(join(homeOf(root1), 'credentials.json')).credentials.find(
           (c: { name: string }) => c.name === modelCredential,
         ).id

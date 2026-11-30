@@ -15,7 +15,7 @@ import {
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { type RealStack, startRealStack } from '../../real/stack.ts'
+import { type RealStack, realAgent, realGit, startRealStack } from '../../real/stack.ts'
 import { dockerSandbox } from '../../sandbox.ts'
 
 type Direction = 'sdk->cli' | 'cli->sdk'
@@ -128,12 +128,16 @@ const record = async (stack: RealStack, name: string, scenario: Scenario) => {
   await mkdir(workspaceDir)
   const homeDir = join(root, 'home')
   await mkdir(homeDir)
+  const agentConfigDir = join(root, 'agent-config')
+  await mkdir(agentConfigDir)
   const turn = {
     name: `kurumi-rec-${name}-${Date.now()}`,
     configDir,
     workspaceDir,
     homeDir,
+    agentConfigDir,
     token: `kurumi-fake-${crypto.randomUUID()}`,
+    git: realGit,
   }
 
   const entries: Entry[] = []
@@ -201,7 +205,7 @@ const record = async (stack: RealStack, name: string, scenario: Scenario) => {
 
   await Effect.runPromise(
     stack.gateway
-      .register({ token: turn.token, turnId: 0 })
+      .register({ token: turn.token, turnId: 0, agent: realAgent })
       .pipe(Effect.andThen(sandbox.createNetwork(turn))),
   )
   const q = query({

@@ -29,9 +29,11 @@ export type GatewayLog =
 
 export class GatewayError extends Data.TaggedError('GatewayError')<{ readonly cause: unknown }> {}
 
+export type AgentCredentials = { readonly model?: string; readonly github?: string }
+
 export type CredentialGateway = {
   readonly port: number
-  register(grant: { token: string; turnId: number }): Effect.Effect<void>
+  register(grant: { token: string; turnId: number; agent: string }): Effect.Effect<void>
   revoke(token: string): Effect.Effect<void>
 }
 
@@ -39,7 +41,7 @@ export type GatewayOptions = {
   /** 0 なら空いている port。 */
   port: number
   ca: Ca
-  credentials: { anthropic: string; github: string }
+  credentials: ReadonlyMap<string, AgentCredentials>
   upstreams?: Partial<Record<MitmHost, string>>
   connectTo?: (
     host: string,
@@ -50,6 +52,7 @@ export type GatewayOptions = {
 
 type Turn = {
   readonly id: number
+  readonly credentials: AgentCredentials
   readonly sockets: Set<Socket>
   readonly aborts: Set<AbortController>
   revoked: boolean
@@ -68,12 +71,12 @@ const dropped = [
   'x-api-key',
 ]
 
-const authorizationFor = (host: MitmHost, c: GatewayOptions['credentials']) =>
+const authorizationFor = (host: MitmHost, c: AgentCredentials) =>
   host === 'api.anthropic.com'
-    ? `Bearer ${c.anthropic}`
+    ? c.model && `Bearer ${c.model}`
     : host === 'github.com'
-      ? `Basic ${Buffer.from(`x-access-token:${c.github}`).toString('base64')}`
-      : `Bearer ${c.github}`
+      ? c.github && `Basic ${Buffer.from(`x-access-token:${c.github}`).toString('base64')}`
+      : c.github && `Bearer ${c.github}`
 
 // IPv4 の番地は、同じ BlockList の `::ffff:0:0/96` に IPv4 写しとして当たってしまうので、版ごとに分ける。
 const internal4 = new BlockList()
@@ -217,7 +220,8 @@ const open = async (o: GatewayOptions) => {
       const url = new URL(req.url)
       const headers = new Headers(req.headers)
       for (const h of dropped) headers.delete(h)
-      headers.set('authorization', authorizationFor(host, o.credentials))
+      const authorization = authorizationFor(host, turn.credentials)
+      if (authorization) headers.set('authorization', authorization)
       const abort = new AbortController()
       turn.aborts.add(abort)
       const entry: GatewayLog = {
@@ -403,10 +407,16 @@ const open = async (o: GatewayOptions) => {
 
   const gateway: CredentialGateway = {
     port,
-    register: ({ token, turnId }) =>
+    register: ({ token, turnId, agent }) =>
       Effect.sync(() => {
         revokeTurn(token)
-        tokens.set(token, { id: turnId, sockets: new Set(), aborts: new Set(), revoked: false })
+        tokens.set(token, {
+          id: turnId,
+          credentials: o.credentials.get(agent) ?? {},
+          sockets: new Set(),
+          aborts: new Set(),
+          revoked: false,
+        })
       }),
     revoke: (token) => Effect.sync(() => revokeTurn(token)),
   }
