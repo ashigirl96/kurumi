@@ -39,6 +39,8 @@ export const slackManifest = (agent: string, appName: string) => ({
     org_deploy_enabled: false,
     socket_mode_enabled: true,
     token_rotation_enabled: false,
+    // Host は app-level token の更新を持たず、有効にすると後から外せないため。
+    app_level_token_rotation_enabled: false,
   },
 })
 
