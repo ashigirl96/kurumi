@@ -80,7 +80,7 @@ const api = (method: string, path: string, body?: unknown) =>
 
 const harnessOf = () => {
   const h = realHarness(stack)
-  dataDirs.push(h.config.agentDir)
+  dataDirs.push(h.agentDir)
   return h
 }
 
@@ -478,9 +478,9 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     async () => {
       const h = harnessOf()
       const dirs = {
-        configDir: join(h.config.agentDir, 'cfg'),
-        workspaceDir: join(h.config.agentDir, 'work'),
-        homeDir: join(h.config.agentDir, 'home'),
+        configDir: join(h.agentDir, 'cfg'),
+        workspaceDir: join(h.agentDir, 'work'),
+        homeDir: join(h.agentDir, 'home'),
       }
       mkdirSync(dirs.configDir)
       mkdirSync(dirs.workspaceDir)

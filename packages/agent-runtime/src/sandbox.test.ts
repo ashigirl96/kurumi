@@ -19,7 +19,6 @@ const config: DockerConfig = {
   image: 'kurumi-agent:0123456789ab',
   relay: { name: 'kurumi-relay', port: 3128, start: Effect.void },
   caBundlePath: '/host/pki/bundle.crt',
-  git: { name: 'Kurumi', email: 'kurumi@example.com' },
   user: '1001:1001',
   label: 'kurumi.agent=1',
 }
@@ -30,6 +29,7 @@ const turn: TurnSandbox = {
   workspaceDir: '/host/work',
   homeDir: '/host/home',
   token: 'fake-token-1',
+  git: { name: 'Kurumi', email: 'kurumi@example.com' },
 }
 
 const spawnOptions = (env: Record<string, string | undefined> = {}) => ({

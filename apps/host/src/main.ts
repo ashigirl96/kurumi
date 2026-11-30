@@ -70,14 +70,18 @@ const program = Effect.gen(function* () {
   )
 
   const runtimeLayer = Runtime.layer({
-    agentDir: agentDir(home.path, instance, settings.agent),
-    instructions: settings.instructions,
-    model: settings.model,
+    agents: {
+      [settings.agent]: {
+        dir: agentDir(home.path, instance, settings.agent),
+        instructions: settings.instructions,
+        model: settings.model,
+        git: settings.git,
+      },
+    },
     sandbox: dockerSandbox({
       image,
       relay: { name: names.relay, port: relayPort, start: startThisRelay },
       caBundlePath: ca.bundlePath,
-      git: settings.git,
       user,
       // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
       label: names.agentLabel,

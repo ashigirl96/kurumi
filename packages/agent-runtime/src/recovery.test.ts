@@ -485,7 +485,7 @@ describe('起動時の復旧', () => {
   test('2 度流しても同じ状態になり、running のターンは interrupted、sending は配達し直され、未割り当ての受信は処理される', async () => {
     const h = harness(() => say('復旧後の答え'))
     const seed = Effect.gen(function* () {
-      const dirs = sessionPaths(h.config.agentDir, { id: 's1' })
+      const dirs = sessionPaths(h.agentDir, { id: 's1' })
       mkdirSync(dirs.configDir, { recursive: true })
       mkdirSync(dirs.workspaceDir, { recursive: true })
       mkdirSync(dirs.homeDir, { recursive: true })

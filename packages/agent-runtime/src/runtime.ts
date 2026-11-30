@@ -26,9 +26,16 @@ import {
   replaceSession,
   storeInbound,
 } from './store.ts'
-import { type CredentialGatewayPort, type TurnControl, type TurnGrant, runTurn } from './turn.ts'
+import {
+  type AgentConfig,
+  type CredentialGatewayPort,
+  type TurnControl,
+  type TurnGrant,
+  runTurn,
+} from './turn.ts'
 
 export type {
+  AgentConfig,
   ApprovalDecision,
   ApprovalRequest,
   CredentialGatewayPort,
@@ -54,16 +61,13 @@ export type InboundInput = {
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'stop' | 'new-session'
 
 export type RuntimeConfig = {
-  /** Session ごとの `sessions/<sessionId>/cfg` と、すべての会話で共有する `work` と `home` を置く、Agent のディレクトリ */
-  readonly agentDir: string
-  /** エージェントの指示。Claude Code の既定のシステムプロンプトの後ろに足す */
-  readonly instructions?: string
+  /** 受信の `agent` で引く。載っていない Agent の受信は受け取らず、その Session のターンも動かさない */
+  readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
   readonly channels: Readonly<Record<string, Deliver>>
   readonly onApprovalRequest: (request: ApprovalRequest) => Effect.Effect<void>
   readonly policy?: Policy
   readonly credentialGateway: CredentialGatewayPort
-  readonly model?: string
   /** 既定は 3 */
   readonly maxConcurrentTurns?: number
   /** 既定は 30 分 */
@@ -117,11 +121,8 @@ const makeRuntime = (config: RuntimeConfig) =>
     const approvals = new Map<string, Deferred.Deferred<ApprovalDecision>>()
 
     const turnDeps = {
-      agentDir: config.agentDir,
       sandbox: config.sandbox,
       credentialGateway: config.credentialGateway,
-      model: config.model,
-      instructions: config.instructions,
       notifyOutbound: outbox.notify,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
@@ -144,6 +145,11 @@ const makeRuntime = (config: RuntimeConfig) =>
               return current?.status === 'active' ? current : undefined
             }
             if (session?.status !== 'active') return undefined
+            const agent = config.agents[session.agent]
+            if (!agent) {
+              yield* Effect.logWarning(`no agent named ${session.agent}; its turns wait`)
+              return undefined
+            }
             // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
             const startTurn = Effect.gen(function* () {
               const [first, ...rest] = yield* listUnassignedInbound(session)
@@ -154,7 +160,7 @@ const makeRuntime = (config: RuntimeConfig) =>
               }
               activeTurns.set(key, control)
               if ((yield* getSession(session.id))?.status !== 'active') return
-              yield* runTurn(turnDeps, session, [first, ...rest], control)
+              yield* runTurn({ ...turnDeps, agent }, session, [first, ...rest], control)
             })
             // 読んでから割り当てるまでに /stop が受信を取り消したら、新しい合図で読み直す。
             yield* startTurn.pipe(
@@ -184,6 +190,8 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const ensureSession = (key: ConversationKey) =>
       Effect.gen(function* () {
+        const agent = config.agents[key.agent]
+        if (!agent) return yield* Effect.die(new Error(`no agent named ${key.agent}`))
         let session: SessionRow | undefined = yield* findSession(key)
         if (!session) {
           yield* insertSession(yield* newSessionRow(key))
@@ -191,7 +199,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         }
         const found = session!
         yield* Effect.promise(async () => {
-          const dirs = sessionPaths(config.agentDir, found)
+          const dirs = sessionPaths(agent.dir, found)
           await mkdir(dirs.configDir, { recursive: true })
           await mkdir(dirs.workspaceDir, { recursive: true })
           await mkdir(dirs.homeDir, { recursive: true })
@@ -268,7 +276,8 @@ const makeRuntime = (config: RuntimeConfig) =>
     }
 
     // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
-    yield* Effect.promise(() => moveConversationDirs(config.agentDir))
+    for (const agent of Object.values(config.agents))
+      yield* Effect.promise(() => moveConversationDirs(agent.dir))
     const wakeSessions = yield* recover(config.sandbox).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,

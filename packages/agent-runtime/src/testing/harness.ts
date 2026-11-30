@@ -7,6 +7,7 @@ import type { SqlClient } from 'effect/sql'
 
 import { type SessionKey, sessionPaths } from '../paths.ts'
 import {
+  type AgentConfig,
   type InboundInput,
   type OutboundToDeliver,
   Runtime,
@@ -46,12 +47,22 @@ export const harness = (
   overrides: Partial<RuntimeConfig> & {
     deliver?: RuntimeConfig['channels'][string]
     register?: (grant: TurnGrant) => Effect.Effect<void>
+    /** 既定の Agent の名前。既定は `test-agent` */
+    agentName?: string
+    /** 既定の Agent の設定に重ねる */
+    agent?: Partial<AgentConfig>
   } = {},
 ) => {
   const sandbox = fakeSandbox(scriptFor)
   sandboxes.push(sandbox)
   const delivered: OutboundToDeliver[] = []
-  const { deliver, register, ...rest } = overrides
+  const { deliver, register, agentName = 'test-agent', agent, ...rest } = overrides
+  const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
+  const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => ({
+    dir: join(agentsDir, name),
+    git: { name: `Agent ${name}`, email: `${name}@example.com` },
+    ...settings,
+  })
   const gateway = {
     registered: [] as TurnGrant[],
     revoked: [] as string[],
@@ -62,7 +73,11 @@ export const harness = (
   ;(sandbox as { dispose: typeof baseDispose }).dispose = (turn) =>
     Effect.sync(() => void gateway.order.push('dispose')).pipe(Effect.andThen(baseDispose(turn)))
   const config: RuntimeConfig = {
-    agentDir: mkdtempSync(join(tmpdir(), 'kurumi-runtime-')),
+    agents: {
+      [agentName]: agentNamed(agentName, agent),
+      a: agentNamed('a', { model: 'model-a' }),
+      b: agentNamed('b', { model: 'model-b' }),
+    },
     sandbox,
     channels: {
       chat:
@@ -83,7 +98,7 @@ export const harness = (
     },
     ...rest,
   }
-  return { sandbox, delivered, gateway, config }
+  return { sandbox, delivered, gateway, config, agentDir: config.agents[agentName]!.dir }
 }
 
 export const run = <A, E>(
@@ -125,7 +140,7 @@ export const allInbound = Effect.gen(function* () {
   return yield* db.select().from(inboundMessages)
 })
 
-export const pathsOf = (h: Harness, session: SessionKey) => sessionPaths(h.config.agentDir, session)
+export const pathsOf = (h: Harness, session: SessionKey) => sessionPaths(h.agentDir, session)
 
 export const allSessions = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb

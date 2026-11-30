@@ -58,7 +58,7 @@ const initialization = (h: Harness) =>
       return parsed.success ? [parsed.data.request] : []
     })
     .at(0)
-const relative = (h: Harness, dir: string) => relativePath(h.config.agentDir, dir)
+const relative = (h: Harness, dir: string) => relativePath(h.agentDir, dir)
 const ran = (dir: string) =>
   readdirSync(dir)
     .filter((f) => f.endsWith('.txt'))
@@ -229,6 +229,48 @@ describe('Runtime', () => {
       }),
     )
     expect(h.sandbox.spawns).toHaveLength(0)
+  })
+
+  test('ターンは、Session の Agent の作業場所、HOME、モデル、git の名前とメールで動く', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('a へ', { agent: 'a' }))
+        yield* eventually('a turn', turnsEnded(1))
+        yield* runtime.receive(inbound('b へ', { agent: 'b' }))
+        yield* eventually('b turn', turnsEnded(2))
+      }),
+    )
+    const [a, b] = h.sandbox.spawns
+    const { a: agentA, b: agentB } = h.config.agents
+    expect(a?.turn).toMatchObject({
+      workspaceDir: join(agentA!.dir, 'work'),
+      homeDir: join(agentA!.dir, 'home'),
+      git: { name: 'Agent a', email: 'a@example.com' },
+    })
+    expect(a?.args).toContain('--model=model-a')
+    expect(b?.turn).toMatchObject({
+      workspaceDir: join(agentB!.dir, 'work'),
+      homeDir: join(agentB!.dir, 'home'),
+      git: { name: 'Agent b', email: 'b@example.com' },
+    })
+    expect(b?.args).toContain('--model=model-b')
+    expect(b?.args).not.toContain('--model=model-a')
+  })
+
+  test('設定に無い Agent の受信は受け取らず、保存もしない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        const exit = yield* runtime.receive(inbound('誰へ', { agent: 'nobody' })).pipe(Effect.exit)
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(yield* allInbound).toEqual([])
+      }),
+    )
   })
 
   describe('同じ会話の 2 つの Agent', () => {
@@ -589,23 +631,24 @@ describe('Runtime', () => {
             yield* eventually('first turn completed', turnsEnded(1))
           }),
         )
-        renameSync(h.config.agentDir, moved)
+        renameSync(h.agentDir, moved)
         yield* Effect.gen(function* () {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('続けて'))
           yield* eventually('second turn completed', turnsEnded(2))
         }).pipe(
           Effect.provide(
-            Runtime.layer({ ...h.config, agentDir: moved }).pipe(Layer.provideMerge(db)),
+            Runtime.layer({
+              ...h.config,
+              agents: { 'test-agent': { ...h.config.agents['test-agent']!, dir: moved } },
+            }).pipe(Layer.provideMerge(db)),
           ),
         )
       }),
     )
     const [first, second] = h.sandbox.spawns
     expect(second?.resume).toBe(true)
-    expect(second?.turn.workspaceDir).toBe(
-      first!.turn.workspaceDir.replace(h.config.agentDir, moved),
-    )
+    expect(second?.turn.workspaceDir).toBe(first!.turn.workspaceDir.replace(h.agentDir, moved))
     expect(readFileSync(join(second!.turn.workspaceDir, 'note.txt'), 'utf8')).toBe('移す前のメモ')
   })
 
@@ -627,7 +670,7 @@ describe('Runtime', () => {
 
   describe('指示', () => {
     test('instructions は Claude Code の既定のシステムプロンプトの後ろに足される', async () => {
-      const h = harness(() => say('答え'), { instructions: '三人称で答えること。' })
+      const h = harness(() => say('答え'), { agent: { instructions: '三人称で答えること。' } })
       await run(
         h,
         Effect.gen(function* () {
@@ -699,7 +742,7 @@ describe('Runtime', () => {
     test('起動すると、会話ごとだった作業場所と HOME を Agent の作業場所と HOME の下へ失わずに移す', async () => {
       const h = harness(() => say('答え'))
       const old = (conversation: string, kind: string) =>
-        join(h.config.agentDir, 'workspaces', 'slack', conversation, kind)
+        join(h.agentDir, 'workspaces', 'slack', conversation, kind)
       for (const conversation of ['D1', 'C%2E2']) {
         mkdirSync(join(old(conversation, 'work'), 'repo'), { recursive: true })
         writeFileSync(join(old(conversation, 'work'), 'repo', 'note.txt'), conversation)
@@ -722,15 +765,15 @@ describe('Runtime', () => {
         )
         expect(readFileSync(join(turn.homeDir, moved, '.profile'), 'utf8')).toBe(conversation)
       }
-      expect(existsSync(join(h.config.agentDir, 'workspaces'))).toBe(false)
+      expect(existsSync(join(h.agentDir, 'workspaces'))).toBe(false)
     })
 
     test('移す先が既にあれば、会話ごとの作業場所を消さずに残す', async () => {
       const h = harness(() => say('答え'))
-      const old = join(h.config.agentDir, 'workspaces', 'slack', 'D1', 'work')
+      const old = join(h.agentDir, 'workspaces', 'slack', 'D1', 'work')
       mkdirSync(old, { recursive: true })
       writeFileSync(join(old, 'note.txt'), '古い')
-      const taken = join(h.config.agentDir, 'work', 'conversations', 'slack', 'D1')
+      const taken = join(h.agentDir, 'work', 'conversations', 'slack', 'D1')
       mkdirSync(taken, { recursive: true })
       writeFileSync(join(taken, 'note.txt'), '先客')
       await run(
@@ -755,7 +798,7 @@ describe('Runtime', () => {
         }),
       )
       expect(Exit.isFailure(exit)).toBe(true)
-      expect(existsSync(join(h.config.agentDir, 'sessions'))).toBe(false)
+      expect(existsSync(join(h.agentDir, 'sessions'))).toBe(false)
     })
   })
 
