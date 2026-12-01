@@ -80,7 +80,7 @@ Slack の作成の画面が、その Agent の設定を埋めた状態でブラ�
 
 - Socket Mode と、App Home の Messages Tab を使う。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
-- スラッシュコマンドは Agent の名前の `/<agent>` の 1 つで、`/<agent> stop` と `/<agent> new` を受ける。その会話のその Agent のターンと Session にだけ効く。複数の app を同じワークスペースに入れても、コマンドの名前はぶつからない。
+- スラッシュコマンドは Agent の名前の `/<agent>` の 1 つで、`/<agent> stop` と `/<agent> new` を受ける。コマンドを打った親の会話のその Agent のターンと Session にだけ効き、その会話のスレッドには効かない。複数の app を同じワークスペースに入れても、コマンドの名前はぶつからない。
 - bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`commands` だけである。`*:read` の 3 つは、Agent に伝える会話と送り手の名前を引くために使う。名前を引けないと、名前の代わりに id を伝える。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
 
 1. 画面の内容を確かめて app を作り、`Install to Workspace` で導入する。
@@ -163,6 +163,7 @@ kurumi access list prod
 - **`everyone` は、その Agent の記憶、作業場所、資格情報をその会話のメンバーに見せてよい場合にだけ使う。** メンバーは Agent に頼んで、記憶と作業場所のファイルを読ませ、その Agent の資格情報で GitHub などを操作させられる。見せたくないものを持つ Agent には、別の Agent を作ってその会話に招く。
 - DM の利用許可はいつも利用者のみで、`access list` に載せない。`D` で始まる DM の id は `access set` が受け付けない。
 - DM ではすべての発言で動く。チャンネルでは、その Agent の bot へのメンションを含む発言でだけ動き、メンションの無い発言は保存せずに捨てる。
+- スレッドは 1 つの会話で、本流とは別の Session を持つ。チャンネルの本流でメンションすると、その発言の下のスレッドで新しい Session が答え、そのスレッドの中でのメンションは同じ Session で続く。DM のスレッドへの返信も、そのスレッドの Session で答える。利用許可は親の会話（部屋）に持ち、スレッドは親に従う。許可を下げると、親の会話とそのスレッドで走っているターンが止まる。
 - 未許可の会話で利用者が bot にメンションすると、この設定の仕方を、利用者にだけ見える文で返す。ほかの人のメンションは黙って捨てる。bot は自分からは会話を抜けない。
 - `/<agent> stop`・`/<agent> new` は、利用許可によらず利用者だけが使える。
 - Agent には発言ごとに、会話の種類（DM かチャンネルか）、名前、id と、送り手の名前、id、利用者かどうかを JSON で渡す。

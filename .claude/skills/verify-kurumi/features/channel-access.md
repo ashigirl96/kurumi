@@ -1,6 +1,6 @@
 # チャンネルと利用許可
 
-チャンネルでは、Agent の bot へのメンションを含む発言でだけ動く。動いてよいか、誰の発言で動くかは、Agent と会話の組ごとの Access（利用許可）で決まる。値は `none`（未許可）、`user`（利用者のみ）、`everyone`（bot 以外の全員）。未許可の会話で利用者がメンションすると、設定の仕方を利用者にだけ見える文で返す。変更は Host を再起動せずに次の発言から効き、許可を下げると走っているターンが止まる。
+チャンネルでは、Agent の bot へのメンションを含む発言でだけ動き、本流のメンションにはその発言の下のスレッドで、新しい Session が答える（スレッドは親の会話の利用許可に従う）。動いてよいか、誰の発言で動くかは、Agent と会話の組ごとの Access（利用許可）で決まる。値は `none`（未許可）、`user`（利用者のみ）、`everyone`（bot 以外の全員）。未許可の会話で利用者がメンションすると、設定の仕方を利用者にだけ見える文で返す。変更は Host を再起動せずに次の発言から効き、許可を下げると走っているターンが止まる。
 
 ## Sub-features
 
@@ -28,7 +28,7 @@ Preconditions:
 - **利用者のメンション。** `N=$(np)`、`bun $S "$RUN" mention C1 "Reply with exactly the single word ping and nothing else."`、`bun $S "$RUN" wait ping --since $N`。`{"channel":"C1","text":"ping"}`。
 - **ほかの人のメンション。** `N=$(np)`、`bun $S "$RUN" mention C1 "Reply with exactly the word zebra" --user U2`、10 秒待って `posts --since $N` が空。`inbound_messages` に `U2` の行が無い。
 - **メンションなし。** `bun $S "$RUN" say C1 "Reply with exactly the word kiwi"`、3 秒待って `sqlite3 "$DB" "select count(*) from inbound_messages where body like '%kiwi%'"` が `0`。
-- **全員にする。** `kcli access set dev --conversation C1 --access everyone`、`N=$(np)`、同じ U2 のメンションを送り、`bun $S "$RUN" wait . --since $N`。投稿が来て、`inbound_messages` に `U2|0|channel|verify-channel|verify-other` の行（`sender,from_user,conversation_kind,conversation_name,sender_name`）が `turn_id` つきで入る。
+- **全員にする。** `kcli access set dev --conversation C1 --access everyone`、`N=$(np)`、同じ U2 のメンションを送り、`bun $S "$RUN" wait . --since $N`。投稿が来て、`sqlite3 "$DB" "select i.sender,i.from_user,c.kind,c.name,i.sender_name,i.turn_id is not null from inbound_messages i join conversations c on c.id=i.conversation_id where i.sender='U2'"` が `U2|0|channel|verify-channel|verify-other|1` を返す。
 - **許可を下げる。** `kcli access set dev --conversation C1 --access user`、`T=$(sqlite3 "$DB" "select max(id) from turns")`、利用者のメンションで長いターンを始める: `bun $S "$RUN" mention C1 "Run this exact Bash command and then reply with exactly: finished-counting. Command: for i in \$(seq 1 60); do echo \$i; sleep 1; done"`。`sqlite3 "$DB" "select 1 from tool_calls where turn_id>$T"` が行を返すまで 0.5 秒ごとに待ち、`kcli access set dev --conversation C1 --access none`。1 秒ほどで `turns` の新しい行が `interrupted|stopped` になる。65 秒待っても `finished-counting` は来ず、`posts` には `作業を中断しました。` が 1 つ届く。
 - **証明。** 上の各コマンドの出力を `$RUN/evidence/channel-access.txt` に書く。`slack.jsonl` に `sent` と `ephemeral`・`post` の組が残る。
 

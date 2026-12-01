@@ -440,6 +440,10 @@ describe.skipIf(!lockSupported)('update lock', () => {
   })
 })
 
+const setAccessOfC1 = (level: string) =>
+  h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', level])
+const listedAccess = async () => (await h.run(['access', 'list', 'dev'])).out
+
 describe('access set', () => {
   test('rejects a DM conversation, whose access is always the user only', async () => {
     await create('dev')
@@ -447,5 +451,35 @@ describe('access set', () => {
     expect(dm.code).toBe(1)
     expect(dm.err).toContain('DM')
     expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
+  })
+
+  test('sets, changes and clears the access of a channel on its conversation, and a cleared channel keeps its row but drops off the list', async () => {
+    await create('dev')
+    expect((await setAccessOfC1('user')).code).toBe(0)
+    expect(await listedAccess()).toBe('kurumi\tC1\tuser')
+    expect((await setAccessOfC1('everyone')).code).toBe(0)
+    expect(await listedAccess()).toBe('kurumi\tC1\teveryone')
+    expect((await setAccessOfC1('none')).code).toBe(0)
+    expect(await listedAccess()).toBe('')
+    const db = new Database(join(instance('dev'), 'kurumi.db'), { readonly: true })
+    expect(db.query('select room, kind, style, access from conversations').all()).toEqual([
+      { room: 'C1', kind: 'channel', style: 'threads', access: null },
+    ])
+    db.close()
+  })
+
+  test('lists only the channels, and a DM conversation row is left as it is', async () => {
+    await create('dev')
+    const db = new Database(join(instance('dev'), 'kurumi.db'))
+    db.run(
+      "INSERT INTO conversations (channel, agent, room, thread_root, kind, style, access) VALUES ('slack', 'kurumi', 'D1', '', 'dm', 'timeline', 'user')",
+    )
+    expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
+    await h.run(['access', 'set', 'dev', '--conversation', 'C2', '--access', 'user'])
+    expect((await h.run(['access', 'list', 'dev'])).out).toBe('kurumi\tC2\tuser')
+    expect(db.query('select access from conversations where room = ?').get('D1')).toEqual({
+      access: 'user',
+    })
+    db.close()
   })
 })

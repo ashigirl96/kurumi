@@ -84,6 +84,7 @@ export const serve = (options: ServeOptions) =>
         const guide = (input: InboundInput) =>
           callSlack(apiBase, 'chat.postEphemeral', app.slack.botToken, {
             channel: input.room,
+            ...(input.threadRoot !== undefined && { thread_ts: input.threadRoot }),
             user: input.sender,
             text: accessGuidance(options.instance, input),
           }).pipe(

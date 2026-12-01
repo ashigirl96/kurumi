@@ -102,6 +102,7 @@ export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions
           ? Effect.void
           : callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', options.botToken, {
               channel: message.room,
+              ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
               text,
               ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
               unfurl_links: false,

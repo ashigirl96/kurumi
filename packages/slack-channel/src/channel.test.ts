@@ -253,6 +253,36 @@ describe('Socket Mode の受信', () => {
     expect(logs.filter((l) => l.event === 'ignored')).toHaveLength(2)
   })
 
+  test('スレッドへの返信だけが threadRoot を持ち、判定は直下の thread_ts と ts の食い違いだけで決まる', async () => {
+    const { slack, received } = await start()
+    const channel = { channel: 'C1', channel_type: 'channel' }
+    slack.send(message('e1', { ...channel, ts: '1.1' }))
+    // 根の発言には、ts と同じ thread_ts が付く。
+    slack.send(message('e2', { ...channel, ts: '2.1', thread_ts: '2.1' }))
+    slack.send(message('e3', { ...channel, ts: '2.2', thread_ts: '2.1' }))
+    slack.send(
+      message('e4', { ...channel, ts: '3.2', thread_ts: '3.1', subtype: 'thread_broadcast' }),
+    )
+    // parent_user_id は見ない。thread_ts が無ければ、付いていても本流の発言である。
+    slack.send(message('e5', { ...channel, ts: '4.1', parent_user_id: 'UOTHER' }))
+    slack.send(message('e6', { ...channel, ts: '5.2', thread_ts: '5.1', parent_user_id: 'UOTHER' }))
+    slack.send(message('e7', { channel: 'D1', channel_type: 'im', ts: '6.2', thread_ts: '6.1' }))
+    await until(() => received.length === 7)
+    expect(
+      received
+        .map((r) => [r.platformMessageId, r.threadRoot])
+        .toSorted(([a], [b]) => a!.localeCompare(b!)),
+    ).toEqual([
+      ['1.1', undefined],
+      ['2.1', undefined],
+      ['2.2', '2.1'],
+      ['3.2', '3.1'],
+      ['4.1', undefined],
+      ['5.2', '5.1'],
+      ['6.2', '6.1'],
+    ])
+  })
+
   test('ping に pong を返さない相手とは接続を閉じて繋ぎ直す', async () => {
     const { slack } = await start('stored', { deaf: true })
     await until(() => slack.connections() >= 2)
@@ -327,6 +357,27 @@ describe('makeSlackDeliver', () => {
     const [progress] = await post('progress', header)
     expect(final?.blocks).toBeUndefined()
     expect(progress?.blocks).toBeUndefined()
+  })
+
+  test('スレッドの会話への送信メッセージは、分けた部分のすべてを、そのスレッドへ出し、親の会話へは thread_ts を付けない', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const deliver = makeSlackDeliver({ botToken: 'xoxb-test', apiBase: slack.apiBase })
+    const outbound = {
+      channel: 'slack',
+      room: 'C1',
+      agent: 'personal',
+      sessionId: 's',
+      turnId: null,
+      kind: 'final' as const,
+    }
+    await Effect.runPromise(deliver({ ...outbound, id: 1, threadRoot: '1700.1', body: longBody }))
+    await Effect.runPromise(deliver({ ...outbound, id: 2, body: '親の会話へ' }))
+    const threaded = slack.posts.slice(0, -1)
+    expect(threaded.length).toBeGreaterThan(1)
+    expect(threaded.every((p) => p.channel === 'C1' && p.thread_ts === '1700.1')).toBe(true)
+    expect(slack.posts.at(-1)).toMatchObject({ channel: 'C1', text: '親の会話へ' })
+    expect(slack.posts.at(-1)?.thread_ts).toBeUndefined()
   })
 
   test('分割した投稿の k 番目が 1 度失敗しても、送り直しは続きから投稿し各部分がちょうど 1 度ずつ届く', async () => {

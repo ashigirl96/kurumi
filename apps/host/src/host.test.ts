@@ -383,7 +383,7 @@ const dm = (id: string, conversation: string, ts: string) => ({
   },
 })
 
-const mention = (id: string, user: string) => ({
+const mention = (id: string, user: string, threadTs?: string) => ({
   type: 'events_api',
   envelope_id: id,
   payload: {
@@ -392,6 +392,7 @@ const mention = (id: string, user: string) => ({
       channel: 'C1',
       channel_type: 'channel',
       ts: id,
+      ...(threadTs && { thread_ts: threadTs }),
       text: `<@${h.slack.identity.botUserId}> 手伝って`,
       user,
     },
@@ -458,9 +459,18 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
     h.slack.send(mention('1.1', 'U1'))
     h.slack.send(mention('1.2', 'UOTHER'))
-    await until('both acked', () => h.slack.acks.length === 2)
-    await until('guidance', () => h.slack.ephemerals.length === 1)
-    expect(h.slack.ephemerals[0]).toMatchObject({ channel: 'C1', user: 'U1', token: tokens.bot })
+    h.slack.send(mention('1.4', 'U1', '1.0'))
+    await until('all acked', () => h.slack.acks.length === 3)
+    await until('guidance', () => h.slack.ephemerals.length === 2)
+    expect(h.slack.ephemerals.find((e) => e.thread_ts === undefined)).toMatchObject({
+      channel: 'C1',
+      user: 'U1',
+      token: tokens.bot,
+    })
+    expect(h.slack.ephemerals.find((e) => e.thread_ts === '1.0')).toMatchObject({
+      channel: 'C1',
+      user: 'U1',
+    })
     expect(h.slack.ephemerals[0]?.text).toContain(
       'kurumi access set dev --agent kurumi --conversation C1 --access user',
     )
@@ -482,7 +492,48 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     h.slack.send(mention('1.3', 'UOTHER'))
     await until('replied', () => h.slack.posts.length === 1)
     expect(h.slack.posts[0]).toMatchObject({ channel: 'C1', text: '返事' })
-    expect(h.slack.ephemerals).toHaveLength(1)
+    expect(h.slack.ephemerals).toHaveLength(2)
+    host.kill()
+  })
+
+  test('a mention in a channel is answered in the thread under that message, the thread continues it, and the posted ts are recorded', async () => {
+    await setupBase()
+    await createInstance('dev')
+    expect(
+      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
+    ).toBe(0)
+    const host = serveHost('dev')
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1700.1', 'U1'))
+    await until('replied in the thread', () => h.slack.posts.length === 1)
+    h.slack.send(mention('1700.2', 'U1', '1700.1'))
+    await until('replied in the same thread', () => h.slack.posts.length === 2)
+
+    expect(h.slack.posts.map((p) => [p.channel, p.thread_ts, p.text])).toEqual([
+      ['C1', '1700.1', '返事'],
+      ['C1', '1700.1', '返事'],
+    ])
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    expect(
+      db
+        .query('select thread_root, parent_id is null as parent from conversations order by id')
+        .all(),
+    ).toEqual([
+      { thread_root: '', parent: 1 },
+      { thread_root: '1700.1', parent: 0 },
+    ])
+    expect(
+      db
+        .query(
+          'select c.thread_root, count(*) as n from sessions s join conversations c on c.id = s.conversation_id group by c.thread_root',
+        )
+        .all(),
+    ).toEqual([{ thread_root: '1700.1', n: 1 }])
+    expect(db.query('select platform_message_id from outbound_posts order by id').all()).toEqual(
+      h.slack.posts.map((p) => ({ platform_message_id: p.ts })),
+    )
+    db.close()
     host.kill()
   })
 
