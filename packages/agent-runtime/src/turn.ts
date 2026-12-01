@@ -33,6 +33,7 @@ import {
   findLastCompletedTurn,
   findPreviousInterruption,
   insertOutbound,
+  listKeptInboundBefore,
   optionalThreadRoot,
   setClaudeSessionId,
   type PreviousInterruption,
@@ -491,15 +492,20 @@ const executeTurn = (
         ),
       )
 
-    const inboundOfPush = new Map<string, InboundMessageId>()
+    const inboundOfPush = new Map<string, readonly InboundMessageId[]>()
     // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。立てた時点でモデルが読んだ入力を持つ。
     let readAtSkip: ReadonlySet<string> | null = null
     const skippedCommands = new Set<string>()
     control.accept = (row) =>
       Effect.gen(function* () {
         if (yield* Deferred.isDone(control.stop)) return false
+        // 残しただけの発言も、押し込む受信と同じ束で渡す。
+        const kept = yield* listKeptInboundBefore(session.conversationId, row.id)
+        const bundle = [...kept, row]
         // 受け入れた印を立てた後で失敗すると、ターンが閉じなくなるので、先に作る。
-        const content = yield* promptOf(session.conversation, row)
+        const pushedPrompts = yield* Effect.forEach(bundle, (r) =>
+          promptOf(session.conversation, r),
+        )
         const uuid = crypto.randomUUID()
         const taken = yield* Ref.modify(progress, (p) =>
           p.phase === 'running'
@@ -508,17 +514,21 @@ const executeTurn = (
         )
         if (!taken) return false
         const withdraw = closeWithoutOutput({ type: 'withdrawn', uuid })
-        const assigned = yield* assignInboundToRunningTurn(row.id, turnId).pipe(
-          Effect.onError(() => Effect.ignore(withdraw)),
-        )
-        if (!assigned) {
+        const assigned = yield* assignInboundToRunningTurn(
+          bundle.map((r) => r.id),
+          turnId,
+        ).pipe(Effect.onError(() => Effect.ignore(withdraw)))
+        if (!assigned.includes(row.id)) {
           yield* withdraw
           return false
         }
-        inboundOfPush.set(uuid, row.id)
+        inboundOfPush.set(uuid, assigned)
         input.push({
           type: 'user',
-          message: { role: 'user', content },
+          message: {
+            role: 'user',
+            content: pushedPrompts.filter((_, i) => assigned.includes(bundle[i]!.id)).join('\n\n'),
+          },
           parent_tool_use_id: null,
           uuid,
           priority: 'next',
@@ -702,13 +712,12 @@ const executeTurn = (
     const { lastAssistantUuid, pushed } = yield* Ref.get(progress)
     const closeAs = (ended: TurnEnd) =>
       closeTurnAs({ turnId, sessionId: session.id, lastAssistantUuid }, ended, {
-        cancelledInbound: [...pushed].flatMap(([uuid, state]) => {
-          const id = inboundOfPush.get(uuid)
-          return state === 'cancelled' && id !== undefined ? [id] : []
-        }),
+        cancelledInbound: [...pushed].flatMap(([uuid, state]) =>
+          state === 'cancelled' ? (inboundOfPush.get(uuid) ?? []) : [],
+        ),
         skippedInbound: [
           ...(skippedCommands.has(promptUuid) ? inbound.map((row) => row.id) : []),
-          ...[...inboundOfPush].flatMap(([uuid, id]) => (skippedCommands.has(uuid) ? [id] : [])),
+          ...[...inboundOfPush].flatMap(([uuid, ids]) => (skippedCommands.has(uuid) ? ids : [])),
         ],
       })
     if (!(yield* closeAs(end))) {

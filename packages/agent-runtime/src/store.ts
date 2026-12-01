@@ -24,6 +24,7 @@ import { Context, Data, Effect, Layer } from 'effect'
 import * as schema from './schema.ts'
 import {
   type ConversationId,
+  type ConversationStyle,
   type InboundMessageId,
   type TurnId,
   type TurnState,
@@ -70,6 +71,7 @@ export type NewInboundMessage = Pick<
   | 'senderName'
   | 'fromUser'
   | 'mentioned'
+  | 'wakes'
   | 'body'
   | 'receivedAt'
 >
@@ -85,13 +87,15 @@ export type ParentKey = {
 
 export type Access = (typeof accessLevels)[number]
 
-const parentOf = (key: ParentKey) =>
+const conversationOf = (key: ParentKey, threadRoot: string) =>
   and(
     eq(conversations.channel, key.channel),
     eq(conversations.agent, key.agent),
     eq(conversations.room, key.room),
-    eq(conversations.threadRoot, ''),
+    eq(conversations.threadRoot, threadRoot),
   )
+
+const parentOf = (key: ParentKey) => conversationOf(key, '')
 
 export const findParent = (key: ParentKey) =>
   Effect.gen(function* () {
@@ -99,6 +103,17 @@ export const findParent = (key: ParentKey) =>
     const [row] = yield* db.select().from(conversations).where(parentOf(key))
     return row
   })
+
+export const findThread = (key: ParentKey, threadRoot: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db.select().from(conversations).where(conversationOf(key, threadRoot))
+    return row
+  })
+
+/** 親の会話の型の初期値。DM はいつも流れで、チャンネルは、利用者が選ぶまでスレッドである */
+export const defaultStyle = (kind: ConversationRow['kind']) =>
+  kind === 'dm' ? 'timeline' : 'threads'
 
 /** 部屋の名前は受信のたびに引き直されるので、既にある行でも更新する */
 export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | 'name'>) =>
@@ -110,7 +125,7 @@ export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | '
       .values({
         ...input,
         threadRoot: '',
-        style: dm ? 'timeline' : 'threads',
+        style: defaultStyle(input.kind),
         access: dm ? 'user' : null,
       })
       .onConflictDoUpdate({
@@ -212,6 +227,25 @@ export const setAccess = (key: ParentKey, level: Access | undefined) =>
       })
   })
 
+/** 型は親の会話に持つ。変えても会話、Session、会話履歴は消えず、受信のたびに読まれるので次の受信から効く。DM の型はいつも流れで、変えない */
+export const setStyle = (key: ParentKey, style: ConversationStyle) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .insert(conversations)
+      .values({ ...key, threadRoot: '', kind: 'channel', style })
+      .onConflictDoUpdate({
+        target: [
+          conversations.channel,
+          conversations.agent,
+          conversations.room,
+          conversations.threadRoot,
+        ],
+        set: { style },
+        setWhere: eq(conversations.kind, 'channel'),
+      })
+  })
+
 export const listAccess = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db
@@ -249,7 +283,11 @@ export const storeInbound = (
 export const saveInbound = (message: NewInboundMessage) =>
   Effect.map(storeInbound(message), (row) => row !== undefined)
 
-export const assignInboundToRunningTurn = (inboundId: InboundMessageId, turnId: TurnId) =>
+/** 走っているターンに割り当てられた受信の id を返す。ターンが走っていなければ、何も割り当てない */
+export const assignInboundToRunningTurn = (
+  inboundIds: readonly InboundMessageId[],
+  turnId: TurnId,
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const assigned = yield* db
@@ -257,7 +295,7 @@ export const assignInboundToRunningTurn = (inboundId: InboundMessageId, turnId: 
       .set({ turnId })
       .where(
         and(
-          eq(inboundMessages.id, inboundId),
+          inArray(inboundMessages.id, [...inboundIds]),
           isNull(inboundMessages.turnId),
           isNull(inboundMessages.outcome),
           exists(
@@ -269,10 +307,10 @@ export const assignInboundToRunningTurn = (inboundId: InboundMessageId, turnId: 
         ),
       )
       .returning({ id: inboundMessages.id })
-    return assigned.length === 1
+    return assigned.map((row) => row.id)
   })
 
-/** 親の会話と、そのすべてのスレッドの待ちの受信を取り消す */
+/** 親の会話と、そのすべてのスレッドの、答えを待つ受信を取り消す。残しただけの発言は、取り消しの対象ではない */
 export const interruptUnassignedInboundUnder = (parentId: ConversationId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -288,6 +326,7 @@ export const interruptUnassignedInboundUnder = (parentId: ConversationId) =>
               .from(conversations)
               .where(or(eq(conversations.id, parentId), eq(conversations.parentId, parentId))),
           ),
+          eq(inboundMessages.wakes, true),
           isNull(inboundMessages.turnId),
           isNull(inboundMessages.outcome),
         ),
@@ -314,7 +353,15 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
   yield* db
     .update(inboundMessages)
     .set({ outcome: 'interrupted' })
-    .where(and(isNull(inboundMessages.turnId), isNull(inboundMessages.outcome), notExists(allowed)))
+    .where(
+      and(
+        // 残しただけの発言は、許されない人のものだから残してある。
+        eq(inboundMessages.wakes, true),
+        isNull(inboundMessages.turnId),
+        isNull(inboundMessages.outcome),
+        notExists(allowed),
+      ),
+    )
 })
 
 export const createTurn = (input: {
@@ -502,13 +549,34 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
     .where(
       and(
         eq(sessions.status, 'active'),
+        eq(inboundMessages.wakes, true),
         isNull(inboundMessages.turnId),
         isNull(inboundMessages.outcome),
       ),
     )
 })
 
+const unassigned = (conversationId: ConversationId) =>
+  and(
+    eq(inboundMessages.conversationId, conversationId),
+    isNull(inboundMessages.turnId),
+    isNull(inboundMessages.outcome),
+  )
+
+/** ターンを始める束。起こす受信が無ければ空で、残しただけの発言は、起こす受信と一緒にだけ入る */
 export const listUnassignedInbound = (conversationId: ConversationId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const rows = yield* db
+      .select()
+      .from(inboundMessages)
+      .where(unassigned(conversationId))
+      .orderBy(asc(inboundMessages.id))
+    return rows.some((row) => row.wakes) ? rows : []
+  })
+
+/** 走っているターンに押し込む受信と一緒に渡す、それより前に残しただけの発言 */
+export const listKeptInboundBefore = (conversationId: ConversationId, beforeId: InboundMessageId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db
@@ -516,9 +584,9 @@ export const listUnassignedInbound = (conversationId: ConversationId) =>
       .from(inboundMessages)
       .where(
         and(
-          eq(inboundMessages.conversationId, conversationId),
-          isNull(inboundMessages.turnId),
-          isNull(inboundMessages.outcome),
+          unassigned(conversationId),
+          eq(inboundMessages.wakes, false),
+          lt(inboundMessages.id, beforeId),
         ),
       )
       .orderBy(asc(inboundMessages.id))

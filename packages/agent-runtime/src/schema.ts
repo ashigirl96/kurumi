@@ -36,6 +36,7 @@ export const conversationStyles = ['timeline', 'threads'] as const
 export const threadOrigins = ['user', 'agent', 'mention'] as const
 
 export type TurnState = (typeof turnStates)[number]
+export type ConversationStyle = (typeof conversationStyles)[number]
 export const unfinishedTurnStates = [
   'queued',
   'running',
@@ -113,6 +114,8 @@ export const inboundMessages = sqliteTable(
     senderName: text('sender_name'),
     fromUser: integer('from_user', { mode: 'boolean' }).notNull().default(true),
     mentioned: integer({ mode: 'boolean' }).notNull(),
+    // false は、会話履歴に残すだけの発言で、次に起こす受信と同じ束で渡る。
+    wakes: integer({ mode: 'boolean' }).notNull().default(true),
     body: text().notNull(),
     receivedAt: timestamp('received_at').notNull(),
     turnId: integer('turn_id')

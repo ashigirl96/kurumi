@@ -13,17 +13,19 @@ import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from 
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import { type ConversationId, conversationKinds } from './schema.ts'
+import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import {
   type Access,
   AgentRuntimeDb,
   type ConversationRow,
   type DbError,
   type SessionRow,
+  defaultStyle,
   ensureParent,
   ensureThread,
   findParent,
   findSession,
+  findThread,
   getSession,
   insertOutbound,
   insertSession,
@@ -119,15 +121,53 @@ export const commandNames = ['stop', 'reset'] as const
 
 const commandOf = (body: string) => commandNames.find((name) => body.trim() === `/${name}`)
 
-type Admission = 'run' | 'command' | 'ignored' | 'not-allowed'
+/** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
+export type Delivery = 'wake' | 'keep' | 'drop'
 
-const admission = (message: InboundInput, access: Access | undefined): Admission => {
-  if (message.conversationKind === 'channel' && !message.mentioned) return 'ignored'
-  if (commandOf(message.body)) return message.fromUser ? 'command' : 'ignored'
-  const level = message.conversationKind === 'dm' ? 'user' : access
-  if (level === 'everyone' || (level === 'user' && message.fromUser)) return 'run'
-  return level === undefined && message.fromUser ? 'not-allowed' : 'ignored'
+type Place = 'closed' | 'dm' | 'timeline' | 'threads-main' | 'threads-joined' | 'threads-unjoined'
+
+type Situation = {
+  readonly dm: boolean
+  readonly style: ConversationStyle
+  readonly thread: boolean
+  readonly joined: boolean
+  /** 親の会話の利用許可。未許可なら undefined */
+  readonly access: Access | undefined
+  readonly mentioned: boolean
+  readonly allowed: boolean
 }
+
+const placeOf = (s: Situation): Place =>
+  s.access === undefined
+    ? 'closed'
+    : s.dm
+      ? 'dm'
+      : s.style === 'timeline'
+        ? 'timeline'
+        : !s.thread
+          ? 'threads-main'
+          : s.joined
+            ? 'threads-joined'
+            : 'threads-unjoined'
+
+/** 届け方の表。許された人のメンションの無い発言、許された人のメンションのある発言、許されない人の発言の順に決める */
+const deliveries: Record<Place, { open: Delivery; mention: Delivery; outsider: Delivery }> = {
+  closed: { open: 'drop', mention: 'drop', outsider: 'drop' },
+  // DM は利用者だけの場で、ほかの人の発言は参考にも残さない。
+  dm: { open: 'wake', mention: 'wake', outsider: 'drop' },
+  timeline: { open: 'wake', mention: 'wake', outsider: 'keep' },
+  'threads-main': { open: 'drop', mention: 'wake', outsider: 'drop' },
+  'threads-joined': { open: 'wake', mention: 'wake', outsider: 'keep' },
+  'threads-unjoined': { open: 'drop', mention: 'wake', outsider: 'drop' },
+}
+
+const admit = (s: Situation): Delivery => {
+  const row = deliveries[placeOf(s)]
+  return !s.allowed ? row.outsider : s.mentioned ? row.mention : row.open
+}
+
+const isAllowed = (access: Access | undefined, fromUser: boolean) =>
+  access === 'everyone' || (access === 'user' && fromUser)
 
 type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
 
@@ -135,9 +175,9 @@ const newSessionRow = (conversationId: ConversationId) =>
   ({ id: crypto.randomUUID(), conversationId, status: 'active' }) as const
 
 /** `threads` 型の本流でメンションされたら、その発言を根とするスレッドで答える */
-const threadRootOf = (message: InboundInput, parent: ConversationRow) =>
+const threadRootOf = (message: InboundInput, style: ConversationStyle) =>
   message.threadRoot ??
-  (parent.style === 'threads' && message.mentioned ? message.platformMessageId : undefined)
+  (style === 'threads' && message.mentioned ? message.platformMessageId : undefined)
 
 const toNewInbound = (message: InboundInput, conversationId: ConversationId) => ({
   conversationId,
@@ -305,11 +345,33 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const receive = (message: InboundInput) =>
       Effect.gen(function* () {
-        // 利用許可は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
+        // 利用許可と型は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
         const known = yield* findParent(message)
-        const access = known?.access ?? undefined
-        const admitted = admission(message, access)
-        if (admitted === 'ignored' || admitted === 'not-allowed') return admitted
+        const dm = message.conversationKind === 'dm'
+        const access = dm ? 'user' : (known?.access ?? undefined)
+        const style = known?.style ?? defaultStyle(message.conversationKind)
+        const existingThread =
+          message.threadRoot === undefined
+            ? undefined
+            : yield* findThread(message, message.threadRoot)
+        const command = commandOf(message.body)
+        const decision: Delivery | 'command' = command
+          ? message.fromUser && (dm || message.mentioned)
+            ? 'command'
+            : 'drop'
+          : admit({
+              dm,
+              style,
+              thread: message.threadRoot !== undefined,
+              joined: existingThread?.joined === true,
+              access,
+              mentioned: message.mentioned,
+              allowed: isAllowed(access, message.fromUser),
+            })
+        if (decision === 'drop')
+          return access === undefined && !command && message.fromUser && message.mentioned
+            ? ('not-allowed' as const)
+            : ('ignored' as const)
         // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
         if (known?.access) watch.admit(known.id, known.access)
         if (message.channel === '' || message.room === '' || message.agent === '')
@@ -321,7 +383,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           kind: message.conversationKind,
           name: message.conversationName,
         })
-        if (admitted === 'command') {
+        if (decision === 'command') {
           // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。対象は、命令を打った親の会話である。
           const fresh = yield* storeInbound({
             ...toNewInbound(message, parent.id),
@@ -329,19 +391,24 @@ const makeRuntime = (config: RuntimeConfig) =>
             answeredAt: new Date(),
           })
           if (!fresh) return 'duplicate' as const
-          return commandOf(message.body) === 'stop'
-            ? yield* stop(parent)
-            : yield* newSession(parent)
+          return command === 'stop' ? yield* stop(parent) : yield* newSession(parent)
         }
-        const root = threadRootOf(message, parent)
+        const root = threadRootOf(message, style)
         const conversation =
           root === undefined
             ? parent
             : yield* ensureThread(
                 parent,
                 root,
-                message.mentioned && parent.style === 'threads' ? 'mention' : 'user',
+                message.mentioned && style === 'threads' ? 'mention' : 'user',
               )
+        if (decision === 'keep') {
+          const kept = yield* storeInbound({
+            ...toNewInbound(message, conversation.id),
+            wakes: false,
+          })
+          return kept ? ('stored' as const) : ('duplicate' as const)
+        }
         const session = yield* ensureSession(conversation)
         const stored = yield* storeInbound(toNewInbound(message, conversation.id))
         if (stored && session.status === 'lost') {
