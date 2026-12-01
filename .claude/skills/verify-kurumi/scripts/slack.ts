@@ -1,0 +1,163 @@
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// skill の置き場所は workspace の外なので、パッケージ名では解決できない。
+import { fakeSlack } from '../../../../packages/slack-channel/src/testing.ts'
+
+const usage = `usage: bun slack.ts <run-dir> <command>
+  serve                                   fake Slack + control server (up.sh starts it)
+  status                                  open connections and counts
+  dm <text> [--user U1]                   DM to the bot (channel D1)
+  mention <channel> <text> [--user U1]    channel message that mentions the bot
+  say <channel> <text> [--user U1]        channel message without a mention
+  slash <stop|new> [--channel D1] [--user U1]
+  posts [--since N]                       chat.postMessage bodies, one JSON per line
+  ephemerals                              chat.postEphemeral bodies
+  wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches`
+
+const [runDir, command, ...rest] = process.argv.slice(2)
+if (!runDir || !command) {
+  console.error(usage)
+  process.exit(2)
+}
+const flag = (name: string, fallback: string) => {
+  const i = rest.indexOf(`--${name}`)
+  if (i === -1) return fallback
+  const value = rest[i + 1] ?? fallback
+  rest.splice(i, 2)
+  return value
+}
+const lines = (items: readonly unknown[]) => items.map((i) => `${JSON.stringify(i)}\n`).join('')
+const ts = () => `${Date.now() / 1000}`
+
+if (command === 'serve') {
+  const slack = fakeSlack()
+  slack.users.set('U1', 'verify-user')
+  slack.users.set('U2', 'verify-other')
+  slack.conversations.set('C1', 'verify-channel')
+  const evidence = join(runDir, 'evidence', 'slack.jsonl')
+  const record = (kind: string, body: unknown) =>
+    appendFileSync(evidence, `${JSON.stringify({ time: new Date().toISOString(), kind, body })}\n`)
+  const posts = () => slack.posts.map((p) => ({ channel: p.channel, text: p.text }))
+  // 偽の Slack は届いたものを配列に積むだけなので、証拠を逃さないよう追いかけて書き出す。
+  let seen = { posts: 0, ephemerals: 0, acks: 0 }
+  setInterval(() => {
+    for (const p of posts().slice(seen.posts)) record('post', p)
+    for (const e of slack.ephemerals.slice(seen.ephemerals)) record('ephemeral', e)
+    for (const a of slack.acks.slice(seen.acks)) record('ack', a)
+    seen = {
+      posts: slack.posts.length,
+      ephemerals: slack.ephemerals.length,
+      acks: slack.acks.length,
+    }
+  }, 200)
+  let seq = 0
+  const control = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      const since = Number(url.searchParams.get('since') ?? '0')
+      if (url.pathname === '/status')
+        return new Response(
+          lines([
+            {
+              open: slack.openConnections(),
+              posts: slack.posts.length,
+              ephemerals: slack.ephemerals.length,
+              acks: slack.acks.length,
+            },
+          ]),
+        )
+      if (url.pathname === '/posts') return new Response(lines(posts().slice(since)))
+      if (url.pathname === '/match') {
+        const pattern = new RegExp(url.searchParams.get('pattern') ?? '.', 'i')
+        return new Response(
+          lines(
+            posts()
+              .slice(since)
+              .filter((p) => pattern.test(p.text)),
+          ),
+        )
+      }
+      if (url.pathname === '/ephemerals') return new Response(lines(slack.ephemerals))
+      if (url.pathname === '/send') {
+        if (slack.openConnections() === 0)
+          return new Response('no open connection', { status: 409 })
+        seq += 1
+        const envelope: unknown = await request.json()
+        const sent = { ...Object(envelope), envelope_id: `verify-${seq}` }
+        record('sent', sent)
+        slack.send(sent)
+        return new Response(lines([{ envelope_id: sent.envelope_id }]))
+      }
+      return new Response('not found', { status: 404 })
+    },
+  })
+  writeFileSync(join(runDir, 'slack.api'), slack.apiBase)
+  writeFileSync(join(runDir, 'slack.control'), `http://127.0.0.1:${control.port}`)
+  console.log(`fake Slack ${slack.apiBase}, control http://127.0.0.1:${control.port}`)
+} else {
+  const control = readFileSync(join(runDir, 'slack.control'), 'utf8').trim()
+  const get = async (path: string) => (await fetch(`${control}${path}`)).text()
+  const send = async (envelope: unknown) => {
+    const r = await fetch(`${control}/send`, { method: 'POST', body: JSON.stringify(envelope) })
+    if (r.status === 409) {
+      console.error('no open Socket Mode connection: the host is not connected')
+      process.exit(1)
+    }
+    process.stdout.write(await r.text())
+  }
+  const message = (channel: string, text: string, user: string, kind: 'im' | 'channel') =>
+    send({
+      type: 'events_api',
+      payload: { event: { type: 'message', user, text, channel, channel_type: kind, ts: ts() } },
+    })
+  const user = flag('user', 'U1')
+  const since = flag('since', '0')
+  if (command === 'status') process.stdout.write(await get('/status'))
+  else if (command === 'dm') await message('D1', rest.join(' '), user, 'im')
+  else if (command === 'mention') {
+    const [channel = 'C1', ...words] = rest
+    await message(channel, `<@UBOT1> ${words.join(' ')}`, user, 'channel')
+  } else if (command === 'say') {
+    const [channel = 'C1', ...words] = rest
+    await message(channel, words.join(' '), user, 'channel')
+  } else if (command === 'slash') {
+    const channel = flag('channel', 'D1')
+    await send({
+      type: 'slash_commands',
+      payload: {
+        command: '/kurumi',
+        text: rest[0],
+        user_id: user,
+        user_name: user,
+        channel_id: channel,
+        channel_name: channel.startsWith('D') ? 'directmessage' : channel,
+        trigger_id: `trigger-${ts()}`,
+      },
+    })
+  } else if (command === 'posts') process.stdout.write(await get(`/posts?since=${since}`))
+  else if (command === 'ephemerals') process.stdout.write(await get('/ephemerals'))
+  else if (command === 'wait') {
+    const timeout = Number(flag('timeout', '240')) * 1000
+    const pattern = encodeURIComponent(rest[0] ?? '.')
+    const started = Date.now()
+    for (;;) {
+      const hit = (await get(`/match?since=${since}&pattern=${pattern}`)).split('\n')[0]
+      if (hit) {
+        console.log(`${hit}\t${(Date.now() - started) / 1000}s`)
+        break
+      }
+      if (Date.now() - started > timeout) {
+        console.error(`timed out after ${timeout / 1000}s; posts since ${since}:`)
+        process.stderr.write(await get(`/posts?since=${since}`))
+        process.exit(1)
+      }
+      await Bun.sleep(500)
+    }
+  } else {
+    console.error(usage)
+    process.exit(2)
+  }
+}

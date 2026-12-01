@@ -1,0 +1,47 @@
+# Kurumi の機能の地図
+
+Kurumi の利用者から見える振る舞いを確かめるための、保守する手順の置き場所である。動かす前にこの索引を読み、確かめる機能の file を手順として使う。
+
+## 機能
+
+| id | file | 入口 | 最後に通した日 |
+| --- | --- | --- | --- |
+| `dm-turn` | [dm-turn.md](dm-turn.md) | Slack の DM | 2026-12-01 |
+| `channel-access` | [channel-access.md](channel-access.md) | チャンネルのメンション、`access set` | 2026-12-01 |
+| `session-commands` | [session-commands.md](session-commands.md) | `/kurumi new`、`/kurumi stop` | 2026-12-01 |
+| `cli-setup` | [cli-setup.md](cli-setup.md) | `credential`・`instance`・`agent` の CLI | 2026-12-01 |
+| `agent-config` | [agent-config.md](agent-config.md) | Agent の設定の置き場所 `config/` | 2026-12-01 |
+| `github-work` | [github-work.md](github-work.md) | DM で頼む clone・push・PR（`up.sh --github real`） | 2026-12-01 |
+
+どの機能も、Sub-features をすべて通した。通したら日付を書き換え、違っていた手順は直す。
+
+1 つの run で続けて流すときは、`cli-setup` → `dm-turn` → `session-commands` → `channel-access` → `agent-config` → `github-work` の順にする。前の手順が残す Session と利用許可は、後の手順の Preconditions と Gotchas に書いてある。
+
+## 共通の前提
+
+- `sh .claude/skills/verify-kurumi/scripts/up.sh` で起こした run の上で動かす。`RUN` にその run-dir を入れる。
+- `sh .claude/skills/verify-kurumi/scripts/doctor.sh "$RUN"` がすべて `ok` である。
+- `S=.claude/skills/verify-kurumi/scripts/slack.ts`、CLI は `kcli`（SKILL.md の「起動」にある関数）で流す。
+- この run が起こした Host でないものを操作しない。本番の `dev.kurumi.host.prod` には触れない。
+
+## 動かし方の決まり
+
+- 各手順は `up.sh` 直後の状態から始める。前の手順の Session や利用許可が残ると結果が変わる手順は、Preconditions に書いてある。
+- 返事は `posts | wc -l` で数を控えてから `wait --since` で待つ。
+- 設定を変える手順は、終わったら元に戻すか、run ごと `down.sh` で捨てる。
+
+## 証明と、通せなかったときの報告
+
+- 証拠は `$RUN/evidence/` に置く（SKILL.md の「証拠」）。機能の id と入口を、取った証拠の file 名か中身に残す。
+- Slack の証明は、`slack.jsonl` の `sent` と、それに続く `post`・`ephemeral`・`ack` の組と、DB の行である。
+- CLI の証明は、コマンド、標準出力、標準エラー、終了コードである。
+- 前提が満たせず通せなかった入口は、試したコマンドと満たせなかった前提を書いて報告する。別の入口で通したものを、その入口の証明として報告しない。
+
+## 機能の file の形
+
+H1 の題と、利用者から見た振る舞いの 1 段落で始め、次の 4 つの H2 をこの順に置く。
+
+1. `Sub-features`: 短い id と 1 行の説明。
+2. `How to get to it (user POV)`: 利用者の入口をすべて。
+3. `Driving it with verify-kurumi`: `Preconditions:` で始め、利用者の操作・正確なコマンド・見える結果を組にした箇条書き。
+4. `Gotchas`: 確認を無駄にするか、誤らせる罠。
