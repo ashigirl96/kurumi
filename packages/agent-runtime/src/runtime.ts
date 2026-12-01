@@ -21,12 +21,13 @@ import {
   AgentRuntimeDb,
   type ConversationRow,
   type DbError,
+  type NewInboundMessage,
   type SessionRow,
   type StoreError,
   defaultStyle,
   ensureParent,
   ensureThread,
-  findForkSpec,
+  findBranchSpec,
   findLastTurnEnd,
   findParent,
   findSession,
@@ -164,7 +165,7 @@ const deliveries: Record<Place, { open: Delivery; mention: Delivery; outsider: D
   // DM は利用者だけの場で、ほかの人の発言は参考にも残さない。
   dm: { open: 'wake', mention: 'wake', outsider: 'drop' },
   timeline: { open: 'wake', mention: 'wake', outsider: 'keep' },
-  'threads-main': { open: 'drop', mention: 'wake', outsider: 'drop' },
+  'threads-main': { open: 'keep', mention: 'wake', outsider: 'keep' },
   'threads-joined': { open: 'wake', mention: 'wake', outsider: 'keep' },
   'threads-unjoined': { open: 'drop', mention: 'wake', outsider: 'drop' },
 }
@@ -179,10 +180,12 @@ const isAllowed = (access: Access | undefined, fromUser: boolean) =>
 
 type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
 
-/** `threads` 型の本流でメンションされたら、その発言を根とするスレッドで答える */
-const threadRootOf = (message: InboundInput, style: ConversationStyle) =>
+/** `threads` 型の本流で起こすメンションは、その発言を根とするスレッドで答える。残すだけの発言は本流に置く */
+const threadRootOf = (message: InboundInput, style: ConversationStyle, decision: Delivery) =>
   message.threadRoot ??
-  (style === 'threads' && message.mentioned ? message.platformMessageId : undefined)
+  (style === 'threads' && message.mentioned && decision === 'wake'
+    ? message.platformMessageId
+    : undefined)
 
 const toNewInbound = (message: InboundInput, conversationId: ConversationId) => ({
   conversationId,
@@ -336,13 +339,15 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.asVoid,
       )
 
-    const ensureSession = (conversation: ConversationRow) =>
+    const ensureSession = (conversation: ConversationRow, opening?: NewInboundMessage) =>
       Effect.gen(function* () {
         const agent = config.agents[conversation.agent]
         if (!agent) return yield* Effect.die(new Error(`no agent named ${conversation.agent}`))
         let session: SessionRow | undefined = yield* findSession(conversation.id)
         if (!session) {
-          yield* insertSession(newSessionRow(conversation.id, yield* findForkSpec(conversation)))
+          yield* insertSession(
+            newSessionRow(conversation.id, yield* findBranchSpec(conversation, opening)),
+          )
           session = yield* findSession(conversation.id)
         }
         yield* makeSessionDirs(agent, session!)
@@ -373,14 +378,12 @@ const makeRuntime = (config: RuntimeConfig) =>
       scope,
       turnDeps,
       whenSlotIsSpare,
-      hasActiveTurn: (conversationId) => activeTurns.has(conversationId),
     })
 
     const control = makeControl({
       scope,
       stopTurnOf,
       stopTurnsOfAgent,
-      digestBeforeReset: maintenance.digestBeforeReset,
       ensureSession,
       kick,
     })
@@ -430,7 +433,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           kind: message.conversationKind,
           name: message.conversationName,
         })
-        const root = threadRootOf(message, style)
+        const root = threadRootOf(message, style, decision)
         // 加わる前の発言は、threads 型のスレッドに初めて加わるときだけ読む。DM と timeline 型は、本流を会話履歴に残している前提で読まないので、型や利用許可を後から変えた部屋では、スレッドの根が履歴に無いことがある。
         const earlier =
           message.threadRoot !== undefined && existingThread === undefined && style === 'threads'
@@ -452,8 +455,9 @@ const makeRuntime = (config: RuntimeConfig) =>
           })
           return kept ? ('stored' as const) : ('duplicate' as const)
         }
-        const session = yield* ensureSession(conversation)
-        const stored = yield* storeInbound(toNewInbound(message, conversation.id))
+        const received = toNewInbound(message, conversation.id)
+        const session = yield* ensureSession(conversation, received)
+        const stored = yield* storeInbound(received)
         const pushed = stored
           ? yield* (
               activeTurns.get(session.conversationId)?.accept?.(stored) ?? Effect.succeed(false)
@@ -487,7 +491,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
         Effect.provideService(AgentRuntimeDb, db),
       )
-    const checkMaintenance = maintenance.sweep.pipe(
+    const checkMaintenance = maintenance.sweepConsolidation.pipe(
       Effect.catchCause((cause) => Effect.logError('maintenance sweep failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),
     )
@@ -497,7 +501,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     )
     // 止まっている間に下げた利用許可も、復旧で待ちの受信を回す前に効かせる。
     yield* checkAccess
-    // やり直しは、復旧が未完了のターンを閉じた後に始める。整理のターンを閉じてしまわないため。
+    // やり直しは、復旧が未完了のターンを閉じた後に始める。やり直しが起こしたターンを閉じてしまわないため。
     yield* checkRequests('stops')
     const wakeSessions = yield* recover(config.sandbox, maintenance.discardSession).pipe(
       Effect.provideService(AgentRuntimeDb, db),
@@ -511,7 +515,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.forever,
       Effect.forkIn(scope),
     )
-    // 止まっていた間に、整理が要る時間になった会話も、同じ判定で拾う。
+    // 止まっていた間に夜が過ぎた Agent も、同じ判定で拾う。
     yield* checkMaintenance
     yield* checkMaintenance.pipe(
       Effect.delay(config.maintenance?.interval ?? defaultMaintenanceInterval),

@@ -162,21 +162,44 @@ describe('流れの型（timeline）のチャンネル', () => {
 })
 
 describe('スレッド（threads）型のチャンネル', () => {
-  test('本流では、メンションの無い発言を、許された人のものでも許されない人のものでも保存せず捨てる', async () => {
+  test('本流では、メンションの無い発言と許されない人の発言を、エージェントを起こさずに親の会話の履歴に残し、メンションはその発言を根とするスレッドで答える', async () => {
     const h = harness(() => say('はい'))
     await run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* open('everyone', 'threads')
-        expect(yield* runtime.receive(said('雑談'))).toBe('ignored')
         yield* open('user', 'threads')
-        expect(yield* runtime.receive(said('雑談', colleague))).toBe('ignored')
-        expect(yield* runtime.receive(asked('調べて', colleague))).toBe('ignored')
-        expect(yield* allInbound).toEqual([])
-        expect((yield* allConversations).map((c) => c.threadRoot)).toEqual([''])
+        expect(yield* runtime.receive(said('雑談', { platformMessageId: '1.1' }))).toBe('stored')
+        expect(
+          yield* runtime.receive(said('彼の雑談', { ...colleague, platformMessageId: '1.2' })),
+        ).toBe('stored')
+        expect(
+          yield* runtime.receive(asked('調べて', { ...colleague, platformMessageId: '1.3' })),
+        ).toBe('stored')
+        yield* Effect.sleep('100 millis')
+        expect(yield* allTurns).toEqual([])
+        expect(yield* allSessions).toEqual([])
+        const [parent] = yield* allConversations
+        expect(parent!.threadRoot).toBe('')
+        expect(
+          (yield* allInbound).map((m) => [m.conversationId, m.body, m.fromUser, m.wakes]),
+        ).toEqual([
+          [parent!.id, '雑談', true, false],
+          [parent!.id, '彼の雑談', false, false],
+          [parent!.id, '<@UBOT> 調べて', false, false],
+        ])
+
+        expect(yield* runtime.receive(asked('まとめて', { platformMessageId: '1.4' }))).toBe(
+          'stored',
+        )
+        yield* eventually('answered', turnsEnded(1))
+        const thread = (yield* allConversations).find((c) => c.threadRoot === '1.4')
+        expect(thread).toMatchObject({ parentId: parent!.id, createdBy: 'mention' })
+        expect((yield* allSessions).map((s) => s.conversationId)).toEqual([thread!.id])
       }),
     )
+    expect(received(h)).toEqual([[['<@UBOT> まとめて', true]]])
+    expect(h.delivered.map((m) => m.threadRoot)).toEqual(['1.4'])
   })
 
   test('加わる前のスレッドではメンションだけが届き、加わった後はメンションの無い発言も届いて同じ Session で答える', async () => {
@@ -278,11 +301,13 @@ describe('スレッド（threads）型のチャンネル', () => {
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* setStyle(key, 'timeline')
-        expect(yield* runtime.receive(said('雑談'))).toBe('ignored')
-        expect(yield* runtime.receive(said('雑談', colleague))).toBe('ignored')
-        expect(yield* runtime.receive(asked('調べて', colleague))).toBe('ignored')
-        expect(yield* runtime.receive(asked('調べて'))).toBe('not-allowed')
+        for (const style of ['timeline', 'threads'] as const) {
+          yield* setStyle(key, style)
+          expect(yield* runtime.receive(said('雑談'))).toBe('ignored')
+          expect(yield* runtime.receive(said('雑談', colleague))).toBe('ignored')
+          expect(yield* runtime.receive(asked('調べて', colleague))).toBe('ignored')
+          expect(yield* runtime.receive(asked('調べて'))).toBe('not-allowed')
+        }
         expect(yield* allInbound).toEqual([])
       }),
     )
@@ -628,18 +653,27 @@ describe('型を変える', () => {
           inbound: yield* allInbound,
         }
 
-        expect(yield* runtime.receive(said('本流の雑談'))).toBe('ignored')
+        expect(yield* runtime.receive(said('本流の雑談'))).toBe('stored')
         yield* setStyle(key, 'timeline')
         expect(yield* runtime.receive(said('本流の話'))).toBe('stored')
         yield* eventually('answered in the main stream', turnsEnded(2))
         yield* setStyle(key, 'threads')
-        expect(yield* runtime.receive(said('また雑談'))).toBe('ignored')
+        expect(yield* runtime.receive(said('また雑談'))).toBe('stored')
+        yield* Effect.sleep('100 millis')
+        expect(yield* allTurns).toHaveLength(2)
 
         expect(yield* allConversations).toEqual(before.conversations)
         expect((yield* allSessions).slice(0, 1)).toEqual(before.sessions)
         expect((yield* allInbound).slice(0, 1)).toEqual(before.inbound)
       }),
     )
+    // threads 型の間に本流に残した発言は、timeline 型にした後の最初のターンに一緒に渡る。
+    expect(received(h, 1)).toEqual([
+      [
+        ['本流の雑談', true],
+        ['本流の話', true],
+      ],
+    ])
   })
 })
 

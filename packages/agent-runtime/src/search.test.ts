@@ -5,8 +5,7 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { insertDigest } from './maintenance-store.ts'
-import { Runtime } from './runtime.ts'
+import { type InboundInput, Runtime } from './runtime.ts'
 import type { Hit } from './search.ts'
 import { setAccess, setStyle } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
@@ -14,7 +13,6 @@ import {
   type Harness,
   allConversations,
   allSessions,
-  allTurns,
   disposeSandboxes,
   eventually,
   harness,
@@ -102,6 +100,14 @@ const userTexts = (hits: readonly Hit[], contains: string) =>
     .filter((hit) => hit.from === 'user' && hit.text.includes(contains))
     .map((hit) => hit.text)
     .toSorted()
+
+const notesFoundIn = (h: Harness, r: string) =>
+  Effect.gen(function* () {
+    const session = (yield* allSessions).find((s) => s.room === r)!
+    const result = (yield* toolResults(h, session.id)).at(-1)!
+    expect(result.isError).toBe(false)
+    return hitsOf(result.text).filter((hit) => hit.text.includes('-note'))
+  })
 
 describe('会話をまたぐ参照', () => {
   test('見える範囲は、引く側の親の会話の今の利用許可で分かれ、別の Agent の会話は見えない', async () => {
@@ -192,7 +198,43 @@ describe('会話をまたぐ参照', () => {
     )
   })
 
-  test('Digest が無くても最新の History が引け、やり直しより前の History と Digest も読め、スレッドは親の会話と同じ範囲に入る', async () => {
+  test('threads 型の本流に残した発言は、親の会話の受信として引け、許されない人の発言は allowed: false で、ほかの全員の部屋からは見えない', async () => {
+    const { h, use } = setup()
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('T'), 'user')
+        yield* setStyle(keyOf('T'), 'threads')
+        yield* setAccess(keyOf('E'), 'everyone')
+        yield* setStyle(keyOf('E'), 'timeline')
+        const main = (body: string, overrides: Partial<InboundInput> = {}) =>
+          runtime.receive({ ...room('T', body), mentioned: false, ...overrides })
+        expect(yield* main('本流の決めごと kilo-note')).toBe('stored')
+        expect(
+          yield* main('同僚の案 lima-note', { sender: 'U2', senderName: 'Alice', fromUser: false }),
+        ).toBe('stored')
+
+        use(tool('search_conversations', { query: 'note' }))
+        yield* runtime.receive(room('T', 'note を探して'))
+        yield* runtime.receive(room('E', 'note を探して'))
+        yield* eventually('probed', turnsEnded(2))
+        const conversations = yield* allConversations
+        const parent = conversations.find((c) => c.room === 'T' && c.threadRoot === '')!
+        expect(
+          (yield* notesFoundIn(h, 'T'))
+            .toSorted((a, b) => a.text.localeCompare(b.text))
+            .map((hit) => [hit.text, hit.allowed, hit.conversation.id]),
+        ).toEqual([
+          ['同僚の案 lima-note', false, parent.id],
+          ['本流の決めごと kilo-note', true, parent.id],
+        ])
+        expect(yield* notesFoundIn(h, 'E')).toEqual([])
+      }),
+    )
+  })
+
+  test('最新の発言とやり直しより前の発言が引けて読め、スレッドは親の会話と同じ範囲に入る', async () => {
     const { h, use } = setup()
     await run(
       h,
@@ -206,15 +248,7 @@ describe('会話をまたぐ参照', () => {
         yield* runtime.receive(room('E1', '全員の本流 yankee-topic'))
         yield* runtime.receive(room('E2', '別の部屋 uniform-topic'))
         yield* eventually('seeded', turnsEnded(3))
-        const [dmTurn] = yield* allTurns
         const dm = (yield* allConversations).find((c) => c.room === 'dm')!
-        yield* insertDigest({
-          turnId: dmTurn!.id,
-          conversationId: dm.id,
-          afterReset: 0,
-          headline: '旧い要約',
-          body: '決定事項 whiskey-decision',
-        })
         yield* resetConversation({ room: 'dm' })
         yield* runtime.receive(room('dm', 'やり直し後の話 victor-topic'))
         yield* eventually('after reset', turnsEnded(4))
@@ -243,26 +277,22 @@ describe('会話をまたぐ参照', () => {
             }
           })
 
-        // Digest の無い会話の、最新の発言も引ける。
         const latest = yield* call('E1', 'search_conversations', { query: 'yankee-topic' })
-        expect(latest.hits.map((x) => x.source)).toEqual(['history'])
-        // やり直しより前の History と Digest も引ける。
-        const before = yield* call('dm', 'search_conversations', { query: 'zulu-topic' })
-        expect(before.hits.map((x) => [x.source, x.afterReset])).toEqual([['history', 0]])
-        const found = yield* call('dm', 'search_conversations', { query: 'whiskey-decision' })
-        expect(found.hits.map((x) => [x.source, x.version, x.afterReset])).toEqual([
-          ['digest', 1, 0],
+        expect(latest.hits.map((x) => [x.from, x.text])).toEqual([
+          ['user', '全員の本流 yankee-topic'],
         ])
-        const digest = yield* call('dm', 'read_conversation', {
-          conversation: dm.id,
-          kind: 'digest',
-        })
-        expect(digest.hits[0]).toMatchObject({ source: 'digest', version: 1 })
-        const history = yield* call('dm', 'read_conversation', {
-          conversation: dm.id,
-          kind: 'history',
-        })
-        expect(history.hits.map((x) => x.text)).toContain('やり直し前の話 zulu-topic')
+        const before = yield* call('dm', 'search_conversations', { query: 'zulu-topic' })
+        expect(before.hits.map((x) => [x.text, x.afterReset])).toEqual([
+          ['やり直し前の話 zulu-topic', 0],
+        ])
+        const history = yield* call('dm', 'read_conversation', { conversation: dm.id })
+        // 古い順で、やり直しより前の発言とエージェントの返事も入る。
+        expect(history.hits.slice(0, 4).map((x) => [x.from, x.text])).toEqual([
+          ['user', 'やり直し前の話 zulu-topic'],
+          ['agent', 'はい'],
+          ['user', 'やり直し後の話 victor-topic'],
+          ['agent', 'はい'],
+        ])
         // スレッドからは、同じ親の会話の本流とスレッドが見え、ほかの部屋は見えない。
         const fromThread = yield* call('E1', 'search_conversations', { query: 'topic' }, 't1')
         expect(userTexts(fromThread.hits, 'topic')).toEqual([
@@ -270,10 +300,7 @@ describe('会話をまたぐ参照', () => {
           '全員の本流 yankee-topic',
         ])
         // 見えない会話は読めない。
-        const hidden = yield* call('E1', 'read_conversation', {
-          conversation: dm.id,
-          kind: 'history',
-        })
+        const hidden = yield* call('E1', 'read_conversation', { conversation: dm.id })
         expect(hidden.isError).toBe(true)
       }),
     )

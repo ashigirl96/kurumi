@@ -3,7 +3,6 @@ import {
   type AnySQLiteColumn,
   check,
   integer,
-  primaryKey,
   sqliteTable,
   text,
   unique,
@@ -35,7 +34,7 @@ export const accessLevels = ['user', 'everyone'] as const
 export const conversationKinds = ['dm', 'channel'] as const
 export const conversationStyles = ['timeline', 'threads'] as const
 export const threadOrigins = ['user', 'agent', 'mention'] as const
-/** 整理のターンを始めた契機。通常のターンは null */
+/** 整理のターンの契機。通常のターンは null。作るのは 'memory' だけで、ほかの値は既にある行を読むために残す */
 export const maintenanceReasons = ['idle', 'reset', 'compaction', 'memory'] as const
 export type MaintenanceReason = (typeof maintenanceReasons)[number]
 
@@ -53,25 +52,19 @@ const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[])
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' })
 
-/** 親の会話から分岐した Session が、最初のターンで fork するための手がかり */
-export type ForkPoint = {
-  readonly parentSessionId: string
-  readonly parentClaudeSessionId: string
-  /** 分岐点の uuid。親の会話記録でこの行までを子に写す */
-  readonly atUuid: string
-  /** 分岐点のターンが終わった時刻（ms）。組み直しの History はここまでで切る */
+/** スレッドが、親の会話の History のうち、分岐の時点までを最初のターンの入力に引き継ぐための手がかり */
+export type BranchPoint = {
+  readonly parentId: ConversationId
+  /** 引き継ぐ親の会話の Reset の世代。親を後で Reset しても、分岐したときの文脈を保つ */
+  readonly parentResets: number
+  /** 分岐の時点（ms）。この時刻より後の親の発言は引き継がない */
   readonly until: number
 }
 
-/** 分岐点が無いときは fork せず、空の Session の最初の入力に根の本文だけを添える */
-export type ForkSpec =
-  | (ForkPoint & {
-      /** 根の発言のターンがまだ動いていたときだけ。最初の入力に添える */
-      readonly rootBody?: string
-      /** エージェントが決めた分岐だけ。利用者の受信ではなく、子の最初のターンの入力になる */
-      readonly handoff?: string
-    })
-  | { readonly rootBody: string; readonly handoff?: undefined }
+export type BranchSpec = BranchPoint & {
+  /** エージェントが決めた分岐だけ。利用者の受信ではなく、子の最初のターンの入力になる */
+  readonly handoff?: string
+}
 
 export const turns = sqliteTable(
   'turns',
@@ -110,8 +103,6 @@ export const conversations = sqliteTable(
     createdBy: text('created_by', { enum: threadOrigins }),
     // やり直した回数。History と Session は、どのやり直しの後かをこの値で持つ。
     resets: integer().notNull().default(0),
-    // 最後に圧縮が済んだ時刻。次の整理のターンが、圧縮の後の文脈から Digest を作る。
-    compactedAt: timestamp('compacted_at'),
   },
   (t) => [
     unique().on(t.channel, t.agent, t.room, t.threadRoot),
@@ -161,29 +152,6 @@ export const inboundMessages = sqliteTable(
   ],
 )
 
-// 版は会話ごとに 1 から数え、やり直しでも戻さない。1 つの整理のターンは 1 つの Digest だけを残す。
-export const digests = sqliteTable(
-  'digests',
-  {
-    id: integer().primaryKey({ autoIncrement: true }),
-    conversationId: integer('conversation_id')
-      .$type<ConversationId>()
-      .notNull()
-      .references(() => conversations.id),
-    version: integer().notNull(),
-    headline: text().notNull(),
-    body: text().notNull(),
-    afterReset: integer('after_reset').notNull(),
-    turnId: integer('turn_id')
-      .$type<TurnId>()
-      .notNull()
-      .unique()
-      .references(() => turns.id),
-    createdAt: timestamp('created_at').notNull(),
-  },
-  (t) => [unique().on(t.conversationId, t.version)],
-)
-
 export const consolidationOutcomes = ['merged', 'conflicted', 'failed'] as const
 
 /** Agent ごとの Memory の統合の記録。'conflicted' は、重なったファイルが次の夜にやり直しになったことを表す */
@@ -197,24 +165,13 @@ export const memoryConsolidations = sqliteTable(
     outcome: text({ enum: consolidationOutcomes }).notNull(),
     // 統合が重なったファイルの、Memory の中での相対パス（JSON の配列）
     conflicts: text().notNull(),
+    // 統合に渡した最後の受信と送信の id。次の統合は、最後に合わせ終えた統合のこの位置の続きから読む。
+    lastInboundId: integer('last_inbound_id').notNull().default(0),
+    lastOutboundId: integer('last_outbound_id').notNull().default(0),
     startedAt: timestamp('started_at').notNull(),
     endedAt: timestamp('ended_at').notNull(),
   },
   (t) => [oneOf('memory_consolidations_outcome_check', t.outcome, consolidationOutcomes)],
-)
-
-// 親の Session ごとに、スレッドの Digest をどの版まで目次で渡したか。同じ版は 2 度渡さない。
-export const digestDeliveries = sqliteTable(
-  'digest_deliveries',
-  {
-    sessionId: text('session_id').notNull(),
-    conversationId: integer('conversation_id')
-      .$type<ConversationId>()
-      .notNull()
-      .references(() => conversations.id),
-    version: integer().notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.sessionId, t.conversationId] })],
 )
 
 export const toolCalls = sqliteTable('tool_calls', {
@@ -275,7 +232,7 @@ export const sessions = sqliteTable(
       .references(() => conversations.id),
     claudeSessionId: text('claude_session_id'),
     afterReset: integer('after_reset').notNull().default(0),
-    fork: text({ mode: 'json' }).$type<ForkSpec>(),
+    branch: text('fork', { mode: 'json' }).$type<BranchSpec>(),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [

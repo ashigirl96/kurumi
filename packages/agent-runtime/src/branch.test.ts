@@ -13,8 +13,10 @@ import {
   allTurns,
   disposeSandboxes,
   eventually,
+  firstPrompt,
   harness,
   inbound,
+  inherited,
   onSharedDb,
   parked,
   run,
@@ -57,10 +59,10 @@ describe('エージェントが決める分岐', () => {
 
         const [parent, child] = yield* allSessions
         expect(child!.threadRoot).toBe(root.platformMessageId)
-        expect(child!.fork).toMatchObject({
-          parentSessionId: parent!.id,
-          parentClaudeSessionId: parent!.claudeSessionId,
-          atUuid: (yield* allTurns)[0]!.lastAssistantUuid,
+        expect(child!.branch).toEqual({
+          parentId: parent!.conversationId,
+          parentResets: 0,
+          until: (yield* allTurns)[0]!.endedAt!.getTime(),
           handoff: '調査を続ける',
         })
         const threads = (yield* allConversations).filter((c) => c.parentId !== null)
@@ -70,13 +72,85 @@ describe('エージェントが決める分岐', () => {
         // Handoff は利用者の受信メッセージとして残さない。
         expect((yield* allInbound).map((m) => m.body)).toEqual(['長い作業をお願い'])
         expect(promptOf(h, 1)).toContain('調査を続ける')
-        expect(h.sandbox.spawns[1]!.args.join(' ')).toContain('--fork-session')
+        // 分岐を決めたターンの受信と送信は、子の最初の入力に本流の文脈として入る。
+        expect(inherited(firstPrompt(h, 1)).map((e) => e.text)).toEqual([
+          '長い作業をお願い',
+          'スレッドで続けます',
+        ])
+        expect(h.sandbox.spawns[1]!.resume).toBe(false)
+        // 根は引き継いだ発言の中にあるので、別に添えない。
+        expect(firstPrompt(h, 1)).not.toContain('本流のメッセージにスレッドで返信しました')
       }),
     )
     expect(h.delivered.map((m) => [m.kind, m.body, m.threadRoot])).toEqual([
       ['final', 'スレッドで続けます', undefined],
       ['final', '答え1', root.platformMessageId],
     ])
+  })
+
+  test('親の返事がまだ届いていなくても、子の最初の入力に、分岐を決めたターンの返事が入る', async () => {
+    const delivered: string[] = []
+    const h = harness(turnScripts({ 0: branching() }), {
+      deliver: (m) =>
+        Effect.sleep(m.threadRoot === undefined ? '500 millis' : '0 millis').pipe(
+          Effect.andThen(Effect.sync(() => void delivered.push(m.body))),
+          Effect.as([`${m.id}.000100`]),
+        ),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* (yield* Runtime).receive(inbound('長い作業をお願い'))
+        yield* eventually('child turn', turnsEnded(2))
+        expect(delivered).not.toContain('スレッドで続けます')
+        expect(inherited(firstPrompt(h, 1)).map((e) => e.text)).toEqual([
+          '長い作業をお願い',
+          'スレッドで続けます',
+        ])
+      }),
+    )
+  })
+
+  test('分岐を決めたターンの後、子の最初のターンより前に本流に書いた発言は、子の最初の入力に入らない', async () => {
+    const h = harness(
+      turnScripts({
+        0: {
+          first: {
+            steps: [
+              branch('調査を続ける'),
+              { kind: 'park', name: 'hold' },
+              { kind: 'say', text: 'スレッドで続けます' },
+            ],
+          },
+        },
+        1: parked(),
+      }),
+      { maxConcurrentTurns: 1 },
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('長い作業をお願い'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        // 枠は待った順に渡るので、別の部屋のターンが、子の最初のターンより先に枠を握る。
+        yield* runtime.receive(inbound('別の部屋の話', { room: 'r2' }))
+        yield* Effect.sleep('50 millis')
+        h.sandbox.gate(0).release('hold')
+        yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+        yield* runtime.receive(inbound('分岐の後の本流の話'))
+        yield* Effect.sleep('50 millis')
+        h.sandbox.gate(1).release('hold')
+        yield* eventually('all turns', turnsEnded(4))
+      }),
+    )
+    expect(promptOf(h, 2)).toContain('調査を続ける')
+    expect(inherited(firstPrompt(h, 2)).map((e) => e.text)).toEqual([
+      '長い作業をお願い',
+      'スレッドで続けます',
+    ])
+    expect(promptOf(h, 2)).not.toContain('分岐の後の本流の話')
+    expect(promptOf(h, 3)).toContain('分岐の後の本流の話')
   })
 
   test('親のターンが正常に終わらなければ、分岐しない', async () => {
@@ -140,7 +214,7 @@ describe('エージェントが決める分岐', () => {
         yield* Effect.sleep('100 millis')
         const sessions = yield* allSessions
         expect(sessions).toHaveLength(2)
-        expect(sessions[1]!.fork?.handoff).toBe('最初の引き継ぎ')
+        expect(sessions[1]!.branch?.handoff).toBe('最初の引き継ぎ')
         expect(yield* allTurns).toHaveLength(2)
       }),
     )
@@ -183,6 +257,10 @@ describe('エージェントが決める分岐', () => {
       expect(h.sandbox.spawns).toHaveLength(3)
       expect(promptOf(h, 2)).toContain('スレッドで続けて')
       expect(promptOf(h, 2)).not.toContain('調査を続ける')
+      // 止まった最初のターンの会話記録を続けるので、本流の文脈を入れ直さない。
+      expect(h.sandbox.spawns[2]!.resume).toBe(true)
+      expect(inherited(firstPrompt(h, 1))).not.toEqual([])
+      expect(inherited(firstPrompt(h, 2))).toEqual([])
     })
 
     test.each([
@@ -198,27 +276,13 @@ describe('エージェントが決める分岐', () => {
               const runtime = yield* Runtime
               yield* runtime.receive(root)
               yield* eventually('parent', turnsEnded(1))
+              yield* Effect.sleep('5 millis')
+              yield* runtime.receive(inbound('分岐の後の本流の話'))
+              yield* eventually('parent again', turnsEnded(2))
             }),
           )
           yield* Effect.gen(function* () {
-            const [parentConversation] = yield* allConversations
-            const [parent] = yield* allSessions
-            const turn = (yield* allTurns)[0]!
-            const thread = yield* ensureThread(parentConversation!, root.platformMessageId, 'agent')
-            const childId = crypto.randomUUID()
-            yield* insertSession({
-              id: childId,
-              claudeSessionId: crypto.randomUUID(),
-              conversationId: thread.id,
-              status: 'active',
-              fork: {
-                parentSessionId: parent!.id,
-                parentClaudeSessionId: parent!.claudeSessionId!,
-                atUuid: turn.lastAssistantUuid!,
-                until: turn.endedAt!.getTime(),
-                handoff: '戻ってから始める',
-              },
-            })
+            const childId = yield* seedAwaitingChild(root, '戻ってから始める')
             if (withTurnRow) yield* createTurn({ sessionId: childId, inboundIds: [] })
           }).pipe(Effect.provide(db))
           yield* boot(
@@ -227,7 +291,7 @@ describe('エージェントが決める分岐', () => {
               Effect.map(
                 allTurns,
                 (rows) =>
-                  rows.length === (withTurnRow ? 3 : 2) && rows.at(-1)?.state === 'completed',
+                  rows.length === (withTurnRow ? 4 : 3) && rows.at(-1)?.state === 'completed',
               ),
             ),
           )
@@ -235,9 +299,10 @@ describe('エージェントが決める分岐', () => {
           return yield* allTurns.pipe(Effect.provide(db))
         }),
       )
-      expect(seeded).toHaveLength(withTurnRow ? 3 : 2)
-      expect(h.sandbox.spawns).toHaveLength(2)
-      expect(promptOf(h, 1)).toContain('戻ってから始める')
+      expect(seeded).toHaveLength(withTurnRow ? 4 : 3)
+      expect(h.sandbox.spawns).toHaveLength(3)
+      expect(promptOf(h, 2)).toContain('戻ってから始める')
+      expect(inherited(firstPrompt(h, 2)).map((e) => e.text)).toEqual(['長い作業をお願い', '答え0'])
     })
   })
 })
@@ -249,19 +314,16 @@ const childTurns = (childId: string) =>
 const seedAwaitingChild = (root: InboundInput, handoff: string) =>
   Effect.gen(function* () {
     const parentConversation = (yield* allConversations).find((c) => c.parentId === null)!
-    const [parent] = yield* allSessions
     const turn = (yield* allTurns)[0]!
     const thread = yield* ensureThread(parentConversation, root.platformMessageId, 'agent')
     const childId = crypto.randomUUID()
     yield* insertSession({
       id: childId,
-      claudeSessionId: crypto.randomUUID(),
       conversationId: thread.id,
       status: 'active',
-      fork: {
-        parentSessionId: parent!.id,
-        parentClaudeSessionId: parent!.claudeSessionId!,
-        atUuid: turn.lastAssistantUuid!,
+      branch: {
+        parentId: parentConversation.id,
+        parentResets: parentConversation.resets,
         until: turn.endedAt!.getTime(),
         handoff,
       },

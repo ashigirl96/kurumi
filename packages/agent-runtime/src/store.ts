@@ -26,8 +26,7 @@ import * as schema from './schema.ts'
 import {
   type ConversationId,
   type ConversationStyle,
-  type ForkPoint,
-  type ForkSpec,
+  type BranchSpec,
   type InboundMessageId,
   type TurnId,
   type TurnState,
@@ -612,36 +611,43 @@ export const findLastCompletedTurn = (sessionId: string, beforeTurnId?: TurnId) 
     return row
   })
 
-/** `session` の会話記録を、終わったターン `turn` の終わりで切る分岐点。会話記録の id か分岐点が無ければ undefined */
-export const forkPointOf = (
-  session: { readonly id: string; readonly claudeSessionId: string | null },
-  turn: { readonly lastAssistantUuid: string | null; readonly endedAt: Date | null } | undefined,
-): ForkPoint | undefined =>
-  session.claudeSessionId === null || !turn?.lastAssistantUuid || !turn.endedAt
-    ? undefined
-    : {
-        parentSessionId: session.id,
-        parentClaudeSessionId: session.claudeSessionId,
-        atUuid: turn.lastAssistantUuid,
-        until: turn.endedAt.getTime(),
-      }
-
-/**
- * DM の本流の発言を根とするスレッドの Session が、どこから分岐するかを決める。
- * 根を含むターンが終わっていればその終わりから、まだなら、それより前に終わった最後のターンから分岐し、根の本文を添える。
- * まだ動いている根のターンより前に終わったターンが無ければ、分岐せず根の本文だけを添える。
- * 根が履歴に無い・やり直しより前の Session のターンだ・終わった根のターンに分岐点が無いときは undefined で、ふつうの空の Session になる。
- */
-export const findForkSpec = (thread: ConversationRow) =>
+/** スレッドの Session が親の会話の History のどこまでを引き継ぐか。根が見つからなければ undefined */
+export const findBranchSpec = (
+  thread: ConversationRow,
+  /** Session を作るきっかけの受信。threads 型の本流のメンションでは、これが根になる */
+  opening?: NewInboundMessage,
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    if (thread.parentId === null || thread.kind !== 'dm') return undefined
+    if (thread.parentId === null) return undefined
     const [parent] = yield* db
       .select()
       .from(conversations)
       .where(eq(conversations.id, thread.parentId))
+    if (!parent) return undefined
+    // 根が Reset より前の発言でも、今の世代を読むので、Reset より前の発言は引き継がない。
+    const from = { parentId: parent.id, parentResets: parent.resets }
+    if (parent.style === 'threads') {
+      if (opening?.platformMessageId !== thread.threadRoot) return undefined
+      // 根のメンションはスレッドの受信で親の会話に無いので、根と同じ時刻の本流の発言も分岐の前として読む。
+      return { ...from, until: opening.receivedAt.getTime() } satisfies BranchSpec
+    }
+    const root = yield* findThreadRoot(thread)
+    if (!root) return undefined
+    // 根は親の会話にあるので、根の直前で切り、根は最初の入力に別に添える。
+    return { ...from, until: root.at.getTime() - 1 } satisfies BranchSpec
+  })
+
+/** スレッドの根のメッセージが親の会話にあれば、その発言。threads 型の根のメンションはスレッドの受信なので、親の会話に無い */
+export const findThreadRoot = (thread: {
+  readonly parentId: ConversationId | null
+  readonly threadRoot: string
+}) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    if (thread.parentId === null) return undefined
     const [received] = yield* db
-      .select({ turnId: inboundMessages.turnId, body: inboundMessages.body })
+      .select()
       .from(inboundMessages)
       .where(
         and(
@@ -649,29 +655,18 @@ export const findForkSpec = (thread: ConversationRow) =>
           eq(inboundMessages.platformMessageId, thread.threadRoot),
         ),
       )
-    const [sent] = received
-      ? []
-      : yield* db
-          .select({ turnId: outboundMessages.turnId, body: outboundMessages.body })
-          .from(outboundPosts)
-          .innerJoin(outboundMessages, eq(outboundMessages.id, outboundPosts.outboundId))
-          .where(
-            and(
-              eq(outboundPosts.conversationId, thread.parentId),
-              eq(outboundPosts.platformMessageId, thread.threadRoot),
-            ),
-          )
-    const root = received ?? sent
-    if (!parent || !root) return undefined
-    const [rootTurn] =
-      root.turnId === null ? [] : yield* db.select().from(turns).where(eq(turns.id, root.turnId))
-    // まだ割り当てられていない根は、今の Session の、これまでに終わったターンから分岐する。
-    const owner = rootTurn ? yield* getSession(rootTurn.sessionId) : yield* findSession(parent.id)
-    if (!owner || owner.afterReset !== parent.resets) return undefined
-    const done = rootTurn?.state === 'completed' ? rootTurn : undefined
-    const point = forkPointOf(owner, done ?? (yield* findLastCompletedTurn(owner.id, rootTurn?.id)))
-    if (done) return point
-    return { ...point, rootBody: root.body } satisfies ForkSpec
+    if (received) return receivedEntry(received)
+    const [sent] = yield* db
+      .select({ at: outboundMessages.createdAt, body: outboundMessages.body })
+      .from(outboundPosts)
+      .innerJoin(outboundMessages, eq(outboundMessages.id, outboundPosts.outboundId))
+      .where(
+        and(
+          eq(outboundPosts.conversationId, thread.parentId),
+          eq(outboundPosts.platformMessageId, thread.threadRoot),
+        ),
+      )
+    return sent && sentEntry(sent)
   })
 
 export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
@@ -712,7 +707,7 @@ export const allowedConversation = (db: Effect.Success<typeof AgentRuntimeDb>) =
 export const awaitingHandoff = (db: Effect.Success<typeof AgentRuntimeDb>) =>
   and(
     eq(sessions.status, 'active'),
-    sql`json_extract(${sessions.fork}, '$.handoff') is not null`,
+    sql`json_extract(${sessions.branch}, '$.handoff') is not null`,
     notExists(
       db
         .select({ id: turns.id })
@@ -920,7 +915,7 @@ export const closeTurn = (closing: TurnClosing) =>
             .set({ turnId: null, outcome: null, answeredAt: null })
             .where(eq(inboundMessages.turnId, closing.turnId))
         }
-        if (closing.branch && closing.to === 'completed' && closing.lastAssistantUuid) {
+        if (closing.branch && closing.to === 'completed') {
           const [parentSession] = yield* tx
             .select()
             .from(sessions)
@@ -931,14 +926,8 @@ export const closeTurn = (closing: TurnClosing) =>
                 .from(conversations)
                 .where(eq(conversations.id, parentSession.conversationId))
             : []
-          const point =
-            parentSession &&
-            forkPointOf(parentSession, {
-              lastAssistantUuid: closing.lastAssistantUuid,
-              endedAt: now,
-            })
           // スレッドの中ではさらにスレッドを作れない。
-          if (point && parent && parent.parentId === null) {
+          if (parentSession && parent && parent.parentId === null) {
             const thread = yield* upsertThread(
               tx,
               parent,
@@ -951,10 +940,14 @@ export const closeTurn = (closing: TurnClosing) =>
               .values({
                 id: crypto.randomUUID(),
                 conversationId: thread.id,
-                claudeSessionId: crypto.randomUUID(),
                 status: 'active',
                 afterReset: resetsOf(thread.id),
-                fork: { ...point, handoff: closing.branch.handoff },
+                branch: {
+                  parentId: parent.id,
+                  parentResets: parentSession.afterReset,
+                  until: now.getTime(),
+                  handoff: closing.branch.handoff,
+                } satisfies BranchSpec,
               })
               .onConflictDoNothing()
           }
@@ -1074,9 +1067,28 @@ export type HistoryEntry = {
   readonly at: Date
 }
 
-/** 組み直しに使う、`session` と同じやり直しの世代の発言。今のターンの受信は入れず、古い順に直近の `limit` 件を返す */
+const receivedEntry = (r: InboundRow): HistoryEntry => ({
+  from: 'user',
+  name: r.senderName,
+  sender: { id: r.sender, isUser: r.fromUser },
+  text: r.body,
+  at: r.receivedAt,
+})
+
+const sentEntry = (o: { readonly body: string; readonly at: Date }): HistoryEntry => ({
+  from: 'agent',
+  name: null,
+  sender: null,
+  text: o.body,
+  at: o.at,
+})
+
+/**
+ * 組み直しと分岐の引き継ぎに使う、会話の 1 つのやり直しの世代の発言を、古い順に直近の `limit` 件返す。
+ * `currentTurnId` を渡すと、そのターンの受信と、まだターンに割り当てられていない受信を入れない。
+ */
 export const listHistory = (
-  session: SessionRow,
+  session: { readonly conversationId: ConversationId; readonly afterReset: number },
   currentTurnId: TurnId | undefined,
   limit: number,
   /** この時刻より後の発言は入れない（ms） */
@@ -1092,8 +1104,9 @@ export const listHistory = (
         and(
           eq(inboundMessages.conversationId, conversationId),
           eq(inboundMessages.afterReset, resets),
-          isNotNull(inboundMessages.turnId),
-          currentTurnId === undefined ? undefined : ne(inboundMessages.turnId, currentTurnId),
+          currentTurnId === undefined
+            ? undefined
+            : and(isNotNull(inboundMessages.turnId), ne(inboundMessages.turnId, currentTurnId)),
           until === undefined ? undefined : lte(inboundMessages.receivedAt, new Date(until)),
         ),
       )
@@ -1106,34 +1119,11 @@ export const listHistory = (
           eq(sessions.conversationId, conversationId),
           eq(sessions.afterReset, resets),
           ne(outboundMessages.kind, 'notice'),
-          eq(outboundMessages.state, 'delivered'),
+          // 届ける前の返事も入れる。分岐した子は、親の返事が届くのを待たずに動き出す。
+          ne(outboundMessages.state, 'failed'),
           until === undefined ? undefined : lte(outboundMessages.createdAt, new Date(until)),
         ),
       )
-    const entries: HistoryEntry[] = [
-      ...received.map((r) => ({
-        from: 'user' as const,
-        name: r.senderName,
-        sender: { id: r.sender, isUser: r.fromUser },
-        text: r.body,
-        at: r.receivedAt,
-      })),
-      ...sent.map((o) => ({
-        from: 'agent' as const,
-        name: null,
-        sender: null,
-        text: o.body,
-        at: o.at,
-      })),
-    ]
+    const entries = [...received.map(receivedEntry), ...sent.map(sentEntry)]
     return entries.toSorted((a, b) => a.at.getTime() - b.at.getTime()).slice(-limit)
-  })
-
-export const markCompacted = (conversationId: ConversationId) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    yield* db
-      .update(conversations)
-      .set({ compactedAt: new Date() })
-      .where(eq(conversations.id, conversationId))
   })

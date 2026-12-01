@@ -4,17 +4,15 @@ import { dirname } from 'node:path'
 import { Effect } from 'effect'
 
 import { type SessionKey, sessionPaths } from './paths.ts'
-import type { ConversationId, ForkSpec } from './schema.ts'
+import type { BranchSpec, ConversationId } from './schema.ts'
 import type { AgentConfig } from './turn.ts'
 
-// 子の CLI の会話の id は先に決め、fork が済んだかを、その id の会話記録の中身で判定できるようにする。
-export const newSessionRow = (conversationId: ConversationId, fork?: ForkSpec) =>
+export const newSessionRow = (conversationId: ConversationId, branch?: BranchSpec) =>
   ({
     id: crypto.randomUUID(),
     conversationId,
     status: 'active',
-    ...(fork === undefined ? {} : { fork }),
-    ...(fork !== undefined && 'atUuid' in fork ? { claudeSessionId: crypto.randomUUID() } : {}),
+    ...(branch === undefined ? {} : { branch }),
   }) as const
 
 export const makeSessionDirs = (agent: AgentConfig, session: SessionKey) =>
