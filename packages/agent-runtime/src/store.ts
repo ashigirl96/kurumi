@@ -36,6 +36,7 @@ import {
   accessLevels,
   controlRequests,
   conversations,
+  digestDeliveries,
   digests,
   inboundMessages,
   memoryConsolidations,
@@ -1364,4 +1365,66 @@ export const listDigestsSince = (agent: string, since: number) =>
     return [...latest.values()].toSorted(
       (a, b) => a.digest.createdAt.getTime() - b.digest.createdAt.getTime(),
     )
+  })
+
+export type ThreadDigestEntry = {
+  readonly conversationId: ConversationId
+  readonly room: string
+  readonly threadRoot: string
+  readonly version: number
+  readonly headline: string
+  readonly body: string
+}
+
+/** 親の会話の Session にまだ渡していない、同じ親のスレッドの最新の Digest。古い更新から `limit` 件と、残りの数 */
+export const pendingThreadDigests = (session: SessionRow, limit: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const rows = yield* db
+      .select({
+        conversationId: digests.conversationId,
+        room: conversations.room,
+        threadRoot: conversations.threadRoot,
+        version: digests.version,
+        headline: digests.headline,
+        body: digests.body,
+        createdAt: digests.createdAt,
+        delivered: digestDeliveries.version,
+      })
+      .from(digests)
+      .innerJoin(conversations, eq(conversations.id, digests.conversationId))
+      .leftJoin(
+        digestDeliveries,
+        and(
+          eq(digestDeliveries.conversationId, digests.conversationId),
+          eq(digestDeliveries.sessionId, session.id),
+        ),
+      )
+      .where(eq(conversations.parentId, session.conversationId))
+      .orderBy(asc(digests.version))
+    // 会話ごとの最新の版だけを残し、古い更新から渡す。
+    const latest = new Map<ConversationId, (typeof rows)[number]>()
+    for (const row of rows) latest.set(row.conversationId, row)
+    const pending = [...latest.values()]
+      .filter((row) => row.version > (row.delivered ?? 0))
+      .toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+    return {
+      entries: pending.slice(0, limit),
+      rest: Math.max(0, pending.length - limit),
+    }
+  })
+
+export const markDigestsDelivered = (sessionId: string, entries: readonly ThreadDigestEntry[]) =>
+  Effect.gen(function* () {
+    if (entries.length === 0) return
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .insert(digestDeliveries)
+      .values(
+        entries.map((e) => ({ sessionId, conversationId: e.conversationId, version: e.version })),
+      )
+      .onConflictDoUpdate({
+        target: [digestDeliveries.sessionId, digestDeliveries.conversationId],
+        set: { version: sql`excluded.version` },
+      })
   })

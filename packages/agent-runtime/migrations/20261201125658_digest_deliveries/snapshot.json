@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "1f5c4df2-4173-4c19-b0e1-ae3222d4430d",
+  "id": "44a8a6ad-2bff-479e-91e0-e90d366c4311",
   "prevIds": [
     "c073a7fd-4c58-4390-b507-ee39a4425bca"
   ],
@@ -15,15 +15,15 @@
       "entityType": "tables"
     },
     {
+      "name": "digest_deliveries",
+      "entityType": "tables"
+    },
+    {
       "name": "digests",
       "entityType": "tables"
     },
     {
       "name": "inbound_messages",
-      "entityType": "tables"
-    },
-    {
-      "name": "memory_consolidations",
       "entityType": "tables"
     },
     {
@@ -257,6 +257,36 @@
       "entityType": "columns"
     },
     {
+      "table": "digest_deliveries",
+      "name": "session_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "digest_deliveries",
+      "name": "conversation_id",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "digest_deliveries",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "digests",
       "name": "id",
       "type": "integer",
@@ -471,76 +501,6 @@
       "name": "outcome",
       "type": "text",
       "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "id",
-      "type": "integer",
-      "notNull": false,
-      "autoincrement": true,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "agent",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "backup",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "outcome",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "conflicts",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "started_at",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "ended_at",
-      "type": "integer",
-      "notNull": true,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -911,6 +871,21 @@
       "entityType": "fks"
     },
     {
+      "table": "digest_deliveries",
+      "name": "fk_digest_deliveries_conversation_id_conversations_id_fk",
+      "columns": [
+        "conversation_id"
+      ],
+      "tableTo": "conversations",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "digests",
       "name": "fk_digests_conversation_id_conversations_id_fk",
       "columns": [
@@ -1031,6 +1006,16 @@
       "entityType": "fks"
     },
     {
+      "table": "digest_deliveries",
+      "name": "digest_deliveries_pk",
+      "columns": [
+        "session_id",
+        "conversation_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "control_requests",
       "name": "control_requests_pk",
       "columns": [
@@ -1060,15 +1045,6 @@
     {
       "table": "inbound_messages",
       "name": "inbound_messages_pk",
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "memory_consolidations_pk",
       "columns": [
         "id"
       ],
@@ -1232,12 +1208,6 @@
       "table": "inbound_messages",
       "name": "inbound_messages_outcome_check",
       "value": "\"outcome\" in ('answered','skipped','interrupted','failed')",
-      "entityType": "checks"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "memory_consolidations_outcome_check",
-      "value": "\"outcome\" in ('merged','conflicted','failed')",
       "entityType": "checks"
     },
     {
