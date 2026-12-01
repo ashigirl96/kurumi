@@ -14,6 +14,7 @@ import {
   allInbound,
   allSessions,
   allTurns,
+  asTimeline,
   disposeSandboxes,
   eventually,
   harness,
@@ -152,6 +153,7 @@ describe('利用許可と応答の規則', () => {
       Effect.gen(function* () {
         const runtime = yield* Runtime
         yield* setAccess(keyOf('open'), 'everyone')
+        yield* asTimeline('open')
         yield* runtime.receive(command('作業', 'open', false))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
         expect(yield* runtime.receive(command('/stop', 'open', false))).toBe('ignored')
@@ -185,11 +187,21 @@ describe('Agent への入力', () => {
         const runtime = yield* Runtime
         yield* setAccess(keyOf('C1'), 'everyone')
         yield* runtime.receive(
-          fromChannel('<@UBOT> 調べて', { sender: 'U2', senderName: 'Alice', fromUser: false }),
+          fromChannel('<@UBOT> 調べて', {
+            platformMessageId: '1.1',
+            sender: 'U2',
+            senderName: 'Alice',
+            fromUser: false,
+          }),
         )
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
         yield* runtime.receive(
-          fromChannel('<@UBOT> 待って', { sender: 'U1', senderName: '持ち主', fromUser: true }),
+          fromChannel('<@UBOT> 待って', {
+            threadRoot: '1.1',
+            sender: 'U1',
+            senderName: '持ち主',
+            fromUser: true,
+          }),
         )
         yield* eventually(
           'pushed',
@@ -206,6 +218,8 @@ describe('Agent への入力', () => {
     ])
   })
 })
+
+const rootOf = (target: { room: string; agent: string }) => `root-${target.room}-${target.agent}`
 
 const ask = (body: string, room: string, overrides: Partial<InboundInput> = {}) =>
   fromChannel(`<@UBOT> ${body}`, { room, ...overrides })
@@ -224,7 +238,9 @@ describe('利用許可を下げたとき', () => {
         ]
         for (const [n, target] of targets.entries()) {
           yield* setAccess({ channel: 'chat', ...target }, 'user')
-          yield* runtime.receive(ask('作業', target.room, { agent: target.agent }))
+          yield* runtime.receive(
+            ask('作業', target.room, { agent: target.agent, platformMessageId: rootOf(target) }),
+          )
           yield* Effect.promise(() => h.sandbox.gate(n).reached('hold'))
         }
 
@@ -240,7 +256,7 @@ describe('利用許可を下げたとき', () => {
         ])
 
         yield* setAccess(keyOf('C1'), 'user')
-        yield* runtime.receive(ask('続けて', 'C1'))
+        yield* runtime.receive(ask('続けて', 'C1', { threadRoot: rootOf(targets[0]!) }))
         yield* eventually(
           'answered',
           Effect.sync(() => h.delivered.some((m) => m.body === '続きです')),
@@ -266,10 +282,10 @@ describe('利用許可を下げたとき', () => {
       Effect.gen(function* () {
         const runtime = yield* Runtime
         yield* setAccess(keyOf('C1'), 'everyone')
-        yield* runtime.receive(ask('最初', 'C1', other))
+        yield* runtime.receive(ask('最初', 'C1', { ...other, platformMessageId: 'r1' }))
         yield* Effect.promise(() => hold.entered)
-        yield* runtime.receive(ask('ほかの人の依頼', 'C1', other))
-        yield* runtime.receive(ask('利用者の依頼', 'C1'))
+        yield* runtime.receive(ask('ほかの人の依頼', 'C1', { ...other, threadRoot: 'r1' }))
+        yield* runtime.receive(ask('利用者の依頼', 'C1', { threadRoot: 'r1' }))
 
         yield* setAccess(keyOf('C1'), 'user')
         yield* eventually(

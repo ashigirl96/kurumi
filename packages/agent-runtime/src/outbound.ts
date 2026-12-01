@@ -7,6 +7,8 @@ export type OutboundToDeliver = {
   readonly id: number
   readonly channel: string
   readonly room: string
+  /** スレッドの会話なら根の発言の ts。送信メッセージはそのスレッドへ出す */
+  readonly threadRoot?: string | undefined
   readonly agent: string
   readonly sessionId: string
   readonly turnId: TurnId | null

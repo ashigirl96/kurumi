@@ -31,6 +31,7 @@ import {
   findLastCompletedTurn,
   findPreviousInterruption,
   insertOutbound,
+  optionalThreadRoot,
   setClaudeSessionId,
   type PreviousInterruption,
   transitionTurn,
@@ -497,6 +498,7 @@ const executeTurn = (
     const gate = makeGate(deps, {
       channel: session.conversation.channel,
       room: session.conversation.room,
+      threadRoot: optionalThreadRoot(session.conversation.threadRoot),
       conversationId: session.conversationId,
       sessionId: session.id,
       turnId,

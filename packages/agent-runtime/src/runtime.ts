@@ -21,6 +21,7 @@ import {
   type DbError,
   type SessionRow,
   ensureParent,
+  ensureThread,
   findParent,
   findSession,
   getSession,
@@ -59,6 +60,8 @@ export type InboundInput = {
   readonly channel: string
   /** チャットサービスの部屋の id。DM もチャンネルも 1 つの部屋である */
   readonly room: string
+  /** スレッドへの返信のときだけ、スレッドの根の発言の ts。根の発言そのものや本流の発言には無い */
+  readonly threadRoot?: string
   readonly agent: string
   readonly platformMessageId: string
   readonly sender: string
@@ -131,6 +134,11 @@ type SessionTarget = { readonly id: string; readonly conversationId: Conversatio
 const newSessionRow = (conversationId: ConversationId) =>
   ({ id: crypto.randomUUID(), conversationId, status: 'active' }) as const
 
+/** `threads` 型の本流でメンションされたら、その発言を根とするスレッドで答える */
+const threadRootOf = (message: InboundInput, parent: ConversationRow) =>
+  message.threadRoot ??
+  (parent.style === 'threads' && message.mentioned ? message.platformMessageId : undefined)
+
 const toNewInbound = (message: InboundInput, conversationId: ConversationId) => ({
   conversationId,
   platformMessageId: message.platformMessageId,
@@ -172,7 +180,11 @@ const makeRuntime = (config: RuntimeConfig) =>
       approvals,
     }
 
-    const activeTurns = new Map<ConversationId, TurnControl>()
+    // 利用許可は親の会話に持つので、実行中のターンは、親の会話の id（スレッドなら親の id）も持つ。
+    const activeTurns = new Map<
+      ConversationId,
+      TurnControl & { readonly parentId: ConversationId }
+    >()
 
     const processSessionOnce = (target: SessionTarget) => {
       const key = target.conversationId
@@ -199,6 +211,7 @@ const makeRuntime = (config: RuntimeConfig) =>
               const control = {
                 stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                 accept: undefined,
+                parentId: session.conversation.parentId ?? session.conversationId,
               }
               activeTurns.set(key, control)
               if ((yield* getSession(session.id))?.status !== 'active') return
@@ -254,6 +267,12 @@ const makeRuntime = (config: RuntimeConfig) =>
       const control = activeTurns.get(key)
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
     }
+    const stopTurnsUnder = (parentId: ConversationId) =>
+      Effect.forEach(
+        [...activeTurns].filter(([, control]) => control.parentId === parentId),
+        ([key]) => stopTurnOf(key),
+        { discard: true },
+      )
 
     const watch = accessWatch<ConversationId>()
     const enforceAccess = Effect.gen(function* () {
@@ -262,7 +281,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       // 止めたターンの後に、許されない待ちの受信が回らないよう、止めるより先に取り消す。
       yield* interruptDisallowedInbound
       for (const key of settle(new Map(rows.map((row) => [row.id, row.access!]))))
-        yield* stopTurnOf(key)
+        yield* stopTurnsUnder(key)
     })
 
     const newSession = (conversation: ConversationRow) =>
@@ -297,7 +316,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         if (known?.access) watch.admit(known.id, known.access)
         if (message.channel === '' || message.room === '' || message.agent === '')
           yield* Effect.die(new Error('empty agent conversation'))
-        const conversation = yield* ensureParent({
+        const parent = yield* ensureParent({
           channel: message.channel,
           agent: message.agent,
           room: message.room,
@@ -305,17 +324,26 @@ const makeRuntime = (config: RuntimeConfig) =>
           name: message.conversationName,
         })
         if (admitted === 'command') {
-          // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。
+          // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。対象は、命令を打った親の会話である。
           const fresh = yield* storeInbound({
-            ...toNewInbound(message, conversation.id),
+            ...toNewInbound(message, parent.id),
             outcome: 'answered',
             answeredAt: new Date(),
           })
           if (!fresh) return 'duplicate' as const
           return commandOf(message.body) === 'stop'
-            ? yield* stop(conversation)
-            : yield* newSession(conversation)
+            ? yield* stop(parent)
+            : yield* newSession(parent)
         }
+        const root = threadRootOf(message, parent)
+        const conversation =
+          root === undefined
+            ? parent
+            : yield* ensureThread(
+                parent,
+                root,
+                message.mentioned && parent.style === 'threads' ? 'mention' : 'user',
+              )
         const session = yield* ensureSession(conversation)
         const stored = yield* storeInbound(toNewInbound(message, conversation.id))
         if (stored && session.status === 'lost') {

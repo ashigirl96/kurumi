@@ -32,6 +32,7 @@ import {
   outboundMessages,
   outboundPosts,
   sessions,
+  threadOrigins,
   toolCalls,
   turns,
   unfinishedTurnStates,
@@ -119,6 +120,46 @@ export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | '
           conversations.threadRoot,
         ],
         set: { name: input.name },
+      })
+      .returning()
+    return row!
+  })
+
+export type ThreadOrigin = (typeof threadOrigins)[number]
+
+/** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す */
+export const optionalThreadRoot = (threadRoot: string) =>
+  threadRoot === '' ? undefined : threadRoot
+
+/** スレッドの会話は、根の発言ごとに 1 つで、親の会話の部屋と名前を引き継ぐ。作られたときから加わっている。 */
+export const ensureThread = (
+  parent: ConversationRow,
+  threadRoot: string,
+  createdBy: ThreadOrigin,
+) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .insert(conversations)
+      .values({
+        channel: parent.channel,
+        agent: parent.agent,
+        room: parent.room,
+        threadRoot,
+        parentId: parent.id,
+        kind: parent.kind,
+        name: parent.name,
+        joined: true,
+        createdBy,
+      })
+      .onConflictDoUpdate({
+        target: [
+          conversations.channel,
+          conversations.agent,
+          conversations.room,
+          conversations.threadRoot,
+        ],
+        set: { name: parent.name },
       })
       .returning()
     return row!
@@ -584,6 +625,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
         conversationId: conversations.id,
         channel: conversations.channel,
         room: conversations.room,
+        threadRoot: conversations.threadRoot,
         agent: conversations.agent,
         sessionId: outboundMessages.sessionId,
         turnId: outboundMessages.turnId,
@@ -607,7 +649,9 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
       .set({ state: 'sending' })
       .where(and(eq(outboundMessages.id, next.id), eq(outboundMessages.state, 'pending')))
       .returning({ id: outboundMessages.id })
-    return claimed.length === 1 ? next : undefined
+    return claimed.length === 1
+      ? { ...next, threadRoot: optionalThreadRoot(next.threadRoot) }
+      : undefined
   })
 
 export const releaseAllSendingOutbound = Effect.gen(function* () {

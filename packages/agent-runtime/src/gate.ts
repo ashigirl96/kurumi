@@ -14,6 +14,8 @@ export type ApprovalRequest = {
   readonly channel: string
   readonly conversationId: ConversationId
   readonly room: string
+  /** スレッドの会話なら根の発言の ts。依頼はそのスレッドへ出す */
+  readonly threadRoot: string | undefined
   readonly sessionId: string
   readonly turnId: TurnId
   readonly toolName: string
@@ -48,6 +50,7 @@ export type GateTurn = {
   readonly channel: string
   readonly conversationId: ConversationId
   readonly room: string
+  readonly threadRoot: string | undefined
   readonly sessionId: string
   readonly turnId: TurnId
   readonly ended: Effect.Effect<unknown>
@@ -77,6 +80,7 @@ export const makeGate = (deps: GateDeps, turn: GateTurn) => {
         channel: turn.channel,
         conversationId: turn.conversationId,
         room: turn.room,
+        threadRoot: turn.threadRoot,
         sessionId: turn.sessionId,
         turnId: turn.turnId,
         toolName: call.toolName,

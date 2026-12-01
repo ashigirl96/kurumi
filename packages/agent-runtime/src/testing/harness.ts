@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { and, eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import type { SqlClient } from 'effect/sql'
 
@@ -165,6 +166,16 @@ export const allConversations = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db.select().from(conversations)
 })
+
+/** 型を変える手段ができるまで、テストが流れの型のチャンネルを作る */
+export const asTimeline = (room: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(conversations)
+      .set({ style: 'timeline' })
+      .where(and(eq(conversations.room, room), eq(conversations.threadRoot, '')))
+  })
 
 /** Session に、その会話の Agent と部屋を添える */
 export const allSessions = Effect.gen(function* () {
