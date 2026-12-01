@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises'
+import { open, readdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const maxTranscriptBytes = 64 * 1024 * 1024
@@ -83,32 +83,4 @@ export const transcriptHolds = async (
     }
   }
   return absent
-}
-
-const cutAt = (text: string, uuid: string) => {
-  const lines = text.split('\n')
-  const index = lines.findIndex((line) => uuidsIn(line).has(uuid))
-  return index < 0 ? undefined : `${lines.slice(0, index + 1).join('\n')}\n`
-}
-
-/** 親の会話記録を、分岐点の行までで切って子の置き場所に写す。親は読むだけで変えない。分岐点が無い・読めないときは false */
-export const copyTranscriptUpTo = async (
-  fromConfigDir: string,
-  claudeSessionId: string,
-  uuid: string,
-  toConfigDir: string,
-) => {
-  const dirs = await readdir(join(fromConfigDir, 'projects')).catch(() => [])
-  for (const dir of dirs) {
-    const found = await readTranscript(fromConfigDir, ['projects', dir, `${claudeSessionId}.jsonl`])
-    if (typeof found === 'string') continue
-    const cut = cutAt(found.bytes.toString('utf8'), uuid)
-    if (cut === undefined) return false
-    await mkdir(join(toConfigDir, 'projects', dir), { recursive: true })
-    await writeFile(join(toConfigDir, 'projects', dir, `${claudeSessionId}.jsonl`), cut, {
-      flag: 'wx',
-    })
-    return true
-  }
-  return false
 }

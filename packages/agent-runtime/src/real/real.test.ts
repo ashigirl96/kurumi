@@ -363,45 +363,6 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   )
 
   test(
-    'DM のスレッドで返信すると、写して切った会話記録から fork して、その時点の文脈で答え、親の会話記録は変わらない',
-    async () => {
-      const h = harnessOf()
-      const first = `TANGERINE-${Math.floor(Math.random() * 1e6)}`
-      const second = `PERSIMMON-${Math.floor(Math.random() * 1e6)}`
-      const root = inbound(`Remember this codeword: ${first}. Reply with just OK.`)
-      await run(
-        h,
-        Effect.gen(function* () {
-          const { receive } = yield* Runtime
-          yield* receive(root)
-          yield* until('the first turn', turnState(0, 'completed'))
-          yield* receive(inbound(`Forget that. The codeword is now ${second}. Reply with just OK.`))
-          yield* until('the second turn', turnState(1, 'completed'))
-          const [parent] = yield* allSessions
-          const transcriptPath = (id: string) =>
-            readdirSync(join(pathsOf(h, parent!).configDir, 'projects'), { recursive: true })
-              .map((f) => join(pathsOf(h, parent!).configDir, 'projects', String(f)))
-              .find((f) => f.endsWith(`${id}.jsonl`))!
-          const before = readFileSync(transcriptPath(parent!.claudeSessionId!), 'utf8')
-
-          yield* receive(
-            inbound('What codeword do you know? Reply with just the codeword.', {
-              threadRoot: root.platformMessageId,
-            }),
-          )
-          yield* until('the thread turn', turnState(2, 'completed'))
-
-          const body = (yield* finals)[2]?.body ?? ''
-          expect(body).toContain(first)
-          expect(body).not.toContain(second)
-          expect(readFileSync(transcriptPath(parent!.claudeSessionId!), 'utf8')).toBe(before)
-        }),
-      )
-    },
-    turnTimeout,
-  )
-
-  test(
     'cancelQueued が効く（/stop で、待っていた押し込みが実行されない）',
     async () => {
       const h = harnessOf()

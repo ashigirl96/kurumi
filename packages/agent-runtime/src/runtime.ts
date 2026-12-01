@@ -27,7 +27,7 @@ import {
   defaultStyle,
   ensureParent,
   ensureThread,
-  findForkSpec,
+  findBranchSpec,
   findLastTurnEnd,
   findParent,
   findSession,
@@ -346,7 +346,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         let session: SessionRow | undefined = yield* findSession(conversation.id)
         if (!session) {
           yield* insertSession(
-            newSessionRow(conversation.id, yield* findForkSpec(conversation, opening)),
+            newSessionRow(conversation.id, yield* findBranchSpec(conversation, opening)),
           )
           session = yield* findSession(conversation.id)
         }

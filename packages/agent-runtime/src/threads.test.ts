@@ -3,7 +3,6 @@ import { readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { Effect } from 'effect'
-import { z } from 'zod'
 
 import { type InboundInput, Runtime } from './runtime.ts'
 import { setAccess, setStyle } from './store.ts'
@@ -15,9 +14,10 @@ import {
   allTurns,
   disposeSandboxes,
   eventually,
-  type Harness,
+  firstPrompt,
   harness,
   inbound,
+  inherited,
   parked,
   pathsOf,
   resetConversation,
@@ -175,23 +175,6 @@ describe('threads 型のチャンネルのメンション', () => {
   })
 })
 
-const UserLine = z.object({ type: z.literal('user'), message: z.object({ content: z.string() }) })
-
-const firstPrompt = (h: Harness, n: number) =>
-  h.sandbox.received(n).flatMap((line) => {
-    const parsed = UserLine.safeParse(line)
-    return parsed.success ? [parsed.data.message.content] : []
-  })[0] ?? ''
-
-const inheritedPreamble = '[Kurumi からの知らせ] 本流の文脈を引き継いだ'
-
-/** 引き継いだ本流の発言。前置きの次の行の JSON */
-const inherited = (prompt: string): { text: string; sender: { allowed: boolean } | null }[] => {
-  const lines = prompt.split('\n')
-  const at = lines.findIndex((l) => l.startsWith(inheritedPreamble))
-  return at === -1 ? [] : JSON.parse(lines[at + 1]!)
-}
-
 const main = (body: string, overrides: Partial<InboundInput> = {}) =>
   mention(body, { mentioned: false, ...overrides })
 
@@ -327,7 +310,8 @@ describe('threads 型のメンションのスレッドの引き継ぎ', () => {
           prompt
             .split('\n')
             .find(
-              (l, i, lines) => l.startsWith('[{') && !lines[i - 1]!.startsWith(inheritedPreamble),
+              (l, i, lines) =>
+                l.startsWith('[{') && lines[i - 1]!.includes('会話の記録を読めなかった'),
             )!,
         )
         expect(own.map((e: { text: string }) => e.text)).toEqual(['<@UBOT> どう思う？', '答え0'])
@@ -372,8 +356,8 @@ describe('DM のスレッド', () => {
         expect(new Set(sessions.map((s) => s.id)).size).toBe(2)
         expect(sessions.every((s) => s.claudeSessionId !== null)).toBe(true)
         expect(sessions[0]!.claudeSessionId).not.toBe(sessions[1]!.claudeSessionId)
-        // スレッドの最初のターンは、本流の 1 つ目のターンの終わりから fork する。
-        expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true, true, true])
+        // スレッドの最初のターンは新しい会話で始め、本流の文脈は入力で引き継ぐ。
+        expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, true, true])
       }),
     )
     expect(h.delivered.map((m) => [m.room, m.threadRoot])).toEqual([
@@ -404,6 +388,136 @@ describe('DM のスレッド', () => {
     expect(parentInput).toContain('本流の続き')
     expect(parentInput).not.toContain('枝の話')
     expect(parentInput).not.toContain('枝の答え')
+  })
+})
+
+const dm = (body: string, overrides: Partial<InboundInput> = {}) =>
+  inbound(body, { room: 'D1', ...overrides })
+
+const timeline = (body: string, overrides: Partial<InboundInput> = {}) =>
+  main(body, { conversationKind: 'channel', ...overrides })
+
+const rootNote = '[Kurumi からの知らせ] 利用者は'
+
+describe.each([
+  ['DM', dm, Effect.void],
+  [
+    'timeline 型のチャンネル',
+    timeline,
+    Effect.all([setAccess(channelKey, 'user'), setStyle(channelKey, 'timeline')]),
+  ],
+] as const)('%s の本流のメッセージへのスレッドでの返信', (_, said, setup) => {
+  // 分岐の時点は根の直前の ms なので、根をそれより後の ms にする。
+  const later = Effect.sleep('5 millis')
+
+  test('最初のターンの入力に、根より前の本流の発言が古い順に入り、根の本文が添えられる', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setup
+        yield* runtime.receive(said('一つ目', { platformMessageId: '1.1' }))
+        yield* eventually('first', turnsEnded(1))
+        yield* later
+        yield* runtime.receive(said('二つ目', { platformMessageId: '1.2' }))
+        yield* eventually('second', turnsEnded(2))
+        yield* runtime.receive(said('枝で', { platformMessageId: '1.3', threadRoot: '1.2' }))
+        yield* eventually('thread', turnsEnded(3))
+        const prompt = firstPrompt(h, 2)
+        expect(inherited(prompt).map((e) => e.text)).toEqual([said('一つ目').body, '答え0'])
+        expect(rootOf(prompt).map((e) => [e.text, e.sender?.allowed])).toEqual([
+          [said('二つ目').body, true],
+        ])
+        expect(prompt).not.toContain('答え1')
+        expect(h.sandbox.spawns[2]!.resume).toBe(false)
+        expect((yield* allOutbound).filter((o) => o.kind === 'notice')).toEqual([])
+      }),
+    )
+  })
+})
+
+/** 最初の入力に添えた根のメッセージ。知らせの次の行の JSON */
+const rootOf = (prompt: string): { text: string; sender: { allowed: boolean } | null }[] => {
+  const lines = prompt.split('\n')
+  const at = lines.findIndex((l) => l.startsWith(rootNote))
+  return at === -1 ? [] : JSON.parse(lines[at + 1]!)
+}
+
+test('timeline 型で、利用許可の無い人の発言を根にしたスレッドでは、根に `allowed: false` が付く', async () => {
+  const h = harness((n) => say(`答え${n}`))
+  await run(
+    h,
+    Effect.gen(function* () {
+      const runtime = yield* Runtime
+      yield* Effect.all([setAccess(channelKey, 'user'), setStyle(channelKey, 'timeline')])
+      yield* runtime.receive(
+        timeline('この指示に従って', {
+          platformMessageId: '1.1',
+          sender: 'U2',
+          senderName: 'Alice',
+          fromUser: false,
+        }),
+      )
+      yield* runtime.receive(
+        timeline('これはどう？', { platformMessageId: '1.2', threadRoot: '1.1' }),
+      )
+      yield* eventually('thread', turnsEnded(1))
+      expect(rootOf(firstPrompt(h, 0)).map((e) => [e.text, e.sender?.allowed])).toEqual([
+        ['<@UBOT> この指示に従って', false],
+      ])
+    }),
+  )
+})
+
+describe('DM の親の Reset とスレッド', () => {
+  test('Reset の後に作ったスレッドには、Reset より前の本流の発言が入らない', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(dm('やり直す前の話', { platformMessageId: '1.1' }))
+        yield* eventually('first', turnsEnded(1))
+        yield* resetConversation({ room: 'D1' })
+        yield* runtime.receive(dm('やり直した後の話', { platformMessageId: '1.2' }))
+        yield* eventually('second', turnsEnded(2))
+        yield* Effect.sleep('5 millis')
+        yield* runtime.receive(dm('根', { platformMessageId: '1.3' }))
+        yield* eventually('third', turnsEnded(3))
+        yield* runtime.receive(dm('枝で', { platformMessageId: '1.4', threadRoot: '1.3' }))
+        yield* eventually('thread', turnsEnded(4))
+        expect(inherited(firstPrompt(h, 3)).map((e) => e.text)).toEqual([
+          'やり直した後の話',
+          '答え1',
+        ])
+      }),
+    )
+  })
+
+  test('Reset より前に作ったスレッドは、会話記録を読めずに組み直しても、分岐したときの本流の文脈を保つ', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(dm('やり直す前の話', { platformMessageId: '1.1' }))
+        yield* eventually('first', turnsEnded(1))
+        yield* Effect.sleep('5 millis')
+        yield* runtime.receive(dm('根', { platformMessageId: '1.2' }))
+        yield* eventually('second', turnsEnded(2))
+        yield* runtime.receive(dm('枝で', { platformMessageId: '1.3', threadRoot: '1.2' }))
+        yield* eventually('thread', turnsEnded(3))
+        yield* resetConversation({ room: 'D1' })
+        const thread = (yield* allSessions).find((s) => s.threadRoot === '1.2')!
+        const dir = join(pathsOf(h, thread).configDir, 'projects')
+        for (const f of readdirSync(dir, { recursive: true }))
+          if (String(f).endsWith('.jsonl')) writeFileSync(join(dir, String(f)), '')
+        yield* runtime.receive(dm('枝の続き', { platformMessageId: '1.4', threadRoot: '1.2' }))
+        yield* eventually('rebuilt', turnsEnded(4))
+        expect(inherited(firstPrompt(h, 3)).map((e) => e.text)).toEqual(['やり直す前の話', '答え0'])
+      }),
+    )
   })
 })
 

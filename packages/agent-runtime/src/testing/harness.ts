@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import type { SqlClient } from 'effect/sql'
+import { z } from 'zod'
 
 import { addControlRequest } from '../control-store.ts'
 import { type SessionKey, agentConfigDir, sessionPaths } from '../paths.ts'
@@ -288,3 +289,23 @@ export const onSharedDb = <A, E>(
       }),
     ),
   )
+
+const UserLine = z.object({ type: z.literal('user'), message: z.object({ content: z.string() }) })
+
+/** `n` 番目に起きた CLI が受け取った最初の入力の本文 */
+export const firstPrompt = (h: Harness, n: number) =>
+  h.sandbox.received(n).flatMap((line) => {
+    const parsed = UserLine.safeParse(line)
+    return parsed.success ? [parsed.data.message.content] : []
+  })[0] ?? ''
+
+const inheritedPreamble = '[Kurumi からの知らせ] 本流の文脈を引き継いだ'
+
+/** 入力で引き継いだ本流の発言。前置きの次の行の JSON */
+export const inherited = (
+  prompt: string,
+): { text: string; sender: { allowed: boolean } | null }[] => {
+  const lines = prompt.split('\n')
+  const at = lines.findIndex((l) => l.startsWith(inheritedPreamble))
+  return at === -1 ? [] : JSON.parse(lines[at + 1]!)
+}
