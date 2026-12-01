@@ -530,9 +530,11 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
         )
         .all(),
     ).toEqual([{ thread_root: '1700.1', n: 1 }])
-    expect(db.query('select platform_message_id from outbound_posts order by id').all()).toEqual(
-      h.slack.posts.map((p) => ({ platform_message_id: p.ts })),
-    )
+    const postedTs = () =>
+      db.query('select platform_message_id from outbound_posts order by id').all()
+    // Host は投稿の API が返った後で ts を書くので、偽の Slack に投稿が見えた時点ではまだ無いことがある。
+    await until('posted ts recorded', () => postedTs().length === 2)
+    expect(postedTs()).toEqual(h.slack.posts.map((p) => ({ platform_message_id: p.ts })))
     db.close()
     host.kill()
   })
