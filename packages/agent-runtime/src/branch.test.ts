@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 
 import { Runtime } from './runtime.ts'
-import { ensureThread, insertSession } from './store.ts'
+import { createTurn, ensureThread, insertSession } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
   type Harness,
@@ -168,7 +168,10 @@ describe('エージェントが決める分岐', () => {
       expect(h.sandbox.spawns).toHaveLength(2)
     })
 
-    test('親が終わり子のターンがまだ始まっていない状態からは、戻ったときに 1 回だけ動く', async () => {
+    test.each([
+      ['子のターンがまだ無い', false],
+      ['子のターンの行はあるが、CLI の出力を受ける前に止まった', true],
+    ])('親が終わり、%s状態からは、戻ったときに 1 回だけ動く', async (_, withTurnRow) => {
       const h = harness(turnScripts({}))
       const seeded = await onSharedDb(h, (boot, db) =>
         Effect.gen(function* () {
@@ -185,8 +188,9 @@ describe('エージェントが決める分岐', () => {
             const [parent] = yield* allSessions
             const turn = (yield* allTurns)[0]!
             const thread = yield* ensureThread(parentConversation!, root.platformMessageId, 'agent')
+            const childId = crypto.randomUUID()
             yield* insertSession({
-              id: crypto.randomUUID(),
+              id: childId,
               claudeSessionId: crypto.randomUUID(),
               conversationId: thread.id,
               status: 'active',
@@ -198,13 +202,23 @@ describe('エージェントが決める分岐', () => {
                 handoff: '戻ってから始める',
               },
             })
+            if (withTurnRow) yield* createTurn({ sessionId: childId, inboundIds: [] })
           }).pipe(Effect.provide(db))
-          yield* boot(eventually('child', turnsEnded(2)))
+          yield* boot(
+            eventually(
+              'child',
+              Effect.map(
+                allTurns,
+                (rows) =>
+                  rows.length === (withTurnRow ? 3 : 2) && rows.at(-1)?.state === 'completed',
+              ),
+            ),
+          )
           yield* boot(Effect.sleep('300 millis'))
           return yield* allTurns.pipe(Effect.provide(db))
         }),
       )
-      expect(seeded).toHaveLength(2)
+      expect(seeded).toHaveLength(withTurnRow ? 3 : 2)
       expect(h.sandbox.spawns).toHaveLength(2)
       expect(promptOf(h, 1)).toContain('戻ってから始める')
     })

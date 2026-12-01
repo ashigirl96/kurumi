@@ -40,6 +40,7 @@ import {
   insertOutbound,
   listHistory,
   listKeptInboundBefore,
+  markTurnExecuting,
   optionalThreadRoot,
   setClaudeSessionId,
   type HistoryEntry,
@@ -524,7 +525,7 @@ const executeTurn = (
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
   Effect.gen(function* () {
     const promptUuid = crypto.randomUUID()
-    yield* transitionTurn(turnId, 'queued', 'running', { startedAt: new Date(), promptUuid })
+    yield* transitionTurn(turnId, 'queued', 'running', { promptUuid })
     yield* Effect.sleep(deps.turnTimeout).pipe(
       Effect.andThen(Deferred.succeed(control.stop, 'timeout')),
       Effect.forkScoped,
@@ -672,6 +673,7 @@ const executeTurn = (
     }
     const hookTimeoutSeconds = Math.ceil(Duration.toSeconds(deps.approvalTimeout)) + 60
 
+    let executing = false
     const handle = (
       output: unknown,
     ): Effect.Effect<TurnEnd | undefined, StoreError, AgentRuntimeDb> =>
@@ -679,6 +681,10 @@ const executeTurn = (
         const parsed = SdkOutput.safeParse(output)
         if (!parsed.success) return undefined
         const m = parsed.data
+        if (!executing) {
+          executing = true
+          yield* markTurnExecuting(turnId)
+        }
         if (m.type === 'system') {
           if (resume === undefined) yield* setClaudeSessionId(session.id, m.session_id)
           return undefined

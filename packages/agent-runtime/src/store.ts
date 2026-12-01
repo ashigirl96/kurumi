@@ -498,6 +498,16 @@ export const transitionTurn = <From extends TurnState>(
     return moved.length === 1
   })
 
+/** CLI が最初の出力を返した時点で、そのターンはエージェントが実行を始めたことになる */
+export const markTurnExecuting = (turnId: TurnId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(turns)
+      .set({ startedAt: new Date() })
+      .where(and(eq(turns.id, turnId), isNull(turns.startedAt)))
+  })
+
 export const recordToolCall = (call: NewToolCall) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -727,7 +737,7 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
 
 /**
  * 分岐で作られ、最初のターンがまだ中身を実行していない Session。DB の状態だけで決まるので、障害の後も 2 度動かない。
- * CLI が会話を見つけられずに終わったターンは何も実行していないので、数えない。
+ * CLI が最初の出力を返す前に止まったターンと、会話を見つけられずに終わったターンは、何も実行していないので数えない。
  */
 export const listSessionsAwaitingHandoff = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
@@ -745,6 +755,7 @@ export const listSessionsAwaitingHandoff = Effect.gen(function* () {
             .where(
               and(
                 eq(turns.sessionId, sessions.id),
+                isNotNull(turns.startedAt),
                 sql`(${turns.endReason} is null or ${turns.endReason} <> 'resume_unreadable')`,
               ),
             ),
