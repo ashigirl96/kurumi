@@ -283,7 +283,7 @@ describe('DM のスレッドでの返信からの分岐', () => {
         yield* eventually('thread turn', turnsEnded(2))
       }),
     )
-    const prompt = receivedText(h, 2)
+    const prompt = receivedText(h, 1)
     expect(prompt).toContain('最初の話題')
     expect(prompt).toContain('答え0')
   })

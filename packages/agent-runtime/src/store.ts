@@ -1128,12 +1128,3 @@ export const listHistory = (
     ]
     return entries.toSorted((a, b) => a.at.getTime() - b.at.getTime()).slice(-limit)
   })
-
-export const markCompacted = (conversationId: ConversationId) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    yield* db
-      .update(conversations)
-      .set({ compactedAt: new Date() })
-      .where(eq(conversations.id, conversationId))
-  })

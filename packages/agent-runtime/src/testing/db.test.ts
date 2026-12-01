@@ -353,3 +353,63 @@ describe('Memory の統合の読み始めを History の位置に移す migratio
     expect(rows).toEqual([{ last_inbound_id: 1, last_outbound_id: 1 }])
   })
 })
+
+const values = (rows: readonly { readonly v: unknown }[]) => rows.map((r) => r.v)
+
+describe('Digest をなくす migration', () => {
+  test('Digest と目次の記録と索引の行を消し、History と統合の記録と整理のターンの契機は残す', async () => {
+    const after = await migratedFrom(
+      '20261201173039',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO conversations (id, channel, agent, room, thread_root, kind, style, compacted_at) VALUES (1, 'slack', 'a', 'c1', '', 'dm', 'timeline', 1000)`
+        yield* sql`INSERT INTO sessions (id, conversation_id, status) VALUES ('s1', 1, 'active')`
+        yield* sql`INSERT INTO inbound_messages (id, conversation_id, platform_message_id, sender, mentioned, body, received_at) VALUES (1, 1, 'm1', 'U1', 0, '残る受信', 1000)`
+        yield* sql`INSERT INTO outbound_messages (id, session_id, kind, body, idempotency_key, state, created_at) VALUES (1, 's1', 'final', '残る返事', 'k1', 'delivered', 1500)`
+        yield* sql`INSERT INTO turns (id, session_id, state, maintenance) VALUES (1, 's1', 'completed', 'idle'), (2, 's1', 'completed', 'reset'), (3, 's1', 'completed', 'memory')`
+        yield* sql`INSERT INTO digests (conversation_id, version, headline, body, after_reset, turn_id, created_at) VALUES (1, 1, '消える見出し', '消える本文', 0, 1, 2000)`
+        yield* sql`INSERT INTO digest_deliveries (session_id, conversation_id, version) VALUES ('s1', 1, 1)`
+        yield* sql`INSERT INTO memory_consolidations (agent, backup, outcome, conflicts, last_inbound_id, last_outbound_id, started_at, ended_at) VALUES ('a', 'b1', 'merged', '[]', 1, 1, 2000, 2500)`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        return {
+          objects: values(
+            yield* sql<{
+              v: string
+            }>`SELECT name AS v FROM sqlite_master WHERE name LIKE '%digest%'`,
+          ),
+          columns: values(
+            yield* sql<{ v: string }>`SELECT name AS v FROM pragma_table_info('conversations')`,
+          ),
+          indexed: (yield* sql<{
+            source: string
+            body: string
+          }>`SELECT source, body FROM search_index ORDER BY source`).map((r) => [r.source, r.body]),
+          inbound: values(yield* sql<{ v: string }>`SELECT body AS v FROM inbound_messages`),
+          outbound: values(yield* sql<{ v: string }>`SELECT body AS v FROM outbound_messages`),
+          consolidations: yield* sql<{
+            last_inbound_id: number
+            last_outbound_id: number
+          }>`SELECT last_inbound_id, last_outbound_id FROM memory_consolidations`,
+          maintenance: values(
+            yield* sql<{ v: string }>`SELECT maintenance AS v FROM turns ORDER BY id`,
+          ),
+        }
+      }),
+    )
+    expect(after.columns).not.toContain('compacted_at')
+    expect({ ...after, columns: undefined }).toEqual({
+      objects: [],
+      columns: undefined,
+      indexed: [
+        ['inbound', '残る受信'],
+        ['outbound', '残る返事'],
+      ],
+      inbound: ['残る受信'],
+      outbound: ['残る返事'],
+      consolidations: [{ last_inbound_id: 1, last_outbound_id: 1 }],
+      maintenance: ['idle', 'reset', 'memory'],
+    })
+  })
+})

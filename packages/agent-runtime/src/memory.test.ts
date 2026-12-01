@@ -2,18 +2,21 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { createMaintenanceTurn } from './maintenance-store.ts'
 import {
   backupMemory,
   listBackups,
@@ -24,9 +27,19 @@ import {
 } from './memory.ts'
 import { Runtime } from './runtime.ts'
 import { memoryConsolidations } from './schema.ts'
-import { type Access, AgentRuntimeDb, setAccess, setStyle } from './store.ts'
+import {
+  type Access,
+  AgentRuntimeDb,
+  ensureParent,
+  insertSession,
+  setAccess,
+  setStyle,
+} from './store.ts'
 import type { Script, Step } from './testing/fake-cli.ts'
 import {
+  allInbound,
+  allOutbound,
+  allSessions,
   allToolCalls,
   allTurns,
   disposeSandboxes,
@@ -34,9 +47,13 @@ import {
   type Harness,
   harness,
   inbound,
+  onSharedDb,
+  parked,
+  pathsOf,
   resetConversation,
   run,
   say,
+  stopAgent,
   turnsEnded,
 } from './testing/harness.ts'
 
@@ -75,7 +92,6 @@ const nights = () => {
   return {
     maintenance: {
       interval: '20 millis' as const,
-      idle: '1000 days' as const,
       now: () => Date.now() + clock,
       nightHour: new Date(Date.now() + 3_600_000).getHours(),
     },
@@ -492,6 +508,144 @@ describe('Memory の統合', () => {
         expect(h.sandbox.spawns).toHaveLength(2)
       }),
     )
+  })
+})
+
+describe('整理のターン', () => {
+  const maintenanceTurns = Effect.map(allTurns, (rows) =>
+    rows.filter((t) => t.maintenance !== null),
+  )
+
+  test('会話が止んで 30 分たっても、圧縮の後でも、やり直しの前でも走らず、やり直しの後の受信には新しい Session が答える', async () => {
+    let skew = 0
+    const compacts: Script = {
+      first: { steps: [{ kind: 'compact' }, { kind: 'say', text: '圧縮しました' }] },
+    }
+    const h = harness((n) => (n === 0 ? compacts : say(`答え${n}`)), {
+      maintenance: { interval: '20 millis', now: () => Date.now() + skew },
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('長い話'))
+        yield* eventually('first completed', turnsEnded(1))
+        skew = 31 * 60_000
+        yield* Effect.sleep('300 millis')
+        yield* resetConversation()
+        yield* runtime.receive(inbound('やり直した後の話'))
+        yield* eventually('answered after reset', turnsEnded(2))
+        expect(yield* maintenanceTurns).toEqual([])
+        const active = (yield* allSessions).find((s) => s.status === 'active')!
+        expect((yield* allTurns).at(-1)?.sessionId).toBe(active.id)
+        expect((yield* allInbound).map((m) => [m.body, m.afterReset])).toEqual([
+          ['長い話', 0],
+          ['やり直した後の話', 1],
+        ])
+      }),
+    )
+    expect(h.sandbox.spawns).toHaveLength(2)
+    expect(h.delivered.map((m) => m.body)).toEqual(['圧縮しました', '答え1'])
+  })
+
+  test('整理のターンの途中でホストが落ちたら、更新の前の契機の行でも復旧で閉じ、残った置き場所を消し、中のリンクの先には触れない', async () => {
+    const h = harness(() => say('答え'))
+    const outside = join(mkdtempSync(join(tmpdir(), 'kurumi-outside-')), 'keep.txt')
+    writeFileSync(outside, '残す')
+    const leftover = { id: crypto.randomUUID() }
+    const { configDir } = pathsOf(h, leftover)
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const conversation = yield* ensureParent({
+            channel: 'chat',
+            agent: 'test-agent',
+            room: 'c1',
+            kind: 'dm',
+            name: '利用者',
+          })
+          yield* insertSession({ ...leftover, conversationId: conversation.id, status: 'ended' })
+          yield* createMaintenanceTurn(leftover.id, 'idle')
+        }).pipe(Effect.provide(db))
+        mkdirSync(join(configDir, 'projects'), { recursive: true })
+        writeFileSync(join(configDir, 'projects', 'a.jsonl'), '{}')
+        symlinkSync(outside, join(configDir, 'link'))
+        yield* boot(Effect.void)
+        expect(
+          (yield* allTurns.pipe(Effect.provide(db))).map((t) => [t.maintenance, t.endReason]),
+        ).toEqual([['idle', 'host_stopped']])
+      }),
+    )
+    expect(existsSync(join(configDir, '..'))).toBe(false)
+    expect(existsSync(outside)).toBe(true)
+  })
+
+  test('Agent の停止は、統合のターンもチャットに何も出さずに止める', async () => {
+    const night = nights()
+    const h = harness((n) => (n === 0 ? say('答え') : parked('hold')), {
+      maintenance: night.maintenance,
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* night.seed
+        yield* runtime.receive(inbound('話し始める'))
+        yield* eventually('first completed', turnsEnded(1))
+        yield* eventually(
+          'delivered',
+          Effect.sync(() => h.delivered.length === 1),
+        )
+        night.nextNight()
+        yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+        yield* stopAgent('test-agent')
+        yield* eventually(
+          'consolidation stopped',
+          Effect.map(maintenanceTurns, (r) => r[0]?.state === 'interrupted'),
+        )
+        expect((yield* maintenanceTurns)[0]).toMatchObject({
+          maintenance: 'memory',
+          endReason: 'stopped',
+        })
+        yield* Effect.sleep('200 millis')
+        expect((yield* allOutbound).map((o) => o.kind)).toEqual(['final'])
+      }),
+    )
+    expect(h.delivered.map((m) => m.kind)).toEqual(['final'])
+  })
+
+  test('統合のターンは利用者のターンと同じ枠を使い、利用者のターンが待つ間は始まらない', async () => {
+    const night = nights()
+    const h = harness((n) => (n === 0 ? say('答え') : n === 1 ? parked('hold') : say(`答え${n}`)), {
+      maxConcurrentTurns: 1,
+      maintenance: night.maintenance,
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* night.seed
+        yield* runtime.receive(inbound('一つ目', { room: 'r1' }))
+        yield* eventually('first completed', turnsEnded(1))
+        yield* eventually(
+          'delivered',
+          Effect.sync(() => h.delivered.length === 1),
+        )
+        // r2 の利用者のターンが枠を握る間に、統合の時間になる。
+        yield* runtime.receive(inbound('二つ目', { room: 'r2' }))
+        yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+        night.nextNight()
+        yield* Effect.sleep('300 millis')
+        expect(h.sandbox.spawns).toHaveLength(2)
+        // 枠が空く前に、r3 の利用者のターンが待つ。
+        yield* runtime.receive(inbound('三つ目', { room: 'r3' }))
+        yield* Effect.sleep('100 millis')
+        h.sandbox.gate(1).release('hold')
+        yield* eventually('consolidated', consolidated(1))
+      }),
+    )
+    expect(JSON.stringify(h.sandbox.received(2))).toContain('三つ目')
+    expect(h.sandbox.spawns[3]?.turn.workspaceDir).toBe(join(h.agentDir, 'memory-merge', 'work'))
   })
 })
 

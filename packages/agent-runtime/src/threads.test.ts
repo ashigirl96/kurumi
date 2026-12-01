@@ -215,6 +215,28 @@ describe('DM のスレッド', () => {
       ['D1', undefined],
     ])
   })
+
+  test('スレッドで話したことは、親の会話のターンの入力に入らない', async () => {
+    const h = harness((n) => say(n === 1 ? '枝の答え' : 'はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('本流の話', { room: 'D1', platformMessageId: '1.1' }))
+        yield* eventually('main', turnsEnded(1))
+        yield* runtime.receive(
+          inbound('枝の話', { room: 'D1', platformMessageId: '1.2', threadRoot: '1.1' }),
+        )
+        yield* eventually('thread', turnsEnded(2))
+        yield* runtime.receive(inbound('本流の続き', { room: 'D1', platformMessageId: '1.3' }))
+        yield* eventually('main again', turnsEnded(3))
+      }),
+    )
+    const parentInput = JSON.stringify(h.sandbox.received(2))
+    expect(parentInput).toContain('本流の続き')
+    expect(parentInput).not.toContain('枝の話')
+    expect(parentInput).not.toContain('枝の答え')
+  })
 })
 
 describe('利用許可を下げたとき', () => {

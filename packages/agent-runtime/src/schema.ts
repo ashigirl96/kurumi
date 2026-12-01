@@ -3,7 +3,6 @@ import {
   type AnySQLiteColumn,
   check,
   integer,
-  primaryKey,
   sqliteTable,
   text,
   unique,
@@ -35,7 +34,7 @@ export const accessLevels = ['user', 'everyone'] as const
 export const conversationKinds = ['dm', 'channel'] as const
 export const conversationStyles = ['timeline', 'threads'] as const
 export const threadOrigins = ['user', 'agent', 'mention'] as const
-/** 整理のターンを始めた契機。通常のターンは null */
+/** 整理のターンを始めた契機。通常のターンは null。新しく作るのは 'memory' だけで、ほかは更新の前の行に残る */
 export const maintenanceReasons = ['idle', 'reset', 'compaction', 'memory'] as const
 export type MaintenanceReason = (typeof maintenanceReasons)[number]
 
@@ -110,8 +109,6 @@ export const conversations = sqliteTable(
     createdBy: text('created_by', { enum: threadOrigins }),
     // やり直した回数。History と Session は、どのやり直しの後かをこの値で持つ。
     resets: integer().notNull().default(0),
-    // 最後に圧縮が済んだ時刻。次の整理のターンが、圧縮の後の文脈から Digest を作る。
-    compactedAt: timestamp('compacted_at'),
   },
   (t) => [
     unique().on(t.channel, t.agent, t.room, t.threadRoot),
@@ -161,29 +158,6 @@ export const inboundMessages = sqliteTable(
   ],
 )
 
-// 版は会話ごとに 1 から数え、やり直しでも戻さない。1 つの整理のターンは 1 つの Digest だけを残す。
-export const digests = sqliteTable(
-  'digests',
-  {
-    id: integer().primaryKey({ autoIncrement: true }),
-    conversationId: integer('conversation_id')
-      .$type<ConversationId>()
-      .notNull()
-      .references(() => conversations.id),
-    version: integer().notNull(),
-    headline: text().notNull(),
-    body: text().notNull(),
-    afterReset: integer('after_reset').notNull(),
-    turnId: integer('turn_id')
-      .$type<TurnId>()
-      .notNull()
-      .unique()
-      .references(() => turns.id),
-    createdAt: timestamp('created_at').notNull(),
-  },
-  (t) => [unique().on(t.conversationId, t.version)],
-)
-
 export const consolidationOutcomes = ['merged', 'conflicted', 'failed'] as const
 
 /** Agent ごとの Memory の統合の記録。'conflicted' は、重なったファイルが次の夜にやり直しになったことを表す */
@@ -204,20 +178,6 @@ export const memoryConsolidations = sqliteTable(
     endedAt: timestamp('ended_at').notNull(),
   },
   (t) => [oneOf('memory_consolidations_outcome_check', t.outcome, consolidationOutcomes)],
-)
-
-// 親の Session ごとに、スレッドの Digest をどの版まで目次で渡したか。同じ版は 2 度渡さない。
-export const digestDeliveries = sqliteTable(
-  'digest_deliveries',
-  {
-    sessionId: text('session_id').notNull(),
-    conversationId: integer('conversation_id')
-      .$type<ConversationId>()
-      .notNull()
-      .references(() => conversations.id),
-    version: integer().notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.sessionId, t.conversationId] })],
 )
 
 export const toolCalls = sqliteTable('tool_calls', {
