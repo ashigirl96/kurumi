@@ -7,7 +7,7 @@ description: Kurumi の Host Application を、利用者と同じ道筋で動か
 
 Kurumi は Slack の発言をエージェントに渡す常駐の Host である。利用者が触る面は 2 つある。
 
-- **Slack**（主）: DM、チャンネルでのメンション、`/<agent> stop|reset`。ここでは偽の Slack（`packages/slack-channel/src/testing.ts` の `fakeSlack`）を `KURUMI_SLACK_API_BASE` で Host に繋ぐ。Host から見た Slack の API の境目はここで切れているので、境目より内側（Socket Mode の受信、利用許可、ターン、送信、ゲートウェイ、コンテナ）はすべて本物が動く。
+- **Slack**（主）: DM、チャンネルでのメンション。停止とやり直しは Slack ではなく管理の CLI（`kcli conversation stop|reset`、`kcli agent stop`）で行う。ここでは偽の Slack（`packages/slack-channel/src/testing.ts` の `fakeSlack`）を `KURUMI_SLACK_API_BASE` で Host に繋ぐ。Host から見た Slack の API の境目はここで切れているので、境目より内側（Socket Mode の受信、利用許可、ターン、送信、ゲートウェイ、コンテナ）はすべて本物が動く。
 - **CLI**（`bun apps/host/src/cli.ts`、本番では `kurumi`）: Credential・Instance・Agent・利用許可の設定。
 
 機能ごとの手順は [`features/README.md`](features/README.md) にある。確かめる機能の file を読んでから動かす。
@@ -60,7 +60,6 @@ bun $S "$RUN" dm "Reply with exactly the single word pong and nothing else."
 bun $S "$RUN" wait pong --timeout 240          # 一致した投稿の JSON とタブと秒数を出す。時間切れは 1 で終わり、それまでの投稿を出す
 bun $S "$RUN" mention C1 "<文>" [--user U2]    # 本文の頭に <@UBOT1> を付けて送る
 bun $S "$RUN" say C1 "<文>"                    # メンションなしのチャンネルの発言
-bun $S "$RUN" slash stop|reset [--channel C1] [--user U2]   # /kurumi stop|reset
 bun $S "$RUN" posts [--since N]                # chat.postMessage を 1 行 1 JSON で
 bun $S "$RUN" ephemerals                       # chat.postEphemeral（利用者にだけ見える文）
 bun $S "$RUN" status                           # 接続の数と、投稿・ack の数
