@@ -80,7 +80,7 @@ Slack の作成の画面が、その Agent の設定を埋めた状態でブラ�
 
 - Socket Mode と、App Home の Messages Tab を使う。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
-- スラッシュコマンドは Agent の名前の `/<agent>` の 1 つで、`/<agent> stop` と `/<agent> new` を受ける。コマンドを打った親の会話のその Agent のターンと Session にだけ効き、その会話のスレッドには効かない。複数の app を同じワークスペースに入れても、コマンドの名前はぶつからない。
+- スラッシュコマンドは Agent の名前の `/<agent>` の 1 つで、`/<agent> stop` と `/<agent> new` を受ける。`stop` はコマンドを打った親の会話とそのすべてのスレッドの、その Agent のターンと待ちの受信を止める。`new` は親の会話の Session だけを新しくし、スレッドの Session には触れない。複数の app を同じワークスペースに入れても、コマンドの名前はぶつからない。
 - bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`commands` だけである。`*:read` の 3 つは、Agent に伝える会話と送り手の名前を引くために使う。名前を引けないと、名前の代わりに id を伝える。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
 
 1. 画面の内容を確かめて app を作り、`Install to Workspace` で導入する。

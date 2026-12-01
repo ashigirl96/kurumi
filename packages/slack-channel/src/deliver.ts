@@ -124,6 +124,12 @@ export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions
           ? new Undeliverable({ reason: error.code })
           : error,
       ),
+      // 送り直されない送信メッセージの覚えは、Host が動く間たまり続けるので捨てる。
+      Effect.tapError((error) =>
+        error instanceof Undeliverable
+          ? Effect.sync(() => postedParts.delete(message.id))
+          : Effect.void,
+      ),
     )
   }
 }
