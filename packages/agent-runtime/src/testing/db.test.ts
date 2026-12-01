@@ -330,3 +330,26 @@ describe('History から組み直す migration', () => {
     ])
   })
 })
+
+describe('Memory の統合の読み始めを History の位置に移す migration', () => {
+  test('更新の前の統合は、それを始めた時刻までの受信と送信を読んだものになる', async () => {
+    const rows = await migratedFrom(
+      '20261201170432',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO inbound_messages (id, conversation_id, platform_message_id, sender, mentioned, body, received_at) VALUES (1, 1, 'm1', 'U1', 0, '統合の前', 1000), (2, 1, 'm2', 'U1', 0, '統合の後', 3000)`
+        yield* sql`INSERT INTO outbound_messages (id, session_id, kind, body, idempotency_key, state, created_at) VALUES (1, 's1', 'final', '統合の前', 'k1', 'delivered', 1500), (2, 's1', 'final', '統合の後', 'k2', 'delivered', 3500)`
+        yield* sql`INSERT INTO memory_consolidations (agent, backup, outcome, conflicts, started_at, ended_at) VALUES ('a', 'b1', 'merged', '[]', 2000, 2500)`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        return yield* sql<{
+          last_inbound_id: number
+          last_outbound_id: number
+        }>`SELECT last_inbound_id, last_outbound_id FROM memory_consolidations`
+      }),
+      '20261201170432',
+    )
+    expect(rows).toEqual([{ last_inbound_id: 1, last_outbound_id: 1 }])
+  })
+})

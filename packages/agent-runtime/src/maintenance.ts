@@ -8,7 +8,7 @@ import {
   consolidationState,
   findMaintenanceFork,
   insertConsolidation,
-  listDigestsSince,
+  historySince,
   listMaintainable,
   maintenanceState,
 } from './maintenance-store.ts'
@@ -23,6 +23,7 @@ import {
   findSession,
   getSession,
   insertSession,
+  optionalThreadRoot,
 } from './store.ts'
 import { type AgentConfig, type TurnControl, type TurnDeps, runMaintenanceTurn } from './turn.ts'
 
@@ -36,10 +37,13 @@ export type MaintenanceConfig = {
   readonly now?: () => number
   /** Memory を統合する夜の始まりの、ホストのローカル時間の時（0〜23）。毎日この時刻を過ぎた後の最初の整理で 1 回行う。指定しなければ Memory は統合しない */
   readonly nightHour?: number
+  /** 1 回の Memory の統合に渡す発言の上限。超えた分は次の統合で読む */
+  readonly consolidationLimit?: number
 }
 
 const defaultMaintenanceIdle: Duration.Input = '30 minutes'
 const defaultMaintenanceTimeout: Duration.Input = '5 minutes'
+const defaultConsolidationLimit = 500
 
 /** `now` 以前で最も新しい、ローカル時間の `hour` 時 */
 const lastNightStart = (now: number, hour: number) => {
@@ -165,8 +169,12 @@ export const makeMaintenance = (deps: {
 
   const runConsolidation = (agentName: string, agent: AgentConfig) =>
     Effect.gen(function* () {
-      const { lastMerged } = yield* consolidationState(agentName)
-      const sources = yield* listDigestsSince(agentName, lastMerged)
+      const { from } = yield* consolidationState(agentName)
+      const { sources, position } = yield* historySince(
+        agentName,
+        from,
+        config?.consolidationLimit ?? defaultConsolidationLimit,
+      )
       const sessionOwner = sources.at(-1)?.conversation
       if (!sessionOwner) return
       const startedAt = new Date(maintenanceNow())
@@ -190,11 +198,10 @@ export const makeMaintenance = (deps: {
             control,
             {
               workspaceDir,
-              digests: sources.map(({ digest, conversation }) => ({
+              sources: sources.map(({ conversation, messages }) => ({
                 conversation: conversation.name ?? conversation.room,
-                headline: digest.headline,
-                body: digest.body,
-                at: digest.createdAt,
+                thread: optionalThreadRoot(conversation.threadRoot),
+                messages,
               })),
             },
           ).pipe(
@@ -215,6 +222,8 @@ export const makeMaintenance = (deps: {
         outcome:
           merged === undefined ? 'failed' : merged.conflicts.length === 0 ? 'merged' : 'conflicted',
         conflicts: JSON.stringify(merged?.conflicts ?? []),
+        lastInboundId: position.inbound,
+        lastOutboundId: position.outbound,
         startedAt,
         endedAt: new Date(maintenanceNow()),
       })
