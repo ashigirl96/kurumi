@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { accessWatch } from './access-watch.ts'
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
-import { type Access, findParent, insertSession, setAccess, setStyle } from './store.ts'
+import { type Access, findParent, insertSession, setAccess } from './store.ts'
 import {
   type Harness,
   allConversations,
@@ -23,7 +23,6 @@ import {
   run,
   say,
   seedInbound,
-  turnEnded,
   turnsEnded,
 } from './testing/harness.ts'
 
@@ -95,15 +94,6 @@ const cases: readonly Case[] = [
 
 const keyOf = (room: string) => ({ channel: 'chat', agent: 'test-agent', room })
 
-const command = (body: string, room: string, fromUser: boolean) =>
-  inbound(body, {
-    room,
-    conversationKind: 'channel',
-    mentioned: true,
-    fromUser,
-    sender: fromUser ? 'user' : 'someone',
-  })
-
 const fromChannel = (body: string, overrides: Partial<InboundInput>) =>
   inbound(body, {
     room: 'C1',
@@ -143,26 +133,6 @@ describe('利用許可と応答の規則', () => {
     )
     expect(outcomes).toEqual(Object.fromEntries(cases.map((c) => [c.name, c.outcome])))
     expect(h.delivered.map((m) => m.room).toSorted()).toEqual(runs.toSorted())
-  })
-
-  test('/stop と /reset は、全員の会話でも利用者だけが使え、未許可の会話でも利用者は使える', async () => {
-    const h = harness(() => parked())
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        yield* setAccess(keyOf('open'), 'everyone')
-        yield* setStyle(keyOf('open'), 'timeline')
-        yield* runtime.receive(command('作業', 'open', false))
-        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
-        expect(yield* runtime.receive(command('/stop', 'open', false))).toBe('ignored')
-        expect(yield* runtime.receive(command('/reset', 'open', false))).toBe('ignored')
-        expect(yield* runtime.receive(command('/stop', 'open', true))).toBe('stop')
-        yield* eventually('interrupted', turnEnded('interrupted'))
-        expect(yield* runtime.receive(command('/reset', 'closed', true))).toBe('new-session')
-        expect((yield* allSessions).map((s) => s.room)).toEqual(['open'])
-      }),
-    )
   })
 })
 

@@ -213,3 +213,29 @@ export const sessions = sqliteTable(
       .where(sql`${t.status} = 'active'`),
   ],
 )
+
+export const controlKinds = ['stop', 'reset'] as const
+
+/** Host の外（管理の CLI）が書き、Host が読んで実行する。`conversationId` が null なら Agent のすべての会話が対象 */
+export const controlRequests = sqliteTable(
+  'control_requests',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    kind: text({ enum: controlKinds }).notNull(),
+    agent: text().notNull(),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .references(() => conversations.id),
+    // やり直しで終える Session。2 度処理しても、終わった Session には何も起きない。
+    sessionId: text('session_id'),
+    requestedAt: timestamp('requested_at').notNull(),
+    handledAt: timestamp('handled_at'),
+  },
+  (t) => [
+    oneOf('control_requests_kind_check', t.kind, controlKinds),
+    check(
+      'control_requests_shape_check',
+      sql`${t.kind} = 'stop' or (${t.conversationId} is not null and ${t.sessionId} is not null)`,
+    ),
+  ],
+)

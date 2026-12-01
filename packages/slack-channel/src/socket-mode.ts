@@ -2,7 +2,6 @@ import {
   type EarlierMessage,
   type InboundInput,
   type ReceiveOutcome,
-  commandNames,
 } from '@kurumi/agent-runtime/runtime'
 import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
@@ -55,16 +54,6 @@ const MessagePayload = z.object({
   }),
 })
 
-const SlashPayload = z.object({
-  command: z.string(),
-  text: z.string().optional(),
-  user_id: z.string(),
-  user_name: z.string().optional(),
-  channel_id: z.string(),
-  channel_name: z.string().optional(),
-  trigger_id: z.string(),
-})
-
 type Handled =
   | { readonly kind: 'ignore'; readonly reason: string }
   | { readonly kind: 'receive'; readonly input: InboundInput }
@@ -72,11 +61,6 @@ type Handled =
 const ignore = (reason: string): Handled => ({ kind: 'ignore', reason })
 
 const sentenceSubtypes = new Set(['file_share', 'thread_broadcast'])
-
-const outcomeReplies: Partial<Record<ReceiveOutcome, string>> = {
-  stop: '停止を受け付けました。',
-  'new-session': '新しい会話を始めます。',
-}
 
 const unescapeEntities = (text: string) =>
   text.replace(/&(lt|gt|amp);/g, (_, name: string) => ({ lt: '<', gt: '>', amp: '&' })[name] ?? '')
@@ -110,35 +94,6 @@ export const toInbound = (
   { userId, agent, botUserId }: Pick<SocketModeOptions, 'userId' | 'agent' | 'botUserId'>,
   now = new Date(),
 ): Handled => {
-  if (envelope.type === 'slash_commands') {
-    const slash = SlashPayload.safeParse(envelope.payload)
-    const command = slash.data?.text?.trim() ?? ''
-    if (
-      !slash.success ||
-      slash.data.command !== `/${agent}` ||
-      !commandNames.some((name) => name === command)
-    )
-      return ignore('unsupported command')
-    const { user_id, user_name, channel_id, channel_name } = slash.data
-    return {
-      kind: 'receive',
-      input: {
-        channel: slackChannelName,
-        room: channel_id,
-        agent,
-        platformMessageId: slash.data.trigger_id,
-        sender: user_id,
-        senderName: user_name ?? user_id,
-        fromUser: user_id === userId,
-        conversationKind: channel_name === 'directmessage' ? 'dm' : 'channel',
-        conversationName: channel_name ?? channel_id,
-        // Agent の名前のコマンドは、その Agent への呼びかけ。
-        mentioned: true,
-        body: `/${command}`,
-        receivedAt: now,
-      },
-    }
-  }
   const parsed = MessagePayload.safeParse(envelope.payload)
   if (!parsed.success || parsed.data.event.type !== 'message') return ignore('unsupported event')
   const { subtype, bot_id, user, text, channel, channel_type, ts, thread_ts } = parsed.data.event
@@ -284,8 +239,7 @@ export const connectSocketMode = (
         ack()
         return
       }
-      const named =
-        envelope.type === 'slash_commands' ? handled.input : yield* withNames(handled.input)
+      const named = yield* withNames(handled.input)
       // 加わるかは runtime が決めるので、読み込みは、呼ばれたときにだけ走る形で渡す。
       const input =
         named.threadRoot !== undefined && named.mentioned && named.conversationKind === 'channel'
@@ -296,12 +250,7 @@ export const connectSocketMode = (
         options.log({ event: 'receive-failed', detail: String(outcome.cause) })
         return
       }
-      const text = outcomeReplies[outcome.value]
-      ack(
-        envelope.type === 'slash_commands' && text
-          ? { response_type: 'ephemeral', text }
-          : undefined,
-      )
+      ack()
     })
 
   const openUrl = callSlack(apiBase, 'apps.connections.open', options.appToken, {}).pipe(
@@ -326,8 +275,7 @@ export const connectSocketMode = (
         else if (type === 'disconnect') {
           reason = 'disconnect'
           ws.close()
-        } else if (type === 'events_api' || type === 'slash_commands')
-          Effect.runFork(handle(ws, envelope.data))
+        } else if (type === 'events_api') Effect.runFork(handle(ws, envelope.data))
       })
       ws.addEventListener('close', () => resume(Effect.succeed(reason)))
       ws.addEventListener('error', () => ws.close())

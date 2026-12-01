@@ -1,4 +1,4 @@
-export const slackManifest = (agent: string, appName: string) => ({
+export const slackManifest = (appName: string) => ({
   display_information: { name: appName },
   features: {
     app_home: {
@@ -7,15 +7,6 @@ export const slackManifest = (agent: string, appName: string) => ({
       messages_tab_read_only_enabled: false,
     },
     bot_user: { display_name: appName, always_online: false },
-    // 複数の Agent の app を同じワークスペースに入れても、コマンドの名前がぶつからない。
-    slash_commands: [
-      {
-        command: `/${agent}`,
-        description: 'stop: stop the running turn / reset: start a new session',
-        usage_hint: 'stop | reset',
-        should_escape: false,
-      },
-    ],
   },
   oauth_config: {
     // channels:join と channels:manage は与えず、bot が自分からチャンネルに入れないようにする。
@@ -29,7 +20,6 @@ export const slackManifest = (agent: string, appName: string) => ({
         'channels:read',
         'groups:read',
         'users:read',
-        'commands',
       ],
     },
   },
@@ -44,5 +34,5 @@ export const slackManifest = (agent: string, appName: string) => ({
   },
 })
 
-export const createAppUrl = (agent: string, appName: string) =>
-  `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(slackManifest(agent, appName)))}`
+export const createAppUrl = (appName: string) =>
+  `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(slackManifest(appName)))}`

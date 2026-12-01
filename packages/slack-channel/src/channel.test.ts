@@ -96,21 +96,6 @@ const pick = (r: InboundInput) => ({
   mentioned: r.mentioned,
 })
 
-const slash = (id: string, name: string, text: string, user = me) => ({
-  type: 'slash_commands',
-  envelope_id: id,
-  accepts_response_payload: true,
-  payload: {
-    command: name,
-    text,
-    user_id: user,
-    user_name: user === me ? '持ち主' : 'Alice',
-    channel_id: dm,
-    channel_name: 'directmessage',
-    trigger_id: `t-${id}`,
-  },
-})
-
 describe('Socket Mode の受信', () => {
   test('設定した利用者のメッセージが、接続の Agent の受信として receive に届き、成功の後に ack される', async () => {
     const { slack, received } = await start()
@@ -234,30 +219,6 @@ describe('Socket Mode の受信', () => {
     await until(() => slack.acks.length === 1)
     expect(slack.acks[0]).toEqual({ envelope_id: 'e2' })
     expect(received.map((r) => r.platformMessageId)).toEqual(['9.9'])
-  })
-
-  test('Agent の名前のコマンドの stop と reset が /stop と /reset の受信になり、利用者だけに見える返事を ack に付ける', async () => {
-    const { slack, received } = await start('stop')
-    slack.send(slash('c1', '/personal', 'stop'))
-    slack.send(slash('c2', '/personal', ' reset '))
-    // 利用者かどうかは Runtime が見るので、ほかの人のコマンドも受信になる。
-    slack.send(slash('c3', '/personal', 'stop', 'UOTHER'))
-    slack.send(slash('c4', '/work', 'stop'))
-    slack.send(slash('c5', '/stop', ''))
-    slack.send(slash('c6', '/personal', 'restart'))
-    await until(() => slack.acks.length === 6)
-    expect(
-      received.map((r) => [r.body, r.platformMessageId, r.senderName, r.fromUser, r.mentioned]),
-    ).toEqual([
-      ['/stop', 't-c1', '持ち主', true, true],
-      ['/reset', 't-c2', '持ち主', true, true],
-      ['/stop', 't-c3', 'Alice', false, true],
-    ])
-    expect(received.map((r) => [r.room, r.conversationKind, r.agent])).toEqual(
-      Array.from({ length: 3 }, () => [dm, 'dm', 'personal']),
-    )
-    expect(slack.acks[0]?.payload?.response_type).toBe('ephemeral')
-    expect(slack.acks.slice(3).map((a) => a.payload)).toEqual([undefined, undefined, undefined])
   })
 
   test('非公開チャンネルのメッセージも受信になる', async () => {

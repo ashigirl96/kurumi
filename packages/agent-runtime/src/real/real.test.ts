@@ -31,6 +31,7 @@ import {
   inbound as fakeInbound,
   pathsOf,
   run,
+  stopConversation,
 } from '../testing/harness.ts'
 import { type RealStack, realAgent, startRealStack } from './stack.ts'
 import {
@@ -419,7 +420,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
             Effect.map(allInbound, (rows) => rows[1]?.turnId != null),
           )
           yield* Effect.sleep('500 millis')
-          yield* receive(inbound('/stop'))
+          yield* stopConversation({ agent: realAgent })
           yield* until('the turn stopped', turnState(0, 'interrupted'))
 
           const cancelled = h.lines.filter((l) => l.state === 'cancelled')
@@ -431,7 +432,6 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           expect((yield* allInbound).map((r) => [r.body.slice(0, 5), r.outcome])).toEqual([
             ['Run e', 'interrupted'],
             ['Side ', 'interrupted'],
-            ['/stop', 'answered'],
           ])
           expect((yield* allTurns)[0]?.endReason).toBe('stopped')
         }),
@@ -858,7 +858,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           yield* until('the first turn', turnState(0, 'completed'))
           yield* receive(inbound('Run exactly one Bash command: `sleep 60`. Then reply DONE.'))
           yield* until('the tool call', toolCalled)
-          yield* receive(inbound('/stop'))
+          yield* stopConversation({ agent: realAgent })
           yield* until('the second turn stopped', turnState(1, 'interrupted'))
           expect(yield* Effect.promise(agentContainers)).toEqual([])
 
