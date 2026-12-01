@@ -9,6 +9,7 @@ import {
   type Policy,
   type ToolDecision,
 } from './gate.ts'
+import { makeKeyedLock } from './keyed-lock.ts'
 import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
@@ -217,6 +218,8 @@ const makeRuntime = (config: RuntimeConfig) =>
       return created
     }
 
+    const threadLock = makeKeyedLock()
+
     const approvals = new Map<string, Deferred.Deferred<ApprovalDecision>>()
 
     const turnDeps = {
@@ -354,7 +357,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         return 'stop' as const
       })
 
-    const receive = (message: InboundInput) =>
+    const receiveOnce = (message: InboundInput) =>
       Effect.gen(function* () {
         // 利用許可と型は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
         const known = yield* findParent(message)
@@ -449,6 +452,15 @@ const makeRuntime = (config: RuntimeConfig) =>
         if (!pushed) yield* kick(session)
         return stored ? ('stored' as const) : ('duplicate' as const)
       }).pipe(Effect.provideService(AgentRuntimeDb, db))
+
+    // 加わっていないスレッドで、行を書く前に着いたメンションの無い発言は捨てられるので、同じスレッドの受信は 1 本ずつ流す。
+    const receive = (message: InboundInput) =>
+      message.threadRoot === undefined
+        ? receiveOnce(message)
+        : threadLock.withLock(
+            JSON.stringify([message.channel, message.agent, message.room, message.threadRoot]),
+            receiveOnce(message),
+          )
 
     const answerApproval = (id: string, decision: ApprovalDecision) => {
       const answer = approvals.get(id)

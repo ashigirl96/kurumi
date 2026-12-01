@@ -488,6 +488,56 @@ describe('スレッドに加わる前の発言', () => {
     expect(prompts(h)[0]!.map((p) => p.humans)).toEqual([2, 2, 2])
   })
 
+  test('加わる途中に届いたメンションの無い発言は、加わったスレッドの発言として届き、捨てられない', async () => {
+    const h = harness(() => say('はい'))
+    const slow = {
+      earlierInThread: Effect.sleep('300 millis').pipe(
+        Effect.as([earlierMessage('1.1', 'U2', '根の発言')]),
+      ),
+    }
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* open('user', 'threads')
+        const [joining, following] = yield* Effect.all(
+          [
+            runtime.receive(
+              asked('見て', { ...slow, platformMessageId: '1.2', threadRoot: '1.1' }),
+            ),
+            Effect.sleep('50 millis').pipe(
+              Effect.andThen(
+                runtime.receive(
+                  said('このログです', { platformMessageId: '1.3', threadRoot: '1.1' }),
+                ),
+              ),
+            ),
+          ],
+          { concurrency: 'unbounded' },
+        )
+        expect([joining, following]).toEqual(['stored', 'stored'])
+        yield* eventually(
+          'all answered',
+          Effect.map(
+            allInbound,
+            (rows) => rows.length === 3 && rows.every((m) => m.outcome === 'answered'),
+          ),
+        )
+        expect((yield* allInbound).map((m) => [m.platformMessageId, m.wakes, m.outcome])).toEqual([
+          ['1.1', false, 'answered'],
+          ['1.2', true, 'answered'],
+          ['1.3', true, 'answered'],
+        ])
+        expect(new Set((yield* allInbound).map((m) => m.conversationId)).size).toBe(1)
+      }),
+    )
+    expect(
+      received(h)
+        .flat()
+        .map(([body]) => body),
+    ).toEqual(['根の発言', '<@UBOT> 見て', 'このログです'])
+  })
+
   test('読むのは、threads 型のスレッドに初めて加わるときの 1 回だけである', async () => {
     const h = harness(() => say('はい'))
     const early = reading(earlierMessage('1.1', 'U2', '根の発言'))
