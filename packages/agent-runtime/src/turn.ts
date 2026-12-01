@@ -156,6 +156,15 @@ const step = (p: TurnProgress, e: TurnEvent): TurnProgress => {
 
 const settled = (state: CommandState) => state === 'completed' || state === 'cancelled'
 
+// Host の読みが遅れると小さくなるが、その誤りは返事を送る側に倒れる。
+const readByModel = (promptUuid: string, p: TurnProgress): ReadonlySet<string> =>
+  new Set([
+    promptUuid,
+    ...[...p.pushed].flatMap(([uuid, state]) =>
+      state === 'started' || state === 'completed' ? [uuid] : [],
+    ),
+  ])
+
 // 押し込んだ受信は同じ query の中で別の CLI ターンとして答えられるので、最初の result では閉じない。
 export const advance = (p: TurnProgress, e: TurnEvent): TurnProgress => {
   const next = step(p, e)
@@ -483,8 +492,8 @@ const executeTurn = (
       )
 
     const inboundOfPush = new Map<string, InboundMessageId>()
-    // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。
-    let skipMarked = false
+    // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。立てた時点でモデルが読んだ入力を持つ。
+    let readAtSkip: ReadonlySet<string> | null = null
     const skippedCommands = new Set<string>()
     control.accept = (row) =>
       Effect.gen(function* () {
@@ -568,10 +577,13 @@ const executeTurn = (
               ? ({ _tag: 'Interrupted', reason: 'resume_unreadable' } satisfies TurnEnd)
               : ({ _tag: 'Failed', terminalReason: m.terminal_reason ?? null } satisfies TurnEnd)
           }
-          const skipped = skipMarked
-          skipMarked = false
+          const read = readAtSkip
+          readAtSkip = null
+          const consumed = m.user_message_uuids
           // 見送った後のモデルはほぼ必ず理由の文を書くので、見送ったやり取りの最後の文は送らない。
-          if (skipped) m.user_message_uuids?.forEach((uuid) => skippedCommands.add(uuid))
+          // ただし見送りを決めた後に割り込んだ受信が入っていたら、その答えの文でもあるので送る。
+          if (read !== null && consumed?.every((uuid) => read.has(uuid)))
+            consumed.forEach((uuid) => skippedCommands.add(uuid))
           // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
           else if (m.result !== undefined && m.result !== '') {
             yield* insertOutbound({
@@ -638,7 +650,8 @@ const executeTurn = (
                     turnId,
                     notifyOutbound: deps.notifyOutbound,
                     run,
-                    markSkip: () => void (skipMarked = true),
+                    markSkip: () =>
+                      void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
                   }),
                 },
                 ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),

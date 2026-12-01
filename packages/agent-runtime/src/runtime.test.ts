@@ -1980,6 +1980,45 @@ describe('Runtime', () => {
         }),
       )
     })
+
+    test('見送りを決めた後に割り込んだ受信があるやり取りは、最後の文を送り、受信は answered になる', async () => {
+      const h = pushedAfterHold(
+        [skip(), { kind: 'fold' }, { kind: 'say', text: '割り込みへの答え' }],
+        [],
+      )
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* atHold(h)
+          yield* runtime.receive(inbound('やっぱりこれも調べて'))
+          h.sandbox.gate(0).release('hold')
+          yield* eventually('turn completed', turnsEnded(1))
+          yield* deliveredRows(1)
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered', 'answered'])
+        }),
+      )
+      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['final', '割り込みへの答え']])
+    })
+
+    test('見送りを決める前に読み終えた押し込みだけが同じやり取りにあるなら、今のとおり全部が skipped になる', async () => {
+      const h = pushedAfterHold([{ kind: 'fold' }, skip(), reasoning], [])
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* atHold(h)
+          yield* runtime.receive(inbound('以上です'))
+          h.sandbox.gate(0).release('hold')
+          yield* settled
+          expect(yield* allOutbound).toEqual([])
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['skipped', 'skipped'])
+        }),
+      )
+      expect(h.delivered).toEqual([])
+    })
   })
 
   describe('Credential Gateway の取り消し', () => {
