@@ -28,7 +28,7 @@ import {
   insertOutbound,
   insertSession,
   interruptDisallowedInbound,
-  interruptUnassignedInbound,
+  interruptUnassignedInboundUnder,
   listAccess,
   listUnassignedInbound,
   replaceSession,
@@ -295,13 +295,11 @@ const makeRuntime = (config: RuntimeConfig) =>
         return 'new-session' as const
       })
 
-    const stop = (conversation: ConversationRow) =>
+    // threads 型ではターンがすべてスレッドで動き、スレッドの中ではスラッシュコマンドを打てないので、親で打った停止はスレッドにも効かせる。
+    const stop = (parent: ConversationRow) =>
       Effect.gen(function* () {
-        const session = yield* findSession(conversation.id)
-        if (session) {
-          yield* stopTurnOf(conversation.id)
-          yield* interruptUnassignedInbound(conversation.id)
-        }
+        yield* stopTurnsUnder(parent.id)
+        yield* interruptUnassignedInboundUnder(parent.id)
         return 'stop' as const
       })
 

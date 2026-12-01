@@ -276,7 +276,7 @@ const command = (body: string) =>
   inbound(body, { room: 'C1', conversationKind: 'channel', mentioned: true })
 
 describe('スラッシュコマンド', () => {
-  test('/stop と /reset の対象は、コマンドを打った親の会話で、そのスレッドの Session とターンには触れない', async () => {
+  test('/stop は親の会話とそのスレッドのターンと待ちの受信を止める', async () => {
     const h = harness(() => parked())
     await run(
       h,
@@ -287,6 +287,24 @@ describe('スラッシュコマンド', () => {
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
 
         expect(yield* runtime.receive(command('/stop'))).toBe('stop')
+        yield* eventually(
+          'turn stopped',
+          Effect.map(allTurns, (rows) => rows.map((t) => t.state).join() === 'interrupted'),
+        )
+      }),
+    )
+  })
+
+  test('/reset は親の会話の Session だけを替え、スレッドの Session とターンには触れない', async () => {
+    const h = harness(() => parked())
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        yield* runtime.receive(mention('スレッドで作業して', { platformMessageId: '1.1' }))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+
         expect(yield* runtime.receive(command('/reset'))).toBe('new-session')
         yield* Effect.sleep('300 millis')
         expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])

@@ -252,7 +252,8 @@ export const assignInboundToRunningTurn = (inboundId: InboundMessageId, turnId: 
     return assigned.length === 1
   })
 
-export const interruptUnassignedInbound = (conversationId: ConversationId) =>
+/** 親の会話と、そのすべてのスレッドの待ちの受信を取り消す */
+export const interruptUnassignedInboundUnder = (parentId: ConversationId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
@@ -260,7 +261,13 @@ export const interruptUnassignedInbound = (conversationId: ConversationId) =>
       .set({ outcome: 'interrupted' })
       .where(
         and(
-          eq(inboundMessages.conversationId, conversationId),
+          inArray(
+            inboundMessages.conversationId,
+            db
+              .select({ id: conversations.id })
+              .from(conversations)
+              .where(or(eq(conversations.id, parentId), eq(conversations.parentId, parentId))),
+          ),
           isNull(inboundMessages.turnId),
           isNull(inboundMessages.outcome),
         ),
