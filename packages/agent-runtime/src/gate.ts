@@ -1,6 +1,6 @@
 import { Deferred, Duration, Effect } from 'effect'
 
-import type { TurnId } from './schema.ts'
+import type { ConversationId, TurnId } from './schema.ts'
 import { type AgentRuntimeDb, recordToolCall } from './store.ts'
 
 export type ToolDecision = 'allow' | 'deny' | 'ask'
@@ -12,7 +12,8 @@ export type ApprovalDecision = 'allow' | 'deny'
 export type ApprovalRequest = {
   readonly id: string
   readonly channel: string
-  readonly conversation: string
+  readonly conversationId: ConversationId
+  readonly room: string
   readonly sessionId: string
   readonly turnId: TurnId
   readonly toolName: string
@@ -45,7 +46,8 @@ export type GateDeps = {
 
 export type GateTurn = {
   readonly channel: string
-  readonly conversation: string
+  readonly conversationId: ConversationId
+  readonly room: string
   readonly sessionId: string
   readonly turnId: TurnId
   readonly ended: Effect.Effect<unknown>
@@ -73,7 +75,8 @@ export const makeGate = (deps: GateDeps, turn: GateTurn) => {
       const notify = deps.onApprovalRequest({
         id,
         channel: turn.channel,
-        conversation: turn.conversation,
+        conversationId: turn.conversationId,
+        room: turn.room,
         sessionId: turn.sessionId,
         turnId: turn.turnId,
         toolName: call.toolName,

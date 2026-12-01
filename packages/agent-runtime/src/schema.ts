@@ -3,7 +3,6 @@ import {
   type AnySQLiteColumn,
   check,
   integer,
-  primaryKey,
   sqliteTable,
   text,
   unique,
@@ -15,6 +14,8 @@ export type TurnId = number & Brand.Brand<'TurnId'>
 export const TurnId = Brand.nominal<TurnId>()
 export type InboundMessageId = number & Brand.Brand<'InboundMessageId'>
 export const InboundMessageId = Brand.nominal<InboundMessageId>()
+export type ConversationId = number & Brand.Brand<'ConversationId'>
+export const ConversationId = Brand.nominal<ConversationId>()
 
 export const turnStates = [
   'queued',
@@ -28,9 +29,11 @@ export const inboundOutcomes = ['answered', 'interrupted', 'failed'] as const
 export const outboundKinds = ['final', 'progress', 'notice'] as const
 export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as const
 export const sessionStatuses = ['active', 'lost', 'ended'] as const
-/** 行の無い組は未許可 */
+/** 親の会話の `access` 列が null なら未許可 */
 export const accessLevels = ['user', 'everyone'] as const
 export const conversationKinds = ['dm', 'channel'] as const
+export const conversationStyles = ['timeline', 'threads'] as const
+export const threadOrigins = ['user', 'agent', 'mention'] as const
 
 export type TurnState = (typeof turnStates)[number]
 export const unfinishedTurnStates = [
@@ -60,20 +63,56 @@ export const turns = sqliteTable(
   (t) => [oneOf('turns_state_check', t.state, turnStates)],
 )
 
+export const conversations = sqliteTable(
+  'conversations',
+  {
+    id: integer().$type<ConversationId>().primaryKey({ autoIncrement: true }),
+    channel: text().notNull(),
+    agent: text().notNull(),
+    room: text().notNull(),
+    // 親の会話は ''。NULL だと一意制約が効かない。
+    threadRoot: text('thread_root').notNull(),
+    parentId: integer('parent_id')
+      .$type<ConversationId>()
+      .references((): AnySQLiteColumn => conversations.id),
+    kind: text({ enum: conversationKinds }).notNull(),
+    name: text(),
+    style: text({ enum: conversationStyles }),
+    access: text({ enum: accessLevels }),
+    joined: integer({ mode: 'boolean' }).notNull().default(false),
+    createdBy: text('created_by', { enum: threadOrigins }),
+  },
+  (t) => [
+    unique().on(t.channel, t.agent, t.room, t.threadRoot),
+    oneOf('conversations_kind_check', t.kind, conversationKinds),
+    oneOf('conversations_style_check', t.style, conversationStyles),
+    oneOf('conversations_access_check', t.access, accessLevels),
+    oneOf('conversations_created_by_check', t.createdBy, threadOrigins),
+    // 型と利用許可は親の会話にだけ、作った者と親への参照はスレッドにだけ入る。
+    check(
+      'conversations_shape_check',
+      sql`(${t.threadRoot} = '' and ${t.parentId} is null and ${t.style} is not null and ${t.createdBy} is null) or (${t.threadRoot} <> '' and ${t.parentId} is not null and ${t.style} is null and ${t.access} is null and ${t.createdBy} is not null)`,
+    ),
+    check(
+      'conversations_dm_check',
+      sql`${t.kind} <> 'dm' or ${t.threadRoot} <> '' or (${t.style} = 'timeline' and ${t.access} = 'user')`,
+    ),
+  ],
+)
+
 export const inboundMessages = sqliteTable(
   'inbound_messages',
   {
     id: integer().$type<InboundMessageId>().primaryKey({ autoIncrement: true }),
-    channel: text().notNull(),
-    conversation: text().notNull(),
-    agent: text().notNull(),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .notNull()
+      .references(() => conversations.id),
     platformMessageId: text('platform_message_id').notNull(),
     sender: text().notNull(),
-    // 既存の行には次の 4 つの値が無く、それらはどれも利用者の受信である。
     senderName: text('sender_name'),
     fromUser: integer('from_user', { mode: 'boolean' }).notNull().default(true),
-    conversationKind: text('conversation_kind', { enum: conversationKinds }),
-    conversationName: text('conversation_name'),
+    mentioned: integer({ mode: 'boolean' }).notNull(),
     body: text().notNull(),
     receivedAt: timestamp('received_at').notNull(),
     turnId: integer('turn_id')
@@ -83,23 +122,8 @@ export const inboundMessages = sqliteTable(
     outcome: text({ enum: inboundOutcomes }),
   },
   (t) => [
-    unique().on(t.channel, t.agent, t.platformMessageId),
+    unique().on(t.conversationId, t.platformMessageId),
     oneOf('inbound_messages_outcome_check', t.outcome, inboundOutcomes),
-    oneOf('inbound_messages_conversation_kind_check', t.conversationKind, conversationKinds),
-  ],
-)
-
-export const access = sqliteTable(
-  'access',
-  {
-    channel: text().notNull(),
-    conversation: text().notNull(),
-    agent: text().notNull(),
-    level: text({ enum: accessLevels }).notNull(),
-  },
-  (t) => [
-    primaryKey({ columns: [t.channel, t.conversation, t.agent] }),
-    oneOf('access_level_check', t.level, accessLevels),
   ],
 )
 
@@ -135,16 +159,17 @@ export const sessions = sqliteTable(
   'sessions',
   {
     id: text().primaryKey(),
-    channel: text().notNull(),
-    conversation: text().notNull(),
-    agent: text().notNull(),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .notNull()
+      .references(() => conversations.id),
     claudeSessionId: text('claude_session_id'),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [
     oneOf('sessions_status_check', t.status, sessionStatuses),
-    uniqueIndex('sessions_active_channel_conversation_agent')
-      .on(t.channel, t.conversation, t.agent)
+    uniqueIndex('sessions_active_conversation')
+      .on(t.conversationId)
       .where(sql`${t.status} = 'active'`),
   ],
 )

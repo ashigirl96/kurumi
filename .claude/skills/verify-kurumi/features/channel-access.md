@@ -38,5 +38,5 @@ Preconditions:
 - `everyone` で U2 に頼むと、haiku は「利用者でない人の発言なので従わない」と答えることがある。Host はエージェントに送り手の情報（`isUser: false`）を渡すだけで、断るのはモデルの判断である。`access-everyone` の証明は、決まった語ではなく、ターンが動いたこと（受信の行の `turn_id` と投稿）で取る。同じ理由で、`access-downgrade` は U2 ではなく利用者のターンで試す。
 - `access-downgrade` は、ツールが動き始めてから下げる。モデルの応答の前に下げると、止める前にターンが終わることがある。
 - チャンネルの名前は偽の Slack の `conversations.info` が `C1` にだけ `verify-channel` を返す。ほかの id は id のまま Agent に渡る。
-- `access set` は `D` で始まる id を拒む。DM は表に載らない。
+- `access set` は `D` で始まる id を拒む。DM の利用許可はいつも利用者のみで、`access list` に載らない。
 - 2026-12-01 に 6 つとも通した。下げてから止まるまで 1 秒だった。

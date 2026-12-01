@@ -428,9 +428,15 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       'xoxb-work D-WORK 返事',
     ])
     const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
-    expect(db.query('select agent, conversation from sessions order by agent').all()).toEqual([
-      { agent: 'kurumi', conversation: 'D-PERSONAL' },
-      { agent: 'work', conversation: 'D-WORK' },
+    expect(
+      db
+        .query(
+          'select c.agent, c.room from sessions s join conversations c on c.id = s.conversation_id order by c.agent',
+        )
+        .all(),
+    ).toEqual([
+      { agent: 'kurumi', room: 'D-PERSONAL' },
+      { agent: 'work', room: 'D-WORK' },
     ])
     db.close()
     host.kill()

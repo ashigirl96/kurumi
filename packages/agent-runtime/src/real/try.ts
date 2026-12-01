@@ -116,7 +116,7 @@ const program = Effect.gen(function* () {
       }
       yield* runtime.receive({
         channel,
-        conversation: 'terminal',
+        room: 'terminal',
         agent: realAgent,
         platformMessageId: crypto.randomUUID(),
         sender: 'terminal-user',

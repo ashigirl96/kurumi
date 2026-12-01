@@ -6,7 +6,7 @@ import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } 
 export type OutboundToDeliver = {
   readonly id: number
   readonly channel: string
-  readonly conversation: string
+  readonly room: string
   readonly agent: string
   readonly sessionId: string
   readonly turnId: TurnId | null

@@ -5,13 +5,12 @@ import {
   AgentRuntimeDb,
   createTurn,
   recordToolCall,
-  saveInbound,
   transitionTurn,
 } from '@kurumi/agent-runtime/store'
 import { Effect } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-import { advance, inMemory, inboundIdOf, message, newTurn, turnState } from './test-support.ts'
+import { advance, inMemory, inboundIdOf, newTurn, savedInbound, turnState } from './test-support.ts'
 
 const call = (turnId: TurnId, toolUseId = 'tu1') => ({
   toolUseId,
@@ -24,8 +23,8 @@ describe('saveInbound', () => {
   test('storing the same message twice keeps one record and reports the second as not new', async () => {
     const result = await inMemory(
       Effect.gen(function* () {
-        const first = yield* saveInbound(message('m1'))
-        const second = yield* saveInbound(message('m1'))
+        const first = yield* savedInbound('m1')
+        const second = yield* savedInbound('m1')
         const db = yield* AgentRuntimeDb
         return { first, second, rows: (yield* db.select().from(inboundMessages)).length }
       }),
@@ -35,7 +34,7 @@ describe('saveInbound', () => {
 
   test('the same platform message id on another channel is a new message', async () => {
     const result = await inMemory(
-      Effect.all([saveInbound(message('m1', 'slack')), saveInbound(message('m1', 'discord'))]),
+      Effect.all([savedInbound('m1', 'slack'), savedInbound('m1', 'discord')]),
     )
     expect(result).toEqual([true, true])
   })
@@ -58,7 +57,7 @@ describe('createTurn', () => {
     const result = await inMemory(
       Effect.gen(function* () {
         const first = yield* newTurn('a')
-        yield* saveInbound(message('b'))
+        yield* savedInbound('b')
         const [a, b] = yield* Effect.all([inboundIdOf('a'), inboundIdOf('b')])
         const failure = yield* Effect.flip(createTurn({ sessionId: 's2', inboundIds: [a, b] }))
         const db = yield* AgentRuntimeDb

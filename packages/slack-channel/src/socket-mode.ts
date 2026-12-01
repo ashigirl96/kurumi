@@ -104,7 +104,7 @@ export const toInbound = (
       kind: 'receive',
       input: {
         channel: slackChannelName,
-        conversation: channel_id,
+        room: channel_id,
         agent,
         platformMessageId: slash.data.trigger_id,
         sender: user_id,
@@ -129,7 +129,7 @@ export const toInbound = (
     kind: 'receive',
     input: {
       channel: slackChannelName,
-      conversation: channel,
+      room: channel,
       agent,
       platformMessageId: ts,
       sender: user,
@@ -170,7 +170,7 @@ export const connectSocketMode = (
           lookup('users.info', { user: input.sender }, UserInfo),
           input.conversationKind === 'dm'
             ? Effect.succeedNone
-            : lookup('conversations.info', { channel: input.conversation }, ConversationInfo),
+            : lookup('conversations.info', { channel: input.room }, ConversationInfo),
         ],
         { concurrency: 'unbounded' },
       )
@@ -185,7 +185,7 @@ export const connectSocketMode = (
             ? senderName
             : conversation._tag === 'Some'
               ? conversation.value.channel.name
-              : input.conversation,
+              : input.room,
       }
     })
 

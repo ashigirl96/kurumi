@@ -120,7 +120,7 @@ describe('Socket Mode の受信', () => {
     expect(received).toHaveLength(1)
     expect(received[0]).toMatchObject({
       channel: 'slack',
-      conversation: dm,
+      room: dm,
       agent: 'personal',
       platformMessageId: '1700.5',
       sender: me,
@@ -213,7 +213,7 @@ describe('Socket Mode の受信', () => {
       ['/reset', 't-c2', '持ち主', true, true],
       ['/stop', 't-c3', 'Alice', false, true],
     ])
-    expect(received.map((r) => [r.conversation, r.conversationKind, r.agent])).toEqual(
+    expect(received.map((r) => [r.room, r.conversationKind, r.agent])).toEqual(
       Array.from({ length: 3 }, () => [dm, 'dm', 'personal']),
     )
     expect(slack.acks[0]?.payload?.response_type).toBe('ephemeral')
@@ -224,7 +224,7 @@ describe('Socket Mode の受信', () => {
     const { slack, received } = await start()
     slack.send(message('e1', { channel: 'G1', channel_type: 'group', ts: '4.4' }))
     await until(() => received.length === 1)
-    expect(received[0]).toMatchObject({ conversation: 'G1', platformMessageId: '4.4' })
+    expect(received[0]).toMatchObject({ room: 'G1', platformMessageId: '4.4' })
   })
 
   test('JSON でない frame は読み捨て、次のイベントを受けて ack する', async () => {
@@ -289,7 +289,7 @@ const post = async (kind: 'final' | 'progress' | 'notice', body: string) => {
     makeSlackDeliver({ botToken: 'xoxb-test', apiBase: slack.apiBase })({
       id: 1,
       channel: 'slack',
-      conversation: dm,
+      room: dm,
       agent: 'personal',
       sessionId: 's',
       turnId: null,
@@ -339,7 +339,7 @@ describe('makeSlackDeliver', () => {
       const outbound = {
         id: 7,
         channel: 'slack',
-        conversation: dm,
+        room: dm,
         agent: 'personal',
         sessionId: 's',
         turnId: null,
@@ -358,12 +358,12 @@ describe('makeSlackDeliver', () => {
     slack.notInChannel.add('C-LEFT')
     slack.failPostAttempts.add(2)
     const deliver = makeSlackDeliver({ botToken: 'xoxb-test', apiBase: slack.apiBase })
-    const to = (conversation: string) =>
+    const to = (room: string) =>
       Effect.runPromise(
         deliver({
           id: 1,
           channel: 'slack',
-          conversation,
+          room,
           agent: 'personal',
           sessionId: 's',
           turnId: null,

@@ -263,7 +263,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       home.path,
       instance,
       setAccess(
-        { channel: slackChannelName, conversation, agent },
+        { channel: slackChannelName, agent, room: conversation },
         level === 'user' || level === 'everyone' ? level : undefined,
       ),
     )
@@ -271,8 +271,9 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   },
   'access list': async ({ args: [instance = ''], ctx: { deps, home } }) => {
     existingInstance(home.path, instance)
+    // DM の利用許可はいつも利用者のみなので、一覧に載せない。
     for (const row of await withInstanceDb(home.path, instance, listAccess))
-      deps.out([row.agent, row.conversation, row.level].join('\t'))
+      if (row.kind === 'channel') deps.out([row.agent, row.room, row.access].join('\t'))
   },
   migrate: async ({ ctx: { deps, home } }) => {
     if (deps.origin.kind === 'release') throw new UserError('use kurumi update in production')

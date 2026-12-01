@@ -4,12 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { AgentRuntimeDb, saveInbound } from '@kurumi/agent-runtime/store'
+import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { Cause, Effect, Exit } from 'effect'
 import { SqlClient } from 'effect/sql'
 
 import { dbLayer } from './db.ts'
-import { message } from './test-support.ts'
+import { savedInbound } from './test-support.ts'
 
 const fixture = (name: string) => ({
   migrationsFolder: join(import.meta.dir, 'fixtures/rebuild', name),
@@ -70,7 +70,7 @@ describe('dbLayer startup', () => {
 
   test('restarting twice keeps the saved message and the start still succeeds', async () => {
     const file = join(dir, 'k.db')
-    const saveAgain = () => run(saveInbound(message('m1')), dbLayer(file, 'migrate'))
+    const saveAgain = () => run(savedInbound('m1'), dbLayer(file, 'migrate'))
     expect(await saveAgain()).toBe(true)
     expect(await saveAgain()).toBe(false)
     expect(await saveAgain()).toBe(false)
@@ -94,7 +94,10 @@ describe('dbLayer startup', () => {
     const raw = new Database(file)
     raw.run('PRAGMA foreign_keys = OFF')
     raw.run(
-      "INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, body, received_at, turn_id) VALUES ('c', 'v', 'a', 'm', 's', 'b', 0, 999)",
+      "INSERT INTO conversations (id, channel, agent, room, thread_root, kind, style, access) VALUES (1, 'c', 'a', 'v', '', 'dm', 'timeline', 'user')",
+    )
+    raw.run(
+      "INSERT INTO inbound_messages (conversation_id, platform_message_id, sender, mentioned, body, received_at, turn_id) VALUES (1, 'm', 's', 0, 'b', 0, 999)",
     )
     const rowid = raw
       .query<{ rowid: number }, []>('SELECT max(rowid) AS rowid FROM inbound_messages')

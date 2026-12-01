@@ -4,16 +4,16 @@ const rank = (level: Access | undefined) => (level === undefined ? 0 : level ===
 
 type Known = { readonly level: Access }
 
-export const accessWatch = () => {
-  const known = new Map<string, Known>()
+export const accessWatch = <Key = string>() => {
+  const known = new Map<Key, Known>()
   return {
-    admit: (key: string, level: Access) => {
+    admit: (key: Key, level: Access) => {
       if (rank(level) >= rank(known.get(key)?.level)) known.set(key, { level })
     },
     // 読みより後に通した受信の利用許可は読みより新しいので、表を読む前に写しを取り、それだけを比べて上書きする。
     begin: () => {
       const seen = new Map(known)
-      return (current: ReadonlyMap<string, Access>) => {
+      return (current: ReadonlyMap<Key, Access>) => {
         const lowered = [...seen]
           .filter(([key, entry]) => rank(current.get(key)) < rank(entry.level))
           .map(([key]) => key)

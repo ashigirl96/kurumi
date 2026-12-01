@@ -34,7 +34,7 @@ await Effect.runPromise(
     const { receive } = yield* Runtime
     yield* receive({
       channel: 'chat',
-      conversation: 'c1',
+      room: 'c1',
       agent: realAgent,
       platformMessageId: 'm1',
       sender: 'user',
