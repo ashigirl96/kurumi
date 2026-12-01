@@ -1,19 +1,25 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { Effect } from 'effect'
+import { z } from 'zod'
 
 import { type InboundInput, Runtime } from './runtime.ts'
 import { setAccess, setStyle } from './store.ts'
 import {
   allConversations,
   allInbound,
+  allOutbound,
   allSessions,
   allTurns,
   disposeSandboxes,
   eventually,
+  type Harness,
   harness,
   inbound,
   parked,
+  pathsOf,
   resetConversation,
   run,
   say,
@@ -164,6 +170,168 @@ describe('threads 型のチャンネルのメンション', () => {
         const runtime = yield* Runtime
         expect(yield* runtime.receive(mention('調べて', { threadRoot: '1.1' }))).toBe('not-allowed')
         expect(yield* allConversations).toEqual([])
+      }),
+    )
+  })
+})
+
+const UserLine = z.object({ type: z.literal('user'), message: z.object({ content: z.string() }) })
+
+const firstPrompt = (h: Harness, n: number) =>
+  h.sandbox.received(n).flatMap((line) => {
+    const parsed = UserLine.safeParse(line)
+    return parsed.success ? [parsed.data.message.content] : []
+  })[0] ?? ''
+
+const inheritedPreamble = '[Kurumi からの知らせ] 本流の文脈を引き継いだ'
+
+/** 引き継いだ本流の発言。前置きの次の行の JSON */
+const inherited = (prompt: string): { text: string; sender: { allowed: boolean } | null }[] => {
+  const lines = prompt.split('\n')
+  const at = lines.findIndex((l) => l.startsWith(inheritedPreamble))
+  return at === -1 ? [] : JSON.parse(lines[at + 1]!)
+}
+
+const main = (body: string, overrides: Partial<InboundInput> = {}) =>
+  mention(body, { mentioned: false, ...overrides })
+
+describe('threads 型のメンションのスレッドの引き継ぎ', () => {
+  test('最初のターンの入力に、根より前の本流の発言が古い順に入り、利用者には知らせない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        yield* runtime.receive(main('明日は晴れ'))
+        yield* runtime.receive(
+          main('傘は要らない', { sender: 'U2', senderName: 'Alice', fromUser: false }),
+        )
+        yield* runtime.receive(mention('どう思う？', { platformMessageId: '1.1' }))
+        yield* eventually('answered', turnsEnded(1))
+        const prompt = firstPrompt(h, 0)
+        expect(inherited(prompt).map((e) => [e.text, e.sender?.allowed])).toEqual([
+          ['<@UBOT> 明日は晴れ', true],
+          ['<@UBOT> 傘は要らない', false],
+        ])
+        expect(prompt).toContain('<@UBOT> どう思う？')
+        expect((yield* allOutbound).filter((o) => o.kind === 'notice')).toEqual([])
+      }),
+    )
+  })
+
+  test('根より後の時刻の本流の発言は入らない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        const rootAt = Date.now()
+        yield* runtime.receive(main('前の話', { receivedAt: new Date(rootAt - 1000) }))
+        yield* runtime.receive(main('後の話', { receivedAt: new Date(rootAt + 1000) }))
+        yield* runtime.receive(
+          mention('どう思う？', { platformMessageId: '1.1', receivedAt: new Date(rootAt) }),
+        )
+        yield* eventually('answered', turnsEnded(1))
+        expect(inherited(firstPrompt(h, 0)).map((e) => e.text)).toEqual(['<@UBOT> 前の話'])
+      }),
+    )
+  })
+
+  test('本流の発言は直近 50 件までしか入らない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        const start = Date.now() - 100_000
+        for (let i = 1; i <= 51; i++)
+          yield* runtime.receive(main(`話${i}`, { receivedAt: new Date(start + i) }))
+        yield* runtime.receive(mention('まとめて', { platformMessageId: '1.1' }))
+        yield* eventually('answered', turnsEnded(1))
+        const texts = inherited(firstPrompt(h, 0)).map((e) => e.text)
+        expect(texts).toHaveLength(50)
+        expect([texts[0], texts.at(-1)]).toEqual(['<@UBOT> 話2', '<@UBOT> 話51'])
+      }),
+    )
+  })
+
+  test('親の会話の最後の Reset より前の発言は入らない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        // threads 型の親は Session を持たず Reset できないので、timeline 型のうちに Reset してから型を変える。
+        yield* setStyle(channelKey, 'timeline')
+        yield* runtime.receive(main('やり直す前の話'))
+        yield* eventually('timeline turn', turnsEnded(1))
+        yield* resetConversation({ room: 'C1' })
+        yield* setStyle(channelKey, 'threads')
+        yield* runtime.receive(main('やり直した後の話'))
+        yield* runtime.receive(mention('どう思う？', { platformMessageId: '1.1' }))
+        yield* eventually('answered', turnsEnded(2))
+        // Reset の前の整理のターンも CLI を起こすので、スレッドの CLI は最後に起きたものである。
+        const last = h.sandbox.spawns.length - 1
+        expect(inherited(firstPrompt(h, last)).map((e) => e.text)).toEqual([
+          '<@UBOT> やり直した後の話',
+        ])
+      }),
+    )
+  })
+
+  test('2 回目のターンは resume で続き、本流の発言を入れ直さない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        yield* runtime.receive(main('本流の話'))
+        yield* runtime.receive(mention('どう思う？', { platformMessageId: '1.1' }))
+        yield* eventually('first', turnsEnded(1))
+        yield* runtime.receive(main('続き', { threadRoot: '1.1' }))
+        yield* eventually('second', turnsEnded(2))
+        expect(h.sandbox.spawns[1]!.resume).toBe(true)
+        expect(firstPrompt(h, 1)).not.toContain('本流の話')
+      }),
+    )
+  })
+
+  test('会話記録が読めないときの組み直しに、引き継いだ本流の発言とスレッドの発言の両方が入る', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        const rootAt = Date.now()
+        yield* runtime.receive(main('前の話', { receivedAt: new Date(rootAt - 1000) }))
+        yield* runtime.receive(
+          mention('どう思う？', { platformMessageId: '1.1', receivedAt: new Date(rootAt) }),
+        )
+        yield* eventually('first', turnsEnded(1))
+        yield* runtime.receive(main('後の話', { receivedAt: new Date(rootAt + 1000) }))
+        const thread = (yield* allSessions)[0]!
+        const dir = join(pathsOf(h, thread).configDir, 'projects')
+        for (const f of readdirSync(dir, { recursive: true }))
+          if (String(f).endsWith('.jsonl')) writeFileSync(join(dir, String(f)), '')
+        yield* runtime.receive(main('続き', { threadRoot: '1.1' }))
+        yield* eventually('rebuilt', turnsEnded(2))
+        const prompt = firstPrompt(h, 1)
+        expect(inherited(prompt).map((e) => e.text)).toEqual(['<@UBOT> 前の話'])
+        const own = JSON.parse(
+          prompt
+            .split('\n')
+            .find(
+              (l, i, lines) => l.startsWith('[{') && !lines[i - 1]!.startsWith(inheritedPreamble),
+            )!,
+        )
+        expect(own.map((e: { text: string }) => e.text)).toEqual(['<@UBOT> どう思う？', '答え0'])
+        expect(prompt).not.toContain('後の話')
       }),
     )
   })

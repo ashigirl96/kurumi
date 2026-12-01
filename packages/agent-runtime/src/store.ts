@@ -627,19 +627,33 @@ export const forkPointOf = (
       }
 
 /**
+ * threads 型の本流のメンションで始まるスレッドは、根の時刻までの親の会話の History を引き継ぐ。
  * DM の本流の発言を根とするスレッドの Session が、どこから分岐するかを決める。
  * 根を含むターンが終わっていればその終わりから、まだなら、それより前に終わった最後のターンから分岐し、根の本文を添える。
  * まだ動いている根のターンより前に終わったターンが無ければ、分岐せず根の本文だけを添える。
  * 根が履歴に無い・やり直しより前の Session のターンだ・終わった根のターンに分岐点が無いときは undefined で、ふつうの空の Session になる。
  */
-export const findForkSpec = (thread: ConversationRow) =>
+export const findForkSpec = (
+  thread: ConversationRow,
+  /** Session を作るきっかけの受信。threads 型の本流のメンションでは、これが根になる */
+  opening?: NewInboundMessage,
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    if (thread.parentId === null || thread.kind !== 'dm') return undefined
+    if (thread.parentId === null) return undefined
     const [parent] = yield* db
       .select()
       .from(conversations)
       .where(eq(conversations.id, thread.parentId))
+    if (thread.kind !== 'dm') {
+      if (!parent || opening?.platformMessageId !== thread.threadRoot) return undefined
+      // 根のメンションはスレッドの受信で親の会話に無いので、根と同じ時刻の本流の発言も分岐の前として読む。
+      return {
+        parentId: parent.id,
+        parentResets: parent.resets,
+        until: opening.receivedAt.getTime(),
+      } satisfies ForkSpec
+    }
     const [received] = yield* db
       .select({ turnId: inboundMessages.turnId, body: inboundMessages.body })
       .from(inboundMessages)
@@ -1074,9 +1088,12 @@ export type HistoryEntry = {
   readonly at: Date
 }
 
-/** 組み直しに使う、`session` と同じやり直しの世代の発言。今のターンの受信は入れず、古い順に直近の `limit` 件を返す */
+/**
+ * 組み直しと分岐の引き継ぎに使う、会話の 1 つのやり直しの世代の発言を、古い順に直近の `limit` 件返す。
+ * `currentTurnId` を渡すと、そのターンの受信と、まだターンに割り当てられていない受信を入れない。
+ */
 export const listHistory = (
-  session: SessionRow,
+  session: { readonly conversationId: ConversationId; readonly afterReset: number },
   currentTurnId: TurnId | undefined,
   limit: number,
   /** この時刻より後の発言は入れない（ms） */
@@ -1092,8 +1109,9 @@ export const listHistory = (
         and(
           eq(inboundMessages.conversationId, conversationId),
           eq(inboundMessages.afterReset, resets),
-          isNotNull(inboundMessages.turnId),
-          currentTurnId === undefined ? undefined : ne(inboundMessages.turnId, currentTurnId),
+          currentTurnId === undefined
+            ? undefined
+            : and(isNotNull(inboundMessages.turnId), ne(inboundMessages.turnId, currentTurnId)),
           until === undefined ? undefined : lte(inboundMessages.receivedAt, new Date(until)),
         ),
       )
