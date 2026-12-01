@@ -11,6 +11,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  lte,
   ne,
   notExists,
   notInArray,
@@ -25,6 +26,8 @@ import * as schema from './schema.ts'
 import {
   type ConversationId,
   type ConversationStyle,
+  type ForkPoint,
+  type ForkSpec,
   type InboundMessageId,
   type TurnId,
   type TurnState,
@@ -62,6 +65,9 @@ export const turnTransitions = {
   failed: [],
   interrupted: [],
 } as const satisfies Record<TurnState, readonly TurnState[]>
+
+const resetsOf = (conversationId: ConversationId | number) =>
+  sql<number>`(select ${conversations.resets} from ${conversations} where ${conversations.id} = ${conversationId})`
 
 export type NewInboundMessage = Pick<
   typeof inboundMessages.$inferInsert,
@@ -166,7 +172,42 @@ export const conversationFacts = (conversation: ConversationRow) =>
 export const optionalThreadRoot = (threadRoot: string) =>
   threadRoot === '' ? undefined : threadRoot
 
+type Transaction = Parameters<
+  Parameters<Effect.Success<typeof AgentRuntimeDb>['transaction']>[0]
+>[0]
+
 /** スレッドの会話は、根の発言ごとに 1 つで、親の会話の部屋と名前を引き継ぐ。作られたときから加わっている。 */
+const upsertThread = (
+  tx: Transaction,
+  parent: ConversationRow,
+  threadRoot: string,
+  createdBy: ThreadOrigin,
+) =>
+  tx
+    .insert(conversations)
+    .values({
+      channel: parent.channel,
+      agent: parent.agent,
+      room: parent.room,
+      threadRoot,
+      parentId: parent.id,
+      kind: parent.kind,
+      name: parent.name,
+      joined: true,
+      createdBy,
+    })
+    .onConflictDoUpdate({
+      target: [
+        conversations.channel,
+        conversations.agent,
+        conversations.room,
+        conversations.threadRoot,
+      ],
+      set: { name: parent.name },
+    })
+    .returning()
+    .pipe(Effect.map(([row]) => row!))
+
 export const ensureThread = (
   parent: ConversationRow,
   threadRoot: string,
@@ -178,35 +219,13 @@ export const ensureThread = (
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        const [row] = yield* tx
-          .insert(conversations)
-          .values({
-            channel: parent.channel,
-            agent: parent.agent,
-            room: parent.room,
-            threadRoot,
-            parentId: parent.id,
-            kind: parent.kind,
-            name: parent.name,
-            joined: true,
-            createdBy,
-          })
-          .onConflictDoUpdate({
-            target: [
-              conversations.channel,
-              conversations.agent,
-              conversations.room,
-              conversations.threadRoot,
-            ],
-            set: { name: parent.name },
-          })
-          .returning()
+        const row = yield* upsertThread(tx, parent, threadRoot, createdBy)
         if (earlier.length > 0)
           yield* tx
             .insert(inboundMessages)
-            .values(earlier.map((m) => ({ ...m, conversationId: row!.id, wakes: false })))
+            .values(earlier.map((m) => ({ ...m, conversationId: row.id, wakes: false })))
             .onConflictDoNothing()
-        return row!
+        return row
       }),
     )
   })
@@ -285,7 +304,7 @@ export const storeInbound = (
     const db = yield* AgentRuntimeDb
     const stored = yield* db
       .insert(inboundMessages)
-      .values(message)
+      .values({ ...message, afterReset: resetsOf(message.conversationId) })
       .onConflictDoNothing()
       .returning()
     return stored[0]
@@ -333,29 +352,6 @@ export const assignInboundToRunningTurn = (
     })
   })
 
-/** 親の会話と、そのすべてのスレッドの、答えを待つ受信を取り消す。残しただけの発言は、取り消しの対象ではない */
-export const interruptUnassignedInboundUnder = (parentId: ConversationId) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    yield* db
-      .update(inboundMessages)
-      .set({ outcome: 'interrupted' })
-      .where(
-        and(
-          inArray(
-            inboundMessages.conversationId,
-            db
-              .select({ id: conversations.id })
-              .from(conversations)
-              .where(or(eq(conversations.id, parentId), eq(conversations.parentId, parentId))),
-          ),
-          eq(inboundMessages.wakes, true),
-          isNull(inboundMessages.turnId),
-          isNull(inboundMessages.outcome),
-        ),
-      )
-  })
-
 export const interruptDisallowedInbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   const parent = alias(conversations, 'parent')
@@ -389,7 +385,7 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
 
 export const createTurn = (input: {
   readonly sessionId: string
-  readonly inboundIds: readonly [InboundMessageId, ...InboundMessageId[]]
+  readonly inboundIds: readonly InboundMessageId[]
 }) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -399,17 +395,20 @@ export const createTurn = (input: {
           .insert(turns)
           .values({ sessionId: input.sessionId, state: 'queued' })
           .returning({ id: turns.id })
-        const assigned = yield* tx
-          .update(inboundMessages)
-          .set({ turnId: turn!.id })
-          .where(
-            and(
-              inArray(inboundMessages.id, [...input.inboundIds]),
-              isNull(inboundMessages.turnId),
-              isNull(inboundMessages.outcome),
-            ),
-          )
-          .returning({ id: inboundMessages.id })
+        const assigned =
+          input.inboundIds.length === 0
+            ? []
+            : yield* tx
+                .update(inboundMessages)
+                .set({ turnId: turn!.id })
+                .where(
+                  and(
+                    inArray(inboundMessages.id, [...input.inboundIds]),
+                    isNull(inboundMessages.turnId),
+                    isNull(inboundMessages.outcome),
+                  ),
+                )
+                .returning({ id: inboundMessages.id })
         if (assigned.length !== input.inboundIds.length) {
           return yield* new InboundNotAssignable({
             requested: input.inboundIds.length,
@@ -440,6 +439,16 @@ export const transitionTurn = <From extends TurnState>(
       .where(and(eq(turns.id, turnId), eq(turns.state, from)))
       .returning({ id: turns.id })
     return moved.length === 1
+  })
+
+/** CLI が最初の出力を返した時点で、そのターンはエージェントが実行を始めたことになる */
+export const markTurnExecuting = (turnId: TurnId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(turns)
+      .set({ startedAt: new Date() })
+      .where(and(eq(turns.id, turnId), isNull(turns.startedAt)))
   })
 
 export const recordToolCall = (call: NewToolCall) =>
@@ -490,17 +499,30 @@ export const getSession = (id: string) =>
 export const insertSession = (session: typeof sessions.$inferInsert) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    yield* db.insert(sessions).values(session).onConflictDoNothing()
+    yield* db
+      .insert(sessions)
+      .values({ ...session, afterReset: resetsOf(session.conversationId) })
+      .onConflictDoNothing()
   })
 
-/** 今の Session を終わらせ、同じ会話の新しい Session を 1 つのトランザクションで作る */
 export const replaceSession = (endedId: string, created: typeof sessions.$inferInsert) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* tx.update(sessions).set({ status: 'ended' }).where(eq(sessions.id, endedId))
-        yield* tx.insert(sessions).values(created)
+        yield* tx
+          .update(conversations)
+          .set({ resets: sql`${conversations.resets} + 1` })
+          .where(eq(conversations.id, created.conversationId))
+        yield* tx
+          .insert(sessions)
+          .values({ ...created, afterReset: resetsOf(created.conversationId) })
+        // やり直しの間に届いて保留した受信は、新しい Session が答えるので、やり直しの後の世代にする。
+        yield* tx
+          .update(inboundMessages)
+          .set({ afterReset: resetsOf(created.conversationId) })
+          .where(unassigned(created.conversationId))
       }),
     )
   })
@@ -523,7 +545,12 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
     const [previous] = yield* db
       .select({ id: turns.id, state: turns.state })
       .from(turns)
-      .where(and(eq(turns.sessionId, sessionId), lt(turns.id, beforeTurnId)))
+      .where(
+        and(
+          eq(turns.sessionId, sessionId),
+          beforeTurnId === undefined ? undefined : lt(turns.id, beforeTurnId),
+        ),
+      )
       .orderBy(desc(turns.id))
       .limit(1)
     if (previous?.state !== 'interrupted') return undefined
@@ -544,23 +571,107 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
     return { toolCalls: calls!.count, delivered: sent!.count } satisfies PreviousInterruption
   })
 
-/** `beforeTurnId` の前で completed になった最新のターン。中断されたターンは、CLI が入力を読む前に止まったことがあり、会話記録に残っているとは限らない。 */
-export const findLastCompletedTurn = (sessionId: string, beforeTurnId: TurnId) =>
+/** `beforeTurnId` より前の最新のターンの end_reason */
+export const findLastTurnEnd = (sessionId: string, beforeTurnId?: TurnId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const [row] = yield* db
-      .select({ promptUuid: turns.promptUuid, lastAssistantUuid: turns.lastAssistantUuid })
+      .select({ endReason: turns.endReason })
       .from(turns)
       .where(
         and(
           eq(turns.sessionId, sessionId),
-          lt(turns.id, beforeTurnId),
+          beforeTurnId === undefined ? undefined : lt(turns.id, beforeTurnId),
+        ),
+      )
+      .orderBy(desc(turns.id))
+      .limit(1)
+    return row?.endReason
+  })
+
+/** `beforeTurnId` の前で completed になった最新のターン。中断されたターンは、CLI が入力を読む前に止まったことがあり、会話記録に残っているとは限らない。 */
+export const findLastCompletedTurn = (sessionId: string, beforeTurnId?: TurnId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select({
+        promptUuid: turns.promptUuid,
+        lastAssistantUuid: turns.lastAssistantUuid,
+        endedAt: turns.endedAt,
+      })
+      .from(turns)
+      .where(
+        and(
+          eq(turns.sessionId, sessionId),
+          beforeTurnId === undefined ? undefined : lt(turns.id, beforeTurnId),
           eq(turns.state, 'completed'),
         ),
       )
       .orderBy(desc(turns.id))
       .limit(1)
     return row
+  })
+
+/** `session` の会話記録を、終わったターン `turn` の終わりで切る分岐点。会話記録の id か分岐点が無ければ undefined */
+export const forkPointOf = (
+  session: { readonly id: string; readonly claudeSessionId: string | null },
+  turn: { readonly lastAssistantUuid: string | null; readonly endedAt: Date | null } | undefined,
+): ForkPoint | undefined =>
+  session.claudeSessionId === null || !turn?.lastAssistantUuid || !turn.endedAt
+    ? undefined
+    : {
+        parentSessionId: session.id,
+        parentClaudeSessionId: session.claudeSessionId,
+        atUuid: turn.lastAssistantUuid,
+        until: turn.endedAt.getTime(),
+      }
+
+/**
+ * DM の本流の発言を根とするスレッドの Session が、どこから分岐するかを決める。
+ * 根を含むターンが終わっていればその終わりから、まだなら、それより前に終わった最後のターンから分岐し、根の本文を添える。
+ * まだ動いている根のターンより前に終わったターンが無ければ、分岐せず根の本文だけを添える。
+ * 根が履歴に無い・やり直しより前の Session のターンだ・終わった根のターンに分岐点が無いときは undefined で、ふつうの空の Session になる。
+ */
+export const findForkSpec = (thread: ConversationRow) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    if (thread.parentId === null || thread.kind !== 'dm') return undefined
+    const [parent] = yield* db
+      .select()
+      .from(conversations)
+      .where(eq(conversations.id, thread.parentId))
+    const [received] = yield* db
+      .select({ turnId: inboundMessages.turnId, body: inboundMessages.body })
+      .from(inboundMessages)
+      .where(
+        and(
+          eq(inboundMessages.conversationId, thread.parentId),
+          eq(inboundMessages.platformMessageId, thread.threadRoot),
+        ),
+      )
+    const [sent] = received
+      ? []
+      : yield* db
+          .select({ turnId: outboundMessages.turnId, body: outboundMessages.body })
+          .from(outboundPosts)
+          .innerJoin(outboundMessages, eq(outboundMessages.id, outboundPosts.outboundId))
+          .where(
+            and(
+              eq(outboundPosts.conversationId, thread.parentId),
+              eq(outboundPosts.platformMessageId, thread.threadRoot),
+            ),
+          )
+    const root = received ?? sent
+    if (!parent || !root) return undefined
+    const [rootTurn] =
+      root.turnId === null ? [] : yield* db.select().from(turns).where(eq(turns.id, root.turnId))
+    // まだ割り当てられていない根は、今の Session の、これまでに終わったターンから分岐する。
+    const owner = rootTurn ? yield* getSession(rootTurn.sessionId) : yield* findSession(parent.id)
+    if (!owner || owner.afterReset !== parent.resets) return undefined
+    const done = rootTurn?.state === 'completed' ? rootTurn : undefined
+    const point = forkPointOf(owner, done ?? (yield* findLastCompletedTurn(owner.id, rootTurn?.id)))
+    if (done) return point
+    return { ...point, rootBody: root.body } satisfies ForkSpec
   })
 
 export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
@@ -578,6 +689,63 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
       ),
     )
 })
+
+export const allowedConversation = (db: Effect.Success<typeof AgentRuntimeDb>) => {
+  const parent = alias(conversations, 'parent')
+  return exists(
+    db
+      .select({ one: sql`1` })
+      .from(parent)
+      .where(
+        and(
+          eq(parent.id, sql`coalesce(${conversations.parentId}, ${conversations.id})`),
+          isNotNull(parent.access),
+        ),
+      ),
+  )
+}
+
+/**
+ * 分岐で作られ、最初のターンがまだ中身を実行していない Session。DB の状態だけで決まるので、障害の後も 2 度動かない。
+ * CLI が最初の出力を返す前に止まったターンと、会話を見つけられずに終わったターンは、何も実行していないので数えない。
+ */
+export const awaitingHandoff = (db: Effect.Success<typeof AgentRuntimeDb>) =>
+  and(
+    eq(sessions.status, 'active'),
+    sql`json_extract(${sessions.fork}, '$.handoff') is not null`,
+    notExists(
+      db
+        .select({ id: turns.id })
+        .from(turns)
+        .where(
+          and(
+            eq(turns.sessionId, sessions.id),
+            isNotNull(turns.startedAt),
+            sql`(${turns.endReason} is null or ${turns.endReason} <> 'resume_unreadable')`,
+          ),
+        ),
+    ),
+  )
+
+/** 利用許可のある会話の、Handoff を待つ Session */
+export const listSessionsAwaitingHandoff = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db
+    .select({ id: sessions.id, conversationId: sessions.conversationId })
+    .from(sessions)
+    .innerJoin(conversations, eq(conversations.id, sessions.conversationId))
+    .where(and(awaitingHandoff(db), allowedConversation(db)))
+})
+
+export const isAwaitingHandoff = (sessionId: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const rows = yield* db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(and(eq(sessions.id, sessionId), awaitingHandoff(db)))
+    return rows.length > 0
+  })
 
 const unassigned = (conversationId: ConversationId) =>
   and(
@@ -673,8 +841,10 @@ export type TurnClosing = {
   readonly skippedInbound?: readonly InboundMessageId[]
   /** モデルが読む前に閉じる押し込みの受信。残しただけの発言は、割り当てを外して次に起こす受信と同じ束へ戻す */
   readonly releasedInbound?: readonly InboundMessageId[]
-  /** 同じトランザクションでセッションを lost にする */
-  readonly lostSession?: true
+  /** このターンの受信を、結果を付けずに未割り当てへ戻す。ターンは何も実行していないので、次のターンが答える */
+  readonly releaseAllInbound?: true
+  /** 正常に終わるときだけ、そのターンを起こした発言の下に、この終わりから分岐するスレッドと Session を同じトランザクションで作る */
+  readonly branch?: { readonly rootPlatformMessageId: string; readonly handoff: string }
 }
 
 export const closeTurn = (closing: TurnClosing) =>
@@ -744,11 +914,50 @@ export const closeTurn = (closing: TurnClosing) =>
               ),
             )
         }
-        if (closing.lostSession) {
+        if (closing.releaseAllInbound) {
           yield* tx
-            .update(sessions)
-            .set({ status: 'lost' })
-            .where(and(eq(sessions.id, closing.sessionId), eq(sessions.status, 'active')))
+            .update(inboundMessages)
+            .set({ turnId: null, outcome: null, answeredAt: null })
+            .where(eq(inboundMessages.turnId, closing.turnId))
+        }
+        if (closing.branch && closing.to === 'completed' && closing.lastAssistantUuid) {
+          const [parentSession] = yield* tx
+            .select()
+            .from(sessions)
+            .where(eq(sessions.id, closing.sessionId))
+          const [parent] = parentSession
+            ? yield* tx
+                .select()
+                .from(conversations)
+                .where(eq(conversations.id, parentSession.conversationId))
+            : []
+          const point =
+            parentSession &&
+            forkPointOf(parentSession, {
+              lastAssistantUuid: closing.lastAssistantUuid,
+              endedAt: now,
+            })
+          // スレッドの中ではさらにスレッドを作れない。
+          if (point && parent && parent.parentId === null) {
+            const thread = yield* upsertThread(
+              tx,
+              parent,
+              closing.branch.rootPlatformMessageId,
+              'agent',
+            )
+            // 利用者が先にスレッドで返信して Session ができていれば、その Session を続ける。
+            yield* tx
+              .insert(sessions)
+              .values({
+                id: crypto.randomUUID(),
+                conversationId: thread.id,
+                claudeSessionId: crypto.randomUUID(),
+                status: 'active',
+                afterReset: resetsOf(thread.id),
+                fork: { ...point, handoff: closing.branch.handoff },
+              })
+              .onConflictDoNothing()
+          }
         }
         if (closing.notice) {
           yield* tx
@@ -855,3 +1064,76 @@ export const markDelivered = (
 export const releaseOutbound = (id: number) => moveOutbound(id, 'sending', 'pending')
 
 export const markUndeliverable = (id: number) => moveOutbound(id, 'sending', 'failed')
+
+export type HistoryEntry = {
+  readonly from: 'user' | 'agent'
+  readonly name: string | null
+  /** 受信の送り手の id と、利用者本人かどうか。エージェントの返事では null */
+  readonly sender: { readonly id: string; readonly isUser: boolean } | null
+  readonly text: string
+  readonly at: Date
+}
+
+/** 組み直しに使う、`session` と同じやり直しの世代の発言。今のターンの受信は入れず、古い順に直近の `limit` 件を返す */
+export const listHistory = (
+  session: SessionRow,
+  currentTurnId: TurnId | undefined,
+  limit: number,
+  /** この時刻より後の発言は入れない（ms） */
+  until?: number,
+) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const { conversationId, afterReset: resets } = session
+    const received = yield* db
+      .select()
+      .from(inboundMessages)
+      .where(
+        and(
+          eq(inboundMessages.conversationId, conversationId),
+          eq(inboundMessages.afterReset, resets),
+          isNotNull(inboundMessages.turnId),
+          currentTurnId === undefined ? undefined : ne(inboundMessages.turnId, currentTurnId),
+          until === undefined ? undefined : lte(inboundMessages.receivedAt, new Date(until)),
+        ),
+      )
+    const sent = yield* db
+      .select({ body: outboundMessages.body, at: outboundMessages.createdAt })
+      .from(outboundMessages)
+      .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
+      .where(
+        and(
+          eq(sessions.conversationId, conversationId),
+          eq(sessions.afterReset, resets),
+          ne(outboundMessages.kind, 'notice'),
+          eq(outboundMessages.state, 'delivered'),
+          until === undefined ? undefined : lte(outboundMessages.createdAt, new Date(until)),
+        ),
+      )
+    const entries: HistoryEntry[] = [
+      ...received.map((r) => ({
+        from: 'user' as const,
+        name: r.senderName,
+        sender: { id: r.sender, isUser: r.fromUser },
+        text: r.body,
+        at: r.receivedAt,
+      })),
+      ...sent.map((o) => ({
+        from: 'agent' as const,
+        name: null,
+        sender: null,
+        text: o.body,
+        at: o.at,
+      })),
+    ]
+    return entries.toSorted((a, b) => a.at.getTime() - b.at.getTime()).slice(-limit)
+  })
+
+export const markCompacted = (conversationId: ConversationId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(conversations)
+      .set({ compactedAt: new Date() })
+      .where(eq(conversations.id, conversationId))
+  })

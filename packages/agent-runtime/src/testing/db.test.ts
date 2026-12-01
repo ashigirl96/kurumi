@@ -20,7 +20,7 @@ const conversation = (channel: string, agent: string) =>
 const session = (
   id: string,
   conversationId: ConversationId,
-  status: 'active' | 'lost' = 'active',
+  status: 'active' | 'ended' = 'active',
 ) => ({ id, conversationId, status })
 
 const run = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
@@ -43,11 +43,11 @@ describe('sessions の active 一意制約', () => {
     expect(String(failure.cause)).toContain('UNIQUE')
   })
 
-  test('片方が lost なら入る', async () => {
+  test('片方が ended なら入る', async () => {
     await run(
       Effect.gen(function* () {
         const { id } = yield* conversation('slack', 'a')
-        yield* insertSessions(session('s1', id, 'lost'), session('s2', id))
+        yield* insertSessions(session('s1', id, 'ended'), session('s2', id))
       }),
     )
   })
@@ -252,7 +252,7 @@ describe('会話の表を入れる migration', () => {
       { id: 's1', claude_session_id: 'cs1', status: 'active', agent: 'kurumi', room: 'D1' },
       { id: 's2', claude_session_id: null, status: 'ended', agent: 'kurumi', room: 'C1' },
       { id: 's3', claude_session_id: null, status: 'active', agent: 'kurumi', room: 'C1' },
-      { id: 's4', claude_session_id: null, status: 'lost', agent: 'work', room: 'D1' },
+      { id: 's4', claude_session_id: null, status: 'active', agent: 'work', room: 'D1' },
     ])
     expect(inbound.map((r) => [r.platform_message_id, r.room, r.body, r.outcome])).toEqual([
       ['1.1', 'D1', 'こんにちは', 'answered'],
@@ -298,6 +298,35 @@ describe('会話の表を入れる migration', () => {
       ['2.1', 1],
       ['t1', 1],
       ['1.1', 0],
+    ])
+  })
+})
+
+describe('History から組み直す migration', () => {
+  test('既存の送信の時刻は、そのターンの終わり（無ければ始まり）、ターンの無い送信は、同じ Session の直前の送信の時刻になる', async () => {
+    const rows = await migratedFrom(
+      '20261201120032',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO turns (id, session_id, state, started_at, ended_at) VALUES (1, 's1', 'completed', 1000, 2000)`
+        yield* sql`INSERT INTO turns (id, session_id, state, started_at) VALUES (2, 's1', 'running', 3000)`
+        yield* sql`INSERT INTO outbound_messages (session_id, turn_id, kind, body, idempotency_key, state) VALUES ('s1', 1, 'final', '終わったターン', 'k1', 'delivered')`
+        yield* sql`INSERT INTO outbound_messages (session_id, turn_id, kind, body, idempotency_key, state) VALUES ('s1', NULL, 'notice', 'ターンの無い送信', 'k2', 'delivered')`
+        yield* sql`INSERT INTO outbound_messages (session_id, turn_id, kind, body, idempotency_key, state) VALUES ('s1', 2, 'progress', '動いているターン', 'k3', 'delivered')`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        return yield* sql<{
+          body: string
+          created_at: number
+        }>`SELECT body, created_at FROM outbound_messages ORDER BY id`
+      }),
+      '20261201120032',
+    )
+    expect(rows.map((r) => [r.body, r.created_at])).toEqual([
+      ['終わったターン', 2000],
+      ['ターンの無い送信', 2000],
+      ['動いているターン', 3000],
     ])
   })
 })

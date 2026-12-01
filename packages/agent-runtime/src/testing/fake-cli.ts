@@ -1,4 +1,11 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 
 import { z } from 'zod'
@@ -21,6 +28,7 @@ export const Step = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('hang') }),
   z.object({ kind: z.literal('cancelQueued') }),
   z.object({ kind: z.literal('fold') }),
+  z.object({ kind: z.literal('compact') }),
   z.object({ kind: z.literal('crash'), code: z.number() }),
 ])
 export type Step = z.input<typeof Step>
@@ -39,6 +47,8 @@ const Phase = z.object({
 
 export const Script = z.object({
   sessionId: z.string().optional(),
+  /** fork の指定を CLI が受け付けない（分岐点が使えない）ふりをする */
+  rejectFork: z.boolean().default(false),
   first: Phase.default(Phase.parse({})),
   next: Phase.default(Phase.parse({})),
 })
@@ -103,7 +113,12 @@ const args = process.argv.slice(2)
 const resumeFlag = args.findIndex((a) => a === '--resume' || a.startsWith('--resume='))
 const resumeId =
   resumeFlag < 0 ? undefined : (args[resumeFlag]?.split('=')[1] ?? args[resumeFlag + 1])
-const sessionId = resumeId ?? script.sessionId ?? crypto.randomUUID()
+const flagValue = (name: string) =>
+  args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1)
+const forking = args.includes('--fork-session')
+const forkAt = flagValue('--resume-session-at')
+const sessionId =
+  (forking ? flagValue('--session-id') : resumeId) ?? script.sessionId ?? crypto.randomUUID()
 const projectsDir = join(configDir, 'projects')
 const projectDir = join(projectsDir, cwd.replaceAll(/[^a-zA-Z0-9]/g, '-'))
 const transcriptPath = join(projectDir, `${sessionId}.jsonl`)
@@ -342,6 +357,13 @@ const runSteps = async (steps: z.output<typeof Step>[], signal: AbortSignal) => 
         record({ type: 'user', uuid: u.uuid, message: { role: 'user', content: u.content } })
         state.consumed.push(u.uuid)
       }
+    } else if (step.kind === 'compact') {
+      out({
+        type: 'system',
+        subtype: 'compact_boundary',
+        compact_metadata: { trigger: 'auto', pre_tokens: 1000 },
+        ...stamp(),
+      })
     } else if (step.kind === 'hang') {
       await new Promise<never>((_, reject) =>
         signal.addEventListener('abort', () => reject(new Aborted()), { once: true }),
@@ -439,6 +461,22 @@ const hasTranscript = () => {
   }
 }
 
+const forkFromResumed = () => {
+  const source = (existsSync(projectsDir) ? readdirSync(projectsDir) : [])
+    .map((dir) => join(projectsDir, dir, `${resumeId}.jsonl`))
+    .find((file) => existsSync(file))
+  if (hasTranscript()) return `Session ID ${sessionId} is already in use.`
+  if (source === undefined) return `No conversation found with session ID: ${resumeId}`
+  const lines = readFileSync(source, 'utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+  const index = lines.findIndex((line) => line.includes(`"uuid":"${forkAt}"`))
+  if (script.rejectFork || index < 0) return `No message found with message.uuid of: ${forkAt}`
+  mkdirSync(projectDir, { recursive: true })
+  writeFileSync(transcriptPath, `${lines.slice(0, index + 1).join('\n')}\n`)
+  return undefined
+}
+
 const initialize = (requestId: string, body: z.output<typeof Incoming>['request']) => {
   const hooks = body?.hooks
   state.hookCallbackId = hooks?.PreToolUse[0]?.hookCallbackIds[0]
@@ -469,13 +507,18 @@ const initialize = (requestId: string, body: z.output<typeof Incoming>['request'
       pending_user_dialog_requests: [],
     },
   })
-  if (resumeId !== undefined && !hasTranscript()) {
+  const failure = forking
+    ? forkFromResumed()
+    : resumeId !== undefined && !hasTranscript()
+      ? `No conversation found with session ID: ${resumeId}`
+      : undefined
+  if (failure !== undefined) {
     out({
       type: 'result',
       subtype: 'error_during_execution',
       is_error: true,
       num_turns: 0,
-      errors: [`No conversation found with session ID: ${resumeId}`],
+      errors: [failure],
       ...stamp(),
     })
     exit(1)

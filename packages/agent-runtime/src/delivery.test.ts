@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { interruptUnassignedInbound } from './control-store.ts'
 import { type EarlierMessage, type InboundInput, Runtime } from './runtime.ts'
 import {
   type Access,
@@ -10,7 +11,6 @@ import {
   createTurn,
   ensureParent,
   insertSession,
-  interruptUnassignedInboundUnder,
   setAccess,
   setStyle,
   storeInbound,
@@ -28,8 +28,10 @@ import {
   inbound,
   onSharedDb,
   parked,
+  resetConversation,
   run,
   say,
+  stopConversation,
   turnsEnded,
 } from './testing/harness.ts'
 
@@ -353,7 +355,7 @@ describe('残しただけの発言と走っているターン', () => {
 
         const kept = yield* store('残しただけ', false)
         const cancelled = yield* store('取り消された', true)
-        yield* interruptUnassignedInboundUnder(parent.id)
+        yield* interruptUnassignedInbound({ conversationId: parent.id })
         expect(yield* assignInboundToRunningTurn(cancelled, [kept], turnId)).toEqual([])
         expect(yield* waiting).toEqual([['残しただけ', false]])
 
@@ -366,7 +368,7 @@ describe('残しただけの発言と走っているターン', () => {
     )
   })
 
-  test.each(['/stop', '利用許可を下げる', 'CLI の異常終了'] as const)(
+  test.each(['停止', '利用許可を下げる', 'CLI の異常終了'] as const)(
     '押し込みがモデルに読まれずに閉じたとき（%s）、一緒に割り当てた残しただけの発言は取り消されず、次に起こす受信と同じ束で渡る',
     async (via) => {
       const h = harness((n) =>
@@ -395,8 +397,7 @@ describe('残しただけの発言と走っているターン', () => {
             Effect.sync(() => received(h).length === 2),
           )
 
-          if (via === '/stop')
-            expect(yield* runtime.receive(said('/stop', { mentioned: true }))).toBe('stop')
+          if (via === '停止') yield* stopConversation({ room: 'C1' })
           else if (via === '利用許可を下げる') yield* setAccess(key, undefined)
           else h.sandbox.gate(0).release('hold')
           yield* eventually(
@@ -411,9 +412,7 @@ describe('残しただけの発言と走っているターン', () => {
             'second turn completed',
             Effect.map(allTurns, (rows) => rows.length === 2 && rows[1]?.state === 'completed'),
           )
-          expect(
-            (yield* allInbound).filter((m) => m.body !== '/stop').map((m) => [m.body, m.outcome]),
-          ).toEqual([
+          expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
             ['作業して', 'interrupted'],
             ['彼の案です', 'answered'],
             ['そういえば', 'interrupted'],
@@ -556,10 +555,10 @@ describe('残しただけの発言と走っているターン', () => {
         yield* runtime.receive(said('始めよう'))
         yield* eventually('first turn', turnsEnded(1))
         yield* runtime.receive(said('彼の案です', colleague))
-        expect(yield* runtime.receive(said('/reset', { mentioned: true }))).toBe('new-session')
+        yield* resetConversation({ room: 'C1' })
         yield* Effect.sleep('100 millis')
-        expect(yield* allTurns).toHaveLength(1)
-        expect((yield* allSessions).map((s) => s.status)).toEqual(['ended', 'active'])
+        expect((yield* allTurns).filter((t) => t.maintenance === null)).toHaveLength(1)
+        expect((yield* allSessions).filter((s) => s.status === 'active')).toHaveLength(1)
         expect(yield* waiting).toEqual([['彼の案です', false]])
       }),
     )
@@ -606,7 +605,7 @@ describe('残しただけの発言と走っているターン', () => {
         yield* runtime.receive(said('彼の案です', colleague))
         yield* Effect.sleep('1200 millis')
         expect(yield* waiting).toEqual([['彼の案です', false]])
-        expect(yield* runtime.receive(said('/stop', { mentioned: true }))).toBe('stop')
+        yield* stopConversation({ room: 'C1' })
         expect(yield* waiting).toEqual([['彼の案です', false]])
       }),
     )

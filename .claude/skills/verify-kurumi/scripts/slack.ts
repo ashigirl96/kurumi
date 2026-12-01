@@ -11,7 +11,6 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   mention <channel> <text> [--user U1]    channel message that mentions the bot
   say <channel> <text> [--user U1]        channel message without a mention
                                           dm, mention and say take [--thread <root ts>] to reply in a thread
-  slash <stop|reset> [--channel D1] [--user U1]
   posts [--since N]                       chat.postMessage bodies, one JSON per line
   ephemerals                              chat.postEphemeral bodies
   wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches`
@@ -136,20 +135,6 @@ if (command === 'serve') {
   } else if (command === 'say') {
     const [channel = 'C1', ...words] = rest
     await message(channel, words.join(' '), user, 'channel')
-  } else if (command === 'slash') {
-    const channel = flag('channel', 'D1')
-    await send({
-      type: 'slash_commands',
-      payload: {
-        command: '/kurumi',
-        text: rest[0],
-        user_id: user,
-        user_name: user,
-        channel_id: channel,
-        channel_name: channel.startsWith('D') ? 'directmessage' : channel,
-        trigger_id: `trigger-${ts()}`,
-      },
-    })
   } else if (command === 'posts') process.stdout.write(await get(`/posts?since=${since}`))
   else if (command === 'ephemerals') process.stdout.write(await get('/ephemerals'))
   else if (command === 'wait') {

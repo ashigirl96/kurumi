@@ -3,6 +3,7 @@ import {
   type AnySQLiteColumn,
   check,
   integer,
+  primaryKey,
   sqliteTable,
   text,
   unique,
@@ -28,12 +29,15 @@ export const turnStates = [
 export const inboundOutcomes = ['answered', 'skipped', 'interrupted', 'failed'] as const
 export const outboundKinds = ['final', 'progress', 'notice'] as const
 export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as const
-export const sessionStatuses = ['active', 'lost', 'ended'] as const
+export const sessionStatuses = ['active', 'ended'] as const
 /** 親の会話の `access` 列が null なら未許可 */
 export const accessLevels = ['user', 'everyone'] as const
 export const conversationKinds = ['dm', 'channel'] as const
 export const conversationStyles = ['timeline', 'threads'] as const
 export const threadOrigins = ['user', 'agent', 'mention'] as const
+/** 整理のターンを始めた契機。通常のターンは null */
+export const maintenanceReasons = ['idle', 'reset', 'compaction', 'memory'] as const
+export type MaintenanceReason = (typeof maintenanceReasons)[number]
 
 export type TurnState = (typeof turnStates)[number]
 export type ConversationStyle = (typeof conversationStyles)[number]
@@ -49,6 +53,26 @@ const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[])
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' })
 
+/** 親の会話から分岐した Session が、最初のターンで fork するための手がかり */
+export type ForkPoint = {
+  readonly parentSessionId: string
+  readonly parentClaudeSessionId: string
+  /** 分岐点の uuid。親の会話記録でこの行までを子に写す */
+  readonly atUuid: string
+  /** 分岐点のターンが終わった時刻（ms）。組み直しの History はここまでで切る */
+  readonly until: number
+}
+
+/** 分岐点が無いときは fork せず、空の Session の最初の入力に根の本文だけを添える */
+export type ForkSpec =
+  | (ForkPoint & {
+      /** 根の発言のターンがまだ動いていたときだけ。最初の入力に添える */
+      readonly rootBody?: string
+      /** エージェントが決めた分岐だけ。利用者の受信ではなく、子の最初のターンの入力になる */
+      readonly handoff?: string
+    })
+  | { readonly rootBody: string; readonly handoff?: undefined }
+
 export const turns = sqliteTable(
   'turns',
   {
@@ -60,6 +84,8 @@ export const turns = sqliteTable(
     endReason: text('end_reason'),
     promptUuid: text('prompt_uuid'),
     lastAssistantUuid: text('last_assistant_uuid'),
+    // 整理のターンは受信を持たず、チャットに何も出さない。CHECK を足すと表の作り直しになるので、値の集合は型でだけ縛る。
+    maintenance: text({ enum: maintenanceReasons }),
   },
   (t) => [oneOf('turns_state_check', t.state, turnStates)],
 )
@@ -82,6 +108,10 @@ export const conversations = sqliteTable(
     access: text({ enum: accessLevels }),
     joined: integer({ mode: 'boolean' }).notNull().default(false),
     createdBy: text('created_by', { enum: threadOrigins }),
+    // やり直した回数。History と Session は、どのやり直しの後かをこの値で持つ。
+    resets: integer().notNull().default(0),
+    // 最後に圧縮が済んだ時刻。次の整理のターンが、圧縮の後の文脈から Digest を作る。
+    compactedAt: timestamp('compacted_at'),
   },
   (t) => [
     unique().on(t.channel, t.agent, t.room, t.threadRoot),
@@ -114,6 +144,7 @@ export const inboundMessages = sqliteTable(
     senderName: text('sender_name'),
     fromUser: integer('from_user', { mode: 'boolean' }).notNull().default(true),
     mentioned: integer({ mode: 'boolean' }).notNull(),
+    afterReset: integer('after_reset').notNull().default(0),
     // false は、会話履歴に残すだけの発言で、次に起こす受信と同じ束で渡る。
     wakes: integer({ mode: 'boolean' }).notNull().default(true),
     body: text().notNull(),
@@ -128,6 +159,62 @@ export const inboundMessages = sqliteTable(
     unique().on(t.conversationId, t.platformMessageId),
     oneOf('inbound_messages_outcome_check', t.outcome, inboundOutcomes),
   ],
+)
+
+// 版は会話ごとに 1 から数え、やり直しでも戻さない。1 つの整理のターンは 1 つの Digest だけを残す。
+export const digests = sqliteTable(
+  'digests',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .notNull()
+      .references(() => conversations.id),
+    version: integer().notNull(),
+    headline: text().notNull(),
+    body: text().notNull(),
+    afterReset: integer('after_reset').notNull(),
+    turnId: integer('turn_id')
+      .$type<TurnId>()
+      .notNull()
+      .unique()
+      .references(() => turns.id),
+    createdAt: timestamp('created_at').notNull(),
+  },
+  (t) => [unique().on(t.conversationId, t.version)],
+)
+
+export const consolidationOutcomes = ['merged', 'conflicted', 'failed'] as const
+
+/** Agent ごとの Memory の統合の記録。'conflicted' は、重なったファイルが次の夜にやり直しになったことを表す */
+export const memoryConsolidations = sqliteTable(
+  'memory_consolidations',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    agent: text().notNull(),
+    // 統合の前の Memory の控えの名前（Instance の置き場所の下のディレクトリ名）
+    backup: text().notNull(),
+    outcome: text({ enum: consolidationOutcomes }).notNull(),
+    // 統合が重なったファイルの、Memory の中での相対パス（JSON の配列）
+    conflicts: text().notNull(),
+    startedAt: timestamp('started_at').notNull(),
+    endedAt: timestamp('ended_at').notNull(),
+  },
+  (t) => [oneOf('memory_consolidations_outcome_check', t.outcome, consolidationOutcomes)],
+)
+
+// 親の Session ごとに、スレッドの Digest をどの版まで目次で渡したか。同じ版は 2 度渡さない。
+export const digestDeliveries = sqliteTable(
+  'digest_deliveries',
+  {
+    sessionId: text('session_id').notNull(),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .notNull()
+      .references(() => conversations.id),
+    version: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.conversationId] })],
 )
 
 export const toolCalls = sqliteTable('tool_calls', {
@@ -151,6 +238,9 @@ export const outboundMessages = sqliteTable(
     body: text().notNull(),
     idempotencyKey: text('idempotency_key').notNull().unique(),
     state: text({ enum: outboundStates }).notNull(),
+    createdAt: timestamp('created_at')
+      .notNull()
+      .default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   },
   (t) => [
     oneOf('outbound_messages_kind_check', t.kind, outboundKinds),
@@ -184,6 +274,8 @@ export const sessions = sqliteTable(
       .notNull()
       .references(() => conversations.id),
     claudeSessionId: text('claude_session_id'),
+    afterReset: integer('after_reset').notNull().default(0),
+    fork: text({ mode: 'json' }).$type<ForkSpec>(),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [
@@ -191,5 +283,31 @@ export const sessions = sqliteTable(
     uniqueIndex('sessions_active_conversation')
       .on(t.conversationId)
       .where(sql`${t.status} = 'active'`),
+  ],
+)
+
+export const controlKinds = ['stop', 'reset'] as const
+
+/** Host の外（管理の CLI）が書き、Host が読んで実行する。`conversationId` が null なら Agent のすべての会話が対象 */
+export const controlRequests = sqliteTable(
+  'control_requests',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    kind: text({ enum: controlKinds }).notNull(),
+    agent: text().notNull(),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .references(() => conversations.id),
+    // やり直しで終える Session。2 度処理しても、終わった Session には何も起きない。
+    sessionId: text('session_id'),
+    requestedAt: timestamp('requested_at').notNull(),
+    handledAt: timestamp('handled_at'),
+  },
+  (t) => [
+    oneOf('control_requests_kind_check', t.kind, controlKinds),
+    check(
+      'control_requests_shape_check',
+      sql`${t.kind} = 'stop' or (${t.conversationId} is not null and ${t.sessionId} is not null)`,
+    ),
   ],
 )

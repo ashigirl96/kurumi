@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { backupMemory } from '@kurumi/agent-runtime/memory'
+
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { type CommandSpec, commands } from './commands.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
@@ -282,13 +284,9 @@ describe('slack create-app', () => {
         'channels:read',
         'groups:read',
         'users:read',
-        'commands',
       ],
     })
-    expect(manifest.features.slash_commands.map((c: { command: string }) => c.command)).toEqual([
-      '/work',
-    ])
-    expect(manifest.features.slash_commands[0].usage_hint).toBe('stop | reset')
+    expect(manifest.features.slash_commands).toBeUndefined()
     expect(manifest.features.app_home.messages_tab_enabled).toBe(true)
     expect(manifest.features.app_home.messages_tab_read_only_enabled).toBe(false)
   })
@@ -297,12 +295,6 @@ describe('slack create-app', () => {
     await h.run(['slack', 'create-app'])
     const manifest = manifestOf(h.opened[0]!)
     expect(manifest.display_information.name).toBe('kurumi')
-    expect(manifest.features.slash_commands[0].command).toBe('/kurumi')
-  })
-
-  test('rejects an agent name that cannot be a slash command', async () => {
-    expect((await h.run(['slack', 'create-app', '--agent', 'Work_2'])).code).toBe(1)
-    expect(h.opened).toEqual([])
   })
 })
 
@@ -487,6 +479,89 @@ describe('access set', () => {
 const setStyleOfC1 = (style: string) =>
   h.run(['style', 'set', 'dev', '--conversation', 'C1', '--style', style])
 
+const seed = (name: string) => {
+  const db = new Database(join(instance(name), 'kurumi.db'))
+  const conversation = (room: string, threadRoot: string, parent: number | null) =>
+    db
+      .query<{ id: number }, [string, string, number | null, string | null, string | null]>(
+        "INSERT INTO conversations (channel, agent, room, thread_root, parent_id, kind, style, created_by) VALUES ('slack', 'kurumi', ?, ?, ?, 'channel', ?, ?) RETURNING id",
+      )
+      .get(room, threadRoot, parent, parent ? null : 'threads', parent ? 'mention' : null)!
+  const parent = conversation('C1', '', null).id
+  const thread = conversation('C1', '1.1', parent).id
+  for (const [id, conversationId] of [
+    ['s-parent', parent],
+    ['s-thread', thread],
+  ] as const)
+    db.run("INSERT INTO sessions (id, conversation_id, status) VALUES (?, ?, 'active')", [
+      id,
+      conversationId,
+    ])
+  return {
+    db,
+    requests: () =>
+      db
+        .query(
+          'select kind, agent, conversation_id as conversationId, session_id as sessionId, handled_at as handledAt from control_requests order by id',
+        )
+        .all(),
+    parent,
+    thread,
+  }
+}
+
+describe('conversation stop, conversation reset and agent stop', () => {
+  test('stop and reset name the conversation, or the thread of it, and reset names the session it ends', async () => {
+    await create('dev')
+    const { db, requests, parent, thread } = seed('dev')
+    expect((await h.run(['conversation', 'stop', 'dev', '--conversation', 'C1'])).code).toBe(0)
+    expect(
+      (await h.run(['conversation', 'stop', 'dev', '--conversation', 'C1', '--thread', '1.1']))
+        .code,
+    ).toBe(0)
+    expect((await h.run(['conversation', 'reset', 'dev', '--conversation', 'C1'])).code).toBe(0)
+    expect(requests()).toEqual([
+      { kind: 'stop', agent: 'kurumi', conversationId: parent, sessionId: null, handledAt: null },
+      { kind: 'stop', agent: 'kurumi', conversationId: thread, sessionId: null, handledAt: null },
+      {
+        kind: 'reset',
+        agent: 'kurumi',
+        conversationId: parent,
+        sessionId: 's-parent',
+        handledAt: null,
+      },
+    ])
+    db.close()
+  })
+
+  test('agent stop names the agent only', async () => {
+    await create('dev')
+    const { db, requests } = seed('dev')
+    expect((await h.run(['agent', 'stop', 'dev'])).code).toBe(0)
+    expect(requests()).toEqual([
+      { kind: 'stop', agent: 'kurumi', conversationId: null, sessionId: null, handledAt: null },
+    ])
+    expect((await h.run(['agent', 'stop', 'dev', '--agent', 'nobody'])).code).toBe(1)
+    expect(requests()).toHaveLength(1)
+    db.close()
+  })
+
+  test('an unknown conversation or thread, an unknown agent, and a conversation without a session are refused', async () => {
+    await create('dev')
+    const { db, requests } = seed('dev')
+    db.run('update sessions set status = ?', ['ended'])
+    for (const argv of [
+      ['conversation', 'stop', 'dev', '--conversation', 'C9'],
+      ['conversation', 'stop', 'dev', '--conversation', 'C1', '--thread', '9.9'],
+      ['conversation', 'stop', 'dev', '--conversation', 'C1', '--agent', 'nobody'],
+      ['conversation', 'reset', 'dev', '--conversation', 'C1'],
+    ])
+      expect((await h.run(argv)).code).toBe(1)
+    expect(requests()).toEqual([])
+    db.close()
+  })
+})
+
 describe('style set', () => {
   test('rejects a DM conversation, whose style is always timeline', async () => {
     await create('dev')
@@ -557,5 +632,34 @@ describe('style set', () => {
     ])
     expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
     db.close()
+  })
+})
+
+const agent = () => join(instance('dev'), 'agents/kurumi')
+
+describe('memory backups and memory restore', () => {
+  test('restore puts a backup back, keeps the memory before it, and refuses an unknown backup or agent', async () => {
+    await create('dev')
+    const memory = join(agent(), 'work/memory')
+    mkdirSync(memory, { recursive: true })
+    writeFileSync(join(memory, 'a.md'), 'old\n')
+    expect((await h.run(['memory', 'backups', 'dev'])).out.trim()).toBe('')
+    const name = await backupMemory(agent(), 1_000)
+    expect((await h.run(['memory', 'backups', 'dev'])).out.trim()).toBe(name)
+    writeFileSync(join(memory, 'a.md'), 'new\n')
+
+    expect((await h.run(['memory', 'restore', 'dev', '--backup', name])).code).toBe(0)
+    expect(readFileSync(join(memory, 'a.md'), 'utf8')).toBe('old\n')
+    const names = (await h.run(['memory', 'backups', 'dev'])).out.trim().split('\n')
+    expect(names).toHaveLength(2)
+    // 戻す前の Memory も控えられ、そこからまた戻せる。
+    const before = names.find((n) => n !== name)!
+    expect((await h.run(['memory', 'restore', 'dev', '--backup', before])).code).toBe(0)
+    expect(readFileSync(join(memory, 'a.md'), 'utf8')).toBe('new\n')
+
+    expect((await h.run(['memory', 'restore', 'dev', '--backup', 'nope'])).code).toBe(1)
+    expect(
+      (await h.run(['memory', 'restore', 'dev', '--backup', name, '--agent', 'nobody'])).code,
+    ).toBe(1)
   })
 })

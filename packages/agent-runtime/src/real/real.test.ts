@@ -31,6 +31,7 @@ import {
   inbound as fakeInbound,
   pathsOf,
   run,
+  stopConversation,
 } from '../testing/harness.ts'
 import { type RealStack, realAgent, startRealStack } from './stack.ts'
 import {
@@ -362,6 +363,45 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   )
 
   test(
+    'DM のスレッドで返信すると、写して切った会話記録から fork して、その時点の文脈で答え、親の会話記録は変わらない',
+    async () => {
+      const h = harnessOf()
+      const first = `TANGERINE-${Math.floor(Math.random() * 1e6)}`
+      const second = `PERSIMMON-${Math.floor(Math.random() * 1e6)}`
+      const root = inbound(`Remember this codeword: ${first}. Reply with just OK.`)
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(root)
+          yield* until('the first turn', turnState(0, 'completed'))
+          yield* receive(inbound(`Forget that. The codeword is now ${second}. Reply with just OK.`))
+          yield* until('the second turn', turnState(1, 'completed'))
+          const [parent] = yield* allSessions
+          const transcriptPath = (id: string) =>
+            readdirSync(join(pathsOf(h, parent!).configDir, 'projects'), { recursive: true })
+              .map((f) => join(pathsOf(h, parent!).configDir, 'projects', String(f)))
+              .find((f) => f.endsWith(`${id}.jsonl`))!
+          const before = readFileSync(transcriptPath(parent!.claudeSessionId!), 'utf8')
+
+          yield* receive(
+            inbound('What codeword do you know? Reply with just the codeword.', {
+              threadRoot: root.platformMessageId,
+            }),
+          )
+          yield* until('the thread turn', turnState(2, 'completed'))
+
+          const body = (yield* finals)[2]?.body ?? ''
+          expect(body).toContain(first)
+          expect(body).not.toContain(second)
+          expect(readFileSync(transcriptPath(parent!.claudeSessionId!), 'utf8')).toBe(before)
+        }),
+      )
+    },
+    turnTimeout,
+  )
+
+  test(
     'cancelQueued が効く（/stop で、待っていた押し込みが実行されない）',
     async () => {
       const h = harnessOf()
@@ -380,7 +420,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
             Effect.map(allInbound, (rows) => rows[1]?.turnId != null),
           )
           yield* Effect.sleep('500 millis')
-          yield* receive(inbound('/stop'))
+          yield* stopConversation({ agent: realAgent })
           yield* until('the turn stopped', turnState(0, 'interrupted'))
 
           const cancelled = h.lines.filter((l) => l.state === 'cancelled')
@@ -392,7 +432,6 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           expect((yield* allInbound).map((r) => [r.body.slice(0, 5), r.outcome])).toEqual([
             ['Run e', 'interrupted'],
             ['Side ', 'interrupted'],
-            ['/stop', 'answered'],
           ])
           expect((yield* allTurns)[0]?.endReason).toBe('stopped')
         }),
@@ -819,7 +858,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           yield* until('the first turn', turnState(0, 'completed'))
           yield* receive(inbound('Run exactly one Bash command: `sleep 60`. Then reply DONE.'))
           yield* until('the tool call', toolCalled)
-          yield* receive(inbound('/stop'))
+          yield* stopConversation({ agent: realAgent })
           yield* until('the second turn stopped', turnState(1, 'interrupted'))
           expect(yield* Effect.promise(agentContainers)).toEqual([])
 
@@ -836,7 +875,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   )
 
   test(
-    '会話記録の途中のディレクトリをリンクにすると、照合はリンクの先を読まず lost にする',
+    '会話記録の途中のディレクトリをリンクにすると、照合はリンクの先を読まず、History から組み直して答える',
     async () => {
       const h = harnessOf()
       await run(
@@ -861,11 +900,8 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
             Effect.map(allTurns, (rows) => rows[1]?.endedAt != null),
           )
 
-          expect((yield* allTurns)[1]).toMatchObject({
-            state: 'interrupted',
-            endReason: 'resume_unreadable',
-          })
-          expect((yield* allSessions).map((s) => s.status)).toEqual(['lost'])
+          expect((yield* allTurns)[1]).toMatchObject({ state: 'completed', endReason: null })
+          expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
         }),
       )
     },

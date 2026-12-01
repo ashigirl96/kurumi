@@ -15,6 +15,7 @@ import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
+import { addControlRequest, listPendingControlRequests } from './control-store.ts'
 import { type ApprovalRequest, Runtime, Undeliverable } from './runtime.ts'
 import type { Step } from './testing/fake-cli.ts'
 import {
@@ -33,8 +34,11 @@ import {
   onSharedDb,
   pathsOf,
   parked,
+  resetConversation,
   run,
   say,
+  stopAgent,
+  stopConversation,
   turnEnded,
   turnsEnded,
 } from './testing/harness.ts'
@@ -123,6 +127,12 @@ const send = (text: string, extra: { id?: string; dropMeta?: boolean } = {}) =>
   }) as const
 const skip = (reason?: string) =>
   ({ kind: 'tool', name: 'mcp__kurumi__skip_reply', input: { reason } }) as const
+// fold は、その時点で CLI に届いている押し込みだけを読むので、届いてから止めた CLI を進める。
+const pushReachedCli = (h: Harness, body: string) =>
+  eventually(
+    'push reached the CLI',
+    Effect.sync(() => JSON.stringify(h.sandbox.received(0)).includes(body)),
+  )
 const pushedAfterHold = (first: Step[], next: Step[]) =>
   harness(() => ({ first: { steps: [holdStep, ...first] }, next: { steps: next } }))
 const deliveredRows = (count: number) =>
@@ -357,12 +367,12 @@ describe('Runtime', () => {
             JSON.stringify(h.sandbox.received(n)).includes('b への'),
           )!
 
-          expect(yield* runtime.receive(inbound('/stop', { agent: 'a' }))).toBe('stop')
+          yield* stopConversation({ agent: 'a' })
           yield* eventually(
             'a interrupted',
             Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'interrupted')),
           )
-          expect(yield* runtime.receive(inbound('/reset', { agent: 'a' }))).toBe('new-session')
+          yield* resetConversation({ agent: 'a' })
           yield* Effect.sleep('200 millis')
           expect((yield* allTurns).map((t) => t.state).toSorted()).toEqual([
             'interrupted',
@@ -1288,13 +1298,12 @@ describe('Runtime', () => {
             expect.any(Number),
             expect.any(Number),
           ])
-          expect(yield* runtime.receive(inbound(' /stop\n'))).toBe('stop')
+          yield* stopConversation()
           yield* eventually('interrupted', turnEnded('interrupted'))
           expect((yield* allTurns)[0]?.endReason).toBe('stopped')
           expect((yield* allInbound).map((m) => [m.body, m.outcome, m.turnId !== null])).toEqual([
             ['長い作業', 'interrupted', true],
             ['追加の指示', 'interrupted', true],
-            [' /stop\n', 'answered', false],
           ])
           yield* eventually(
             'notice delivered',
@@ -1324,7 +1333,7 @@ describe('Runtime', () => {
           yield* runtime.receive(inbound('最初'))
           yield* Effect.promise(() => hold.entered)
           yield* runtime.receive(inbound('次のターンを待つ古い指示'))
-          expect(yield* runtime.receive(inbound('/stop'))).toBe('stop')
+          yield* stopConversation()
           yield* runtime.receive(inbound('/stop のあとの指示'))
           hold.release()
           yield* eventually('two turns completed', turnsEnded(2))
@@ -1333,11 +1342,9 @@ describe('Runtime', () => {
           expect(rows.map((m) => [m.body, m.outcome])).toEqual([
             ['最初', 'answered'],
             ['次のターンを待つ古い指示', 'interrupted'],
-            ['/stop', 'answered'],
             ['/stop のあとの指示', 'answered'],
           ])
           expect(rows[1]?.turnId).toBeNull()
-          expect(rows[2]?.turnId).toBeNull()
           expect(yield* allTurns).toHaveLength(2)
         }),
       )
@@ -1363,23 +1370,67 @@ describe('Runtime', () => {
       expect(h.sandbox.spawns).toHaveLength(0)
     })
 
-    test('再配達された /stop は duplicate で、後から始まったターンを止めない', async () => {
-      const h = harness((n) => (n === 0 ? say('答え') : parked()))
+    test('Agent の停止は、その Agent のすべての会話のターンと待ちの受信を止め、ほかの Agent には触れない', async () => {
+      const h = harness(() => parked())
       await run(
         h,
         Effect.gen(function* () {
           const runtime = yield* Runtime
-          const stop = inbound('/stop')
+          yield* runtime.receive(inbound('a の 1', { agent: 'a', room: 'r1' }))
+          yield* runtime.receive(inbound('a の 2', { agent: 'a', room: 'r2' }))
+          yield* runtime.receive(inbound('b の 1', { agent: 'b', room: 'r1' }))
+          for (const n of [0, 1, 2]) yield* Effect.promise(() => h.sandbox.gate(n).reached('hold'))
+
+          yield* stopAgent('a')
+          yield* eventually(
+            'a stopped',
+            Effect.map(
+              allTurns,
+              (rows) => rows.filter((t) => t.state === 'interrupted').length === 2,
+            ),
+          )
+          yield* Effect.sleep('100 millis')
+          expect((yield* allTurns).map((t) => t.state).toSorted()).toEqual([
+            'interrupted',
+            'interrupted',
+            'running',
+          ])
+        }),
+      )
+    })
+
+    test('同じ要求を 2 度処理しても、やり直しは 1 回で、後から始まったターンを止めない', async () => {
+      // 2 つ目の spawn は、やり直しの前の整理のターン。
+      const h = harness((n) => (n <= 1 ? say('答え') : parked()))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
           yield* runtime.receive(inbound('最初'))
           yield* eventually('first completed', turnsEnded(1))
-          expect(yield* runtime.receive(stop)).toBe('stop')
+          const [session] = yield* allSessions
+          const reset = {
+            kind: 'reset',
+            agent: 'test-agent',
+            conversationId: session!.conversationId,
+            sessionId: session!.id,
+          } as const
+          yield* addControlRequest(reset)
+          yield* eventually(
+            'first handled',
+            Effect.map(listPendingControlRequests, (rows) => rows.length === 0),
+          )
           yield* runtime.receive(inbound('新しい作業'))
-          yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
-          const replayed = yield* runtime.receive(stop)
+          yield* Effect.promise(() => h.sandbox.gate(2).reached('hold'))
+          yield* addControlRequest(reset)
+          yield* eventually(
+            'both handled',
+            Effect.map(listPendingControlRequests, (rows) => rows.length === 0),
+          )
           yield* Effect.sleep('200 millis')
-          expect((yield* allTurns)[1]?.state).toBe('running')
-          expect(replayed).toBe('duplicate')
-          h.sandbox.gate(1).release('hold')
+          expect((yield* allSessions).filter((s) => s.status === 'active')).toHaveLength(1)
+          expect((yield* allTurns).filter((t) => t.maintenance === null)[1]?.state).toBe('running')
+          h.sandbox.gate(2).release('hold')
           yield* eventually('second completed', turnsEnded(2))
         }),
       )
@@ -1421,7 +1472,7 @@ describe('Runtime', () => {
                 const runtime = yield* Runtime
                 yield* runtime.receive(inbound('作業'))
                 yield* Effect.promise(() => entered.promise)
-                if (endReason === 'stopped') yield* runtime.receive(inbound('/stop'))
+                if (endReason === 'stopped') yield* stopConversation()
                 yield* eventually('interrupted', turnEnded('interrupted'))
                 expect((yield* allTurns)[0]?.endReason).toBe(endReason)
                 released.resolve()
@@ -1649,7 +1700,7 @@ describe('Runtime', () => {
             const runtime = yield* Runtime
             yield* runtime.receive(inbound('待たせる'))
             yield* requested(requests)
-            expect(yield* runtime.receive(inbound('/stop'))).toBe('stop')
+            yield* stopConversation()
             yield* eventually('interrupted', turnEnded('interrupted'))
             expect((yield* allTurns)[0]?.endReason).toBe('stopped')
             expect(ran(yield* workspace(h))).toEqual([])
@@ -1674,7 +1725,7 @@ describe('Runtime', () => {
                   'approval requested',
                   Effect.sync(() => ids.length === 1),
                 )
-                yield* runtime.receive(inbound('/stop'))
+                yield* stopConversation()
                 yield* eventually('interrupted', turnEnded('interrupted'))
                 expect(yield* runtime.answerApproval(ids[0]!, 'allow')).toBe(false)
                 notified.resolve()
@@ -1993,6 +2044,7 @@ describe('Runtime', () => {
           yield* runtime.receive(inbound('ありがとう'))
           yield* atHold(h)
           yield* runtime.receive(inbound('やっぱりこれも調べて'))
+          yield* pushReachedCli(h, 'やっぱりこれも調べて')
           h.sandbox.gate(0).release('hold')
           yield* eventually('turn completed', turnsEnded(1))
           yield* deliveredRows(1)
@@ -2011,6 +2063,7 @@ describe('Runtime', () => {
           yield* runtime.receive(inbound('ありがとう'))
           yield* atHold(h)
           yield* runtime.receive(inbound('以上です'))
+          yield* pushReachedCli(h, '以上です')
           h.sandbox.gate(0).release('hold')
           yield* settled
           expect(yield* allOutbound).toEqual([])
@@ -2043,7 +2096,7 @@ describe('Runtime', () => {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('作業'))
           yield* atHold(h)
-          yield* runtime.receive(inbound('/stop'))
+          yield* stopConversation()
           yield* eventually('interrupted', turnEnded('interrupted'))
           yield* revokedOnce(h)
         }),
@@ -2104,7 +2157,7 @@ describe('Runtime', () => {
             const runtime = yield* Runtime
             yield* runtime.receive(inbound('作業'))
             yield* Effect.promise(() => entered.promise)
-            yield* runtime.receive(inbound('/stop'))
+            yield* stopConversation()
             yield* eventually('interrupted', turnEnded('interrupted'))
             yield* revokedOnce(h)
           }),

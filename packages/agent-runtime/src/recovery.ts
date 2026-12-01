@@ -2,23 +2,34 @@ import { Effect } from 'effect'
 
 import type { Sandbox } from './sandbox.ts'
 import {
+  listSessionsAwaitingHandoff,
   listSessionsWithUnassignedInbound,
   listUnfinishedTurns,
   releaseAllSendingOutbound,
 } from './store.ts'
 import { closeTurnAs } from './turn.ts'
 
-export const recover = (sandbox: Sandbox) =>
+export const recover = <E, R>(
+  sandbox: Sandbox,
+  /** 落ちた整理のターンの、捨てるはずだった fork の置き場所を消す */
+  discardMaintenanceSession: (sessionId: string) => Effect.Effect<void, E, R>,
+) =>
   Effect.gen(function* () {
     yield* sandbox.sweep.pipe(
       Effect.catchCause((cause) => Effect.logError('sandbox sweep failed', cause)),
     )
     for (const turn of yield* listUnfinishedTurns) {
       yield* closeTurnAs(
-        { turnId: turn.id, sessionId: turn.sessionId, lastAssistantUuid: turn.lastAssistantUuid },
+        {
+          turnId: turn.id,
+          sessionId: turn.sessionId,
+          lastAssistantUuid: turn.lastAssistantUuid,
+          silent: turn.maintenance !== null,
+        },
         { _tag: 'Interrupted', reason: 'host_stopped' },
       )
+      if (turn.maintenance !== null) yield* discardMaintenanceSession(turn.sessionId)
     }
     yield* releaseAllSendingOutbound
-    return yield* listSessionsWithUnassignedInbound
+    return [...(yield* listSessionsWithUnassignedInbound), ...(yield* listSessionsAwaitingHandoff)]
   })
