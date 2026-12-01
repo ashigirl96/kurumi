@@ -1,11 +1,15 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "f2e7de54-6cf8-4d76-b7ac-3af6065beaea",
+  "id": "ee3c1da2-d4bd-4473-a1fe-0c647369839d",
   "prevIds": [
-    "ad530199-11f6-4b60-9fe2-7cb6275d319d"
+    "a867e1d2-ae39-4254-9545-8966d3c084a5"
   ],
   "ddl": [
+    {
+      "name": "control_requests",
+      "entityType": "tables"
+    },
     {
       "name": "conversations",
       "entityType": "tables"
@@ -33,6 +37,76 @@
     {
       "name": "turns",
       "entityType": "tables"
+    },
+    {
+      "table": "control_requests",
+      "name": "id",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": true,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "control_requests",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "control_requests",
+      "name": "agent",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "control_requests",
+      "name": "conversation_id",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "control_requests",
+      "name": "session_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "control_requests",
+      "name": "requested_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "control_requests",
+      "name": "handled_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
     },
     {
       "table": "conversations",
@@ -629,6 +703,21 @@
       "entityType": "indexes"
     },
     {
+      "table": "control_requests",
+      "name": "fk_control_requests_conversation_id_conversations_id_fk",
+      "columns": [
+        "conversation_id"
+      ],
+      "tableTo": "conversations",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "conversations",
       "name": "fk_conversations_parent_id_conversations_id_fk",
       "columns": [
@@ -734,6 +823,15 @@
       "entityType": "fks"
     },
     {
+      "table": "control_requests",
+      "name": "control_requests_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "conversations",
       "name": "conversations_pk",
       "columns": [
@@ -836,6 +934,18 @@
       ],
       "nameExplicit": false,
       "entityType": "uniques"
+    },
+    {
+      "table": "control_requests",
+      "name": "control_requests_kind_check",
+      "value": "\"kind\" in ('stop','reset')",
+      "entityType": "checks"
+    },
+    {
+      "table": "control_requests",
+      "name": "control_requests_shape_check",
+      "value": "\"kind\" = 'stop' or (\"conversation_id\" is not null and \"session_id\" is not null)",
+      "entityType": "checks"
     },
     {
       "table": "conversations",
