@@ -671,6 +671,8 @@ export type TurnClosing = {
   readonly cancelledInbound?: readonly InboundMessageId[]
   /** 見送ったやり取りの受信。そのやり取りは終わっているので、ターンの終わり方によらず skipped にする */
   readonly skippedInbound?: readonly InboundMessageId[]
+  /** モデルが読む前に閉じる押し込みの受信。残しただけの発言は、割り当てを外して次に起こす受信と同じ束へ戻す */
+  readonly releasedInbound?: readonly InboundMessageId[]
   /** 同じトランザクションでセッションを lost にする */
   readonly lostSession?: true
 }
@@ -716,6 +718,18 @@ export const closeTurn = (closing: TurnClosing) =>
             .update(inboundMessages)
             .set({ outcome: 'interrupted', answeredAt: null })
             .where(inArray(inboundMessages.id, [...closing.cancelledInbound]))
+        }
+        // 起こす受信はここまでの結果のままにし、先の更新で outcome が付いた残しただけの発言だけを戻す。
+        if (closing.releasedInbound?.length) {
+          yield* tx
+            .update(inboundMessages)
+            .set({ turnId: null, outcome: null, answeredAt: null })
+            .where(
+              and(
+                inArray(inboundMessages.id, [...closing.releasedInbound]),
+                eq(inboundMessages.wakes, false),
+              ),
+            )
         }
         if (closing.lostSession) {
           yield* tx

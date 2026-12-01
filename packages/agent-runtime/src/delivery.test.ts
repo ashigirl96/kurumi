@@ -70,7 +70,13 @@ const prompts = (h: Harness, n = 0) =>
   h.sandbox.received(n).flatMap((line) => {
     const parsed = UserLine.safeParse(line)
     return parsed.success
-      ? [parsed.data.message.content.split('\n\n').map((json) => Prompt.parse(JSON.parse(json)))]
+      ? [
+          parsed.data.message.content
+            .split('\n\n')
+            // 前のターンの中断の知らせは発言ではない。
+            .filter((piece) => piece.startsWith('{'))
+            .map((json) => Prompt.parse(JSON.parse(json))),
+        ]
       : []
   })
 
@@ -359,6 +365,70 @@ describe('残しただけの発言と走っているターン', () => {
       }),
     )
   })
+
+  test.each(['/stop', '利用許可を下げる', 'CLI の異常終了'] as const)(
+    '押し込みがモデルに読まれずに閉じたとき（%s）、一緒に割り当てた残しただけの発言は取り消されず、次に起こす受信と同じ束で渡る',
+    async (via) => {
+      const h = harness((n) =>
+        n === 0
+          ? {
+              first: {
+                steps: [
+                  { kind: 'park', name: 'hold' },
+                  { kind: 'crash', code: 1 },
+                ],
+              },
+            }
+          : say('はい'),
+      )
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* open('user', 'timeline')
+          yield* runtime.receive(said('作業して'))
+          yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+          yield* runtime.receive(said('彼の案です', colleague))
+          yield* runtime.receive(said('そういえば'))
+          yield* eventually(
+            'pushed',
+            Effect.sync(() => received(h).length === 2),
+          )
+
+          if (via === '/stop')
+            expect(yield* runtime.receive(said('/stop', { mentioned: true }))).toBe('stop')
+          else if (via === '利用許可を下げる') yield* setAccess(key, undefined)
+          else h.sandbox.gate(0).release('hold')
+          yield* eventually(
+            'interrupted',
+            Effect.map(allTurns, (rows) => rows[0]?.state === 'interrupted'),
+          )
+          expect(yield* waiting).toEqual([['彼の案です', false]])
+
+          yield* setAccess(key, 'user')
+          yield* runtime.receive(said('彼の案をどう思う？'))
+          yield* eventually(
+            'second turn completed',
+            Effect.map(allTurns, (rows) => rows.length === 2 && rows[1]?.state === 'completed'),
+          )
+          expect(
+            (yield* allInbound).filter((m) => m.body !== '/stop').map((m) => [m.body, m.outcome]),
+          ).toEqual([
+            ['作業して', 'interrupted'],
+            ['彼の案です', 'answered'],
+            ['そういえば', 'interrupted'],
+            ['彼の案をどう思う？', 'answered'],
+          ])
+        }),
+      )
+      expect(received(h, 1)).toEqual([
+        [
+          ['彼の案です', false],
+          ['彼の案をどう思う？', true],
+        ],
+      ])
+    },
+  )
 
   test('残しただけの発言は、走っていたターンが終わっても、起こす受信が来るまで待つだけで、新しいターンを始めない', async () => {
     const h = harness(() => parked())

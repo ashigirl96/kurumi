@@ -313,7 +313,7 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
 export const closeTurnAs = (
   turn: { turnId: TurnId; sessionId: string; lastAssistantUuid: string | null },
   end: TurnEnd,
-  inbound: Pick<TurnClosing, 'cancelledInbound' | 'skippedInbound'> = {},
+  inbound: Pick<TurnClosing, 'cancelledInbound' | 'skippedInbound' | 'releasedInbound'> = {},
 ) =>
   closeTurn({
     ...turn,
@@ -710,7 +710,9 @@ const executeTurn = (
       }),
     )
 
-    const { lastAssistantUuid, pushed } = yield* Ref.get(progress)
+    const final = yield* Ref.get(progress)
+    const { lastAssistantUuid, pushed } = final
+    const readCommands = readByModel(promptUuid, final)
     const closeAs = (ended: TurnEnd) =>
       closeTurnAs({ turnId, sessionId: session.id, lastAssistantUuid }, ended, {
         cancelledInbound: [...pushed].flatMap(([uuid, state]) =>
@@ -720,6 +722,9 @@ const executeTurn = (
           ...(skippedCommands.has(promptUuid) ? inbound.map((row) => row.id) : []),
           ...[...inboundOfPush].flatMap(([uuid, ids]) => (skippedCommands.has(uuid) ? ids : [])),
         ],
+        releasedInbound: [...inboundOfPush].flatMap(([uuid, ids]) =>
+          readCommands.has(uuid) ? [] : ids,
+        ),
       })
     if (!(yield* closeAs(end))) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
