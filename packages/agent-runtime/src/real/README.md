@@ -55,6 +55,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | `result` の直後にコンテナを捨てても `resume` できる | ターンの後にコンテナが残らず、次のターンが前の内容を覚えている。`claude_session_id` が変わらない | `resume` と会話記録の照合 |
 | `cancelQueued` | `/stop` で、待っていた押し込みが `cancelled` になり、実行されない（`started` は 1 つ、`result` は 1 つ） | `interrupt({ cancelQueued: true })`（型定義に無い） |
 | `_meta` | 送るツールの `progress` の冪等キーが、CLI の `tool_use` の id と `tool_calls` の行に一致する | `extra._meta["claudecode/toolUseId"]`（型定義に無い） |
+| 見送り | Agent の設定の `CLAUDE.md` に従い、DM の締めの言葉に `skip_reply` が呼ばれる。送信は最初の答えの `final` 1 つだけで、受信は `answered` と `skipped` になる。モデルの判断に頼るので、流すたびに通るとは限らない | `skip_reply` の `alwaysLoad`（道具の `_meta`）、`result` の `user_message_uuids` |
 | 硬化フラグ | 動いているコンテナを `docker inspect` で見て、フラグが付いている。そのうえで 1 つのターンが完走する | `dockerRunArgs` のフラグ一式 |
 | 仕込まれた設定 | 作業場所と `CLAUDE_CONFIG_DIR` に置いたフックと MCP の設定が動かない。同じファイルは `settingSources` を開けると動く（対照） | `settingSources: []`、`strictMcpConfig` |
 | Agent の設定の置き場所 | 読み取り専用の置き場所の `CLAUDE.md`（合言葉を答える）、スキル、サブエージェント（`init` の `skills`・`agents` に `agent:<名前>`）が読まれる。`CLAUDE.md` の書き換えとスキルの追加が、同じ Session の次のターンから効く | `additionalDirectories` と `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`、`plugins`（local） |
@@ -80,6 +81,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 ## 分かっていること
 
 - `client_composed: true` を付けない user のメッセージでは、`/help` のような `/` で始まる文が CLI のコマンドとして実行される。`system` の `local_command_outcome` が `unavailable_headless` で、`num_turns` は 0、モデルは呼ばれない（SDK 0.3.332、CLI 2.1.332、Mac）。`Runtime` はすべての user のメッセージに `client_composed: true` を付ける。`client_composed` は型定義にあるが、この振る舞いは型定義に書かれていないので、版を上げたら流し直す。
+- 道具の説明だけでは、DM の締めの言葉への見送りは安定しない。`claude-sonnet-5-5` で、依頼に答えた後の「ありがとう」に `skip_reply` が呼ばれたのは 22 回中 2 回、haiku では 1 回中 0 回だった（残りは「どういたしまして」と答えた）。同じ文言を Agent の設定の `CLAUDE.md` に書くと、haiku で 6 回中 6 回呼ばれた。上の「見送り」のテストは後者である。
 
 ## SDK と CLI の版を上げるとき
 

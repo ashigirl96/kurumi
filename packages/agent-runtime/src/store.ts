@@ -2,6 +2,7 @@ import {
   and,
   asc,
   count,
+  countDistinct,
   defineRelations,
   desc,
   eq,
@@ -126,6 +127,25 @@ export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | '
   })
 
 export type ThreadOrigin = (typeof threadOrigins)[number]
+
+/**
+ * 受信 1 件ごとにエージェントへ渡す、会話の事実。
+ * 人数は受信の送り手から数える。エージェントの発言は受信に入らないので、含まれない。
+ */
+export const conversationFacts = (conversation: ConversationRow) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [counted] = yield* db
+      .select({ humans: countDistinct(inboundMessages.sender) })
+      .from(inboundMessages)
+      .where(eq(inboundMessages.conversationId, conversation.id))
+    // スレッドの利用許可は親の会話に従う
+    const [owner] =
+      conversation.parentId === null
+        ? [conversation]
+        : yield* db.select().from(conversations).where(eq(conversations.id, conversation.parentId))
+    return { humans: counted!.humans, access: owner?.access ?? null }
+  })
 
 /** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す */
 export const optionalThreadRoot = (threadRoot: string) =>
@@ -558,6 +578,8 @@ export type TurnClosing = {
   readonly notice: { readonly idempotencyKey: string; readonly body: string } | null
   /** CLI が取り消した押し込みの受信。ターンの終わり方によらず interrupted にする */
   readonly cancelledInbound?: readonly InboundMessageId[]
+  /** 見送ったやり取りの受信。そのやり取りは終わっているので、ターンの終わり方によらず skipped にする */
+  readonly skippedInbound?: readonly InboundMessageId[]
   /** 同じトランザクションでセッションを lost にする */
   readonly lostSession?: true
 }
@@ -592,6 +614,12 @@ export const closeTurn = (closing: TurnClosing) =>
             answeredAt: closing.inboundOutcome === 'answered' ? now : null,
           })
           .where(eq(inboundMessages.turnId, closing.turnId))
+        if (closing.skippedInbound?.length) {
+          yield* tx
+            .update(inboundMessages)
+            .set({ outcome: 'skipped', answeredAt: null })
+            .where(inArray(inboundMessages.id, [...closing.skippedInbound]))
+        }
         if (closing.cancelledInbound?.length) {
           yield* tx
             .update(inboundMessages)

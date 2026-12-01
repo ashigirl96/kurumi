@@ -17,7 +17,7 @@ import {
   type TurnId,
   unfinishedTurnStates,
 } from './schema.ts'
-import { sendMessageServer } from './send-tool.ts'
+import { kurumiServer } from './send-tool.ts'
 import {
   type AgentRuntimeDb,
   type ConversationRow,
@@ -25,8 +25,10 @@ import {
   type InboundRow,
   type SessionRow,
   type StoreError,
+  type TurnClosing,
   assignInboundToRunningTurn,
   closeTurn,
+  conversationFacts,
   createTurn,
   findLastCompletedTurn,
   findPreviousInterruption,
@@ -154,6 +156,15 @@ const step = (p: TurnProgress, e: TurnEvent): TurnProgress => {
 
 const settled = (state: CommandState) => state === 'completed' || state === 'cancelled'
 
+// Host の読みが遅れると小さくなるが、その誤りは返事を送る側に倒れる。
+const readByModel = (promptUuid: string, p: TurnProgress): ReadonlySet<string> =>
+  new Set([
+    promptUuid,
+    ...[...p.pushed].flatMap(([uuid, state]) =>
+      state === 'started' || state === 'completed' ? [uuid] : [],
+    ),
+  ])
+
 // 押し込んだ受信は同じ query の中で別の CLI ターンとして答えられるので、最初の result では閉じない。
 export const advance = (p: TurnProgress, e: TurnEvent): TurnProgress => {
   const next = step(p, e)
@@ -176,6 +187,7 @@ const SdkOutput = z.union([
     result: z.string().optional(),
     terminal_reason: z.string().optional(),
     errors: z.array(z.string()).optional(),
+    user_message_uuids: z.array(z.string()).optional(),
   }),
   z.object({
     type: z.literal('command_lifecycle'),
@@ -275,21 +287,37 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
 
 // 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
 const promptOf = (conversation: ConversationRow, row: InboundRow) =>
-  JSON.stringify({
-    conversation: { kind: conversation.kind, name: conversation.name, id: conversation.room },
-    sender: { name: row.senderName, id: row.sender, isUser: row.fromUser },
-    text: row.body,
+  Effect.gen(function* () {
+    const { humans, access } = yield* conversationFacts(conversation)
+    return JSON.stringify({
+      self: { name: conversation.agent },
+      conversation: {
+        kind: conversation.parentId === null ? conversation.kind : 'thread',
+        name: conversation.name,
+        id: conversation.room,
+        threadRoot: optionalThreadRoot(conversation.threadRoot),
+      },
+      sender: {
+        name: row.senderName,
+        id: row.sender,
+        isUser: row.fromUser,
+        allowed: access === 'everyone' || (access === 'user' && row.fromUser),
+      },
+      mentioned: row.mentioned,
+      humans,
+      text: row.body,
+    })
   })
 
 export const closeTurnAs = (
   turn: { turnId: TurnId; sessionId: string; lastAssistantUuid: string | null },
   end: TurnEnd,
-  cancelledInbound?: readonly InboundMessageId[],
+  inbound: Pick<TurnClosing, 'cancelledInbound' | 'skippedInbound'> = {},
 ) =>
   closeTurn({
     ...turn,
     ...closing(turn.turnId, turn.sessionId, end),
-    ...(cancelledInbound && { cancelledInbound }),
+    ...inbound,
   })
 
 // ツールの入力と送った文はエージェントが書けるので、引用すると知らせの中に攻撃者の文が入る。
@@ -438,14 +466,12 @@ const executeTurn = (
     const run = Effect.runPromiseWith(yield* Effect.context<AgentRuntimeDb>())
     const turnOver = yield* Deferred.make<void>()
     const gateClosed = yield* Deferred.make<TurnEnd>()
+    const prompts = yield* Effect.forEach(inbound, (row) => promptOf(session.conversation, row))
     const input = userInput({
       type: 'user',
       message: {
         role: 'user',
-        content: [
-          ...(previous ? [interruptionNotice(previous)] : []),
-          ...inbound.map((row) => promptOf(session.conversation, row)),
-        ].join('\n\n'),
+        content: [...(previous ? [interruptionNotice(previous)] : []), ...prompts].join('\n\n'),
       },
       parent_tool_use_id: null,
       uuid: promptUuid,
@@ -466,9 +492,14 @@ const executeTurn = (
       )
 
     const inboundOfPush = new Map<string, InboundMessageId>()
+    // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。立てた時点でモデルが読んだ入力を持つ。
+    let readAtSkip: ReadonlySet<string> | null = null
+    const skippedCommands = new Set<string>()
     control.accept = (row) =>
       Effect.gen(function* () {
         if (yield* Deferred.isDone(control.stop)) return false
+        // 受け入れた印を立てた後で失敗すると、ターンが閉じなくなるので、先に作る。
+        const content = yield* promptOf(session.conversation, row)
         const uuid = crypto.randomUUID()
         const taken = yield* Ref.modify(progress, (p) =>
           p.phase === 'running'
@@ -487,7 +518,7 @@ const executeTurn = (
         inboundOfPush.set(uuid, row.id)
         input.push({
           type: 'user',
-          message: { role: 'user', content: promptOf(session.conversation, row) },
+          message: { role: 'user', content },
           parent_tool_use_id: null,
           uuid,
           priority: 'next',
@@ -537,22 +568,29 @@ const executeTurn = (
               ? { type: 'result', text: m.result ?? '' }
               : { type: 'lifecycle', uuid: m.command_uuid, state: m.state }
         const next = yield* Ref.updateAndGet(progress, (p) => advance(p, event))
-        if (event.type === 'result') {
+        if (m.type === 'result') {
           // CLI はモデルの呼び出しを自分で再試行し終えてから is_error を返すので、Kurumi は再試行しない。
-          if (m.type === 'result' && m.is_error) {
+          if (m.is_error) {
             yield* Ref.update(progress, (p) => ({ ...p, phase: 'closing' as const }))
             // 照合の後に会話記録が消えると、CLI は resume 先が無いとこの文で知らせる。
             return m.errors?.some((e) => e.startsWith('No conversation found'))
               ? ({ _tag: 'Interrupted', reason: 'resume_unreadable' } satisfies TurnEnd)
               : ({ _tag: 'Failed', terminalReason: m.terminal_reason ?? null } satisfies TurnEnd)
           }
+          const read = readAtSkip
+          readAtSkip = null
+          const consumed = m.user_message_uuids
+          // 見送った後のモデルはほぼ必ず理由の文を書くので、見送ったやり取りの最後の文は送らない。
+          // ただし見送りを決めた後に割り込んだ受信が入っていたら、その答えの文でもあるので送る。
+          if (read !== null && consumed?.every((uuid) => read.has(uuid)))
+            consumed.forEach((uuid) => skippedCommands.add(uuid))
           // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
-          if (event.text !== '') {
+          else if (m.result !== undefined && m.result !== '') {
             yield* insertOutbound({
               sessionId: session.id,
               turnId,
               kind: 'final',
-              body: event.text,
+              body: m.result,
               idempotencyKey: `final:${turnId}:${next.cliTurns}`,
             })
             yield* deps.notifyOutbound
@@ -607,11 +645,13 @@ const executeTurn = (
                   ],
                 },
                 mcpServers: {
-                  kurumi: sendMessageServer({
+                  kurumi: kurumiServer({
                     sessionId: session.id,
                     turnId,
                     notifyOutbound: deps.notifyOutbound,
                     run,
+                    markSkip: () =>
+                      void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
                   }),
                 },
                 ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),
@@ -661,14 +701,16 @@ const executeTurn = (
 
     const { lastAssistantUuid, pushed } = yield* Ref.get(progress)
     const closeAs = (ended: TurnEnd) =>
-      closeTurnAs(
-        { turnId, sessionId: session.id, lastAssistantUuid },
-        ended,
-        [...pushed].flatMap(([uuid, state]) => {
+      closeTurnAs({ turnId, sessionId: session.id, lastAssistantUuid }, ended, {
+        cancelledInbound: [...pushed].flatMap(([uuid, state]) => {
           const id = inboundOfPush.get(uuid)
           return state === 'cancelled' && id !== undefined ? [id] : []
         }),
-      )
+        skippedInbound: [
+          ...(skippedCommands.has(promptUuid) ? inbound.map((row) => row.id) : []),
+          ...[...inboundOfPush].flatMap(([uuid, id]) => (skippedCommands.has(uuid) ? [id] : [])),
+        ],
+      })
     if (!(yield* closeAs(end))) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
       yield* closeAs({ _tag: 'Interrupted', reason: 'host_error' })

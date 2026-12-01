@@ -11,11 +11,13 @@ export const progressLimitPerTurn = 20
 // 型定義に載っていない欄なので、境目で形を検査して版の食い違いを黙って隠さない。
 const ToolCallMeta = z.object({ _meta: z.object({ 'claudecode/toolUseId': z.string() }) })
 
-export const sendMessageServer = (turn: {
+export const kurumiServer = (turn: {
   readonly sessionId: string
   readonly turnId: TurnId
   readonly notifyOutbound: Effect.Effect<void>
   readonly run: <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) => Promise<A>
+  /** 呼ばれた回数によらず、今のやり取りに見送りの印を立てるだけ */
+  readonly markSkip: () => void
 }) =>
   createSdkMcpServer({
     name: 'kurumi',
@@ -61,6 +63,17 @@ export const sendMessageServer = (turn: {
           }
           return { content: [{ type: 'text', text: 'sent' }] }
         },
+      ),
+      tool(
+        'skip_reply',
+        'Call this when you decide not to reply to this inbound message. When you call it, the final text of this turn is not sent to anyone. Do not call it if you write a reply. You may skip in any conversation, including DMs and threads with one human, when no reply is natural (for example after a closing thank-you).',
+        { reason: z.string().optional() },
+        async () => {
+          turn.markSkip()
+          return { content: [{ type: 'text', text: 'skipped' }] }
+        },
+        // 既定の遅延読み込みでは、モデルが説明を読まず、見送るべき場面でも使わない。
+        { alwaysLoad: true },
       ),
     ],
   })

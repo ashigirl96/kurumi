@@ -16,6 +16,7 @@ import { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
 import { type ApprovalRequest, Runtime, Undeliverable } from './runtime.ts'
+import type { Step } from './testing/fake-cli.ts'
 import {
   type Harness,
   allConversations,
@@ -51,6 +52,7 @@ const InitializeLine = z.looseObject({
     subtype: z.literal('initialize'),
     appendSystemPrompt: z.string().optional(),
     systemPrompt: z.string().optional(),
+    sdkMcpServerManifests: z.record(z.string(), z.unknown()).optional(),
   }),
 })
 const initialization = (h: Harness) =>
@@ -119,6 +121,10 @@ const send = (text: string, extra: { id?: string; dropMeta?: boolean } = {}) =>
     input: { text },
     ...extra,
   }) as const
+const skip = (reason?: string) =>
+  ({ kind: 'tool', name: 'mcp__kurumi__skip_reply', input: { reason } }) as const
+const pushedAfterHold = (first: Step[], next: Step[]) =>
+  harness(() => ({ first: { steps: [holdStep, ...first] }, next: { steps: next } }))
 const deliveredRows = (count: number) =>
   eventually(
     'delivered',
@@ -1816,6 +1822,205 @@ describe('Runtime', () => {
       )
     })
   })
+  describe('見送り', () => {
+    const reasoning = { kind: 'say', text: '返事は要らないと判断しました' } as const
+    const settled = Effect.gen(function* () {
+      yield* eventually('turn completed', turnsEnded(1))
+      yield* Effect.sleep('100 millis')
+    })
+
+    test('最後の文を送らず、受信は skipped で、ターンは正常に終わる', async () => {
+      const h = harness(() => ({ first: { steps: [skip('締めの言葉'), reasoning] } }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* settled
+          expect(yield* allOutbound).toEqual([])
+          const [row] = yield* allInbound
+          expect(row).toMatchObject({ outcome: 'skipped', answeredAt: null })
+          expect((yield* allTurns).map((t) => [t.state, t.endReason])).toEqual([
+            ['completed', null],
+          ])
+          expect((yield* allToolCalls).map((c) => [c.toolName, c.inputSummary])).toEqual([
+            ['mcp__kurumi__skip_reply', '{"reason":"締めの言葉"}'],
+          ])
+        }),
+      )
+      expect(h.delivered).toEqual([])
+    })
+
+    test('途中経過は取り消さず、最後の文だけを送らない', async () => {
+      const h = harness(() => ({ first: { steps: [send('途中経過'), skip(), reasoning] } }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* settled
+          expect((yield* allOutbound).map((r) => [r.kind, r.state])).toEqual([
+            ['progress', 'delivered'],
+          ])
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['skipped'])
+        }),
+      )
+      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['progress', '途中経過']])
+    })
+
+    test('同じやり取りで何度呼んでも、並んで呼んでも、印を立てるだけで壊れない', async () => {
+      const h = harness(() => ({
+        first: {
+          steps: [skip(), { kind: 'parallel', tools: [skip('a'), skip('b')] }, skip(), reasoning],
+        },
+      }))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* settled
+          expect(yield* allOutbound).toEqual([])
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['skipped'])
+          expect(yield* toolResultErrors(h)).toEqual([])
+          expect(yield* allToolCalls).toHaveLength(4)
+        }),
+      )
+    })
+
+    test('ポリシーが全部を拒むか尋ねる設定でも、承認依頼を出さずに許す', async () => {
+      const { requests, onApprovalRequest } = asking()
+      const h = harness(() => ({ first: { steps: [skip(), reasoning] } }), {
+        policy: () => 'ask',
+        onApprovalRequest,
+      })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* settled
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['skipped'])
+        }),
+      )
+      expect(requests).toEqual([])
+    })
+
+    test('CLI へ渡す道具の一覧で、skip_reply は最初から読み込む印を持つ', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('調べて'))
+          yield* eventually('completed', turnsEnded(1))
+        }),
+      )
+      const tools = z
+        .object({
+          toolsListResult: z.object({
+            tools: z.array(
+              z.object({ name: z.string(), _meta: z.record(z.string(), z.unknown()).optional() }),
+            ),
+          }),
+        })
+        .parse(initialization(h)?.sdkMcpServerManifests?.['kurumi']).toolsListResult.tools
+      expect(tools.find((t) => t.name === 'skip_reply')?.['_meta']).toMatchObject({
+        'anthropic/alwaysLoad': true,
+      })
+    })
+
+    test('見送らないやり取りは今のとおり最後の文を送り、受信は answered', async () => {
+      const h = harness(() => say('答え'))
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('調べて'))
+          yield* eventually('turn completed', turnsEnded(1))
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered'])
+        }),
+      )
+      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['final', '答え']])
+    })
+
+    test('ターンの中で最初のやり取りだけ見送ると、その受信だけが skipped になり、押し込みへの答えは送る', async () => {
+      const h = pushedAfterHold([skip(), reasoning], [{ kind: 'say', text: '二つ目の答え' }])
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* atHold(h)
+          yield* runtime.receive(inbound('もう一つ'))
+          h.sandbox.gate(0).release('hold')
+          yield* eventually('turn completed', turnsEnded(1))
+          yield* deliveredRows(1)
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['skipped', 'answered'])
+        }),
+      )
+      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['final', '二つ目の答え']])
+    })
+
+    test('ターンの中で押し込みだけ見送ると、最初の受信への答えは送り、見送りの印は次のやり取りへ持ち越さない', async () => {
+      const h = pushedAfterHold([{ kind: 'say', text: '一つ目の答え' }], [skip(), reasoning])
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('調べて'))
+          yield* atHold(h)
+          yield* runtime.receive(inbound('ありがとう'))
+          h.sandbox.gate(0).release('hold')
+          yield* eventually('turn completed', turnsEnded(1))
+          yield* deliveredRows(1)
+          yield* Effect.sleep('100 millis')
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered', 'skipped'])
+          expect((yield* allOutbound).map((r) => r.body)).toEqual(['一つ目の答え'])
+        }),
+      )
+    })
+
+    test('見送りを決めた後に割り込んだ受信があるやり取りは、最後の文を送り、受信は answered になる', async () => {
+      const h = pushedAfterHold(
+        [skip(), { kind: 'fold' }, { kind: 'say', text: '割り込みへの答え' }],
+        [],
+      )
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* atHold(h)
+          yield* runtime.receive(inbound('やっぱりこれも調べて'))
+          h.sandbox.gate(0).release('hold')
+          yield* eventually('turn completed', turnsEnded(1))
+          yield* deliveredRows(1)
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered', 'answered'])
+        }),
+      )
+      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['final', '割り込みへの答え']])
+    })
+
+    test('見送りを決める前に読み終えた押し込みだけが同じやり取りにあるなら、今のとおり全部が skipped になる', async () => {
+      const h = pushedAfterHold([{ kind: 'fold' }, skip(), reasoning], [])
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('ありがとう'))
+          yield* atHold(h)
+          yield* runtime.receive(inbound('以上です'))
+          h.sandbox.gate(0).release('hold')
+          yield* settled
+          expect(yield* allOutbound).toEqual([])
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['skipped', 'skipped'])
+        }),
+      )
+      expect(h.delivered).toEqual([])
+    })
+  })
+
   describe('Credential Gateway の取り消し', () => {
     test('完了したターンは、登録した token をちょうど 1 度取り消す', async () => {
       const h = harness(() => say('答え'))

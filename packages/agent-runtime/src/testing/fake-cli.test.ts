@@ -318,6 +318,31 @@ describe('fake CLI over the real SDK', () => {
       expect(s.lifecycle(first)).toEqual(['queued', 'started', 'completed'])
     })
 
+    test('fold takes the pushed message into the running turn, so one result lists both uuids', async () => {
+      const sandbox = one({
+        steps: [
+          { kind: 'park', name: 'before-fold' },
+          { kind: 'fold' },
+          { kind: 'say', text: 'both' },
+        ],
+      })
+      const s = open(sandbox)
+      const first = s.push('go')
+      await sandbox.gate(0).reached('before-fold')
+      const pushed = s.push('side', 'next')
+      await s.waitFor((m) => m['command_uuid'] === pushed && m['state'] === 'queued')
+      sandbox.gate(0).release('before-fold')
+      await s.waitFor((m) => m['command_uuid'] === pushed && m['state'] === 'completed')
+      expect(s.of('result')).toHaveLength(1)
+      expect(s.of('result')[0]).toMatchObject({
+        result: 'both',
+        user_message_uuid: pushed,
+        user_message_uuids: [first, pushed],
+      })
+      expect(s.lifecycle(pushed)).toEqual(['queued', 'started', 'completed'])
+      expect(s.lifecycle(first)).toEqual(['queued', 'started', 'completed'])
+    })
+
     test('interrupt({ cancelQueued: true }) cancels the pushed message and ends the running turn in an error', async () => {
       const { sandbox, s } = scenario()
       const first = s.push('go')
