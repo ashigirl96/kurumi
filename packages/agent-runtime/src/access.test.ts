@@ -35,6 +35,8 @@ type Case = {
   readonly fromUser: boolean
   readonly mentioned: boolean
   readonly outcome: ReceiveOutcome
+  /** 保存するが、エージェントを起こさない */
+  readonly kept?: true
 }
 
 const cases: readonly Case[] = [
@@ -64,7 +66,8 @@ const cases: readonly Case[] = [
     access: 'user',
     fromUser: false,
     mentioned: true,
-    outcome: 'ignored',
+    outcome: 'stored',
+    kept: true,
   },
   {
     name: 'everyone-user',
@@ -88,7 +91,8 @@ const cases: readonly Case[] = [
     access: 'everyone',
     fromUser: true,
     mentioned: false,
-    outcome: 'ignored',
+    outcome: 'stored',
+    kept: true,
   },
 ]
 
@@ -104,9 +108,10 @@ const fromChannel = (body: string, overrides: Partial<InboundInput>) =>
   })
 
 describe('利用許可と応答の規則', () => {
-  test('会話の種類、利用許可、送り手、メンションで、動くか捨てるかが決まり、捨てた受信は保存されない', async () => {
+  test('会話の種類、利用許可、送り手、メンションで、動くか、残すだけか、捨てるかが決まり、捨てた受信は保存されない', async () => {
     const h = harness(() => say('はい'))
-    const runs = cases.filter((c) => c.outcome === 'stored').map((c) => c.name)
+    const stored = cases.filter((c) => c.outcome === 'stored').map((c) => c.name)
+    const runs = cases.filter((c) => c.outcome === 'stored' && !c.kept).map((c) => c.name)
     const outcomes: Record<string, ReceiveOutcome> = {}
     await run(
       h,
@@ -127,7 +132,7 @@ describe('利用許可と応答の規則', () => {
         yield* eventually('turns completed', turnsEnded(runs.length))
         const rooms = new Map((yield* allConversations).map((c) => [c.id, c.room]))
         expect((yield* allInbound).map((m) => rooms.get(m.conversationId)!).toSorted()).toEqual(
-          runs.toSorted(),
+          stored.toSorted(),
         )
       }),
     )

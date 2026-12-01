@@ -575,6 +575,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
         )
         .all(),
     ).toEqual([
+      { id: '1.1', wakes: 0, turn: 1 },
       { id: '1.2', wakes: 1, turn: 1 },
       { id: '1.3', wakes: 0, turn: 0 },
     ])
