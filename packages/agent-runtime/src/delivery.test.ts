@@ -4,7 +4,18 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { type EarlierMessage, type InboundInput, Runtime } from './runtime.ts'
-import { type Access, setAccess, setStyle } from './store.ts'
+import {
+  type Access,
+  assignInboundToRunningTurn,
+  createTurn,
+  ensureParent,
+  insertSession,
+  interruptUnassignedInboundUnder,
+  setAccess,
+  setStyle,
+  storeInbound,
+  transitionTurn,
+} from './store.ts'
 import {
   type Harness,
   allConversations,
@@ -307,6 +318,46 @@ describe('残しただけの発言と走っているターン', () => {
         ['そういえば', true],
       ],
     ])
+  })
+
+  test('押し込む受信が割り当てられなかったときは、一緒に渡す残しただけの発言も割り当てない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const parent = yield* ensureParent({ ...key, kind: 'channel', name: 'general' })
+        yield* insertSession({ id: 's1', conversationId: parent.id, status: 'active' })
+        const store = (body: string, wakes: boolean) =>
+          storeInbound({
+            conversationId: parent.id,
+            platformMessageId: body,
+            sender: wakes ? 'user' : 'U2',
+            senderName: wakes ? '利用者' : 'Alice',
+            fromUser: wakes,
+            mentioned: false,
+            body,
+            receivedAt: new Date(0),
+            wakes,
+          }).pipe(Effect.map((row) => row!.id))
+        const turnId = yield* createTurn({
+          sessionId: 's1',
+          inboundIds: [yield* store('今', true)],
+        })
+        yield* transitionTurn(turnId, 'queued', 'running')
+
+        const kept = yield* store('残しただけ', false)
+        const cancelled = yield* store('取り消された', true)
+        yield* interruptUnassignedInboundUnder(parent.id)
+        expect(yield* assignInboundToRunningTurn(cancelled, [kept], turnId)).toEqual([])
+        expect(yield* waiting).toEqual([['残しただけ', false]])
+
+        const pushed = yield* store('押し込む', true)
+        expect(
+          (yield* assignInboundToRunningTurn(pushed, [kept], turnId)).toSorted((a, b) => a - b),
+        ).toEqual([kept, pushed])
+        expect(yield* waiting).toEqual([])
+      }),
+    )
   })
 
   test('残しただけの発言は、走っていたターンが終わっても、起こす受信が来るまで待つだけで、新しいターンを始めない', async () => {

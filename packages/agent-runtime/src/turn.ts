@@ -515,7 +515,8 @@ const executeTurn = (
         if (!taken) return false
         const withdraw = closeWithoutOutput({ type: 'withdrawn', uuid })
         const assigned = yield* assignInboundToRunningTurn(
-          bundle.map((r) => r.id),
+          row.id,
+          kept.map((r) => r.id),
           turnId,
         ).pipe(Effect.onError(() => Effect.ignore(withdraw)))
         if (!assigned.includes(row.id)) {

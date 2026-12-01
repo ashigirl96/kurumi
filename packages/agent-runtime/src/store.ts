@@ -294,31 +294,43 @@ export const storeInbound = (
 export const saveInbound = (message: NewInboundMessage) =>
   Effect.map(storeInbound(message), (row) => row !== undefined)
 
-/** 走っているターンに割り当てられた受信の id を返す。ターンが走っていなければ、何も割り当てない */
+/**
+ * 走っているターンに割り当てられた受信の id を返す。ターンが走っていなければ、何も割り当てない。
+ * 押し込む受信が割り当てられなければ、一緒に渡す残しただけの発言も割り当てない。
+ */
 export const assignInboundToRunningTurn = (
-  inboundIds: readonly InboundMessageId[],
+  pushedId: InboundMessageId,
+  keptIds: readonly InboundMessageId[],
   turnId: TurnId,
 ) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    const assigned = yield* db
-      .update(inboundMessages)
-      .set({ turnId })
-      .where(
-        and(
-          inArray(inboundMessages.id, [...inboundIds]),
-          isNull(inboundMessages.turnId),
-          isNull(inboundMessages.outcome),
-          exists(
-            db
-              .select({ id: turns.id })
-              .from(turns)
-              .where(and(eq(turns.id, turnId), eq(turns.state, 'running'))),
-          ),
-        ),
-      )
-      .returning({ id: inboundMessages.id })
-    return assigned.map((row) => row.id)
+    return yield* db.transaction((tx) => {
+      const assign = (ids: readonly InboundMessageId[]) =>
+        tx
+          .update(inboundMessages)
+          .set({ turnId })
+          .where(
+            and(
+              inArray(inboundMessages.id, [...ids]),
+              isNull(inboundMessages.turnId),
+              isNull(inboundMessages.outcome),
+              exists(
+                tx
+                  .select({ id: turns.id })
+                  .from(turns)
+                  .where(and(eq(turns.id, turnId), eq(turns.state, 'running'))),
+              ),
+            ),
+          )
+          .returning({ id: inboundMessages.id })
+      return Effect.gen(function* () {
+        const pushed = yield* assign([pushedId])
+        if (pushed.length === 0) return []
+        const kept = keptIds.length === 0 ? [] : yield* assign(keptIds)
+        return [...kept, ...pushed].map((row) => row.id)
+      })
+    })
   })
 
 /** 親の会話と、そのすべてのスレッドの、答えを待つ受信を取り消す。残しただけの発言は、取り消しの対象ではない */
