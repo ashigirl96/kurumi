@@ -428,7 +428,7 @@ CLI は、成功で 0、失敗で 1、使い方の誤りで 2 を返す。`kurum
 | HOME | `<Kurumi Home>/instances/<instance>/agents/<agent>/home/` |
 | Session のファイル | `<Kurumi Home>/instances/<instance>/agents/<agent>/sessions/<id>/cfg` |
 
-Workspace と HOME は Agent ごとに 1 つで、その Agent のすべての会話のターンが使う。Workspace はターンの作業ディレクトリになる。`cfg` だけが Session ごとで、`/new` で新しくなる。
+Workspace と HOME は Agent ごとに 1 つで、その Agent のすべての会話のターンが使う。Workspace はターンの作業ディレクトリになる。`cfg` だけが Session ごとで、`/reset` で新しくなる。
 
 会話ごとだった `workspaces/<channel>/<conversation>/{work,home}` は、Host の起動で、Workspace と HOME の `conversations/<channel>/<conversation>/` へ移る。移す先が既にあれば、元の場所に残す。
 

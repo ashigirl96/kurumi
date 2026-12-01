@@ -108,9 +108,9 @@ const accessCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const lostPendingNotice =
-  '会話の記録を読めないため、今は答えられません。/new で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
+  '会話の記録を読めないため、今は答えられません。/reset で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
 
-export const commandNames = ['stop', 'new'] as const
+export const commandNames = ['stop', 'reset'] as const
 
 const commandOf = (body: string) => commandNames.find((name) => body.trim() === `/${name}`)
 
@@ -208,10 +208,11 @@ const makeRuntime = (config: RuntimeConfig) =>
       )
     }
 
-    // /new の差し替えと競って終了済みの Session を受けたら、今の Session へ引き直す。
     const processSession = (target: SessionTarget) =>
       processSessionOnce(target).pipe(
-        Effect.flatMap((next) => (next ? processSessionOnce(next) : Effect.succeed(undefined))),
+        Effect.flatMap((replacement) =>
+          replacement ? processSessionOnce(replacement) : Effect.succeed(undefined),
+        ),
         Effect.asVoid,
       )
 

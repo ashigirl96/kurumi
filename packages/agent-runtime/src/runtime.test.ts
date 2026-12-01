@@ -335,7 +335,7 @@ describe('Runtime', () => {
       expect(saw(1, 'b への依頼')).toBe(true)
     })
 
-    test('/stop と /new は、その Agent の Session とターンにだけ効く', async () => {
+    test('/stop と /reset は、その Agent の Session とターンにだけ効く', async () => {
       const h = harness(() => parked())
       await run(
         h,
@@ -354,7 +354,7 @@ describe('Runtime', () => {
             'a interrupted',
             Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'interrupted')),
           )
-          expect(yield* runtime.receive(inbound('/new', { agent: 'a' }))).toBe('new-session')
+          expect(yield* runtime.receive(inbound('/reset', { agent: 'a' }))).toBe('new-session')
           yield* Effect.sleep('200 millis')
           expect((yield* allTurns).map((t) => t.state).toSorted()).toEqual([
             'interrupted',

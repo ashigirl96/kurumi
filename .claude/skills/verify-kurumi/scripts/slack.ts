@@ -10,7 +10,7 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   dm <text> [--user U1]                   DM to the bot (channel D1)
   mention <channel> <text> [--user U1]    channel message that mentions the bot
   say <channel> <text> [--user U1]        channel message without a mention
-  slash <stop|new> [--channel D1] [--user U1]
+  slash <stop|reset> [--channel D1] [--user U1]
   posts [--since N]                       chat.postMessage bodies, one JSON per line
   ephemerals                              chat.postEphemeral bodies
   wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches`

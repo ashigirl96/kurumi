@@ -218,8 +218,11 @@ const interruptAndCancelQueued = (q: CancelQueuedInterrupt) =>
     Effect.ignore,
   )
 
+const restartedNotice =
+  '会話の記録が見つからないため、新しい会話として答えます（これまでの会話の文脈は引き継がれません）。'
+
 const lostNotice =
-  '会話の記録を読めませんでした。/new で新しいセッションを始められます（これまでの会話の文脈は引き継がれません）。'
+  '会話の記録を読めませんでした。/reset で新しいセッションを始められます（これまでの会話の文脈は引き継がれません）。'
 
 const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   switch (end._tag) {
@@ -350,16 +353,26 @@ const prepare = (
         (uuid): uuid is string => typeof uuid === 'string',
       )
       // CLI は利用者の発言の行が壊れた会話記録でも resume を成功扱いにして、空の会話から始める。
-      const readable = yield* Effect.promise(() =>
+      const transcript = yield* Effect.promise(() =>
         transcriptHolds(
           sessionPaths(deps.agent.dir, session).configDir,
           session.claudeSessionId!,
           required,
         ),
       )
-      if (readable) resume = session.claudeSessionId
-      // 完了したターンが無ければ失う文脈も無いので、会話記録が無くても新しく始める。
-      else if (last !== undefined) return { _tag: 'Interrupted', reason: 'resume_unreadable' }
+      if (transcript === 'holds') resume = session.claudeSessionId
+      // 完了したターンが無ければ失う文脈も無いので、会話記録が無くても壊れていても新しく始める。
+      else if (last !== undefined) {
+        if (transcript === 'broken') return { _tag: 'Interrupted', reason: 'resume_unreadable' }
+        yield* insertOutbound({
+          sessionId: session.id,
+          turnId,
+          kind: 'notice',
+          body: restartedNotice,
+          idempotencyKey: `notice:restarted:${turnId}`,
+        })
+        yield* deps.notifyOutbound
+      }
     }
     // 会話記録はエージェントが書き換えられ、動き出した直後に止めたツールも残らないので、知らせはホストの記録から作る。
     const previous = yield* findPreviousInterruption(session.id, turnId)

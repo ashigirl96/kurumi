@@ -140,7 +140,7 @@ describe('利用許可と応答の規則', () => {
     expect(h.delivered.map((m) => m.conversation).toSorted()).toEqual(runs.toSorted())
   })
 
-  test('/stop と /new は、全員の会話でも利用者だけが使え、未許可の会話でも利用者は使える', async () => {
+  test('/stop と /reset は、全員の会話でも利用者だけが使え、未許可の会話でも利用者は使える', async () => {
     const h = harness(() => parked())
     await run(
       h,
@@ -150,10 +150,10 @@ describe('利用許可と応答の規則', () => {
         yield* runtime.receive(command('作業', 'open', false))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
         expect(yield* runtime.receive(command('/stop', 'open', false))).toBe('ignored')
-        expect(yield* runtime.receive(command('/new', 'open', false))).toBe('ignored')
+        expect(yield* runtime.receive(command('/reset', 'open', false))).toBe('ignored')
         expect(yield* runtime.receive(command('/stop', 'open', true))).toBe('stop')
         yield* eventually('interrupted', turnEnded('interrupted'))
-        expect(yield* runtime.receive(command('/new', 'closed', true))).toBe('new-session')
+        expect(yield* runtime.receive(command('/reset', 'closed', true))).toBe('new-session')
         expect((yield* allSessions).map((s) => s.conversation)).toEqual(['open'])
       }),
     )
