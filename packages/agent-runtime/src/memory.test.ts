@@ -14,6 +14,7 @@ import { join } from 'node:path'
 
 import { eq } from 'drizzle-orm'
 import { Effect } from 'effect'
+import type { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
 import { createMaintenanceTurn } from './maintenance-store.ts'
@@ -44,6 +45,7 @@ import {
   allTurns,
   disposeSandboxes,
   eventually,
+  firstPrompt,
   type Harness,
   harness,
   inbound,
@@ -86,34 +88,38 @@ const failure = (promise: Promise<unknown>) =>
     (error: unknown) => error,
   )
 
-/** 夜の始まりを次の時に置き、前回の統合を今にした記録を残す。`nextNight` で時計を 1 日進めると、統合が 1 回走る */
+/** 夜の始まりを次の時に置く。`run` は前回の統合を今にした記録を起動の前に残す。`nextNight` で時計を 1 日進めると、統合が 1 回走る */
 const nights = () => {
   let clock = 0
+  const seed = Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const at = new Date()
+    yield* db.insert(memoryConsolidations).values({
+      agent: 'test-agent',
+      backup: 'seed',
+      outcome: 'merged',
+      conflicts: '[]',
+      startedAt: at,
+      endedAt: at,
+    })
+  })
   return {
     maintenance: {
       interval: '20 millis' as const,
       now: () => Date.now() + clock,
       nightHour: new Date(Date.now() + 3_600_000).getHours(),
     },
-    seed: Effect.gen(function* () {
-      const db = yield* AgentRuntimeDb
-      const at = new Date()
-      yield* db.insert(memoryConsolidations).values({
-        agent: 'test-agent',
-        backup: 'seed',
-        outcome: 'merged',
-        conflicts: '[]',
-        startedAt: at,
-        endedAt: at,
-      })
-    }),
+    seed,
+    run: <A, E>(
+      h: Harness,
+      body: Effect.Effect<A, E, Runtime | AgentRuntimeDb | SqlClient.SqlClient>,
+    ) => onSharedDb(h, (boot, db) => seed.pipe(Effect.provide(db), Effect.andThen(boot(body)))),
     nextNight: () => {
       clock += 86_400_000
     },
   }
 }
 
-const UserLine = z.object({ type: z.literal('user'), message: z.object({ content: z.string() }) })
 const Source = z.object({
   conversation: z.string(),
   messages: z.array(
@@ -125,14 +131,10 @@ const Source = z.object({
 const consolidationInputs = (h: Harness) =>
   h.sandbox.spawns.flatMap((spawn, n) => {
     if (spawn.turn.workspaceDir !== join(h.agentDir, 'memory-merge', 'work')) return []
-    const content = h.sandbox.received(n).flatMap((line) => {
-      const parsed = UserLine.safeParse(line)
-      return parsed.success ? [parsed.data.message.content] : []
-    })[0]!
     return [
       z
         .array(Source)
-        .parse(JSON.parse(content.split('\n')[1]!))
+        .parse(JSON.parse(firstPrompt(h, n).split('\n')[1]!))
         .map((s) => [s.conversation, s.messages.map((m) => [m.from, m.text])]),
     ]
   })
@@ -156,11 +158,10 @@ describe('Memory の統合', () => {
     const h = harness((n) => (n < 3 ? say(`答え${n}`) : say('整えました')), {
       maintenance: night.maintenance,
     })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         yield* openChannel('user')
         yield* runtime.receive(inbound('DM で一つ目'))
         yield* eventually('dm', turnsEnded(1))
@@ -202,11 +203,10 @@ describe('Memory の統合', () => {
   test('別の Agent の会話と、利用許可を外した会話は、統合に渡らない', async () => {
     const night = nights()
     const h = harness(() => say('答え'), { maintenance: night.maintenance })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         yield* openChannel('user')
         yield* runtime.receive(inbound('DM で話す'))
         yield* runtime.receive(inbound('別の Agent に話す', { agent: 'a' }))
@@ -239,11 +239,10 @@ describe('Memory の統合', () => {
     const h = harness((n) => say(`答え${n}`), {
       maintenance: { ...night.maintenance, consolidationLimit: 3 },
     })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         for (const [i, body] of ['一つ目', '二つ目', '三つ目'].entries()) {
           yield* runtime.receive(inbound(body))
           yield* eventually(body, turnsEnded(i + 1))
@@ -288,11 +287,10 @@ describe('Memory の統合', () => {
     const h = harness((n) => [say('答え'), crash][n] ?? say('整えました'), {
       maintenance: night.maintenance,
     })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         yield* runtime.receive(inbound('覚えておいて'))
         yield* eventually('answered', turnsEnded(1))
         yield* eventually(
@@ -321,11 +319,10 @@ describe('Memory の統合', () => {
   test('Reset より前でも、前回の統合より後の発言は渡る', async () => {
     const night = nights()
     const h = harness(() => say('答え'), { maintenance: night.maintenance })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         yield* runtime.receive(inbound('やり直す前'))
         yield* eventually('before reset', turnsEnded(1))
         yield* eventually(
@@ -389,11 +386,10 @@ describe('Memory の統合', () => {
     writeFileSync(join(memory, 'a.md'), '1\n2\n3\n')
     writeFileSync(join(memory, 'b.md'), 'x\n')
     writeFileSync(join(memory, 'keep.md'), '変えない\n')
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         yield* runtime.receive(inbound('話し始める'))
         yield* eventually('first completed', turnsEnded(1))
         night.nextNight()
@@ -467,11 +463,10 @@ describe('Memory の統合', () => {
     const h = harness((n) => [say('答え'), consolidation][n] ?? say('答え'), {
       maintenance: night.maintenance,
     })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         yield* runtime.receive(inbound('話し始める'))
         yield* eventually('first completed', turnsEnded(1))
         night.nextNight()
@@ -486,14 +481,37 @@ describe('Memory の統合', () => {
     )
   })
 
-  test('前回の統合より後に発言が無い夜は、統合しない', async () => {
+  test('枠を待つ間に今夜の統合の記録ができたら、枠が空いても統合しない', async () => {
     const night = nights()
-    const h = harness(() => say('答え'), { maintenance: night.maintenance })
+    const h = harness((n) => (n === 0 ? parked('hold') : say('整えました')), {
+      maxConcurrentTurns: 1,
+      maintenance: night.maintenance,
+    })
     await run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
+        yield* runtime.receive(inbound('話し始める'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        // 記録が無いので、見回りは統合を始めて枠を待つ。
+        yield* Effect.sleep('100 millis')
         yield* night.seed
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('first completed', turnsEnded(1))
+        yield* Effect.sleep('300 millis')
+        expect(yield* consolidations).toHaveLength(1)
+        expect(h.sandbox.spawns).toHaveLength(1)
+      }),
+    )
+  })
+
+  test('前回の統合より後に発言が無い夜は、統合しない', async () => {
+    const night = nights()
+    const h = harness(() => say('答え'), { maintenance: night.maintenance })
+    await night.run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
         yield* runtime.receive(inbound('話し始める'))
         yield* eventually('first completed', turnsEnded(1))
         yield* eventually(
@@ -585,11 +603,10 @@ describe('整理のターン', () => {
     const h = harness((n) => (n === 0 ? say('答え') : parked('hold')), {
       maintenance: night.maintenance,
     })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         yield* runtime.receive(inbound('話し始める'))
         yield* eventually('first completed', turnsEnded(1))
         yield* eventually(
@@ -620,11 +637,10 @@ describe('整理のターン', () => {
       maxConcurrentTurns: 1,
       maintenance: night.maintenance,
     })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* night.seed
         yield* runtime.receive(inbound('一つ目', { room: 'r1' }))
         yield* eventually('first completed', turnsEnded(1))
         yield* eventually(

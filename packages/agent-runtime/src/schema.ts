@@ -34,7 +34,7 @@ export const accessLevels = ['user', 'everyone'] as const
 export const conversationKinds = ['dm', 'channel'] as const
 export const conversationStyles = ['timeline', 'threads'] as const
 export const threadOrigins = ['user', 'agent', 'mention'] as const
-/** 整理のターンを始めた契機。通常のターンは null。新しく作るのは 'memory' だけで、ほかは更新の前の行に残る */
+/** 整理のターンの契機。通常のターンは null。作るのは 'memory' だけで、ほかの値は既にある行を読むために残す */
 export const maintenanceReasons = ['idle', 'reset', 'compaction', 'memory'] as const
 export type MaintenanceReason = (typeof maintenanceReasons)[number]
 
@@ -232,7 +232,7 @@ export const sessions = sqliteTable(
       .references(() => conversations.id),
     claudeSessionId: text('claude_session_id'),
     afterReset: integer('after_reset').notNull().default(0),
-    fork: text({ mode: 'json' }).$type<BranchSpec>(),
+    branch: text('fork', { mode: 'json' }).$type<BranchSpec>(),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [

@@ -61,10 +61,7 @@ export type SourceMessage = {
   readonly at: Date
 }
 
-/**
- * `from` より後の、利用許可がある会話の History のうち、許可のある人の受信とエージェントが送り終えた返事を、古い順に `limit` 件まで。
- * 会話ごとにまとめて返し、渡した最後の受信と送信の位置を添える。
- */
+/** `from` より後の統合に渡す発言を `limit` 件まで、会話ごとにまとめ、渡した最後の位置を添えて返す */
 export const historySince = (agent: string, from: HistoryPosition, limit: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -92,6 +89,7 @@ export const historySince = (agent: string, from: HistoryPosition, limit: number
         ),
       )
       .orderBy(asc(inboundMessages.id))
+      .limit(limit)
     const sent = yield* db
       .select({
         id: outboundMessages.id,
@@ -109,15 +107,15 @@ export const historySince = (agent: string, from: HistoryPosition, limit: number
           eq(conversations.agent, agent),
           gt(outboundMessages.id, from.outbound),
           ne(outboundMessages.kind, 'notice'),
+          ne(outboundMessages.state, 'failed'),
           isNotNull(parent.access),
         ),
       )
       .orderBy(asc(outboundMessages.id))
+      .limit(limit)
     // まだ送っている返事より後は、次の統合に回す。位置を越えると、送り終えても読まれない。
-    const sending = sent.findIndex((o) => o.state === 'pending' || o.state === 'sending')
-    const settled = (sending < 0 ? sent : sent.slice(0, sending)).filter(
-      (o) => o.state === 'delivered',
-    )
+    const sending = sent.findIndex((o) => o.state !== 'delivered')
+    const settled = sending < 0 ? sent : sent.slice(0, sending)
     // 受信と送信をそれぞれ id の順のまま時刻で合わせるので、渡した分はどちらも id の頭からの連なりになり、位置で続きを表せる。
     const picked: { readonly conversation: ConversationRow; readonly message: SourceMessage }[] = []
     let i = 0

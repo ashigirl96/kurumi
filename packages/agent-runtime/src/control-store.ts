@@ -102,7 +102,7 @@ export const consumeHandoff = (target: StopTarget) =>
     const db = yield* AgentRuntimeDb
     yield* db
       .update(sessions)
-      .set({ fork: sql`json_remove(${sessions.fork}, '$.handoff')` })
+      .set({ branch: sql`json_remove(${sessions.branch}, '$.handoff')` })
       .where(
         and(awaitingHandoff(db), inArray(sessions.conversationId, conversationsOf(db, target))),
       )

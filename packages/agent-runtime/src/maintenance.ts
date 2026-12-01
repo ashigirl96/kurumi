@@ -21,7 +21,7 @@ export type MaintenanceConfig = {
   /** Memory の統合が要るかを状態から確かめる間隔 */
   readonly interval?: Duration.Input
   readonly timeout?: Duration.Input
-  /** 今の時刻（ms）。夜が来たことを、時計を進めて確かめるために差し込める */
+  /** 今の時刻（ms）を返す時計。既定は `Date.now` */
   readonly now?: () => number
   /** Memory を統合する夜の始まりの、ホストのローカル時間の時（0〜23）。毎日この時刻を過ぎた後の最初の整理で 1 回行う。指定しなければ Memory は統合しない */
   readonly nightHour?: number
@@ -89,9 +89,11 @@ export const makeMaintenance = (deps: {
 
   const consolidating = new Set<string>()
 
-  const runConsolidation = (agentName: string, agent: AgentConfig) =>
+  const runConsolidation = (agentName: string, agent: AgentConfig, night: number) =>
     Effect.gen(function* () {
-      const { from } = yield* consolidationState(agentName)
+      // 見回りが判定してから枠が空くまでの間に、今夜の統合が記録されていることがある。
+      const { from, lastAttempt } = yield* consolidationState(agentName)
+      if (lastAttempt >= night) return
       const { sources, position } = yield* historySince(
         agentName,
         from,
@@ -154,7 +156,7 @@ export const makeMaintenance = (deps: {
       const { lastAttempt } = yield* consolidationState(name)
       if (lastAttempt >= night) continue
       consolidating.add(name)
-      yield* whenSlotIsSpare(runConsolidation(name, agent)).pipe(
+      yield* whenSlotIsSpare(runConsolidation(name, agent, night)).pipe(
         Effect.catchCause((cause) => Effect.logError('memory consolidation failed', cause)),
         Effect.ensuring(Effect.sync(() => void consolidating.delete(name))),
         Effect.forkIn(scope),

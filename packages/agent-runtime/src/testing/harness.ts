@@ -29,6 +29,7 @@ import {
   turns,
 } from '../schema.ts'
 import { AgentRuntimeDb, ensureParent, findSession, findThread, storeInbound } from '../store.ts'
+import { inheritedHeading } from '../turn.ts'
 import { testDbLayer } from './db.ts'
 import type { Script } from './fake-cli.ts'
 import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'
@@ -299,13 +300,11 @@ export const firstPrompt = (h: Harness, n: number) =>
     return parsed.success ? [parsed.data.message.content] : []
   })[0] ?? ''
 
-const inheritedPreamble = '[Kurumi からの知らせ] 本流の文脈を引き継いだ'
-
 /** 入力で引き継いだ本流の発言。前置きの次の行の JSON */
 export const inherited = (
   prompt: string,
 ): { text: string; sender: { allowed: boolean } | null }[] => {
   const lines = prompt.split('\n')
-  const at = lines.findIndex((l) => l.startsWith(inheritedPreamble))
+  const at = lines.findIndex((l) => l.startsWith(inheritedHeading))
   return at === -1 ? [] : JSON.parse(lines[at + 1]!)
 }

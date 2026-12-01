@@ -59,7 +59,7 @@ describe('エージェントが決める分岐', () => {
 
         const [parent, child] = yield* allSessions
         expect(child!.threadRoot).toBe(root.platformMessageId)
-        expect(child!.fork).toEqual({
+        expect(child!.branch).toEqual({
           parentId: parent!.conversationId,
           parentResets: 0,
           until: (yield* allTurns)[0]!.endedAt!.getTime(),
@@ -109,6 +109,48 @@ describe('エージェントが決める分岐', () => {
         ])
       }),
     )
+  })
+
+  test('分岐を決めたターンの後、子の最初のターンより前に本流に書いた発言は、子の最初の入力に入らない', async () => {
+    const h = harness(
+      turnScripts({
+        0: {
+          first: {
+            steps: [
+              branch('調査を続ける'),
+              { kind: 'park', name: 'hold' },
+              { kind: 'say', text: 'スレッドで続けます' },
+            ],
+          },
+        },
+        1: parked(),
+      }),
+      { maxConcurrentTurns: 1 },
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('長い作業をお願い'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        // 枠は待った順に渡るので、別の部屋のターンが、子の最初のターンより先に枠を握る。
+        yield* runtime.receive(inbound('別の部屋の話', { room: 'r2' }))
+        yield* Effect.sleep('50 millis')
+        h.sandbox.gate(0).release('hold')
+        yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+        yield* runtime.receive(inbound('分岐の後の本流の話'))
+        yield* Effect.sleep('50 millis')
+        h.sandbox.gate(1).release('hold')
+        yield* eventually('all turns', turnsEnded(4))
+      }),
+    )
+    expect(promptOf(h, 2)).toContain('調査を続ける')
+    expect(inherited(firstPrompt(h, 2)).map((e) => e.text)).toEqual([
+      '長い作業をお願い',
+      'スレッドで続けます',
+    ])
+    expect(promptOf(h, 2)).not.toContain('分岐の後の本流の話')
+    expect(promptOf(h, 3)).toContain('分岐の後の本流の話')
   })
 
   test('親のターンが正常に終わらなければ、分岐しない', async () => {
@@ -172,7 +214,7 @@ describe('エージェントが決める分岐', () => {
         yield* Effect.sleep('100 millis')
         const sessions = yield* allSessions
         expect(sessions).toHaveLength(2)
-        expect(sessions[1]!.fork?.handoff).toBe('最初の引き継ぎ')
+        expect(sessions[1]!.branch?.handoff).toBe('最初の引き継ぎ')
         expect(yield* allTurns).toHaveLength(2)
       }),
     )
@@ -279,7 +321,7 @@ const seedAwaitingChild = (root: InboundInput, handoff: string) =>
       id: childId,
       conversationId: thread.id,
       status: 'active',
-      fork: {
+      branch: {
         parentId: parentConversation.id,
         parentResets: parentConversation.resets,
         until: turn.endedAt!.getTime(),
