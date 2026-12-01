@@ -887,6 +887,7 @@ const executeTurn = (
                     : kurumiServer({
                         sessionId: session.id,
                         turnId,
+                        conversationId: session.conversationId,
                         notifyOutbound: deps.notifyOutbound,
                         run,
                         markBranch,
