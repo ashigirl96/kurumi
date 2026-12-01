@@ -6,13 +6,24 @@ import { join } from 'node:path'
 import { SqliteClient } from '@effect/sql-sqlite-bun'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { migrate } from 'drizzle-orm/effect-sqlite-bun/migrator'
-import { Effect } from 'effect'
+import { Effect, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 
 import { agentRuntimeMigrations } from '../migrations.ts'
+import { Runtime } from '../runtime.ts'
 import { type ConversationId, sessions } from '../schema.ts'
+import { makeSessionDirs } from '../session-setup.ts'
 import { AgentRuntimeDb, ensureParent } from '../store.ts'
 import { testDbLayer } from './db.ts'
+import {
+  allTurns,
+  disposeSandboxes,
+  eventually,
+  firstPrompt,
+  harness,
+  inherited,
+  say,
+} from './harness.ts'
 
 const conversation = (channel: string, agent: string) =>
   ensureParent({ channel, agent, room: 'c1', kind: 'dm', name: null })
@@ -411,5 +422,109 @@ describe('Digest をなくす migration', () => {
       consolidations: [{ last_inbound_id: 1, last_outbound_id: 1 }],
       maintenance: ['idle', 'reset', 'memory'],
     })
+  })
+})
+
+const branchedAt = 1_000_000
+const at = (offset: number) => branchedAt + offset
+
+/** 分岐の手がかりを書き換える migration の前の形で、親の会話の 1 ターンと、そこから分岐したスレッドの Session を入れる */
+const oldBranchHints = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`INSERT INTO conversations (id, channel, agent, room, thread_root, kind, style, access, resets) VALUES (1, 'chat', 'test-agent', 'c1', '', 'dm', 'timeline', 'user', 1)`
+  for (const [id, root] of [
+    [2, 'm1'],
+    [3, 'm2'],
+    [4, 'm3'],
+    [5, 'm4'],
+  ] as const)
+    yield* sql`INSERT INTO conversations (id, channel, agent, room, thread_root, parent_id, kind, created_by, joined) VALUES (${id}, 'chat', 'test-agent', 'c1', ${root}, 1, 'dm', 'agent', 1)`
+  yield* sql`INSERT INTO sessions (id, conversation_id, claude_session_id, after_reset, status) VALUES ('parent', 1, 'cli-parent', 1, 'active')`
+  yield* sql`INSERT INTO turns (id, session_id, state, started_at, ended_at, last_assistant_uuid) VALUES (1, 'parent', 'completed', ${at(-200)}, ${at(0)}, 'u1')`
+  yield* sql`INSERT INTO inbound_messages (conversation_id, platform_message_id, sender, mentioned, after_reset, body, received_at, turn_id, outcome) VALUES (1, 'm1', 'user', 0, 1, '長い作業をお願い', ${at(-100)}, 1, 'answered')`
+  yield* sql`INSERT INTO inbound_messages (conversation_id, platform_message_id, sender, mentioned, after_reset, body, received_at, turn_id, outcome) VALUES (1, 'm9', 'user', 0, 1, '分岐の後の話', ${at(100)}, 1, 'answered')`
+  yield* sql`INSERT INTO outbound_messages (session_id, turn_id, kind, body, idempotency_key, state, created_at) VALUES ('parent', 1, 'final', '引き継ぎます', 'k1', 'delivered', ${at(-50)})`
+  const point = {
+    parentSessionId: 'parent',
+    parentClaudeSessionId: 'cli-parent',
+    atUuid: 'u1',
+    until: at(0),
+  }
+  const rows = [
+    ['awaiting', 2, { ...point, handoff: '戻ってから始める' }],
+    ['answered', 3, { ...point, rootBody: '根' }],
+    ['rootOnly', 4, { rootBody: '根だけ' }],
+    ['inheriting', 5, { parentId: 1, parentResets: 1, until: at(0) }],
+  ] as const
+  for (const [id, thread, fork] of rows)
+    yield* sql`INSERT INTO sessions (id, conversation_id, claude_session_id, status, fork) VALUES (${id}, ${thread}, ${`cli-${id}`}, 'active', ${JSON.stringify(fork)})`
+  yield* sql`INSERT INTO turns (id, session_id, state, started_at, ended_at) VALUES (2, 'answered', 'completed', ${at(10)}, ${at(20)})`
+})
+
+const branchHintsMigration = '20261201174922'
+
+describe('分岐の手がかりを書き換える migration', () => {
+  test('会話記録の位置と根の本文を除いて、親の会話・Reset の世代・分岐の時点で持ち、Handoff は残す', async () => {
+    const hints = await migratedFrom(
+      branchHintsMigration,
+      oldBranchHints,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const rows = yield* sql<{
+          id: string
+          fork: string
+        }>`SELECT id, fork FROM sessions WHERE fork IS NOT NULL ORDER BY id`
+        return Object.fromEntries(rows.map((r) => [r.id, JSON.parse(r.fork)]))
+      }),
+    )
+    expect(hints).toEqual({
+      awaiting: { parentId: 1, parentResets: 1, until: branchedAt, handoff: '戻ってから始める' },
+      answered: { parentId: 1, parentResets: 1, until: branchedAt },
+      // 分岐点の無かった Session は、今までどおり何も引き継がない。根は分岐の時点より後なので、最初のターンに添える。
+      rootOnly: { parentId: 1, parentResets: 0, until: 0 },
+      inheriting: { parentId: 1, parentResets: 1, until: branchedAt },
+    })
+  })
+
+  test('更新の前に Handoff を待っていた Session は、更新の後に、分岐の時点までの本流と Handoff から 1 回だけ動く', async () => {
+    const h = harness(() => say('はい'))
+    // 更新の前のホストが、親の会話の Session を作ったときに置いた場所
+    await Effect.runPromise(makeSessionDirs(h.config.agents['test-agent']!, { id: 'awaiting' }))
+    const earlier = migrationsWhere((n) => n < branchHintsMigration)
+    const migratedDb = AgentRuntimeDb.layer.pipe(
+      Layer.provideMerge(
+        Layer.effectDiscard(
+          Effect.gen(function* () {
+            const db = yield* Drizzle.makeWithDefaults()
+            yield* migrate(db, { ...agentRuntimeMigrations, migrationsFolder: earlier })
+            yield* oldBranchHints
+            yield* migrate(db, agentRuntimeMigrations)
+            yield* (yield* SqlClient.SqlClient)`PRAGMA foreign_keys = ON`
+          }),
+        ),
+      ),
+      Layer.provideMerge(SqliteClient.layer({ filename: ':memory:' })),
+    )
+    const turns = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Runtime
+        yield* eventually(
+          'awaiting session ran',
+          Effect.map(allTurns, (rows) => rows.some((t) => t.id > 2 && t.state === 'completed')),
+        )
+        yield* Effect.sleep('300 millis')
+        return yield* allTurns
+      }).pipe(Effect.provide(Runtime.layer(h.config).pipe(Layer.provideMerge(migratedDb)))),
+    ).finally(() => {
+      rmSync(earlier, { recursive: true, force: true })
+      return disposeSandboxes()
+    })
+    expect(turns.filter((t) => t.id > 2).map((t) => [t.sessionId, t.state])).toEqual([
+      ['awaiting', 'completed'],
+    ])
+    expect(h.sandbox.spawns).toHaveLength(1)
+    const prompt = firstPrompt(h, 0)
+    expect(prompt).toContain('戻ってから始める')
+    expect(inherited(prompt).map((e) => e.text)).toEqual(['長い作業をお願い', '引き継ぎます'])
   })
 })
