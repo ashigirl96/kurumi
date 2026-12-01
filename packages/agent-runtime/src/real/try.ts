@@ -80,7 +80,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 const pendingApprovals: ApprovalRequest[] = []
 
 const deliver = (m: OutboundToDeliver) =>
-  Effect.sync(() => show(color(kindColor[m.kind], `[${m.kind}]`) + ` ${m.body}`))
+  Effect.sync(() => {
+    show(color(kindColor[m.kind], `[${m.kind}]`) + ` ${m.body}`)
+    return []
+  })
 
 const program = Effect.gen(function* () {
   const runtime = yield* Runtime

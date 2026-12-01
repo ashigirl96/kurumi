@@ -155,6 +155,23 @@ export const outboundMessages = sqliteTable(
   ],
 )
 
+// 送った発言の ts は、長い文が分かれた部分ごとに 1 行ずつ残す。利用者はどの部分にもスレッドで返信できる。
+export const outboundPosts = sqliteTable(
+  'outbound_posts',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    outboundId: integer('outbound_id')
+      .notNull()
+      .references(() => outboundMessages.id),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .notNull()
+      .references(() => conversations.id),
+    platformMessageId: text('platform_message_id').notNull(),
+  },
+  (t) => [unique().on(t.conversationId, t.platformMessageId)],
+)
+
 export const sessions = sqliteTable(
   'sessions',
   {

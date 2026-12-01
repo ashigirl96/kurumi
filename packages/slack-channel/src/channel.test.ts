@@ -347,9 +347,31 @@ describe('makeSlackDeliver', () => {
         body: longBody,
       }
       expect(Exit.isFailure(await Effect.runPromiseExit(deliver(outbound)))).toBe(true)
-      await Effect.runPromise(deliver(outbound))
+      const ts = await Effect.runPromise(deliver(outbound))
       expect(slack.posts.map((p) => p.text)).toEqual(reference.map((p) => p.text))
+      // 失敗の前に投稿した部分の ts も、送り直しの結果に入る。
+      expect(ts).toEqual(slack.posts.map((p) => p.ts))
     }
+  })
+
+  test('投稿した発言の ts を、分けた部分の順に返す', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const ts = await Effect.runPromise(
+      makeSlackDeliver({ botToken: 'xoxb-test', apiBase: slack.apiBase })({
+        id: 1,
+        channel: 'slack',
+        room: dm,
+        agent: 'personal',
+        sessionId: 's',
+        turnId: null,
+        kind: 'final',
+        body: longBody,
+      }),
+    )
+    expect(ts.length).toBeGreaterThan(1)
+    expect(new Set(ts).size).toBe(ts.length)
+    expect(ts).toEqual(slack.posts.map((p) => p.ts))
   })
 
   test('bot が外された会話への投稿は Undeliverable で失敗し、ほかの失敗はそうならない', async () => {

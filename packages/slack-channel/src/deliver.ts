@@ -14,6 +14,7 @@ const SlackResponse = z.object({
   team_id: z.string().optional(),
   bot_id: z.string().optional(),
   user_id: z.string().optional(),
+  ts: z.string().optional(),
 })
 
 export type SlackApiOptions = { readonly apiBase?: string }
@@ -89,12 +90,15 @@ const noticeBlocks = (text: string, first: boolean) => [
 ]
 
 export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions): Deliver => {
-  const postedParts = new Map<number, number>()
-  return (message) =>
-    Effect.forEach(
+  // 送り直しで続きから出すために、投稿し終えた部分の ts を送信メッセージごとに覚える。
+  const postedParts = new Map<number, string[]>()
+  return (message) => {
+    const posted = postedParts.get(message.id) ?? []
+    postedParts.set(message.id, posted)
+    return Effect.forEach(
       renderOutbound(message),
       (text, index) =>
-        index < (postedParts.get(message.id) ?? 0)
+        index < posted.length
           ? Effect.void
           : callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', options.botToken, {
               channel: message.room,
@@ -102,9 +106,16 @@ export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions
               ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
               unfurl_links: false,
               unfurl_media: false,
-            }).pipe(Effect.tap(() => Effect.sync(() => postedParts.set(message.id, index + 1)))),
+            }).pipe(
+              Effect.flatMap(({ ts }) =>
+                ts === undefined
+                  ? Effect.fail(new Error('slack chat.postMessage: no ts'))
+                  : Effect.sync(() => void posted.push(ts)),
+              ),
+            ),
       { discard: true },
     ).pipe(
+      Effect.map(() => [...posted]),
       Effect.tap(() => Effect.sync(() => postedParts.delete(message.id))),
       // bot が外された会話には、招き直されるまで何度送っても届かない。
       Effect.mapError((error) =>
@@ -113,4 +124,5 @@ export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions
           : error,
       ),
     )
+  }
 }

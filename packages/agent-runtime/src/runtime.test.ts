@@ -18,8 +18,10 @@ import { z } from 'zod'
 import { type ApprovalRequest, Runtime, Undeliverable } from './runtime.ts'
 import {
   type Harness,
+  allConversations,
   allInbound,
   allOutbound,
+  allOutboundPosts,
   allSessions,
   allToolCalls,
   allTurns,
@@ -431,7 +433,7 @@ describe('Runtime', () => {
           attempts++
           return m.body === '答え 0'
             ? Effect.fail(new Undeliverable({ reason: 'not_in_channel' }))
-            : Effect.void
+            : Effect.succeed([])
         }),
     })
     await run(
@@ -465,7 +467,7 @@ describe('Runtime', () => {
           attempts++
           if (attempts === 1) return Effect.fail(new Error('チャンネルが落ちている'))
           succeeded.push(m.body)
-          return Effect.void
+          return Effect.succeed([])
         }),
     })
     await run(
@@ -496,7 +498,7 @@ describe('Runtime', () => {
             if (m.room === 'broken' && !succeeded.includes('別の会話の答え'))
               return Effect.fail(new Error('この会話には届かない'))
             succeeded.push(m.body)
-            return Effect.void
+            return Effect.succeed([])
           }),
       },
     )
@@ -528,7 +530,7 @@ describe('Runtime', () => {
             return Effect.never
           }
           succeeded.push(m.body)
-          return Effect.void
+          return Effect.succeed([])
         }),
     })
     await run(
@@ -547,6 +549,40 @@ describe('Runtime', () => {
     expect(succeeded).toEqual(['別の会話の答え', '止まった会話の答え'])
   })
 
+  test('配達関数が返した ts は、送信メッセージの部分ごとに、その会話の行と共に残り、届かなかった配達の分は残らない', async () => {
+    let attempts = 0
+    const h = harness(() => ({ first: { steps: [send('途中経過'), doneStep] } }), {
+      deliver: (m) =>
+        Effect.suspend(() => {
+          attempts++
+          return attempts === 1
+            ? Effect.fail(new Error('チャンネルが落ちている'))
+            : Effect.succeed([`${m.id}a`, `${m.id}b`])
+        }),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('届けて'))
+        yield* deliveredRows(2)
+        const [conversation] = yield* allConversations
+        expect(
+          (yield* allOutboundPosts).map((r) => [
+            r.outboundId,
+            r.conversationId,
+            r.platformMessageId,
+          ]),
+        ).toEqual([
+          [1, conversation!.id, '1a'],
+          [1, conversation!.id, '1b'],
+          [2, conversation!.id, '2a'],
+          [2, conversation!.id, '2b'],
+        ])
+      }),
+    )
+  })
+
   test('配達に失敗した後に pending へ戻せなくても、戻せるようになったら配達し直される', async () => {
     let attempts = 0
     const succeeded: string[] = []
@@ -556,7 +592,7 @@ describe('Runtime', () => {
           attempts++
           if (attempts === 1) return Effect.fail(new Error('チャンネルが落ちている'))
           succeeded.push(m.body)
-          return Effect.void
+          return Effect.succeed([])
         }),
     })
     await run(

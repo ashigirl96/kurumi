@@ -19,6 +19,7 @@ import {
   conversations,
   inboundMessages,
   outboundMessages,
+  outboundPosts,
   sessions,
   toolCalls,
   turns,
@@ -93,6 +94,8 @@ export const harness = (
         ((m) =>
           Effect.sync(() => {
             delivered.push(m)
+            // 本物の配達と同じく、投稿ごとに違う ts を返す。
+            return [`${m.id}.000100`]
           })),
     },
     onApprovalRequest: () => Effect.void,
@@ -195,6 +198,11 @@ export const seedInbound = (message: InboundInput) =>
       receivedAt: message.receivedAt,
     })
   })
+
+export const allOutboundPosts = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db.select().from(outboundPosts)
+})
 
 export const allOutbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb

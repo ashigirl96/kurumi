@@ -20,7 +20,7 @@ const stack = await startRealStack({
 const runtime = Runtime.layer({
   agents: { [realAgent]: { dir: dataDir, model: 'haiku', git: realGit } },
   sandbox: dockerSandbox(stack.dockerConfig),
-  channels: { chat: () => Effect.void },
+  channels: { chat: () => Effect.succeed([]) },
   credentialGateway: stack.gateway,
   onApprovalRequest: () => Effect.void,
   policy: ({ toolName }) => {

@@ -30,6 +30,7 @@ import {
   conversations,
   inboundMessages,
   outboundMessages,
+  outboundPosts,
   sessions,
   toolCalls,
   turns,
@@ -617,7 +618,7 @@ export const releaseAllSendingOutbound = Effect.gen(function* () {
     .where(eq(outboundMessages.state, 'sending'))
 })
 
-const moveOutbound = (id: number, from: 'sending', to: 'delivered' | 'pending' | 'failed') =>
+const moveOutbound = (id: number, from: 'sending', to: 'pending' | 'failed') =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
@@ -626,7 +627,33 @@ const moveOutbound = (id: number, from: 'sending', to: 'delivered' | 'pending' |
       .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, from)))
   })
 
-export const markDelivered = (id: number) => moveOutbound(id, 'sending', 'delivered')
+/** 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す */
+export const markDelivered = (
+  message: { readonly id: number; readonly conversationId: ConversationId },
+  posts: readonly string[],
+) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx
+          .update(outboundMessages)
+          .set({ state: 'delivered' })
+          .where(and(eq(outboundMessages.id, message.id), eq(outboundMessages.state, 'sending')))
+        if (posts.length > 0)
+          yield* tx
+            .insert(outboundPosts)
+            .values(
+              posts.map((platformMessageId) => ({
+                outboundId: message.id,
+                conversationId: message.conversationId,
+                platformMessageId,
+              })),
+            )
+            .onConflictDoNothing()
+      }),
+    )
+  })
 
 export const releaseOutbound = (id: number) => moveOutbound(id, 'sending', 'pending')
 
