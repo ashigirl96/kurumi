@@ -250,22 +250,26 @@ export const connectSocketMode = (
           ? []
           : [{ ...m, user: m.user, text: m.text }],
       )
-      return yield* Effect.forEach(
-        people,
-        (m) =>
-          userName(m.user).pipe(
-            Effect.map((name): EarlierMessage => ({
-              platformMessageId: m.ts,
-              sender: m.user,
-              senderName: Option.getOrElse(name, () => m.user),
-              fromUser: m.user === options.userId,
-              mentioned: m.text.includes(`<@${options.botUserId}>`),
-              body: unescapeEntities(m.text),
-              receivedAt: new Date(Number(m.ts.split('.')[0]) * 1000),
-            })),
-          ),
-        { concurrency: 'unbounded' },
+      // 同じ人は 1 度だけ引く。覚えるのは引けた後なので、重ねて引くと人数でなく発言の数だけ呼ぶ。
+      const senders = [...new Set(people.map((m) => m.user))]
+      const nameOf = new Map(
+        yield* Effect.forEach(
+          senders,
+          (id) => Effect.map(userName(id), (name) => [id, name] as const),
+          {
+            concurrency: 'unbounded',
+          },
+        ),
       )
+      return people.map((m): EarlierMessage => ({
+        platformMessageId: m.ts,
+        sender: m.user,
+        senderName: Option.getOrElse(nameOf.get(m.user)!, () => m.user),
+        fromUser: m.user === options.userId,
+        mentioned: m.text.includes(`<@${options.botUserId}>`),
+        body: unescapeEntities(m.text),
+        receivedAt: new Date(Number(m.ts.split('.')[0]) * 1000),
+      }))
     })
 
   const handle = (ws: WebSocket, envelope: Envelope) =>

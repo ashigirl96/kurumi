@@ -397,6 +397,36 @@ describe('Socket Mode の受信', () => {
     ])
   })
 
+  test('同じ人の発言が多いスレッドでも、名前を引くのは人数分だけである', async () => {
+    const { slack, received } = await start()
+    slack.users.set(me, '持ち主')
+    slack.users.set('UOTHER', 'Alice')
+    slack.threads.set('C1:1.1', [
+      ...['1.1', '1.2', '1.3', '1.4', '1.5'].map((ts) => ({ ts, user: 'UOTHER', text: '発言' })),
+      ...['1.6', '1.7', '1.8'].map((ts) => ({ ts, user: me, text: '発言' })),
+      { ts: '1.9', user: me, text: `<@${slack.identity.botUserId}> 見て` },
+    ])
+    slack.send(
+      message('e1', {
+        channel: 'C1',
+        channel_type: 'channel',
+        ts: '1.9',
+        thread_ts: '1.1',
+        text: `<@${slack.identity.botUserId}> 見て`,
+      }),
+    )
+    await until(() => received.length === 1)
+    const earlier = await Effect.runPromise(received[0]!.earlierInThread!)
+    expect(earlier.map((m) => m.senderName)).toEqual([
+      ...Array(5).fill('Alice'),
+      ...Array(3).fill('持ち主'),
+    ])
+    expect(slack.lookups.filter((l) => l.startsWith('users.info')).toSorted()).toEqual([
+      `users.info ${me}`,
+      'users.info UOTHER',
+    ])
+  })
+
   test('スレッドを読めなかったときは、加わる前の発言なしで受信を続ける', async () => {
     const { slack, received, logs } = await start()
     slack.send(
