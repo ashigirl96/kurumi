@@ -11,7 +11,6 @@ import { openWithoutLinks, readTranscript } from './transcript.ts'
 const { O_DIRECTORY, O_NOFOLLOW, O_RDONLY } = constants
 const execFileAsync = promisify(execFile)
 
-/** 控えを残す回数 */
 export const backupsKept = 14
 
 export const memoryDir = (agentDir: string) => join(agentDir, 'work', 'memory')

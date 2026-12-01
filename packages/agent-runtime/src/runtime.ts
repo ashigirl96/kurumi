@@ -119,11 +119,10 @@ export type ConversationKind = (typeof conversationKinds)[number]
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'not-allowed'
 
 export type MaintenanceConfig = {
-  /** 最後の発言からこの時間がたった会話の Digest を作る。既定は 30 分 */
+  /** 最後の発言からこの時間がたった会話の Digest を作る */
   readonly idle?: Duration.Input
-  /** 整理が要る会話を状態から探す間隔。既定は 1 分 */
+  /** 整理が要る会話を状態から探す間隔 */
   readonly interval?: Duration.Input
-  /** 整理のターン 1 回の時間切れ。既定は 5 分 */
   readonly timeout?: Duration.Input
   /** 今の時刻（ms）。「最後の発言から 30 分後」を、時計を進めて確かめるために差し込める */
   readonly now?: () => number
@@ -146,7 +145,6 @@ export type RuntimeConfig = {
   readonly approvalTimeout?: Duration.Input
   /** 配達関数を待つ時間。既定は 60 秒 */
   readonly deliveryTimeout?: Duration.Input
-  /** 管理の CLI の停止・やり直しの要求を読む間隔。既定は 1 秒 */
   readonly requestInterval?: Duration.Input
   readonly maintenance?: MaintenanceConfig
 }
@@ -223,7 +221,6 @@ const lastNightStart = (now: number, hour: number) => {
   return start.getTime()
 }
 
-// 整理のターンは Digest を残す道具だけを持つので、ほかの道具は関所で断る。
 const maintenancePolicy: Policy = ({ toolName }) =>
   toolName === 'mcp__kurumi__record_digest' ? 'allow' : 'deny'
 
@@ -358,7 +355,6 @@ const makeRuntime = (config: RuntimeConfig) =>
           .pipe(Effect.ensuring(arrived))
       })
 
-    // 利用者のターンと同じ上限を共有し、空いていて、待つ利用者のターンが無いときだけ始める。
     const whenSlotIsSpare = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
       Effect.gen(function* () {
         for (;;) {
@@ -422,13 +418,12 @@ const makeRuntime = (config: RuntimeConfig) =>
                 }
                 if ((yield* getSession(session.id))?.status !== 'active') return
                 yield* runTurn({ ...turnDeps, agent }, session, waiting, control)
-                // 分岐したときは、作られた子の Session をここで起こす。
                 for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
                 // CLI が会話を見つけられなかったターンは何も実行しておらず、受信は戻されている。次のターンは必ず組み直すので、1 回で終わる。
                 if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* startTurn
               },
             )
-            // 読んでから割り当てるまでに /stop が受信を取り消したら、新しい合図で読み直す。
+            // 読んでから割り当てるまでに停止が受信を取り消したら、新しい合図で読み直す。
             yield* startTurn.pipe(
               Effect.catchTag('InboundNotAssignable', () => startTurn),
               Effect.ensuring(Effect.sync(() => activeTurns.delete(key))),
@@ -482,7 +477,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     const maintenanceNow = config.maintenance?.now ?? Date.now
     const maintenanceIdleMs = Duration.toMillis(config.maintenance?.idle ?? defaultMaintenanceIdle)
 
-    // 会話の Session を fork した、終えた Session の行で整理のターンを走らせ、ターンの後で fork を捨てる。
+    // 整理の Session は終えた行で作るので、会話の今の Session と取り違えない。fork はターンの後で捨てる。
     const runMaintenance = (
       conversation: ConversationRow,
       agent: AgentConfig,
@@ -583,7 +578,6 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const consolidating = new Set<string>()
 
-    // 控えを基点に、控えの写しの上で整理のターンに Memory を変えさせ、終えたら今の Memory と 3 方向で合わせる。
     const runConsolidation = (agentName: string, agent: AgentConfig) =>
       Effect.gen(function* () {
         const { lastMerged } = yield* consolidationState(agentName)
@@ -719,7 +713,6 @@ const makeRuntime = (config: RuntimeConfig) =>
         const current = yield* getSession(sessionId)
         if (current?.status !== 'active') return
         const { conversation } = current
-        // 動いているターンを止めてから、その会話の Digest を作り、作り終えてから Session を終える。
         yield* stopTurnOf(conversation.id)
         yield* digestBeforeReset(conversation)
         yield* replaceSession(current.id, newSessionRow(conversation.id))

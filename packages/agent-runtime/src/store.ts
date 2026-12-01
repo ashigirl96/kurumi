@@ -346,7 +346,6 @@ export const assignInboundToRunningTurn = (
     })
   })
 
-/** 停止の対象。会話 1 つか、Agent のすべての会話 */
 export type StopTarget = { readonly conversationId: ConversationId } | { readonly agent: string }
 
 const conversationsOf = (db: Effect.Success<typeof AgentRuntimeDb>, target: StopTarget) =>
@@ -569,7 +568,6 @@ export const insertSession = (session: typeof sessions.$inferInsert) =>
       .onConflictDoNothing()
   })
 
-/** やり直しを数え、今の Session を終わらせ、同じ会話の新しい Session を 1 つのトランザクションで作る */
 export const replaceSession = (endedId: string, created: typeof sessions.$inferInsert) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -636,7 +634,7 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
     return { toolCalls: calls!.count, delivered: sent!.count } satisfies PreviousInterruption
   })
 
-/** `beforeTurnId` の前で completed になった最新のターン。中断されたターンは、CLI が入力を読む前に止まったことがあり、会話記録に残っているとは限らない。 */
+/** `beforeTurnId` より前の最新のターンの end_reason */
 export const findLastTurnEnd = (sessionId: string, beforeTurnId?: TurnId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -654,6 +652,7 @@ export const findLastTurnEnd = (sessionId: string, beforeTurnId?: TurnId) =>
     return row?.endReason
   })
 
+/** `beforeTurnId` の前で completed になった最新のターン。中断されたターンは、CLI が入力を読む前に止まったことがあり、会話記録に残っているとは限らない。 */
 export const findLastCompletedTurn = (sessionId: string, beforeTurnId: TurnId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -1228,7 +1227,6 @@ export const listHistory = (
 
 export type ControlRequest = typeof controlRequests.$inferSelect
 
-/** 整理のターンの行を作る。受信を持たない */
 export const createMaintenanceTurn = (sessionId: string, reason: MaintenanceReason) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -1387,13 +1385,13 @@ export const findMaintenanceFork = (session: SessionRow) =>
     } satisfies ForkSpec
   })
 
-/** Agent の統合の記録。重なって次の夜にやり直す分は、Digest の読み始めに数えない */
 export const insertConsolidation = (row: typeof memoryConsolidations.$inferInsert) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db.insert(memoryConsolidations).values(row)
   })
 
+/** 重なって次の夜にやり直す統合は、Digest の読み始め（lastMerged）に数えない */
 export const consolidationState = (agent: string) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -1461,7 +1459,6 @@ export const pendingThreadDigests = (session: SessionRow, limit: number) =>
       )
       .where(eq(conversations.parentId, session.conversationId))
       .orderBy(asc(digests.version))
-    // 会話ごとの最新の版だけを残し、古い更新から渡す。
     const latest = new Map<ConversationId, (typeof rows)[number]>()
     for (const row of rows) latest.set(row.conversationId, row)
     const pending = [...latest.values()]
