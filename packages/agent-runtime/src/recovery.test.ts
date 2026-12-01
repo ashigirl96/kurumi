@@ -155,7 +155,7 @@ const loseCurrent = (h: Harness, body: string) =>
   Effect.gen(function* () {
     const runtime = yield* Runtime
     const active = (yield* allSessions).find((s) => s.status === 'active')!
-    rmSync(join(pathsOf(h, active).configDir, 'projects'), { recursive: true })
+    writeFileSync(transcriptFile(pathsOf(h, active).configDir), '')
     yield* runtime.receive(inbound(body))
     yield* eventually(
       'lost',
@@ -165,9 +165,35 @@ const loseCurrent = (h: Harness, body: string) =>
     )
   })
 describe('resume の照合と /new', () => {
+  test('セッションの置き場所ごと会話記録が無くなっていたら、新しい会話として答えて知らせ、次からはその会話で続く', async () => {
+    const h = harness((n) => say(n === 0 ? '一つ目の答え' : '新しい答え'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('a'))
+        yield* eventually('first completed', turnsEnded(1))
+        rmSync(dirname(pathsOf(h, (yield* allSessions)[0]!).configDir), { recursive: true })
+
+        yield* runtime.receive(inbound('b'))
+        yield* eventually('second completed', turnsEnded(2))
+        expect((yield* allTurns)[1]?.state).toBe('completed')
+        expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
+        yield* deliveredCount(3)
+        const notices = h.delivered.filter((m) => m.kind === 'notice')
+        expect(notices).toHaveLength(1)
+        expect(notices[0]?.body).toContain('新しい会話')
+        expect(h.delivered.at(-1)?.body).toBe('新しい答え')
+
+        yield* runtime.receive(inbound('c'))
+        yield* eventually('third completed', turnsEnded(3))
+      }),
+    )
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, true])
+  })
+
   const damages: [string, (configDir: string, h: { prompt: string; assistant: string }) => void][] =
     [
-      ['会話記録の file が無い', (dir) => rmSync(join(dir, 'projects'), { recursive: true })],
       ['利用者の発言の行が壊れている', (dir, t) => dropLines(t.prompt)(dir)],
       ['最後のアシスタントの行が無い', (dir, t) => dropLines(t.assistant)(dir)],
       [

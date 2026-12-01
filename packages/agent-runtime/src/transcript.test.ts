@@ -55,8 +55,8 @@ test.each(Object.entries(swaps))(
           transcriptHolds(configDir, 's', ['inside']),
           ...Array.from({ length: 8 }, () => transcriptHolds(configDir, 's', ['outside'])),
         ])
-        expect(outsideHeld).not.toContain(true)
-        if (held) inside.held++
+        expect(outsideHeld).not.toContain('holds')
+        if (held === 'holds') inside.held++
         else inside.missed++
       }
       // 両方が出れば、照合が差し替えの最中と合間の両方に当たっている。

@@ -45,7 +45,7 @@ const openWithoutLinks = async (root: string, parts: readonly string[], flags: n
 const uuidsInTranscript = async (configDir: string, parts: readonly string[]) => {
   const handle = await openWithoutLinks(configDir, parts, O_RDONLY | O_NONBLOCK).catch(
     (error: NodeJS.ErrnoException) =>
-      error.code === 'ENOENT' || error.code === 'ENOTDIR' ? 'missing' : 'refused',
+      error.code === 'ENOENT' ? 'missing' : error.code === 'ENOTDIR' ? 'notDir' : 'refused',
   )
   if (typeof handle === 'string') return handle
   try {
@@ -65,13 +65,19 @@ export const transcriptHolds = async (
   configDir: string,
   claudeSessionId: string,
   required: readonly string[],
-) => {
-  const dirs = await readdir(join(configDir, 'projects')).catch(() => [])
+): Promise<'holds' | 'missing' | 'broken'> => {
+  const dirs = await readdir(join(configDir, 'projects')).catch((error: NodeJS.ErrnoException) =>
+    error.code === 'ENOENT' ? [] : undefined,
+  )
+  if (dirs === undefined) return 'broken'
+  let absent: 'missing' | 'broken' = 'missing'
   for (const dir of dirs) {
     const found = await uuidsInTranscript(configDir, ['projects', dir, `${claudeSessionId}.jsonl`])
     if (found === 'missing') continue
-    if (found === 'refused') return false
-    return required.every((uuid) => found.has(uuid))
+    // Linux の O_NOFOLLOW はリンクのディレクトリにも ENOTDIR を返すので、無いとは数えない。
+    if (found === 'notDir') absent = 'broken'
+    else if (found === 'refused') return 'broken'
+    else return required.every((uuid) => found.has(uuid)) ? 'holds' : 'broken'
   }
-  return false
+  return absent
 }
