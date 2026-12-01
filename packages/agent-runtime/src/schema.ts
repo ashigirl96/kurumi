@@ -63,6 +63,15 @@ export type ForkPoint = {
   readonly until: number
 }
 
+/** スレッドが、親の会話の History のうち、分岐の時点までを最初のターンの入力に引き継ぐための手がかり */
+export type BranchPoint = {
+  readonly parentId: ConversationId
+  /** 引き継ぐ親の会話の Reset の世代。親を後で Reset しても、分岐したときの文脈を保つ */
+  readonly parentResets: number
+  /** 分岐の時点（ms）。この時刻より後の親の発言は引き継がない */
+  readonly until: number
+}
+
 /** 分岐点が無いときは fork せず、空の Session の最初の入力に根の本文だけを添える */
 export type ForkSpec =
   | (ForkPoint & {
@@ -72,6 +81,7 @@ export type ForkSpec =
       readonly handoff?: string
     })
   | { readonly rootBody: string; readonly handoff?: undefined }
+  | (BranchPoint & { readonly rootBody?: string; readonly handoff?: string })
 
 export const turns = sqliteTable(
   'turns',

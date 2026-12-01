@@ -21,6 +21,7 @@ import {
   AgentRuntimeDb,
   type ConversationRow,
   type DbError,
+  type NewInboundMessage,
   type SessionRow,
   type StoreError,
   defaultStyle,
@@ -338,13 +339,15 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.asVoid,
       )
 
-    const ensureSession = (conversation: ConversationRow) =>
+    const ensureSession = (conversation: ConversationRow, opening?: NewInboundMessage) =>
       Effect.gen(function* () {
         const agent = config.agents[conversation.agent]
         if (!agent) return yield* Effect.die(new Error(`no agent named ${conversation.agent}`))
         let session: SessionRow | undefined = yield* findSession(conversation.id)
         if (!session) {
-          yield* insertSession(newSessionRow(conversation.id, yield* findForkSpec(conversation)))
+          yield* insertSession(
+            newSessionRow(conversation.id, yield* findForkSpec(conversation, opening)),
+          )
           session = yield* findSession(conversation.id)
         }
         yield* makeSessionDirs(agent, session!)
@@ -454,8 +457,9 @@ const makeRuntime = (config: RuntimeConfig) =>
           })
           return kept ? ('stored' as const) : ('duplicate' as const)
         }
-        const session = yield* ensureSession(conversation)
-        const stored = yield* storeInbound(toNewInbound(message, conversation.id))
+        const received = toNewInbound(message, conversation.id)
+        const session = yield* ensureSession(conversation, received)
+        const stored = yield* storeInbound(received)
         const pushed = stored
           ? yield* (
               activeTurns.get(session.conversationId)?.accept?.(stored) ?? Effect.succeed(false)
