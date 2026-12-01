@@ -196,10 +196,10 @@ describe('Socket Mode の受信', () => {
     expect(received.map((r) => r.platformMessageId)).toEqual(['9.9'])
   })
 
-  test('Agent の名前のコマンドの stop と new が /stop と /new の受信になり、利用者だけに見える返事を ack に付ける', async () => {
+  test('Agent の名前のコマンドの stop と reset が /stop と /reset の受信になり、利用者だけに見える返事を ack に付ける', async () => {
     const { slack, received } = await start('stop')
     slack.send(slash('c1', '/personal', 'stop'))
-    slack.send(slash('c2', '/personal', ' new '))
+    slack.send(slash('c2', '/personal', ' reset '))
     // 利用者かどうかは Runtime が見るので、ほかの人のコマンドも受信になる。
     slack.send(slash('c3', '/personal', 'stop', 'UOTHER'))
     slack.send(slash('c4', '/work', 'stop'))
@@ -210,7 +210,7 @@ describe('Socket Mode の受信', () => {
       received.map((r) => [r.body, r.platformMessageId, r.senderName, r.fromUser, r.mentioned]),
     ).toEqual([
       ['/stop', 't-c1', '持ち主', true, true],
-      ['/new', 't-c2', '持ち主', true, true],
+      ['/reset', 't-c2', '持ち主', true, true],
       ['/stop', 't-c3', 'Alice', false, true],
     ])
     expect(received.map((r) => [r.conversation, r.conversationKind, r.agent])).toEqual(

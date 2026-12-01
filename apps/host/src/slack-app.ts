@@ -11,8 +11,8 @@ export const slackManifest = (agent: string, appName: string) => ({
     slash_commands: [
       {
         command: `/${agent}`,
-        description: 'stop: stop the running turn / new: start a new session',
-        usage_hint: 'stop | new',
+        description: 'stop: stop the running turn / reset: start a new session',
+        usage_hint: 'stop | reset',
         should_escape: false,
       },
     ],

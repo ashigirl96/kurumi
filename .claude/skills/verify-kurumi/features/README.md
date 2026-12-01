@@ -8,7 +8,7 @@ Kurumi の利用者から見える振る舞いを確かめるための、保守�
 | --- | --- | --- | --- |
 | `dm-turn` | [dm-turn.md](dm-turn.md) | Slack の DM | 2026-12-01 |
 | `channel-access` | [channel-access.md](channel-access.md) | チャンネルのメンション、`access set` | 2026-12-01 |
-| `session-commands` | [session-commands.md](session-commands.md) | `/kurumi new`、`/kurumi stop` | 2026-12-01 |
+| `session-commands` | [session-commands.md](session-commands.md) | `/kurumi reset`、`/kurumi stop` | 2026-12-01 |
 | `cli-setup` | [cli-setup.md](cli-setup.md) | `credential`・`instance`・`agent` の CLI | 2026-12-01 |
 | `agent-config` | [agent-config.md](agent-config.md) | Agent の設定の置き場所 `config/` | 2026-12-01 |
 | `github-work` | [github-work.md](github-work.md) | DM で頼む clone・push・PR（`up.sh --github real`） | 2026-12-01 |

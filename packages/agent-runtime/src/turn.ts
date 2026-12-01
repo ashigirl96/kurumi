@@ -222,7 +222,7 @@ const restartedNotice =
   '会話の記録が見つからないため、新しい会話として答えます（これまでの会話の文脈は引き継がれません）。'
 
 const lostNotice =
-  '会話の記録を読めませんでした。/new で新しいセッションを始められます（これまでの会話の文脈は引き継がれません）。'
+  '会話の記録を読めませんでした。/reset で新しいセッションを始められます（これまでの会話の文脈は引き継がれません）。'
 
 const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   switch (end._tag) {

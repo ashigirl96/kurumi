@@ -31,6 +31,6 @@ Preconditions:
 - 書き込みは、読み取り専用のマウントより手前で、Claude Code の許可の確認（`/agent-config` の下は守られた file として扱われる）が止める。ユーザーの道筋で見えるのはこの拒否である。マウントの `Read-only file system` は、`packages/agent-runtime/src/real/real.test.ts` の「コンテナの中から Agent の設定の置き場所に書くと失敗する」がコンテナで直接確かめる。許可の確認を回避させて試さない。
 - `.claude-plugin/plugin.json` の `name` は名前空間を決めるので書き換えない。
 - 作業場所・HOME・Session の `cfg` に置いた `CLAUDE.md` は読まれない。そこに置いて効かないのは仕様である。
-- 同じ run で `session-commands` の `new` を流した後だと、`config-next-turn` は新しい Session の上で動く。同じ Session のまま効くことを示すときは、`sessions` の `D1` の `active` の id が前後で同じかを見る。
-- サブエージェントの説明の書き換えは、圧縮か次の Session から効く（`/kurumi new`）。
+- 同じ run で `session-commands` の `reset` を流した後だと、`config-next-turn` は新しい Session の上で動く。同じ Session のまま効くことを示すときは、`sessions` の `D1` の `active` の id が前後で同じかを見る。
+- サブエージェントの説明の書き換えは、圧縮か次の Session から効く（`/kurumi reset`）。
 - 2026-12-01 に 4 つとも通した。

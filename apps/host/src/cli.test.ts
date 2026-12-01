@@ -288,7 +288,7 @@ describe('slack create-app', () => {
     expect(manifest.features.slash_commands.map((c: { command: string }) => c.command)).toEqual([
       '/work',
     ])
-    expect(manifest.features.slash_commands[0].usage_hint).toBe('stop | new')
+    expect(manifest.features.slash_commands[0].usage_hint).toBe('stop | reset')
     expect(manifest.features.app_home.messages_tab_enabled).toBe(true)
     expect(manifest.features.app_home.messages_tab_read_only_enabled).toBe(false)
   })
