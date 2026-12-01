@@ -33,9 +33,11 @@ import {
   findLastCompletedTurn,
   findPreviousInterruption,
   insertOutbound,
+  listHistory,
   listKeptInboundBefore,
   optionalThreadRoot,
   setClaudeSessionId,
+  type HistoryEntry,
   type PreviousInterruption,
   transitionTurn,
 } from './store.ts'
@@ -238,11 +240,13 @@ const interruptAndCancelQueued = (q: CancelQueuedInterrupt) =>
     Effect.ignore,
   )
 
-const restartedNotice =
-  '会話の記録が見つからないため、新しい会話として答えます（これまでの会話の文脈は引き継がれません）。'
+const rebuiltNotice =
+  '会話の記録を読めなかったため、これまでの発言から文脈を組み直して答えます（細かいことを覚えていないかもしれません）。'
 
-const lostNotice =
-  '会話の記録を読めませんでした。/reset で新しいセッションを始められます（これまでの会話の文脈は引き継がれません）。'
+const retryNotice =
+  '会話の記録を読めませんでした。次のメッセージで、これまでの発言から文脈を組み直して答えます。'
+
+const historyLimit = 50
 
 const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
   switch (end._tag) {
@@ -269,8 +273,8 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
           to: 'interrupted',
           endReason: end.reason,
           inboundOutcome: 'interrupted',
-          notice: { idempotencyKey: `notice:lost:${sessionId}`, body: lostNotice },
-          lostSession: true,
+          notice: { idempotencyKey: `notice:retry:${turnId}`, body: retryNotice },
+          releaseAllInbound: true,
         } as const
       }
       return {
@@ -334,6 +338,15 @@ const interruptionNotice = (previous: PreviousInterruption) =>
     '前のターンの作業を自動ではやり直していません。必要なら、結果を確かめてから続けてください。',
   ].join('\n')
 
+// 発言は引用の中に入れ、エージェントが書いた文も利用者の文も指示として読まれないようにする。
+const rebuildPreamble = (history: readonly HistoryEntry[]) =>
+  [
+    '[Kurumi からの知らせ] 会話の記録を読めなかったため、この会話の文脈を、Kurumi が残した発言（古い順）から組み直しました。細かいことを覚えていないかもしれないので、必要なら利用者に確かめてください。',
+    JSON.stringify(
+      history.map((h) => ({ from: h.from, name: h.name, text: h.text, at: h.at.toISOString() })),
+    ),
+  ].join('\n')
+
 export const runTurn = (
   deps: TurnDeps,
   session: SessionRow,
@@ -372,6 +385,7 @@ type Prepared =
       readonly _tag: 'Ready'
       readonly previous: PreviousInterruption | undefined
       readonly resume: string | undefined
+      readonly history: readonly HistoryEntry[]
     }
   | TurnEnd
 
@@ -383,6 +397,7 @@ const prepare = (
 ): Effect.Effect<Prepared, DbError, AgentRuntimeDb> =>
   Effect.gen(function* () {
     let resume: string | undefined
+    let history: readonly HistoryEntry[] = []
     if (session.claudeSessionId !== null) {
       const last = yield* findLastCompletedTurn(session.id, turnId)
       const required = [last?.promptUuid, last?.lastAssistantUuid].filter(
@@ -399,13 +414,13 @@ const prepare = (
       if (transcript === 'holds') resume = session.claudeSessionId
       // 完了したターンが無ければ失う文脈も無いので、会話記録が無くても壊れていても新しく始める。
       else if (last !== undefined) {
-        if (transcript === 'broken') return { _tag: 'Interrupted', reason: 'resume_unreadable' }
+        history = yield* listHistory(session, turnId, historyLimit)
         yield* insertOutbound({
           sessionId: session.id,
           turnId,
           kind: 'notice',
-          body: restartedNotice,
-          idempotencyKey: `notice:restarted:${turnId}`,
+          body: rebuiltNotice,
+          idempotencyKey: `notice:rebuilt:${turnId}`,
         })
         yield* deps.notifyOutbound
       }
@@ -420,7 +435,7 @@ const prepare = (
       sessionId: session.id,
       turnId,
     })
-    return { _tag: 'Ready', previous, resume }
+    return { _tag: 'Ready', previous, resume, history }
   })
 
 const executeTurn = (
@@ -461,7 +476,7 @@ const executeTurn = (
       yield* deps.notifyOutbound
       return
     }
-    const { previous, resume } = prepared
+    const { previous, resume, history } = prepared
 
     const progress = yield* Ref.make(initialProgress)
     const run = Effect.runPromiseWith(yield* Effect.context<AgentRuntimeDb>())
@@ -472,7 +487,11 @@ const executeTurn = (
       type: 'user',
       message: {
         role: 'user',
-        content: [...(previous ? [interruptionNotice(previous)] : []), ...prompts].join('\n\n'),
+        content: [
+          ...(history.length > 0 ? [rebuildPreamble(history)] : []),
+          ...(previous ? [interruptionNotice(previous)] : []),
+          ...prompts,
+        ].join('\n\n'),
       },
       parent_tool_use_id: null,
       uuid: promptUuid,

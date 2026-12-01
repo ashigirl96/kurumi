@@ -20,7 +20,7 @@ const conversation = (channel: string, agent: string) =>
 const session = (
   id: string,
   conversationId: ConversationId,
-  status: 'active' | 'lost' = 'active',
+  status: 'active' | 'ended' = 'active',
 ) => ({ id, conversationId, status })
 
 const run = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
@@ -43,11 +43,11 @@ describe('sessions の active 一意制約', () => {
     expect(String(failure.cause)).toContain('UNIQUE')
   })
 
-  test('片方が lost なら入る', async () => {
+  test('片方が ended なら入る', async () => {
     await run(
       Effect.gen(function* () {
         const { id } = yield* conversation('slack', 'a')
-        yield* insertSessions(session('s1', id, 'lost'), session('s2', id))
+        yield* insertSessions(session('s1', id, 'ended'), session('s2', id))
       }),
     )
   })
@@ -252,7 +252,7 @@ describe('会話の表を入れる migration', () => {
       { id: 's1', claude_session_id: 'cs1', status: 'active', agent: 'kurumi', room: 'D1' },
       { id: 's2', claude_session_id: null, status: 'ended', agent: 'kurumi', room: 'C1' },
       { id: 's3', claude_session_id: null, status: 'active', agent: 'kurumi', room: 'C1' },
-      { id: 's4', claude_session_id: null, status: 'lost', agent: 'work', room: 'D1' },
+      { id: 's4', claude_session_id: null, status: 'active', agent: 'work', room: 'D1' },
     ])
     expect(inbound.map((r) => [r.platform_message_id, r.room, r.body, r.outcome])).toEqual([
       ['1.1', 'D1', 'こんにちは', 'answered'],

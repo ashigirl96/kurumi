@@ -28,7 +28,6 @@ import {
   findSession,
   findThread,
   getSession,
-  insertOutbound,
   insertSession,
   interruptDisallowedInbound,
   interruptUnassignedInboundUnder,
@@ -126,9 +125,6 @@ const deliveryRetryDelay = '1 second'
 const accessCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
-const lostPendingNotice =
-  '会話の記録を読めないため、今は答えられません。/reset で新しいセッションを始めると、待っているメッセージに答えます（それまでの会話の文脈は引き継がれません）。'
-
 export const commandNames = ['stop', 'reset'] as const
 
 const commandOf = (body: string) => commandNames.find((name) => body.trim() === `/${name}`)
@@ -431,17 +427,6 @@ const makeRuntime = (config: RuntimeConfig) =>
         }
         const session = yield* ensureSession(conversation)
         const stored = yield* storeInbound(toNewInbound(message, conversation.id))
-        if (stored && session.status === 'lost') {
-          yield* insertOutbound({
-            sessionId: session.id,
-            turnId: null,
-            kind: 'notice',
-            body: lostPendingNotice,
-            idempotencyKey: `notice:lost-pending:${stored.id}`,
-          })
-          yield* outbox.notify
-          return 'stored' as const
-        }
         const pushed = stored
           ? yield* (
               activeTurns.get(session.conversationId)?.accept?.(stored) ?? Effect.succeed(false)

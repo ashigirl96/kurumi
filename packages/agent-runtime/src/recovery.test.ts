@@ -156,17 +156,18 @@ const loseCurrent = (h: Harness, body: string) =>
   Effect.gen(function* () {
     const runtime = yield* Runtime
     const active = (yield* allSessions).find((s) => s.status === 'active')!
-    writeFileSync(transcriptFile(pathsOf(h, active).configDir), '')
+    const dir = join(pathsOf(h, active).configDir, 'projects')
+    for (const f of readdirSync(dir, { recursive: true }))
+      if (String(f).endsWith(`${active.claudeSessionId}.jsonl`))
+        writeFileSync(join(dir, String(f)), '')
     yield* runtime.receive(inbound(body))
     yield* eventually(
-      'lost',
-      Effect.map(allSessions, (rows) =>
-        rows.filter((s) => s.status !== 'ended').every((s) => s.status === 'lost'),
-      ),
+      'answered',
+      Effect.map(allInbound, (rows) => rows.at(-1)?.outcome === 'answered'),
     )
   })
 describe('resume の照合と /reset', () => {
-  test('セッションの置き場所ごと会話記録が無くなっていたら、新しい会話として答えて知らせ、次からはその会話で続く', async () => {
+  test('セッションの置き場所ごと会話記録が無くなっていたら、History から組み直して答えて 1 回だけ知らせ、次からはその会話で続く', async () => {
     const h = harness((n) => say(n === 0 ? '一つ目の答え' : '新しい答え'))
     await run(
       h,
@@ -183,7 +184,8 @@ describe('resume の照合と /reset', () => {
         yield* deliveredCount(3)
         const notices = h.delivered.filter((m) => m.kind === 'notice')
         expect(notices).toHaveLength(1)
-        expect(notices[0]?.body).toContain('新しい会話')
+        expect(notices[0]?.body).toContain('組み直')
+        expect(firstPrompt(h, 1)).toContain('一つ目の答え')
         expect(h.delivered.at(-1)?.body).toBe('新しい答え')
 
         yield* runtime.receive(inbound('c'))
@@ -225,8 +227,8 @@ describe('resume の照合と /reset', () => {
     ]
 
   for (const [label, damage] of damages) {
-    test(`${label}と、ターンを始めずセッションを lost にして知らせ、/reset の後に新しいセッションで答える`, async () => {
-      const h = harness((n) => say(n === 0 ? '一つ目の答え' : '新しい答え'))
+    test(`${label}と、同じセッションのまま History から組み直した文脈で答え、1 回だけ知らせる`, async () => {
+      const h = harness((n) => say(n === 0 ? '一つ目の答え' : '組み直した答え'))
       await run(
         h,
         Effect.gen(function* () {
@@ -241,48 +243,31 @@ describe('resume の照合と /reset', () => {
           })
 
           yield* runtime.receive(inbound('b'))
-          yield* eventually(
-            'lost',
-            Effect.map(allSessions, (rows) => rows[0]?.status === 'lost'),
-          )
-          const turns = yield* allTurns
-          expect(turns).toHaveLength(2)
-          expect(turns[1]).toMatchObject({ state: 'interrupted', endReason: 'resume_unreadable' })
-          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered', 'interrupted'])
-          yield* deliveredCount(2)
+          yield* eventually('rebuilt', turnsEnded(2))
+          expect((yield* allSessions).map((s) => [s.id, s.status])).toEqual([
+            [before!.id, 'active'],
+          ])
+          yield* deliveredCount(3)
           const notices = h.delivered.filter((m) => m.kind === 'notice')
           expect(notices).toHaveLength(1)
-          expect(notices[0]?.body).toContain('/reset')
-          expect(h.sandbox.spawns).toHaveLength(1)
-
-          yield* runtime.receive(inbound('c'))
-          yield* Effect.sleep('300 millis')
-          expect(yield* allTurns).toHaveLength(2)
-          expect((yield* allInbound).map((m) => m.outcome)).toEqual([
-            'answered',
-            'interrupted',
-            null,
-          ])
-          expect(h.sandbox.spawns).toHaveLength(1)
-
-          expect(yield* runtime.receive(inbound('/reset'))).toBe('new-session')
-          yield* eventually(
-            'c answered',
-            Effect.map(allInbound, (rows) => rows[2]?.outcome === 'answered'),
-          )
+          expect(notices[0]?.body).toContain('組み直')
+          expect(h.delivered.at(-1)?.body).toBe('組み直した答え')
+          const prompt = firstPrompt(h, 1)
+          expect(prompt).toContain('一つ目の答え')
+          expect(prompt).toContain('"text":"a"')
+          expect(prompt.match(/"text":"b"/g)).toHaveLength(1)
+          expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
         }),
       )
-      expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
-      expect(h.delivered.map((m) => m.body).at(-1)).toBe('新しい答え')
     })
   }
 
-  test('照合の後に会話記録が消え、CLI が会話を見つけられなかったら、照合の失敗と同じく lost にして /reset を案内する', async () => {
+  test('照合の後に会話記録が消え、CLI が会話を見つけられなかったら、そのターンの受信を戻して知らせ、次の受信で組み直して答える', async () => {
     let configDir: string | undefined
     const h = harness(() => say('答え'), {
       register: () =>
         Effect.sync(() => {
-          if (configDir) rmSync(join(configDir, 'projects'), { recursive: true })
+          if (configDir) rmSync(join(configDir, 'projects'), { recursive: true, force: true })
         }),
     })
     await run(
@@ -301,12 +286,22 @@ describe('resume の照合と /reset', () => {
           state: 'interrupted',
           endReason: 'resume_unreadable',
         })
-        expect((yield* allSessions)[0]?.status).toBe('lost')
+        expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
+        expect((yield* allInbound).map((m) => [m.outcome, m.turnId === null])).toEqual([
+          ['answered', false],
+          [null, true],
+        ])
         yield* deliveredCount(2)
-        expect(h.delivered.at(-1)?.body).toContain('/reset')
+        expect(h.delivered.at(-1)?.body).toContain('次のメッセージ')
+
+        yield* runtime.receive(inbound('c'))
+        yield* eventually(
+          'rebuilt',
+          Effect.map(allInbound, (rows) => rows.every((m) => m.outcome === 'answered')),
+        )
       }),
     )
-    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true])
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true, false])
   })
 
   test('CLI が最初の入力を読む前に中断されたターンがあっても、照合は通り resume で続く', async () => {
@@ -376,8 +371,8 @@ describe('resume の照合と /reset', () => {
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, true])
   })
 
-  test('lost のセッションに届いた受信は残したまま受信ごとに /reset を案内し、再配達には案内せず、/reset の後に答える', async () => {
-    const h = harness((n) => say(n === 0 ? '一つ目の答え' : '新しい答え'))
+  test('組み直しは何度やり直しても同じ会話に Session を 1 つだけ持ち、知らせは組み直しごとに 1 回', async () => {
+    const h = harness((n) => say(`答え${n}`))
     await run(
       h,
       Effect.gen(function* () {
@@ -385,38 +380,34 @@ describe('resume の照合と /reset', () => {
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
         yield* loseCurrent(h, 'b')
-        yield* deliveredCount(2)
-
-        const c = inbound('c')
-        expect(yield* runtime.receive(c)).toBe('stored')
-        expect(yield* runtime.receive(c)).toBe('duplicate')
-        yield* runtime.receive(inbound('d'))
-        yield* deliveredCount(4)
-        const waiting = (yield* allInbound).slice(2)
-        expect(waiting.map((m) => [m.body, m.outcome, m.turnId])).toEqual([
-          ['c', null, null],
-          ['d', null, null],
-        ])
-        expect((yield* allOutbound).slice(2).map((o) => [o.kind, o.idempotencyKey])).toEqual(
-          waiting.map((m) => ['notice', `notice:lost-pending:${m.id}`]),
-        )
-        expect(h.delivered.slice(2).map((m) => m.body)).toEqual([
-          expect.stringContaining('/reset'),
-          expect.stringContaining('/reset'),
-        ])
-
-        yield* runtime.receive(inbound('/reset'))
-        yield* eventually(
-          'waiting answered',
-          Effect.map(allInbound, (rows) =>
-            rows
-              .filter((m) => m.body === 'c' || m.body === 'd')
-              .every((m) => m.outcome === 'answered'),
-          ),
-        )
+        yield* loseCurrent(h, 'c')
+        yield* deliveredCount(5)
+        expect(yield* allSessions).toHaveLength(1)
+        expect(h.delivered.filter((m) => m.kind === 'notice')).toHaveLength(2)
+        expect((yield* allOutbound).filter((o) => o.kind === 'notice')).toHaveLength(2)
       }),
     )
-    expect(h.delivered.map((m) => m.body).at(-1)).toBe('新しい答え')
+  })
+
+  test('組み直しには、最後のやり直しより前の History が入らない', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('やり直す前の話'))
+        yield* eventually('first completed', turnsEnded(1))
+        yield* runtime.receive(inbound('/reset'))
+        yield* runtime.receive(inbound('やり直した後の話'))
+        yield* eventually('second completed', turnsEnded(2))
+        yield* loseCurrent(h, '組み直させる')
+        const prompt = firstPrompt(h, 2)
+        expect(prompt).toContain('やり直した後の話')
+        expect(prompt).toContain('答え1')
+        expect(prompt).not.toContain('やり直す前の話')
+        expect(prompt).not.toContain('答え0')
+      }),
+    )
   })
 
   test('/reset は Session が無ければ何もせず、ターンにも渡らない', async () => {
@@ -497,7 +488,7 @@ describe('resume の照合と /reset', () => {
     expect(h.sandbox.spawns[1]?.resume).toBe(false)
   })
 
-  test('再配達された /reset は duplicate で、新しいセッションがまた lost になっても、もう 1 つ作らない', async () => {
+  test('再配達された /reset は duplicate で、新しいセッションが組み直されても、もう 1 つ作らない', async () => {
     const h = harness(() => say('答え'))
     await run(
       h,

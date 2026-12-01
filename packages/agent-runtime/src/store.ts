@@ -63,6 +63,9 @@ export const turnTransitions = {
   interrupted: [],
 } as const satisfies Record<TurnState, readonly TurnState[]>
 
+const resetsOf = (conversationId: ConversationId | number) =>
+  sql<number>`(select ${conversations.resets} from ${conversations} where ${conversations.id} = ${conversationId})`
+
 export type NewInboundMessage = Pick<
   typeof inboundMessages.$inferInsert,
   | 'conversationId'
@@ -285,7 +288,7 @@ export const storeInbound = (
     const db = yield* AgentRuntimeDb
     const stored = yield* db
       .insert(inboundMessages)
-      .values(message)
+      .values({ ...message, afterReset: resetsOf(message.conversationId) })
       .onConflictDoNothing()
       .returning()
     return stored[0]
@@ -490,17 +493,26 @@ export const getSession = (id: string) =>
 export const insertSession = (session: typeof sessions.$inferInsert) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    yield* db.insert(sessions).values(session).onConflictDoNothing()
+    yield* db
+      .insert(sessions)
+      .values({ ...session, afterReset: resetsOf(session.conversationId) })
+      .onConflictDoNothing()
   })
 
-/** 今の Session を終わらせ、同じ会話の新しい Session を 1 つのトランザクションで作る */
+/** やり直しを数え、今の Session を終わらせ、同じ会話の新しい Session を 1 つのトランザクションで作る */
 export const replaceSession = (endedId: string, created: typeof sessions.$inferInsert) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* tx.update(sessions).set({ status: 'ended' }).where(eq(sessions.id, endedId))
-        yield* tx.insert(sessions).values(created)
+        yield* tx
+          .update(conversations)
+          .set({ resets: sql`${conversations.resets} + 1` })
+          .where(eq(conversations.id, created.conversationId))
+        yield* tx
+          .insert(sessions)
+          .values({ ...created, afterReset: resetsOf(created.conversationId) })
       }),
     )
   })
@@ -673,8 +685,8 @@ export type TurnClosing = {
   readonly skippedInbound?: readonly InboundMessageId[]
   /** モデルが読む前に閉じる押し込みの受信。残しただけの発言は、割り当てを外して次に起こす受信と同じ束へ戻す */
   readonly releasedInbound?: readonly InboundMessageId[]
-  /** 同じトランザクションでセッションを lost にする */
-  readonly lostSession?: true
+  /** このターンの受信を、結果を付けずに未割り当てへ戻す。ターンは何も実行していないので、次のターンが答える */
+  readonly releaseAllInbound?: true
 }
 
 export const closeTurn = (closing: TurnClosing) =>
@@ -744,11 +756,11 @@ export const closeTurn = (closing: TurnClosing) =>
               ),
             )
         }
-        if (closing.lostSession) {
+        if (closing.releaseAllInbound) {
           yield* tx
-            .update(sessions)
-            .set({ status: 'lost' })
-            .where(and(eq(sessions.id, closing.sessionId), eq(sessions.status, 'active')))
+            .update(inboundMessages)
+            .set({ turnId: null, outcome: null, answeredAt: null })
+            .where(eq(inboundMessages.turnId, closing.turnId))
         }
         if (closing.notice) {
           yield* tx
@@ -855,3 +867,51 @@ export const markDelivered = (
 export const releaseOutbound = (id: number) => moveOutbound(id, 'sending', 'pending')
 
 export const markUndeliverable = (id: number) => moveOutbound(id, 'sending', 'failed')
+
+export type HistoryEntry = {
+  readonly from: 'user' | 'agent'
+  readonly name: string | null
+  readonly text: string
+  readonly at: Date
+}
+
+/** 組み直しに使う、最後のやり直しより後の発言。今のターンの受信は入れず、古い順に直近の `limit` 件を返す */
+export const listHistory = (session: SessionRow, currentTurnId: TurnId, limit: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const { conversationId } = session
+    const resets = session.conversation.resets
+    const received = yield* db
+      .select()
+      .from(inboundMessages)
+      .where(
+        and(
+          eq(inboundMessages.conversationId, conversationId),
+          eq(inboundMessages.afterReset, resets),
+          isNotNull(inboundMessages.turnId),
+          ne(inboundMessages.turnId, currentTurnId),
+        ),
+      )
+    const sent = yield* db
+      .select({ body: outboundMessages.body, at: outboundMessages.createdAt })
+      .from(outboundMessages)
+      .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
+      .where(
+        and(
+          eq(sessions.conversationId, conversationId),
+          eq(sessions.afterReset, resets),
+          ne(outboundMessages.kind, 'notice'),
+          eq(outboundMessages.state, 'delivered'),
+        ),
+      )
+    const entries: HistoryEntry[] = [
+      ...received.map((r) => ({
+        from: 'user' as const,
+        name: r.senderName,
+        text: r.body,
+        at: r.receivedAt,
+      })),
+      ...sent.map((o) => ({ from: 'agent' as const, name: null, text: o.body, at: o.at })),
+    ]
+    return entries.toSorted((a, b) => a.at.getTime() - b.at.getTime()).slice(-limit)
+  })

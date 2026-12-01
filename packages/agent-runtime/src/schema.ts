@@ -28,7 +28,7 @@ export const turnStates = [
 export const inboundOutcomes = ['answered', 'skipped', 'interrupted', 'failed'] as const
 export const outboundKinds = ['final', 'progress', 'notice'] as const
 export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as const
-export const sessionStatuses = ['active', 'lost', 'ended'] as const
+export const sessionStatuses = ['active', 'ended'] as const
 /** 親の会話の `access` 列が null なら未許可 */
 export const accessLevels = ['user', 'everyone'] as const
 export const conversationKinds = ['dm', 'channel'] as const
@@ -82,6 +82,8 @@ export const conversations = sqliteTable(
     access: text({ enum: accessLevels }),
     joined: integer({ mode: 'boolean' }).notNull().default(false),
     createdBy: text('created_by', { enum: threadOrigins }),
+    // やり直した回数。History と Session は、どのやり直しの後かをこの値で持つ。
+    resets: integer().notNull().default(0),
   },
   (t) => [
     unique().on(t.channel, t.agent, t.room, t.threadRoot),
@@ -114,6 +116,7 @@ export const inboundMessages = sqliteTable(
     senderName: text('sender_name'),
     fromUser: integer('from_user', { mode: 'boolean' }).notNull().default(true),
     mentioned: integer({ mode: 'boolean' }).notNull(),
+    afterReset: integer('after_reset').notNull().default(0),
     // false は、会話履歴に残すだけの発言で、次に起こす受信と同じ束で渡る。
     wakes: integer({ mode: 'boolean' }).notNull().default(true),
     body: text().notNull(),
@@ -151,6 +154,9 @@ export const outboundMessages = sqliteTable(
     body: text().notNull(),
     idempotencyKey: text('idempotency_key').notNull().unique(),
     state: text({ enum: outboundStates }).notNull(),
+    createdAt: timestamp('created_at')
+      .notNull()
+      .default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   },
   (t) => [
     oneOf('outbound_messages_kind_check', t.kind, outboundKinds),
@@ -184,6 +190,7 @@ export const sessions = sqliteTable(
       .notNull()
       .references(() => conversations.id),
     claudeSessionId: text('claude_session_id'),
+    afterReset: integer('after_reset').notNull().default(0),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [

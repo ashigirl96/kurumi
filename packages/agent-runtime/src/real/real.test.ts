@@ -836,7 +836,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   )
 
   test(
-    '会話記録の途中のディレクトリをリンクにすると、照合はリンクの先を読まず lost にする',
+    '会話記録の途中のディレクトリをリンクにすると、照合はリンクの先を読まず、History から組み直して答える',
     async () => {
       const h = harnessOf()
       await run(
@@ -861,11 +861,8 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
             Effect.map(allTurns, (rows) => rows[1]?.endedAt != null),
           )
 
-          expect((yield* allTurns)[1]).toMatchObject({
-            state: 'interrupted',
-            endReason: 'resume_unreadable',
-          })
-          expect((yield* allSessions).map((s) => s.status)).toEqual(['lost'])
+          expect((yield* allTurns)[1]).toMatchObject({ state: 'completed', endReason: null })
+          expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
         }),
       )
     },
