@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
-import { listAccess, setAccess } from '@kurumi/agent-runtime/store'
+import { listAccess, setAccess, setStyle } from '@kurumi/agent-runtime/store'
 import { assignCredential, ensureAgent, setSlackUser, updateAgent } from '@kurumi/instance/store'
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
@@ -268,6 +268,21 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       ),
     )
     deps.out(`access of agent ${agent} in ${conversation}: ${level}`)
+  },
+  'style set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+    const agent = options.agent ?? defaultAgent
+    const conversation = options.conversation ?? ''
+    if (conversation.startsWith('D'))
+      throw new UserError(`${conversation} is a DM; its style is always timeline`)
+    if (!(await readInstance(home.path, instance)).agents.some((a) => a.name === agent))
+      throw new UserError(`no agent named ${agent} in ${instance}`)
+    const style = options.style === 'timeline' ? 'timeline' : 'threads'
+    await withInstanceDb(
+      home.path,
+      instance,
+      setStyle({ channel: slackChannelName, agent, room: conversation }, style),
+    )
+    deps.out(`style of agent ${agent} in ${conversation}: ${style}`)
   },
   'access list': async ({ args: [instance = ''], ctx: { deps, home } }) => {
     existingInstance(home.path, instance)

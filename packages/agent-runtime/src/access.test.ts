@@ -7,14 +7,13 @@ import { z } from 'zod'
 import { accessWatch } from './access-watch.ts'
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
-import { type Access, findParent, insertSession, setAccess } from './store.ts'
+import { type Access, findParent, insertSession, setAccess, setStyle } from './store.ts'
 import {
   type Harness,
   allConversations,
   allInbound,
   allSessions,
   allTurns,
-  asTimeline,
   disposeSandboxes,
   eventually,
   harness,
@@ -153,7 +152,7 @@ describe('利用許可と応答の規則', () => {
       Effect.gen(function* () {
         const runtime = yield* Runtime
         yield* setAccess(keyOf('open'), 'everyone')
-        yield* asTimeline('open')
+        yield* setStyle(keyOf('open'), 'timeline')
         yield* runtime.receive(command('作業', 'open', false))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
         expect(yield* runtime.receive(command('/stop', 'open', false))).toBe('ignored')

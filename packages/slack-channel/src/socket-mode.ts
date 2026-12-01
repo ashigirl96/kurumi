@@ -1,5 +1,10 @@
-import { type InboundInput, type ReceiveOutcome, commandNames } from '@kurumi/agent-runtime/runtime'
-import { Duration, Effect, type Scope } from 'effect'
+import {
+  type EarlierMessage,
+  type InboundInput,
+  type ReceiveOutcome,
+  commandNames,
+} from '@kurumi/agent-runtime/runtime'
+import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
 
 import { callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
@@ -84,6 +89,20 @@ const UserInfo = z.object({
   }),
 })
 const ConversationInfo = z.object({ channel: z.object({ name: z.string() }) })
+const Replies = z.object({
+  messages: z.array(
+    z.object({
+      subtype: z.string().optional(),
+      bot_id: z.string().optional(),
+      user: z.string().optional(),
+      text: z.string().optional(),
+      ts: z.string(),
+    }),
+  ),
+})
+
+// shortcut: 最初の 1 ページ（200 件）だけを読む。それより長い経緯を踏まえて加わる使い方が出たら、cursor で続きを読む。
+const earlierPageSize = '200'
 
 /** 捨てるかの判断と名前の引き直しは後でするので、ここでは変換だけをする */
 export const toInbound = (
@@ -165,31 +184,92 @@ export const connectSocketMode = (
       Effect.option,
     )
 
+  // 名前は Instance の中で覚える。引けなかった名前は覚えず、次の受信でもう一度引く。
+  const names = new Map<string, string>()
+  const remembered = (key: string, find: Effect.Effect<Option.Option<string>>) =>
+    Effect.gen(function* () {
+      const known = names.get(key)
+      if (known !== undefined) return Option.some(known)
+      const found = yield* find
+      if (Option.isSome(found)) names.set(key, found.value)
+      return found
+    })
+
+  const userName = (id: string) =>
+    remembered(
+      `user:${id}`,
+      lookup('users.info', { user: id }, UserInfo).pipe(
+        Effect.map(
+          Option.map(({ user }) => user.profile?.display_name || user.real_name || user.name),
+        ),
+      ),
+    )
+  const roomName = (id: string) =>
+    remembered(
+      `room:${id}`,
+      lookup('conversations.info', { channel: id }, ConversationInfo).pipe(
+        Effect.map(Option.map(({ channel }) => channel.name)),
+      ),
+    )
+
   const withNames = (input: InboundInput) =>
     Effect.gen(function* () {
-      if (input.conversationKind === 'channel' && !input.mentioned) return input
-      const [user, conversation] = yield* Effect.all(
+      const [user, room] = yield* Effect.all(
         [
-          lookup('users.info', { user: input.sender }, UserInfo),
-          input.conversationKind === 'dm'
-            ? Effect.succeedNone
-            : lookup('conversations.info', { channel: input.room }, ConversationInfo),
+          userName(input.sender),
+          input.conversationKind === 'dm' ? Effect.succeedNone : roomName(input.room),
         ],
         { concurrency: 'unbounded' },
       )
-      const profile = user._tag === 'Some' ? user.value.user : undefined
-      const senderName =
-        profile?.profile?.display_name || profile?.real_name || profile?.name || input.sender
+      const senderName = Option.getOrElse(user, () => input.sender)
       return {
         ...input,
         senderName,
         conversationName:
-          input.conversationKind === 'dm'
-            ? senderName
-            : conversation._tag === 'Some'
-              ? conversation.value.channel.name
-              : input.room,
+          input.conversationKind === 'dm' ? senderName : Option.getOrElse(room, () => input.room),
       }
+    })
+
+  /** 読めなかったときは、加わる前の発言なしで答える。加わる受信は止めない */
+  const earlierIn = (input: InboundInput): Effect.Effect<readonly EarlierMessage[]> =>
+    Effect.gen(function* () {
+      const replies = yield* lookup(
+        'conversations.replies',
+        { channel: input.room, ts: input.threadRoot ?? '', limit: earlierPageSize },
+        Replies,
+      )
+      if (replies._tag === 'None') return []
+      const { messages } = replies.value
+      const at = messages.findIndex((m) => m.ts === input.platformMessageId)
+      const people = (at === -1 ? messages : messages.slice(0, at)).flatMap((m) =>
+        // bot の発言は、受信と同じく捨てる。会話の人数にも数えない。
+        m.user === undefined ||
+        m.bot_id ||
+        m.text === undefined ||
+        (m.subtype !== undefined && !sentenceSubtypes.has(m.subtype))
+          ? []
+          : [{ ...m, user: m.user, text: m.text }],
+      )
+      // 同じ人は 1 度だけ引く。覚えるのは引けた後なので、重ねて引くと人数でなく発言の数だけ呼ぶ。
+      const senders = [...new Set(people.map((m) => m.user))]
+      const nameOf = new Map(
+        yield* Effect.forEach(
+          senders,
+          (id) => Effect.map(userName(id), (name) => [id, name] as const),
+          {
+            concurrency: 'unbounded',
+          },
+        ),
+      )
+      return people.map((m): EarlierMessage => ({
+        platformMessageId: m.ts,
+        sender: m.user,
+        senderName: Option.getOrElse(nameOf.get(m.user)!, () => m.user),
+        fromUser: m.user === options.userId,
+        mentioned: m.text.includes(`<@${options.botUserId}>`),
+        body: unescapeEntities(m.text),
+        receivedAt: new Date(Number(m.ts.split('.')[0]) * 1000),
+      }))
     })
 
   const handle = (ws: WebSocket, envelope: Envelope) =>
@@ -204,8 +284,13 @@ export const connectSocketMode = (
         ack()
         return
       }
-      const input =
+      const named =
         envelope.type === 'slash_commands' ? handled.input : yield* withNames(handled.input)
+      // 加わるかは runtime が決めるので、読み込みは、呼ばれたときにだけ走る形で渡す。
+      const input =
+        named.threadRoot !== undefined && named.mentioned && named.conversationKind === 'channel'
+          ? { ...named, earlierInThread: earlierIn(named) }
+          : named
       const outcome = yield* options.receive(input).pipe(Effect.exit)
       if (outcome._tag === 'Failure') {
         options.log({ event: 'receive-failed', detail: String(outcome.cause) })

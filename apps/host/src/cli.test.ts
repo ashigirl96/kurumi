@@ -483,3 +483,79 @@ describe('access set', () => {
     db.close()
   })
 })
+
+const setStyleOfC1 = (style: string) =>
+  h.run(['style', 'set', 'dev', '--conversation', 'C1', '--style', style])
+
+describe('style set', () => {
+  test('rejects a DM conversation, whose style is always timeline', async () => {
+    await create('dev')
+    const dm = await h.run(['style', 'set', 'dev', '--conversation', 'D1', '--style', 'threads'])
+    expect(dm.code).toBe(1)
+    expect(dm.err).toContain('DM')
+    const db = new Database(join(instance('dev'), 'kurumi.db'), { readonly: true })
+    expect(db.query('select count(*) as n from conversations').get()).toEqual({ n: 0 })
+    db.close()
+  })
+
+  test('rejects an unknown style and an unknown agent', async () => {
+    await create('dev')
+    expect((await setStyleOfC1('stream')).code).toBe(2)
+    const unknown = await h.run([
+      'style',
+      'set',
+      'dev',
+      '--agent',
+      'nobody',
+      '--conversation',
+      'C1',
+      '--style',
+      'timeline',
+    ])
+    expect(unknown.code).toBe(1)
+    expect(unknown.err).toContain('nobody')
+  })
+
+  test('changes the style of a channel on its conversation and leaves its access, its threads and the DM rows as they are', async () => {
+    await create('dev')
+    await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])
+    const db = new Database(join(instance('dev'), 'kurumi.db'))
+    db.run(
+      "INSERT INTO conversations (channel, agent, room, thread_root, parent_id, kind, style, access, joined, created_by) VALUES ('slack', 'kurumi', 'C1', '1.1', 1, 'channel', NULL, NULL, 1, 'mention')",
+    )
+    db.run(
+      "INSERT INTO conversations (channel, agent, room, thread_root, kind, style, access) VALUES ('slack', 'kurumi', 'D1', '', 'dm', 'timeline', 'user')",
+    )
+    const rows = () =>
+      db
+        .query('select id, room, thread_root, kind, style, access from conversations order by id')
+        .all()
+
+    const out = await setStyleOfC1('timeline')
+    expect(out.code).toBe(0)
+    expect(out.out).toBe('style of agent kurumi in C1: timeline')
+    expect(rows()).toEqual([
+      { id: 1, room: 'C1', thread_root: '', kind: 'channel', style: 'timeline', access: 'user' },
+      { id: 2, room: 'C1', thread_root: '1.1', kind: 'channel', style: null, access: null },
+      { id: 3, room: 'D1', thread_root: '', kind: 'dm', style: 'timeline', access: 'user' },
+    ])
+    expect((await setStyleOfC1('threads')).code).toBe(0)
+    expect(db.query('select style from conversations order by id').all()).toEqual([
+      { style: 'threads' },
+      { style: null },
+      { style: 'timeline' },
+    ])
+    db.close()
+  })
+
+  test('sets the style of a channel that has no row yet, without allowing anyone in it', async () => {
+    await create('dev')
+    expect((await setStyleOfC1('timeline')).code).toBe(0)
+    const db = new Database(join(instance('dev'), 'kurumi.db'), { readonly: true })
+    expect(db.query('select room, kind, style, access from conversations').all()).toEqual([
+      { room: 'C1', kind: 'channel', style: 'timeline', access: null },
+    ])
+    expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
+    db.close()
+  })
+})

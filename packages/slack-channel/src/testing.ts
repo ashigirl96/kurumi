@@ -20,6 +20,14 @@ const Ack = z.object({
   payload: z.object({ response_type: z.string(), text: z.string() }).optional(),
 })
 
+export type ThreadMessage = {
+  readonly ts: string
+  readonly user?: string
+  readonly text?: string
+  readonly bot_id?: string
+  readonly subtype?: string
+}
+
 export type FakeSlack = {
   readonly apiBase: string
   readonly posts: (z.infer<typeof Post> & { readonly token: string; readonly ts: string })[]
@@ -27,6 +35,10 @@ export type FakeSlack = {
   readonly ephemerals: (z.infer<typeof Ephemeral> & { readonly token: string })[]
   readonly users: Map<string, string>
   readonly conversations: Map<string, string>
+  /** スレッドの発言（根を含む）。キーは `<チャンネルの id>:<根の ts>`。無いスレッドは thread_not_found */
+  readonly threads: Map<string, ThreadMessage[]>
+  /** 読むメソッドの呼び出しの記録。`users.info U1` のように、メソッドと対象を並べる */
+  readonly lookups: string[]
   readonly failPostAttempts: Set<number>
   readonly notInChannel: Set<string>
   readonly identity: { teamId: string; botId: string; botUserId: string }
@@ -67,6 +79,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const ephemerals: FakeSlack['ephemerals'] = []
   const users = new Map<string, string>()
   const conversations = new Map<string, string>()
+  const threads = new Map<string, ThreadMessage[]>()
+  const lookups: string[] = []
   const sockets: ServerWebSocket<{ appToken: string }>[] = []
   const failPostAttempts = new Set<number>()
   const notInChannel = new Set<string>()
@@ -104,6 +118,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           user_id: identity.botUserId,
         })
       if (url.pathname === '/api/users.info') {
+        lookups.push(`users.info ${url.searchParams.get('user')}`)
         const name = users.get(url.searchParams.get('user') ?? '')
         return Response.json(
           name
@@ -112,9 +127,19 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         )
       }
       if (url.pathname === '/api/conversations.info') {
+        lookups.push(`conversations.info ${url.searchParams.get('channel')}`)
         const name = conversations.get(url.searchParams.get('channel') ?? '')
         return Response.json(
           name ? { ok: true, channel: { name } } : { ok: false, error: 'channel_not_found' },
+        )
+      }
+      if (url.pathname === '/api/conversations.replies') {
+        const channel = url.searchParams.get('channel') ?? ''
+        const root = url.searchParams.get('ts') ?? ''
+        lookups.push(`conversations.replies ${channel} ${root}`)
+        const messages = threads.get(`${channel}:${root}`)
+        return Response.json(
+          messages ? { ok: true, messages } : { ok: false, error: 'thread_not_found' },
         )
       }
       if (url.pathname === '/api/chat.postEphemeral') {
@@ -156,6 +181,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     ephemerals,
     users,
     conversations,
+    threads,
+    lookups,
     failPostAttempts,
     notInChannel,
     identity,
