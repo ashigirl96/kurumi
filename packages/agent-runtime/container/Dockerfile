@@ -29,10 +29,27 @@ COPY <<'JSON' /opt/kurumi/memory-plugin/hooks/hooks.json
           { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/memory-index.sh\"", "timeout": 10 }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/compact-instructions.sh\"", "timeout": 5 }
+        ]
+      }
     ]
   }
 }
 JSON
+# 標準出力が要約の指示になる。exit 2 は自動の圧縮を毎ターン止め続けるので返さない。時間切れは圧縮を止めずに進む
+COPY <<'SCRIPT' /opt/kurumi/memory-plugin/hooks/compact-instructions.sh
+cat <<'GUIDE'
+要約には、次の 2 つの節を必ず設ける。会話の言葉が日本語でなくても、見出しは次の文字列のとおりに書く。
+## 決定事項
+会話で利用者と合意した結論と、その理由。
+## 未決の事項
+まだ決まっていない問い、利用者の返事待ち、途中の作業。
+GUIDE
+SCRIPT
 COPY <<'SCRIPT' /opt/kurumi/memory-plugin/hooks/memory-index.sh
 index=/work/memory/MEMORY.md
 limit=8000

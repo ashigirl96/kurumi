@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -111,8 +111,26 @@ export const tappedSandbox = (inner: Sandbox) => {
 }
 
 /** 本物の Docker と haiku で動く Runtime の道具。`testing/harness.ts` の組み立てに、控えつきの Sandbox を渡す */
-export const realHarness = (stack: RealStack) => {
-  const { sandbox, lines } = tappedSandbox(dockerSandbox(stack.dockerConfig))
+export const realHarness = (
+  stack: RealStack,
+  extraEnv: () => Record<string, string> = () => ({}),
+) => {
+  const docker = dockerSandbox(stack.dockerConfig)
+  // containerEnv は許可した変数だけを渡すので、確認で足したい変数は docker run の引数に直接足す。
+  const withEnv: Sandbox = {
+    ...docker,
+    spawn: (turn, options) => {
+      const args = dockerRunArgs(stack.dockerConfig, turn, options)
+      const at = args.indexOf(stack.dockerConfig.image)
+      const extra = Object.entries(extraEnv()).flatMap(([k, v]) => ['-e', `${k}=${v}`])
+      return spawn('docker', [...args.slice(0, at), ...extra, ...args.slice(at)], {
+        env: dockerClientEnv(stack.dockerConfig, turn, options),
+        stdio: ['pipe', 'pipe', 'inherit'],
+        signal: options.signal,
+      })
+    },
+  }
+  const { sandbox, lines } = tappedSandbox(withEnv)
   return {
     ...harness(() => ({ first: { steps: [] } }), {
       sandbox,

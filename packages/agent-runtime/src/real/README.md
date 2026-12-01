@@ -63,6 +63,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | Auto Memory | 記憶の節を尋ねても無いと答え、`cfg/projects/*/memory` ができない。環境変数を外した対照では、記憶のディレクトリを答える | `CLAUDE_CODE_DISABLE_AUTO_MEMORY` |
 | 記憶の目次（始まりと resume） | 新しい Session の最初のターンで、記憶の目次の合言葉を答える。目次を書き換えた後の resume のターンでは、古い合言葉を答え、`SessionStart` のフックの出力は `startup` の 1 つだけ | イメージに焼いたプラグインの `SessionStart` の `matcher`（`startup\|compact`） |
 | 記憶の目次（圧縮） | 目次を書き換えてから同じ Session を `/compact` で圧縮すると、`SessionStart:compact` の出力に新しい目次が入り、次のターンで新しい合言葉を答える。Kurumi は利用者の `/compact` をコマンドにしないので、圧縮は SDK から直接行う。自動の圧縮は試していない | 圧縮の後の `SessionStart` |
+| 圧縮の前の指示（手動と自動） | 決定事項と未決の事項を含む会話を、手動（`/compact`）と自動（コンテナの環境に直接渡した `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=1`、3 つ目のターンの前）で圧縮すると、会話記録の要約に `決定事項` と `未決の事項` の見出しと、会話の内容が入る。`PreCompact` のフック自体は stream に出ない | イメージに焼いたプラグインの `PreCompact`（標準出力が要約の指示になる） |
 | 記憶の目次が無い、大きすぎる | 目次が無くても、8000 バイトを超えても、ターンが完了する。大きいときは上限の手前の行までを出し、切ったことを書く。文字の途中で切らない | フックのスクリプト |
 | 止めてから `resume` | `/stop` の後の次のターンが、`lost` にならずに完了する | 照合（`transcriptHolds`） |
 | 途中のディレクトリのリンク | 本物の CLI が書いた会話記録の `projects` の下のディレクトリを、同じ中身を置いた場所への相対のリンクにすると（コンテナの中でも解けるので、たどれば resume が通る）、次のターンが `resume_unreadable` で止まり、セッションが `lost` になる | 照合がリンクをたどらないこと |
