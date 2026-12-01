@@ -21,9 +21,11 @@ import {
   type ConversationRow,
   type DbError,
   type SessionRow,
+  type StoreError,
   defaultStyle,
   ensureParent,
   ensureThread,
+  findLastTurnEnd,
   findParent,
   findSession,
   findThread,
@@ -255,18 +257,22 @@ const makeRuntime = (config: RuntimeConfig) =>
               return undefined
             }
             // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
-            const startTurn = Effect.gen(function* () {
-              const [first, ...rest] = yield* listUnassignedInbound(session.conversationId)
-              if (!first) return
-              const control = {
-                stop: yield* Deferred.make<'stopped' | 'timeout'>(),
-                accept: undefined,
-                parentId: session.conversation.parentId ?? session.conversationId,
-              }
-              activeTurns.set(key, control)
-              if ((yield* getSession(session.id))?.status !== 'active') return
-              yield* runTurn({ ...turnDeps, agent }, session, [first, ...rest], control)
-            })
+            const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
+              function* () {
+                const [first, ...rest] = yield* listUnassignedInbound(session.conversationId)
+                if (!first) return
+                const control = {
+                  stop: yield* Deferred.make<'stopped' | 'timeout'>(),
+                  accept: undefined,
+                  parentId: session.conversation.parentId ?? session.conversationId,
+                }
+                activeTurns.set(key, control)
+                if ((yield* getSession(session.id))?.status !== 'active') return
+                yield* runTurn({ ...turnDeps, agent }, session, [first, ...rest], control)
+                // CLI が会話を見つけられなかったターンは何も実行しておらず、受信は戻されている。次のターンは必ず組み直すので、1 回で終わる。
+                if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* startTurn
+              },
+            )
             // 読んでから割り当てるまでに /stop が受信を取り消したら、新しい合図で読み直す。
             yield* startTurn.pipe(
               Effect.catchTag('InboundNotAssignable', () => startTurn),

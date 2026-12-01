@@ -535,7 +535,12 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
     const [previous] = yield* db
       .select({ id: turns.id, state: turns.state })
       .from(turns)
-      .where(and(eq(turns.sessionId, sessionId), lt(turns.id, beforeTurnId)))
+      .where(
+        and(
+          eq(turns.sessionId, sessionId),
+          beforeTurnId === undefined ? undefined : lt(turns.id, beforeTurnId),
+        ),
+      )
       .orderBy(desc(turns.id))
       .limit(1)
     if (previous?.state !== 'interrupted') return undefined
@@ -557,6 +562,23 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
   })
 
 /** `beforeTurnId` の前で completed になった最新のターン。中断されたターンは、CLI が入力を読む前に止まったことがあり、会話記録に残っているとは限らない。 */
+export const findLastTurnEnd = (sessionId: string, beforeTurnId?: TurnId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select({ endReason: turns.endReason })
+      .from(turns)
+      .where(
+        and(
+          eq(turns.sessionId, sessionId),
+          beforeTurnId === undefined ? undefined : lt(turns.id, beforeTurnId),
+        ),
+      )
+      .orderBy(desc(turns.id))
+      .limit(1)
+    return row?.endReason
+  })
+
 export const findLastCompletedTurn = (sessionId: string, beforeTurnId: TurnId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -871,6 +893,8 @@ export const markUndeliverable = (id: number) => moveOutbound(id, 'sending', 'fa
 export type HistoryEntry = {
   readonly from: 'user' | 'agent'
   readonly name: string | null
+  /** 受信の送り手の id と、利用者本人かどうか。エージェントの返事では null */
+  readonly sender: { readonly id: string; readonly isUser: boolean } | null
   readonly text: string
   readonly at: Date
 }
@@ -908,10 +932,17 @@ export const listHistory = (session: SessionRow, currentTurnId: TurnId, limit: n
       ...received.map((r) => ({
         from: 'user' as const,
         name: r.senderName,
+        sender: { id: r.sender, isUser: r.fromUser },
         text: r.body,
         at: r.receivedAt,
       })),
-      ...sent.map((o) => ({ from: 'agent' as const, name: null, text: o.body, at: o.at })),
+      ...sent.map((o) => ({
+        from: 'agent' as const,
+        name: null,
+        sender: null,
+        text: o.body,
+        at: o.at,
+      })),
     ]
     return entries.toSorted((a, b) => a.at.getTime() - b.at.getTime()).slice(-limit)
   })

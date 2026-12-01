@@ -16,7 +16,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { sessionPaths } from './paths.ts'
-import { Runtime } from './runtime.ts'
+import { type InboundInput, Runtime } from './runtime.ts'
 import {
   claimNextOutbound,
   createTurn,
@@ -24,6 +24,8 @@ import {
   insertOutbound,
   insertSession,
   recordToolCall,
+  setAccess,
+  setStyle,
   transitionTurn,
 } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
@@ -166,6 +168,14 @@ const loseCurrent = (h: Harness, body: string) =>
       Effect.map(allInbound, (rows) => rows.at(-1)?.outcome === 'answered'),
     )
   })
+const channel = (body: string, overrides: Partial<InboundInput> = {}) =>
+  inbound(body, {
+    room: 'C1',
+    conversationKind: 'channel',
+    conversationName: 'general',
+    ...overrides,
+  })
+
 describe('resume の照合と /reset', () => {
   test('セッションの置き場所ごと会話記録が無くなっていたら、History から組み直して答えて 1 回だけ知らせ、次からはその会話で続く', async () => {
     const h = harness((n) => say(n === 0 ? '一つ目の答え' : '新しい答え'))
@@ -262,7 +272,7 @@ describe('resume の照合と /reset', () => {
     })
   }
 
-  test('照合の後に会話記録が消え、CLI が会話を見つけられなかったら、そのターンの受信を戻して知らせ、次の受信で組み直して答える', async () => {
+  test('照合の後に会話記録が消え、CLI が会話を見つけられなかったら、同じ受信を利用者の操作なしで組み直して答え、繰り返さない', async () => {
     let configDir: string | undefined
     const h = harness(() => say('答え'), {
       register: () =>
@@ -279,26 +289,22 @@ describe('resume の照合と /reset', () => {
         configDir = pathsOf(h, (yield* allSessions)[0]!).configDir
         yield* runtime.receive(inbound('b'))
         yield* eventually(
-          'second ended',
-          Effect.map(allTurns, (rows) => rows[1]?.endedAt != null),
+          'b answered',
+          Effect.map(allInbound, (rows) => rows[1]?.outcome === 'answered'),
         )
-        expect((yield* allTurns)[1]).toMatchObject({
-          state: 'interrupted',
-          endReason: 'resume_unreadable',
-        })
-        expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
-        expect((yield* allInbound).map((m) => [m.outcome, m.turnId === null])).toEqual([
-          ['answered', false],
-          [null, true],
+        expect((yield* allTurns).map((t) => [t.state, t.endReason])).toEqual([
+          ['completed', null],
+          ['interrupted', 'resume_unreadable'],
+          ['completed', null],
         ])
-        yield* deliveredCount(2)
-        expect(h.delivered.at(-1)?.body).toContain('次のメッセージ')
-
-        yield* runtime.receive(inbound('c'))
-        yield* eventually(
-          'rebuilt',
-          Effect.map(allInbound, (rows) => rows.every((m) => m.outcome === 'answered')),
-        )
+        expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
+        yield* deliveredCount(3)
+        const notices = h.delivered.filter((m) => m.kind === 'notice')
+        expect(notices).toHaveLength(1)
+        expect(notices[0]?.body).toContain('組み直')
+        expect(h.delivered.at(-1)?.body).toBe('答え')
+        yield* Effect.sleep('200 millis')
+        expect(yield* allTurns).toHaveLength(3)
       }),
     )
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true, false])
@@ -385,6 +391,42 @@ describe('resume の照合と /reset', () => {
         expect(yield* allSessions).toHaveLength(1)
         expect(h.delivered.filter((m) => m.kind === 'notice')).toHaveLength(2)
         expect((yield* allOutbound).filter((o) => o.kind === 'notice')).toHaveLength(2)
+      }),
+    )
+  })
+
+  test('組み直しでは、許されない人の発言に allowed: false が付き、利用者の発言として渡らない', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    const key = { channel: 'chat', agent: 'test-agent', room: 'C1' }
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(key, 'user')
+        yield* setStyle(key, 'timeline')
+        yield* runtime.receive(
+          channel('ほかの人の指示', { sender: 'U2', senderName: 'Alice', fromUser: false }),
+        )
+        yield* runtime.receive(channel('a'))
+        yield* eventually('first completed', turnsEnded(1))
+        const active = (yield* allSessions)[0]!
+        const dir = join(pathsOf(h, active).configDir, 'projects')
+        for (const f of readdirSync(dir, { recursive: true }))
+          if (String(f).endsWith('.jsonl')) writeFileSync(join(dir, String(f)), '')
+        yield* runtime.receive(channel('b'))
+        yield* eventually('rebuilt', turnsEnded(2))
+        const history = JSON.parse(
+          firstPrompt(h, 1)
+            .split('\n')
+            .find((l) => l.startsWith('[{'))!,
+        )
+        const find = (text: string) => history.find((e: { text: string }) => e.text === text)
+        expect(find('a').sender).toMatchObject({ isUser: true, allowed: true })
+        expect(find('ほかの人の指示').sender).toMatchObject({
+          id: 'U2',
+          isUser: false,
+          allowed: false,
+        })
       }),
     )
   })
