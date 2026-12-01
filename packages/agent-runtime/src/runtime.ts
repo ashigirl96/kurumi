@@ -167,38 +167,53 @@ const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultMaintenanceTimeout: Duration.Input = '5 minutes'
 const maintenanceSlotPoll = '50 millis'
 
-// Memory の統合は、控えの写しの /work/memory だけを読み書きする。ほかの道具と、その外のパスは関所で断る。
-const MemoryToolInput = z.object({
-  file_path: z.string().optional(),
-  path: z.string().optional(),
-  pattern: z.string().optional(),
-  glob: z.string().optional(),
-})
-
 const hasParentStep = (path: string) => path.split('/').includes('..')
 
-const insideMemory = (path: string) => {
+const MemoryPath = z.string().refine((path) => {
   const normalized = posix.normalize(path)
   return (
     !hasParentStep(path) &&
     (normalized === '/work/memory' || normalized.startsWith('/work/memory/'))
   )
+})
+
+const RelativeGlob = z.string().refine((glob) => !glob.startsWith('/') && !hasParentStep(glob))
+
+const other = z.unknown().optional()
+
+// Memory の統合は、控えの写しの /work/memory だけを読み書きする。知らない欄は、確かめていないパスを道具に渡しうるので断る。パスの無い Glob と Grep は作業場所の全体を見るので、パスを必ず求める。
+const memoryToolInputs: Readonly<Record<string, z.ZodType>> = {
+  Read: z.strictObject({ file_path: MemoryPath, offset: other, limit: other, pages: other }),
+  Write: z.strictObject({ file_path: MemoryPath, content: other }),
+  Edit: z.strictObject({
+    file_path: MemoryPath,
+    old_string: other,
+    new_string: other,
+    replace_all: other,
+  }),
+  Glob: z.strictObject({ pattern: RelativeGlob, path: MemoryPath }),
+  Grep: z.strictObject({
+    pattern: other,
+    path: MemoryPath,
+    glob: RelativeGlob.optional(),
+    type: other,
+    output_mode: other,
+    '-i': other,
+    '-n': other,
+    '-A': other,
+    '-B': other,
+    '-C': other,
+    context: other,
+    head_limit: other,
+    offset: other,
+    multiline: other,
+  }),
 }
 
-// パスの無い Glob と Grep は作業場所の全体を見るので、パスを必ず求める。
-const consolidationPolicy: Policy = ({ toolName, input }) => {
-  if (!['Read', 'Write', 'Edit', 'Glob', 'Grep'].includes(toolName)) return 'deny'
-  const parsed = MemoryToolInput.safeParse(input)
-  if (!parsed.success) return 'deny'
-  const { file_path, path, pattern, glob } = parsed.data
-  const target = file_path ?? path
-  const globs = [toolName === 'Glob' ? pattern : undefined, glob].filter((g) => g !== undefined)
-  return target !== undefined &&
-    insideMemory(target) &&
-    !globs.some((g) => g.startsWith('/') || hasParentStep(g))
+const consolidationPolicy: Policy = ({ toolName, input }) =>
+  Object.hasOwn(memoryToolInputs, toolName) && memoryToolInputs[toolName]!.safeParse(input).success
     ? 'allow'
     : 'deny'
-}
 
 /** `now` 以前で最も新しい、ローカル時間の `hour` 時 */
 const lastNightStart = (now: number, hour: number) => {

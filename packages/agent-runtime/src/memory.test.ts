@@ -150,7 +150,7 @@ describe('Memory の統合', () => {
     expect(h.delivered.map((m) => m.body)).toEqual(['答え', '覚えました'])
   })
 
-  test('統合のターンは、/work/memory の外へ出るパス、パスの無い入力、外を指す glob を使えない', async () => {
+  test('統合のターンは、/work/memory の外へ出るパス、パスの無い入力、外を指す glob、知らない欄を持つ入力を使えない', async () => {
     let clock = 0
     const nightHour = new Date(Date.now() - 3_600_000).getHours()
     const consolidation: Script = {
@@ -163,6 +163,10 @@ describe('Memory の統合', () => {
           tool('Glob', { pattern: '../**', path: '/work/memory' }),
           tool('Glob', { pattern: '/work/**', path: '/work/memory' }),
           tool('Grep', { pattern: 'x', path: '/work/memory/./../' }),
+          tool('Glob', { pattern: '*.md', path: '/etc', file_path: '/work/memory/a.md' }),
+          tool('Grep', { pattern: 'x', file_path: '/work/memory/a.md', path: '/etc' }),
+          tool('Read', { file_path: '/work/memory/a.md', path: '/etc' }),
+          tool('Glob', { pattern: '*.md', path: '/work/memory' }),
           { kind: 'say', text: '整えました' },
         ],
       },
@@ -185,6 +189,7 @@ describe('Memory の統合', () => {
         const allowed = (yield* allToolCalls).filter((c) => c.turnId === turn.id)
         expect(allowed.map((c) => c.inputSummary)).toEqual([
           JSON.stringify({ file_path: '/work/memory/MEMORY.md' }),
+          JSON.stringify({ pattern: '*.md', path: '/work/memory' }),
         ])
       }),
     )
