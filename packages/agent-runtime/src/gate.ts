@@ -35,7 +35,13 @@ export const forbiddenTools = [
 ]
 
 // 拒むとモデルが散文で黙ろうとして、返事が漏れる。
-const alwaysAllowed = ['mcp__kurumi__skip_reply', 'mcp__kurumi__record_digest']
+const alwaysAllowed = [
+  'mcp__kurumi__skip_reply',
+  'mcp__kurumi__record_digest',
+  // 読むだけで、見える範囲は問い合わせの中で絞っている。
+  'mcp__kurumi__search_conversations',
+  'mcp__kurumi__read_conversation',
+]
 
 const isForbidden = (toolName: string) =>
   forbiddenTools.includes(toolName) || toolName.startsWith('Cron')

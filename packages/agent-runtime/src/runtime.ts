@@ -551,7 +551,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         const workspaceDir = join(scratch, 'work')
         yield* Effect.promise(async () => {
           await rm(scratch, { recursive: true, force: true })
-          await copyBackupTo(agent.dir, backup, join(workspaceDir, 'memory'))
+          await copyBackupTo(agent.dir, backup, workspaceDir)
         })
         const row = { ...newSessionRow(carrier.id), status: 'ended' } as const
         yield* insertSession(row)
@@ -590,9 +590,9 @@ const makeRuntime = (config: RuntimeConfig) =>
           (yield* findLastCompletedTurn(session.id, TurnId(Number.MAX_SAFE_INTEGER))) !== undefined
         // 合わせが壊れたときは、通常のターンが書いた Memory を触らない側に倒す。
         const merged = completed
-          ? yield* Effect.promise(() =>
-              mergeMemory(agent.dir, backup, join(workspaceDir, 'memory')),
-            ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+          ? yield* Effect.promise(() => mergeMemory(agent.dir, backup, workspaceDir)).pipe(
+              Effect.catchCause(() => Effect.succeed(undefined)),
+            )
           : undefined
         yield* Effect.promise(async () => {
           await rm(scratch, { recursive: true, force: true })

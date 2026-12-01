@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -11,7 +12,14 @@ import { join } from 'node:path'
 
 import { Effect } from 'effect'
 
-import { backupMemory, listBackups, memoryDir, restoreMemory } from './memory.ts'
+import {
+  backupMemory,
+  listBackups,
+  liveMemory,
+  memoryDir,
+  removeWithoutLinks,
+  restoreMemory,
+} from './memory.ts'
 import { Runtime } from './runtime.ts'
 import { memoryConsolidations } from './schema.ts'
 import { AgentRuntimeDb } from './store.ts'
@@ -51,6 +59,12 @@ const digest: Script = {
     ],
   },
 }
+
+const failure = (promise: Promise<unknown>) =>
+  promise.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
 
 const read = (dir: string, path: string) => readFileSync(join(memoryDir(dir), path), 'utf8')
 
@@ -171,5 +185,30 @@ describe('控えと戻し', () => {
     mkdirSync(memoryDir(h.agentDir), { recursive: true })
     for (let i = 0; i < 16; i++) await backupMemory(h.agentDir, 1_000 + i)
     expect(await listBackups(h.agentDir)).toHaveLength(14)
+  })
+
+  test('消すときも、途中のディレクトリや memory 自体がリンクなら、リンクの先には触れない', async () => {
+    const h = harness(() => say('x'))
+    const memory = memoryDir(h.agentDir)
+    const outside = join(h.agentDir, 'outside')
+    mkdirSync(memory, { recursive: true })
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'x.md'), '外\n')
+    symlinkSync(outside, join(memory, 'sub'))
+    const place = liveMemory(h.agentDir)
+    expect(await failure(removeWithoutLinks(place, 'sub/x.md'))).toBeInstanceOf(Error)
+    // 最後の名前がリンクなら、リンクだけが消える。
+    symlinkSync(join(outside, 'x.md'), join(memory, 'l.md'))
+    await removeWithoutLinks(place, 'l.md')
+    expect(existsSync(join(memory, 'l.md'))).toBe(false)
+    expect(readFileSync(join(outside, 'x.md'), 'utf8')).toBe('外\n')
+    // memory 自体を差し替えられても、控えの戻しは先に書かない。
+    const name = await backupMemory(h.agentDir, 1_000)
+    mkdirSync(join(h.agentDir, 'memory-backups', name, 'd'), { recursive: true })
+    writeFileSync(join(h.agentDir, 'memory-backups', name, 'd', 'n.md'), '新\n')
+    rmSync(memory, { recursive: true })
+    symlinkSync(outside, memory)
+    expect(await failure(restoreMemory(h.agentDir, name, 2_000))).toBeInstanceOf(Error)
+    expect(readdirSync(outside)).toEqual(['x.md'])
   })
 })

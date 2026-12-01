@@ -1,10 +1,10 @@
 {
-  "version": "7",
-  "dialect": "sqlite",
-  "id": "9d9f75d0-b442-476b-a2a5-084bf3ec2235",
+  "id": "9480b78f-072e-45cf-a7de-87e7f0df7699",
   "prevIds": [
     "44a8a6ad-2bff-479e-91e0-e90d366c4311"
   ],
+  "version": "7",
+  "dialect": "sqlite",
   "ddl": [
     {
       "name": "control_requests",
@@ -24,10 +24,6 @@
     },
     {
       "name": "inbound_messages",
-      "entityType": "tables"
-    },
-    {
-      "name": "memory_consolidations",
       "entityType": "tables"
     },
     {
@@ -505,76 +501,6 @@
       "name": "outcome",
       "type": "text",
       "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "id",
-      "type": "integer",
-      "notNull": false,
-      "autoincrement": true,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "agent",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "backup",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "outcome",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "conflicts",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "started_at",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "ended_at",
-      "type": "integer",
-      "notNull": true,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -1126,15 +1052,6 @@
       "entityType": "pks"
     },
     {
-      "table": "memory_consolidations",
-      "name": "memory_consolidations_pk",
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
       "table": "outbound_messages",
       "name": "outbound_messages_pk",
       "columns": [
@@ -1291,12 +1208,6 @@
       "table": "inbound_messages",
       "name": "inbound_messages_outcome_check",
       "value": "\"outcome\" in ('answered','skipped','interrupted','failed')",
-      "entityType": "checks"
-    },
-    {
-      "table": "memory_consolidations",
-      "name": "memory_consolidations_outcome_check",
-      "value": "\"outcome\" in ('merged','conflicted','failed')",
       "entityType": "checks"
     },
     {
