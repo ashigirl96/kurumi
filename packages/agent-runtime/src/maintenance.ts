@@ -89,9 +89,11 @@ export const makeMaintenance = (deps: {
 
   const consolidating = new Set<string>()
 
-  const runConsolidation = (agentName: string, agent: AgentConfig) =>
+  const runConsolidation = (agentName: string, agent: AgentConfig, night: number) =>
     Effect.gen(function* () {
-      const { from } = yield* consolidationState(agentName)
+      // 見回りが判定してから枠が空くまでの間に、今夜の統合が記録されていることがある。
+      const { from, lastAttempt } = yield* consolidationState(agentName)
+      if (lastAttempt >= night) return
       const { sources, position } = yield* historySince(
         agentName,
         from,
@@ -154,7 +156,7 @@ export const makeMaintenance = (deps: {
       const { lastAttempt } = yield* consolidationState(name)
       if (lastAttempt >= night) continue
       consolidating.add(name)
-      yield* whenSlotIsSpare(runConsolidation(name, agent)).pipe(
+      yield* whenSlotIsSpare(runConsolidation(name, agent, night)).pipe(
         Effect.catchCause((cause) => Effect.logError('memory consolidation failed', cause)),
         Effect.ensuring(Effect.sync(() => void consolidating.delete(name))),
         Effect.forkIn(scope),
