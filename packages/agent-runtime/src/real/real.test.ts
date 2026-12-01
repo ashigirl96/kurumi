@@ -185,6 +185,19 @@ const memoryHookOutputs = (lines: readonly unknown[]) =>
     return parsed.success && parsed.data.hook_name.startsWith('SessionStart:') ? [parsed.data] : []
   })
 
+// 圧縮の要約は、会話記録に isCompactSummary の user の行として残る。
+const compactSummaries = (agentDir: string) =>
+  [
+    ...new Bun.Glob('*/cfg/projects/**/*.jsonl').scanSync({
+      cwd: join(agentDir, 'sessions'),
+    }),
+  ].flatMap((file) =>
+    readFileSync(join(agentDir, 'sessions', file), 'utf8')
+      .split('\n')
+      .filter((l) => l.includes('"isCompactSummary":true'))
+      .map((l) => JSON.stringify(JSON.parse(l).message?.content)),
+  )
+
 const memoryHookOutputOfOneTurn = async (index: string | undefined) => {
   const h = harnessOf()
   if (index !== undefined) writeMemoryIndex(h, index)
@@ -698,6 +711,57 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     turnTimeout,
   )
 
+  test.each([
+    ['手動', {}],
+    ['自動', { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '1' }],
+  ] as const)(
+    '圧縮の前の指示が、%sの圧縮の要約に入る',
+    async (kind, compactEnv) => {
+      let env: Record<string, string> = {}
+      const h = realHarness(stack, () => env)
+      dataDirs.push(h.agentDir)
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(
+            inbound(
+              'We decided to store reports in PostgreSQL. Who owns the migration is still undecided. Reply with just OK.',
+            ),
+          )
+          yield* until('the first turn', turnState(0, 'completed'))
+          if (kind === '手動') {
+            const [session] = yield* allSessions
+            const compacted = yield* Effect.promise(() =>
+              askDirectly(stack, h.config.sandbox, pathsOf(h, session!), '/compact', {
+                resume: session!.claudeSessionId!,
+                plugins: [
+                  { type: 'local', path: containerAgentConfigDir },
+                  { type: 'local', path: containerMemoryPluginDir },
+                ],
+              }),
+            )
+            expect(compacted).toMatchObject({ subtype: 'success', is_error: false })
+          } else {
+            env = compactEnv
+            yield* receive(inbound('Reply with just OK.'))
+            yield* until('the second turn', turnState(1, 'completed'))
+            // 1% の閾値は 2 つ目のターンでは超え切らず、3 つ目の前に圧縮される。
+            yield* receive(inbound('Reply with just OK.'))
+            yield* until('the third turn', turnState(2, 'completed'))
+          }
+        }),
+      )
+      expect(h.lines.some((l) => l.subtype === 'compact_boundary')).toBe(true)
+      const summaries = compactSummaries(h.agentDir)
+      expect(summaries.length).toBeGreaterThan(0)
+      expect(summaries.join('\n')).toContain('決定事項')
+      expect(summaries.join('\n')).toContain('未決の事項')
+      expect(summaries.join('\n')).toContain('PostgreSQL')
+    },
+    turnTimeout,
+  )
+
   test(
     '記憶の目次が無くても、上限を超えても、ターンは終わり、出す目次は上限で切られる',
     async () => {
@@ -757,7 +821,9 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           const { configDir } = pathsOf(h, (yield* allSessions)[0]!)
           const projects = join(configDir, 'projects')
           const [dir] = readdirSync(projects)
-          cpSync(join(projects, dir!), join(configDir, 'elsewhere'), { recursive: true })
+          cpSync(join(projects, dir!), join(configDir, 'elsewhere'), {
+            recursive: true,
+          })
           rmSync(join(projects, dir!), { recursive: true })
           symlinkSync('../elsewhere', join(projects, dir!))
 
