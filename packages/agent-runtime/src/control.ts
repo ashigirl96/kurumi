@@ -24,15 +24,12 @@ export const makeControl = (deps: {
   readonly scope: Scope.Scope
   readonly stopTurnOf: (conversationId: ConversationId) => Effect.Effect<unknown>
   readonly stopTurnsOfAgent: (agent: string) => Effect.Effect<unknown>
-  readonly digestBeforeReset: (
-    conversation: ConversationRow,
-  ) => Effect.Effect<void, DbError, AgentRuntimeDb>
   readonly ensureSession: (
     conversation: ConversationRow,
   ) => Effect.Effect<SessionRow, DbError, AgentRuntimeDb>
   readonly kick: (session: SessionRow) => Effect.Effect<void>
 }) => {
-  // やり直しの Digest を作る間、その会話の受信はターンに渡さず、やり直した後の Session が答える。
+  // やり直しの間に届いた受信は、終える Session のターンに渡さず、やり直した後の Session が答える。
   const heldForReset = new Map<ConversationId, number>()
   const holdForReset = (key: ConversationId) =>
     void heldForReset.set(key, (heldForReset.get(key) ?? 0) + 1)
@@ -49,7 +46,6 @@ export const makeControl = (deps: {
       if (current?.status !== 'active') return
       const { conversation } = current
       yield* deps.stopTurnOf(conversation.id)
-      yield* deps.digestBeforeReset(conversation)
       yield* replaceSession(current.id, newSessionRow(conversation.id))
       yield* deps.kick(yield* deps.ensureSession(conversation))
     })
@@ -69,7 +65,7 @@ export const makeControl = (deps: {
       }
     })
 
-  // やり直しは Digest を作る間待つので、別のファイバーで進め、Agent の停止などを待たせない。
+  // やり直しは別のファイバーで進め、Agent の停止などを待たせない。
   const resetting = new Set<number>()
   const handleRequests = (kinds: RequestKinds) =>
     Effect.gen(function* () {

@@ -378,14 +378,12 @@ const makeRuntime = (config: RuntimeConfig) =>
       scope,
       turnDeps,
       whenSlotIsSpare,
-      hasActiveTurn: (conversationId) => activeTurns.has(conversationId),
     })
 
     const control = makeControl({
       scope,
       stopTurnOf,
       stopTurnsOfAgent,
-      digestBeforeReset: maintenance.digestBeforeReset,
       ensureSession,
       kick,
     })
@@ -493,7 +491,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
         Effect.provideService(AgentRuntimeDb, db),
       )
-    const checkMaintenance = maintenance.sweep.pipe(
+    const checkMaintenance = maintenance.sweepConsolidation.pipe(
       Effect.catchCause((cause) => Effect.logError('maintenance sweep failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),
     )
@@ -503,7 +501,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     )
     // 止まっている間に下げた利用許可も、復旧で待ちの受信を回す前に効かせる。
     yield* checkAccess
-    // やり直しは、復旧が未完了のターンを閉じた後に始める。整理のターンを閉じてしまわないため。
+    // やり直しは、復旧が未完了のターンを閉じた後に始める。やり直しが起こしたターンを閉じてしまわないため。
     yield* checkRequests('stops')
     const wakeSessions = yield* recover(config.sandbox, maintenance.discardSession).pipe(
       Effect.provideService(AgentRuntimeDb, db),
@@ -517,7 +515,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.forever,
       Effect.forkIn(scope),
     )
-    // 止まっていた間に、整理が要る時間になった会話も、同じ判定で拾う。
+    // 止まっていた間に夜が過ぎた Agent も、同じ判定で拾う。
     yield* checkMaintenance
     yield* checkMaintenance.pipe(
       Effect.delay(config.maintenance?.interval ?? defaultMaintenanceInterval),

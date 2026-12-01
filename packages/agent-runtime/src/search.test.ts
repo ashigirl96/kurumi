@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { insertDigest } from './maintenance-store.ts'
 import { type InboundInput, Runtime } from './runtime.ts'
 import type { Hit } from './search.ts'
 import { setAccess, setStyle } from './store.ts'
@@ -14,7 +13,6 @@ import {
   type Harness,
   allConversations,
   allSessions,
-  allTurns,
   disposeSandboxes,
   eventually,
   harness,
@@ -236,7 +234,7 @@ describe('会話をまたぐ参照', () => {
     )
   })
 
-  test('Digest が無くても最新の History が引け、やり直しより前の History と Digest も読め、スレッドは親の会話と同じ範囲に入る', async () => {
+  test('最新の発言とやり直しより前の発言が引けて読め、スレッドは親の会話と同じ範囲に入る', async () => {
     const { h, use } = setup()
     await run(
       h,
@@ -250,15 +248,7 @@ describe('会話をまたぐ参照', () => {
         yield* runtime.receive(room('E1', '全員の本流 yankee-topic'))
         yield* runtime.receive(room('E2', '別の部屋 uniform-topic'))
         yield* eventually('seeded', turnsEnded(3))
-        const [dmTurn] = yield* allTurns
         const dm = (yield* allConversations).find((c) => c.room === 'dm')!
-        yield* insertDigest({
-          turnId: dmTurn!.id,
-          conversationId: dm.id,
-          afterReset: 0,
-          headline: '旧い要約',
-          body: '決定事項 whiskey-decision',
-        })
         yield* resetConversation({ room: 'dm' })
         yield* runtime.receive(room('dm', 'やり直し後の話 victor-topic'))
         yield* eventually('after reset', turnsEnded(4))
@@ -287,26 +277,22 @@ describe('会話をまたぐ参照', () => {
             }
           })
 
-        // Digest の無い会話の、最新の発言も引ける。
         const latest = yield* call('E1', 'search_conversations', { query: 'yankee-topic' })
-        expect(latest.hits.map((x) => x.source)).toEqual(['history'])
-        // やり直しより前の History と Digest も引ける。
-        const before = yield* call('dm', 'search_conversations', { query: 'zulu-topic' })
-        expect(before.hits.map((x) => [x.source, x.afterReset])).toEqual([['history', 0]])
-        const found = yield* call('dm', 'search_conversations', { query: 'whiskey-decision' })
-        expect(found.hits.map((x) => [x.source, x.version, x.afterReset])).toEqual([
-          ['digest', 1, 0],
+        expect(latest.hits.map((x) => [x.from, x.text])).toEqual([
+          ['user', '全員の本流 yankee-topic'],
         ])
-        const digest = yield* call('dm', 'read_conversation', {
-          conversation: dm.id,
-          kind: 'digest',
-        })
-        expect(digest.hits[0]).toMatchObject({ source: 'digest', version: 1 })
-        const history = yield* call('dm', 'read_conversation', {
-          conversation: dm.id,
-          kind: 'history',
-        })
-        expect(history.hits.map((x) => x.text)).toContain('やり直し前の話 zulu-topic')
+        const before = yield* call('dm', 'search_conversations', { query: 'zulu-topic' })
+        expect(before.hits.map((x) => [x.text, x.afterReset])).toEqual([
+          ['やり直し前の話 zulu-topic', 0],
+        ])
+        const history = yield* call('dm', 'read_conversation', { conversation: dm.id })
+        // 古い順で、やり直しより前の発言とエージェントの返事も入る。
+        expect(history.hits.slice(0, 4).map((x) => [x.from, x.text])).toEqual([
+          ['user', 'やり直し前の話 zulu-topic'],
+          ['agent', 'はい'],
+          ['user', 'やり直し後の話 victor-topic'],
+          ['agent', 'はい'],
+        ])
         // スレッドからは、同じ親の会話の本流とスレッドが見え、ほかの部屋は見えない。
         const fromThread = yield* call('E1', 'search_conversations', { query: 'topic' }, 't1')
         expect(userTexts(fromThread.hits, 'topic')).toEqual([
@@ -314,10 +300,7 @@ describe('会話をまたぐ参照', () => {
           '全員の本流 yankee-topic',
         ])
         // 見えない会話は読めない。
-        const hidden = yield* call('E1', 'read_conversation', {
-          conversation: dm.id,
-          kind: 'history',
-        })
+        const hidden = yield* call('E1', 'read_conversation', { conversation: dm.id })
         expect(hidden.isError).toBe(true)
       }),
     )

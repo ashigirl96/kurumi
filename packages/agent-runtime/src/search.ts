@@ -22,28 +22,24 @@ const matches = (source: string, alias: string, body: SQL, term: string): SQL =>
     : sql`${body} like ${`%${term.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%`} escape '\\'`
 
 export type Hit = {
-  readonly source: 'history' | 'digest'
-  readonly from: 'user' | 'agent' | null
+  readonly from: 'user' | 'agent'
   readonly name: string | null
-  /** 送り手が利用許可を持つか。History の受信だけ */
+  /** 送り手が利用許可を持つか。受信だけ */
   readonly allowed: boolean | null
   readonly conversation: {
     readonly id: number
     readonly name: string | null
     readonly threadRoot: string | null
   }
-  /** Digest だけ */
-  readonly version: number | null
   readonly afterReset: number
   readonly at: string
   readonly text: string
 }
 
 type Row = {
-  source: 'inbound' | 'outbound' | 'digest'
+  source: 'inbound' | 'outbound'
   name: string | null
   from_user: number | null
-  version: number | null
   after_reset: number
   at: number
   text: string
@@ -54,8 +50,7 @@ type Row = {
 }
 
 const toHit = (row: Row): Hit => ({
-  source: row.source === 'digest' ? 'digest' : 'history',
-  from: row.source === 'inbound' ? 'user' : row.source === 'outbound' ? 'agent' : null,
+  from: row.source === 'inbound' ? 'user' : 'agent',
   name: row.name,
   // 許可は発言のあった会話の親で決まる。引く側の許可ではない。
   allowed:
@@ -67,35 +62,25 @@ const toHit = (row: Row): Hit => ({
     name: row.conversation_name,
     threadRoot: row.thread_root === '' ? null : row.thread_root,
   },
-  version: row.version,
   afterReset: row.after_reset,
   at: new Date(row.at).toISOString(),
   text: row.text,
 })
 
-// 3 つの出所の条件を差し込める形にそろえる。History の送信は、届いた、通知でないものだけ。
-const rowsWhere = (
-  caller: ConversationId,
-  limit: number,
-  where: { inbound: SQL; outbound: SQL; digest: SQL },
-) =>
+// 受信と送信の条件を差し込める形にそろえる。History の送信は、届いた、通知でないものだけ。
+const rowsWhere = (caller: ConversationId, limit: number, where: { inbound: SQL; outbound: SQL }) =>
   sql`
   select h.*, c.name as conversation_name, c.thread_root as thread_root, p.access as access
   from (
     select 'inbound' as source, i.conversation_id, i.received_at as at, i.body as text,
-      i.sender_name as name, i.from_user, null as version, i.after_reset
+      i.sender_name as name, i.from_user, i.after_reset
     from inbound_messages i join conversations c on c.id = i.conversation_id
     where ${visibleTo(caller)} and ${where.inbound}
     union all
-    select 'outbound', s.conversation_id, o.created_at, o.body, null, null, null, s.after_reset
+    select 'outbound', s.conversation_id, o.created_at, o.body, null, null, s.after_reset
     from outbound_messages o join sessions s on s.id = o.session_id
       join conversations c on c.id = s.conversation_id
     where o.kind <> 'notice' and o.state = 'delivered' and ${visibleTo(caller)} and ${where.outbound}
-    union all
-    select 'digest', d.conversation_id, d.created_at, d.headline || char(10) || d.body, null, null,
-      d.version, d.after_reset
-    from digests d join conversations c on c.id = d.conversation_id
-    where ${visibleTo(caller)} and ${where.digest}
   ) h
   join conversations c on c.id = h.conversation_id
   join conversations p on p.id = coalesce(c.parent_id, c.id)
@@ -111,7 +96,7 @@ const excerpt = (text: string, term: string | undefined) => {
     : `${from > 0 ? '…' : ''}${text.slice(from, from + excerptLength)}…`
 }
 
-/** 語をすべて含むものを新しい順に返す。History は Digest の更新を待たずに最新まで引ける */
+/** 語をすべて含む発言を新しい順に返す */
 export const searchConversations = (caller: ConversationId, query: string, limit: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -126,7 +111,6 @@ export const searchConversations = (caller: ConversationId, query: string, limit
       rowsWhere(caller, limit, {
         inbound: all('inbound', 'i', sql`i.body`),
         outbound: all('outbound', 'o', sql`o.body`),
-        digest: all('digest', 'd', sql`(d.headline || char(10) || d.body)`),
       }),
     )
     return rows.map((row) => ({ ...toHit(row), text: excerpt(row.text, terms[0]) }))
@@ -140,25 +124,7 @@ export const readHistory = (caller: ConversationId, conversationId: number, limi
       rowsWhere(caller, limit, {
         inbound: sql`i.conversation_id = ${conversationId}`,
         outbound: sql`s.conversation_id = ${conversationId}`,
-        digest: sql`0`,
       }),
     )
     return rows.map(toHit).toReversed()
-  })
-
-/** 1 つの会話の Digest。`version` が無ければ最新の版 */
-export const readDigest = (caller: ConversationId, conversationId: number, version?: number) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    const rows = yield* db.all<Row>(
-      rowsWhere(caller, 1000, {
-        inbound: sql`0`,
-        outbound: sql`0`,
-        digest: sql`d.conversation_id = ${conversationId} and (${version ?? null} is null or d.version = ${version ?? null})`,
-      }),
-    )
-    return rows
-      .map(toHit)
-      .toSorted((a, b) => b.version! - a.version!)
-      .slice(0, 1)
   })

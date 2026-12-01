@@ -445,9 +445,9 @@ describe('resume の照合と /reset', () => {
         yield* runtime.receive(inbound('やり直した後の話'))
         yield* eventually('second completed', turnsEnded(2))
         yield* loseCurrent(h, '組み直させる')
-        const prompt = firstPrompt(h, 3)
+        const prompt = firstPrompt(h, 2)
         expect(prompt).toContain('やり直した後の話')
-        expect(prompt).toContain('答え2')
+        expect(prompt).toContain('答え1')
         expect(prompt).not.toContain('やり直す前の話')
         expect(prompt).not.toContain('答え0')
       }),
@@ -478,11 +478,10 @@ describe('resume の照合と /reset', () => {
         expect(turns.map((t) => t.sessionId)).toEqual([before!.id, after!.id])
       }),
     )
-    // 2 つ目の spawn は、やり直しの前に Digest を作る整理のターン（会話の Session を fork する）。
-    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true, false])
-    expect(h.sandbox.spawns[2]?.turn.workspaceDir).toBe(h.sandbox.spawns[0]!.turn.workspaceDir)
-    expect(h.sandbox.spawns[2]?.turn.homeDir).toBe(h.sandbox.spawns[0]!.turn.homeDir)
-    expect(h.sandbox.spawns[2]?.turn.configDir).not.toBe(h.sandbox.spawns[0]!.turn.configDir)
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false])
+    expect(h.sandbox.spawns[1]?.turn.workspaceDir).toBe(h.sandbox.spawns[0]!.turn.workspaceDir)
+    expect(h.sandbox.spawns[1]?.turn.homeDir).toBe(h.sandbox.spawns[0]!.turn.homeDir)
+    expect(h.sandbox.spawns[1]?.turn.configDir).not.toBe(h.sandbox.spawns[0]!.turn.configDir)
   })
 
   test('/reset は動いているターンを止め、古いターンが閉じるまで新しいターンを始めず、待っていた受信に新しい Session が答える', async () => {

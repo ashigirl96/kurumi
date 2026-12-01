@@ -11,7 +11,7 @@ import { closeTurnAs } from './turn.ts'
 
 export const recover = <E, R>(
   sandbox: Sandbox,
-  /** 落ちた整理のターンの、捨てるはずだった fork の置き場所を消す */
+  /** 落ちた整理のターンの、捨てるはずだった Session の置き場所を消す */
   discardMaintenanceSession: (sessionId: string) => Effect.Effect<void, E, R>,
 ) =>
   Effect.gen(function* () {
