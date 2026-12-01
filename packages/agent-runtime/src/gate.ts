@@ -34,6 +34,9 @@ export const forbiddenTools = [
   'Monitor',
 ]
 
+// 拒むとモデルが散文で黙ろうとして、返事が漏れる。
+const alwaysAllowed = ['mcp__kurumi__skip_reply']
+
 const isForbidden = (toolName: string) =>
   forbiddenTools.includes(toolName) || toolName.startsWith('Cron')
 
@@ -105,7 +108,9 @@ export const makeGate = (deps: GateDeps, turn: GateTurn) => {
     Effect.gen(function* () {
       const decision = isForbidden(call.toolName)
         ? 'deny'
-        : deps.policy({ toolName: call.toolName, input: call.input })
+        : alwaysAllowed.includes(call.toolName)
+          ? 'allow'
+          : deps.policy({ toolName: call.toolName, input: call.input })
       const verdict = decision === 'ask' ? yield* ask(call) : decision
       if (verdict === 'deny') return 'deny' as const
       yield* recordToolCall({

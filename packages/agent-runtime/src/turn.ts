@@ -17,7 +17,7 @@ import {
   type TurnId,
   unfinishedTurnStates,
 } from './schema.ts'
-import { sendMessageServer } from './send-tool.ts'
+import { kurumiServer } from './send-tool.ts'
 import {
   type AgentRuntimeDb,
   type ConversationRow,
@@ -25,6 +25,7 @@ import {
   type InboundRow,
   type SessionRow,
   type StoreError,
+  type TurnClosing,
   assignInboundToRunningTurn,
   closeTurn,
   createTurn,
@@ -176,6 +177,7 @@ const SdkOutput = z.union([
     result: z.string().optional(),
     terminal_reason: z.string().optional(),
     errors: z.array(z.string()).optional(),
+    user_message_uuids: z.array(z.string()).optional(),
   }),
   z.object({
     type: z.literal('command_lifecycle'),
@@ -284,12 +286,12 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
 export const closeTurnAs = (
   turn: { turnId: TurnId; sessionId: string; lastAssistantUuid: string | null },
   end: TurnEnd,
-  cancelledInbound?: readonly InboundMessageId[],
+  inbound: Pick<TurnClosing, 'cancelledInbound' | 'skippedInbound'> = {},
 ) =>
   closeTurn({
     ...turn,
     ...closing(turn.turnId, turn.sessionId, end),
-    ...(cancelledInbound && { cancelledInbound }),
+    ...inbound,
   })
 
 // ツールの入力と送った文はエージェントが書けるので、引用すると知らせの中に攻撃者の文が入る。
@@ -466,6 +468,9 @@ const executeTurn = (
       )
 
     const inboundOfPush = new Map<string, InboundMessageId>()
+    // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。
+    let skipMarked = false
+    const skippedCommands = new Set<string>()
     control.accept = (row) =>
       Effect.gen(function* () {
         if (yield* Deferred.isDone(control.stop)) return false
@@ -537,22 +542,26 @@ const executeTurn = (
               ? { type: 'result', text: m.result ?? '' }
               : { type: 'lifecycle', uuid: m.command_uuid, state: m.state }
         const next = yield* Ref.updateAndGet(progress, (p) => advance(p, event))
-        if (event.type === 'result') {
+        if (m.type === 'result') {
           // CLI はモデルの呼び出しを自分で再試行し終えてから is_error を返すので、Kurumi は再試行しない。
-          if (m.type === 'result' && m.is_error) {
+          if (m.is_error) {
             yield* Ref.update(progress, (p) => ({ ...p, phase: 'closing' as const }))
             // 照合の後に会話記録が消えると、CLI は resume 先が無いとこの文で知らせる。
             return m.errors?.some((e) => e.startsWith('No conversation found'))
               ? ({ _tag: 'Interrupted', reason: 'resume_unreadable' } satisfies TurnEnd)
               : ({ _tag: 'Failed', terminalReason: m.terminal_reason ?? null } satisfies TurnEnd)
           }
+          const skipped = skipMarked
+          skipMarked = false
+          // 見送った後のモデルはほぼ必ず理由の文を書くので、見送ったやり取りの最後の文は送らない。
+          if (skipped) m.user_message_uuids?.forEach((uuid) => skippedCommands.add(uuid))
           // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
-          if (event.text !== '') {
+          else if (m.result !== undefined && m.result !== '') {
             yield* insertOutbound({
               sessionId: session.id,
               turnId,
               kind: 'final',
-              body: event.text,
+              body: m.result,
               idempotencyKey: `final:${turnId}:${next.cliTurns}`,
             })
             yield* deps.notifyOutbound
@@ -607,11 +616,12 @@ const executeTurn = (
                   ],
                 },
                 mcpServers: {
-                  kurumi: sendMessageServer({
+                  kurumi: kurumiServer({
                     sessionId: session.id,
                     turnId,
                     notifyOutbound: deps.notifyOutbound,
                     run,
+                    markSkip: () => void (skipMarked = true),
                   }),
                 },
                 ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),
@@ -661,14 +671,16 @@ const executeTurn = (
 
     const { lastAssistantUuid, pushed } = yield* Ref.get(progress)
     const closeAs = (ended: TurnEnd) =>
-      closeTurnAs(
-        { turnId, sessionId: session.id, lastAssistantUuid },
-        ended,
-        [...pushed].flatMap(([uuid, state]) => {
+      closeTurnAs({ turnId, sessionId: session.id, lastAssistantUuid }, ended, {
+        cancelledInbound: [...pushed].flatMap(([uuid, state]) => {
           const id = inboundOfPush.get(uuid)
           return state === 'cancelled' && id !== undefined ? [id] : []
         }),
-      )
+        skippedInbound: [
+          ...(skippedCommands.has(promptUuid) ? inbound.map((row) => row.id) : []),
+          ...[...inboundOfPush].flatMap(([uuid, id]) => (skippedCommands.has(uuid) ? [id] : [])),
+        ],
+      })
     if (!(yield* closeAs(end))) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
       yield* closeAs({ _tag: 'Interrupted', reason: 'host_error' })

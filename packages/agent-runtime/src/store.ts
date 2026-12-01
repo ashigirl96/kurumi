@@ -558,6 +558,8 @@ export type TurnClosing = {
   readonly notice: { readonly idempotencyKey: string; readonly body: string } | null
   /** CLI が取り消した押し込みの受信。ターンの終わり方によらず interrupted にする */
   readonly cancelledInbound?: readonly InboundMessageId[]
+  /** 見送ったやり取りの受信。そのやり取りは終わっているので、ターンの終わり方によらず skipped にする */
+  readonly skippedInbound?: readonly InboundMessageId[]
   /** 同じトランザクションでセッションを lost にする */
   readonly lostSession?: true
 }
@@ -592,6 +594,12 @@ export const closeTurn = (closing: TurnClosing) =>
             answeredAt: closing.inboundOutcome === 'answered' ? now : null,
           })
           .where(eq(inboundMessages.turnId, closing.turnId))
+        if (closing.skippedInbound?.length) {
+          yield* tx
+            .update(inboundMessages)
+            .set({ outcome: 'skipped', answeredAt: null })
+            .where(inArray(inboundMessages.id, [...closing.skippedInbound]))
+        }
         if (closing.cancelledInbound?.length) {
           yield* tx
             .update(inboundMessages)
