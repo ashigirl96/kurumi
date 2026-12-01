@@ -6,7 +6,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { insertDigest } from './maintenance-store.ts'
-import { Runtime } from './runtime.ts'
+import { type InboundInput, Runtime } from './runtime.ts'
 import type { Hit } from './search.ts'
 import { setAccess, setStyle } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
@@ -103,6 +103,14 @@ const userTexts = (hits: readonly Hit[], contains: string) =>
     .map((hit) => hit.text)
     .toSorted()
 
+const notesFoundIn = (h: Harness, r: string) =>
+  Effect.gen(function* () {
+    const session = (yield* allSessions).find((s) => s.room === r)!
+    const result = (yield* toolResults(h, session.id)).at(-1)!
+    expect(result.isError).toBe(false)
+    return hitsOf(result.text).filter((hit) => hit.text.includes('-note'))
+  })
+
 describe('会話をまたぐ参照', () => {
   test('見える範囲は、引く側の親の会話の今の利用許可で分かれ、別の Agent の会話は見えない', async () => {
     const { h, use } = setup()
@@ -188,6 +196,42 @@ describe('会話をまたぐ参照', () => {
         expect(yield* search('a_')).toEqual([])
         expect(yield* search('"計画を" OR NEAR(a')).toEqual([])
         expect(yield* search('計画を "')).toEqual([])
+      }),
+    )
+  })
+
+  test('threads 型の本流に残した発言は、親の会話の受信として引け、許されない人の発言は allowed: false で、ほかの全員の部屋からは見えない', async () => {
+    const { h, use } = setup()
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('T'), 'user')
+        yield* setStyle(keyOf('T'), 'threads')
+        yield* setAccess(keyOf('E'), 'everyone')
+        yield* setStyle(keyOf('E'), 'timeline')
+        const main = (body: string, overrides: Partial<InboundInput> = {}) =>
+          runtime.receive({ ...room('T', body), mentioned: false, ...overrides })
+        expect(yield* main('本流の決めごと kilo-note')).toBe('stored')
+        expect(
+          yield* main('同僚の案 lima-note', { sender: 'U2', senderName: 'Alice', fromUser: false }),
+        ).toBe('stored')
+
+        use(tool('search_conversations', { query: 'note' }))
+        yield* runtime.receive(room('T', 'note を探して'))
+        yield* runtime.receive(room('E', 'note を探して'))
+        yield* eventually('probed', turnsEnded(2))
+        const conversations = yield* allConversations
+        const parent = conversations.find((c) => c.room === 'T' && c.threadRoot === '')!
+        expect(
+          (yield* notesFoundIn(h, 'T'))
+            .toSorted((a, b) => a.text.localeCompare(b.text))
+            .map((hit) => [hit.text, hit.allowed, hit.conversation.id]),
+        ).toEqual([
+          ['同僚の案 lima-note', false, parent.id],
+          ['本流の決めごと kilo-note', true, parent.id],
+        ])
+        expect(yield* notesFoundIn(h, 'E')).toEqual([])
       }),
     )
   })

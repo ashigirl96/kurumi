@@ -121,7 +121,7 @@ describe('threads 型のチャンネルのメンション', () => {
     expect(h.delivered.map((m) => m.threadRoot)).toEqual(['9.1'])
   })
 
-  test('メンションの無い発言は、本流でもスレッドでも保存せず、会話の行も作らない', async () => {
+  test('メンションの無い発言は、本流では残すだけで、加わっていないスレッドでは保存せず、スレッドの行も作らない', async () => {
     const h = harness(() => say('はい'))
     await run(
       h,
@@ -129,11 +129,11 @@ describe('threads 型のチャンネルのメンション', () => {
         const runtime = yield* Runtime
         yield* setAccess(channelKey, 'user')
         const quiet = { mentioned: false }
-        expect(yield* runtime.receive(mention('雑談', quiet))).toBe('ignored')
+        expect(yield* runtime.receive(mention('雑談', quiet))).toBe('stored')
         expect(yield* runtime.receive(mention('雑談', { ...quiet, threadRoot: '1.1' }))).toBe(
           'ignored',
         )
-        expect(yield* allInbound).toEqual([])
+        expect((yield* allInbound).map((m) => [m.body, m.wakes])).toEqual([['<@UBOT> 雑談', false]])
         expect((yield* allConversations).map((c) => c.threadRoot)).toEqual([''])
       }),
     )

@@ -164,7 +164,7 @@ const deliveries: Record<Place, { open: Delivery; mention: Delivery; outsider: D
   // DM は利用者だけの場で、ほかの人の発言は参考にも残さない。
   dm: { open: 'wake', mention: 'wake', outsider: 'drop' },
   timeline: { open: 'wake', mention: 'wake', outsider: 'keep' },
-  'threads-main': { open: 'drop', mention: 'wake', outsider: 'drop' },
+  'threads-main': { open: 'keep', mention: 'wake', outsider: 'keep' },
   'threads-joined': { open: 'wake', mention: 'wake', outsider: 'keep' },
   'threads-unjoined': { open: 'drop', mention: 'wake', outsider: 'drop' },
 }
@@ -179,10 +179,12 @@ const isAllowed = (access: Access | undefined, fromUser: boolean) =>
 
 type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
 
-/** `threads` 型の本流でメンションされたら、その発言を根とするスレッドで答える */
-const threadRootOf = (message: InboundInput, style: ConversationStyle) =>
+/** `threads` 型の本流で起こすメンションは、その発言を根とするスレッドで答える。残すだけの発言は本流に置く */
+const threadRootOf = (message: InboundInput, style: ConversationStyle, decision: Delivery) =>
   message.threadRoot ??
-  (style === 'threads' && message.mentioned ? message.platformMessageId : undefined)
+  (style === 'threads' && message.mentioned && decision === 'wake'
+    ? message.platformMessageId
+    : undefined)
 
 const toNewInbound = (message: InboundInput, conversationId: ConversationId) => ({
   conversationId,
@@ -430,7 +432,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           kind: message.conversationKind,
           name: message.conversationName,
         })
-        const root = threadRootOf(message, style)
+        const root = threadRootOf(message, style, decision)
         // 加わる前の発言は、threads 型のスレッドに初めて加わるときだけ読む。DM と timeline 型は、本流を会話履歴に残している前提で読まないので、型や利用許可を後から変えた部屋では、スレッドの根が履歴に無いことがある。
         const earlier =
           message.threadRoot !== undefined && existingThread === undefined && style === 'threads'
