@@ -345,11 +345,21 @@ export const assignInboundToRunningTurn = (
     })
   })
 
-/** 親の会話と、そのすべてのスレッドの、答えを待つ受信を取り消す。残しただけの発言は、取り消しの対象ではない */
-/** 会話 1 つ、または Agent のすべての会話の、まだターンに渡していない受信を取り消す */
-export const interruptUnassignedInbound = (
-  target: { readonly conversationId: ConversationId } | { readonly agent: string },
-) =>
+/** 停止の対象。会話 1 つか、Agent のすべての会話 */
+export type StopTarget = { readonly conversationId: ConversationId } | { readonly agent: string }
+
+const conversationsOf = (db: Effect.Success<typeof AgentRuntimeDb>, target: StopTarget) =>
+  db
+    .select({ id: conversations.id })
+    .from(conversations)
+    .where(
+      'agent' in target
+        ? eq(conversations.agent, target.agent)
+        : eq(conversations.id, target.conversationId),
+    )
+
+/** まだターンに渡していない受信を取り消す。残しただけの発言は、取り消しの対象ではない */
+export const interruptUnassignedInbound = (target: StopTarget) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
@@ -357,17 +367,7 @@ export const interruptUnassignedInbound = (
       .set({ outcome: 'interrupted' })
       .where(
         and(
-          inArray(
-            inboundMessages.conversationId,
-            db
-              .select({ id: conversations.id })
-              .from(conversations)
-              .where(
-                'agent' in target
-                  ? eq(conversations.agent, target.agent)
-                  : eq(conversations.id, target.conversationId),
-              ),
-          ),
+          inArray(inboundMessages.conversationId, conversationsOf(db, target)),
           eq(inboundMessages.wakes, true),
           isNull(inboundMessages.turnId),
           isNull(inboundMessages.outcome),
@@ -741,34 +741,64 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
     )
 })
 
+const allowedConversation = (db: Effect.Success<typeof AgentRuntimeDb>) => {
+  const parent = alias(conversations, 'parent')
+  return exists(
+    db
+      .select({ one: sql`1` })
+      .from(parent)
+      .where(
+        and(
+          eq(parent.id, sql`coalesce(${conversations.parentId}, ${conversations.id})`),
+          isNotNull(parent.access),
+        ),
+      ),
+  )
+}
+
 /**
  * 分岐で作られ、最初のターンがまだ中身を実行していない Session。DB の状態だけで決まるので、障害の後も 2 度動かない。
  * CLI が最初の出力を返す前に止まったターンと、会話を見つけられずに終わったターンは、何も実行していないので数えない。
  */
+const awaitingHandoff = (db: Effect.Success<typeof AgentRuntimeDb>) =>
+  and(
+    eq(sessions.status, 'active'),
+    sql`json_extract(${sessions.fork}, '$.handoff') is not null`,
+    notExists(
+      db
+        .select({ id: turns.id })
+        .from(turns)
+        .where(
+          and(
+            eq(turns.sessionId, sessions.id),
+            isNotNull(turns.startedAt),
+            sql`(${turns.endReason} is null or ${turns.endReason} <> 'resume_unreadable')`,
+          ),
+        ),
+    ),
+  )
+
+/** 利用許可のある会話の、Handoff を待つ Session */
 export const listSessionsAwaitingHandoff = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db
     .select({ id: sessions.id, conversationId: sessions.conversationId })
     .from(sessions)
-    .where(
-      and(
-        eq(sessions.status, 'active'),
-        sql`json_extract(${sessions.fork}, '$.handoff') is not null`,
-        notExists(
-          db
-            .select({ id: turns.id })
-            .from(turns)
-            .where(
-              and(
-                eq(turns.sessionId, sessions.id),
-                isNotNull(turns.startedAt),
-                sql`(${turns.endReason} is null or ${turns.endReason} <> 'resume_unreadable')`,
-              ),
-            ),
-        ),
-      ),
-    )
+    .innerJoin(conversations, eq(conversations.id, sessions.conversationId))
+    .where(and(awaitingHandoff(db), allowedConversation(db)))
 })
+
+/** 停止の要求が届いた会話の Handoff を、まだ始まっていなくても消化したものにし、後で動かさない */
+export const consumeHandoff = (target: StopTarget) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(sessions)
+      .set({ fork: sql`json_remove(${sessions.fork}, '$.handoff')` })
+      .where(
+        and(awaitingHandoff(db), inArray(sessions.conversationId, conversationsOf(db, target))),
+      )
+  })
 
 const unassigned = (conversationId: ConversationId) =>
   and(
@@ -1250,24 +1280,27 @@ export type MaintenanceState = {
   readonly lastAttempt: number
 }
 
-/** 今のやり直しの後に、答えを返した受信がある会話。整理するものがあるのはここだけ */
+/** 利用許可があり、今のやり直しの後に答えを返した受信がある会話。整理するものがあるのはここだけ */
 export const listMaintainable = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db
     .select()
     .from(conversations)
     .where(
-      exists(
-        db
-          .select({ one: sql`1` })
-          .from(inboundMessages)
-          .where(
-            and(
-              eq(inboundMessages.conversationId, conversations.id),
-              eq(inboundMessages.afterReset, conversations.resets),
-              eq(inboundMessages.outcome, 'answered'),
+      and(
+        allowedConversation(db),
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(inboundMessages)
+            .where(
+              and(
+                eq(inboundMessages.conversationId, conversations.id),
+                eq(inboundMessages.afterReset, conversations.resets),
+                eq(inboundMessages.outcome, 'answered'),
+              ),
             ),
-          ),
+        ),
       ),
     )
 })

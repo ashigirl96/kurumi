@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test'
 
 import { Effect } from 'effect'
 
-import { Runtime } from './runtime.ts'
-import { createTurn, ensureThread, insertSession } from './store.ts'
+import { type InboundInput, Runtime } from './runtime.ts'
+import { createTurn, ensureThread, insertSession, setAccess, setStyle } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
   type Harness,
@@ -19,6 +19,8 @@ import {
   parked,
   run,
   say,
+  stopAgent,
+  stopConversation,
   turnsEnded,
 } from './testing/harness.ts'
 
@@ -222,5 +224,136 @@ describe('エージェントが決める分岐', () => {
       expect(h.sandbox.spawns).toHaveLength(2)
       expect(promptOf(h, 1)).toContain('戻ってから始める')
     })
+  })
+})
+
+const childTurns = (childId: string) =>
+  Effect.map(allTurns, (rows) => rows.filter((t) => t.sessionId === childId))
+
+/** 親の会話の最初のターンの終わりから分岐した、Handoff を待つ子の Session を入れる */
+const seedAwaitingChild = (root: InboundInput, handoff: string) =>
+  Effect.gen(function* () {
+    const parentConversation = (yield* allConversations).find((c) => c.parentId === null)!
+    const [parent] = yield* allSessions
+    const turn = (yield* allTurns)[0]!
+    const thread = yield* ensureThread(parentConversation, root.platformMessageId, 'agent')
+    const childId = crypto.randomUUID()
+    yield* insertSession({
+      id: childId,
+      claudeSessionId: crypto.randomUUID(),
+      conversationId: thread.id,
+      status: 'active',
+      fork: {
+        parentSessionId: parent!.id,
+        parentClaudeSessionId: parent!.claudeSessionId!,
+        atUuid: turn.lastAssistantUuid!,
+        until: turn.endedAt!.getTime(),
+        handoff,
+      },
+    })
+    expect((yield* allSessions).map((s) => s.id)).toContain(childId)
+    return childId
+  })
+
+describe('利用許可と停止は、Handoff だけで始まる子のターンにも効く', () => {
+  test('利用許可を外したチャンネルの、Handoff を待つ子は、復旧でも動かない', async () => {
+    const h = harness(turnScripts({}))
+    const key = { channel: 'chat', agent: 'test-agent', room: 'C1' }
+    const root = inbound('長い作業をお願い', {
+      room: 'C1',
+      conversationKind: 'channel',
+      conversationName: 'general',
+      mentioned: true,
+    })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* Effect.all([setAccess(key, 'everyone'), setStyle(key, 'timeline')]).pipe(
+          Effect.provide(db),
+        )
+        yield* boot(
+          Effect.gen(function* () {
+            yield* (yield* Runtime).receive(root)
+            yield* eventually('parent', turnsEnded(1))
+          }),
+        )
+        const childId = yield* Effect.gen(function* () {
+          const id = yield* seedAwaitingChild(root, '戻ってから始める')
+          yield* setAccess(key, undefined)
+          return id
+        }).pipe(Effect.provide(db))
+        yield* boot(Effect.sleep('300 millis'))
+        expect(yield* childTurns(childId).pipe(Effect.provide(db))).toEqual([])
+      }),
+    )
+    expect(h.sandbox.spawns).toHaveLength(1)
+  })
+
+  test('子の最初のターンを、CLI の最初の出力より前に管理の CLI で止めると、戻っても動かさない', async () => {
+    let registers = 0
+    const h = harness(turnScripts({ 0: branching() }), {
+      register: () => (registers++ === 1 ? Effect.never : Effect.void),
+    })
+    const root = inbound('長い作業をお願い')
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* boot(
+          Effect.gen(function* () {
+            yield* (yield* Runtime).receive(root)
+            yield* eventually(
+              'child turn preparing',
+              Effect.sync(() => registers === 2),
+            )
+            yield* stopConversation({ threadRoot: root.platformMessageId })
+            yield* eventually(
+              'child stopped',
+              Effect.map(allTurns, (rows) => rows[1]?.state === 'interrupted'),
+            )
+          }),
+        )
+        yield* boot(Effect.sleep('300 millis'))
+        const turns = yield* allTurns.pipe(Effect.provide(db))
+        expect(turns.map((t) => [t.state, t.endReason, t.startedAt])).toEqual([
+          ['completed', null, expect.any(Date)],
+          ['interrupted', 'stopped', null],
+        ])
+      }),
+    )
+    expect(h.sandbox.spawns).toHaveLength(1)
+  })
+
+  test('Agent の停止は、まだ始まっていない子の最初のターンも止め、戻っても動かさない', async () => {
+    const h = harness(turnScripts({ 1: parked() }))
+    const root = inbound('長い作業をお願い')
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* boot(
+          Effect.gen(function* () {
+            yield* (yield* Runtime).receive(root)
+            yield* eventually('parent', turnsEnded(1))
+          }),
+        )
+        let childId = ''
+        yield* boot(
+          Effect.gen(function* () {
+            yield* (yield* Runtime).receive(
+              inbound('別の Agent への話', { agent: 'a', room: 'r2' }),
+            )
+            yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+            // 子は、別の Agent のターンが終わったときに起こされる。
+            childId = yield* seedAwaitingChild(root, '戻ってから始める')
+            yield* stopAgent('test-agent')
+            h.sandbox.gate(1).release('hold')
+            yield* eventually(
+              'other agent answered',
+              Effect.map(allInbound, (rows) => rows.at(-1)?.outcome === 'answered'),
+            )
+            yield* Effect.sleep('300 millis')
+          }),
+        )
+        yield* boot(Effect.sleep('300 millis'))
+        expect(yield* childTurns(childId).pipe(Effect.provide(db))).toEqual([])
+      }),
+    )
+    expect(h.sandbox.spawns).toHaveLength(2)
   })
 })

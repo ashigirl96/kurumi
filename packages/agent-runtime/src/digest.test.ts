@@ -7,7 +7,7 @@ import { z } from 'zod'
 
 import { Runtime } from './runtime.ts'
 import { digests } from './schema.ts'
-import { AgentRuntimeDb } from './store.ts'
+import { AgentRuntimeDb, setAccess } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
   type Harness,
@@ -276,6 +276,35 @@ describe('Digest と整理のターン', () => {
     expect(h.sandbox.spawns[2]?.resume).toBe(false)
     expect(firstPrompt(h, 2)).toContain('分岐できない話')
     expect(h.delivered.map((m) => m.kind)).toEqual(['final'])
+  })
+
+  test('利用許可を外した会話では、整理のターンを起こさない', async () => {
+    let skew = 0
+    const h = harness(
+      scripted((n) => recordsDigest(`見出し${n}`)),
+      { maintenance: { interval: '20 millis', now: () => Date.now() + skew } },
+    )
+    const key = { channel: 'chat', agent: 'test-agent', room: 'C1' }
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* setAccess(key, 'everyone')
+        const runtime = yield* Runtime
+        yield* runtime.receive(
+          inbound('チャンネルの話', {
+            room: 'C1',
+            conversationKind: 'channel',
+            conversationName: 'general',
+            mentioned: true,
+          }),
+        )
+        yield* eventually('first completed', turnsEnded(1))
+        yield* setAccess(key, undefined)
+        skew = minutes(31)
+        yield* Effect.sleep('300 millis')
+        expect(yield* maintenanceTurns).toEqual([])
+      }),
+    )
   })
 
   test('Agent の停止は、整理のターンもチャットに何も出さずに止める', async () => {

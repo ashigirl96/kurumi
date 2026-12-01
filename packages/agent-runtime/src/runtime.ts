@@ -1,5 +1,5 @@
 import { mkdir, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 import { z } from 'zod'
@@ -33,6 +33,7 @@ import {
   type DbError,
   type SessionRow,
   type StoreError,
+  consumeHandoff,
   defaultStyle,
   ensureParent,
   ensureThread,
@@ -167,13 +168,36 @@ const defaultMaintenanceTimeout: Duration.Input = '5 minutes'
 const maintenanceSlotPoll = '50 millis'
 
 // Memory の統合は、控えの写しの /work/memory だけを読み書きする。ほかの道具と、その外のパスは関所で断る。
-const PathInput = z.object({ file_path: z.string().optional(), path: z.string().optional() })
+const MemoryToolInput = z.object({
+  file_path: z.string().optional(),
+  path: z.string().optional(),
+  pattern: z.string().optional(),
+  glob: z.string().optional(),
+})
 
+const hasParentStep = (path: string) => path.split('/').includes('..')
+
+const insideMemory = (path: string) => {
+  const normalized = posix.normalize(path)
+  return (
+    !hasParentStep(path) &&
+    (normalized === '/work/memory' || normalized.startsWith('/work/memory/'))
+  )
+}
+
+// パスの無い Glob と Grep は作業場所の全体を見るので、パスを必ず求める。
 const consolidationPolicy: Policy = ({ toolName, input }) => {
   if (!['Read', 'Write', 'Edit', 'Glob', 'Grep'].includes(toolName)) return 'deny'
-  const parsed = PathInput.safeParse(input)
-  const target = parsed.success ? (parsed.data.file_path ?? parsed.data.path) : undefined
-  return target === undefined || /^\/work\/memory(\/|$)/.test(target) ? 'allow' : 'deny'
+  const parsed = MemoryToolInput.safeParse(input)
+  if (!parsed.success) return 'deny'
+  const { file_path, path, pattern, glob } = parsed.data
+  const target = file_path ?? path
+  const globs = [toolName === 'Glob' ? pattern : undefined, glob].filter((g) => g !== undefined)
+  return target !== undefined &&
+    insideMemory(target) &&
+    !globs.some((g) => g.startsWith('/') || hasParentStep(g))
+    ? 'allow'
+    : 'deny'
 }
 
 /** `now` 以前で最も新しい、ローカル時間の `hour` 時 */
@@ -357,17 +381,10 @@ const makeRuntime = (config: RuntimeConfig) =>
               )
               return undefined
             }
-            // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
+            // 止める合図を読む前に置くので、読む間に届いた停止もこのターンに届く。
             const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
               function* () {
                 if (held.has(session.conversationId)) return
-                const waiting = yield* listUnassignedInbound(session.conversationId)
-                // 分岐した子の最初のターンは、利用者の受信を待たずに、Handoff だけで始める。
-                if (
-                  waiting.length === 0 &&
-                  !(yield* listSessionsAwaitingHandoff).some((s) => s.id === session.id)
-                )
-                  return
                 const control = {
                   stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                   accept: undefined,
@@ -375,6 +392,18 @@ const makeRuntime = (config: RuntimeConfig) =>
                   agent: session.conversation.agent,
                 }
                 activeTurns.set(key, control)
+                const waiting = yield* listUnassignedInbound(session.conversationId)
+                // 分岐した子の最初のターンは、利用者の受信を待たずに、Handoff だけで始める。
+                if (
+                  waiting.length === 0 &&
+                  !(yield* listSessionsAwaitingHandoff).some((s) => s.id === session.id)
+                )
+                  return
+                // 読む間に停止が届いたら、受信の取り消しと Handoff の消化が済んだ後の状態を、新しい合図で読み直す。
+                if (yield* Deferred.isDone(control.stop)) {
+                  yield* startTurn
+                  return
+                }
                 if ((yield* getSession(session.id))?.status !== 'active') return
                 yield* runTurn({ ...turnDeps, agent }, session, waiting, control)
                 // 分岐したときは、作られた子の Session をここで起こす。
@@ -687,9 +716,11 @@ const makeRuntime = (config: RuntimeConfig) =>
         if (request.kind === 'reset') yield* resetSession(request.sessionId!)
         else if (request.conversationId === null) {
           yield* interruptUnassignedInbound({ agent: request.agent })
+          yield* consumeHandoff({ agent: request.agent })
           yield* stopTurnsOfAgent(request.agent)
         } else {
           yield* interruptUnassignedInbound({ conversationId: request.conversationId })
+          yield* consumeHandoff({ conversationId: request.conversationId })
           yield* stopTurnOf(request.conversationId)
         }
       })

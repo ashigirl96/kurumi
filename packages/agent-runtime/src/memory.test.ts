@@ -25,6 +25,8 @@ import { memoryConsolidations } from './schema.ts'
 import { AgentRuntimeDb } from './store.ts'
 import type { Script, Step } from './testing/fake-cli.ts'
 import {
+  allToolCalls,
+  allTurns,
   disposeSandboxes,
   eventually,
   harness,
@@ -59,6 +61,12 @@ const digest: Script = {
     ],
   },
 }
+
+const tool = (name: string, input: Record<string, string>): Step => ({
+  kind: 'tool',
+  name,
+  input,
+})
 
 const failure = (promise: Promise<unknown>) =>
   promise.then(
@@ -140,6 +148,46 @@ describe('Memory の統合', () => {
     // 整理のターンは、控えの写しの /work/memory で動き、チャットには何も出さない。
     expect(h.sandbox.spawns[2]!.turn.workspaceDir).not.toBe(join(h.agentDir, 'work'))
     expect(h.delivered.map((m) => m.body)).toEqual(['答え', '覚えました'])
+  })
+
+  test('統合のターンは、/work/memory の外へ出るパス、パスの無い入力、外を指す glob を使えない', async () => {
+    let clock = 0
+    const nightHour = new Date(Date.now() - 3_600_000).getHours()
+    const consolidation: Script = {
+      first: {
+        steps: [
+          tool('Read', { file_path: '/work/memory/MEMORY.md' }),
+          tool('Read', { file_path: '/work/memory/../secret' }),
+          tool('Read', {}),
+          tool('Glob', { pattern: '*.md' }),
+          tool('Glob', { pattern: '../**', path: '/work/memory' }),
+          tool('Glob', { pattern: '/work/**', path: '/work/memory' }),
+          tool('Grep', { pattern: 'x', path: '/work/memory/./../' }),
+          { kind: 'say', text: '整えました' },
+        ],
+      },
+    }
+    const h = harness((n) => [say('答え'), digest, consolidation][n] ?? say('答え'), {
+      maintenance: { interval: '20 millis', now: () => Date.now() + clock, nightHour },
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('話し始める'))
+        yield* eventually('first completed', turnsEnded(1))
+        clock = 31 * 60_000
+        yield* eventually(
+          'consolidated',
+          Effect.map(consolidations, (r) => r.length === 1),
+        )
+        const turn = (yield* allTurns).find((t) => t.maintenance === 'memory')!
+        const allowed = (yield* allToolCalls).filter((c) => c.turnId === turn.id)
+        expect(allowed.map((c) => c.inputSummary)).toEqual([
+          JSON.stringify({ file_path: '/work/memory/MEMORY.md' }),
+        ])
+      }),
+    )
   })
 
   test('Digest が無い間は整理しない', async () => {
