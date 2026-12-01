@@ -59,6 +59,8 @@ export type ForkSpec = {
   readonly until: number
   /** 根の発言のターンがまだ動いていたときだけ。最初の入力に添える */
   readonly rootBody?: string
+  /** エージェントが決めた分岐だけ。利用者の受信ではなく、子の最初のターンの入力になる */
+  readonly handoff?: string
 }
 
 export const turns = sqliteTable(

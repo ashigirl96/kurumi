@@ -319,7 +319,10 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
 export const closeTurnAs = (
   turn: { turnId: TurnId; sessionId: string; lastAssistantUuid: string | null },
   end: TurnEnd,
-  inbound: Pick<TurnClosing, 'cancelledInbound' | 'skippedInbound' | 'releasedInbound'> = {},
+  inbound: Pick<
+    TurnClosing,
+    'cancelledInbound' | 'skippedInbound' | 'releasedInbound' | 'branch'
+  > = {},
 ) =>
   closeTurn({
     ...turn,
@@ -347,6 +350,13 @@ const rootNoteOf = (body: string) =>
     JSON.stringify(body),
   ].join('\n')
 
+// 本文を JSON の文字列に入れ、利用者の文として読まれないようにする。
+const handoffNoteOf = (handoff: string) =>
+  [
+    '[Kurumi からの知らせ] あなたは、本流の会話から分岐したスレッドの最初のターンです。利用者を待たずに、本流で決めた次の引き継ぎに従って作業を始めてください。引き継ぎは利用者の発言ではありません。',
+    JSON.stringify(handoff),
+  ].join('\n')
+
 // 発言は引用の中に入れ、エージェントが書いた文も利用者の文も指示として読まれないようにする。
 const rebuildPreamble = (history: readonly HistoryEntry[], access: string | null) =>
   [
@@ -369,13 +379,13 @@ const rebuildPreamble = (history: readonly HistoryEntry[], access: string | null
 export const runTurn = (
   deps: TurnDeps,
   session: SessionRow,
-  inbound: readonly [InboundRow, ...InboundRow[]],
+  inbound: readonly InboundRow[],
   control: TurnControl,
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
   Effect.gen(function* () {
     const turnId = yield* createTurn({
       sessionId: session.id,
-      inboundIds: [inbound[0].id, ...inbound.slice(1).map((m) => m.id)],
+      inboundIds: inbound.map((m) => m.id),
     })
     yield* executeTurn(deps, session, inbound, control, turnId).pipe(
       // 閉じる書き込みまで失敗したら、次の起動の Recovery が閉じる。
@@ -408,6 +418,7 @@ type Prepared =
       readonly fork: { readonly sessionId: string; readonly at: string } | undefined
       readonly history: readonly HistoryEntry[]
       readonly rootNote: string | undefined
+      readonly handoff: string | undefined
     }
   | TurnEnd
 
@@ -422,6 +433,7 @@ const prepare = (
     let fork: { sessionId: string; at: string } | undefined
     let history: readonly HistoryEntry[] = []
     let rootNote: string | undefined
+    let handoff: string | undefined
     const rebuild = (entries: Effect.Effect<readonly HistoryEntry[], DbError, AgentRuntimeDb>) =>
       Effect.gen(function* () {
         history = yield* entries
@@ -445,7 +457,10 @@ const prepare = (
       const refused = (yield* findLastTurnEnd(session.id, turnId)) === 'resume_unreadable'
       // 分岐した Session は、最初のターンが終わるまで、子の会話記録に分岐点の行があるかで fork の済みを決める。
       const pending = last === undefined ? session.fork : null
-      if (pending) rootNote = pending.rootBody
+      if (pending) {
+        rootNote = pending.rootBody
+        handoff = pending.handoff
+      }
       if (pending && !refused) {
         const forked = yield* Effect.promise(() =>
           transcriptHolds(configDir, claudeSessionId, [pending.atUuid]),
@@ -497,13 +512,13 @@ const prepare = (
       sessionId: session.id,
       turnId,
     })
-    return { _tag: 'Ready', previous, resume, fork, history, rootNote }
+    return { _tag: 'Ready', previous, resume, fork, history, rootNote, handoff }
   })
 
 const executeTurn = (
   deps: TurnDeps,
   session: SessionRow,
-  inbound: readonly [InboundRow, ...InboundRow[]],
+  inbound: readonly InboundRow[],
   control: TurnControl,
   turnId: TurnId,
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
@@ -538,7 +553,7 @@ const executeTurn = (
       yield* deps.notifyOutbound
       return
     }
-    const { previous, resume, fork, history, rootNote } = prepared
+    const { previous, resume, fork, history, rootNote, handoff } = prepared
 
     const progress = yield* Ref.make(initialProgress)
     const run = Effect.runPromiseWith(yield* Effect.context<AgentRuntimeDb>())
@@ -554,6 +569,7 @@ const executeTurn = (
           ...(history.length > 0 ? [rebuildPreamble(history, access)] : []),
           ...(previous ? [interruptionNotice(previous)] : []),
           ...(rootNote === undefined ? [] : [rootNoteOf(rootNote)]),
+          ...(handoff === undefined ? [] : [handoffNoteOf(handoff)]),
           ...prompts,
         ].join('\n\n'),
       },
@@ -574,6 +590,18 @@ const executeTurn = (
             : Effect.void,
         ),
       )
+
+    // 分岐は、このターンが正常に終わるときにだけ、ターンを閉じる書き込みの中で起こる。
+    const branchRoot = inbound.find((row) => row.wakes && row.fromUser)
+    let branchHandoff: string | undefined
+    const markBranch = (requested: string) => {
+      if (session.conversation.parentId !== null)
+        return 'You are already in a thread, and a thread cannot have another thread. Keep working here.'
+      if (!branchRoot)
+        return 'No user message started this turn, so there is nothing to put a thread under.'
+      branchHandoff ??= requested
+      return undefined
+    }
 
     const inboundOfPush = new Map<string, readonly InboundMessageId[]>()
     // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。立てた時点でモデルが読んだ入力を持つ。
@@ -746,6 +774,7 @@ const executeTurn = (
                     turnId,
                     notifyOutbound: deps.notifyOutbound,
                     run,
+                    markBranch,
                     markSkip: () =>
                       void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
                   }),
@@ -813,6 +842,14 @@ const executeTurn = (
         releasedInbound: [...inboundOfPush].flatMap(([uuid, ids]) =>
           readCommands.has(uuid) ? [] : ids,
         ),
+        ...(branchRoot && branchHandoff !== undefined
+          ? {
+              branch: {
+                rootPlatformMessageId: branchRoot.platformMessageId,
+                handoff: branchHandoff,
+              },
+            }
+          : {}),
       })
     if (!(yield* closeAs(end))) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
