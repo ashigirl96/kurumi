@@ -20,6 +20,7 @@ export const Step = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('park'), name: z.string() }),
   z.object({ kind: z.literal('hang') }),
   z.object({ kind: z.literal('cancelQueued') }),
+  z.object({ kind: z.literal('fold') }),
   z.object({ kind: z.literal('crash'), code: z.number() }),
 ])
 export type Step = z.input<typeof Step>
@@ -116,6 +117,7 @@ const state = {
   interrupted: false,
   exiting: false,
   running: undefined as AbortController | undefined,
+  consumed: [] as string[],
   hookCallbackId: undefined as string | undefined,
   currentToolUseId: undefined as string | undefined,
   mcpId: 1,
@@ -302,7 +304,7 @@ const runTool = async (
   toolResult(toolUseId, step.output, false, meta)
 }
 
-const result = (fields: Record<string, unknown>, userUuid: string, numTurns: number) =>
+const result = (fields: Record<string, unknown>, numTurns: number) =>
   out({
     type: 'result',
     is_error: false,
@@ -310,8 +312,8 @@ const result = (fields: Record<string, unknown>, userUuid: string, numTurns: num
     duration_ms: 0,
     total_cost_usd: 0,
     permission_denials: [],
-    user_message_uuid: userUuid,
-    user_message_uuids: [userUuid],
+    user_message_uuid: state.consumed.at(-1),
+    user_message_uuids: state.consumed,
     ...fields,
     ...stamp(),
   })
@@ -334,6 +336,12 @@ const runSteps = async (steps: z.output<typeof Step>[], signal: AbortSignal) => 
       await waitForFile(join(signalDir, `${step.name}.go`), signal)
     } else if (step.kind === 'cancelQueued') {
       for (const u of state.queue.splice(0)) lifecycle(u.uuid, 'cancelled')
+    } else if (step.kind === 'fold') {
+      for (const u of state.queue.splice(0)) {
+        lifecycle(u.uuid, 'started')
+        record({ type: 'user', uuid: u.uuid, message: { role: 'user', content: u.content } })
+        state.consumed.push(u.uuid)
+      }
     } else if (step.kind === 'hang') {
       await new Promise<never>((_, reject) =>
         signal.addEventListener('abort', () => reject(new Aborted()), { once: true }),
@@ -346,7 +354,7 @@ const runSteps = async (steps: z.output<typeof Step>[], signal: AbortSignal) => 
   return { lastText, numTurns }
 }
 
-const finishAborted = (user: Queued) => {
+const finishAborted = () => {
   if (state.currentToolUseId !== undefined) {
     toolResult(
       state.currentToolUseId,
@@ -373,10 +381,9 @@ const finishAborted = (user: Queued) => {
       errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'],
       stop_reason: 'tool_use',
     },
-    user.uuid,
     1,
   )
-  lifecycle(user.uuid, 'cancelled')
+  for (const uuid of state.consumed) lifecycle(uuid, 'cancelled')
 }
 
 const runTurn = async (user: Queued) => {
@@ -395,6 +402,7 @@ const runTurn = async (user: Queued) => {
     capabilities: ['msg_lifecycle_v1', 'interrupt_receipt_v1', 'interrupt_cancel_queued_v1'],
     user_message_uuids: [user.uuid],
   })
+  state.consumed = [user.uuid]
   const controller = new AbortController()
   state.running = controller
   try {
@@ -410,13 +418,12 @@ const runTurn = async (user: Queued) => {
         api_error_status: finish.isError ? 500 : null,
         result: finish.text ?? done.lastText,
       },
-      user.uuid,
       done.numTurns,
     )
-    lifecycle(user.uuid, 'completed')
+    for (const uuid of state.consumed) lifecycle(uuid, 'completed')
   } catch (error) {
     if (!(error instanceof Aborted)) throw error
-    finishAborted(user)
+    finishAborted()
   } finally {
     state.running = undefined
   }
