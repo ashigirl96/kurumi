@@ -29,7 +29,7 @@ Preconditions:
 ## Gotchas
 
 - `wait` は過去の投稿も見るので、2 つ目からは必ず `--since` を付ける。
-- `turns.state` はターンの片付けの間 `closing` で、数百ミリ秒後に `completed` になる。
+- `turns.state` はターンの片付けの間 `closing` で、数百ミリ秒後に `completed` になる。`inbound_messages.outcome` も返事の直後は空で、少し後に `answered` になる。返事が届いてから 1 秒ほど待って DB を見る。
 - `host.log` に `tunnel` で出る Anthropic でも GitHub でもない宛先は、トークンの属する組織が配る OpenTelemetry の送り先で、異常ではない。ターンの後の同じ宛先の `"kind":"deny","status":407` は、取り消した token で来た遠隔計測を拒んだ跡である。
 - 利用者でない人の DM も Host は ack するので、`slack.jsonl` に `ack` があることは動いた証明にならない。
 - 2026-12-01 に 4 つとも通した（haiku で 1 ターン 2 秒）。

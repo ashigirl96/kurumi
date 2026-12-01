@@ -21,7 +21,7 @@ Kurumi の利用者から見える振る舞いを確かめるための、保守�
 
 - `sh .claude/skills/verify-kurumi/scripts/up.sh` で起こした run の上で動かす。`RUN` にその run-dir を入れる。
 - `sh .claude/skills/verify-kurumi/scripts/doctor.sh "$RUN"` がすべて `ok` である。
-- `S=.claude/skills/verify-kurumi/scripts/slack.ts`、CLI は `kcli`（SKILL.md の「起動」にある関数）で流す。
+- `S=.claude/skills/verify-kurumi/scripts/slack.ts`、CLI は `kcli`（SKILL.md の「起動」にある関数）で流す。`kcli` はシェルの関数なので、新しいシェルでは `RUN` と一緒に定義し直す。
 - この run が起こした Host でないものを操作しない。本番の `dev.kurumi.host.prod` には触れない。
 
 ## 動かし方の決まり

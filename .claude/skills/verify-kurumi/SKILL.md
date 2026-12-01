@@ -25,7 +25,7 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> GITHUB_REAL_PAT=<検証�
 
 - `up.sh` は値を CLI の `credential add` に渡して鍵束に入れ、Host を起こす前に環境から消す。
 
-- 最後の行が `RUN=<run-dir>` である。以降はこの値を `RUN` に入れて使う。run-dir は `$TMPDIR/kurumi-verify/kv-<6 桁の 16 進>/`。
+- 最後の行が `RUN=<run-dir>` である。以降はこの値を `RUN` に入れて使う。最初に出る `RUN=... (creating)` の行は、途中で落ちたときに場所を知るためのもので、`grep RUN=` では両方が当たるので `tail -1` で取る。run-dir は `$TMPDIR/kurumi-verify/kv-<6 桁の 16 進>/`。
 - 準備ができた印は、出力の `ready: host pid ...` と、`$RUN/evidence/host.log` の `"event":"connected"`。初回はイメージの build で数分かかる。2 回目からは 20 秒ほど。
 - `up.sh` がすること: イメージの用意（`image prepare`）、偽の Slack と操作用の server の起動、空の Kurumi Home（`$RUN/home`、所有者はこの worktree）に 3 つの Credential（model は本物、slack は偽の値）を登録、Instance `dev` の作成、既定の Agent `kurumi` に `--model haiku` と git の名前を設定、Slack の利用者を `U1` にする、Host を前面の入口 `apps/host/src/main.ts --instance dev` で裏に起動。
 - 隔て方: `KURUMI_HOME=$RUN/home` と `KURUMI_USER_HOME=$RUN/user` を Host と CLI の両方に渡す。Slack の app のロック（`locks/`）も `$RUN/user` の下に移るので、本番の `~/.kurumi`、`~/.local/share/kurumi`、LaunchAgent には触らない。Docker の資源は名前と名札に Kurumi Home の id が入るので、本番と別の run を巻き込まない。run はいくつ並べてもよい。
