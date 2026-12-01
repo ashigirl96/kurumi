@@ -11,11 +11,12 @@ import { SqlClient } from 'effect/sql'
 
 import { agentRuntimeMigrations } from '../migrations.ts'
 import { Runtime } from '../runtime.ts'
-import { type ConversationId, sessions } from '../schema.ts'
+import { type ConversationId, memoryConsolidations, sessions } from '../schema.ts'
 import { makeSessionDirs } from '../session-setup.ts'
 import { AgentRuntimeDb, ensureParent } from '../store.ts'
 import { testDbLayer } from './db.ts'
 import {
+  type Harness,
   allTurns,
   disposeSandboxes,
   eventually,
@@ -313,6 +314,36 @@ describe('会話の表を入れる migration', () => {
   })
 })
 
+/** `name` の前までを当てて `before` で行を入れ、最後までを当てた DB で Runtime を起こして `body` を流す */
+const bootMigratedFrom = <A>(
+  h: Harness,
+  name: string,
+  before: Effect.Effect<void, unknown, SqlClient.SqlClient>,
+  body: Effect.Effect<A, unknown, Runtime | AgentRuntimeDb>,
+) => {
+  const earlier = migrationsWhere((n) => n < name)
+  const migratedDb = AgentRuntimeDb.layer.pipe(
+    Layer.provideMerge(
+      Layer.effectDiscard(
+        Effect.gen(function* () {
+          const db = yield* Drizzle.makeWithDefaults()
+          yield* migrate(db, { ...agentRuntimeMigrations, migrationsFolder: earlier })
+          yield* before
+          yield* migrate(db, agentRuntimeMigrations)
+          yield* (yield* SqlClient.SqlClient)`PRAGMA foreign_keys = ON`
+        }),
+      ),
+    ),
+    Layer.provideMerge(SqliteClient.layer({ filename: ':memory:' })),
+  )
+  return Effect.runPromise(
+    body.pipe(Effect.provide(Runtime.layer(h.config).pipe(Layer.provideMerge(migratedDb)))),
+  ).finally(() => {
+    rmSync(earlier, { recursive: true, force: true })
+    return disposeSandboxes()
+  })
+}
+
 describe('History から組み直す migration', () => {
   test('既存の送信の時刻は、そのターンの終わり（無ければ始まり）、ターンの無い送信は、同じ Session の直前の送信の時刻になる', async () => {
     const rows = await migratedFrom(
@@ -362,6 +393,43 @@ describe('Memory の統合の読み始めを History の位置に移す migratio
       '20261201170432',
     )
     expect(rows).toEqual([{ last_inbound_id: 1, last_outbound_id: 1 }])
+  })
+
+  test('更新の後の統合は、更新の前に統合した分の History を読み直さない', async () => {
+    const h = harness(() => say('整えました'), {
+      maintenance: { interval: '20 millis', nightHour: new Date().getHours() },
+    })
+    // 更新の前の統合は、今夜の始まりより前に済んでいる。
+    const base = Date.now() - 2 * 86_400_000
+    const at = (offset: number) => base + offset
+    await bootMigratedFrom(
+      h,
+      '20261201170432',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO conversations (id, channel, agent, room, thread_root, kind, style, access) VALUES (1, 'chat', 'test-agent', 'c1', '', 'dm', 'timeline', 'user')`
+        yield* sql`INSERT INTO sessions (id, conversation_id, status) VALUES ('s1', 1, 'ended')`
+        yield* sql`INSERT INTO inbound_messages (id, conversation_id, platform_message_id, sender, sender_name, mentioned, body, received_at) VALUES (1, 1, 'm1', 'U1', '利用者', 0, '統合済みの話', ${at(1000)}), (2, 1, 'm2', 'U1', '利用者', 0, '統合より後の話', ${at(3000)})`
+        yield* sql`INSERT INTO outbound_messages (id, session_id, kind, body, idempotency_key, state, created_at) VALUES (1, 's1', 'final', '統合済みの返事', 'k1', 'delivered', ${at(1500)}), (2, 's1', 'final', '統合より後の返事', 'k2', 'delivered', ${at(3500)})`
+        yield* sql`INSERT INTO memory_consolidations (agent, backup, outcome, conflicts, started_at, ended_at) VALUES ('test-agent', 'b1', 'merged', '[]', ${at(2000)}, ${at(2500)})`
+      }),
+      Effect.gen(function* () {
+        yield* Runtime
+        yield* eventually(
+          'consolidated',
+          Effect.map(
+            (yield* AgentRuntimeDb).select().from(memoryConsolidations),
+            (rows) => rows.length === 2,
+          ),
+        )
+      }),
+    )
+    const [, sources] = firstPrompt(h, 0).split('\n')
+    expect(
+      JSON.parse(sources!).flatMap((s: { messages: { text: string }[] }) =>
+        s.messages.map((m) => m.text),
+      ),
+    ).toEqual(['統合より後の話', '統合より後の返事'])
   })
 })
 
@@ -490,22 +558,10 @@ describe('分岐の手がかりを書き換える migration', () => {
     const h = harness(() => say('はい'))
     // 更新の前のホストが、親の会話の Session を作ったときに置いた場所
     await Effect.runPromise(makeSessionDirs(h.config.agents['test-agent']!, { id: 'awaiting' }))
-    const earlier = migrationsWhere((n) => n < branchHintsMigration)
-    const migratedDb = AgentRuntimeDb.layer.pipe(
-      Layer.provideMerge(
-        Layer.effectDiscard(
-          Effect.gen(function* () {
-            const db = yield* Drizzle.makeWithDefaults()
-            yield* migrate(db, { ...agentRuntimeMigrations, migrationsFolder: earlier })
-            yield* oldBranchHints
-            yield* migrate(db, agentRuntimeMigrations)
-            yield* (yield* SqlClient.SqlClient)`PRAGMA foreign_keys = ON`
-          }),
-        ),
-      ),
-      Layer.provideMerge(SqliteClient.layer({ filename: ':memory:' })),
-    )
-    const turns = await Effect.runPromise(
+    const turns = await bootMigratedFrom(
+      h,
+      branchHintsMigration,
+      oldBranchHints,
       Effect.gen(function* () {
         yield* Runtime
         yield* eventually(
@@ -514,11 +570,8 @@ describe('分岐の手がかりを書き換える migration', () => {
         )
         yield* Effect.sleep('300 millis')
         return yield* allTurns
-      }).pipe(Effect.provide(Runtime.layer(h.config).pipe(Layer.provideMerge(migratedDb)))),
-    ).finally(() => {
-      rmSync(earlier, { recursive: true, force: true })
-      return disposeSandboxes()
-    })
+      }),
+    )
     expect(turns.filter((t) => t.id > 2).map((t) => [t.sessionId, t.state])).toEqual([
       ['awaiting', 'completed'],
     ])
