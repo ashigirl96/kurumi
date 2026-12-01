@@ -49,6 +49,18 @@ const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[])
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' })
 
+/** 親の会話から分岐した Session が、最初のターンで fork するための手がかり */
+export type ForkSpec = {
+  readonly parentSessionId: string
+  readonly parentClaudeSessionId: string
+  /** 分岐点の uuid。親の会話記録でこの行までを子に写す */
+  readonly atUuid: string
+  /** 分岐点のターンが終わった時刻（ms）。組み直しの History はここまでで切る */
+  readonly until: number
+  /** 根の発言のターンがまだ動いていたときだけ。最初の入力に添える */
+  readonly rootBody?: string
+}
+
 export const turns = sqliteTable(
   'turns',
   {
@@ -191,6 +203,7 @@ export const sessions = sqliteTable(
       .references(() => conversations.id),
     claudeSessionId: text('claude_session_id'),
     afterReset: integer('after_reset').notNull().default(0),
+    fork: text({ mode: 'json' }).$type<ForkSpec>(),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [

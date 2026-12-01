@@ -14,7 +14,12 @@ import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from 
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
+import {
+  type ConversationId,
+  type ConversationStyle,
+  type ForkSpec,
+  conversationKinds,
+} from './schema.ts'
 import {
   type Access,
   AgentRuntimeDb,
@@ -25,6 +30,7 @@ import {
   defaultStyle,
   ensureParent,
   ensureThread,
+  findForkSpec,
   findLastTurnEnd,
   findParent,
   findSession,
@@ -181,8 +187,14 @@ const isAllowed = (access: Access | undefined, fromUser: boolean) =>
 
 type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
 
-const newSessionRow = (conversationId: ConversationId) =>
-  ({ id: crypto.randomUUID(), conversationId, status: 'active' }) as const
+// 子の CLI の会話の id は先に決め、fork が済んだかを、その id の会話記録の中身で判定できるようにする。
+const newSessionRow = (conversationId: ConversationId, fork?: ForkSpec) =>
+  ({
+    id: crypto.randomUUID(),
+    conversationId,
+    status: 'active',
+    ...(fork === undefined ? {} : { fork, claudeSessionId: crypto.randomUUID() }),
+  }) as const
 
 /** `threads` 型の本流でメンションされたら、その発言を根とするスレッドで答える */
 const threadRootOf = (message: InboundInput, style: ConversationStyle) =>
@@ -306,7 +318,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         if (!agent) return yield* Effect.die(new Error(`no agent named ${conversation.agent}`))
         let session: SessionRow | undefined = yield* findSession(conversation.id)
         if (!session) {
-          yield* insertSession(newSessionRow(conversation.id))
+          yield* insertSession(newSessionRow(conversation.id, yield* findForkSpec(conversation)))
           session = yield* findSession(conversation.id)
         }
         const found = session!

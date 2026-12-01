@@ -202,7 +202,8 @@ describe('DM のスレッド', () => {
         expect(new Set(sessions.map((s) => s.id)).size).toBe(2)
         expect(sessions.every((s) => s.claudeSessionId !== null)).toBe(true)
         expect(sessions[0]!.claudeSessionId).not.toBe(sessions[1]!.claudeSessionId)
-        expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, true, true])
+        // スレッドの最初のターンは、本流の 1 つ目のターンの終わりから fork する。
+        expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true, true, true])
       }),
     )
     expect(h.delivered.map((m) => [m.room, m.threadRoot])).toEqual([

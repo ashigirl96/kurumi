@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { open, readdir, realpath } from 'node:fs/promises'
+import { mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const maxTranscriptBytes = 64 * 1024 * 1024
@@ -42,7 +42,7 @@ const openWithoutLinks = async (root: string, parts: readonly string[], flags: n
 }
 
 // 会話記録はコンテナの中でエージェントが書けるので、リンクも FIFO もたどらず、大きさも抑える。
-const uuidsInTranscript = async (configDir: string, parts: readonly string[]) => {
+const readTranscript = async (configDir: string, parts: readonly string[]) => {
   const handle = await openWithoutLinks(configDir, parts, O_RDONLY | O_NONBLOCK).catch(
     (error: NodeJS.ErrnoException) =>
       error.code === 'ENOENT' ? 'missing' : error.code === 'ENOTDIR' ? 'notDir' : 'refused',
@@ -53,7 +53,7 @@ const uuidsInTranscript = async (configDir: string, parts: readonly string[]) =>
     if (!stat.isFile() || stat.size > maxTranscriptBytes) return 'refused'
     const buffer = Buffer.alloc(stat.size)
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-    return uuidsIn(buffer.subarray(0, bytesRead).toString('utf8'))
+    return { text: buffer.subarray(0, bytesRead).toString('utf8') }
   } catch {
     return 'refused'
   } finally {
@@ -72,12 +72,43 @@ export const transcriptHolds = async (
   if (dirs === undefined) return 'broken'
   let absent: 'missing' | 'broken' = 'missing'
   for (const dir of dirs) {
-    const found = await uuidsInTranscript(configDir, ['projects', dir, `${claudeSessionId}.jsonl`])
+    const found = await readTranscript(configDir, ['projects', dir, `${claudeSessionId}.jsonl`])
     if (found === 'missing') continue
     // Linux の O_NOFOLLOW はリンクのディレクトリにも ENOTDIR を返すので、無いとは数えない。
     if (found === 'notDir') absent = 'broken'
     else if (found === 'refused') return 'broken'
-    else return required.every((uuid) => found.has(uuid)) ? 'holds' : 'broken'
+    else {
+      const uuids = uuidsIn(found.text)
+      return required.every((uuid) => uuids.has(uuid)) ? 'holds' : 'broken'
+    }
   }
   return absent
+}
+
+const cutAt = (text: string, uuid: string) => {
+  const lines = text.split('\n')
+  const index = lines.findIndex((line) => uuidsIn(line).has(uuid))
+  return index < 0 ? undefined : `${lines.slice(0, index + 1).join('\n')}\n`
+}
+
+/** 親の会話記録を、分岐点の行までで切って子の置き場所に写す。親は読むだけで変えない。分岐点が無い・読めないときは false */
+export const copyTranscriptUpTo = async (
+  fromConfigDir: string,
+  claudeSessionId: string,
+  uuid: string,
+  toConfigDir: string,
+) => {
+  const dirs = await readdir(join(fromConfigDir, 'projects')).catch(() => [])
+  for (const dir of dirs) {
+    const found = await readTranscript(fromConfigDir, ['projects', dir, `${claudeSessionId}.jsonl`])
+    if (typeof found === 'string') continue
+    const cut = cutAt(found.text, uuid)
+    if (cut === undefined) return false
+    await mkdir(join(toConfigDir, 'projects', dir), { recursive: true })
+    await writeFile(join(toConfigDir, 'projects', dir, `${claudeSessionId}.jsonl`), cut, {
+      flag: 'wx',
+    })
+    return true
+  }
+  return false
 }

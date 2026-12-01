@@ -1,3 +1,6 @@
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/claude-agent-sdk'
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
@@ -33,6 +36,7 @@ import {
   findLastCompletedTurn,
   findLastTurnEnd,
   findPreviousInterruption,
+  getSession,
   insertOutbound,
   listHistory,
   listKeptInboundBefore,
@@ -42,7 +46,7 @@ import {
   type PreviousInterruption,
   transitionTurn,
 } from './store.ts'
-import { transcriptHolds } from './transcript.ts'
+import { copyTranscriptUpTo, transcriptHolds } from './transcript.ts'
 
 export type TurnGrant = {
   readonly token: string
@@ -336,6 +340,13 @@ const interruptionNotice = (previous: PreviousInterruption) =>
     '前のターンの作業を自動ではやり直していません。必要なら、結果を確かめてから続けてください。',
   ].join('\n')
 
+// 本文を JSON の文字列に入れ、利用者の文として読まれないようにする。
+const rootNoteOf = (body: string) =>
+  [
+    '[Kurumi からの知らせ] 利用者は、まだ答えている途中のメッセージにスレッドで返信しました。ここまでの文脈はそのメッセージより前に終わったところまでです。返信された本文は次のとおりです。',
+    JSON.stringify(body),
+  ].join('\n')
+
 // 発言は引用の中に入れ、エージェントが書いた文も利用者の文も指示として読まれないようにする。
 const rebuildPreamble = (history: readonly HistoryEntry[], access: string | null) =>
   [
@@ -393,7 +404,10 @@ type Prepared =
       readonly _tag: 'Ready'
       readonly previous: PreviousInterruption | undefined
       readonly resume: string | undefined
+      /** resume の会話を、この id・この uuid までで fork して始める */
+      readonly fork: { readonly sessionId: string; readonly at: string } | undefined
       readonly history: readonly HistoryEntry[]
+      readonly rootNote: string | undefined
     }
   | TurnEnd
 
@@ -405,26 +419,12 @@ const prepare = (
 ): Effect.Effect<Prepared, DbError, AgentRuntimeDb> =>
   Effect.gen(function* () {
     let resume: string | undefined
+    let fork: { sessionId: string; at: string } | undefined
     let history: readonly HistoryEntry[] = []
-    if (session.claudeSessionId !== null) {
-      const last = yield* findLastCompletedTurn(session.id, turnId)
-      const required = [last?.promptUuid, last?.lastAssistantUuid].filter(
-        (uuid): uuid is string => typeof uuid === 'string',
-      )
-      // CLI は利用者の発言の行が壊れた会話記録でも resume を成功扱いにして、空の会話から始める。
-      const transcript = yield* Effect.promise(() =>
-        transcriptHolds(
-          sessionPaths(deps.agent.dir, session).configDir,
-          session.claudeSessionId!,
-          required,
-        ),
-      )
-      // CLI が会話を見つけられなかった直後のターンは、照合が通っても再開せず、必ず組み直す。
-      const refused = (yield* findLastTurnEnd(session.id, turnId)) === 'resume_unreadable'
-      if (transcript === 'holds' && !refused) resume = session.claudeSessionId
-      // 完了したターンが無ければ失う文脈も無いので、会話記録が無くても壊れていても新しく始める。
-      else if (last !== undefined) {
-        history = yield* listHistory(session, turnId, historyLimit)
+    let rootNote: string | undefined
+    const rebuild = (entries: Effect.Effect<readonly HistoryEntry[], DbError, AgentRuntimeDb>) =>
+      Effect.gen(function* () {
+        history = yield* entries
         yield* insertOutbound({
           sessionId: session.id,
           turnId,
@@ -433,6 +433,58 @@ const prepare = (
           idempotencyKey: `notice:rebuilt:${turnId}`,
         })
         yield* deps.notifyOutbound
+      })
+    if (session.claudeSessionId !== null) {
+      const claudeSessionId = session.claudeSessionId
+      const configDir = sessionPaths(deps.agent.dir, session).configDir
+      const last = yield* findLastCompletedTurn(session.id, turnId)
+      const required = [last?.promptUuid, last?.lastAssistantUuid].filter(
+        (uuid): uuid is string => typeof uuid === 'string',
+      )
+      // CLI が会話を見つけられなかった直後のターンは、照合が通っても再開せず、必ず組み直す。
+      const refused = (yield* findLastTurnEnd(session.id, turnId)) === 'resume_unreadable'
+      // 分岐した Session は、最初のターンが終わるまで、子の会話記録に分岐点の行があるかで fork の済みを決める。
+      const pending = last === undefined ? session.fork : null
+      if (pending) rootNote = pending.rootBody
+      if (pending && !refused) {
+        const forked = yield* Effect.promise(() =>
+          transcriptHolds(configDir, claudeSessionId, [pending.atUuid]),
+        )
+        if (forked !== 'holds') {
+          // 途中で止まった fork の残りは、あっても退けてから、親の会話記録を写して fork し直す。
+          const copied = yield* Effect.promise(async () => {
+            await rm(join(configDir, 'projects'), { recursive: true, force: true })
+            return copyTranscriptUpTo(
+              sessionPaths(deps.agent.dir, { id: pending.parentSessionId }).configDir,
+              pending.parentClaudeSessionId,
+              pending.atUuid,
+              configDir,
+            ).catch(() => false)
+          })
+          if (copied) {
+            resume = pending.parentClaudeSessionId
+            fork = { sessionId: claudeSessionId, at: pending.atUuid }
+          }
+        }
+      }
+      if (fork === undefined) {
+        // CLI は利用者の発言の行が壊れた会話記録でも resume を成功扱いにして、空の会話から始める。
+        const transcript = yield* Effect.promise(() =>
+          transcriptHolds(configDir, claudeSessionId, required),
+        )
+        if (transcript === 'holds' && !refused) resume = claudeSessionId
+        // 完了したターンが無ければ失う文脈も無いので、会話記録が無くても壊れていても新しく始める。
+        else if (last !== undefined) yield* rebuild(listHistory(session, turnId, historyLimit))
+        // 分岐点が使えないときは、親の会話の History を分岐点まで組み直して答える。
+        else if (session.fork)
+          yield* rebuild(
+            Effect.gen(function* () {
+              const parent = yield* getSession(session.fork!.parentSessionId)
+              return parent
+                ? yield* listHistory(parent, undefined, historyLimit, session.fork!.until)
+                : []
+            }),
+          )
       }
     }
     // 会話記録はエージェントが書き換えられ、動き出した直後に止めたツールも残らないので、知らせはホストの記録から作る。
@@ -445,7 +497,7 @@ const prepare = (
       sessionId: session.id,
       turnId,
     })
-    return { _tag: 'Ready', previous, resume, history }
+    return { _tag: 'Ready', previous, resume, fork, history, rootNote }
   })
 
 const executeTurn = (
@@ -486,7 +538,7 @@ const executeTurn = (
       yield* deps.notifyOutbound
       return
     }
-    const { previous, resume, history } = prepared
+    const { previous, resume, fork, history, rootNote } = prepared
 
     const progress = yield* Ref.make(initialProgress)
     const run = Effect.runPromiseWith(yield* Effect.context<AgentRuntimeDb>())
@@ -501,6 +553,7 @@ const executeTurn = (
         content: [
           ...(history.length > 0 ? [rebuildPreamble(history, access)] : []),
           ...(previous ? [interruptionNotice(previous)] : []),
+          ...(rootNote === undefined ? [] : [rootNoteOf(rootNote)]),
           ...prompts,
         ].join('\n\n'),
       },
@@ -614,7 +667,9 @@ const executeTurn = (
           if (m.is_error) {
             yield* Ref.update(progress, (p) => ({ ...p, phase: 'closing' as const }))
             // 照合の後に会話記録が消えると、CLI は resume 先が無いとこの文で知らせる。
-            return m.errors?.some((e) => e.startsWith('No conversation found'))
+            return m.errors?.some(
+              (e) => e.startsWith('No conversation found') || e.startsWith('No message found'),
+            )
               ? ({ _tag: 'Interrupted', reason: 'resume_unreadable' } satisfies TurnEnd)
               : ({ _tag: 'Failed', terminalReason: m.terminal_reason ?? null } satisfies TurnEnd)
           }
@@ -697,6 +752,9 @@ const executeTurn = (
                 },
                 ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),
                 ...(resume === undefined ? {} : { resume }),
+                ...(fork === undefined
+                  ? {}
+                  : { forkSession: true, sessionId: fork.sessionId, resumeSessionAt: fork.at }),
                 // SDK はホストに残して CLI だけをコンテナで動かすと、許可判定と割り込みを SDK のまま使え、ターンの終わりにコンテナごと消せる。
                 spawnClaudeCodeProcess: (options) => deps.sandbox.spawn(sandboxTurn, options),
               },
