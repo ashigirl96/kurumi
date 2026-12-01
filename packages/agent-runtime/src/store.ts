@@ -115,7 +115,7 @@ export const findThread = (key: ParentKey, threadRoot: string) =>
 export const defaultStyle = (kind: ConversationRow['kind']) =>
   kind === 'dm' ? 'timeline' : 'threads'
 
-/** 部屋の名前は受信のたびに引き直されるので、既にある行でも更新する */
+/** 部屋の名前は、Host が動く間は覚えた値が、再起動の後は引き直した値が渡るので、既にある行でも更新する */
 export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | 'name'>) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb

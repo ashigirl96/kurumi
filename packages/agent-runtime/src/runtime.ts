@@ -408,7 +408,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           return command === 'stop' ? yield* stop(parent) : yield* newSession(parent)
         }
         const root = threadRootOf(message, style)
-        // 加わる前の発言は、threads 型のスレッドに初めて加わるときだけ読む。DM と timeline 型のスレッドの根は、本流の会話履歴にある。
+        // 加わる前の発言は、threads 型のスレッドに初めて加わるときだけ読む。DM と timeline 型は、本流を会話履歴に残している前提で読まないので、型や利用許可を後から変えた部屋では、スレッドの根が履歴に無いことがある。
         const earlier =
           message.threadRoot !== undefined && existingThread === undefined && style === 'threads'
             ? yield* message.earlierInThread ?? Effect.succeed([])
