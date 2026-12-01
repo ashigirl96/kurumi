@@ -197,6 +197,9 @@ export const memoryConsolidations = sqliteTable(
     outcome: text({ enum: consolidationOutcomes }).notNull(),
     // 統合が重なったファイルの、Memory の中での相対パス（JSON の配列）
     conflicts: text().notNull(),
+    // 統合に渡した最後の受信と送信の id。次の統合は、最後に合わせ終えた統合のこの位置の続きから読む。
+    lastInboundId: integer('last_inbound_id').notNull().default(0),
+    lastOutboundId: integer('last_outbound_id').notNull().default(0),
     startedAt: timestamp('started_at').notNull(),
     endedAt: timestamp('ended_at').notNull(),
   },
