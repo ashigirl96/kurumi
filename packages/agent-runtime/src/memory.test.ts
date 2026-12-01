@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
+import { eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
@@ -33,6 +34,7 @@ import {
   type Harness,
   harness,
   inbound,
+  resetConversation,
   run,
   say,
   turnsEnded,
@@ -42,7 +44,10 @@ afterEach(disposeSandboxes)
 
 const consolidations = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
-  return yield* db.select().from(memoryConsolidations)
+  return yield* db
+    .select()
+    .from(memoryConsolidations)
+    .where(eq(memoryConsolidations.agent, 'test-agent'))
 })
 
 const write = (file: string, content: string): Step => ({
@@ -213,6 +218,130 @@ describe('Memory の統合', () => {
     ])
   })
 
+  test('上限を超えた分は渡さず、次の統合が続きから漏れなく読む', async () => {
+    const night = nights()
+    const h = harness((n) => say(`答え${n}`), {
+      maintenance: { ...night.maintenance, consolidationLimit: 3 },
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* night.seed
+        for (const [i, body] of ['一つ目', '二つ目', '三つ目'].entries()) {
+          yield* runtime.receive(inbound(body))
+          yield* eventually(body, turnsEnded(i + 1))
+        }
+        yield* eventually(
+          'delivered',
+          Effect.sync(() => h.delivered.length === 3),
+        )
+        night.nextNight()
+        yield* eventually('first night', consolidated(1))
+        night.nextNight()
+        yield* eventually('second night', consolidated(2))
+      }),
+    )
+    expect(consolidationInputs(h)).toEqual([
+      [
+        [
+          '利用者',
+          [
+            ['user', '一つ目'],
+            ['agent', '答え0'],
+            ['user', '二つ目'],
+          ],
+        ],
+      ],
+      [
+        [
+          '利用者',
+          [
+            ['agent', '答え1'],
+            ['user', '三つ目'],
+            ['agent', '答え2'],
+          ],
+        ],
+      ],
+    ])
+  })
+
+  test('統合が失敗したときは、次の統合が同じ範囲をもう一度読む', async () => {
+    const night = nights()
+    const crash: Script = { first: { steps: [{ kind: 'crash', code: 1 }] } }
+    const h = harness((n) => [say('答え'), crash][n] ?? say('整えました'), {
+      maintenance: night.maintenance,
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* night.seed
+        yield* runtime.receive(inbound('覚えておいて'))
+        yield* eventually('answered', turnsEnded(1))
+        yield* eventually(
+          'delivered',
+          Effect.sync(() => h.delivered.length === 1),
+        )
+        night.nextNight()
+        yield* eventually('failed night', consolidated(1))
+        expect((yield* consolidations).at(-1)!.outcome).toBe('failed')
+        night.nextNight()
+        yield* eventually('next night', consolidated(2))
+      }),
+    )
+    const once = [
+      [
+        '利用者',
+        [
+          ['user', '覚えておいて'],
+          ['agent', '答え'],
+        ],
+      ],
+    ]
+    expect(consolidationInputs(h)).toEqual([once, once])
+  })
+
+  test('Reset より前でも、前回の統合より後の発言は渡る', async () => {
+    const night = nights()
+    const h = harness(() => say('答え'), { maintenance: night.maintenance })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* night.seed
+        yield* runtime.receive(inbound('やり直す前'))
+        yield* eventually('before reset', turnsEnded(1))
+        yield* eventually(
+          'delivered',
+          Effect.sync(() => h.delivered.length === 1),
+        )
+        yield* resetConversation()
+        yield* runtime.receive(inbound('やり直した後'))
+        yield* eventually('after reset', turnsEnded(2))
+        yield* eventually(
+          'delivered again',
+          Effect.sync(() => h.delivered.filter((m) => m.body === '答え').length === 2),
+        )
+        night.nextNight()
+        yield* eventually('consolidated', consolidated(1))
+      }),
+    )
+    expect(consolidationInputs(h)).toEqual([
+      [
+        [
+          '利用者',
+          [
+            ['user', 'やり直す前'],
+            ['agent', '答え'],
+            ['user', 'やり直した後'],
+            ['agent', '答え'],
+          ],
+        ],
+      ],
+    ])
+  })
+
   test('統合の間に通常のターンが書いた記憶が残り、統合だけが変えた分は入り、重なった分は通常のターンの側が残る', async () => {
     const night = nights()
     const consolidation: Script = {
@@ -264,8 +393,26 @@ describe('Memory の統合', () => {
         yield* Effect.sleep('300 millis')
         // 同じ夜には、もう整理しない。
         expect(yield* consolidations).toHaveLength(2)
+        // 重なった統合は読み始めを進めないので、次の夜は同じ範囲の頭から読む。
+        yield* eventually(
+          'delivered',
+          Effect.sync(() => h.delivered.length === 2),
+        )
+        night.nextNight()
+        yield* eventually('next night', consolidated(2))
       }),
     )
+    expect(consolidationInputs(h)[1]).toEqual([
+      [
+        '利用者',
+        [
+          ['user', '話し始める'],
+          ['agent', '答え'],
+          ['user', 'もう一つ'],
+          ['agent', '覚えました'],
+        ],
+      ],
+    ])
     expect(read(h.agentDir, 'a.md')).toBe('one\n2\nthree\n')
     expect(read(h.agentDir, 'b.md')).toBe('z\n')
     expect(read(h.agentDir, 'day.md')).toBe('日中に覚えた\n')
