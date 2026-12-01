@@ -11,7 +11,7 @@ import { type CommandId, type CommandSpec, commands, credentialKinds } from './c
 import { completeIn } from './complete.ts'
 import { zshScript } from './completion.ts'
 import { type Keychain, bunKeychain } from './credentials/keychain.ts'
-import { type CredentialKind, readLedger } from './credentials/ledger.ts'
+import { type CredentialKind, locked, readLedger } from './credentials/ledger.ts'
 import {
   addCredential,
   listCredentials,
@@ -223,32 +223,35 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     existingInstance(home.path, instance)
     const agent = options.agent ?? defaultAgent
     if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
-    const modelId =
-      options['model-credential'] && assigned(home.path, options['model-credential'], 'model')
-    const githubId =
-      options['github-credential'] && assigned(home.path, options['github-credential'], 'github')
-    const slackApp = options['slack-credential']
-    const slackId = slackApp && assigned(home.path, slackApp, 'slack')
-    const owner = (await readInstance(home.path, instance)).assignments.find(
-      (a) => a.purpose === 'slack' && a.credentialId === slackId && a.agent !== agent,
-    )
-    if (owner) throw new UserError(`${slackApp} is already the Slack app of agent ${owner.agent}`)
-    ensureAgentDir(home.path, instance, agent)
-    await withInstanceDb(
-      home.path,
-      instance,
-      Effect.gen(function* () {
-        yield* ensureAgent(agent)
-        yield* updateAgent(agent, {
-          ...(options.model !== undefined && { model: options.model }),
-          ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
-          ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
-        })
-        if (modelId) yield* assignCredential(agent, 'model', modelId)
-        if (githubId) yield* assignCredential(agent, 'github', githubId)
-        if (slackId) yield* assignCredential(agent, 'slack', slackId)
-      }),
-    )
+    // credential remove は台帳のロックの中で割り当てを確かめるので、台帳を読んでから割り当てを書くまで同じロックを持つ。
+    await locked(home.path, async () => {
+      const modelId =
+        options['model-credential'] && assigned(home.path, options['model-credential'], 'model')
+      const githubId =
+        options['github-credential'] && assigned(home.path, options['github-credential'], 'github')
+      const slackApp = options['slack-credential']
+      const slackId = slackApp && assigned(home.path, slackApp, 'slack')
+      const owner = (await readInstance(home.path, instance)).assignments.find(
+        (a) => a.purpose === 'slack' && a.credentialId === slackId && a.agent !== agent,
+      )
+      if (owner) throw new UserError(`${slackApp} is already the Slack app of agent ${owner.agent}`)
+      ensureAgentDir(home.path, instance, agent)
+      await withInstanceDb(
+        home.path,
+        instance,
+        Effect.gen(function* () {
+          yield* ensureAgent(agent)
+          yield* updateAgent(agent, {
+            ...(options.model !== undefined && { model: options.model }),
+            ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
+            ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
+          })
+          if (modelId) yield* assignCredential(agent, 'model', modelId)
+          if (githubId) yield* assignCredential(agent, 'github', githubId)
+          if (slackId) yield* assignCredential(agent, 'slack', slackId)
+        }),
+      )
+    })
     deps.out(`updated agent ${agent} of ${instance}`)
   },
   'access set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
