@@ -32,7 +32,7 @@ import {
   type ForkSpec,
   type InboundMessageId,
   type MaintenanceReason,
-  TurnId,
+  type TurnId,
   type TurnState,
   accessLevels,
   controlRequests,
@@ -179,7 +179,42 @@ export const conversationFacts = (conversation: ConversationRow) =>
 export const optionalThreadRoot = (threadRoot: string) =>
   threadRoot === '' ? undefined : threadRoot
 
+type Transaction = Parameters<
+  Parameters<Effect.Success<typeof AgentRuntimeDb>['transaction']>[0]
+>[0]
+
 /** スレッドの会話は、根の発言ごとに 1 つで、親の会話の部屋と名前を引き継ぐ。作られたときから加わっている。 */
+const upsertThread = (
+  tx: Transaction,
+  parent: ConversationRow,
+  threadRoot: string,
+  createdBy: ThreadOrigin,
+) =>
+  tx
+    .insert(conversations)
+    .values({
+      channel: parent.channel,
+      agent: parent.agent,
+      room: parent.room,
+      threadRoot,
+      parentId: parent.id,
+      kind: parent.kind,
+      name: parent.name,
+      joined: true,
+      createdBy,
+    })
+    .onConflictDoUpdate({
+      target: [
+        conversations.channel,
+        conversations.agent,
+        conversations.room,
+        conversations.threadRoot,
+      ],
+      set: { name: parent.name },
+    })
+    .returning()
+    .pipe(Effect.map(([row]) => row!))
+
 export const ensureThread = (
   parent: ConversationRow,
   threadRoot: string,
@@ -191,35 +226,13 @@ export const ensureThread = (
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        const [row] = yield* tx
-          .insert(conversations)
-          .values({
-            channel: parent.channel,
-            agent: parent.agent,
-            room: parent.room,
-            threadRoot,
-            parentId: parent.id,
-            kind: parent.kind,
-            name: parent.name,
-            joined: true,
-            createdBy,
-          })
-          .onConflictDoUpdate({
-            target: [
-              conversations.channel,
-              conversations.agent,
-              conversations.room,
-              conversations.threadRoot,
-            ],
-            set: { name: parent.name },
-          })
-          .returning()
+        const row = yield* upsertThread(tx, parent, threadRoot, createdBy)
         if (earlier.length > 0)
           yield* tx
             .insert(inboundMessages)
-            .values(earlier.map((m) => ({ ...m, conversationId: row!.id, wakes: false })))
+            .values(earlier.map((m) => ({ ...m, conversationId: row.id, wakes: false })))
             .onConflictDoNothing()
-        return row!
+        return row
       }),
     )
   })
@@ -390,13 +403,37 @@ export const addControlRequest = (request: NewControlRequest) =>
     return row!
   })
 
+type ControlRow = typeof controlRequests.$inferSelect
+
+export type ControlRequest =
+  | (Omit<ControlRow, 'kind'> & { readonly kind: 'stop' })
+  | (Omit<ControlRow, 'kind' | 'conversationId' | 'sessionId'> & {
+      readonly kind: 'reset'
+      readonly conversationId: ConversationId
+      readonly sessionId: string
+    })
+
+const toControlRequest = ({
+  kind,
+  conversationId,
+  sessionId,
+  ...row
+}: ControlRow): ControlRequest => {
+  if (kind === 'stop') return { ...row, kind, conversationId, sessionId }
+  // 表の CHECK が、やり直しの行に会話と Session を持たせている。
+  if (conversationId === null || sessionId === null)
+    throw new Error(`reset request ${row.id} has no session`)
+  return { ...row, kind, conversationId, sessionId }
+}
+
 export const listPendingControlRequests = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
-  return yield* db
+  const rows = yield* db
     .select()
     .from(controlRequests)
     .where(isNull(controlRequests.handledAt))
     .orderBy(asc(controlRequests.id))
+  return rows.map(toControlRequest)
 })
 
 export const markControlHandled = (id: number) =>
@@ -406,13 +443,6 @@ export const markControlHandled = (id: number) =>
       .update(controlRequests)
       .set({ handledAt: new Date() })
       .where(eq(controlRequests.id, id))
-  })
-
-export const getControlRequest = (id: number) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    const [row] = yield* db.select().from(controlRequests).where(eq(controlRequests.id, id))
-    return row
   })
 
 export const interruptDisallowedInbound = Effect.gen(function* () {
@@ -653,7 +683,7 @@ export const findLastTurnEnd = (sessionId: string, beforeTurnId?: TurnId) =>
   })
 
 /** `beforeTurnId` の前で completed になった最新のターン。中断されたターンは、CLI が入力を読む前に止まったことがあり、会話記録に残っているとは限らない。 */
-export const findLastCompletedTurn = (sessionId: string, beforeTurnId: TurnId) =>
+export const findLastCompletedTurn = (sessionId: string, beforeTurnId?: TurnId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const [row] = yield* db
@@ -666,7 +696,7 @@ export const findLastCompletedTurn = (sessionId: string, beforeTurnId: TurnId) =
       .where(
         and(
           eq(turns.sessionId, sessionId),
-          lt(turns.id, beforeTurnId),
+          beforeTurnId === undefined ? undefined : lt(turns.id, beforeTurnId),
           eq(turns.state, 'completed'),
         ),
       )
@@ -732,11 +762,7 @@ export const findForkSpec = (thread: ConversationRow) =>
     const owner = rootTurn ? yield* getSession(rootTurn.sessionId) : yield* findSession(parent.id)
     if (!owner || owner.afterReset !== parent.resets) return undefined
     const done = rootTurn?.state === 'completed' ? rootTurn : undefined
-    const point = forkPointOf(
-      owner,
-      done ??
-        (yield* findLastCompletedTurn(owner.id, rootTurn?.id ?? TurnId(Number.MAX_SAFE_INTEGER))),
-    )
+    const point = forkPointOf(owner, done ?? (yield* findLastCompletedTurn(owner.id, rootTurn?.id)))
     if (done) return point
     return { ...point, rootBody: root.body } satisfies ForkSpec
   })
@@ -1010,47 +1036,30 @@ export const closeTurn = (closing: TurnClosing) =>
                 .from(conversations)
                 .where(eq(conversations.id, parentSession.conversationId))
             : []
+          const point =
+            parentSession &&
+            forkPointOf(parentSession, {
+              lastAssistantUuid: closing.lastAssistantUuid,
+              endedAt: now,
+            })
           // スレッドの中ではさらにスレッドを作れない。
-          if (parentSession?.claudeSessionId && parent && parent.parentId === null) {
-            const [thread] = yield* tx
-              .insert(conversations)
-              .values({
-                channel: parent.channel,
-                agent: parent.agent,
-                room: parent.room,
-                threadRoot: closing.branch.rootPlatformMessageId,
-                parentId: parent.id,
-                kind: parent.kind,
-                name: parent.name,
-                joined: true,
-                createdBy: 'agent',
-              })
-              .onConflictDoUpdate({
-                target: [
-                  conversations.channel,
-                  conversations.agent,
-                  conversations.room,
-                  conversations.threadRoot,
-                ],
-                set: { name: parent.name },
-              })
-              .returning()
+          if (point && parent && parent.parentId === null) {
+            const thread = yield* upsertThread(
+              tx,
+              parent,
+              closing.branch.rootPlatformMessageId,
+              'agent',
+            )
             // 利用者が先にスレッドで返信して Session ができていれば、その Session を続ける。
             yield* tx
               .insert(sessions)
               .values({
                 id: crypto.randomUUID(),
-                conversationId: thread!.id,
+                conversationId: thread.id,
                 claudeSessionId: crypto.randomUUID(),
                 status: 'active',
-                afterReset: resetsOf(thread!.id),
-                fork: {
-                  parentSessionId: parentSession.id,
-                  parentClaudeSessionId: parentSession.claudeSessionId,
-                  atUuid: closing.lastAssistantUuid,
-                  until: now.getTime(),
-                  handoff: closing.branch.handoff,
-                },
+                afterReset: resetsOf(thread.id),
+                fork: { ...point, handoff: closing.branch.handoff },
               })
               .onConflictDoNothing()
           }
@@ -1225,8 +1234,6 @@ export const listHistory = (
     return entries.toSorted((a, b) => a.at.getTime() - b.at.getTime()).slice(-limit)
   })
 
-export type ControlRequest = typeof controlRequests.$inferSelect
-
 export const createMaintenanceTurn = (sessionId: string, reason: MaintenanceReason) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -1373,17 +1380,7 @@ export const maintenanceState = (conversation: ConversationRow) =>
 
 /** 今の Session の、これまでに終わった最後のターンから fork する手がかり。分岐点が無ければ undefined */
 export const findMaintenanceFork = (session: SessionRow) =>
-  Effect.gen(function* () {
-    if (session.claudeSessionId === null) return undefined
-    const point = yield* findLastCompletedTurn(session.id, TurnId(Number.MAX_SAFE_INTEGER))
-    if (!point?.lastAssistantUuid || !point.endedAt) return undefined
-    return {
-      parentSessionId: session.id,
-      parentClaudeSessionId: session.claudeSessionId,
-      atUuid: point.lastAssistantUuid,
-      until: point.endedAt.getTime(),
-    } satisfies ForkSpec
-  })
+  Effect.map(findLastCompletedTurn(session.id), (turn) => forkPointOf(session, turn))
 
 export const insertConsolidation = (row: typeof memoryConsolidations.$inferInsert) =>
   Effect.gen(function* () {
@@ -1461,12 +1458,12 @@ export const pendingThreadDigests = (session: SessionRow, limit: number) =>
       .orderBy(asc(digests.version))
     const latest = new Map<ConversationId, (typeof rows)[number]>()
     for (const row of rows) latest.set(row.conversationId, row)
-    const pending = [...latest.values()]
+    const undelivered = [...latest.values()]
       .filter((row) => row.version > (row.delivered ?? 0))
       .toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
     return {
-      entries: pending.slice(0, limit),
-      rest: Math.max(0, pending.length - limit),
+      entries: undelivered.slice(0, limit),
+      rest: Math.max(0, undelivered.length - limit),
     }
   })
 

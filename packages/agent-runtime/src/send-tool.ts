@@ -146,12 +146,20 @@ export type DigestInput = {
 const section = (title: string, items: readonly string[]) =>
   [`## ${title}`, ...(items.length === 0 ? ['なし'] : items.map((item) => `- ${item}`))].join('\n')
 
+const titles = { topics: '話題', decisions: '決定事項', open: '未決の事項' } as const
+
 export const digestBody = (digest: DigestInput) =>
   [
-    section('話題', digest.topics),
-    section('決定事項', digest.decisions),
-    section('未決の事項', digest.open),
+    section(titles.topics, digest.topics),
+    section(titles.decisions, digest.decisions),
+    section(titles.open, digest.open),
   ].join('\n\n')
+
+const firstItem = (body: string, title: string) => body.split(`## ${title}\n- `)[1]?.split('\n')[0]
+
+/** 目次に添える、`digestBody` の本文の決定事項の最初の項目。無ければ話題の最初の項目 */
+export const changedLine = (body: string) =>
+  firstItem(body, titles.decisions) ?? firstItem(body, titles.topics) ?? ''
 
 /** 整理のターンの道具。チャットに送る道具は渡さない */
 export const maintenanceServer = (turn: {

@@ -1,4 +1,7 @@
+import { posix } from 'node:path'
+
 import { Deferred, Duration, Effect } from 'effect'
+import { z } from 'zod'
 
 import type { ConversationId, TurnId } from './schema.ts'
 import { type AgentRuntimeDb, recordToolCall } from './store.ts'
@@ -128,3 +131,56 @@ export const makeGate = (deps: GateDeps, turn: GateTurn) => {
       return 'allow' as const
     })
 }
+
+const hasParentStep = (path: string) => path.split('/').includes('..')
+
+const MemoryPath = z.string().refine((path) => {
+  const normalized = posix.normalize(path)
+  return (
+    !hasParentStep(path) &&
+    (normalized === '/work/memory' || normalized.startsWith('/work/memory/'))
+  )
+})
+
+const RelativeGlob = z.string().refine((glob) => !glob.startsWith('/') && !hasParentStep(glob))
+
+const other = z.unknown().optional()
+
+// Memory の統合は、控えの写しの /work/memory だけを読み書きする。知らない欄は、確かめていないパスを道具に渡しうるので断る。パスの無い Glob と Grep は作業場所の全体を見るので、パスを必ず求める。
+const memoryToolInputs: Readonly<Record<string, z.ZodType>> = {
+  Read: z.strictObject({ file_path: MemoryPath, offset: other, limit: other, pages: other }),
+  Write: z.strictObject({ file_path: MemoryPath, content: other }),
+  Edit: z.strictObject({
+    file_path: MemoryPath,
+    old_string: other,
+    new_string: other,
+    replace_all: other,
+  }),
+  Glob: z.strictObject({ pattern: RelativeGlob, path: MemoryPath }),
+  Grep: z.strictObject({
+    pattern: other,
+    path: MemoryPath,
+    glob: RelativeGlob.optional(),
+    type: other,
+    output_mode: other,
+    '-i': other,
+    '-n': other,
+    '-A': other,
+    '-B': other,
+    '-C': other,
+    context: other,
+    head_limit: other,
+    offset: other,
+    multiline: other,
+  }),
+}
+
+export const consolidationPolicy: Policy = ({ toolName, input }) =>
+  Object.hasOwn(memoryToolInputs, toolName) && memoryToolInputs[toolName]!.safeParse(input).success
+    ? 'allow'
+    : 'deny'
+
+export const memoryTools = Object.keys(memoryToolInputs)
+
+export const maintenancePolicy: Policy = ({ toolName }) =>
+  toolName === 'mcp__kurumi__record_digest' ? 'allow' : 'deny'

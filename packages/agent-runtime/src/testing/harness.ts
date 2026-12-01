@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import type { SqlClient } from 'effect/sql'
 
@@ -16,6 +17,7 @@ import {
 } from '../runtime.ts'
 import type { TurnSandbox } from '../sandbox.ts'
 import {
+  controlRequests,
   conversations,
   inboundMessages,
   outboundMessages,
@@ -30,7 +32,6 @@ import {
   ensureParent,
   findSession,
   findThread,
-  getControlRequest,
   storeInbound,
 } from '../store.ts'
 import { testDbLayer } from './db.ts'
@@ -155,6 +156,13 @@ export const eventually = (what: string, check: Effect.Effect<boolean, unknown, 
     yield* Effect.die(new Error(`timed out: ${what}`))
   })
 
+const handled = (id: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db.select().from(controlRequests).where(eq(controlRequests.id, id))
+    return row?.handledAt != null
+  })
+
 const requestOn = (kind: 'stop' | 'reset', overrides: Partial<InboundInput>) =>
   Effect.gen(function* () {
     const key = inbound('', overrides)
@@ -170,10 +178,7 @@ const requestOn = (kind: 'stop' | 'reset', overrides: Partial<InboundInput>) =>
       conversationId: conversation.id,
       sessionId: session?.id ?? null,
     })
-    yield* eventually(
-      `${kind} handled`,
-      Effect.map(getControlRequest(request.id), (row) => row?.handledAt != null),
-    )
+    yield* eventually(`${kind} handled`, handled(request.id))
   })
 
 /** 管理の CLI の `conversation stop` と同じ要求を書き、Host が処理し終えるまで待つ。会話は、受信の既定値（と上書き）で指す */
@@ -186,10 +191,7 @@ export const resetConversation = (overrides: Partial<InboundInput> = {}) =>
 export const stopAgent = (agent: string) =>
   Effect.gen(function* () {
     const request = yield* addControlRequest({ kind: 'stop', agent })
-    yield* eventually(
-      'stop handled',
-      Effect.map(getControlRequest(request.id), (row) => row?.handledAt != null),
-    )
+    yield* eventually('stop handled', handled(request.id))
   })
 
 export const allTurns = Effect.gen(function* () {
