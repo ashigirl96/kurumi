@@ -29,6 +29,7 @@ import {
   type TurnId,
   type TurnState,
   accessLevels,
+  controlRequests,
   conversations,
   inboundMessages,
   outboundMessages,
@@ -337,7 +338,10 @@ export const assignInboundToRunningTurn = (
   })
 
 /** 親の会話と、そのすべてのスレッドの、答えを待つ受信を取り消す。残しただけの発言は、取り消しの対象ではない */
-export const interruptUnassignedInboundUnder = (parentId: ConversationId) =>
+/** 会話 1 つ、または Agent のすべての会話の、まだターンに渡していない受信を取り消す */
+export const interruptUnassignedInbound = (
+  target: { readonly conversationId: ConversationId } | { readonly agent: string },
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
@@ -350,13 +354,57 @@ export const interruptUnassignedInboundUnder = (parentId: ConversationId) =>
             db
               .select({ id: conversations.id })
               .from(conversations)
-              .where(or(eq(conversations.id, parentId), eq(conversations.parentId, parentId))),
+              .where(
+                'agent' in target
+                  ? eq(conversations.agent, target.agent)
+                  : eq(conversations.id, target.conversationId),
+              ),
           ),
           eq(inboundMessages.wakes, true),
           isNull(inboundMessages.turnId),
           isNull(inboundMessages.outcome),
         ),
       )
+  })
+
+export type NewControlRequest = Pick<
+  typeof controlRequests.$inferInsert,
+  'kind' | 'agent' | 'conversationId' | 'sessionId'
+>
+
+export const addControlRequest = (request: NewControlRequest) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .insert(controlRequests)
+      .values({ ...request, requestedAt: new Date() })
+      .returning()
+    return row!
+  })
+
+export const listPendingControlRequests = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db
+    .select()
+    .from(controlRequests)
+    .where(isNull(controlRequests.handledAt))
+    .orderBy(asc(controlRequests.id))
+})
+
+export const markControlHandled = (id: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(controlRequests)
+      .set({ handledAt: new Date() })
+      .where(eq(controlRequests.id, id))
+  })
+
+export const getControlRequest = (id: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db.select().from(controlRequests).where(eq(controlRequests.id, id))
+    return row
   })
 
 export const interruptDisallowedInbound = Effect.gen(function* () {
@@ -946,3 +994,5 @@ export const listHistory = (session: SessionRow, currentTurnId: TurnId, limit: n
     ]
     return entries.toSorted((a, b) => a.at.getTime() - b.at.getTime()).slice(-limit)
   })
+
+export type ControlRequest = typeof controlRequests.$inferSelect

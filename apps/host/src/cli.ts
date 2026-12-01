@@ -2,7 +2,14 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
-import { listAccess, setAccess, setStyle } from '@kurumi/agent-runtime/store'
+import {
+  addControlRequest,
+  findSession,
+  findThread,
+  listAccess,
+  setAccess,
+  setStyle,
+} from '@kurumi/agent-runtime/store'
 import { assignCredential, ensureAgent, setSlackUser, updateAgent } from '@kurumi/instance/store'
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
@@ -160,6 +167,36 @@ const flagsOf = (options: Record<string, string | undefined>): InstallFlags => (
 
 const day = (iso: string) => iso.slice(0, 10)
 
+const existingAgent = async (home: string, instance: string, name: string | undefined) => {
+  const agent = name ?? defaultAgent
+  if (!(await readInstance(home, instance)).agents.some((a) => a.name === agent))
+    throw new UserError(`no agent named ${agent} in ${instance}`)
+  return agent
+}
+
+const describeConversation = (options: { conversation?: string; thread?: string }) =>
+  options.thread === undefined
+    ? `conversation ${options.conversation}`
+    : `thread ${options.thread} of conversation ${options.conversation}`
+
+const findConversation = async (
+  home: string,
+  instance: string,
+  options: { agent?: string; conversation?: string; thread?: string },
+) => {
+  const agent = await existingAgent(home, instance, options.agent)
+  const conversation = await withInstanceDb(
+    home,
+    instance,
+    findThread(
+      { channel: slackChannelName, agent, room: options.conversation ?? '' },
+      options.thread ?? '',
+    ),
+  )
+  if (!conversation) throw new UserError(`no ${describeConversation(options)} of agent ${agent}`)
+  return { agent, conversation }
+}
+
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   'credential add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
     const kind = credentialKinds.find((k) => k === options.kind)
@@ -254,6 +291,36 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     })
     deps.out(`updated agent ${agent} of ${instance}`)
   },
+  'agent stop': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+    const agent = await existingAgent(home.path, instance, options.agent)
+    await withInstanceDb(home.path, instance, addControlRequest({ kind: 'stop', agent }))
+    deps.out(`requested to stop every conversation of agent ${agent}`)
+  },
+  'conversation stop': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+    const { agent, conversation } = await findConversation(home.path, instance, options)
+    await withInstanceDb(
+      home.path,
+      instance,
+      addControlRequest({ kind: 'stop', agent, conversationId: conversation.id }),
+    )
+    deps.out(`requested to stop ${describeConversation(options)}`)
+  },
+  'conversation reset': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+    const { agent, conversation } = await findConversation(home.path, instance, options)
+    const session = await withInstanceDb(home.path, instance, findSession(conversation.id))
+    if (!session) throw new UserError(`${describeConversation(options)} has no session to reset`)
+    await withInstanceDb(
+      home.path,
+      instance,
+      addControlRequest({
+        kind: 'reset',
+        agent,
+        conversationId: conversation.id,
+        sessionId: session.id,
+      }),
+    )
+    deps.out(`requested to reset ${describeConversation(options)}`)
+  },
   'access set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
     const agent = options.agent ?? defaultAgent
     const level = options.access
@@ -299,9 +366,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   },
   'slack create-app': async ({ options, ctx: { deps } }) => {
     const agent = options.agent ?? defaultAgent
-    // スラッシュコマンドは Agent の名前なので、名前の規則がそのままコマンドの規則になる。
-    if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
-    const url = createAppUrl(agent, options.name ?? agent)
+    const url = createAppUrl(options.name ?? agent)
     deps.out(url)
     await deps.openUrl(url)
   },

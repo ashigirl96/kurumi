@@ -24,7 +24,15 @@ import {
   toolCalls,
   turns,
 } from '../schema.ts'
-import { AgentRuntimeDb, ensureParent, storeInbound } from '../store.ts'
+import {
+  AgentRuntimeDb,
+  addControlRequest,
+  ensureParent,
+  findSession,
+  findThread,
+  getControlRequest,
+  storeInbound,
+} from '../store.ts'
 import { testDbLayer } from './db.ts'
 import type { Script } from './fake-cli.ts'
 import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'
@@ -107,6 +115,7 @@ export const harness = (
       revoke: (token) =>
         Effect.sync(() => void (gateway.revoked.push(token), gateway.order.push('revoke'))),
     },
+    requestInterval: '20 millis',
     ...rest,
   }
   return { sandbox, delivered, gateway, config, agentDir: config.agents[agentName]!.dir }
@@ -146,6 +155,43 @@ export const eventually = (what: string, check: Effect.Effect<boolean, unknown, 
     yield* Effect.die(new Error(`timed out: ${what}`))
   })
 
+const requestOn = (kind: 'stop' | 'reset', overrides: Partial<InboundInput>) =>
+  Effect.gen(function* () {
+    const key = inbound('', overrides)
+    const conversation = yield* findThread(key, key.threadRoot ?? '')
+    if (!conversation) {
+      yield* Effect.die(new Error(`no conversation for ${key.room}`))
+      return
+    }
+    const session = yield* findSession(conversation.id)
+    const request = yield* addControlRequest({
+      kind,
+      agent: conversation.agent,
+      conversationId: conversation.id,
+      sessionId: session?.id ?? null,
+    })
+    yield* eventually(
+      `${kind} handled`,
+      Effect.map(getControlRequest(request.id), (row) => row?.handledAt != null),
+    )
+  })
+
+/** 管理の CLI の `conversation stop` と同じ要求を書き、Host が処理し終えるまで待つ。会話は、受信の既定値（と上書き）で指す */
+export const stopConversation = (overrides: Partial<InboundInput> = {}) =>
+  requestOn('stop', overrides)
+
+export const resetConversation = (overrides: Partial<InboundInput> = {}) =>
+  requestOn('reset', overrides)
+
+export const stopAgent = (agent: string) =>
+  Effect.gen(function* () {
+    const request = yield* addControlRequest({ kind: 'stop', agent })
+    yield* eventually(
+      'stop handled',
+      Effect.map(getControlRequest(request.id), (row) => row?.handledAt != null),
+    )
+  })
+
 export const allTurns = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db.select().from(turns)
@@ -174,6 +220,7 @@ export const allSessions = Effect.gen(function* () {
     ...s,
     agent: owners.get(s.conversationId)!.agent,
     room: owners.get(s.conversationId)!.room,
+    threadRoot: owners.get(s.conversationId)!.threadRoot,
   }))
 })
 

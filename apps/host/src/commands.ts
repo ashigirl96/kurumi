@@ -25,6 +25,12 @@ const instance = { kind: 'instance' } as const
 const text = { kind: 'text' } as const
 const credentialOf = (of: CredentialKind) => ({ kind: 'credential', of }) as const
 
+const conversationOptions = [
+  { name: 'agent', value: text },
+  { name: 'conversation', value: text, required: true },
+  { name: 'thread', value: text },
+] as const satisfies readonly Option[]
+
 export const commands = {
   'credential add': {
     words: ['credential', 'add'],
@@ -89,6 +95,24 @@ export const commands = {
       { name: 'github-credential', value: credentialOf('github') },
       { name: 'slack-credential', value: credentialOf('slack') },
     ],
+    access: 'write',
+  },
+  'agent stop': {
+    words: ['agent', 'stop'],
+    args: [{ name: 'instance', value: instance }],
+    options: [{ name: 'agent', value: text }],
+    access: 'write',
+  },
+  'conversation stop': {
+    words: ['conversation', 'stop'],
+    args: [{ name: 'instance', value: instance }],
+    options: conversationOptions,
+    access: 'write',
+  },
+  'conversation reset': {
+    words: ['conversation', 'reset'],
+    args: [{ name: 'instance', value: instance }],
+    options: conversationOptions,
     access: 'write',
   },
   'access set': {

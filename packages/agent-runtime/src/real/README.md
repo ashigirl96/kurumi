@@ -40,7 +40,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 
 - `GITHUB_REAL_PAT` は GitHub を使わないなら要らない。
 - イメージがなければ、上の `docker build` を示して終わる。ゲートウェイと中継（`kurumi-try-relay`）は起動時に作り、終了時（Ctrl-C か入力の終わり）に片付ける。入力の終わりのときは、動いているターンが終わり、送信が届くのを待ってから閉じる。
-- 1 行が 1 つの受信になる。`/stop`（ターンを止める）と `/reset`（会話を新しいセッションで始め直す）はそのまま `Runtime` に渡る。
+- 1 行が 1 つの受信になる。停止とやり直しは受信ではなく、管理の CLI が書く要求の行を `Runtime` が読んで行う（ハーネスの `stopConversation` と `resetConversation`）。
 - `--ask` に並べたツールは承認依頼になり、ツール名と入力を表示する。`y` か `n` で答える。ほかのツールは許可する。
 - 状態は `KURUMI_TRY_DIR`（既定は `~/.kurumi/try`）の `try.db` と `data/` に残り、起こし直しても会話が続く。最初からやり直すには、このディレクトリを消す。
 - コンテナのラベルは `kurumi.agent=try`。
@@ -53,7 +53,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | 遅れて押し込んだ `next` | ツール結果の後に押し込んだ受信が、別の `result` で答えられる。1 つのターン、2 つの `final`、受信は両方 `answered` | `priority: 'next'` と `command_lifecycle` の順序 |
 | ホストを関所の中で強制終了する | 別のプロセスでゲートウェイ、中継、`Runtime` を起こし、関所（`policy`）の中で SIGKILL する（`kill-host.ts`）。ツールが動かない。コンテナも止まる（ユーザーストーリー 32）。残ったターンのネットワークは、次の起動の掃除（`sweep`）で消える | `onFailure: 'block'` のフック |
 | `result` の直後にコンテナを捨てても `resume` できる | ターンの後にコンテナが残らず、次のターンが前の内容を覚えている。`claude_session_id` が変わらない | `resume` と会話記録の照合 |
-| `cancelQueued` | `/stop` で、待っていた押し込みが `cancelled` になり、実行されない（`started` は 1 つ、`result` は 1 つ） | `interrupt({ cancelQueued: true })`（型定義に無い） |
+| `cancelQueued` | 停止で、待っていた押し込みが `cancelled` になり、実行されない（`started` は 1 つ、`result` は 1 つ） | `interrupt({ cancelQueued: true })`（型定義に無い） |
 | `_meta` | 送るツールの `progress` の冪等キーが、CLI の `tool_use` の id と `tool_calls` の行に一致する | `extra._meta["claudecode/toolUseId"]`（型定義に無い） |
 | 見送り | Agent の設定の `CLAUDE.md` に従い、DM の締めの言葉に `skip_reply` が呼ばれる。送信は最初の答えの `final` 1 つだけで、受信は `answered` と `skipped` になる。モデルの判断に頼るので、流すたびに通るとは限らない | `skip_reply` の `alwaysLoad`（道具の `_meta`）、`result` の `user_message_uuids` |
 | 硬化フラグ | 動いているコンテナを `docker inspect` で見て、フラグが付いている。そのうえで 1 つのターンが完走する | `dockerRunArgs` のフラグ一式 |
@@ -66,7 +66,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | 記憶の目次（圧縮） | 目次を書き換えてから同じ Session を `/compact` で圧縮すると、`SessionStart:compact` の出力に新しい目次が入り、次のターンで新しい合言葉を答える。Kurumi は利用者の `/compact` をコマンドにしないので、圧縮は SDK から直接行う。自動の圧縮は試していない | 圧縮の後の `SessionStart` |
 | 圧縮の前の指示（手動と自動） | 決定事項と未決の事項を含む会話を、手動（`/compact`）と自動（コンテナの環境に直接渡した `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=1`、3 つ目のターンの前）で圧縮すると、会話記録の要約に `決定事項` と `未決の事項` の見出しと、会話の内容が入る。`PreCompact` のフック自体は stream に出ない | イメージに焼いたプラグインの `PreCompact`（標準出力が要約の指示になる） |
 | 記憶の目次が無い、大きすぎる | 目次が無くても、8000 バイトを超えても、ターンが完了する。大きいときは上限の手前の行までを出し、切ったことを書く。文字の途中で切らない | フックのスクリプト |
-| 止めてから `resume` | `/stop` の後の次のターンが、組み直しにならずに完了する | 照合（`transcriptHolds`） |
+| 止めてから `resume` | 停止の後の次のターンが、組み直しにならずに完了する | 照合（`transcriptHolds`） |
 | 途中のディレクトリのリンク | 本物の CLI が書いた会話記録の `projects` の下のディレクトリを、同じ中身を置いた場所への相対のリンクにすると（コンテナの中でも解けるので、たどれば resume が通る）、次のターンが、History から文脈を組み直した新しい CLI の会話で完了し、知らせが 1 回出る | 照合がリンクをたどらないこと |
 | `/` で始まる文 | `/help` が CLI のコマンドとして実行されず、エージェントへの文として答えられる。`client_composed` を付けない対照では、コマンドとして実行されてモデルが呼ばれない | user のメッセージの `client_composed: true` |
 | 1 往復 | Claude Code と 1 往復でき、`api.anthropic.com` の呼び出しがゲートウェイで差し込まれて 200 になる | プロキシ越しの `CLAUDE_CODE_OAUTH_TOKEN`（ダミー）と CA の束 |

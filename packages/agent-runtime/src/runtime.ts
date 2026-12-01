@@ -19,6 +19,7 @@ import {
   type Access,
   AgentRuntimeDb,
   type ConversationRow,
+  type ControlRequest,
   type DbError,
   type SessionRow,
   type StoreError,
@@ -32,7 +33,9 @@ import {
   getSession,
   insertSession,
   interruptDisallowedInbound,
-  interruptUnassignedInboundUnder,
+  interruptUnassignedInbound,
+  listPendingControlRequests,
+  markControlHandled,
   listAccess,
   listUnassignedInbound,
   replaceSession,
@@ -92,13 +95,7 @@ export type InboundInput = {
 export type ConversationKind = (typeof conversationKinds)[number]
 
 /** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
-export type ReceiveOutcome =
-  | 'stored'
-  | 'duplicate'
-  | 'stop'
-  | 'new-session'
-  | 'ignored'
-  | 'not-allowed'
+export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'not-allowed'
 
 export type RuntimeConfig = {
   readonly agents: Readonly<Record<string, AgentConfig>>
@@ -115,6 +112,8 @@ export type RuntimeConfig = {
   readonly approvalTimeout?: Duration.Input
   /** 配達関数を待つ時間。既定は 60 秒 */
   readonly deliveryTimeout?: Duration.Input
+  /** 管理の CLI の停止・やり直しの要求を読む間隔。既定は 1 秒 */
+  readonly requestInterval?: Duration.Input
 }
 
 export type RuntimeApi = {
@@ -125,11 +124,9 @@ export type RuntimeApi = {
 
 const deliveryRetryDelay = '1 second'
 const accessCheckInterval = '1 second'
+const requestCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
-export const commandNames = ['stop', 'reset'] as const
-
-const commandOf = (body: string) => commandNames.find((name) => body.trim() === `/${name}`)
 
 /** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
 export type Delivery = 'wake' | 'keep' | 'drop'
@@ -235,7 +232,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     // 利用許可は親の会話に持つので、実行中のターンは、親の会話の id（スレッドなら親の id）も持つ。
     const activeTurns = new Map<
       ConversationId,
-      TurnControl & { readonly parentId: ConversationId }
+      TurnControl & { readonly parentId: ConversationId; readonly agent: string }
     >()
 
     const processSessionOnce = (target: SessionTarget) => {
@@ -265,6 +262,7 @@ const makeRuntime = (config: RuntimeConfig) =>
                   stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                   accept: undefined,
                   parentId: session.conversation.parentId ?? session.conversationId,
+                  agent: session.conversation.agent,
                 }
                 activeTurns.set(key, control)
                 if ((yield* getSession(session.id))?.status !== 'active') return
@@ -330,6 +328,13 @@ const makeRuntime = (config: RuntimeConfig) =>
         { discard: true },
       )
 
+    const stopTurnsOfAgent = (agent: string) =>
+      Effect.forEach(
+        [...activeTurns].filter(([, control]) => control.agent === agent),
+        ([key]) => stopTurnOf(key),
+        { discard: true },
+      )
+
     const watch = accessWatch<ConversationId>()
     const enforceAccess = Effect.gen(function* () {
       const settle = watch.begin()
@@ -340,24 +345,36 @@ const makeRuntime = (config: RuntimeConfig) =>
         yield* stopTurnsUnder(key)
     })
 
-    const newSession = (conversation: ConversationRow) =>
+    // 要求の行が指す Session を終えるので、同じ要求を 2 度処理しても、終わった Session には何も起きない。
+    const resetSession = (sessionId: string) =>
       Effect.gen(function* () {
-        const current = yield* findSession(conversation.id)
-        if (current) {
-          yield* replaceSession(current.id, newSessionRow(conversation.id))
-          yield* stopTurnOf(conversation.id)
-          yield* kick(yield* ensureSession(conversation))
-        }
-        return 'new-session' as const
+        const current = yield* getSession(sessionId)
+        if (current?.status !== 'active') return
+        const { conversation } = current
+        yield* replaceSession(current.id, newSessionRow(conversation.id))
+        yield* stopTurnOf(conversation.id)
+        yield* kick(yield* ensureSession(conversation))
       })
 
-    // threads 型ではターンがすべてスレッドで動き、スレッドの中ではスラッシュコマンドを打てないので、親で打った停止はスレッドにも効かせる。
-    const stop = (parent: ConversationRow) =>
+    // 止めたターンの後に、待ちの受信が回らないよう、止めるより先に受信を取り消す。
+    const handleRequest = (request: ControlRequest) =>
       Effect.gen(function* () {
-        yield* stopTurnsUnder(parent.id)
-        yield* interruptUnassignedInboundUnder(parent.id)
-        return 'stop' as const
+        if (request.kind === 'reset') yield* resetSession(request.sessionId!)
+        else if (request.conversationId === null) {
+          yield* interruptUnassignedInbound({ agent: request.agent })
+          yield* stopTurnsOfAgent(request.agent)
+        } else {
+          yield* interruptUnassignedInbound({ conversationId: request.conversationId })
+          yield* stopTurnOf(request.conversationId)
+        }
       })
+
+    const handleRequests = Effect.gen(function* () {
+      for (const request of yield* listPendingControlRequests) {
+        yield* handleRequest(request)
+        yield* markControlHandled(request.id)
+      }
+    })
 
     const receiveOnce = (message: InboundInput) =>
       Effect.gen(function* () {
@@ -370,22 +387,17 @@ const makeRuntime = (config: RuntimeConfig) =>
           message.threadRoot === undefined
             ? undefined
             : yield* findThread(message, message.threadRoot)
-        const command = commandOf(message.body)
-        const decision: Delivery | 'command' = command
-          ? message.fromUser && (dm || message.mentioned)
-            ? 'command'
-            : 'drop'
-          : admit({
-              dm,
-              style,
-              thread: message.threadRoot !== undefined,
-              joined: existingThread?.joined === true,
-              access,
-              mentioned: message.mentioned,
-              allowed: isAllowed(access, message.fromUser),
-            })
+        const decision = admit({
+          dm,
+          style,
+          thread: message.threadRoot !== undefined,
+          joined: existingThread?.joined === true,
+          access,
+          mentioned: message.mentioned,
+          allowed: isAllowed(access, message.fromUser),
+        })
         if (decision === 'drop')
-          return access === undefined && !command && message.fromUser && message.mentioned
+          return access === undefined && message.fromUser && message.mentioned
             ? ('not-allowed' as const)
             : ('ignored' as const)
         // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
@@ -399,16 +411,6 @@ const makeRuntime = (config: RuntimeConfig) =>
           kind: message.conversationKind,
           name: message.conversationName,
         })
-        if (decision === 'command') {
-          // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。対象は、命令を打った親の会話である。
-          const fresh = yield* storeInbound({
-            ...toNewInbound(message, parent.id),
-            outcome: 'answered',
-            answeredAt: new Date(),
-          })
-          if (!fresh) return 'duplicate' as const
-          return command === 'stop' ? yield* stop(parent) : yield* newSession(parent)
-        }
         const root = threadRootOf(message, style)
         // 加わる前の発言は、threads 型のスレッドに初めて加わるときだけ読む。DM と timeline 型は、本流を会話履歴に残している前提で読まないので、型や利用許可を後から変えた部屋では、スレッドの根が履歴に無いことがある。
         const earlier =
@@ -461,18 +463,28 @@ const makeRuntime = (config: RuntimeConfig) =>
     // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
     for (const agent of Object.values(config.agents))
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
+    const checkRequests = handleRequests.pipe(
+      Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
+      Effect.provideService(AgentRuntimeDb, db),
+    )
     const checkAccess = enforceAccess.pipe(
       Effect.catchCause((cause) => Effect.logError('access check failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),
     )
     // 止まっている間に下げた利用許可も、復旧で待ちの受信を回す前に効かせる。
     yield* checkAccess
+    yield* checkRequests
     const wakeSessions = yield* recover(config.sandbox).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,
     )
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
     yield* checkAccess.pipe(Effect.delay(accessCheckInterval), Effect.forever, Effect.forkIn(scope))
+    yield* checkRequests.pipe(
+      Effect.delay(config.requestInterval ?? requestCheckInterval),
+      Effect.forever,
+      Effect.forkIn(scope),
+    )
     for (const session of wakeSessions) yield* kick(session)
 
     return { receive, answerApproval } satisfies RuntimeApi

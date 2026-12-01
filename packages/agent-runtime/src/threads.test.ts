@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 
 import { type InboundInput, Runtime } from './runtime.ts'
-import { setAccess } from './store.ts'
+import { setAccess, setStyle } from './store.ts'
 import {
   allConversations,
   allInbound,
@@ -14,8 +14,10 @@ import {
   harness,
   inbound,
   parked,
+  resetConversation,
   run,
   say,
+  stopConversation,
   turnsEnded,
 } from './testing/harness.ts'
 
@@ -272,11 +274,8 @@ describe('利用許可を下げたとき', () => {
   })
 })
 
-const command = (body: string) =>
-  inbound(body, { room: 'C1', conversationKind: 'channel', mentioned: true })
-
-describe('スラッシュコマンド', () => {
-  test('/stop は親の会話とそのスレッドのターンと待ちの受信を止める', async () => {
+describe('管理の CLI の停止とやり直し', () => {
+  test('スレッドの会話の停止は、そのスレッドのターンだけを止める', async () => {
     const h = harness(() => parked())
     await run(
       h,
@@ -286,7 +285,7 @@ describe('スラッシュコマンド', () => {
         yield* runtime.receive(mention('スレッドで作業して', { platformMessageId: '1.1' }))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
 
-        expect(yield* runtime.receive(command('/stop'))).toBe('stop')
+        yield* stopConversation({ room: 'C1', threadRoot: '1.1' })
         yield* eventually(
           'turn stopped',
           Effect.map(allTurns, (rows) => rows.map((t) => t.state).join() === 'interrupted'),
@@ -295,22 +294,34 @@ describe('スラッシュコマンド', () => {
     )
   })
 
-  test('/reset は親の会話の Session だけを替え、スレッドの Session とターンには触れない', async () => {
+  test('親の会話のやり直しは親の会話の Session だけを替え、スレッドの Session とターンには触れない', async () => {
     const h = harness(() => parked())
     await run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
         yield* setAccess(channelKey, 'user')
-        yield* runtime.receive(mention('スレッドで作業して', { platformMessageId: '1.1' }))
+        yield* setStyle(channelKey, 'timeline')
+        yield* runtime.receive(mention('本流で作業して', { platformMessageId: '1.1' }))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* runtime.receive(
+          inbound('スレッドで続けて', {
+            room: 'C1',
+            conversationKind: 'channel',
+            threadRoot: '1.1',
+            platformMessageId: '1.2',
+          }),
+        )
+        yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
 
-        expect(yield* runtime.receive(command('/reset'))).toBe('new-session')
-        yield* Effect.sleep('300 millis')
-        expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
-        expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
-        h.sandbox.gate(0).release('hold')
-        yield* eventually('turn completed', turnsEnded(1))
+        yield* resetConversation({ room: 'C1', conversationKind: 'channel' })
+        yield* eventually(
+          'parent turn stopped',
+          Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'interrupted')),
+        )
+        const byThread = (yield* allSessions).map((s) => `${s.threadRoot}|${s.status}`)
+        expect(byThread.toSorted()).toEqual(['1.1|active', '|active', '|ended'])
+        expect((yield* allTurns).map((t) => t.state).toSorted()).toEqual(['interrupted', 'running'])
       }),
     )
   })
