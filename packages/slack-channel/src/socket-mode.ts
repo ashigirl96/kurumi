@@ -1,4 +1,9 @@
-import { type InboundInput, type ReceiveOutcome, commandNames } from '@kurumi/agent-runtime/runtime'
+import {
+  type EarlierMessage,
+  type InboundInput,
+  type ReceiveOutcome,
+  commandNames,
+} from '@kurumi/agent-runtime/runtime'
 import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
 
@@ -84,6 +89,20 @@ const UserInfo = z.object({
   }),
 })
 const ConversationInfo = z.object({ channel: z.object({ name: z.string() }) })
+const Replies = z.object({
+  messages: z.array(
+    z.object({
+      subtype: z.string().optional(),
+      bot_id: z.string().optional(),
+      user: z.string().optional(),
+      text: z.string().optional(),
+      ts: z.string(),
+    }),
+  ),
+})
+
+// shortcut: 最初の 1 ページ（200 件）だけを読む。それより長い経緯を踏まえて加わる使い方が出たら、cursor で続きを読む。
+const earlierPageSize = '200'
 
 /** 捨てるかの判断と名前の引き直しは後でするので、ここでは変換だけをする */
 export const toInbound = (
@@ -211,6 +230,44 @@ export const connectSocketMode = (
       }
     })
 
+  /** 読めなかったときは、加わる前の発言なしで答える。加わる受信は止めない */
+  const earlierIn = (input: InboundInput): Effect.Effect<readonly EarlierMessage[]> =>
+    Effect.gen(function* () {
+      const replies = yield* lookup(
+        'conversations.replies',
+        { channel: input.room, ts: input.threadRoot ?? '', limit: earlierPageSize },
+        Replies,
+      )
+      if (replies._tag === 'None') return []
+      const { messages } = replies.value
+      const at = messages.findIndex((m) => m.ts === input.platformMessageId)
+      const people = (at === -1 ? messages : messages.slice(0, at)).flatMap((m) =>
+        // bot の発言は、受信と同じく捨てる。会話の人数にも数えない。
+        m.user === undefined ||
+        m.bot_id ||
+        m.text === undefined ||
+        (m.subtype !== undefined && !sentenceSubtypes.has(m.subtype))
+          ? []
+          : [{ ...m, user: m.user, text: m.text }],
+      )
+      return yield* Effect.forEach(
+        people,
+        (m) =>
+          userName(m.user).pipe(
+            Effect.map((name): EarlierMessage => ({
+              platformMessageId: m.ts,
+              sender: m.user,
+              senderName: Option.getOrElse(name, () => m.user),
+              fromUser: m.user === options.userId,
+              mentioned: m.text.includes(`<@${options.botUserId}>`),
+              body: unescapeEntities(m.text),
+              receivedAt: new Date(Number(m.ts.split('.')[0]) * 1000),
+            })),
+          ),
+        { concurrency: 'unbounded' },
+      )
+    })
+
   const handle = (ws: WebSocket, envelope: Envelope) =>
     Effect.gen(function* () {
       const ack = (payload?: unknown) => {
@@ -223,8 +280,13 @@ export const connectSocketMode = (
         ack()
         return
       }
-      const input =
+      const named =
         envelope.type === 'slash_commands' ? handled.input : yield* withNames(handled.input)
+      // 加わるかは runtime が決めるので、読み込みは、呼ばれたときにだけ走る形で渡す。
+      const input =
+        named.threadRoot !== undefined && named.mentioned && named.conversationKind === 'channel'
+          ? { ...named, earlierInThread: earlierIn(named) }
+          : named
       const outcome = yield* options.receive(input).pipe(Effect.exit)
       if (outcome._tag === 'Failure') {
         options.log({ event: 'receive-failed', detail: String(outcome.cause) })

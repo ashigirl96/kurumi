@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { type InboundInput, Runtime } from './runtime.ts'
+import { type EarlierMessage, type InboundInput, Runtime } from './runtime.ts'
 import { type Access, setAccess, setStyle } from './store.ts'
 import {
   type Harness,
@@ -44,25 +44,28 @@ const open = (access: Access, style: 'timeline' | 'threads') =>
     yield* setStyle(key, style)
   })
 
-const Prompt = z.object({ text: z.string(), sender: z.object({ allowed: z.boolean() }) })
+const Prompt = z.object({
+  text: z.string(),
+  humans: z.number(),
+  sender: z.object({ allowed: z.boolean() }),
+})
 const UserLine = z.object({
   type: z.literal('user'),
   message: z.object({ content: z.string() }),
 })
 
-/** CLI に届いた入力を、1 回の入力ごとに、その中の発言（本文と、送り手が許されているか）の並びで返す */
-const received = (h: Harness, n = 0) =>
+/** CLI に届いた入力を、1 回の入力ごとに、その中の発言の並びで返す */
+const prompts = (h: Harness, n = 0) =>
   h.sandbox.received(n).flatMap((line) => {
     const parsed = UserLine.safeParse(line)
     return parsed.success
-      ? [
-          parsed.data.message.content
-            .split('\n\n')
-            .map((json) => Prompt.parse(JSON.parse(json)))
-            .map((p) => [p.text, p.sender.allowed] as const),
-        ]
+      ? [parsed.data.message.content.split('\n\n').map((json) => Prompt.parse(JSON.parse(json)))]
       : []
   })
+
+/** 発言の本文と、送り手が許されているか */
+const received = (h: Harness, n = 0) =>
+  prompts(h, n).map((line) => line.map((p) => [p.text, p.sender.allowed] as const))
 
 const waiting = Effect.map(allInbound, (rows) =>
   rows.filter((m) => m.turnId === null && m.outcome === null).map((m) => [m.body, m.wakes]),
@@ -418,6 +421,101 @@ describe('型を変える', () => {
         expect(yield* allConversations).toEqual(before.conversations)
         expect((yield* allSessions).slice(0, 1)).toEqual(before.sessions)
         expect((yield* allInbound).slice(0, 1)).toEqual(before.inbound)
+      }),
+    )
+  })
+})
+
+const earlierMessage = (id: string, sender: string, body: string): EarlierMessage => ({
+  platformMessageId: id,
+  sender,
+  senderName: sender === 'user' ? '利用者' : 'Alice',
+  fromUser: sender === 'user',
+  mentioned: false,
+  body,
+  receivedAt: new Date(1000),
+})
+
+const reading = (...messages: EarlierMessage[]) => {
+  const calls = { count: 0 }
+  return {
+    calls,
+    earlierInThread: Effect.sync(() => {
+      calls.count += 1
+      return messages
+    }),
+  }
+}
+
+describe('スレッドに加わる前の発言', () => {
+  test('加わるとき会話履歴に残り、最初のターンで、メンションの手前に、それぞれの送り手が許されているかと一緒に渡る', async () => {
+    const h = harness(() => say('はい'))
+    const earlier = reading(
+      earlierMessage('1.1', 'U2', '根の発言'),
+      earlierMessage('1.2', 'user', '利用者の先の発言'),
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* open('user', 'threads')
+        yield* runtime.receive(
+          asked('見て', { ...earlier, platformMessageId: '1.3', threadRoot: '1.1' }),
+        )
+        yield* eventually('turn completed', turnsEnded(1))
+        const thread = (yield* allConversations).find((c) => c.threadRoot === '1.1')
+        expect(
+          (yield* allInbound).map((m) => [
+            m.conversationId,
+            m.platformMessageId,
+            m.wakes,
+            m.outcome,
+          ]),
+        ).toEqual([
+          [thread!.id, '1.1', false, 'answered'],
+          [thread!.id, '1.2', false, 'answered'],
+          [thread!.id, '1.3', true, 'answered'],
+        ])
+      }),
+    )
+    expect(received(h)).toEqual([
+      [
+        ['根の発言', false],
+        ['利用者の先の発言', true],
+        ['<@UBOT> 見て', true],
+      ],
+    ])
+    expect(prompts(h)[0]!.map((p) => p.humans)).toEqual([2, 2, 2])
+  })
+
+  test('読むのは、threads 型のスレッドに初めて加わるときの 1 回だけである', async () => {
+    const h = harness(() => say('はい'))
+    const early = reading(earlierMessage('1.1', 'U2', '根の発言'))
+    const never = reading(earlierMessage('9.1', 'U2', '読まない'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* open('user', 'threads')
+        yield* runtime.receive(
+          asked('見て', { ...early, platformMessageId: '1.2', threadRoot: '1.1' }),
+        )
+        yield* eventually('joined', turnsEnded(1))
+        yield* runtime.receive(
+          asked('もう一度', { ...early, platformMessageId: '1.3', threadRoot: '1.1' }),
+        )
+        yield* eventually('answered', turnsEnded(2))
+        expect(early.calls.count).toBe(1)
+
+        yield* runtime.receive(asked('本流で', { ...never, platformMessageId: '2.1' }))
+        yield* eventually('main stream mention', turnsEnded(3))
+
+        yield* setStyle(key, 'timeline')
+        yield* runtime.receive(
+          said('枝の話', { ...never, platformMessageId: '3.2', threadRoot: '3.1' }),
+        )
+        yield* eventually('timeline thread', turnsEnded(4))
+        expect(never.calls.count).toBe(0)
       }),
     )
   })

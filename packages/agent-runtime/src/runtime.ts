@@ -58,6 +58,12 @@ export type {
   TurnGrant,
 }
 
+/** スレッドに加わる前の、そのスレッドの発言 */
+export type EarlierMessage = Pick<
+  InboundInput,
+  'platformMessageId' | 'sender' | 'senderName' | 'fromUser' | 'mentioned' | 'body' | 'receivedAt'
+>
+
 export type InboundInput = {
   readonly channel: string
   /** チャットサービスの部屋の id。DM もチャンネルも 1 つの部屋である */
@@ -74,6 +80,11 @@ export type InboundInput = {
   readonly mentioned: boolean
   readonly body: string
   readonly receivedAt: Date
+  /**
+   * スレッドの中でのメンションにだけ付く。このスレッドに初めて加わるときに 1 回だけ呼ばれ、
+   * 加わる前のそのスレッドの発言を古い順に返す。この受信は含めない。
+   */
+  readonly earlierInThread?: Effect.Effect<readonly EarlierMessage[]>
 }
 
 export type ConversationKind = (typeof conversationKinds)[number]
@@ -394,6 +405,11 @@ const makeRuntime = (config: RuntimeConfig) =>
           return command === 'stop' ? yield* stop(parent) : yield* newSession(parent)
         }
         const root = threadRootOf(message, style)
+        // 加わる前の発言は、threads 型のスレッドに初めて加わるときだけ読む。DM と timeline 型のスレッドの根は、本流の会話履歴にある。
+        const earlier =
+          message.threadRoot !== undefined && existingThread === undefined && style === 'threads'
+            ? yield* message.earlierInThread ?? Effect.succeed([])
+            : []
         const conversation =
           root === undefined
             ? parent
@@ -401,6 +417,7 @@ const makeRuntime = (config: RuntimeConfig) =>
                 parent,
                 root,
                 message.mentioned && style === 'threads' ? 'mention' : 'user',
+                earlier,
               )
         if (decision === 'keep') {
           const kept = yield* storeInbound({

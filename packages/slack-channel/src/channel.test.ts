@@ -323,6 +323,98 @@ describe('Socket Mode の受信', () => {
     ])
   })
 
+  test('チャンネルのスレッドの中でのメンションにだけ、加わる前の発言を読む手段が付き、呼ばれるまで Slack を読まない', async () => {
+    const { slack, received } = await start()
+    const channel = { channel: 'C1', channel_type: 'channel' }
+    const mention = `<@${slack.identity.botUserId}> 見て`
+    slack.send(message('e1', { ...channel, ts: '1.2', thread_ts: '1.1', text: mention }))
+    slack.send(message('e2', { ...channel, ts: '2.2', thread_ts: '2.1', text: '雑談' }))
+    slack.send(message('e3', { ...channel, ts: '3.1', text: mention }))
+    slack.send(
+      message('e4', {
+        channel: 'D1',
+        channel_type: 'im',
+        ts: '4.2',
+        thread_ts: '4.1',
+        text: mention,
+      }),
+    )
+    await until(() => received.length === 4)
+    expect(
+      received
+        .map((r) => [r.platformMessageId, r.earlierInThread !== undefined])
+        .toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ['1.2', true],
+      ['2.2', false],
+      ['3.1', false],
+      ['4.2', false],
+    ])
+    expect(slack.lookups.filter((l) => l.startsWith('conversations.replies'))).toEqual([])
+  })
+
+  test('加わる前の発言は、根から、この受信の手前まで、人の発言だけを古い順に、名前と一緒に返す', async () => {
+    const { slack, received } = await start()
+    const bot = slack.identity.botUserId
+    slack.users.set(me, '持ち主')
+    slack.users.set('UOTHER', 'Alice')
+    slack.threads.set('C1:1.1', [
+      { ts: '1.1', user: 'UOTHER', text: '根の発言 &lt;3' },
+      { ts: '1.15', user: 'UBOTLIKE', bot_id: 'B9', text: 'bot の発言' },
+      { ts: '1.16', user: 'UOTHER', subtype: 'channel_join', text: '入室' },
+      { ts: '1.17', user: me, text: `<@${bot}> 先に呼んだ` },
+      { ts: '1.18', text: 'ユーザーの無い発言' },
+      { ts: '1.2', user: me, text: `<@${bot}> 見て` },
+      { ts: '1.3', user: 'UOTHER', text: 'この受信より後' },
+    ])
+    slack.send(
+      message('e1', {
+        channel: 'C1',
+        channel_type: 'channel',
+        ts: '1.2',
+        thread_ts: '1.1',
+        text: `<@${bot}> 見て`,
+      }),
+    )
+    await until(() => received.length === 1)
+    const earlier = await Effect.runPromise(received[0]!.earlierInThread!)
+    expect(
+      earlier.map((m) => [
+        m.platformMessageId,
+        m.sender,
+        m.senderName,
+        m.fromUser,
+        m.mentioned,
+        m.body,
+      ]),
+    ).toEqual([
+      ['1.1', 'UOTHER', 'Alice', false, false, '根の発言 <3'],
+      ['1.17', me, '持ち主', true, true, `<@${bot}> 先に呼んだ`],
+    ])
+    expect(earlier[0]?.receivedAt).toEqual(new Date(1000))
+    expect(slack.lookups.filter((l) => l.startsWith('conversations.replies'))).toEqual([
+      'conversations.replies C1 1.1',
+    ])
+  })
+
+  test('スレッドを読めなかったときは、加わる前の発言なしで受信を続ける', async () => {
+    const { slack, received, logs } = await start()
+    slack.send(
+      message('e1', {
+        channel: 'C1',
+        channel_type: 'channel',
+        ts: '1.2',
+        thread_ts: '1.1',
+        text: `<@${slack.identity.botUserId}> 見て`,
+      }),
+    )
+    await until(() => received.length === 1)
+    expect(await Effect.runPromise(received[0]!.earlierInThread!)).toEqual([])
+    expect(logs.some((l) => l.event === 'lookup-failed' && l.detail?.includes('replies'))).toBe(
+      true,
+    )
+  })
+
   test('ping に pong を返さない相手とは接続を閉じて繋ぎ直す', async () => {
     const { slack } = await start('stored', { deaf: true })
     await until(() => slack.connections() >= 2)

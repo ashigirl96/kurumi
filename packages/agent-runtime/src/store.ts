@@ -171,33 +171,44 @@ export const ensureThread = (
   parent: ConversationRow,
   threadRoot: string,
   createdBy: ThreadOrigin,
+  /** 加わる前の発言。スレッドの行と同じトランザクションで、起こさない発言として残す */
+  earlier: readonly Omit<NewInboundMessage, 'conversationId' | 'wakes'>[] = [],
 ) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    const [row] = yield* db
-      .insert(conversations)
-      .values({
-        channel: parent.channel,
-        agent: parent.agent,
-        room: parent.room,
-        threadRoot,
-        parentId: parent.id,
-        kind: parent.kind,
-        name: parent.name,
-        joined: true,
-        createdBy,
-      })
-      .onConflictDoUpdate({
-        target: [
-          conversations.channel,
-          conversations.agent,
-          conversations.room,
-          conversations.threadRoot,
-        ],
-        set: { name: parent.name },
-      })
-      .returning()
-    return row!
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const [row] = yield* tx
+          .insert(conversations)
+          .values({
+            channel: parent.channel,
+            agent: parent.agent,
+            room: parent.room,
+            threadRoot,
+            parentId: parent.id,
+            kind: parent.kind,
+            name: parent.name,
+            joined: true,
+            createdBy,
+          })
+          .onConflictDoUpdate({
+            target: [
+              conversations.channel,
+              conversations.agent,
+              conversations.room,
+              conversations.threadRoot,
+            ],
+            set: { name: parent.name },
+          })
+          .returning()
+        if (earlier.length > 0)
+          yield* tx
+            .insert(inboundMessages)
+            .values(earlier.map((m) => ({ ...m, conversationId: row!.id, wakes: false })))
+            .onConflictDoNothing()
+        return row!
+      }),
+    )
   })
 
 /** 利用許可を外すと、親の会話の行は残り、未許可に戻る */

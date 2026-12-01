@@ -582,6 +582,56 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     host.kill()
   })
 
+  test('a mention inside a thread reads the earlier thread messages once, keeps them in the history, and from then on messages without a mention are answered', async () => {
+    await setupBase()
+    await createInstance('dev')
+    expect(
+      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
+    ).toBe(0)
+    h.slack.users.set('UOTHER', 'Alice')
+    h.slack.threads.set('C1:1.0', [
+      { ts: '1.0', user: 'UOTHER', text: '根の発言' },
+      { ts: '1.1', user: 'U1', text: '加わる前の発言' },
+      { ts: '1.2', user: 'U1', text: `<@${h.slack.identity.botUserId}> 手伝って` },
+      { ts: '1.3', user: 'U1', text: '加わった後の発言' },
+    ])
+    const host = serveHost('dev')
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(inChannel('1.1', 'U1', '加わる前の発言', '1.0'))
+    await until('acked', () => h.slack.acks.length === 1)
+    await Bun.sleep(100)
+    expect(h.slack.posts).toEqual([])
+
+    h.slack.send(mention('1.2', 'U1', '1.0'))
+    await until('replied after the mention', () => h.slack.posts.length === 1)
+    h.slack.send(inChannel('1.3', 'U1', '加わった後の発言', '1.0'))
+    await until('replied without a mention', () => h.slack.posts.length === 2)
+
+    expect(h.slack.posts.map((p) => [p.channel, p.thread_ts])).toEqual([
+      ['C1', '1.0'],
+      ['C1', '1.0'],
+    ])
+    expect(h.slack.lookups.filter((l) => l.startsWith('conversations.replies'))).toEqual([
+      'conversations.replies C1 1.0',
+    ])
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    expect(
+      db
+        .query(
+          'select i.platform_message_id as id, i.sender_name as name, i.wakes, i.outcome from inbound_messages i order by i.id',
+        )
+        .all(),
+    ).toEqual([
+      { id: '1.0', name: 'Alice', wakes: 0, outcome: 'answered' },
+      { id: '1.1', name: 'U1', wakes: 0, outcome: 'answered' },
+      { id: '1.2', name: 'U1', wakes: 1, outcome: 'answered' },
+      { id: '1.3', name: 'U1', wakes: 1, outcome: 'answered' },
+    ])
+    db.close()
+    host.kill()
+  })
+
   test('access lowered with the CLI while a turn runs stops that turn and tells the conversation', async () => {
     await setupBase()
     await createInstance('dev')
