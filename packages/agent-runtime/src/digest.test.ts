@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Effect, Fiber } from 'effect'
@@ -7,7 +15,13 @@ import { z } from 'zod'
 
 import { Runtime } from './runtime.ts'
 import { digests } from './schema.ts'
-import { AgentRuntimeDb, setAccess } from './store.ts'
+import {
+  AgentRuntimeDb,
+  createMaintenanceTurn,
+  ensureParent,
+  insertSession,
+  setAccess,
+} from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
   type Harness,
@@ -373,6 +387,38 @@ describe('Digest と整理のターン', () => {
         expect(yield* maintenanceTurns).toEqual([])
       }),
     )
+  })
+
+  test('整理のターンの途中でホストが落ちたら、残った fork の置き場所を復旧で消し、中のリンクの先には触れない', async () => {
+    const h = harness(() => say('答え'))
+    const outside = join(mkdtempSync(join(tmpdir(), 'kurumi-outside-')), 'keep.txt')
+    writeFileSync(outside, '残す')
+    const fork = { id: crypto.randomUUID() }
+    const { configDir } = pathsOf(h, fork)
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const conversation = yield* ensureParent({
+            channel: 'chat',
+            agent: 'test-agent',
+            room: 'c1',
+            kind: 'dm',
+            name: '利用者',
+          })
+          yield* insertSession({ ...fork, conversationId: conversation.id, status: 'ended' })
+          yield* createMaintenanceTurn(fork.id, 'idle')
+        }).pipe(Effect.provide(db))
+        mkdirSync(join(configDir, 'projects'), { recursive: true })
+        writeFileSync(join(configDir, 'projects', 'a.jsonl'), '{}')
+        symlinkSync(outside, join(configDir, 'link'))
+        yield* boot(Effect.void)
+        expect((yield* allTurns.pipe(Effect.provide(db))).map((t) => t.endReason)).toEqual([
+          'host_stopped',
+        ])
+      }),
+    )
+    expect(existsSync(join(configDir, '..'))).toBe(false)
+    expect(existsSync(outside)).toBe(true)
   })
 
   test('Agent の停止は、整理のターンもチャットに何も出さずに止める', async () => {

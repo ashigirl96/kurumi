@@ -127,6 +127,12 @@ const send = (text: string, extra: { id?: string; dropMeta?: boolean } = {}) =>
   }) as const
 const skip = (reason?: string) =>
   ({ kind: 'tool', name: 'mcp__kurumi__skip_reply', input: { reason } }) as const
+// fold は、その時点で CLI に届いている押し込みだけを読むので、届いてから止めた CLI を進める。
+const pushReachedCli = (h: Harness, body: string) =>
+  eventually(
+    'push reached the CLI',
+    Effect.sync(() => JSON.stringify(h.sandbox.received(0)).includes(body)),
+  )
 const pushedAfterHold = (first: Step[], next: Step[]) =>
   harness(() => ({ first: { steps: [holdStep, ...first] }, next: { steps: next } }))
 const deliveredRows = (count: number) =>
@@ -2038,6 +2044,7 @@ describe('Runtime', () => {
           yield* runtime.receive(inbound('ありがとう'))
           yield* atHold(h)
           yield* runtime.receive(inbound('やっぱりこれも調べて'))
+          yield* pushReachedCli(h, 'やっぱりこれも調べて')
           h.sandbox.gate(0).release('hold')
           yield* eventually('turn completed', turnsEnded(1))
           yield* deliveredRows(1)
@@ -2056,6 +2063,7 @@ describe('Runtime', () => {
           yield* runtime.receive(inbound('ありがとう'))
           yield* atHold(h)
           yield* runtime.receive(inbound('以上です'))
+          yield* pushReachedCli(h, '以上です')
           h.sandbox.gate(0).release('hold')
           yield* settled
           expect(yield* allOutbound).toEqual([])

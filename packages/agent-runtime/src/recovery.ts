@@ -9,7 +9,11 @@ import {
 } from './store.ts'
 import { closeTurnAs } from './turn.ts'
 
-export const recover = (sandbox: Sandbox) =>
+export const recover = <E, R>(
+  sandbox: Sandbox,
+  /** 落ちた整理のターンの、捨てるはずだった fork の置き場所を消す */
+  discardMaintenanceSession: (sessionId: string) => Effect.Effect<void, E, R>,
+) =>
   Effect.gen(function* () {
     yield* sandbox.sweep.pipe(
       Effect.catchCause((cause) => Effect.logError('sandbox sweep failed', cause)),
@@ -24,6 +28,7 @@ export const recover = (sandbox: Sandbox) =>
         },
         { _tag: 'Interrupted', reason: 'host_stopped' },
       )
+      if (turn.maintenance !== null) yield* discardMaintenanceSession(turn.sessionId)
     }
     yield* releaseAllSendingOutbound
     return [...(yield* listSessionsWithUnassignedInbound), ...(yield* listSessionsAwaitingHandoff)]

@@ -259,6 +259,12 @@ const makeSessionDirs = (agent: AgentConfig, session: SessionKey) =>
     await mkdir(dirs.homeDir, { recursive: true })
   })
 
+// rm の再帰はリンクを lstat で見て消すだけで、先をたどらない。
+const removeSessionDir = (agent: AgentConfig, session: SessionKey) =>
+  Effect.promise(() =>
+    rm(dirname(sessionPaths(agent.dir, session).configDir), { recursive: true, force: true }),
+  )
+
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -458,13 +464,9 @@ const makeRuntime = (config: RuntimeConfig) =>
         return yield* makeSessionDirs(agent, session).pipe(
           Effect.andThen(use(session, control)),
           Effect.ensuring(
-            Effect.promise(async () => {
-              maintenanceRuns.delete(session.id)
-              await rm(dirname(sessionPaths(agent.dir, session).configDir), {
-                recursive: true,
-                force: true,
-              })
-            }),
+            Effect.sync(() => void maintenanceRuns.delete(session.id)).pipe(
+              Effect.andThen(removeSessionDir(agent, session)),
+            ),
           ),
         )
       })
@@ -823,7 +825,13 @@ const makeRuntime = (config: RuntimeConfig) =>
     yield* checkAccess
     // やり直しは、復旧が未完了のターンを閉じた後に始める。整理のターンを閉じてしまわないため。
     yield* checkRequests('stops')
-    const wakeSessions = yield* recover(config.sandbox).pipe(
+    const discardMaintenanceSession = (sessionId: string) =>
+      Effect.gen(function* () {
+        const session = yield* getSession(sessionId)
+        const agent = session && config.agents[session.conversation.agent]
+        if (session && agent) yield* removeSessionDir(agent, session)
+      })
+    const wakeSessions = yield* recover(config.sandbox, discardMaintenanceSession).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,
     )
