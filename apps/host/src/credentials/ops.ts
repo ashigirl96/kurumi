@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
+import { listAgentCredentials } from '@kurumi/instance/store'
+
+import { withInstanceDb } from '../instances.ts'
 import { nameRule } from '../names.ts'
+import { instanceNames } from '../paths.ts'
 import type { Keychain } from './keychain.ts'
 import {
   type CredentialKind,
@@ -100,6 +104,13 @@ export const removeCredential = (env: CredentialEnv, name: string) =>
   locked(env.home, async () => {
     const records = readLedger(env.home)
     const record = find(records, name)
+    const uses: string[] = []
+    // 開けない Instance の DB を飛ばすと、その Instance が次の起動で台帳に無い Credential を引いて止まる。
+    for (const instance of instanceNames(env.home))
+      for (const a of await withInstanceDb(env.home, instance, listAgentCredentials))
+        if (a.credentialId === record.id) uses.push(`${instance} ${a.agent} ${a.purpose}`)
+    if (uses.length > 0)
+      throw new UserError(`credential ${name} is still assigned: ${uses.join(', ')}`)
     await env.keychain.delete(record.id)
     writeLedger(
       env.home,

@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { failingOn, harness, tokens } from '../cli-harness.ts'
+import { breakSchema, failingOn, harness, tokens } from '../cli-harness.ts'
 import { lockSupported } from '../lock.ts'
-import { readLedger } from './ledger.ts'
+import { locked, readLedger } from './ledger.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))
@@ -217,6 +217,48 @@ describe('credential remove', () => {
     expect(existsSync(join(h.home, 'credentials.json.tmp'))).toBe(false)
     expect((await h.run(['credential', 'remove', 'claude'])).code).toBe(1)
   })
+
+  test('refuses a credential an Agent still uses and names every use', async () => {
+    await addModel('claude')
+    await h.run(['instance', 'create', 'dev'])
+    await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])
+    await h.run(['instance', 'create', 'prod', '--from', 'dev'])
+    const r = await h.run(['credential', 'remove', 'claude'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('dev kurumi model')
+    expect(r.err).toContain('prod kurumi model')
+    expect((await h.run(['credential', 'list'])).out).toContain('claude')
+    expect(h.keychain.entries.size).toBe(1)
+  })
+
+  test('removes a credential no Agent uses while Instances exist', async () => {
+    await addModel('claude')
+    await addModel('spare')
+    await h.run(['instance', 'create', 'dev'])
+    await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])
+    expect((await h.run(['credential', 'remove', 'spare'])).code).toBe(0)
+    expect(readLedger(h.home).map((r) => r.name)).toEqual(['claude'])
+  })
+
+  test('refuses a github credential an Agent still uses', async () => {
+    await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+    await h.run(['instance', 'create', 'dev'])
+    await h.run(['agent', 'set', 'dev', '--github-credential', 'gh'])
+    const r = await h.run(['credential', 'remove', 'gh'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('dev kurumi github')
+    expect(readLedger(h.home).map((c) => c.name)).toEqual(['gh'])
+  })
+
+  test('refuses while an Instance DB needs a migration', async () => {
+    await addModel('claude')
+    await h.run(['instance', 'create', 'dev'])
+    breakSchema(join(h.home, 'instances', 'dev', 'kurumi.db'), 'pending')
+    const r = await h.run(['credential', 'remove', 'claude'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('kurumi migrate')
+    expect(readLedger(h.home).map((c) => c.name)).toEqual(['claude'])
+  })
 })
 
 test.skipIf(!lockSupported)('two CLIs at once do not lose a ledger write', async () => {
@@ -237,6 +279,50 @@ const rewrite = (change: (ledger: Record<string, unknown>) => void) => {
   change(ledger)
   writeFileSync(ledgerFile(), JSON.stringify(ledger))
 }
+
+// 台帳のロックを持つ間に別の CLI を走らせ、その CLI が待っている間に、使われなくなった Credential を消し終えた形にする。
+const whileLedgerLocked = async (argv: string[], meanwhile: () => Promise<unknown>) => {
+  let pending: ReturnType<typeof h.run> | undefined
+  await locked(h.home, async () => {
+    pending = h.run(argv)
+    await Bun.sleep(200)
+    await meanwhile()
+    rewrite((ledger) => (ledger.credentials = []))
+  })
+  return pending!
+}
+
+const danglingAssignments = async () => {
+  const shown = await Promise.all(
+    ['dev', 'prod'].map((i) => h.run(['instance', 'show', i]).then((r) => r.out)),
+  )
+  return shown.join('\n').match(/.*not in the ledger.*/g) ?? []
+}
+
+describe.skipIf(!lockSupported)('credential remove racing an assignment', () => {
+  test('agent set does not assign a credential removed while it waited', async () => {
+    await addModel('claude')
+    await h.run(['instance', 'create', 'dev'])
+    await h.run(['instance', 'create', 'prod'])
+    const r = await whileLedgerLocked(
+      ['agent', 'set', 'prod', '--model-credential', 'claude'],
+      async () => {},
+    )
+    expect(await danglingAssignments()).toEqual([])
+    expect(r.err).toContain('no credential named claude')
+  })
+
+  test('instance create --from does not copy a credential removed while it waited', async () => {
+    await addModel('claude')
+    await h.run(['instance', 'create', 'dev'])
+    await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])
+    const r = await whileLedgerLocked(['instance', 'create', 'prod', '--from', 'dev'], () =>
+      h.run(['instance', 'remove', 'dev']),
+    )
+    expect(await danglingAssignments()).toEqual([])
+    expect(r.err).toContain('no instance named dev')
+  })
+})
 
 describe('ledger version', () => {
   test('a ledger without a version reads as version 1 and the next write adds the version', async () => {
