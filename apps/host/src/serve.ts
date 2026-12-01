@@ -13,6 +13,9 @@ import { failure } from './exit-codes.ts'
 import { agentDir, instanceDbPath } from './paths.ts'
 import type { AgentValues, HostSettings } from './startup.ts'
 
+// Agent の Memory を統合する夜の始まり（ホストのローカル時間）。
+const memoryNightHour = 3
+
 export type ServeOptions = {
   readonly home: string
   readonly instance: string
@@ -76,6 +79,7 @@ export const serve = (options: ServeOptions) =>
       },
       onApprovalRequest: () => Effect.void,
       credentialGateway: options.credentialGateway,
+      maintenance: { nightHour: memoryNightHour },
     })
     yield* Effect.gen(function* () {
       const runtime = yield* Runtime

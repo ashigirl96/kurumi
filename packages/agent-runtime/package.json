@@ -6,6 +6,7 @@
     "./schema": "./src/schema.ts",
     "./store": "./src/store.ts",
     "./migrations": "./src/migrations.ts",
+    "./memory": "./src/memory.ts",
     "./paths": "./src/paths.ts",
     "./sandbox": "./src/sandbox.ts",
     "./relay": "./src/relay.ts",

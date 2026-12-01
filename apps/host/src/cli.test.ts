@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { backupMemory } from '@kurumi/agent-runtime/memory'
+
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { type CommandSpec, commands } from './commands.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
@@ -630,5 +632,34 @@ describe('style set', () => {
     ])
     expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
     db.close()
+  })
+})
+
+const agent = () => join(instance('dev'), 'agents/kurumi')
+
+describe('memory backups and memory restore', () => {
+  test('restore puts a backup back, keeps the memory before it, and refuses an unknown backup or agent', async () => {
+    await create('dev')
+    const memory = join(agent(), 'work/memory')
+    mkdirSync(memory, { recursive: true })
+    writeFileSync(join(memory, 'a.md'), 'old\n')
+    expect((await h.run(['memory', 'backups', 'dev'])).out.trim()).toBe('')
+    const name = await backupMemory(agent(), 1_000)
+    expect((await h.run(['memory', 'backups', 'dev'])).out.trim()).toBe(name)
+    writeFileSync(join(memory, 'a.md'), 'new\n')
+
+    expect((await h.run(['memory', 'restore', 'dev', '--backup', name])).code).toBe(0)
+    expect(readFileSync(join(memory, 'a.md'), 'utf8')).toBe('old\n')
+    const names = (await h.run(['memory', 'backups', 'dev'])).out.trim().split('\n')
+    expect(names).toHaveLength(2)
+    // 戻す前の Memory も控えられ、そこからまた戻せる。
+    const before = names.find((n) => n !== name)!
+    expect((await h.run(['memory', 'restore', 'dev', '--backup', before])).code).toBe(0)
+    expect(readFileSync(join(memory, 'a.md'), 'utf8')).toBe('new\n')
+
+    expect((await h.run(['memory', 'restore', 'dev', '--backup', 'nope'])).code).toBe(1)
+    expect(
+      (await h.run(['memory', 'restore', 'dev', '--backup', name, '--agent', 'nobody'])).code,
+    ).toBe(1)
   })
 })

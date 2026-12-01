@@ -1,7 +1,8 @@
 import { mkdir, rm } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
+import { z } from 'zod'
 
 import { accessWatch } from './access-watch.ts'
 import {
@@ -11,6 +12,7 @@ import {
   type ToolDecision,
 } from './gate.ts'
 import { makeKeyedLock } from './keyed-lock.ts'
+import { backupMemory, copyBackupTo, mergeMemory } from './memory.ts'
 import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
@@ -20,6 +22,7 @@ import {
   type ConversationStyle,
   type ForkSpec,
   type MaintenanceReason,
+  TurnId,
   conversationKinds,
 } from './schema.ts'
 import {
@@ -35,7 +38,11 @@ import {
   ensureThread,
   findForkSpec,
   findLastTurnEnd,
+  consolidationState,
+  findLastCompletedTurn,
   findMaintenanceFork,
+  insertConsolidation,
+  listDigestsSince,
   findParent,
   findSession,
   findThread,
@@ -119,6 +126,8 @@ export type MaintenanceConfig = {
   readonly timeout?: Duration.Input
   /** 今の時刻（ms）。「最後の発言から 30 分後」を、時計を進めて確かめるために差し込める */
   readonly now?: () => number
+  /** Memory を統合する夜の始まりの、ホストのローカル時間の時（0〜23）。毎日この時刻を過ぎた後の最初の整理で 1 回行う。指定しなければ Memory は統合しない */
+  readonly nightHour?: number
 }
 
 export type RuntimeConfig = {
@@ -156,6 +165,24 @@ const defaultMaintenanceIdle: Duration.Input = '30 minutes'
 const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultMaintenanceTimeout: Duration.Input = '5 minutes'
 const maintenanceSlotPoll = '50 millis'
+
+// Memory の統合は、控えの写しの /work/memory だけを読み書きする。ほかの道具と、その外のパスは関所で断る。
+const PathInput = z.object({ file_path: z.string().optional(), path: z.string().optional() })
+
+const consolidationPolicy: Policy = ({ toolName, input }) => {
+  if (!['Read', 'Write', 'Edit', 'Glob', 'Grep'].includes(toolName)) return 'deny'
+  const parsed = PathInput.safeParse(input)
+  const target = parsed.success ? (parsed.data.file_path ?? parsed.data.path) : undefined
+  return target === undefined || /^\/work\/memory(\/|$)/.test(target) ? 'allow' : 'deny'
+}
+
+/** `now` 以前で最も新しい、ローカル時間の `hour` 時 */
+const lastNightStart = (now: number, hour: number) => {
+  const start = new Date(now)
+  start.setHours(hour, 0, 0, 0)
+  if (start.getTime() > now) start.setDate(start.getDate() - 1)
+  return start.getTime()
+}
 
 // 整理のターンは Digest を残す道具だけを持つので、ほかの道具は関所で断る。
 const maintenancePolicy: Policy = ({ toolName }) =>
@@ -492,6 +519,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       })
 
     const sweepMaintenance = Effect.gen(function* () {
+      yield* sweepConsolidation
       for (const conversation of yield* listMaintainable) {
         if (maintaining.has(conversation.id) || activeTurns.has(conversation.id)) continue
         const reason = yield* maintenanceDue(conversation)
@@ -507,6 +535,101 @@ const makeRuntime = (config: RuntimeConfig) =>
         const done = yield* startMaintenance(conversation, 'reset')
         if (done) yield* Deferred.await(done)
       })
+
+    const consolidating = new Set<string>()
+
+    // 控えを基点に、控えの写しの上で整理のターンに Memory を変えさせ、終えたら今の Memory と 3 方向で合わせる。
+    const runConsolidation = (agentName: string, agent: AgentConfig) =>
+      Effect.gen(function* () {
+        const { lastMerged } = yield* consolidationState(agentName)
+        const sources = yield* listDigestsSince(agentName, lastMerged)
+        const carrier = sources.at(-1)?.conversation
+        if (!carrier) return
+        const startedAt = new Date(maintenanceNow())
+        const backup = yield* Effect.promise(() => backupMemory(agent.dir, startedAt.getTime()))
+        const scratch = join(agent.dir, 'memory-merge')
+        const workspaceDir = join(scratch, 'work')
+        yield* Effect.promise(async () => {
+          await rm(scratch, { recursive: true, force: true })
+          await copyBackupTo(agent.dir, backup, join(workspaceDir, 'memory'))
+        })
+        const row = { ...newSessionRow(carrier.id), status: 'ended' } as const
+        yield* insertSession(row)
+        const session = (yield* getSession(row.id))!
+        const dirs = sessionPaths(agent.dir, session)
+        const control: TurnControl = {
+          stop: yield* Deferred.make<'stopped' | 'timeout'>(),
+          accept: undefined,
+        }
+        maintenanceRuns.set(session.id, { stop: control.stop, agent: agentName })
+        yield* Effect.promise(async () => {
+          await mkdir(dirs.configDir, { recursive: true })
+          await mkdir(dirs.homeDir, { recursive: true })
+        })
+        yield* runMaintenanceTurn(
+          {
+            ...turnDeps,
+            agent,
+            policy: consolidationPolicy,
+            turnTimeout: config.maintenance?.timeout ?? defaultMaintenanceTimeout,
+          },
+          session,
+          'memory',
+          control,
+          {
+            workspaceDir,
+            digests: sources.map(({ digest, conversation }) => ({
+              conversation: conversation.name ?? conversation.room,
+              headline: digest.headline,
+              body: digest.body,
+              at: digest.createdAt,
+            })),
+          },
+        ).pipe(Effect.ensuring(Effect.sync(() => void maintenanceRuns.delete(session.id))))
+        const completed =
+          (yield* findLastCompletedTurn(session.id, TurnId(Number.MAX_SAFE_INTEGER))) !== undefined
+        // 合わせが壊れたときは、通常のターンが書いた Memory を触らない側に倒す。
+        const merged = completed
+          ? yield* Effect.promise(() =>
+              mergeMemory(agent.dir, backup, join(workspaceDir, 'memory')),
+            ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+          : undefined
+        yield* Effect.promise(async () => {
+          await rm(scratch, { recursive: true, force: true })
+          await rm(dirname(dirs.configDir), { recursive: true, force: true })
+        })
+        yield* insertConsolidation({
+          agent: agentName,
+          backup,
+          outcome:
+            merged === undefined
+              ? 'failed'
+              : merged.conflicts.length === 0
+                ? 'merged'
+                : 'conflicted',
+          conflicts: JSON.stringify(merged?.conflicts ?? []),
+          startedAt,
+          endedAt: new Date(maintenanceNow()),
+        })
+      })
+
+    // 夜の始まりより前に整理した Agent だけが対象で、止まっていた間に夜が過ぎても、次に起きたときに行う。
+    const sweepConsolidation = Effect.gen(function* () {
+      const nightHour = config.maintenance?.nightHour
+      if (nightHour === undefined) return
+      const night = lastNightStart(maintenanceNow(), nightHour)
+      for (const [name, agent] of Object.entries(config.agents)) {
+        if (consolidating.has(name)) continue
+        const { lastAttempt } = yield* consolidationState(name)
+        if (lastAttempt >= night) continue
+        consolidating.add(name)
+        yield* whenSlotIsSpare(runConsolidation(name, agent)).pipe(
+          Effect.catchCause((cause) => Effect.logError('memory consolidation failed', cause)),
+          Effect.ensuring(Effect.sync(() => void consolidating.delete(name))),
+          Effect.forkIn(scope),
+        )
+      }
+    })
 
     const stopTurnOf = (key: ConversationId) => {
       const control = activeTurns.get(key)

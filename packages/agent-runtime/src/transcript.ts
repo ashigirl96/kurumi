@@ -21,7 +21,7 @@ const { O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants
 const O_NOFOLLOW_ANY = 0x20000000
 
 // 確かめた後の差し替えでほかの場所を読まされないよう、開くのと確かめるのを 1 回の open にする。
-const openWithoutLinks = async (root: string, parts: readonly string[], flags: number) => {
+export const openWithoutLinks = async (root: string, parts: readonly string[], flags: number) => {
   if (process.platform === 'darwin')
     return open(join(await realpath(root), ...parts), flags | O_NOFOLLOW_ANY)
   // Linux には O_NOFOLLOW_ANY が無いので、1 段ずつ O_NOFOLLOW で開く。
@@ -42,7 +42,7 @@ const openWithoutLinks = async (root: string, parts: readonly string[], flags: n
 }
 
 // 会話記録はコンテナの中でエージェントが書けるので、リンクも FIFO もたどらず、大きさも抑える。
-const readTranscript = async (configDir: string, parts: readonly string[]) => {
+export const readTranscript = async (configDir: string, parts: readonly string[]) => {
   const handle = await openWithoutLinks(configDir, parts, O_RDONLY | O_NONBLOCK).catch(
     (error: NodeJS.ErrnoException) =>
       error.code === 'ENOENT' ? 'missing' : error.code === 'ENOTDIR' ? 'notDir' : 'refused',
@@ -53,7 +53,7 @@ const readTranscript = async (configDir: string, parts: readonly string[]) => {
     if (!stat.isFile() || stat.size > maxTranscriptBytes) return 'refused'
     const buffer = Buffer.alloc(stat.size)
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-    return { text: buffer.subarray(0, bytesRead).toString('utf8') }
+    return { bytes: buffer.subarray(0, bytesRead) }
   } catch {
     return 'refused'
   } finally {
@@ -78,7 +78,7 @@ export const transcriptHolds = async (
     if (found === 'notDir') absent = 'broken'
     else if (found === 'refused') return 'broken'
     else {
-      const uuids = uuidsIn(found.text)
+      const uuids = uuidsIn(found.bytes.toString('utf8'))
       return required.every((uuid) => uuids.has(uuid)) ? 'holds' : 'broken'
     }
   }
@@ -102,7 +102,7 @@ export const copyTranscriptUpTo = async (
   for (const dir of dirs) {
     const found = await readTranscript(fromConfigDir, ['projects', dir, `${claudeSessionId}.jsonl`])
     if (typeof found === 'string') continue
-    const cut = cutAt(found.text, uuid)
+    const cut = cutAt(found.bytes.toString('utf8'), uuid)
     if (cut === undefined) return false
     await mkdir(join(toConfigDir, 'projects', dir), { recursive: true })
     await writeFile(join(toConfigDir, 'projects', dir, `${claudeSessionId}.jsonl`), cut, {

@@ -115,6 +115,21 @@ export const commands = {
     options: conversationOptions,
     access: 'write',
   },
+  'memory backups': {
+    words: ['memory', 'backups'],
+    args: [{ name: 'instance', value: instance }],
+    options: [{ name: 'agent', value: text }],
+    access: 'read',
+  },
+  'memory restore': {
+    words: ['memory', 'restore'],
+    args: [{ name: 'instance', value: instance }],
+    options: [
+      { name: 'agent', value: text },
+      { name: 'backup', value: text, required: true },
+    ],
+    access: 'write',
+  },
   'access set': {
     words: ['access', 'set'],
     args: [{ name: 'instance', value: instance }],

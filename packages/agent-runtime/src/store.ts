@@ -7,6 +7,7 @@ import {
   desc,
   eq,
   exists,
+  gt,
   inArray,
   isNotNull,
   isNull,
@@ -37,6 +38,7 @@ import {
   conversations,
   digests,
   inboundMessages,
+  memoryConsolidations,
   outboundMessages,
   outboundPosts,
   sessions,
@@ -1300,6 +1302,8 @@ export const maintenanceState = (conversation: ConversationRow) =>
         and(
           eq(sessions.conversationId, conversation.id),
           isNotNull(turns.maintenance),
+          // Memory の統合は Agent の仕事で、どの会話の整理でもない。
+          ne(turns.maintenance, 'memory'),
           or(ne(turns.state, 'interrupted'), ne(turns.endReason, 'host_stopped')),
         ),
       )
@@ -1321,4 +1325,43 @@ export const findMaintenanceFork = (session: SessionRow) =>
       atUuid: point.lastAssistantUuid,
       until: point.endedAt.getTime(),
     } satisfies ForkSpec
+  })
+
+/** Agent の統合の記録。重なって次の夜にやり直す分は、Digest の読み始めに数えない */
+export const insertConsolidation = (row: typeof memoryConsolidations.$inferInsert) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db.insert(memoryConsolidations).values(row)
+  })
+
+export const consolidationState = (agent: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const rows = yield* db
+      .select()
+      .from(memoryConsolidations)
+      .where(eq(memoryConsolidations.agent, agent))
+    const latest = (picked: typeof rows) => Math.max(0, ...picked.map((r) => r.endedAt.getTime()))
+    return {
+      lastAttempt: latest(rows),
+      lastMerged: latest(rows.filter((r) => r.outcome === 'merged')),
+    }
+  })
+
+/** `since`（ms）より後に作られた Digest を、会話ごとの最新の版だけ、会話の名前を添えて返す */
+export const listDigestsSince = (agent: string, since: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const rows = yield* db
+      .select({ digest: digests, conversation: conversations })
+      .from(digests)
+      .innerJoin(conversations, eq(conversations.id, digests.conversationId))
+      .where(and(eq(conversations.agent, agent), gt(digests.createdAt, new Date(since))))
+      .orderBy(desc(digests.version))
+    const latest = new Map<ConversationId, (typeof rows)[number]>()
+    for (const row of rows)
+      if (!latest.has(row.conversation.id)) latest.set(row.conversation.id, row)
+    return [...latest.values()].toSorted(
+      (a, b) => a.digest.createdAt.getTime() - b.digest.createdAt.getTime(),
+    )
   })

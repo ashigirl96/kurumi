@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
+import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
 import {
   addControlRequest,
@@ -51,6 +52,7 @@ import {
 import { installLaunchAgent, labelOf, removeLaunchAgent } from './launch-agent.ts'
 import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
+import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
 import { createAppUrl } from './slack-app.ts'
 import { type System, realSystem } from './system.ts'
@@ -320,6 +322,24 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       }),
     )
     deps.out(`requested to reset ${describeConversation(options)}`)
+  },
+  'memory backups': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+    const agent = await existingAgent(home.path, instance, options.agent)
+    for (const name of await listBackups(agentDir(home.path, instance, agent))) deps.out(name)
+  },
+  'memory restore': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+    const agent = await existingAgent(home.path, instance, options.agent)
+    const name = options.backup ?? ''
+    const before = await restoreMemory(
+      agentDir(home.path, instance, agent),
+      name,
+      Date.now(),
+    ).catch((e: unknown) => {
+      throw new UserError(e instanceof Error ? e.message : String(e))
+    })
+    deps.out(
+      `restored the memory of ${agent} from ${name}; the memory before it is kept as ${before}`,
+    )
   },
   'access set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
     const agent = options.agent ?? defaultAgent

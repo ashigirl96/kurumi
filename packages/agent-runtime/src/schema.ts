@@ -35,7 +35,7 @@ export const conversationKinds = ['dm', 'channel'] as const
 export const conversationStyles = ['timeline', 'threads'] as const
 export const threadOrigins = ['user', 'agent', 'mention'] as const
 /** 整理のターンを始めた契機。通常のターンは null */
-export const maintenanceReasons = ['idle', 'reset', 'compaction'] as const
+export const maintenanceReasons = ['idle', 'reset', 'compaction', 'memory'] as const
 export type MaintenanceReason = (typeof maintenanceReasons)[number]
 
 export type TurnState = (typeof turnStates)[number]
@@ -175,6 +175,25 @@ export const digests = sqliteTable(
     createdAt: timestamp('created_at').notNull(),
   },
   (t) => [unique().on(t.conversationId, t.version)],
+)
+
+export const consolidationOutcomes = ['merged', 'conflicted', 'failed'] as const
+
+/** Agent ごとの Memory の統合の記録。'conflicted' は、重なったファイルが次の夜にやり直しになったことを表す */
+export const memoryConsolidations = sqliteTable(
+  'memory_consolidations',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    agent: text().notNull(),
+    // 統合の前の Memory の控えの名前（Instance の置き場所の下のディレクトリ名）
+    backup: text().notNull(),
+    outcome: text({ enum: consolidationOutcomes }).notNull(),
+    // 統合が重なったファイルの、Memory の中での相対パス（JSON の配列）
+    conflicts: text().notNull(),
+    startedAt: timestamp('started_at').notNull(),
+    endedAt: timestamp('ended_at').notNull(),
+  },
+  (t) => [oneOf('memory_consolidations_outcome_check', t.outcome, consolidationOutcomes)],
 )
 
 export const toolCalls = sqliteTable('tool_calls', {
