@@ -52,16 +52,6 @@ const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[])
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' })
 
-/** 親の会話から分岐した Session が、最初のターンで fork するための手がかり */
-export type ForkPoint = {
-  readonly parentSessionId: string
-  readonly parentClaudeSessionId: string
-  /** 分岐点の uuid。親の会話記録でこの行までを子に写す */
-  readonly atUuid: string
-  /** 分岐点のターンが終わった時刻（ms）。組み直しの History はここまでで切る */
-  readonly until: number
-}
-
 /** スレッドが、親の会話の History のうち、分岐の時点までを最初のターンの入力に引き継ぐための手がかり */
 export type BranchPoint = {
   readonly parentId: ConversationId
@@ -71,16 +61,10 @@ export type BranchPoint = {
   readonly until: number
 }
 
-/** 分岐点が無いときは fork せず、空の Session の最初の入力に根の本文だけを添える */
-export type ForkSpec =
-  | (ForkPoint & {
-      /** 根の発言のターンがまだ動いていたときだけ。最初の入力に添える */
-      readonly rootBody?: string
-      /** エージェントが決めた分岐だけ。利用者の受信ではなく、子の最初のターンの入力になる */
-      readonly handoff?: string
-    })
-  | { readonly rootBody: string; readonly handoff?: undefined }
-  | (BranchPoint & { readonly rootBody?: string; readonly handoff?: string })
+export type BranchSpec = BranchPoint & {
+  /** エージェントが決めた分岐だけ。利用者の受信ではなく、子の最初のターンの入力になる */
+  readonly handoff?: string
+}
 
 export const turns = sqliteTable(
   'turns',
@@ -248,7 +232,7 @@ export const sessions = sqliteTable(
       .references(() => conversations.id),
     claudeSessionId: text('claude_session_id'),
     afterReset: integer('after_reset').notNull().default(0),
-    fork: text({ mode: 'json' }).$type<ForkSpec>(),
+    fork: text({ mode: 'json' }).$type<BranchSpec>(),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [
