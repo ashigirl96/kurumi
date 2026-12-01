@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Effect } from 'effect'
@@ -49,7 +58,10 @@ const threadTurnDone = Effect.map(
   (rows) => rows.length >= 3 && rows.at(-1)?.state === 'completed',
 )
 
-const withSeededChild = async (childFile: (spec: ForkSpec) => string | undefined) => {
+const withSeededChild = async (
+  childFile: (spec: ForkSpec) => string | undefined,
+  setup: (configDir: string) => void = () => {},
+) => {
   const h = harness((n) => turnOf(n))
   const root = inbound('最初の話題')
   const seeded = await run(
@@ -73,6 +85,7 @@ const withSeededChild = async (childFile: (spec: ForkSpec) => string | undefined
       const { configDir } = sessionPaths(h.agentDir, child)
       const file = join(configDir, 'projects', '-work', `${child.claudeSessionId}.jsonl`)
       mkdirSync(join(configDir, 'projects', '-work'), { recursive: true })
+      setup(configDir)
       const content = childFile(spec)
       if (content !== undefined) writeFileSync(file, content)
       yield* runtime.receive(inbound('スレッドで続き', { threadRoot: root.platformMessageId }))
@@ -222,6 +235,20 @@ describe('DM のスレッドでの返信からの分岐', () => {
       expect(flagsOf(h, 1)).toContain(`--session-id=${child.claudeSessionId}`)
       expect(readFileSync(file, 'utf8')).not.toContain('other')
       expect(readFileSync(file, 'utf8')).toContain(spec.atUuid)
+    })
+
+    test('子の projects がほかの場所へのリンクでも、リンク先には書かず、本物のディレクトリに写して fork する', async () => {
+      const elsewhere = mkdtempSync(join(tmpdir(), 'kurumi-fork-link-'))
+      const { h, child } = await withSeededChild(
+        () => undefined,
+        (configDir) => {
+          rmSync(join(configDir, 'projects'), { recursive: true })
+          symlinkSync(elsewhere, join(configDir, 'projects'))
+        },
+      )
+      expect(readdirSync(elsewhere)).toEqual([])
+      expect(flagsOf(h, 1)).toContain('--fork-session')
+      expect(transcriptOf(h, child.id, child.claudeSessionId)).toBeDefined()
     })
 
     test('ファイルが無ければ、同じ id で fork する', async () => {
