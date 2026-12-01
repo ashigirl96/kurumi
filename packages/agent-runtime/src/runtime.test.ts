@@ -1937,7 +1937,7 @@ describe('Runtime', () => {
         Effect.gen(function* () {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('調べて'))
-          yield* deliveredRows(1)
+          yield* eventually('turn completed', turnsEnded(1))
           expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered'])
         }),
       )

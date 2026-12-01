@@ -28,6 +28,7 @@ import {
   type TurnClosing,
   assignInboundToRunningTurn,
   closeTurn,
+  conversationFacts,
   createTurn,
   findLastCompletedTurn,
   findPreviousInterruption,
@@ -277,10 +278,26 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
 
 // 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
 const promptOf = (conversation: ConversationRow, row: InboundRow) =>
-  JSON.stringify({
-    conversation: { kind: conversation.kind, name: conversation.name, id: conversation.room },
-    sender: { name: row.senderName, id: row.sender, isUser: row.fromUser },
-    text: row.body,
+  Effect.gen(function* () {
+    const { humans, access } = yield* conversationFacts(conversation)
+    return JSON.stringify({
+      self: { name: conversation.agent },
+      conversation: {
+        kind: conversation.parentId === null ? conversation.kind : 'thread',
+        name: conversation.name,
+        id: conversation.room,
+        threadRoot: optionalThreadRoot(conversation.threadRoot),
+      },
+      sender: {
+        name: row.senderName,
+        id: row.sender,
+        isUser: row.fromUser,
+        allowed: access === 'everyone' || (access === 'user' && row.fromUser),
+      },
+      mentioned: row.mentioned,
+      humans,
+      text: row.body,
+    })
   })
 
 export const closeTurnAs = (
@@ -440,14 +457,12 @@ const executeTurn = (
     const run = Effect.runPromiseWith(yield* Effect.context<AgentRuntimeDb>())
     const turnOver = yield* Deferred.make<void>()
     const gateClosed = yield* Deferred.make<TurnEnd>()
+    const prompts = yield* Effect.forEach(inbound, (row) => promptOf(session.conversation, row))
     const input = userInput({
       type: 'user',
       message: {
         role: 'user',
-        content: [
-          ...(previous ? [interruptionNotice(previous)] : []),
-          ...inbound.map((row) => promptOf(session.conversation, row)),
-        ].join('\n\n'),
+        content: [...(previous ? [interruptionNotice(previous)] : []), ...prompts].join('\n\n'),
       },
       parent_tool_use_id: null,
       uuid: promptUuid,
@@ -474,6 +489,8 @@ const executeTurn = (
     control.accept = (row) =>
       Effect.gen(function* () {
         if (yield* Deferred.isDone(control.stop)) return false
+        // 受け入れた印を立てた後で失敗すると、ターンが閉じなくなるので、先に作る。
+        const content = yield* promptOf(session.conversation, row)
         const uuid = crypto.randomUUID()
         const taken = yield* Ref.modify(progress, (p) =>
           p.phase === 'running'
@@ -492,7 +509,7 @@ const executeTurn = (
         inboundOfPush.set(uuid, row.id)
         input.push({
           type: 'user',
-          message: { role: 'user', content: promptOf(session.conversation, row) },
+          message: { role: 'user', content },
           parent_tool_use_id: null,
           uuid,
           priority: 'next',

@@ -179,7 +179,7 @@ const promptsOf = (h: Harness) =>
   })
 
 describe('Agent への入力', () => {
-  test('受信ごとに、会話の種類、名前、id と、送り手の名前、id、利用者かどうかが入る', async () => {
+  test('受信ごとに、自分の名前、会話の種類・名前・id・スレッドの根、送り手、メンションの有無、会話の人数が入る', async () => {
     const h = harness(() => parked())
     await run(
       h,
@@ -211,10 +211,51 @@ describe('Agent への入力', () => {
         yield* eventually('turn completed', turnsEnded(1))
       }),
     )
-    const conversation = { kind: 'channel', name: 'general', id: 'C1' }
+    const conversation = { kind: 'thread', name: 'general', id: 'C1', threadRoot: '1.1' }
+    const self = { name: 'test-agent' }
     expect(promptsOf(h)).toEqual([
-      { conversation, sender: { name: 'Alice', id: 'U2', isUser: false }, text: '<@UBOT> 調べて' },
-      { conversation, sender: { name: '持ち主', id: 'U1', isUser: true }, text: '<@UBOT> 待って' },
+      {
+        self,
+        conversation,
+        sender: { name: 'Alice', id: 'U2', isUser: false, allowed: true },
+        mentioned: true,
+        humans: 1,
+        text: '<@UBOT> 調べて',
+      },
+      {
+        self,
+        conversation,
+        sender: { name: '持ち主', id: 'U1', isUser: true, allowed: true },
+        mentioned: true,
+        humans: 2,
+        text: '<@UBOT> 待って',
+      },
+    ])
+  })
+
+  test('DM では、メンションが無くても利用者は許された送り手で、同じ人が続けて送っても人数は 1 のままである', async () => {
+    const h = harness(() => parked())
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('ありがとう'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* runtime.receive(inbound('もう一つ'))
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+      }),
+    )
+    const expected = {
+      self: { name: 'test-agent' },
+      conversation: { kind: 'dm', name: '利用者', id: 'c1' },
+      sender: { name: '利用者', id: 'user', isUser: true, allowed: true },
+      mentioned: false,
+      humans: 1,
+    }
+    expect(promptsOf(h)).toEqual([
+      { ...expected, text: 'ありがとう' },
+      { ...expected, text: 'もう一つ' },
     ])
   })
 })
