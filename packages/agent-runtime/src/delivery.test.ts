@@ -430,6 +430,103 @@ describe('残しただけの発言と走っているターン', () => {
     },
   )
 
+  test('押し込みが取り消されたままターンが答え終わったときも、一緒に割り当てた残しただけの発言は、次の束へ戻る', async () => {
+    const h = harness(() => ({
+      first: {
+        steps: [
+          { kind: 'park', name: 'hold' },
+          { kind: 'cancelQueued' },
+          { kind: 'say', text: 'はい' },
+        ],
+      },
+    }))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* open('user', 'timeline')
+        yield* runtime.receive(said('作業して'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* runtime.receive(said('彼の案です', colleague))
+        yield* runtime.receive(said('そういえば'))
+        yield* eventually(
+          'pushed',
+          Effect.sync(() => received(h).length === 2),
+        )
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+        expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+          ['作業して', 'answered'],
+          ['彼の案です', null],
+          ['そういえば', 'interrupted'],
+        ])
+      }),
+    )
+  })
+
+  test.each(['最初の束', '押し込みの束'] as const)(
+    'Host の停止でターンが閉じたとき（%s）、そこに割り当てた残しただけの発言は、次に起こす受信と同じ束で渡る',
+    async (bundle) => {
+      const h = harness((n) => (n === 0 ? parked() : say('はい')))
+      await onSharedDb(h, (boot, db) =>
+        Effect.gen(function* () {
+          yield* boot(
+            Effect.gen(function* () {
+              const runtime = yield* Runtime
+              yield* open('user', 'timeline')
+              if (bundle === '最初の束') yield* runtime.receive(said('彼の案です', colleague))
+              yield* runtime.receive(said('作業して'))
+              yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+              if (bundle === '押し込みの束') {
+                yield* runtime.receive(said('彼の案です', colleague))
+                yield* runtime.receive(said('そういえば'))
+                yield* eventually(
+                  'pushed',
+                  Effect.sync(() => received(h).length === 2),
+                )
+              }
+            }),
+          )
+          expect(
+            (yield* allTurns.pipe(Effect.provide(db))).map((t) => [t.state, t.endReason]),
+          ).toEqual([['interrupted', 'host_stopped']])
+          expect(yield* waiting.pipe(Effect.provide(db))).toEqual([['彼の案です', false]])
+
+          yield* boot(
+            Effect.gen(function* () {
+              const runtime = yield* Runtime
+              yield* runtime.receive(said('彼の案をどう思う？'))
+              yield* eventually(
+                'second turn completed',
+                Effect.map(allTurns, (rows) => rows.length === 2 && rows[1]?.state === 'completed'),
+              )
+              expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual(
+                bundle === '最初の束'
+                  ? [
+                      ['彼の案です', 'answered'],
+                      ['作業して', 'interrupted'],
+                      ['彼の案をどう思う？', 'answered'],
+                    ]
+                  : [
+                      ['作業して', 'interrupted'],
+                      ['彼の案です', 'answered'],
+                      ['そういえば', 'interrupted'],
+                      ['彼の案をどう思う？', 'answered'],
+                    ],
+              )
+            }),
+          )
+        }),
+      )
+      expect(received(h, 1)).toEqual([
+        [
+          ['彼の案です', false],
+          ['彼の案をどう思う？', true],
+        ],
+      ])
+    },
+  )
+
   test('残しただけの発言は、走っていたターンが終わっても、起こす受信が来るまで待つだけで、新しいターンを始めない', async () => {
     const h = harness(() => parked())
     await run(

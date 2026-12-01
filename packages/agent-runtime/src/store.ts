@@ -719,6 +719,19 @@ export const closeTurn = (closing: TurnClosing) =>
             .set({ outcome: 'interrupted', answeredAt: null })
             .where(inArray(inboundMessages.id, [...closing.cancelledInbound]))
         }
+        // 答え終わらずに閉じたターンでは、モデルが読んだかどうかを問わず残しただけの発言を戻す。黙って失うより重複を選ぶ。
+        if (closing.inboundOutcome !== 'answered') {
+          yield* tx
+            .update(inboundMessages)
+            .set({ turnId: null, outcome: null, answeredAt: null })
+            .where(
+              and(
+                eq(inboundMessages.turnId, closing.turnId),
+                eq(inboundMessages.wakes, false),
+                ne(inboundMessages.outcome, 'skipped'),
+              ),
+            )
+        }
         // 起こす受信はここまでの結果のままにし、先の更新で outcome が付いた残しただけの発言だけを戻す。
         if (closing.releasedInbound?.length) {
           yield* tx
