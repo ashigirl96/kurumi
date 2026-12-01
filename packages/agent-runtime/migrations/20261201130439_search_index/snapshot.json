@@ -1,7 +1,7 @@
 {
-  "id": "112f4299-5678-4263-9513-e412ce430396",
+  "id": "9480b78f-072e-45cf-a7de-87e7f0df7699",
   "prevIds": [
-    "c073a7fd-4c58-4390-b507-ee39a4425bca"
+    "44a8a6ad-2bff-479e-91e0-e90d366c4311"
   ],
   "version": "7",
   "dialect": "sqlite",
@@ -12,6 +12,10 @@
     },
     {
       "name": "conversations",
+      "entityType": "tables"
+    },
+    {
+      "name": "digest_deliveries",
       "entityType": "tables"
     },
     {
@@ -247,6 +251,36 @@
       "name": "compacted_at",
       "type": "integer",
       "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "digest_deliveries",
+      "name": "session_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "digest_deliveries",
+      "name": "conversation_id",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "digest_deliveries",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -837,6 +871,21 @@
       "entityType": "fks"
     },
     {
+      "table": "digest_deliveries",
+      "name": "fk_digest_deliveries_conversation_id_conversations_id_fk",
+      "columns": [
+        "conversation_id"
+      ],
+      "tableTo": "conversations",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "digests",
       "name": "fk_digests_conversation_id_conversations_id_fk",
       "columns": [
@@ -955,6 +1004,16 @@
       "onDelete": "NO ACTION",
       "nameExplicit": false,
       "entityType": "fks"
+    },
+    {
+      "table": "digest_deliveries",
+      "name": "digest_deliveries_pk",
+      "columns": [
+        "session_id",
+        "conversation_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
     },
     {
       "table": "control_requests",
