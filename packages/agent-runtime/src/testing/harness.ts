@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { and, eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import type { SqlClient } from 'effect/sql'
 
@@ -15,8 +16,16 @@ import {
   type TurnGrant,
 } from '../runtime.ts'
 import type { TurnSandbox } from '../sandbox.ts'
-import { inboundMessages, outboundMessages, sessions, toolCalls, turns } from '../schema.ts'
-import { AgentRuntimeDb } from '../store.ts'
+import {
+  conversations,
+  inboundMessages,
+  outboundMessages,
+  outboundPosts,
+  sessions,
+  toolCalls,
+  turns,
+} from '../schema.ts'
+import { AgentRuntimeDb, ensureParent, storeInbound } from '../store.ts'
 import { testDbLayer } from './db.ts'
 import type { Script } from './fake-cli.ts'
 import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'
@@ -86,6 +95,8 @@ export const harness = (
         ((m) =>
           Effect.sync(() => {
             delivered.push(m)
+            // 本物の配達と同じく、投稿ごとに違う ts を返す。
+            return [`${m.id}.000100`]
           })),
     },
     onApprovalRequest: () => Effect.void,
@@ -113,7 +124,7 @@ export const run = <A, E>(
 let sequence = 0
 export const inbound = (body: string, overrides: Partial<InboundInput> = {}): InboundInput => ({
   channel: 'chat',
-  conversation: 'c1',
+  room: 'c1',
   agent: 'test-agent',
   platformMessageId: `m${++sequence}`,
   sender: 'user',
@@ -151,9 +162,57 @@ export const pathsOf = (h: Harness, session: SessionKey) => ({
   agentConfigDir: agentConfigDir(h.agentDir),
 })
 
+export const allConversations = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db.select().from(conversations)
+})
+
+/** 型を変える手段ができるまで、テストが流れの型のチャンネルを作る */
+export const asTimeline = (room: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(conversations)
+      .set({ style: 'timeline' })
+      .where(and(eq(conversations.room, room), eq(conversations.threadRoot, '')))
+  })
+
+/** Session に、その会話の Agent と部屋を添える */
 export const allSessions = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
-  return yield* db.select().from(sessions)
+  const owners = new Map((yield* db.select().from(conversations)).map((c) => [c.id, c]))
+  return (yield* db.select().from(sessions)).map((s) => ({
+    ...s,
+    agent: owners.get(s.conversationId)!.agent,
+    room: owners.get(s.conversationId)!.room,
+  }))
+})
+
+/** 起動前の DB に、Runtime が受け取ったときと同じ行を入れる */
+export const seedInbound = (message: InboundInput) =>
+  Effect.gen(function* () {
+    const conversation = yield* ensureParent({
+      channel: message.channel,
+      agent: message.agent,
+      room: message.room,
+      kind: message.conversationKind,
+      name: message.conversationName,
+    })
+    return yield* storeInbound({
+      conversationId: conversation.id,
+      platformMessageId: message.platformMessageId,
+      sender: message.sender,
+      senderName: message.senderName,
+      fromUser: message.fromUser,
+      mentioned: message.mentioned,
+      body: message.body,
+      receivedAt: message.receivedAt,
+    })
+  })
+
+export const allOutboundPosts = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db.select().from(outboundPosts)
 })
 
 export const allOutbound = Effect.gen(function* () {

@@ -46,6 +46,7 @@ const MessagePayload = z.object({
     channel: z.string().optional(),
     channel_type: z.string().optional(),
     ts: z.string().optional(),
+    thread_ts: z.string().optional(),
   }),
 })
 
@@ -104,7 +105,7 @@ export const toInbound = (
       kind: 'receive',
       input: {
         channel: slackChannelName,
-        conversation: channel_id,
+        room: channel_id,
         agent,
         platformMessageId: slash.data.trigger_id,
         sender: user_id,
@@ -121,7 +122,7 @@ export const toInbound = (
   }
   const parsed = MessagePayload.safeParse(envelope.payload)
   if (!parsed.success || parsed.data.event.type !== 'message') return ignore('unsupported event')
-  const { subtype, bot_id, user, text, channel, channel_type, ts } = parsed.data.event
+  const { subtype, bot_id, user, text, channel, channel_type, ts, thread_ts } = parsed.data.event
   if (subtype !== undefined && !sentenceSubtypes.has(subtype)) return ignore('subtype')
   if (bot_id || !user) return ignore('bot')
   if (text === undefined || !channel || !ts) return ignore('no text')
@@ -129,7 +130,9 @@ export const toInbound = (
     kind: 'receive',
     input: {
       channel: slackChannelName,
-      conversation: channel,
+      room: channel,
+      // スレッドの根の発言には `ts` と同じ `thread_ts` が付く。`thread_broadcast` には `parent_user_id` が無いので、それは見ない。
+      ...(thread_ts && thread_ts !== ts && { threadRoot: thread_ts }),
       agent,
       platformMessageId: ts,
       sender: user,
@@ -170,7 +173,7 @@ export const connectSocketMode = (
           lookup('users.info', { user: input.sender }, UserInfo),
           input.conversationKind === 'dm'
             ? Effect.succeedNone
-            : lookup('conversations.info', { channel: input.conversation }, ConversationInfo),
+            : lookup('conversations.info', { channel: input.room }, ConversationInfo),
         ],
         { concurrency: 'unbounded' },
       )
@@ -185,7 +188,7 @@ export const connectSocketMode = (
             ? senderName
             : conversation._tag === 'Some'
               ? conversation.value.channel.name
-              : input.conversation,
+              : input.room,
       }
     })
 

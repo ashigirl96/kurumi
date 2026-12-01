@@ -74,9 +74,9 @@ bun $S "$RUN" status                           # 接続の数と、投稿・ack 
 
 ```sh
 sqlite3 -header "$RUN/home/instances/dev/kurumi.db" \
-  "select id,conversation,sender,from_user,body,outcome,turn_id from inbound_messages;
+  "select i.id,c.room,i.sender,i.from_user,i.body,i.outcome,i.turn_id from inbound_messages i join conversations c on c.id=i.conversation_id;
    select id,state,end_reason from turns;
-   select conversation,agent,status from sessions;
+   select c.room,c.agent,s.status from sessions s join conversations c on c.id=s.conversation_id;
    select kind,state,body from outbound_messages;"
 ```
 

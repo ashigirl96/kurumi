@@ -7,12 +7,14 @@ import { z } from 'zod'
 import { accessWatch } from './access-watch.ts'
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
-import { type Access, insertSession, setAccess, storeInbound } from './store.ts'
+import { type Access, findParent, insertSession, setAccess } from './store.ts'
 import {
   type Harness,
+  allConversations,
   allInbound,
   allSessions,
   allTurns,
+  asTimeline,
   disposeSandboxes,
   eventually,
   harness,
@@ -21,6 +23,7 @@ import {
   parked,
   run,
   say,
+  seedInbound,
   turnEnded,
   turnsEnded,
 } from './testing/harness.ts'
@@ -91,11 +94,11 @@ const cases: readonly Case[] = [
   },
 ]
 
-const keyOf = (conversation: string) => ({ channel: 'chat', conversation, agent: 'test-agent' })
+const keyOf = (room: string) => ({ channel: 'chat', agent: 'test-agent', room })
 
-const command = (body: string, conversation: string, fromUser: boolean) =>
+const command = (body: string, room: string, fromUser: boolean) =>
   inbound(body, {
-    conversation,
+    room,
     conversationKind: 'channel',
     mentioned: true,
     fromUser,
@@ -104,7 +107,7 @@ const command = (body: string, conversation: string, fromUser: boolean) =>
 
 const fromChannel = (body: string, overrides: Partial<InboundInput>) =>
   inbound(body, {
-    conversation: 'C1',
+    room: 'C1',
     conversationKind: 'channel',
     conversationName: 'general',
     mentioned: true,
@@ -124,7 +127,7 @@ describe('利用許可と応答の規則', () => {
           if (c.access) yield* setAccess(keyOf(c.name), c.access)
           outcomes[c.name] = yield* runtime.receive(
             inbound('やあ', {
-              conversation: c.name,
+              room: c.name,
               conversationKind: c.kind,
               fromUser: c.fromUser,
               mentioned: c.mentioned,
@@ -133,11 +136,14 @@ describe('利用許可と応答の規則', () => {
           )
         }
         yield* eventually('turns completed', turnsEnded(runs.length))
-        expect((yield* allInbound).map((m) => m.conversation).toSorted()).toEqual(runs.toSorted())
+        const rooms = new Map((yield* allConversations).map((c) => [c.id, c.room]))
+        expect((yield* allInbound).map((m) => rooms.get(m.conversationId)!).toSorted()).toEqual(
+          runs.toSorted(),
+        )
       }),
     )
     expect(outcomes).toEqual(Object.fromEntries(cases.map((c) => [c.name, c.outcome])))
-    expect(h.delivered.map((m) => m.conversation).toSorted()).toEqual(runs.toSorted())
+    expect(h.delivered.map((m) => m.room).toSorted()).toEqual(runs.toSorted())
   })
 
   test('/stop と /reset は、全員の会話でも利用者だけが使え、未許可の会話でも利用者は使える', async () => {
@@ -147,6 +153,7 @@ describe('利用許可と応答の規則', () => {
       Effect.gen(function* () {
         const runtime = yield* Runtime
         yield* setAccess(keyOf('open'), 'everyone')
+        yield* asTimeline('open')
         yield* runtime.receive(command('作業', 'open', false))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
         expect(yield* runtime.receive(command('/stop', 'open', false))).toBe('ignored')
@@ -154,7 +161,7 @@ describe('利用許可と応答の規則', () => {
         expect(yield* runtime.receive(command('/stop', 'open', true))).toBe('stop')
         yield* eventually('interrupted', turnEnded('interrupted'))
         expect(yield* runtime.receive(command('/reset', 'closed', true))).toBe('new-session')
-        expect((yield* allSessions).map((s) => s.conversation)).toEqual(['open'])
+        expect((yield* allSessions).map((s) => s.room)).toEqual(['open'])
       }),
     )
   })
@@ -180,11 +187,21 @@ describe('Agent への入力', () => {
         const runtime = yield* Runtime
         yield* setAccess(keyOf('C1'), 'everyone')
         yield* runtime.receive(
-          fromChannel('<@UBOT> 調べて', { sender: 'U2', senderName: 'Alice', fromUser: false }),
+          fromChannel('<@UBOT> 調べて', {
+            platformMessageId: '1.1',
+            sender: 'U2',
+            senderName: 'Alice',
+            fromUser: false,
+          }),
         )
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
         yield* runtime.receive(
-          fromChannel('<@UBOT> 待って', { sender: 'U1', senderName: '持ち主', fromUser: true }),
+          fromChannel('<@UBOT> 待って', {
+            threadRoot: '1.1',
+            sender: 'U1',
+            senderName: '持ち主',
+            fromUser: true,
+          }),
         )
         yield* eventually(
           'pushed',
@@ -202,8 +219,10 @@ describe('Agent への入力', () => {
   })
 })
 
-const ask = (body: string, conversation: string, overrides: Partial<InboundInput> = {}) =>
-  fromChannel(`<@UBOT> ${body}`, { conversation, ...overrides })
+const rootOf = (target: { room: string; agent: string }) => `root-${target.room}-${target.agent}`
+
+const ask = (body: string, room: string, overrides: Partial<InboundInput> = {}) =>
+  fromChannel(`<@UBOT> ${body}`, { room, ...overrides })
 
 describe('利用許可を下げたとき', () => {
   test('未許可に下げると、その会話のその Agent のターンだけが止まって知らされ、戻すと同じ Session の文脈で答える', async () => {
@@ -213,13 +232,15 @@ describe('利用許可を下げたとき', () => {
       Effect.gen(function* () {
         const runtime = yield* Runtime
         const targets = [
-          { conversation: 'C1', agent: 'test-agent' },
-          { conversation: 'C2', agent: 'test-agent' },
-          { conversation: 'C1', agent: 'a' },
+          { room: 'C1', agent: 'test-agent' },
+          { room: 'C2', agent: 'test-agent' },
+          { room: 'C1', agent: 'a' },
         ]
         for (const [n, target] of targets.entries()) {
           yield* setAccess({ channel: 'chat', ...target }, 'user')
-          yield* runtime.receive(ask('作業', target.conversation, { agent: target.agent }))
+          yield* runtime.receive(
+            ask('作業', target.room, { agent: target.agent, platformMessageId: rootOf(target) }),
+          )
           yield* Effect.promise(() => h.sandbox.gate(n).reached('hold'))
         }
 
@@ -230,12 +251,12 @@ describe('利用許可を下げたとき', () => {
         )
         yield* Effect.sleep('300 millis')
         expect((yield* allTurns).map((t) => t.state)).toEqual(['interrupted', 'running', 'running'])
-        expect(h.delivered.map((m) => [m.conversation, m.agent, m.body])).toEqual([
+        expect(h.delivered.map((m) => [m.room, m.agent, m.body])).toEqual([
           ['C1', 'test-agent', '作業を中断しました。'],
         ])
 
         yield* setAccess(keyOf('C1'), 'user')
-        yield* runtime.receive(ask('続けて', 'C1'))
+        yield* runtime.receive(ask('続けて', 'C1', { threadRoot: rootOf(targets[0]!) }))
         yield* eventually(
           'answered',
           Effect.sync(() => h.delivered.some((m) => m.body === '続きです')),
@@ -261,10 +282,10 @@ describe('利用許可を下げたとき', () => {
       Effect.gen(function* () {
         const runtime = yield* Runtime
         yield* setAccess(keyOf('C1'), 'everyone')
-        yield* runtime.receive(ask('最初', 'C1', other))
+        yield* runtime.receive(ask('最初', 'C1', { ...other, platformMessageId: 'r1' }))
         yield* Effect.promise(() => hold.entered)
-        yield* runtime.receive(ask('ほかの人の依頼', 'C1', other))
-        yield* runtime.receive(ask('利用者の依頼', 'C1'))
+        yield* runtime.receive(ask('ほかの人の依頼', 'C1', { ...other, threadRoot: 'r1' }))
+        yield* runtime.receive(ask('利用者の依頼', 'C1', { threadRoot: 'r1' }))
 
         yield* setAccess(keyOf('C1'), 'user')
         yield* eventually(
@@ -282,16 +303,16 @@ describe('利用許可を下げたとき', () => {
     )
   })
 
-  test('DM の会話に表の行があっても、それを下げて DM のターンを止めない', async () => {
+  test('DM の利用許可は変えられないので、外そうとしても DM のターンは止まらない', async () => {
     const h = harness(() => parked())
     await run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* setAccess(keyOf('D1'), 'everyone')
-        yield* runtime.receive(inbound('作業', { conversation: 'D1' }))
+        yield* runtime.receive(inbound('作業', { room: 'D1' }))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
         yield* setAccess(keyOf('D1'), undefined)
+        yield* setAccess(keyOf('D1'), 'everyone')
         yield* Effect.sleep('1500 millis')
         expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
         h.sandbox.gate(0).release('hold')
@@ -307,10 +328,11 @@ describe('利用許可を下げたとき', () => {
       const dirs = sessionPaths(h.agentDir, { id: 's1' })
       for (const dir of [dirs.configDir, dirs.workspaceDir, dirs.homeDir])
         mkdirSync(dir, { recursive: true })
-      yield* insertSession({ id: 's1', ...keyOf('C1'), status: 'active' })
-      yield* storeInbound(ask('止まる前のほかの人の依頼', 'C1', other))
-      yield* storeInbound(ask('止まる前の利用者の依頼', 'C1'))
       yield* setAccess(keyOf('C1'), 'user')
+      const parent = yield* findParent(keyOf('C1'))
+      yield* insertSession({ id: 's1', conversationId: parent!.id, status: 'active' })
+      yield* seedInbound(ask('止まる前のほかの人の依頼', 'C1', other))
+      yield* seedInbound(ask('止まる前の利用者の依頼', 'C1'))
     })
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {

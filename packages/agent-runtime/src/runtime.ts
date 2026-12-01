@@ -13,20 +13,22 @@ import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from 
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import { conversationKinds } from './schema.ts'
+import { type ConversationId, conversationKinds } from './schema.ts'
 import {
   type Access,
   AgentRuntimeDb,
-  type AgentConversation,
-  type SessionRow,
+  type ConversationRow,
   type DbError,
+  type SessionRow,
+  ensureParent,
+  ensureThread,
+  findParent,
   findSession,
-  getAccess,
   getSession,
   insertOutbound,
   insertSession,
   interruptDisallowedInbound,
-  interruptUnassignedInbound,
+  interruptUnassignedInboundUnder,
   listAccess,
   listUnassignedInbound,
   replaceSession,
@@ -56,7 +58,10 @@ export type {
 
 export type InboundInput = {
   readonly channel: string
-  readonly conversation: string
+  /** チャットサービスの部屋の id。DM もチャンネルも 1 つの部屋である */
+  readonly room: string
+  /** スレッドへの返信のときだけ、スレッドの根の発言の ts。根の発言そのものや本流の発言には無い */
+  readonly threadRoot?: string
   readonly agent: string
   readonly platformMessageId: string
   readonly sender: string
@@ -124,17 +129,26 @@ const admission = (message: InboundInput, access: Access | undefined): Admission
   return level === undefined && message.fromUser ? 'not-allowed' : 'ignored'
 }
 
-const keyOf = (target: AgentConversation) =>
-  JSON.stringify([target.channel, target.conversation, target.agent])
+type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
 
-type SessionTarget = AgentConversation & { readonly id: string }
+const newSessionRow = (conversationId: ConversationId) =>
+  ({ id: crypto.randomUUID(), conversationId, status: 'active' }) as const
 
-const newSessionRow = ({ channel, conversation, agent }: AgentConversation) =>
-  Effect.gen(function* () {
-    if (channel === '' || conversation === '' || agent === '')
-      yield* Effect.die(new Error('empty agent conversation'))
-    return { id: crypto.randomUUID(), channel, conversation, agent, status: 'active' } as const
-  })
+/** `threads` 型の本流でメンションされたら、その発言を根とするスレッドで答える */
+const threadRootOf = (message: InboundInput, parent: ConversationRow) =>
+  message.threadRoot ??
+  (parent.style === 'threads' && message.mentioned ? message.platformMessageId : undefined)
+
+const toNewInbound = (message: InboundInput, conversationId: ConversationId) => ({
+  conversationId,
+  platformMessageId: message.platformMessageId,
+  sender: message.sender,
+  senderName: message.senderName,
+  fromUser: message.fromUser,
+  mentioned: message.mentioned,
+  body: message.body,
+  receivedAt: message.receivedAt,
+})
 
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
@@ -143,8 +157,8 @@ const makeRuntime = (config: RuntimeConfig) =>
     const outbox = yield* makeOutbox(config.channels, deliveryRetryDelay, config.deliveryTimeout)
 
     const turnSlots = yield* Semaphore.make(config.maxConcurrentTurns ?? 3)
-    const conversationLocks = new Map<string, Semaphore.Semaphore>()
-    const lockOf = (key: string) => {
+    const conversationLocks = new Map<ConversationId, Semaphore.Semaphore>()
+    const lockOf = (key: ConversationId) => {
       const existing = conversationLocks.get(key)
       if (existing) return existing
       const created = Semaphore.makeUnsafe(1)
@@ -166,32 +180,38 @@ const makeRuntime = (config: RuntimeConfig) =>
       approvals,
     }
 
-    const activeTurns = new Map<string, TurnControl & { readonly dm: boolean }>()
+    // 利用許可は親の会話に持つので、実行中のターンは、親の会話の id（スレッドなら親の id）も持つ。
+    const activeTurns = new Map<
+      ConversationId,
+      TurnControl & { readonly parentId: ConversationId }
+    >()
 
     const processSessionOnce = (target: SessionTarget) => {
-      const key = keyOf(target)
+      const key = target.conversationId
       return lockOf(key).withPermit(
         turnSlots.withPermit(
           Effect.gen(function* () {
             const session = yield* getSession(target.id)
             if (session?.status === 'ended') {
-              const current = yield* findSession(target)
+              const current = yield* findSession(target.conversationId)
               return current?.status === 'active' ? current : undefined
             }
             if (session?.status !== 'active') return undefined
-            const agent = config.agents[session.agent]
+            const agent = config.agents[session.conversation.agent]
             if (!agent) {
-              yield* Effect.logWarning(`no agent named ${session.agent}; its turns wait`)
+              yield* Effect.logWarning(
+                `no agent named ${session.conversation.agent}; its turns wait`,
+              )
               return undefined
             }
             // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
             const startTurn = Effect.gen(function* () {
-              const [first, ...rest] = yield* listUnassignedInbound(session)
+              const [first, ...rest] = yield* listUnassignedInbound(session.conversationId)
               if (!first) return
               const control = {
                 stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                 accept: undefined,
-                dm: first.conversationKind === 'dm',
+                parentId: session.conversation.parentId ?? session.conversationId,
               }
               activeTurns.set(key, control)
               if ((yield* getSession(session.id))?.status !== 'active') return
@@ -224,14 +244,14 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.asVoid,
       )
 
-    const ensureSession = (key: AgentConversation) =>
+    const ensureSession = (conversation: ConversationRow) =>
       Effect.gen(function* () {
-        const agent = config.agents[key.agent]
-        if (!agent) return yield* Effect.die(new Error(`no agent named ${key.agent}`))
-        let session: SessionRow | undefined = yield* findSession(key)
+        const agent = config.agents[conversation.agent]
+        if (!agent) return yield* Effect.die(new Error(`no agent named ${conversation.agent}`))
+        let session: SessionRow | undefined = yield* findSession(conversation.id)
         if (!session) {
-          yield* insertSession(yield* newSessionRow(key))
-          session = yield* findSession(key)
+          yield* insertSession(newSessionRow(conversation.id))
+          session = yield* findSession(conversation.id)
         }
         const found = session!
         yield* Effect.promise(async () => {
@@ -243,66 +263,87 @@ const makeRuntime = (config: RuntimeConfig) =>
         return found
       })
 
-    const stopTurnOf = (key: string) => {
+    const stopTurnOf = (key: ConversationId) => {
       const control = activeTurns.get(key)
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
     }
-    const stopActiveTurn = (target: AgentConversation) => stopTurnOf(keyOf(target))
+    const stopTurnsUnder = (parentId: ConversationId) =>
+      Effect.forEach(
+        [...activeTurns].filter(([, control]) => control.parentId === parentId),
+        ([key]) => stopTurnOf(key),
+        { discard: true },
+      )
 
-    const watch = accessWatch()
+    const watch = accessWatch<ConversationId>()
     const enforceAccess = Effect.gen(function* () {
       const settle = watch.begin()
       const rows = yield* listAccess
       // 止めたターンの後に、許されない待ちの受信が回らないよう、止めるより先に取り消す。
       yield* interruptDisallowedInbound
-      // DM はいつも利用者のみなので、表に行があっても下げたことにしない。
-      for (const key of settle(new Map(rows.map((row) => [keyOf(row), row.level]))))
-        if (!activeTurns.get(key)?.dm) yield* stopTurnOf(key)
+      for (const key of settle(new Map(rows.map((row) => [row.id, row.access!]))))
+        yield* stopTurnsUnder(key)
     })
 
-    const newSession = (message: InboundInput) =>
+    const newSession = (conversation: ConversationRow) =>
       Effect.gen(function* () {
-        const current = yield* findSession(message)
+        const current = yield* findSession(conversation.id)
         if (current) {
-          yield* replaceSession(current.id, yield* newSessionRow(message))
-          yield* stopActiveTurn(message)
-          yield* kick(yield* ensureSession(message))
+          yield* replaceSession(current.id, newSessionRow(conversation.id))
+          yield* stopTurnOf(conversation.id)
+          yield* kick(yield* ensureSession(conversation))
         }
         return 'new-session' as const
       })
 
-    const stop = (message: InboundInput) =>
+    // threads 型ではターンがすべてスレッドで動き、スレッドの中ではスラッシュコマンドを打てないので、親で打った停止はスレッドにも効かせる。
+    const stop = (parent: ConversationRow) =>
       Effect.gen(function* () {
-        const session = yield* findSession(message)
-        if (session) {
-          yield* stopActiveTurn(message)
-          yield* interruptUnassignedInbound(message)
-        }
+        yield* stopTurnsUnder(parent.id)
+        yield* interruptUnassignedInboundUnder(parent.id)
         return 'stop' as const
       })
 
     const receive = (message: InboundInput) =>
       Effect.gen(function* () {
         // 利用許可は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
-        const access = yield* getAccess(message)
+        const known = yield* findParent(message)
+        const access = known?.access ?? undefined
         const admitted = admission(message, access)
         if (admitted === 'ignored' || admitted === 'not-allowed') return admitted
         // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
-        if (access) watch.admit(keyOf(message), access)
+        if (known?.access) watch.admit(known.id, known.access)
+        if (message.channel === '' || message.room === '' || message.agent === '')
+          yield* Effect.die(new Error('empty agent conversation'))
+        const parent = yield* ensureParent({
+          channel: message.channel,
+          agent: message.agent,
+          room: message.room,
+          kind: message.conversationKind,
+          name: message.conversationName,
+        })
         if (admitted === 'command') {
-          // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。
+          // 命令の行は答え済みで保存し、ターンに渡さず、再配達を重複として見分ける。対象は、命令を打った親の会話である。
           const fresh = yield* storeInbound({
-            ...message,
+            ...toNewInbound(message, parent.id),
             outcome: 'answered',
             answeredAt: new Date(),
           })
           if (!fresh) return 'duplicate' as const
           return commandOf(message.body) === 'stop'
-            ? yield* stop(message)
-            : yield* newSession(message)
+            ? yield* stop(parent)
+            : yield* newSession(parent)
         }
-        const session = yield* ensureSession(message)
-        const stored = yield* storeInbound(message)
+        const root = threadRootOf(message, parent)
+        const conversation =
+          root === undefined
+            ? parent
+            : yield* ensureThread(
+                parent,
+                root,
+                message.mentioned && parent.style === 'threads' ? 'mention' : 'user',
+              )
+        const session = yield* ensureSession(conversation)
+        const stored = yield* storeInbound(toNewInbound(message, conversation.id))
         if (stored && session.status === 'lost') {
           yield* insertOutbound({
             sessionId: session.id,
@@ -316,7 +357,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         }
         const pushed = stored
           ? yield* (
-              activeTurns.get(keyOf(session))?.accept?.(stored) ?? Effect.succeed(false)
+              activeTurns.get(session.conversationId)?.accept?.(stored) ?? Effect.succeed(false)
             ).pipe(
               Effect.catchCause((cause) => Effect.as(Effect.logError('push failed', cause), false)),
             )

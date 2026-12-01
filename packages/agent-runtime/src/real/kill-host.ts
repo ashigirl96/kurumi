@@ -20,7 +20,7 @@ const stack = await startRealStack({
 const runtime = Runtime.layer({
   agents: { [realAgent]: { dir: dataDir, model: 'haiku', git: realGit } },
   sandbox: dockerSandbox(stack.dockerConfig),
-  channels: { chat: () => Effect.void },
+  channels: { chat: () => Effect.succeed([]) },
   credentialGateway: stack.gateway,
   onApprovalRequest: () => Effect.void,
   policy: ({ toolName }) => {
@@ -34,7 +34,7 @@ await Effect.runPromise(
     const { receive } = yield* Runtime
     yield* receive({
       channel: 'chat',
-      conversation: 'c1',
+      room: 'c1',
       agent: realAgent,
       platformMessageId: 'm1',
       sender: 'user',

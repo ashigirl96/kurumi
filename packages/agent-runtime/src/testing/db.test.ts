@@ -10,69 +10,103 @@ import { Effect } from 'effect'
 import { SqlClient } from 'effect/sql'
 
 import { agentRuntimeMigrations } from '../migrations.ts'
-import { sessions } from '../schema.ts'
-import { AgentRuntimeDb } from '../store.ts'
+import { type ConversationId, sessions } from '../schema.ts'
+import { AgentRuntimeDb, ensureParent } from '../store.ts'
 import { testDbLayer } from './db.ts'
 
-const session = (id: string, channel: string, status: 'active' | 'lost' = 'active') => ({
-  id,
-  channel,
-  conversation: 'c1',
-  agent: 'a',
-  status,
-})
+const conversation = (channel: string, agent: string) =>
+  ensureParent({ channel, agent, room: 'c1', kind: 'dm', name: null })
 
-const insertAll = (...rows: ReturnType<typeof session>[]) =>
+const session = (
+  id: string,
+  conversationId: ConversationId,
+  status: 'active' | 'lost' = 'active',
+) => ({ id, conversationId, status })
+
+const run = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(testDbLayer)))
+
+const insertSessions = (...rows: ReturnType<typeof session>[]) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     for (const row of rows) yield* db.insert(sessions).values(row)
   })
 
-const run = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(testDbLayer)))
-
 describe('sessions の active 一意制約', () => {
-  test('同じ channel と conversation と Agent に active を 2 つ入れると失敗する', async () => {
+  test('同じ会話に active を 2 つ入れると失敗する', async () => {
     const failure = await run(
-      Effect.flip(insertAll(session('s1', 'slack'), session('s2', 'slack'))),
+      Effect.gen(function* () {
+        const { id } = yield* conversation('slack', 'a')
+        return yield* Effect.flip(insertSessions(session('s1', id), session('s2', id)))
+      }),
     )
     expect(String(failure.cause)).toContain('UNIQUE')
   })
 
   test('片方が lost なら入る', async () => {
-    await run(insertAll(session('s1', 'slack', 'lost'), session('s2', 'slack')))
+    await run(
+      Effect.gen(function* () {
+        const { id } = yield* conversation('slack', 'a')
+        yield* insertSessions(session('s1', id, 'lost'), session('s2', id))
+      }),
+    )
   })
 
-  test('channel が違えば同じ conversation に active を入れられる', async () => {
-    await run(insertAll(session('s1', 'slack'), session('s2', 'discord')))
+  test('channel が違えば別の会話なので、それぞれに active を入れられる', async () => {
+    await run(
+      Effect.gen(function* () {
+        const slack = yield* conversation('slack', 'a')
+        const discord = yield* conversation('discord', 'a')
+        yield* insertSessions(session('s1', slack.id), session('s2', discord.id))
+      }),
+    )
   })
 
-  test('Agent が違えば同じ会話に active を入れられる', async () => {
-    await run(insertAll(session('s1', 'slack'), { ...session('s2', 'slack'), agent: 'b' }))
+  test('Agent が違えば別の会話なので、それぞれに active を入れられる', async () => {
+    await run(
+      Effect.gen(function* () {
+        const a = yield* conversation('slack', 'a')
+        const b = yield* conversation('slack', 'b')
+        yield* insertSessions(session('s1', a.id), session('s2', b.id))
+      }),
+    )
   })
 })
 
+const migrationsWhere = (keep: (name: string) => boolean) => {
+  const folder = mkdtempSync(join(tmpdir(), 'kurumi-migrations-'))
+  for (const name of readdirSync(agentRuntimeMigrations.migrationsFolder).filter(keep))
+    cpSync(join(agentRuntimeMigrations.migrationsFolder, name), join(folder, name), {
+      recursive: true,
+    })
+  return folder
+}
+
+/** `name` の前までを当てて `before` で行を入れ、`last`（既定は最後）までを当てて `after` で読む。`name` と `last` は migration の名前の頭の時刻。 */
 const migratedFrom = <A>(
   name: string,
   before: Effect.Effect<void, unknown, SqlClient.SqlClient>,
   after: Effect.Effect<A, unknown, SqlClient.SqlClient>,
+  last?: string,
 ) => {
-  const folder = mkdtempSync(join(tmpdir(), 'kurumi-migrations-'))
-  for (const applied of readdirSync(agentRuntimeMigrations.migrationsFolder).filter(
-    (n) => n < name,
-  ))
-    cpSync(join(agentRuntimeMigrations.migrationsFolder, applied), join(folder, applied), {
-      recursive: true,
-    })
+  const earlier = migrationsWhere((n) => n < name)
+  const later =
+    last === undefined ? undefined : migrationsWhere((n) => n.slice(0, last.length) <= last)
   return Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* Drizzle.makeWithDefaults()
-      yield* migrate(db, { ...agentRuntimeMigrations, migrationsFolder: folder })
+      yield* migrate(db, { ...agentRuntimeMigrations, migrationsFolder: earlier })
       yield* before
-      yield* migrate(db, agentRuntimeMigrations)
+      yield* migrate(
+        db,
+        later ? { ...agentRuntimeMigrations, migrationsFolder: later } : agentRuntimeMigrations,
+      )
       return yield* after
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ':memory:' }))),
-  ).finally(() => rmSync(folder, { recursive: true, force: true }))
+  ).finally(() => {
+    for (const folder of [earlier, later])
+      if (folder) rmSync(folder, { recursive: true, force: true })
+  })
 }
 
 describe('sessions の path 列を消す migration', () => {
@@ -116,6 +150,7 @@ describe('Agent をキーに含める migration', () => {
           agent: string
         }>`SELECT platform_message_id, agent FROM inbound_messages ORDER BY id`
       }),
+      '20261130103408',
     )
     expect(rows.map((r) => [r.platform_message_id, r.agent])).toEqual([
       ['m1', 'mine'],
@@ -148,11 +183,121 @@ describe('利用許可を入れる migration', () => {
           inbound: yield* sql<{ from_user: number }>`SELECT from_user FROM inbound_messages`,
         }
       }),
+      '20261130110824',
     )
     expect(levels.map((r) => `${r.conversation} ${r.agent} ${r.level}`)).toEqual([
       'C1 kurumi user',
       'G1 kurumi user',
     ])
     expect(inbound).toEqual([{ from_user: 1 }])
+  })
+})
+
+const migratedConversations = () =>
+  migratedFrom(
+    '20261201082742',
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`INSERT INTO sessions (id, channel, conversation, agent, claude_session_id, status) VALUES ('s1', 'slack', 'D1', 'kurumi', 'cs1', 'active')`
+      yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s2', 'slack', 'C1', 'kurumi', 'ended')`
+      yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s3', 'slack', 'C1', 'kurumi', 'active')`
+      yield* sql`INSERT INTO sessions (id, channel, conversation, agent, status) VALUES ('s4', 'slack', 'D1', 'work', 'lost')`
+      yield* sql`INSERT INTO access (channel, conversation, agent, level) VALUES ('slack', 'C1', 'kurumi', 'everyone')`
+      yield* sql`INSERT INTO access (channel, conversation, agent, level) VALUES ('slack', 'C2', 'kurumi', 'user')`
+      yield* sql`INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, sender_name, from_user, conversation_kind, conversation_name, body, received_at, outcome) VALUES ('slack', 'D1', 'kurumi', '1.1', 'U1', '持ち主', 1, 'dm', '持ち主', 'こんにちは', 0, 'answered')`
+      yield* sql`INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, sender_name, from_user, conversation_kind, conversation_name, body, received_at) VALUES ('slack', 'D1', 'kurumi', '1.2', 'U1', '持ち主', 1, 'dm', '持ち主', '待っている', 0)`
+      yield* sql`INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, sender_name, from_user, conversation_kind, conversation_name, body, received_at) VALUES ('slack', 'C1', 'kurumi', '2.1', 'U2', 'Alice', 0, 'channel', 'general', '手伝って', 0)`
+      yield* sql`INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, body, received_at, outcome) VALUES ('slack', 'G5', 'kurumi', 't1', 'U1', '/stop', 0, 'answered')`
+      yield* sql`INSERT INTO inbound_messages (channel, conversation, agent, platform_message_id, sender, body, received_at) VALUES ('slack', 'D9', 'work', '1.1', 'U1', '種類の無い古い行', 0)`
+    }),
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      return {
+        conversations: yield* sql<{
+          room: string
+          agent: string
+          thread_root: string
+          parent_id: number | null
+          kind: string
+          name: string | null
+          style: string
+          access: string | null
+        }>`SELECT room, agent, thread_root, parent_id, kind, name, style, access FROM conversations ORDER BY agent, room`,
+        sessions: yield* sql<{
+          id: string
+          claude_session_id: string | null
+          status: string
+          agent: string
+          room: string
+        }>`SELECT s.id, s.claude_session_id, s.status, c.agent, c.room FROM sessions s JOIN conversations c ON c.id = s.conversation_id ORDER BY s.id`,
+        inbound: yield* sql<{
+          platform_message_id: string
+          room: string
+          body: string
+          from_user: number
+          mentioned: number
+          outcome: string | null
+        }>`SELECT i.platform_message_id, c.room, i.body, i.from_user, i.mentioned, i.outcome FROM inbound_messages i JOIN conversations c ON c.id = i.conversation_id ORDER BY i.id`,
+        accessTables: (yield* sql<{
+          name: string
+        }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'access'`).length,
+      }
+    }),
+  )
+
+describe('会話の表を入れる migration', () => {
+  test('Session と受信は、鍵が同じ親の会話の行に付いて、値のまま残る', async () => {
+    const { sessions: kept, inbound } = await migratedConversations()
+    expect(kept).toEqual([
+      { id: 's1', claude_session_id: 'cs1', status: 'active', agent: 'kurumi', room: 'D1' },
+      { id: 's2', claude_session_id: null, status: 'ended', agent: 'kurumi', room: 'C1' },
+      { id: 's3', claude_session_id: null, status: 'active', agent: 'kurumi', room: 'C1' },
+      { id: 's4', claude_session_id: null, status: 'lost', agent: 'work', room: 'D1' },
+    ])
+    expect(inbound.map((r) => [r.platform_message_id, r.room, r.body, r.outcome])).toEqual([
+      ['1.1', 'D1', 'こんにちは', 'answered'],
+      ['1.2', 'D1', '待っている', null],
+      ['2.1', 'C1', '手伝って', null],
+      ['t1', 'G5', '/stop', 'answered'],
+      ['1.1', 'D9', '種類の無い古い行', null],
+    ])
+    expect(inbound.map((r) => r.from_user)).toEqual([1, 1, 0, 1, 1])
+  })
+
+  test('Agent が違う会話は別の親の会話になり、種類は受信に残した値か部屋の id から決まり、DM は流れ、チャンネルは threads の型になる', async () => {
+    const { conversations } = await migratedConversations()
+    expect(conversations.every((c) => c.thread_root === '' && c.parent_id === null)).toBe(true)
+    expect(conversations.map((c) => [c.agent, c.room, c.kind, c.style, c.name])).toEqual([
+      ['kurumi', 'C1', 'channel', 'threads', 'general'],
+      ['kurumi', 'C2', 'channel', 'threads', null],
+      ['kurumi', 'D1', 'dm', 'timeline', '持ち主'],
+      ['kurumi', 'G5', 'channel', 'threads', null],
+      ['work', 'D1', 'dm', 'timeline', null],
+      ['work', 'D9', 'dm', 'timeline', null],
+    ])
+  })
+
+  test('利用許可は親の会話の列に移り、DM は利用者のみになり、access の表は無くなる', async () => {
+    const { conversations, accessTables } = await migratedConversations()
+    expect(conversations.map((c) => [c.agent, c.room, c.access])).toEqual([
+      ['kurumi', 'C1', 'everyone'],
+      ['kurumi', 'C2', 'user'],
+      ['kurumi', 'D1', 'user'],
+      ['kurumi', 'G5', null],
+      ['work', 'D1', 'user'],
+      ['work', 'D9', 'user'],
+    ])
+    expect(accessTables).toBe(0)
+  })
+
+  test('チャンネルの受信とスラッシュコマンドの行は、メンションがあったものとして残る', async () => {
+    const { inbound } = await migratedConversations()
+    expect(inbound.map((r) => [r.platform_message_id, r.mentioned])).toEqual([
+      ['1.1', 0],
+      ['1.2', 0],
+      ['2.1', 1],
+      ['t1', 1],
+      ['1.1', 0],
+    ])
   })
 })

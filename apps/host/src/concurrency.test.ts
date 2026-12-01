@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 
 import { turns } from '@kurumi/agent-runtime/schema'
-import { AgentRuntimeDb, saveInbound } from '@kurumi/agent-runtime/store'
+import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { Effect, Exit, Fiber } from 'effect'
 
-import { inMemory, message, newTurn } from './test-support.ts'
+import { inMemory, newTurn, savedInbound } from './test-support.ts'
 
 const insertTurn = (sessionId: string) =>
   Effect.gen(function* () {
@@ -28,7 +28,7 @@ const sessionIds = Effect.gen(function* () {
   return (yield* db.select().from(turns)).map((t) => t.sessionId)
 })
 
-const nextWriteGoesThrough = saveInbound(message('after')).pipe(Effect.timeout('1 second'))
+const nextWriteGoesThrough = savedInbound('after').pipe(Effect.timeout('1 second'))
 
 describe('concurrent writes', () => {
   test('a failing transaction does not take other fibers writes down with it', async () => {
@@ -49,7 +49,7 @@ describe('concurrent writes', () => {
             Effect.tap(() => Effect.sync(() => order.push('A'))),
           )
         const plainWrite = Effect.sleep('10 millis').pipe(
-          Effect.andThen(saveInbound(message('b'))),
+          Effect.andThen(savedInbound('b')),
           Effect.tap(() => Effect.sync(() => order.push('B'))),
         )
         const transactionalWrite = Effect.sleep('10 millis').pipe(

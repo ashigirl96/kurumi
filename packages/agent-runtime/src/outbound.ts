@@ -6,7 +6,9 @@ import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } 
 export type OutboundToDeliver = {
   readonly id: number
   readonly channel: string
-  readonly conversation: string
+  readonly room: string
+  /** スレッドの会話なら根の発言の ts。送信メッセージはそのスレッドへ出す */
+  readonly threadRoot?: string | undefined
   readonly agent: string
   readonly sessionId: string
   readonly turnId: TurnId | null
@@ -17,7 +19,8 @@ export type OutboundToDeliver = {
 /** 送り直しても届かないので、行を failed で終えて送り直さない */
 export class Undeliverable extends Data.TaggedError('Undeliverable')<{ readonly reason: string }> {}
 
-export type Deliver = (message: OutboundToDeliver) => Effect.Effect<void, unknown>
+/** 成功したら、投稿した発言の ts を、分けた部分の順に返す */
+export type Deliver = (message: OutboundToDeliver) => Effect.Effect<readonly string[], unknown>
 
 const undeliverable = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) &&
@@ -52,7 +55,7 @@ export const makeOutbox = (
       // 配達し直しも取りこぼしもしないよう、記録だけをやり直す。
       const gaveUp = undeliverable(exit)
       const record = Exit.isSuccess(exit)
-        ? markDelivered(next.id)
+        ? markDelivered(next, exit.value)
         : gaveUp
           ? markUndeliverable(next.id)
           : releaseOutbound(next.id)

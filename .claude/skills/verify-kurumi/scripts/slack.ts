@@ -10,6 +10,7 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   dm <text> [--user U1]                   DM to the bot (channel D1)
   mention <channel> <text> [--user U1]    channel message that mentions the bot
   say <channel> <text> [--user U1]        channel message without a mention
+                                          dm, mention and say take [--thread <root ts>] to reply in a thread
   slash <stop|reset> [--channel D1] [--user U1]
   posts [--since N]                       chat.postMessage bodies, one JSON per line
   ephemerals                              chat.postEphemeral bodies
@@ -38,7 +39,8 @@ if (command === 'serve') {
   const evidence = join(runDir, 'evidence', 'slack.jsonl')
   const record = (kind: string, body: unknown) =>
     appendFileSync(evidence, `${JSON.stringify({ time: new Date().toISOString(), kind, body })}\n`)
-  const posts = () => slack.posts.map((p) => ({ channel: p.channel, text: p.text }))
+  const posts = () =>
+    slack.posts.map((p) => ({ channel: p.channel, ts: p.ts, thread_ts: p.thread_ts, text: p.text }))
   // 偽の Slack は届いたものを配列に積むだけなので、証拠を逃さないよう追いかけて書き出す。
   let seen = { posts: 0, ephemerals: 0, acks: 0 }
   setInterval(() => {
@@ -111,10 +113,21 @@ if (command === 'serve') {
   const message = (channel: string, text: string, user: string, kind: 'im' | 'channel') =>
     send({
       type: 'events_api',
-      payload: { event: { type: 'message', user, text, channel, channel_type: kind, ts: ts() } },
+      payload: {
+        event: {
+          type: 'message',
+          user,
+          text,
+          channel,
+          channel_type: kind,
+          ts: ts(),
+          ...(thread !== undefined && { thread_ts: thread }),
+        },
+      },
     })
   const user = flag('user', 'U1')
   const since = flag('since', '0')
+  const thread = flag('thread', '') || undefined
   if (command === 'status') process.stdout.write(await get('/status'))
   else if (command === 'dm') await message('D1', rest.join(' '), user, 'im')
   else if (command === 'mention') {

@@ -11,10 +11,16 @@ import {
   containerAgentConfigDir,
   containerMemoryPluginDir,
 } from './sandbox.ts'
-import { type InboundMessageId, type TurnId, unfinishedTurnStates } from './schema.ts'
+import {
+  type ConversationId,
+  type InboundMessageId,
+  type TurnId,
+  unfinishedTurnStates,
+} from './schema.ts'
 import { sendMessageServer } from './send-tool.ts'
 import {
   type AgentRuntimeDb,
+  type ConversationRow,
   type DbError,
   type InboundRow,
   type SessionRow,
@@ -25,6 +31,7 @@ import {
   findLastCompletedTurn,
   findPreviousInterruption,
   insertOutbound,
+  optionalThreadRoot,
   setClaudeSessionId,
   type PreviousInterruption,
   transitionTurn,
@@ -35,7 +42,7 @@ export type TurnGrant = {
   readonly token: string
   readonly agent: string
   readonly channel: string
-  readonly conversation: string
+  readonly conversationId: ConversationId
   readonly sessionId: string
   readonly turnId: TurnId
 }
@@ -267,9 +274,9 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
 }
 
 // 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
-const promptOf = (row: InboundRow) =>
+const promptOf = (conversation: ConversationRow, row: InboundRow) =>
   JSON.stringify({
-    conversation: { kind: row.conversationKind, name: row.conversationName, id: row.conversation },
+    conversation: { kind: conversation.kind, name: conversation.name, id: conversation.room },
     sender: { name: row.senderName, id: row.sender, isUser: row.fromUser },
     text: row.body,
   })
@@ -378,9 +385,9 @@ const prepare = (
     const previous = yield* findPreviousInterruption(session.id, turnId)
     yield* deps.credentialGateway.register({
       token,
-      agent: session.agent,
-      channel: session.channel,
-      conversation: session.conversation,
+      agent: session.conversation.agent,
+      channel: session.conversation.channel,
+      conversationId: session.conversationId,
       sessionId: session.id,
       turnId,
     })
@@ -437,7 +444,7 @@ const executeTurn = (
         role: 'user',
         content: [
           ...(previous ? [interruptionNotice(previous)] : []),
-          ...inbound.map(promptOf),
+          ...inbound.map((row) => promptOf(session.conversation, row)),
         ].join('\n\n'),
       },
       parent_tool_use_id: null,
@@ -480,7 +487,7 @@ const executeTurn = (
         inboundOfPush.set(uuid, row.id)
         input.push({
           type: 'user',
-          message: { role: 'user', content: promptOf(row) },
+          message: { role: 'user', content: promptOf(session.conversation, row) },
           parent_tool_use_id: null,
           uuid,
           priority: 'next',
@@ -489,8 +496,10 @@ const executeTurn = (
       })
 
     const gate = makeGate(deps, {
-      channel: session.channel,
-      conversation: session.conversation,
+      channel: session.conversation.channel,
+      room: session.conversation.room,
+      threadRoot: optionalThreadRoot(session.conversation.threadRoot),
+      conversationId: session.conversationId,
       sessionId: session.id,
       turnId,
       ended: Effect.raceFirst(Deferred.await(control.stop), Deferred.await(turnOver)),

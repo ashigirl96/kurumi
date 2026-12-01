@@ -20,10 +20,10 @@ import { Runtime } from './runtime.ts'
 import {
   claimNextOutbound,
   createTurn,
+  ensureParent,
   insertOutbound,
   insertSession,
   recordToolCall,
-  storeInbound,
   transitionTurn,
 } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
@@ -43,6 +43,7 @@ import {
   parked,
   run,
   say,
+  seedInbound,
   turnsEnded,
 } from './testing/harness.ts'
 
@@ -317,7 +318,7 @@ describe('resume の照合と /reset', () => {
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
         const [session] = yield* allSessions
-        const unseen = yield* storeInbound(inbound('CLI に届く前に落ちた'))
+        const unseen = yield* seedInbound(inbound('CLI に届く前に落ちた'))
         const turnId = yield* createTurn({ sessionId: session!.id, inboundIds: [unseen!.id] })
         yield* transitionTurn(turnId, 'queued', 'running', { promptUuid: 'never-in-transcript' })
         yield* transitionTurn(turnId, 'running', 'interrupted')
@@ -522,7 +523,7 @@ describe('resume の照合と /reset', () => {
 })
 
 const received = (body: string) =>
-  storeInbound({ ...inbound(body), receivedAt: new Date(0) }).pipe(Effect.map((r) => r!))
+  seedInbound({ ...inbound(body), receivedAt: new Date(0) }).pipe(Effect.map((r) => r!))
 describe('起動時の復旧', () => {
   test('2 度流しても同じ状態になり、running のターンは interrupted、sending は配達し直され、未割り当ての受信は処理される', async () => {
     const h = harness(() => say('復旧後の答え'))
@@ -531,13 +532,14 @@ describe('起動時の復旧', () => {
       mkdirSync(dirs.configDir, { recursive: true })
       mkdirSync(dirs.workspaceDir, { recursive: true })
       mkdirSync(dirs.homeDir, { recursive: true })
-      yield* insertSession({
-        id: 's1',
+      const conversation = yield* ensureParent({
         channel: 'chat',
-        conversation: 'c1',
         agent: 'test-agent',
-        status: 'active',
+        room: 'c1',
+        kind: 'dm',
+        name: '利用者',
       })
+      yield* insertSession({ id: 's1', conversationId: conversation.id, status: 'active' })
       const running = yield* received('動いていた最中の受信')
       const turnId = yield* createTurn({ sessionId: 's1', inboundIds: [running.id] })
       yield* transitionTurn(turnId, 'queued', 'running', { promptUuid: 'p1' })

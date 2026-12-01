@@ -18,8 +18,10 @@ import { z } from 'zod'
 import { type ApprovalRequest, Runtime, Undeliverable } from './runtime.ts'
 import {
   type Harness,
+  allConversations,
   allInbound,
   allOutbound,
+  allOutboundPosts,
   allSessions,
   allToolCalls,
   allTurns,
@@ -169,7 +171,7 @@ describe('Runtime', () => {
         expect((yield* allInbound)[0]?.answeredAt).toBeInstanceOf(Date)
       }),
     )
-    expect(h.delivered.map((m) => [m.kind, m.body, m.channel, m.conversation])).toEqual([
+    expect(h.delivered.map((m) => [m.kind, m.body, m.channel, m.room])).toEqual([
       ['final', 'こんにちは', 'chat', 'c1'],
     ])
     expect(h.sandbox.spawns).toHaveLength(1)
@@ -404,8 +406,7 @@ describe('Runtime', () => {
         h,
         Effect.gen(function* () {
           const runtime = yield* Runtime
-          for (const conversation of ['c1', 'c2', 'c3'])
-            yield* runtime.receive(inbound('並ぶ', { conversation }))
+          for (const room of ['c1', 'c2', 'c3']) yield* runtime.receive(inbound('並ぶ', { room }))
           yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
           yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
           yield* Effect.sleep('200 millis')
@@ -432,7 +433,7 @@ describe('Runtime', () => {
           attempts++
           return m.body === '答え 0'
             ? Effect.fail(new Undeliverable({ reason: 'not_in_channel' }))
-            : Effect.void
+            : Effect.succeed([])
         }),
     })
     await run(
@@ -466,7 +467,7 @@ describe('Runtime', () => {
           attempts++
           if (attempts === 1) return Effect.fail(new Error('チャンネルが落ちている'))
           succeeded.push(m.body)
-          return Effect.void
+          return Effect.succeed([])
         }),
     })
     await run(
@@ -494,10 +495,10 @@ describe('Runtime', () => {
       {
         deliver: (m) =>
           Effect.suspend(() => {
-            if (m.conversation === 'broken' && !succeeded.includes('別の会話の答え'))
+            if (m.room === 'broken' && !succeeded.includes('別の会話の答え'))
               return Effect.fail(new Error('この会話には届かない'))
             succeeded.push(m.body)
-            return Effect.void
+            return Effect.succeed([])
           }),
       },
     )
@@ -505,12 +506,12 @@ describe('Runtime', () => {
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* runtime.receive(inbound('やって', { conversation: 'broken' }))
+        yield* runtime.receive(inbound('やって', { room: 'broken' }))
         yield* eventually(
           'broken rows written',
           Effect.map(allOutbound, (rows) => rows.length === 2),
         )
-        yield* runtime.receive(inbound('こちらも', { conversation: 'working' }))
+        yield* runtime.receive(inbound('こちらも', { room: 'working' }))
         yield* deliveredRows(3)
       }),
     )
@@ -524,28 +525,62 @@ describe('Runtime', () => {
       deliveryTimeout: '200 millis',
       deliver: (m) =>
         Effect.suspend(() => {
-          if (m.conversation === 'stuck' && stuck) {
+          if (m.room === 'stuck' && stuck) {
             stuck = false
             return Effect.never
           }
           succeeded.push(m.body)
-          return Effect.void
+          return Effect.succeed([])
         }),
     })
     await run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        yield* runtime.receive(inbound('やって', { conversation: 'stuck' }))
+        yield* runtime.receive(inbound('やって', { room: 'stuck' }))
         yield* eventually(
           'stuck delivery started',
           Effect.sync(() => !stuck),
         )
-        yield* runtime.receive(inbound('こちらも', { conversation: 'working' }))
+        yield* runtime.receive(inbound('こちらも', { room: 'working' }))
         yield* deliveredRows(2)
       }),
     )
     expect(succeeded).toEqual(['別の会話の答え', '止まった会話の答え'])
+  })
+
+  test('配達関数が返した ts は、送信メッセージの部分ごとに、その会話の行と共に残り、届かなかった配達の分は残らない', async () => {
+    let attempts = 0
+    const h = harness(() => ({ first: { steps: [send('途中経過'), doneStep] } }), {
+      deliver: (m) =>
+        Effect.suspend(() => {
+          attempts++
+          return attempts === 1
+            ? Effect.fail(new Error('チャンネルが落ちている'))
+            : Effect.succeed([`${m.id}a`, `${m.id}b`])
+        }),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('届けて'))
+        yield* deliveredRows(2)
+        const [conversation] = yield* allConversations
+        expect(
+          (yield* allOutboundPosts).map((r) => [
+            r.outboundId,
+            r.conversationId,
+            r.platformMessageId,
+          ]),
+        ).toEqual([
+          [1, conversation!.id, '1a'],
+          [1, conversation!.id, '1b'],
+          [2, conversation!.id, '2a'],
+          [2, conversation!.id, '2b'],
+        ])
+      }),
+    )
   })
 
   test('配達に失敗した後に pending へ戻せなくても、戻せるようになったら配達し直される', async () => {
@@ -557,7 +592,7 @@ describe('Runtime', () => {
           attempts++
           if (attempts === 1) return Effect.fail(new Error('チャンネルが落ちている'))
           succeeded.push(m.body)
-          return Effect.void
+          return Effect.succeed([])
         }),
     })
     await run(
@@ -752,7 +787,7 @@ describe('Runtime', () => {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('書いて'))
           yield* eventually('first completed', turnsEnded(1))
-          yield* runtime.receive(inbound('読んで', { conversation: 'c2' }))
+          yield* runtime.receive(inbound('読んで', { room: 'c2' }))
           yield* eventually('other completed', turnsEnded(2))
           seenByOther = existsSync(join(h.sandbox.spawns[1]!.turn.workspaceDir, 'shared.txt'))
         }),
@@ -772,7 +807,7 @@ describe('Runtime', () => {
         h,
         Effect.gen(function* () {
           const runtime = yield* Runtime
-          yield* runtime.receive(inbound('危ない名前', { conversation: '../a/b' }))
+          yield* runtime.receive(inbound('危ない名前', { room: '../a/b' }))
           yield* eventually('completed', turnsEnded(1))
         }),
       )
@@ -857,7 +892,7 @@ describe('Runtime', () => {
         h,
         Effect.gen(function* () {
           const runtime = yield* Runtime
-          return yield* Effect.exit(runtime.receive(inbound('空', { conversation: '' })))
+          return yield* Effect.exit(runtime.receive(inbound('空', { room: '' })))
         }),
       )
       expect(Exit.isFailure(exit)).toBe(true)
@@ -1529,7 +1564,7 @@ describe('Runtime', () => {
             const [turn] = yield* allTurns
             expect(request).toMatchObject({
               channel: 'chat',
-              conversation: 'c1',
+              room: 'c1',
               sessionId: session!.id,
               turnId: turn!.id,
               toolName: 'Write',

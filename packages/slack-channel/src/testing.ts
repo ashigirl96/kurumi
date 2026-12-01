@@ -3,12 +3,18 @@ import { z } from 'zod'
 
 const Post = z.object({
   channel: z.string(),
+  thread_ts: z.string().optional(),
   text: z.string(),
   blocks: z.array(z.object({ type: z.string() })).optional(),
   unfurl_links: z.boolean(),
   unfurl_media: z.boolean(),
 })
-const Ephemeral = z.object({ channel: z.string(), user: z.string(), text: z.string() })
+const Ephemeral = z.object({
+  channel: z.string(),
+  thread_ts: z.string().optional(),
+  user: z.string(),
+  text: z.string(),
+})
 const Ack = z.object({
   envelope_id: z.string(),
   payload: z.object({ response_type: z.string(), text: z.string() }).optional(),
@@ -16,7 +22,7 @@ const Ack = z.object({
 
 export type FakeSlack = {
   readonly apiBase: string
-  readonly posts: (z.infer<typeof Post> & { readonly token: string })[]
+  readonly posts: (z.infer<typeof Post> & { readonly token: string; readonly ts: string })[]
   readonly acks: z.infer<typeof Ack>[]
   readonly ephemerals: (z.infer<typeof Ephemeral> & { readonly token: string })[]
   readonly users: Map<string, string>
@@ -122,8 +128,10 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         const post = Post.parse(await request.json())
         if (notInChannel.has(post.channel))
           return Response.json({ ok: false, error: 'not_in_channel' })
-        posts.push({ ...post, token })
-        return Response.json({ ok: true })
+        // 本物の Slack と同じく、投稿ごとに違う ts を返す。
+        const ts = `${1_700_000_000 + posts.length}.000100`
+        posts.push({ ...post, token, ts })
+        return Response.json({ ok: true, ts })
       }
       return new Response('not found', { status: 404 })
     },
