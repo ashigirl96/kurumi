@@ -45,6 +45,7 @@ import {
   allTurns,
   disposeSandboxes,
   eventually,
+  firstPrompt,
   type Harness,
   harness,
   inbound,
@@ -119,7 +120,6 @@ const nights = () => {
   }
 }
 
-const UserLine = z.object({ type: z.literal('user'), message: z.object({ content: z.string() }) })
 const Source = z.object({
   conversation: z.string(),
   messages: z.array(
@@ -131,14 +131,10 @@ const Source = z.object({
 const consolidationInputs = (h: Harness) =>
   h.sandbox.spawns.flatMap((spawn, n) => {
     if (spawn.turn.workspaceDir !== join(h.agentDir, 'memory-merge', 'work')) return []
-    const content = h.sandbox.received(n).flatMap((line) => {
-      const parsed = UserLine.safeParse(line)
-      return parsed.success ? [parsed.data.message.content] : []
-    })[0]!
     return [
       z
         .array(Source)
-        .parse(JSON.parse(content.split('\n')[1]!))
+        .parse(JSON.parse(firstPrompt(h, n).split('\n')[1]!))
         .map((s) => [s.conversation, s.messages.map((m) => [m.from, m.text])]),
     ]
   })

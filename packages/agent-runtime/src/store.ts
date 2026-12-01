@@ -611,12 +611,7 @@ export const findLastCompletedTurn = (sessionId: string, beforeTurnId?: TurnId) 
     return row
   })
 
-/**
- * スレッドの Session が、親の会話の History のどこまでを引き継ぐかを決める。
- * threads 型の本流のメンションでは、根はスレッドの最初の受信なので、根の時刻までを引き継ぐ。
- * DM と timeline 型では、根は親の会話にあるので、根の直前までを引き継ぎ、根の本文を添える。
- * 根が見つからないときは undefined で、ふつうの空の Session になる。
- */
+/** スレッドの Session が親の会話の History のどこまでを引き継ぐか。根が見つからなければ undefined */
 export const findBranchSpec = (
   thread: ConversationRow,
   /** Session を作るきっかけの受信。threads 型の本流のメンションでは、これが根になる */
@@ -639,6 +634,7 @@ export const findBranchSpec = (
     }
     const root = yield* findThreadRoot(thread)
     if (!root) return undefined
+    // 根は親の会話にあるので、根の直前で切り、根は最初の入力に別に添える。
     return { ...from, until: root.at.getTime() - 1 } satisfies BranchSpec
   })
 
@@ -659,14 +655,7 @@ export const findThreadRoot = (thread: {
           eq(inboundMessages.platformMessageId, thread.threadRoot),
         ),
       )
-    if (received)
-      return {
-        from: 'user',
-        name: received.senderName,
-        sender: { id: received.sender, isUser: received.fromUser },
-        text: received.body,
-        at: received.receivedAt,
-      } satisfies HistoryEntry
+    if (received) return receivedEntry(received)
     const [sent] = yield* db
       .select({ at: outboundMessages.createdAt, body: outboundMessages.body })
       .from(outboundPosts)
@@ -677,15 +666,7 @@ export const findThreadRoot = (thread: {
           eq(outboundPosts.platformMessageId, thread.threadRoot),
         ),
       )
-    return sent
-      ? ({
-          from: 'agent',
-          name: null,
-          sender: null,
-          text: sent.body,
-          at: sent.at,
-        } satisfies HistoryEntry)
-      : undefined
+    return sent && sentEntry(sent)
   })
 
 export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
@@ -1086,6 +1067,22 @@ export type HistoryEntry = {
   readonly at: Date
 }
 
+const receivedEntry = (r: InboundRow): HistoryEntry => ({
+  from: 'user',
+  name: r.senderName,
+  sender: { id: r.sender, isUser: r.fromUser },
+  text: r.body,
+  at: r.receivedAt,
+})
+
+const sentEntry = (o: { readonly body: string; readonly at: Date }): HistoryEntry => ({
+  from: 'agent',
+  name: null,
+  sender: null,
+  text: o.body,
+  at: o.at,
+})
+
 /**
  * 組み直しと分岐の引き継ぎに使う、会話の 1 つのやり直しの世代の発言を、古い順に直近の `limit` 件返す。
  * `currentTurnId` を渡すと、そのターンの受信と、まだターンに割り当てられていない受信を入れない。
@@ -1127,21 +1124,6 @@ export const listHistory = (
           until === undefined ? undefined : lte(outboundMessages.createdAt, new Date(until)),
         ),
       )
-    const entries: HistoryEntry[] = [
-      ...received.map((r) => ({
-        from: 'user' as const,
-        name: r.senderName,
-        sender: { id: r.sender, isUser: r.fromUser },
-        text: r.body,
-        at: r.receivedAt,
-      })),
-      ...sent.map((o) => ({
-        from: 'agent' as const,
-        name: null,
-        sender: null,
-        text: o.body,
-        at: o.at,
-      })),
-    ]
+    const entries = [...received.map(receivedEntry), ...sent.map(sentEntry)]
     return entries.toSorted((a, b) => a.at.getTime() - b.at.getTime()).slice(-limit)
   })

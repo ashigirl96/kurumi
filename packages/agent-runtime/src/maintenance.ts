@@ -21,7 +21,7 @@ export type MaintenanceConfig = {
   /** Memory の統合が要るかを状態から確かめる間隔 */
   readonly interval?: Duration.Input
   readonly timeout?: Duration.Input
-  /** 今の時刻（ms）。夜が来たことを、時計を進めて確かめるために差し込める */
+  /** 今の時刻（ms）を返す時計。既定は `Date.now` */
   readonly now?: () => number
   /** Memory を統合する夜の始まりの、ホストのローカル時間の時（0〜23）。毎日この時刻を過ぎた後の最初の整理で 1 回行う。指定しなければ Memory は統合しない */
   readonly nightHour?: number
