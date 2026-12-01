@@ -43,6 +43,7 @@ import {
   findPreviousInterruption,
   getSession,
   insertDigest,
+  isAwaitingHandoff,
   markDigestsDelivered,
   pendingThreadDigests,
   insertOutbound,
@@ -554,13 +555,11 @@ const prepare = (
     let fork: { sessionId: string; at: string } | undefined
     let history: readonly HistoryEntry[] = []
     let digest: DigestRow | undefined
-    let rootNote: string | undefined
-    let handoff: string | undefined
     // `from` の会話の、最後のやり直しより後の Digest と発言から、文脈を組み直す。
     const rebuild = (from: SessionRow, currentTurnId: TurnId | undefined, until?: number) =>
       Effect.gen(function* () {
         history = yield* listHistory(from, currentTurnId, historyLimit, until)
-        digest = yield* findLatestDigest(from.conversationId, from.conversation.resets, until)
+        digest = yield* findLatestDigest(from.conversationId, from.afterReset, until)
         // 整理のターンは、組み直しても利用者に知らせない。
         if (maintenance !== undefined) return
         yield* insertOutbound({
@@ -572,21 +571,25 @@ const prepare = (
         })
         yield* deps.notifyOutbound
       })
+    const last = yield* findLastCompletedTurn(session.id, turnId)
+    // 最初のターンが終わるまでは、分岐の手がかりを使う。
+    const unforked = last === undefined ? session.fork : null
+    const rootNote = unforked?.rootBody
+    // 最初のターンが中断や失敗で終わった後のターンは利用者が起こしたものなので、Handoff を添えない。
+    const handoff =
+      unforked?.handoff !== undefined && (yield* isAwaitingHandoff(session.id))
+        ? unforked.handoff
+        : undefined
     if (session.claudeSessionId !== null) {
       const claudeSessionId = session.claudeSessionId
       const configDir = sessionPaths(deps.agent.dir, session).configDir
-      const last = yield* findLastCompletedTurn(session.id, turnId)
       const required = [last?.promptUuid, last?.lastAssistantUuid].filter(
         (uuid): uuid is string => typeof uuid === 'string',
       )
       // CLI が会話を見つけられなかった直後のターンは、照合が通っても再開せず、必ず組み直す。
       const refused = (yield* findLastTurnEnd(session.id, turnId)) === 'resume_unreadable'
       // 分岐した Session は、最初のターンが終わるまで、子の会話記録に分岐点の行があるかで fork の済みを決める。
-      const pending = last === undefined ? session.fork : null
-      if (pending) {
-        rootNote = pending.rootBody
-        handoff = pending.handoff
-      }
+      const pending = unforked && 'atUuid' in unforked ? unforked : null
       if (pending && !refused) {
         const forked = yield* Effect.promise(() =>
           transcriptHolds(configDir, claudeSessionId, [pending.atUuid]),
@@ -617,7 +620,7 @@ const prepare = (
         // 完了したターンが無ければ失う文脈も無いので、会話記録が無くても壊れていても新しく始める。
         else if (last !== undefined) yield* rebuild(session, turnId)
         // 分岐点が使えないときは、親の会話の History を分岐点まで組み直して答える。
-        else if (session.fork) {
+        else if (session.fork && 'atUuid' in session.fork) {
           const parent = yield* getSession(session.fork.parentSessionId)
           if (parent) yield* rebuild(parent, undefined, session.fork.until)
         }
@@ -838,8 +841,10 @@ const executeTurn = (
           yield* markTurnExecuting(turnId)
         }
         if (m.type === 'system') {
-          if (m.subtype === 'compact_boundary') yield* markCompacted(session.conversationId)
-          else if (resume === undefined) yield* setClaudeSessionId(session.id, m.session_id)
+          if (m.subtype === 'compact_boundary') {
+            // 整理のターンの圧縮は捨てる fork の中で起きるので、会話の圧縮として数えない。
+            if (!silent) yield* markCompacted(session.conversationId)
+          } else if (resume === undefined) yield* setClaudeSessionId(session.id, m.session_id)
           return undefined
         }
         const event: TurnEvent =

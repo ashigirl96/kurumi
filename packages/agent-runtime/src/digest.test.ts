@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { Effect } from 'effect'
+import { Effect, Fiber } from 'effect'
 import { z } from 'zod'
 
 import { Runtime } from './runtime.ts'
@@ -214,6 +214,74 @@ describe('Digest と整理のターン', () => {
         expect((yield* allTurns)[0]?.state).toBe('completed')
       }),
     )
+  })
+
+  test('整理のターンの中で圧縮が起きても、次の整理を起こさない', async () => {
+    let skew = 0
+    const compactsThenRecords: Script = {
+      first: {
+        steps: [
+          {
+            kind: 'tool',
+            name: 'mcp__kurumi__record_digest',
+            input: { headline: '見出し', topics: [], decisions: [], open: [] },
+          },
+          { kind: 'compact' },
+        ],
+      },
+    }
+    const h = harness(
+      scripted(() => compactsThenRecords),
+      { maintenance: { interval: '20 millis', now: () => Date.now() + skew } },
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('話し始める'))
+        yield* eventually('first completed', turnsEnded(1))
+        skew = minutes(31)
+        yield* eventually(
+          'maintenance done',
+          Effect.map(maintenanceTurns, (r) => r[0]?.state === 'completed'),
+        )
+        yield* Effect.sleep('300 millis')
+        expect(yield* maintenanceTurns).toHaveLength(1)
+      }),
+    )
+  })
+
+  test('やり直しの Digest を作る間に届いた受信は、やり直しの後の世代になり、新しい Session の組み直しに入る', async () => {
+    const h = harness((n) => (n === 1 ? parked() : say(`答え${n}`)))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('やり直す前の話'))
+        yield* eventually('first completed', turnsEnded(1))
+        const resetting = yield* Effect.forkChild(resetConversation())
+        yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+        yield* runtime.receive(inbound('やり直しの間の話'))
+        h.sandbox.gate(1).release('hold')
+        yield* Fiber.join(resetting)
+        yield* eventually('held inbound answered', turnsEnded(2))
+        expect((yield* allInbound).map((m) => [m.body, m.afterReset])).toEqual([
+          ['やり直す前の話', 0],
+          ['やり直しの間の話', 1],
+        ])
+        const active = (yield* allSessions).find((s) => s.status === 'active')!
+        const dir = join(pathsOf(h, active).configDir, 'projects')
+        for (const f of readdirSync(dir, { recursive: true }))
+          if (String(f).endsWith(`${active.claudeSessionId}.jsonl`))
+            writeFileSync(join(dir, String(f)), '')
+        yield* runtime.receive(inbound('続き'))
+        yield* eventually('rebuilt', turnsEnded(3))
+      }),
+    )
+    const prompt = firstPrompt(h, 3)
+    expect(prompt).toContain('やり直しの間の話')
+    expect(prompt).toContain('答え2')
+    expect(prompt).not.toContain('やり直す前の話')
   })
 
   test('組み直しには、分岐点までの最新の Digest と、直近の発言が入る', async () => {

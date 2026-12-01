@@ -15,7 +15,7 @@ import { Effect } from 'effect'
 
 import { sessionPaths } from './paths.ts'
 import { Runtime } from './runtime.ts'
-import type { ForkSpec } from './schema.ts'
+import type { ForkPoint } from './schema.ts'
 import { ensureThread, insertSession } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
@@ -27,6 +27,7 @@ import {
   eventually,
   harness,
   inbound,
+  resetConversation,
   run,
   say,
   turnsEnded,
@@ -59,7 +60,7 @@ const threadTurnDone = Effect.map(
 )
 
 const withSeededChild = async (
-  childFile: (spec: ForkSpec) => string | undefined,
+  childFile: (spec: ForkPoint) => string | undefined,
   setup: (configDir: string) => void = () => {},
 ) => {
   const h = harness((n) => turnOf(n))
@@ -73,7 +74,7 @@ const withSeededChild = async (
       const [parentConversation] = yield* allConversations
       const [parent] = yield* allSessions
       const turn = (yield* allTurns)[0]!
-      const spec: ForkSpec = {
+      const spec: ForkPoint = {
         parentSessionId: parent!.id,
         parentClaudeSessionId: parent!.claudeSessionId!,
         atUuid: turn.lastAssistantUuid!,
@@ -207,14 +208,84 @@ describe('DM のスレッドでの返信からの分岐', () => {
           Effect.sync(() => h.delivered.length >= 2),
         )
         const child = (yield* allSessions).find((s) => s.fork !== null)!
-        expect(child.fork?.atUuid).toBe((yield* allTurns)[0]!.lastAssistantUuid!)
-        expect(child.fork?.rootBody).toBe('動いているターンの話題')
+        expect(child.fork).toMatchObject({
+          atUuid: (yield* allTurns)[0]!.lastAssistantUuid!,
+          rootBody: '動いているターンの話題',
+        })
         expect(flagsOf(h, 2)).toContain('--fork-session')
         expect(receivedText(h, 2)).toContain('動いているターンの話題')
         h.sandbox.gate(1).release('hold')
         yield* eventually('all done', turnsEnded(3))
       }),
     )
+  })
+
+  test('根を含むターンが親の最初のターンで、まだ動いていれば、fork せず空の Session で始め、根の本文を最初の入力に添える', async () => {
+    const hold: Script = {
+      first: {
+        steps: [
+          { kind: 'park', name: 'hold' },
+          { kind: 'say', text: '動いている' },
+        ],
+      },
+    }
+    const h = harness((n) => turnOf(n, { 0: hold }))
+    const first = inbound('最初のターンの話題')
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(first)
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* runtime.receive(inbound('ここから枝', { threadRoot: first.platformMessageId }))
+        yield* eventually(
+          'thread answered',
+          Effect.sync(() => h.delivered.length >= 1),
+        )
+        const [, child] = yield* allSessions
+        expect(child?.fork).toEqual({ rootBody: '最初のターンの話題' })
+        expect(flagsOf(h, 1)).not.toContain('--resume')
+        expect(receivedText(h, 1)).toContain('最初のターンの話題')
+        expect(receivedText(h, 1)).toContain('ここから枝')
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('all done', turnsEnded(2))
+      }),
+    )
+  })
+
+  test('親の会話がやり直された後でも、分岐点が使えない子は、分岐した時点の親の History で組み直す', async () => {
+    const h = harness((n) => turnOf(n))
+    const root = inbound('最初の話題')
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(root)
+        yield* eventually('first', turnsEnded(1))
+        const [parentConversation] = yield* allConversations
+        const [parent] = yield* allSessions
+        const turn = (yield* allTurns)[0]!
+        const thread = yield* ensureThread(parentConversation!, root.platformMessageId, 'user')
+        yield* insertSession({
+          id: crypto.randomUUID(),
+          claudeSessionId: crypto.randomUUID(),
+          conversationId: thread.id,
+          status: 'active',
+          fork: {
+            parentSessionId: parent!.id,
+            parentClaudeSessionId: parent!.claudeSessionId!,
+            atUuid: 'not-in-parent-transcript',
+            until: turn.endedAt!.getTime(),
+          },
+        })
+        yield* resetConversation()
+        yield* runtime.receive(inbound('スレッドで続き', { threadRoot: root.platformMessageId }))
+        yield* eventually('thread turn', turnsEnded(2))
+      }),
+    )
+    const prompt = receivedText(h, 2)
+    expect(prompt).toContain('最初の話題')
+    expect(prompt).toContain('答え0')
   })
 
   describe('fork が済んだかは、子の会話記録の中身で決める', () => {

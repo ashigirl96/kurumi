@@ -301,3 +301,32 @@ describe('会話の表を入れる migration', () => {
     ])
   })
 })
+
+describe('History から組み直す migration', () => {
+  test('既存の送信の時刻は、そのターンの終わり（無ければ始まり）、ターンの無い送信は、同じ Session の直前の送信の時刻になる', async () => {
+    const rows = await migratedFrom(
+      '20261201120032',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO turns (id, session_id, state, started_at, ended_at) VALUES (1, 's1', 'completed', 1000, 2000)`
+        yield* sql`INSERT INTO turns (id, session_id, state, started_at) VALUES (2, 's1', 'running', 3000)`
+        yield* sql`INSERT INTO outbound_messages (session_id, turn_id, kind, body, idempotency_key, state) VALUES ('s1', 1, 'final', '終わったターン', 'k1', 'delivered')`
+        yield* sql`INSERT INTO outbound_messages (session_id, turn_id, kind, body, idempotency_key, state) VALUES ('s1', NULL, 'notice', 'ターンの無い送信', 'k2', 'delivered')`
+        yield* sql`INSERT INTO outbound_messages (session_id, turn_id, kind, body, idempotency_key, state) VALUES ('s1', 2, 'progress', '動いているターン', 'k3', 'delivered')`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        return yield* sql<{
+          body: string
+          created_at: number
+        }>`SELECT body, created_at FROM outbound_messages ORDER BY id`
+      }),
+      '20261201120032',
+    )
+    expect(rows.map((r) => [r.body, r.created_at])).toEqual([
+      ['終わったターン', 2000],
+      ['ターンの無い送信', 2000],
+      ['動いているターン', 3000],
+    ])
+  })
+})

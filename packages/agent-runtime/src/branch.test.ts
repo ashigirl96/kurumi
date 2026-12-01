@@ -147,14 +147,15 @@ describe('エージェントが決める分岐', () => {
   })
 
   describe('障害から戻っても、子の最初のターンは 2 度動かない', () => {
-    test('子のターンが動いている途中でホストが止まっても、戻ったときにやり直さない', async () => {
+    test('子のターンが動いている途中でホストが止まっても、戻ったときにやり直さず、次に利用者が書いたターンにも Handoff を添えない', async () => {
       const h = harness(turnScripts({ 0: branching(), 1: parked() }))
+      const root = inbound('長い作業をお願い')
       await onSharedDb(h, (boot, db) =>
         Effect.gen(function* () {
           yield* boot(
             Effect.gen(function* () {
               const runtime = yield* Runtime
-              yield* runtime.receive(inbound('長い作業をお願い'))
+              yield* runtime.receive(root)
               yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
             }),
           )
@@ -165,9 +166,23 @@ describe('エージェントが決める分岐', () => {
             ['completed', null],
             ['interrupted', 'host_stopped'],
           ])
+          yield* boot(
+            Effect.gen(function* () {
+              const runtime = yield* Runtime
+              yield* runtime.receive(
+                inbound('スレッドで続けて', { threadRoot: root.platformMessageId }),
+              )
+              yield* eventually(
+                'thread turn',
+                Effect.map(allTurns, (rows) => rows[2]?.state === 'completed'),
+              )
+            }),
+          )
         }),
       )
-      expect(h.sandbox.spawns).toHaveLength(2)
+      expect(h.sandbox.spawns).toHaveLength(3)
+      expect(promptOf(h, 2)).toContain('スレッドで続けて')
+      expect(promptOf(h, 2)).not.toContain('調査を続ける')
     })
 
     test.each([

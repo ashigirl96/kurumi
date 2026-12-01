@@ -268,7 +268,8 @@ const newSessionRow = (conversationId: ConversationId, fork?: ForkSpec) =>
     id: crypto.randomUUID(),
     conversationId,
     status: 'active',
-    ...(fork === undefined ? {} : { fork, claudeSessionId: crypto.randomUUID() }),
+    ...(fork === undefined ? {} : { fork }),
+    ...(fork !== undefined && 'atUuid' in fork ? { claudeSessionId: crypto.randomUUID() } : {}),
   }) as const
 
 /** `threads` 型の本流でメンションされたら、その発言を根とするスレッドで答える */
