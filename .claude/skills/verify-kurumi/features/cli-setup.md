@@ -1,0 +1,34 @@
+# CLI での設定
+
+利用者は CLI で Credential（資格情報）を登録し、Instance を作り、Agent に資格情報と Slack の app を割り当てる。値は鍵束に置かれ、台帳と画面には出ない。設定が足りない Instance の Host は、決まった終了コードで起動を止める。
+
+## Sub-features
+
+- `cred-add` 標準入力から値を読んで登録し、`credential list` が `ok` を出す。値の頭が違えば拒む。
+- `instance-create` Instance を作り、既定の Agent `kurumi` と設定の置き場所ができる。
+- `agent-set` Agent にモデル・git の名前・3 つの Credential を割り当てる。`instance show` に出る。
+- `startup-refusal` 設定が足りないと Host が終了コード 11 で止まり、`startup check failed` を出す。
+
+## How to get to it (user POV)
+
+- 端末で `kurumi credential add <name> --kind model|github|slack`、`kurumi instance create <name>`、`kurumi agent set <instance> ...`、`kurumi instance set <instance> --slack-user <id>`、`kurumi instance show|list` を流す。開発では `bun run kurumi <command>`。
+
+## Driving it with verify-kurumi
+
+Preconditions:
+
+- `up.sh` 直後の run。`up.sh` の出力に `added verify-model (model)`、`created dev`、`updated agent kurumi of dev`、`updated dev` がある。
+
+- **一覧。** `kcli credential list`。`verify-model	model	<登録日>	<更新日>	-	ok` の形の 3 行が出て、値は出ない。
+- **値の頭を拒む。** `echo bad-token | kcli credential add bad --kind model; echo "exit $?"`。`token must start with sk-ant-oat` と終了コード 1。`grep -c '"name": "bad"' "$RUN/home/credentials.json"` が `0`。
+- **設定を見る。** `kcli instance show dev`。`agent kurumi`、`model: haiku`、`git: Kurumi <29683674+ashigirl96@users.noreply.github.com>`、`model credential: verify-model`、`github credential: verify-github`、`slack credential: verify-slack`、`slack user: U1`。
+- **足りない設定で止まる。** Slack の app を割り当てた Agent の無い Instance を起こす。`kcli instance create bare`、`KURUMI_HOME="$RUN/home" KURUMI_USER_HOME="$RUN/user" bun --no-env-file apps/host/src/main.ts --instance bare; echo "exit $?"`。`startup check failed: config: no agent has a Slack app; assign one with kurumi agent set --slack-credential` と終了コード 11。`kcli instance remove bare` で戻す（`removed bare`）。
+- **証明。** 各コマンドと標準出力・標準エラー・終了コードを `$RUN/evidence/cli-setup.txt` に書く。
+
+## Gotchas
+
+- `kcli` を使わずに `bun run kurumi` を流すと、worktree の `.kurumi` を開く。run の Kurumi Home ではない。
+- Slack の Credential の登録は `auth.test` と `apps.connections.open` を呼ぶので、`KURUMI_SLACK_API_BASE` に偽の Slack を指させないと本物の Slack に届いて拒まれる。`up.sh` の中では指させてある。手で足すときは `KURUMI_SLACK_API_BASE=$(cat "$RUN/slack.api")` を付ける。
+- 1 つの Slack の app は 1 つの Agent にしか割り当てられない。
+- `credential remove` は Instance に割り当てた Credential を拒む。
+- 2026-12-01 に 4 つとも通した。
