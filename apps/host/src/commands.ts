@@ -19,6 +19,7 @@ export type CommandSpec = {
 
 export const credentialKinds = ['model', 'github', 'slack'] as const
 export const accessChoices = ['none', 'user', 'everyone'] as const
+export const styleChoices = ['timeline', 'threads'] as const
 
 const instance = { kind: 'instance' } as const
 const text = { kind: 'text' } as const
@@ -97,6 +98,16 @@ export const commands = {
       { name: 'agent', value: text },
       { name: 'conversation', value: text, required: true },
       { name: 'access', value: { kind: 'choice', values: accessChoices }, required: true },
+    ],
+    access: 'write',
+  },
+  'style set': {
+    words: ['style', 'set'],
+    args: [{ name: 'instance', value: instance }],
+    options: [
+      { name: 'agent', value: text },
+      { name: 'conversation', value: text, required: true },
+      { name: 'style', value: { kind: 'choice', values: styleChoices }, required: true },
     ],
     access: 'write',
   },

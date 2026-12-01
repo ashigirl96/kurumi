@@ -383,7 +383,7 @@ const dm = (id: string, conversation: string, ts: string) => ({
   },
 })
 
-const mention = (id: string, user: string, threadTs?: string) => ({
+const inChannel = (id: string, user: string, text: string, threadTs?: string) => ({
   type: 'events_api',
   envelope_id: id,
   payload: {
@@ -393,11 +393,14 @@ const mention = (id: string, user: string, threadTs?: string) => ({
       channel_type: 'channel',
       ts: id,
       ...(threadTs && { thread_ts: threadTs }),
-      text: `<@${h.slack.identity.botUserId}> 手伝って`,
+      text,
       user,
     },
   },
 })
+
+const mention = (id: string, user: string, threadTs?: string) =>
+  inChannel(id, user, `<@${h.slack.identity.botUserId}> 手伝って`, threadTs)
 
 describe.skipIf(!lockSupported)('host with Slack', () => {
   test('two agents receive on their own Slack apps at the same time and reply through them', async () => {
@@ -535,6 +538,46 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     // Host は投稿の API が返った後で ts を書くので、偽の Slack に投稿が見えた時点ではまだ無いことがある。
     await until('posted ts recorded', () => postedTs().length === 2)
     expect(postedTs()).toEqual(h.slack.posts.map((p) => ({ platform_message_id: p.ts })))
+    db.close()
+    host.kill()
+  })
+
+  test('style set takes effect from the next message without a restart: a message without a mention starts a turn in a timeline channel, and a message from someone not allowed is only kept', async () => {
+    await setupBase()
+    await createInstance('dev')
+    expect(
+      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
+    ).toBe(0)
+    const host = serveHost('dev')
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(inChannel('1.1', 'U1', '雑談'))
+    await until('acked', () => h.slack.acks.length === 1)
+    await Bun.sleep(100)
+    expect(h.slack.posts).toEqual([])
+
+    const set = await h.run(['style', 'set', 'dev', '--conversation', 'C1', '--style', 'timeline'])
+    expect(set.code).toBe(0)
+    h.slack.send(inChannel('1.2', 'U1', '雑談'))
+    await until('replied in the main stream', () => h.slack.posts.length === 1)
+    expect(h.slack.posts[0]).toMatchObject({ channel: 'C1', text: '返事' })
+    expect(h.slack.posts[0]?.thread_ts).toBeUndefined()
+
+    h.slack.send(inChannel('1.3', 'UOTHER', '雑談'))
+    await until('acked', () => h.slack.acks.length === 3)
+    await Bun.sleep(100)
+    expect(h.slack.posts).toHaveLength(1)
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    expect(
+      db
+        .query(
+          'select platform_message_id as id, wakes, turn_id is not null as turn from inbound_messages order by id',
+        )
+        .all(),
+    ).toEqual([
+      { id: '1.2', wakes: 1, turn: 1 },
+      { id: '1.3', wakes: 0, turn: 0 },
+    ])
     db.close()
     host.kill()
   })
