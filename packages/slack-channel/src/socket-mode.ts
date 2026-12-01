@@ -1,5 +1,5 @@
 import { type InboundInput, type ReceiveOutcome, commandNames } from '@kurumi/agent-runtime/runtime'
-import { Duration, Effect, type Scope } from 'effect'
+import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
 
 import { callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
@@ -165,30 +165,49 @@ export const connectSocketMode = (
       Effect.option,
     )
 
+  // 名前は Instance の中で覚える。引けなかった名前は覚えず、次の受信でもう一度引く。
+  const names = new Map<string, string>()
+  const remembered = (key: string, find: Effect.Effect<Option.Option<string>>) =>
+    Effect.gen(function* () {
+      const known = names.get(key)
+      if (known !== undefined) return Option.some(known)
+      const found = yield* find
+      if (Option.isSome(found)) names.set(key, found.value)
+      return found
+    })
+
+  const userName = (id: string) =>
+    remembered(
+      `user:${id}`,
+      lookup('users.info', { user: id }, UserInfo).pipe(
+        Effect.map(
+          Option.map(({ user }) => user.profile?.display_name || user.real_name || user.name),
+        ),
+      ),
+    )
+  const roomName = (id: string) =>
+    remembered(
+      `room:${id}`,
+      lookup('conversations.info', { channel: id }, ConversationInfo).pipe(
+        Effect.map(Option.map(({ channel }) => channel.name)),
+      ),
+    )
+
   const withNames = (input: InboundInput) =>
     Effect.gen(function* () {
-      if (input.conversationKind === 'channel' && !input.mentioned) return input
-      const [user, conversation] = yield* Effect.all(
+      const [user, room] = yield* Effect.all(
         [
-          lookup('users.info', { user: input.sender }, UserInfo),
-          input.conversationKind === 'dm'
-            ? Effect.succeedNone
-            : lookup('conversations.info', { channel: input.room }, ConversationInfo),
+          userName(input.sender),
+          input.conversationKind === 'dm' ? Effect.succeedNone : roomName(input.room),
         ],
         { concurrency: 'unbounded' },
       )
-      const profile = user._tag === 'Some' ? user.value.user : undefined
-      const senderName =
-        profile?.profile?.display_name || profile?.real_name || profile?.name || input.sender
+      const senderName = Option.getOrElse(user, () => input.sender)
       return {
         ...input,
         senderName,
         conversationName:
-          input.conversationKind === 'dm'
-            ? senderName
-            : conversation._tag === 'Some'
-              ? conversation.value.channel.name
-              : input.room,
+          input.conversationKind === 'dm' ? senderName : Option.getOrElse(room, () => input.room),
       }
     })
 

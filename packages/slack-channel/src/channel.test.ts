@@ -167,9 +167,49 @@ describe('Socket Mode の受信', () => {
         fromUser: false,
         mentioned: true,
       },
-      // メンションの無いチャンネルの受信は動かないので、名前を引かない。
-      { id: '3.3', kind: 'channel', name: 'C1', sender: me, fromUser: true, mentioned: false },
+      // メンションの無い発言でも、送り手と会話の名前を引く。
+      {
+        id: '3.3',
+        kind: 'channel',
+        name: 'general',
+        sender: '持ち主',
+        fromUser: true,
+        mentioned: false,
+      },
     ])
+  })
+
+  test('引いた名前は Instance の中で覚え、同じ人と会話の名前は 1 度しか引かない', async () => {
+    const { slack, received } = await start()
+    slack.users.set('UOTHER', 'Alice')
+    slack.conversations.set('C1', 'general')
+    for (const [n, user] of ['UOTHER', 'UOTHER', me, 'UOTHER'].entries()) {
+      slack.send(
+        message(`e${n}`, {
+          channel: 'C1',
+          channel_type: 'channel',
+          user,
+          ts: `${n}.1`,
+          text: '雑談',
+        }),
+      )
+      await until(() => received.length === n + 1)
+    }
+    expect(received.map((r) => r.senderName)).toEqual(['Alice', 'Alice', me, 'Alice'])
+    expect(slack.lookups.toSorted()).toEqual(
+      [`users.info ${me}`, 'conversations.info C1', 'users.info UOTHER'].toSorted(),
+    )
+  })
+
+  test('引けなかった名前は覚えず、次の受信でもう一度引く', async () => {
+    const { slack, received } = await start()
+    const channel = { channel: 'C1', channel_type: 'channel', user: 'U9' }
+    slack.send(message('e1', { ...channel, ts: '1.1' }))
+    await until(() => received.length === 1)
+    slack.users.set('U9', 'Nine')
+    slack.send(message('e2', { ...channel, ts: '2.1' }))
+    await until(() => received.length === 2)
+    expect(received.map((r) => r.senderName)).toEqual(['U9', 'Nine'])
   })
 
   test('名前を引けないときは id を名前にして受信する', async () => {

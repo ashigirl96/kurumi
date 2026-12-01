@@ -27,6 +27,8 @@ export type FakeSlack = {
   readonly ephemerals: (z.infer<typeof Ephemeral> & { readonly token: string })[]
   readonly users: Map<string, string>
   readonly conversations: Map<string, string>
+  /** 読むメソッドの呼び出しの記録。`users.info U1` のように、メソッドと対象を並べる */
+  readonly lookups: string[]
   readonly failPostAttempts: Set<number>
   readonly notInChannel: Set<string>
   readonly identity: { teamId: string; botId: string; botUserId: string }
@@ -67,6 +69,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const ephemerals: FakeSlack['ephemerals'] = []
   const users = new Map<string, string>()
   const conversations = new Map<string, string>()
+  const lookups: string[] = []
   const sockets: ServerWebSocket<{ appToken: string }>[] = []
   const failPostAttempts = new Set<number>()
   const notInChannel = new Set<string>()
@@ -104,6 +107,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           user_id: identity.botUserId,
         })
       if (url.pathname === '/api/users.info') {
+        lookups.push(`users.info ${url.searchParams.get('user')}`)
         const name = users.get(url.searchParams.get('user') ?? '')
         return Response.json(
           name
@@ -112,6 +116,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         )
       }
       if (url.pathname === '/api/conversations.info') {
+        lookups.push(`conversations.info ${url.searchParams.get('channel')}`)
         const name = conversations.get(url.searchParams.get('channel') ?? '')
         return Response.json(
           name ? { ok: true, channel: { name } } : { ok: false, error: 'channel_not_found' },
@@ -156,6 +161,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     ephemerals,
     users,
     conversations,
+    lookups,
     failPostAttempts,
     notInChannel,
     identity,
