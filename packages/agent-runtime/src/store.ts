@@ -445,7 +445,7 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
 
 export const createTurn = (input: {
   readonly sessionId: string
-  readonly inboundIds: readonly [InboundMessageId, ...InboundMessageId[]]
+  readonly inboundIds: readonly InboundMessageId[]
 }) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -455,17 +455,20 @@ export const createTurn = (input: {
           .insert(turns)
           .values({ sessionId: input.sessionId, state: 'queued' })
           .returning({ id: turns.id })
-        const assigned = yield* tx
-          .update(inboundMessages)
-          .set({ turnId: turn!.id })
-          .where(
-            and(
-              inArray(inboundMessages.id, [...input.inboundIds]),
-              isNull(inboundMessages.turnId),
-              isNull(inboundMessages.outcome),
-            ),
-          )
-          .returning({ id: inboundMessages.id })
+        const assigned =
+          input.inboundIds.length === 0
+            ? []
+            : yield* tx
+                .update(inboundMessages)
+                .set({ turnId: turn!.id })
+                .where(
+                  and(
+                    inArray(inboundMessages.id, [...input.inboundIds]),
+                    isNull(inboundMessages.turnId),
+                    isNull(inboundMessages.outcome),
+                  ),
+                )
+                .returning({ id: inboundMessages.id })
         if (assigned.length !== input.inboundIds.length) {
           return yield* new InboundNotAssignable({
             requested: input.inboundIds.length,
@@ -496,6 +499,16 @@ export const transitionTurn = <From extends TurnState>(
       .where(and(eq(turns.id, turnId), eq(turns.state, from)))
       .returning({ id: turns.id })
     return moved.length === 1
+  })
+
+/** CLI が最初の出力を返した時点で、そのターンはエージェントが実行を始めたことになる */
+export const markTurnExecuting = (turnId: TurnId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(turns)
+      .set({ startedAt: new Date() })
+      .where(and(eq(turns.id, turnId), isNull(turns.startedAt)))
   })
 
 export const recordToolCall = (call: NewToolCall) =>
@@ -725,6 +738,35 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
     )
 })
 
+/**
+ * 分岐で作られ、最初のターンがまだ中身を実行していない Session。DB の状態だけで決まるので、障害の後も 2 度動かない。
+ * CLI が最初の出力を返す前に止まったターンと、会話を見つけられずに終わったターンは、何も実行していないので数えない。
+ */
+export const listSessionsAwaitingHandoff = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db
+    .select({ id: sessions.id, conversationId: sessions.conversationId })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.status, 'active'),
+        sql`json_extract(${sessions.fork}, '$.handoff') is not null`,
+        notExists(
+          db
+            .select({ id: turns.id })
+            .from(turns)
+            .where(
+              and(
+                eq(turns.sessionId, sessions.id),
+                isNotNull(turns.startedAt),
+                sql`(${turns.endReason} is null or ${turns.endReason} <> 'resume_unreadable')`,
+              ),
+            ),
+        ),
+      ),
+    )
+})
+
 const unassigned = (conversationId: ConversationId) =>
   and(
     eq(inboundMessages.conversationId, conversationId),
@@ -821,6 +863,8 @@ export type TurnClosing = {
   readonly releasedInbound?: readonly InboundMessageId[]
   /** このターンの受信を、結果を付けずに未割り当てへ戻す。ターンは何も実行していないので、次のターンが答える */
   readonly releaseAllInbound?: true
+  /** 正常に終わるときだけ、そのターンを起こした発言の下に、この終わりから分岐するスレッドと Session を同じトランザクションで作る */
+  readonly branch?: { readonly rootPlatformMessageId: string; readonly handoff: string }
 }
 
 export const closeTurn = (closing: TurnClosing) =>
@@ -895,6 +939,62 @@ export const closeTurn = (closing: TurnClosing) =>
             .update(inboundMessages)
             .set({ turnId: null, outcome: null, answeredAt: null })
             .where(eq(inboundMessages.turnId, closing.turnId))
+        }
+        if (closing.branch && closing.to === 'completed' && closing.lastAssistantUuid) {
+          const [parentSession] = yield* tx
+            .select()
+            .from(sessions)
+            .where(eq(sessions.id, closing.sessionId))
+          const [parent] = parentSession
+            ? yield* tx
+                .select()
+                .from(conversations)
+                .where(eq(conversations.id, parentSession.conversationId))
+            : []
+          // スレッドの中ではさらにスレッドを作れない。
+          if (parentSession?.claudeSessionId && parent && parent.parentId === null) {
+            const [thread] = yield* tx
+              .insert(conversations)
+              .values({
+                channel: parent.channel,
+                agent: parent.agent,
+                room: parent.room,
+                threadRoot: closing.branch.rootPlatformMessageId,
+                parentId: parent.id,
+                kind: parent.kind,
+                name: parent.name,
+                joined: true,
+                createdBy: 'agent',
+              })
+              .onConflictDoUpdate({
+                target: [
+                  conversations.channel,
+                  conversations.agent,
+                  conversations.room,
+                  conversations.threadRoot,
+                ],
+                set: { name: parent.name },
+              })
+              .returning()
+            // 利用者が先にスレッドで返信して Session ができていれば、その Session を続ける。
+            yield* tx
+              .insert(sessions)
+              .values({
+                id: crypto.randomUUID(),
+                conversationId: thread!.id,
+                claudeSessionId: crypto.randomUUID(),
+                status: 'active',
+                afterReset: resetsOf(thread!.id),
+                fork: {
+                  parentSessionId: parentSession.id,
+                  parentClaudeSessionId: parentSession.claudeSessionId,
+                  atUuid: closing.lastAssistantUuid,
+                  until: now.getTime(),
+                  handoff: closing.branch.handoff,
+                },
+              })
+              .onConflictDoNothing()
+          }
         }
         if (closing.notice) {
           yield* tx

@@ -2,6 +2,7 @@ import { Effect } from 'effect'
 
 import type { Sandbox } from './sandbox.ts'
 import {
+  listSessionsAwaitingHandoff,
   listSessionsWithUnassignedInbound,
   listUnfinishedTurns,
   releaseAllSendingOutbound,
@@ -25,5 +26,5 @@ export const recover = (sandbox: Sandbox) =>
       )
     }
     yield* releaseAllSendingOutbound
-    return yield* listSessionsWithUnassignedInbound
+    return [...(yield* listSessionsWithUnassignedInbound), ...(yield* listSessionsAwaitingHandoff)]
   })

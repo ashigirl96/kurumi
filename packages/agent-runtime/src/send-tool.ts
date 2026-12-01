@@ -18,6 +18,8 @@ export const kurumiServer = (turn: {
   readonly run: <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) => Promise<A>
   /** 呼ばれた回数によらず、今のやり取りに見送りの印を立てるだけ */
   readonly markSkip: () => void
+  /** 分岐できないときは、モデルへ返す理由 */
+  readonly markBranch: (handoff: string) => string | undefined
 }) =>
   createSdkMcpServer({
     name: 'kurumi',
@@ -73,6 +75,18 @@ export const kurumiServer = (turn: {
           return { content: [{ type: 'text', text: 'skipped' }] }
         },
         // 既定の遅延読み込みでは、モデルが説明を読まず、見送るべき場面でも使わない。
+        { alwaysLoad: true },
+      ),
+      tool(
+        'branch',
+        'Call this when the topic should move to its own thread under the user message that started this turn. Write in `handoff` what the thread should work on, since nobody else will tell it. Your last text of this turn is posted in the main conversation as a short notice that the work continues in the thread, so write only that. The thread starts working by itself after this turn ends. Not available inside a thread.',
+        { handoff: z.string().min(1) },
+        async ({ handoff }) => {
+          const refusal = turn.markBranch(handoff)
+          return refusal === undefined
+            ? { content: [{ type: 'text', text: 'The thread starts after this turn ends.' }] }
+            : { isError: true, content: [{ type: 'text', text: refusal }] }
+        },
         { alwaysLoad: true },
       ),
     ],

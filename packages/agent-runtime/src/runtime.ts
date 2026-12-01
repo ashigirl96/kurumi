@@ -48,6 +48,7 @@ import {
   maintenanceState,
   markControlHandled,
   listAccess,
+  listSessionsAwaitingHandoff,
   listUnassignedInbound,
   replaceSession,
   storeInbound,
@@ -333,8 +334,13 @@ const makeRuntime = (config: RuntimeConfig) =>
             const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
               function* () {
                 if (held.has(session.conversationId)) return
-                const [first, ...rest] = yield* listUnassignedInbound(session.conversationId)
-                if (!first) return
+                const waiting = yield* listUnassignedInbound(session.conversationId)
+                // 分岐した子の最初のターンは、利用者の受信を待たずに、Handoff だけで始める。
+                if (
+                  waiting.length === 0 &&
+                  !(yield* listSessionsAwaitingHandoff).some((s) => s.id === session.id)
+                )
+                  return
                 const control = {
                   stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                   accept: undefined,
@@ -343,7 +349,9 @@ const makeRuntime = (config: RuntimeConfig) =>
                 }
                 activeTurns.set(key, control)
                 if ((yield* getSession(session.id))?.status !== 'active') return
-                yield* runTurn({ ...turnDeps, agent }, session, [first, ...rest], control)
+                yield* runTurn({ ...turnDeps, agent }, session, waiting, control)
+                // 分岐したときは、作られた子の Session をここで起こす。
+                for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
                 // CLI が会話を見つけられなかったターンは何も実行しておらず、受信は戻されている。次のターンは必ず組み直すので、1 回で終わる。
                 if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* startTurn
               },

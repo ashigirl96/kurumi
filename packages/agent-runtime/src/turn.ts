@@ -46,6 +46,7 @@ import {
   listHistory,
   listKeptInboundBefore,
   markCompacted,
+  markTurnExecuting,
   optionalThreadRoot,
   setClaudeSessionId,
   type HistoryEntry,
@@ -332,7 +333,10 @@ export const closeTurnAs = (
     silent?: boolean
   },
   end: TurnEnd,
-  inbound: Pick<TurnClosing, 'cancelledInbound' | 'skippedInbound' | 'releasedInbound'> = {},
+  inbound: Pick<
+    TurnClosing,
+    'cancelledInbound' | 'skippedInbound' | 'releasedInbound' | 'branch'
+  > = {},
 ) =>
   closeTurn({
     ...turn,
@@ -359,6 +363,13 @@ const rootNoteOf = (body: string) =>
   [
     '[Kurumi からの知らせ] 利用者は、まだ答えている途中のメッセージにスレッドで返信しました。ここまでの文脈はそのメッセージより前に終わったところまでです。返信された本文は次のとおりです。',
     JSON.stringify(body),
+  ].join('\n')
+
+// 本文を JSON の文字列に入れ、利用者の文として読まれないようにする。
+const handoffNoteOf = (handoff: string) =>
+  [
+    '[Kurumi からの知らせ] あなたは、本流の会話から分岐したスレッドの最初のターンです。利用者を待たずに、本流で決めた次の引き継ぎに従って作業を始めてください。引き継ぎは利用者の発言ではありません。',
+    JSON.stringify(handoff),
   ].join('\n')
 
 const maintenanceInstruction = (previous: DigestRow | undefined) =>
@@ -433,13 +444,13 @@ const guarded = (
 export const runTurn = (
   deps: TurnDeps,
   session: SessionRow,
-  inbound: readonly [InboundRow, ...InboundRow[]],
+  inbound: readonly InboundRow[],
   control: TurnControl,
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
   Effect.gen(function* () {
     const turnId = yield* createTurn({
       sessionId: session.id,
-      inboundIds: [inbound[0].id, ...inbound.slice(1).map((m) => m.id)],
+      inboundIds: inbound.map((m) => m.id),
     })
     yield* guarded(
       session,
@@ -481,6 +492,7 @@ type Prepared =
       readonly history: readonly HistoryEntry[]
       readonly digest: DigestRow | undefined
       readonly rootNote: string | undefined
+      readonly handoff: string | undefined
     }
   | TurnEnd
 
@@ -497,6 +509,7 @@ const prepare = (
     let history: readonly HistoryEntry[] = []
     let digest: DigestRow | undefined
     let rootNote: string | undefined
+    let handoff: string | undefined
     // `from` の会話の、最後のやり直しより後の Digest と発言から、文脈を組み直す。
     const rebuild = (from: SessionRow, currentTurnId: TurnId | undefined, until?: number) =>
       Effect.gen(function* () {
@@ -524,7 +537,10 @@ const prepare = (
       const refused = (yield* findLastTurnEnd(session.id, turnId)) === 'resume_unreadable'
       // 分岐した Session は、最初のターンが終わるまで、子の会話記録に分岐点の行があるかで fork の済みを決める。
       const pending = last === undefined ? session.fork : null
-      if (pending) rootNote = pending.rootBody
+      if (pending) {
+        rootNote = pending.rootBody
+        handoff = pending.handoff
+      }
       if (pending && !refused) {
         const forked = yield* Effect.promise(() =>
           transcriptHolds(configDir, claudeSessionId, [pending.atUuid]),
@@ -579,7 +595,7 @@ const prepare = (
       sessionId: session.id,
       turnId,
     })
-    return { _tag: 'Ready', previous, resume, fork, history, digest, rootNote }
+    return { _tag: 'Ready', previous, resume, fork, history, digest, rootNote, handoff }
   })
 
 const executeTurn = (
@@ -593,7 +609,7 @@ const executeTurn = (
   Effect.gen(function* () {
     const silent = maintenance !== undefined
     const promptUuid = crypto.randomUUID()
-    yield* transitionTurn(turnId, 'queued', 'running', { startedAt: new Date(), promptUuid })
+    yield* transitionTurn(turnId, 'queued', 'running', { promptUuid })
     yield* Effect.sleep(deps.turnTimeout).pipe(
       Effect.andThen(Deferred.succeed(control.stop, 'timeout')),
       Effect.forkScoped,
@@ -625,7 +641,7 @@ const executeTurn = (
       yield* deps.notifyOutbound
       return
     }
-    const { previous, resume, fork, history, digest, rootNote } = prepared
+    const { previous, resume, fork, history, digest, rootNote, handoff } = prepared
 
     const progress = yield* Ref.make(initialProgress)
     const run = Effect.runPromiseWith(yield* Effect.context<AgentRuntimeDb>())
@@ -646,6 +662,7 @@ const executeTurn = (
             : []),
           ...(previous ? [interruptionNotice(previous)] : []),
           ...(rootNote === undefined ? [] : [rootNoteOf(rootNote)]),
+          ...(handoff === undefined ? [] : [handoffNoteOf(handoff)]),
           ...prompts,
           ...(silent ? [maintenanceInstruction(previousDigest)] : []),
         ].join('\n\n'),
@@ -667,6 +684,18 @@ const executeTurn = (
             : Effect.void,
         ),
       )
+
+    // 分岐は、このターンが正常に終わるときにだけ、ターンを閉じる書き込みの中で起こる。
+    const branchRoot = inbound.find((row) => row.wakes && row.fromUser)
+    let branchHandoff: string | undefined
+    const markBranch = (requested: string) => {
+      if (session.conversation.parentId !== null)
+        return 'You are already in a thread, and a thread cannot have another thread. Keep working here.'
+      if (!branchRoot)
+        return 'No user message started this turn, so there is nothing to put a thread under.'
+      branchHandoff ??= requested
+      return undefined
+    }
 
     const inboundOfPush = new Map<string, readonly InboundMessageId[]>()
     // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。立てた時点でモデルが読んだ入力を持つ。
@@ -737,6 +766,7 @@ const executeTurn = (
     }
     const hookTimeoutSeconds = Math.ceil(Duration.toSeconds(deps.approvalTimeout)) + 60
 
+    let executing = false
     const handle = (
       output: unknown,
     ): Effect.Effect<TurnEnd | undefined, StoreError, AgentRuntimeDb> =>
@@ -744,6 +774,10 @@ const executeTurn = (
         const parsed = SdkOutput.safeParse(output)
         if (!parsed.success) return undefined
         const m = parsed.data
+        if (!executing) {
+          executing = true
+          yield* markTurnExecuting(turnId)
+        }
         if (m.type === 'system') {
           if (m.subtype === 'compact_boundary') yield* markCompacted(session.conversationId)
           else if (resume === undefined) yield* setClaudeSessionId(session.id, m.session_id)
@@ -855,6 +889,7 @@ const executeTurn = (
                         turnId,
                         notifyOutbound: deps.notifyOutbound,
                         run,
+                        markBranch,
                         markSkip: () =>
                           void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
                       }),
@@ -922,6 +957,14 @@ const executeTurn = (
         releasedInbound: [...inboundOfPush].flatMap(([uuid, ids]) =>
           readCommands.has(uuid) ? [] : ids,
         ),
+        ...(branchRoot && branchHandoff !== undefined
+          ? {
+              branch: {
+                rootPlatformMessageId: branchRoot.platformMessageId,
+                handoff: branchHandoff,
+              },
+            }
+          : {}),
       })
     if (!(yield* closeAs(end))) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
