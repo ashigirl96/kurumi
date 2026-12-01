@@ -726,7 +726,7 @@ export const allowedConversation = (db: Effect.Success<typeof AgentRuntimeDb>) =
 export const awaitingHandoff = (db: Effect.Success<typeof AgentRuntimeDb>) =>
   and(
     eq(sessions.status, 'active'),
-    sql`json_extract(${sessions.fork}, '$.handoff') is not null`,
+    sql`json_extract(${sessions.branch}, '$.handoff') is not null`,
     notExists(
       db
         .select({ id: turns.id })
@@ -961,7 +961,7 @@ export const closeTurn = (closing: TurnClosing) =>
                 conversationId: thread.id,
                 status: 'active',
                 afterReset: resetsOf(thread.id),
-                fork: {
+                branch: {
                   parentId: parent.id,
                   parentResets: parentSession.afterReset,
                   until: now.getTime(),

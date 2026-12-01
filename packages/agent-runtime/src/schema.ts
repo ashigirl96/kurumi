@@ -232,7 +232,7 @@ export const sessions = sqliteTable(
       .references(() => conversations.id),
     claudeSessionId: text('claude_session_id'),
     afterReset: integer('after_reset').notNull().default(0),
-    fork: text({ mode: 'json' }).$type<BranchSpec>(),
+    branch: text('fork', { mode: 'json' }).$type<BranchSpec>(),
     status: text({ enum: sessionStatuses }).notNull(),
   },
   (t) => [

@@ -7,12 +7,12 @@ import { type SessionKey, sessionPaths } from './paths.ts'
 import type { BranchSpec, ConversationId } from './schema.ts'
 import type { AgentConfig } from './turn.ts'
 
-export const newSessionRow = (conversationId: ConversationId, fork?: BranchSpec) =>
+export const newSessionRow = (conversationId: ConversationId, branch?: BranchSpec) =>
   ({
     id: crypto.randomUUID(),
     conversationId,
     status: 'active',
-    ...(fork === undefined ? {} : { fork }),
+    ...(branch === undefined ? {} : { branch }),
   }) as const
 
 export const makeSessionDirs = (agent: AgentConfig, session: SessionKey) =>

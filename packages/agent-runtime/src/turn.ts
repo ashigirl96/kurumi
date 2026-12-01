@@ -532,8 +532,8 @@ const prepare = (
     const last = yield* findLastCompletedTurn(session.id, turnId)
     // 最初のターンが中断や失敗で終わった後のターンは利用者が起こしたものなので、Handoff を添えない。
     const handoff =
-      session.fork?.handoff !== undefined && (yield* isAwaitingHandoff(session.id))
-        ? session.fork.handoff
+      session.branch?.handoff !== undefined && (yield* isAwaitingHandoff(session.id))
+        ? session.branch.handoff
         : undefined
     if (session.claudeSessionId !== null) {
       const claudeSessionId = session.claudeSessionId
@@ -552,7 +552,7 @@ const prepare = (
       else if (last !== undefined) yield* rebuild
     }
     // 会話記録を続けられないときは、最初のターンでも組み直しでも、分岐の時点までの親の発言から始める。
-    const branch = resume === undefined ? session.fork : null
+    const branch = resume === undefined ? session.branch : null
     const inherited = branch
       ? yield* listHistory(
           { conversationId: branch.parentId, afterReset: branch.parentResets },

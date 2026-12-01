@@ -59,7 +59,7 @@ describe('エージェントが決める分岐', () => {
 
         const [parent, child] = yield* allSessions
         expect(child!.threadRoot).toBe(root.platformMessageId)
-        expect(child!.fork).toEqual({
+        expect(child!.branch).toEqual({
           parentId: parent!.conversationId,
           parentResets: 0,
           until: (yield* allTurns)[0]!.endedAt!.getTime(),
@@ -214,7 +214,7 @@ describe('エージェントが決める分岐', () => {
         yield* Effect.sleep('100 millis')
         const sessions = yield* allSessions
         expect(sessions).toHaveLength(2)
-        expect(sessions[1]!.fork?.handoff).toBe('最初の引き継ぎ')
+        expect(sessions[1]!.branch?.handoff).toBe('最初の引き継ぎ')
         expect(yield* allTurns).toHaveLength(2)
       }),
     )
@@ -321,7 +321,7 @@ const seedAwaitingChild = (root: InboundInput, handoff: string) =>
       id: childId,
       conversationId: thread.id,
       status: 'active',
-      fork: {
+      branch: {
         parentId: parentConversation.id,
         parentResets: parentConversation.resets,
         until: turn.endedAt!.getTime(),
