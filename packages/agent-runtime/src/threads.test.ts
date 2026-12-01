@@ -435,6 +435,36 @@ describe.each([
       }),
     )
   })
+
+  test('スレッドの会話記録を読めずに組み直した入力にも、根の本文が添えられる', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setup
+        yield* runtime.receive(said('一つ目', { platformMessageId: '1.1' }))
+        yield* eventually('first', turnsEnded(1))
+        yield* later
+        yield* runtime.receive(said('根', { platformMessageId: '1.2' }))
+        yield* eventually('second', turnsEnded(2))
+        yield* runtime.receive(said('枝で', { platformMessageId: '1.3', threadRoot: '1.2' }))
+        yield* eventually('thread', turnsEnded(3))
+        const thread = (yield* allSessions).find((s) => s.threadRoot === '1.2')!
+        const dir = join(pathsOf(h, thread).configDir, 'projects')
+        for (const f of readdirSync(dir, { recursive: true }))
+          if (String(f).endsWith('.jsonl')) writeFileSync(join(dir, String(f)), '')
+        yield* runtime.receive(said('枝の続き', { platformMessageId: '1.4', threadRoot: '1.2' }))
+        yield* eventually('rebuilt', turnsEnded(4))
+        const prompt = firstPrompt(h, 3)
+        expect(h.sandbox.spawns[3]!.resume).toBe(false)
+        expect(inherited(prompt).map((e) => e.text)).toEqual([said('一つ目').body, '答え0'])
+        expect(rootOf(prompt).map((e) => [e.text, e.sender?.allowed])).toEqual([
+          [said('根').body, true],
+        ])
+      }),
+    )
+  })
 })
 
 /** 最初の入力に添えた根のメッセージ。知らせの次の行の JSON */

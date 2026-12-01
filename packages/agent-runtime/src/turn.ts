@@ -561,9 +561,8 @@ const prepare = (
           branch.until,
         )
       : []
-    // 根は、続ける会話記録にまだ無い最初のターンで、引き継いだ発言にも入っていない（分岐の時点より後の）ときだけ添える。
-    const root =
-      branch && last === undefined ? yield* findThreadRoot(session.conversation) : undefined
+    // 根は、引き継いだ発言に入っていない（分岐の時点より後の）ときだけ添える。
+    const root = branch ? yield* findThreadRoot(session.conversation) : undefined
     const rootNote = branch && root && root.at.getTime() > branch.until ? root : undefined
     // 会話記録はエージェントが書き換えられ、動き出した直後に止めたツールも残らないので、知らせはホストの記録から作る。
     const previous = yield* findPreviousInterruption(session.id, turnId)
