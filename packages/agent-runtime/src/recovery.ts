@@ -15,7 +15,12 @@ export const recover = (sandbox: Sandbox) =>
     )
     for (const turn of yield* listUnfinishedTurns) {
       yield* closeTurnAs(
-        { turnId: turn.id, sessionId: turn.sessionId, lastAssistantUuid: turn.lastAssistantUuid },
+        {
+          turnId: turn.id,
+          sessionId: turn.sessionId,
+          lastAssistantUuid: turn.lastAssistantUuid,
+          silent: turn.maintenance !== null,
+        },
         { _tag: 'Interrupted', reason: 'host_stopped' },
       )
     }

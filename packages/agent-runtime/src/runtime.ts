@@ -1,6 +1,7 @@
-import { mkdir } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
+import { dirname } from 'node:path'
 
-import { Context, Deferred, type Duration, Effect, Layer, Semaphore } from 'effect'
+import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
 import { accessWatch } from './access-watch.ts'
 import {
@@ -18,6 +19,7 @@ import {
   type ConversationId,
   type ConversationStyle,
   type ForkSpec,
+  type MaintenanceReason,
   conversationKinds,
 } from './schema.ts'
 import {
@@ -33,6 +35,7 @@ import {
   ensureThread,
   findForkSpec,
   findLastTurnEnd,
+  findMaintenanceFork,
   findParent,
   findSession,
   findThread,
@@ -40,7 +43,9 @@ import {
   insertSession,
   interruptDisallowedInbound,
   interruptUnassignedInbound,
+  listMaintainable,
   listPendingControlRequests,
+  maintenanceState,
   markControlHandled,
   listAccess,
   listUnassignedInbound,
@@ -52,6 +57,7 @@ import {
   type CredentialGatewayPort,
   type TurnControl,
   type TurnGrant,
+  runMaintenanceTurn,
   runTurn,
 } from './turn.ts'
 
@@ -103,6 +109,17 @@ export type ConversationKind = (typeof conversationKinds)[number]
 /** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'not-allowed'
 
+export type MaintenanceConfig = {
+  /** 最後の発言からこの時間がたった会話の Digest を作る。既定は 30 分 */
+  readonly idle?: Duration.Input
+  /** 整理が要る会話を状態から探す間隔。既定は 1 分 */
+  readonly interval?: Duration.Input
+  /** 整理のターン 1 回の時間切れ。既定は 5 分 */
+  readonly timeout?: Duration.Input
+  /** 今の時刻（ms）。「最後の発言から 30 分後」を、時計を進めて確かめるために差し込める */
+  readonly now?: () => number
+}
+
 export type RuntimeConfig = {
   readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
@@ -120,6 +137,7 @@ export type RuntimeConfig = {
   readonly deliveryTimeout?: Duration.Input
   /** 管理の CLI の停止・やり直しの要求を読む間隔。既定は 1 秒 */
   readonly requestInterval?: Duration.Input
+  readonly maintenance?: MaintenanceConfig
 }
 
 export type RuntimeApi = {
@@ -133,6 +151,14 @@ const accessCheckInterval = '1 second'
 const requestCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
+const defaultMaintenanceIdle: Duration.Input = '30 minutes'
+const defaultMaintenanceInterval: Duration.Input = '1 minute'
+const defaultMaintenanceTimeout: Duration.Input = '5 minutes'
+const maintenanceSlotPoll = '50 millis'
+
+// 整理のターンは Digest を残す道具だけを持つので、ほかの道具は関所で断る。
+const maintenancePolicy: Policy = ({ toolName }) =>
+  toolName === 'mcp__kurumi__record_digest' ? 'allow' : 'deny'
 
 /** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
 export type Delivery = 'wake' | 'keep' | 'drop'
@@ -247,10 +273,48 @@ const makeRuntime = (config: RuntimeConfig) =>
       TurnControl & { readonly parentId: ConversationId; readonly agent: string }
     >()
 
+    // 利用者のターンが枠を待っている間は、整理のターンに枠を渡さない。
+    let waitingTurns = 0
+    const takingSlot = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        waitingTurns++
+        let waiting = true
+        const arrived = Effect.sync(() => {
+          if (waiting) {
+            waiting = false
+            waitingTurns--
+          }
+        })
+        return turnSlots
+          .withPermit(arrived.pipe(Effect.andThen(effect)))
+          .pipe(Effect.ensuring(arrived))
+      })
+
+    // 利用者のターンと同じ上限を共有し、空いていて、待つ利用者のターンが無いときだけ始める。
+    const whenSlotIsSpare = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      Effect.gen(function* () {
+        for (;;) {
+          if (waitingTurns === 0) {
+            const ran = yield* turnSlots.withPermitsIfAvailable(1)(effect)
+            if (Option.isSome(ran)) return ran.value
+          }
+          yield* Effect.sleep(maintenanceSlotPoll)
+        }
+      })
+
+    // やり直しの Digest を作る間、その会話の受信はターンに渡さず、やり直した後の Session が答える。
+    const held = new Map<ConversationId, number>()
+    const hold = (key: ConversationId) => void held.set(key, (held.get(key) ?? 0) + 1)
+    const release = (key: ConversationId) => {
+      const count = (held.get(key) ?? 1) - 1
+      if (count <= 0) held.delete(key)
+      else held.set(key, count)
+    }
+
     const processSessionOnce = (target: SessionTarget) => {
       const key = target.conversationId
       return lockOf(key).withPermit(
-        turnSlots.withPermit(
+        takingSlot(
           Effect.gen(function* () {
             const session = yield* getSession(target.id)
             if (session?.status === 'ended') {
@@ -268,6 +332,7 @@ const makeRuntime = (config: RuntimeConfig) =>
             // 読んだ後に止める合図を置くので、読む前の /stop は受信の取り消しだけで、このターンを止めない。
             const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
               function* () {
+                if (held.has(session.conversationId)) return
                 const [first, ...rest] = yield* listUnassignedInbound(session.conversationId)
                 if (!first) return
                 const control = {
@@ -329,6 +394,112 @@ const makeRuntime = (config: RuntimeConfig) =>
         return found
       })
 
+    const maintenanceRuns = new Map<
+      string,
+      { readonly stop: Deferred.Deferred<'stopped' | 'timeout'>; readonly agent: string }
+    >()
+    const maintaining = new Map<ConversationId, Deferred.Deferred<void>>()
+    const maintenanceNow = config.maintenance?.now ?? Date.now
+    const maintenanceIdleMs = Duration.toMillis(config.maintenance?.idle ?? defaultMaintenanceIdle)
+
+    // 会話の Session を fork した、終えた Session の行で整理のターンを走らせ、ターンの後で fork を捨てる。
+    const runMaintenance = (
+      conversation: ConversationRow,
+      agent: AgentConfig,
+      reason: MaintenanceReason,
+    ) =>
+      Effect.gen(function* () {
+        const active = yield* findSession(conversation.id)
+        const fork = active ? yield* findMaintenanceFork(active) : undefined
+        const row = { ...newSessionRow(conversation.id, fork), status: 'ended' } as const
+        yield* insertSession(row)
+        const session = (yield* getSession(row.id))!
+        const dirs = sessionPaths(agent.dir, session)
+        const control: TurnControl = {
+          stop: yield* Deferred.make<'stopped' | 'timeout'>(),
+          accept: undefined,
+        }
+        maintenanceRuns.set(session.id, { stop: control.stop, agent: conversation.agent })
+        yield* Effect.promise(async () => {
+          await mkdir(dirs.configDir, { recursive: true })
+          await mkdir(dirs.workspaceDir, { recursive: true })
+          await mkdir(dirs.homeDir, { recursive: true })
+        })
+        const turn = runMaintenanceTurn(
+          {
+            ...turnDeps,
+            agent,
+            policy: maintenancePolicy,
+            turnTimeout: config.maintenance?.timeout ?? defaultMaintenanceTimeout,
+          },
+          session,
+          reason,
+          control,
+        )
+        yield* Effect.gen(function* () {
+          yield* turn
+          // CLI が fork を受け付けなかったときは、同じ Session で、会話記録の無いまま History から読んで作り直す。
+          if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* turn
+        }).pipe(
+          Effect.ensuring(
+            Effect.promise(async () => {
+              maintenanceRuns.delete(session.id)
+              await rm(dirname(dirs.configDir), { recursive: true, force: true })
+            }),
+          ),
+        )
+      })
+
+    // 同じ会話の整理は 1 つだけ走らせ、重なった呼び出しには走っているものの終わりを返す。整理は失敗しても何も起こさない。
+    const startMaintenance = (conversation: ConversationRow, reason: MaintenanceReason) =>
+      Effect.gen(function* () {
+        const running = maintaining.get(conversation.id)
+        if (running) return running
+        const agent = config.agents[conversation.agent]
+        if (!agent) return undefined
+        const done = yield* Deferred.make<void>()
+        maintaining.set(conversation.id, done)
+        yield* whenSlotIsSpare(runMaintenance(conversation, agent, reason)).pipe(
+          Effect.catchCause((cause) => Effect.logError('maintenance failed', cause)),
+          Effect.ensuring(
+            Effect.suspend(() => {
+              maintaining.delete(conversation.id)
+              return Deferred.succeed(done, undefined)
+            }),
+          ),
+          Effect.forkIn(scope),
+        )
+        return done
+      })
+
+    // 整理が要るのは、最後の整理より後に発言か圧縮があった会話。圧縮は走っているターンが終わってから、発言は止んで十分たってから。
+    const maintenanceDue = (conversation: ConversationRow) =>
+      Effect.gen(function* () {
+        const { lastActivity, lastAttempt } = yield* maintenanceState(conversation)
+        const compactedAt = conversation.compactedAt?.getTime() ?? 0
+        if (compactedAt > lastAttempt) return 'compaction' as const
+        return lastActivity > lastAttempt && maintenanceNow() - lastActivity >= maintenanceIdleMs
+          ? ('idle' as const)
+          : undefined
+      })
+
+    const sweepMaintenance = Effect.gen(function* () {
+      for (const conversation of yield* listMaintainable) {
+        if (maintaining.has(conversation.id) || activeTurns.has(conversation.id)) continue
+        const reason = yield* maintenanceDue(conversation)
+        if (reason) yield* startMaintenance(conversation, reason)
+      }
+    })
+
+    const digestBeforeReset = (conversation: ConversationRow) =>
+      Effect.gen(function* () {
+        const { lastActivity, lastAttempt } = yield* maintenanceState(conversation)
+        const maintainable = (yield* listMaintainable).some((c) => c.id === conversation.id)
+        if (!maintainable || lastActivity <= lastAttempt) return
+        const done = yield* startMaintenance(conversation, 'reset')
+        if (done) yield* Deferred.await(done)
+      })
+
     const stopTurnOf = (key: ConversationId) => {
       const control = activeTurns.get(key)
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
@@ -340,11 +511,20 @@ const makeRuntime = (config: RuntimeConfig) =>
         { discard: true },
       )
 
+    // 整理のターンも止める。整理はチャットに何も出さないので、止めても知らせは出ない。
     const stopTurnsOfAgent = (agent: string) =>
       Effect.forEach(
         [...activeTurns].filter(([, control]) => control.agent === agent),
         ([key]) => stopTurnOf(key),
         { discard: true },
+      ).pipe(
+        Effect.andThen(
+          Effect.forEach(
+            [...maintenanceRuns.values()].filter((run) => run.agent === agent),
+            (run) => Deferred.succeed(run.stop, 'stopped'),
+            { discard: true },
+          ),
+        ),
       )
 
     const watch = accessWatch<ConversationId>()
@@ -363,8 +543,10 @@ const makeRuntime = (config: RuntimeConfig) =>
         const current = yield* getSession(sessionId)
         if (current?.status !== 'active') return
         const { conversation } = current
-        yield* replaceSession(current.id, newSessionRow(conversation.id))
+        // 動いているターンを止めてから、その会話の Digest を作り、作り終えてから Session を終える。
         yield* stopTurnOf(conversation.id)
+        yield* digestBeforeReset(conversation)
+        yield* replaceSession(current.id, newSessionRow(conversation.id))
         yield* kick(yield* ensureSession(conversation))
       })
 
@@ -381,12 +563,31 @@ const makeRuntime = (config: RuntimeConfig) =>
         }
       })
 
-    const handleRequests = Effect.gen(function* () {
-      for (const request of yield* listPendingControlRequests) {
-        yield* handleRequest(request)
-        yield* markControlHandled(request.id)
-      }
-    })
+    // やり直しは Digest を作る間待つので、別のファイバーで進め、Agent の停止などを待たせない。
+    const resetting = new Set<number>()
+    const handleRequests = (withResets: boolean) =>
+      Effect.gen(function* () {
+        for (const request of yield* listPendingControlRequests) {
+          if (request.kind !== 'reset') {
+            yield* handleRequest(request)
+            yield* markControlHandled(request.id)
+          } else if (withResets && !resetting.has(request.id)) {
+            resetting.add(request.id)
+            hold(request.conversationId!)
+            yield* handleRequest(request).pipe(
+              Effect.andThen(markControlHandled(request.id)),
+              Effect.catchCause((cause) => Effect.logError('reset failed', cause)),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  resetting.delete(request.id)
+                  release(request.conversationId!)
+                }),
+              ),
+              Effect.forkIn(scope),
+            )
+          }
+        }
+      })
 
     const receiveOnce = (message: InboundInput) =>
       Effect.gen(function* () {
@@ -475,8 +676,13 @@ const makeRuntime = (config: RuntimeConfig) =>
     // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
     for (const agent of Object.values(config.agents))
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
-    const checkRequests = handleRequests.pipe(
-      Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
+    const checkRequests = (withResets: boolean) =>
+      handleRequests(withResets).pipe(
+        Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
+        Effect.provideService(AgentRuntimeDb, db),
+      )
+    const checkMaintenance = sweepMaintenance.pipe(
+      Effect.catchCause((cause) => Effect.logError('maintenance sweep failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),
     )
     const checkAccess = enforceAccess.pipe(
@@ -485,15 +691,24 @@ const makeRuntime = (config: RuntimeConfig) =>
     )
     // 止まっている間に下げた利用許可も、復旧で待ちの受信を回す前に効かせる。
     yield* checkAccess
-    yield* checkRequests
+    // やり直しは、復旧が未完了のターンを閉じた後に始める。整理のターンを閉じてしまわないため。
+    yield* checkRequests(false)
     const wakeSessions = yield* recover(config.sandbox).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,
     )
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
     yield* checkAccess.pipe(Effect.delay(accessCheckInterval), Effect.forever, Effect.forkIn(scope))
-    yield* checkRequests.pipe(
+    yield* checkRequests(true)
+    yield* checkRequests(true).pipe(
       Effect.delay(config.requestInterval ?? requestCheckInterval),
+      Effect.forever,
+      Effect.forkIn(scope),
+    )
+    // 止まっていた間に、整理が要る時間になった会話も、同じ判定で拾う。
+    yield* checkMaintenance
+    yield* checkMaintenance.pipe(
+      Effect.delay(config.maintenance?.interval ?? defaultMaintenanceInterval),
       Effect.forever,
       Effect.forkIn(scope),
     )

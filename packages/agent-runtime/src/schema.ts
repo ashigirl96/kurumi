@@ -34,6 +34,9 @@ export const accessLevels = ['user', 'everyone'] as const
 export const conversationKinds = ['dm', 'channel'] as const
 export const conversationStyles = ['timeline', 'threads'] as const
 export const threadOrigins = ['user', 'agent', 'mention'] as const
+/** 整理のターンを始めた契機。通常のターンは null */
+export const maintenanceReasons = ['idle', 'reset', 'compaction'] as const
+export type MaintenanceReason = (typeof maintenanceReasons)[number]
 
 export type TurnState = (typeof turnStates)[number]
 export type ConversationStyle = (typeof conversationStyles)[number]
@@ -72,6 +75,8 @@ export const turns = sqliteTable(
     endReason: text('end_reason'),
     promptUuid: text('prompt_uuid'),
     lastAssistantUuid: text('last_assistant_uuid'),
+    // 整理のターンは受信を持たず、チャットに何も出さない。CHECK を足すと表の作り直しになるので、値の集合は型でだけ縛る。
+    maintenance: text({ enum: maintenanceReasons }),
   },
   (t) => [oneOf('turns_state_check', t.state, turnStates)],
 )
@@ -96,6 +101,8 @@ export const conversations = sqliteTable(
     createdBy: text('created_by', { enum: threadOrigins }),
     // やり直した回数。History と Session は、どのやり直しの後かをこの値で持つ。
     resets: integer().notNull().default(0),
+    // 最後に圧縮が済んだ時刻。次の整理のターンが、圧縮の後の文脈から Digest を作る。
+    compactedAt: timestamp('compacted_at'),
   },
   (t) => [
     unique().on(t.channel, t.agent, t.room, t.threadRoot),
@@ -143,6 +150,29 @@ export const inboundMessages = sqliteTable(
     unique().on(t.conversationId, t.platformMessageId),
     oneOf('inbound_messages_outcome_check', t.outcome, inboundOutcomes),
   ],
+)
+
+// 版は会話ごとに 1 から数え、やり直しでも戻さない。1 つの整理のターンは 1 つの Digest だけを残す。
+export const digests = sqliteTable(
+  'digests',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .notNull()
+      .references(() => conversations.id),
+    version: integer().notNull(),
+    headline: text().notNull(),
+    body: text().notNull(),
+    afterReset: integer('after_reset').notNull(),
+    turnId: integer('turn_id')
+      .$type<TurnId>()
+      .notNull()
+      .unique()
+      .references(() => turns.id),
+    createdAt: timestamp('created_at').notNull(),
+  },
+  (t) => [unique().on(t.conversationId, t.version)],
 )
 
 export const toolCalls = sqliteTable('tool_calls', {

@@ -557,8 +557,8 @@ describe('残しただけの発言と走っているターン', () => {
         yield* runtime.receive(said('彼の案です', colleague))
         yield* resetConversation({ room: 'C1' })
         yield* Effect.sleep('100 millis')
-        expect(yield* allTurns).toHaveLength(1)
-        expect((yield* allSessions).map((s) => s.status)).toEqual(['ended', 'active'])
+        expect((yield* allTurns).filter((t) => t.maintenance === null)).toHaveLength(1)
+        expect((yield* allSessions).filter((s) => s.status === 'active')).toHaveLength(1)
         expect(yield* waiting).toEqual([['彼の案です', false]])
       }),
     )

@@ -12,6 +12,7 @@ import {
   isNull,
   lt,
   lte,
+  max,
   ne,
   notExists,
   notInArray,
@@ -28,11 +29,13 @@ import {
   type ConversationStyle,
   type ForkSpec,
   type InboundMessageId,
+  type MaintenanceReason,
   TurnId,
   type TurnState,
   accessLevels,
   controlRequests,
   conversations,
+  digests,
   inboundMessages,
   outboundMessages,
   outboundPosts,
@@ -1065,3 +1068,157 @@ export const listHistory = (
   })
 
 export type ControlRequest = typeof controlRequests.$inferSelect
+
+/** 整理のターンの行を作る。受信を持たない */
+export const createMaintenanceTurn = (sessionId: string, reason: MaintenanceReason) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [turn] = yield* db
+      .insert(turns)
+      .values({ sessionId, state: 'queued', maintenance: reason })
+      .returning({ id: turns.id })
+    return turn!.id
+  })
+
+export const markCompacted = (conversationId: ConversationId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(conversations)
+      .set({ compactedAt: new Date() })
+      .where(eq(conversations.id, conversationId))
+  })
+
+export type DigestRow = typeof digests.$inferSelect
+
+/** 1 つの整理のターンが残せる Digest は 1 つで、2 度目は 'duplicate' */
+export const insertDigest = (input: {
+  readonly turnId: TurnId
+  readonly conversationId: ConversationId
+  readonly afterReset: number
+  readonly headline: string
+  readonly body: string
+}) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const [latest] = yield* tx
+          .select({ version: max(digests.version) })
+          .from(digests)
+          .where(eq(digests.conversationId, input.conversationId))
+        const stored = yield* tx
+          .insert(digests)
+          .values({ ...input, version: (latest?.version ?? 0) + 1, createdAt: new Date() })
+          .onConflictDoNothing({ target: digests.turnId })
+          .returning({ version: digests.version })
+        return stored[0] ? ('stored' as const) : ('duplicate' as const)
+      }),
+    )
+  })
+
+/** その会話の、`afterReset` 回目のやり直しの後で最新の Digest。`until`（ms）があれば、それまでに作られたものに限る */
+export const findLatestDigest = (
+  conversationId: ConversationId,
+  afterReset: number,
+  until?: number,
+) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select()
+      .from(digests)
+      .where(
+        and(
+          eq(digests.conversationId, conversationId),
+          eq(digests.afterReset, afterReset),
+          until === undefined ? undefined : lte(digests.createdAt, new Date(until)),
+        ),
+      )
+      .orderBy(desc(digests.version))
+      .limit(1)
+    return row
+  })
+
+export type MaintenanceState = {
+  /** 今のやり直しの後で、最後に受信か送信があった時刻（ms） */
+  readonly lastActivity: number
+  /** 整理のターンを最後に始めた時刻（ms）。ホストが止まって中断されたものは数えない */
+  readonly lastAttempt: number
+}
+
+/** 今のやり直しの後に、答えを返した受信がある会話。整理するものがあるのはここだけ */
+export const listMaintainable = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db
+    .select()
+    .from(conversations)
+    .where(
+      exists(
+        db
+          .select({ one: sql`1` })
+          .from(inboundMessages)
+          .where(
+            and(
+              eq(inboundMessages.conversationId, conversations.id),
+              eq(inboundMessages.afterReset, conversations.resets),
+              eq(inboundMessages.outcome, 'answered'),
+            ),
+          ),
+      ),
+    )
+})
+
+export const maintenanceState = (conversation: ConversationRow) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [received] = yield* db
+      .select({ at: max(inboundMessages.receivedAt) })
+      .from(inboundMessages)
+      .where(
+        and(
+          eq(inboundMessages.conversationId, conversation.id),
+          eq(inboundMessages.afterReset, conversation.resets),
+        ),
+      )
+    const [sent] = yield* db
+      .select({ at: max(outboundMessages.createdAt) })
+      .from(outboundMessages)
+      .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
+      .where(
+        and(
+          eq(sessions.conversationId, conversation.id),
+          eq(sessions.afterReset, conversation.resets),
+          ne(outboundMessages.kind, 'notice'),
+        ),
+      )
+    const [attempt] = yield* db
+      .select({ at: sql<number | null>`max(coalesce(${turns.startedAt}, ${turns.endedAt}))` })
+      .from(turns)
+      .innerJoin(sessions, eq(sessions.id, turns.sessionId))
+      .where(
+        and(
+          eq(sessions.conversationId, conversation.id),
+          isNotNull(turns.maintenance),
+          or(ne(turns.state, 'interrupted'), ne(turns.endReason, 'host_stopped')),
+        ),
+      )
+    return {
+      lastActivity: Math.max(received?.at?.getTime() ?? 0, sent?.at?.getTime() ?? 0),
+      lastAttempt: attempt?.at ?? 0,
+    } satisfies MaintenanceState
+  })
+
+/** 今の Session の、これまでに終わった最後のターンから fork する手がかり。分岐点が無ければ undefined */
+export const findMaintenanceFork = (session: SessionRow) =>
+  Effect.gen(function* () {
+    if (session.claudeSessionId === null) return undefined
+    const point = yield* findLastCompletedTurn(session.id, TurnId(Number.MAX_SAFE_INTEGER))
+    if (!point?.lastAssistantUuid || !point.endedAt) return undefined
+    return {
+      parentSessionId: session.id,
+      parentClaudeSessionId: session.claudeSessionId,
+      atUuid: point.lastAssistantUuid,
+      until: point.endedAt.getTime(),
+    } satisfies ForkSpec
+  })

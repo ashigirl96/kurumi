@@ -77,3 +77,51 @@ export const kurumiServer = (turn: {
       ),
     ],
   })
+
+const listOf = z.array(z.string().min(1).max(500)).max(30)
+
+export type DigestInput = {
+  readonly headline: string
+  readonly topics: readonly string[]
+  readonly decisions: readonly string[]
+  readonly open: readonly string[]
+}
+
+const section = (title: string, items: readonly string[]) =>
+  [`## ${title}`, ...(items.length === 0 ? ['なし'] : items.map((item) => `- ${item}`))].join('\n')
+
+export const digestBody = (digest: DigestInput) =>
+  [
+    section('話題', digest.topics),
+    section('決定事項', digest.decisions),
+    section('未決の事項', digest.open),
+  ].join('\n\n')
+
+/** 整理のターンの道具。チャットに送る道具は渡さない */
+export const maintenanceServer = (turn: {
+  readonly record: (digest: DigestInput) => Promise<'stored' | 'duplicate'>
+}) =>
+  createSdkMcpServer({
+    name: 'kurumi',
+    tools: [
+      tool(
+        'record_digest',
+        'Record the digest of this conversation: a one-line headline, the topics discussed, the decisions made, and the open questions. Call it exactly once, then stop. Nothing you write is sent to anyone.',
+        { headline: z.string().min(1).max(200), topics: listOf, decisions: listOf, open: listOf },
+        async (digest) =>
+          (await turn.record(digest)) === 'stored'
+            ? { content: [{ type: 'text', text: 'recorded' }] }
+            : {
+                isError: true,
+                content: [
+                  {
+                    type: 'text',
+                    text: 'A digest was already recorded in this turn, so nothing was recorded.',
+                  },
+                ],
+              },
+        // 既定の遅延読み込みでは、モデルが説明を読まず、呼ばずに終わることがある。
+        { alwaysLoad: true },
+      ),
+    ],
+  })

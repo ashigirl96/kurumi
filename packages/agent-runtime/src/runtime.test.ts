@@ -1394,7 +1394,8 @@ describe('Runtime', () => {
     })
 
     test('同じ要求を 2 度処理しても、やり直しは 1 回で、後から始まったターンを止めない', async () => {
-      const h = harness((n) => (n === 0 ? say('答え') : parked()))
+      // 2 つ目の spawn は、やり直しの前の整理のターン。
+      const h = harness((n) => (n <= 1 ? say('答え') : parked()))
       await run(
         h,
         Effect.gen(function* () {
@@ -1414,16 +1415,16 @@ describe('Runtime', () => {
             Effect.map(listPendingControlRequests, (rows) => rows.length === 0),
           )
           yield* runtime.receive(inbound('新しい作業'))
-          yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+          yield* Effect.promise(() => h.sandbox.gate(2).reached('hold'))
           yield* addControlRequest(reset)
           yield* eventually(
             'both handled',
             Effect.map(listPendingControlRequests, (rows) => rows.length === 0),
           )
           yield* Effect.sleep('200 millis')
-          expect((yield* allSessions).map((s) => s.status)).toEqual(['ended', 'active'])
-          expect((yield* allTurns)[1]?.state).toBe('running')
-          h.sandbox.gate(1).release('hold')
+          expect((yield* allSessions).filter((s) => s.status === 'active')).toHaveLength(1)
+          expect((yield* allTurns).filter((t) => t.maintenance === null)[1]?.state).toBe('running')
+          h.sandbox.gate(2).release('hold')
           yield* eventually('second completed', turnsEnded(2))
         }),
       )

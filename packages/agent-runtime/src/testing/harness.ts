@@ -264,11 +264,12 @@ export const allToolCalls = Effect.gen(function* () {
 export const turnEnded = (state: 'interrupted' | 'completed') =>
   Effect.map(allTurns, (rows) => rows.length === 1 && rows[0]?.state === state)
 
+/** 利用者の受信を受けたターンが `count` 個で、すべて完了している。整理のターンは数えない */
 export const turnsEnded = (count: number) =>
-  Effect.map(
-    allTurns,
-    (rows) => rows.length === count && rows.every((t) => t.state === 'completed'),
-  )
+  Effect.map(allTurns, (all) => {
+    const rows = all.filter((t) => t.maintenance === null)
+    return rows.length === count && rows.every((t) => t.state === 'completed')
+  })
 
 export const onSharedDb = <A, E>(
   h: Harness,

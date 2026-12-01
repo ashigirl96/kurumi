@@ -28,6 +28,7 @@ export const Step = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('hang') }),
   z.object({ kind: z.literal('cancelQueued') }),
   z.object({ kind: z.literal('fold') }),
+  z.object({ kind: z.literal('compact') }),
   z.object({ kind: z.literal('crash'), code: z.number() }),
 ])
 export type Step = z.input<typeof Step>
@@ -356,6 +357,13 @@ const runSteps = async (steps: z.output<typeof Step>[], signal: AbortSignal) => 
         record({ type: 'user', uuid: u.uuid, message: { role: 'user', content: u.content } })
         state.consumed.push(u.uuid)
       }
+    } else if (step.kind === 'compact') {
+      out({
+        type: 'system',
+        subtype: 'compact_boundary',
+        compact_metadata: { trigger: 'auto', pre_tokens: 1000 },
+        ...stamp(),
+      })
     } else if (step.kind === 'hang') {
       await new Promise<never>((_, reject) =>
         signal.addEventListener('abort', () => reject(new Aborted()), { once: true }),
