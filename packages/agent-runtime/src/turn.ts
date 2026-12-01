@@ -6,6 +6,15 @@ import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
 import { type GateDeps, type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
+import {
+  type DigestRow,
+  type ThreadDigestEntry,
+  createMaintenanceTurn,
+  findLatestDigest,
+  insertDigest,
+  markDigestsDelivered,
+  pendingThreadDigests,
+} from './maintenance-store.ts'
 import { agentConfigDir, sessionPaths } from './paths.ts'
 import {
   type GitIdentity,
@@ -26,8 +35,6 @@ import {
   type AgentRuntimeDb,
   type ConversationRow,
   type DbError,
-  type DigestRow,
-  type ThreadDigestEntry,
   type InboundRow,
   type SessionRow,
   type StoreError,
@@ -35,17 +42,12 @@ import {
   assignInboundToRunningTurn,
   closeTurn,
   conversationFacts,
-  createMaintenanceTurn,
   createTurn,
   findLastCompletedTurn,
-  findLatestDigest,
   findLastTurnEnd,
   findPreviousInterruption,
   getSession,
-  insertDigest,
   isAwaitingHandoff,
-  markDigestsDelivered,
-  pendingThreadDigests,
   insertOutbound,
   listHistory,
   listKeptInboundBefore,

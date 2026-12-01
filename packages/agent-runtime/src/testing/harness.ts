@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import type { SqlClient } from 'effect/sql'
 
+import { addControlRequest } from '../control-store.ts'
 import { type SessionKey, agentConfigDir, sessionPaths } from '../paths.ts'
 import {
   type AgentConfig,
@@ -26,14 +27,7 @@ import {
   toolCalls,
   turns,
 } from '../schema.ts'
-import {
-  AgentRuntimeDb,
-  addControlRequest,
-  ensureParent,
-  findSession,
-  findThread,
-  storeInbound,
-} from '../store.ts'
+import { AgentRuntimeDb, ensureParent, findSession, findThread, storeInbound } from '../store.ts'
 import { testDbLayer } from './db.ts'
 import type { Script } from './fake-cli.ts'
 import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'

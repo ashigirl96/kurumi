@@ -13,15 +13,10 @@ import { join } from 'node:path'
 import { Effect, Fiber } from 'effect'
 import { z } from 'zod'
 
+import { createMaintenanceTurn } from './maintenance-store.ts'
 import { Runtime } from './runtime.ts'
 import { digests } from './schema.ts'
-import {
-  AgentRuntimeDb,
-  createMaintenanceTurn,
-  ensureParent,
-  insertSession,
-  setAccess,
-} from './store.ts'
+import { AgentRuntimeDb, ensureParent, insertSession, setAccess } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
   type Harness,

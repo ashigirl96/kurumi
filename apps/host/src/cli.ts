@@ -1,10 +1,10 @@
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
+import { addControlRequest } from '@kurumi/agent-runtime/control-store'
 import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
 import {
-  addControlRequest,
   findSession,
   findThread,
   listAccess,

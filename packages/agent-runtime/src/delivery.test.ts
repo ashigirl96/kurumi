@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { interruptUnassignedInbound } from './control-store.ts'
 import { type EarlierMessage, type InboundInput, Runtime } from './runtime.ts'
 import {
   type Access,
@@ -10,7 +11,6 @@ import {
   createTurn,
   ensureParent,
   insertSession,
-  interruptUnassignedInbound,
   setAccess,
   setStyle,
   storeInbound,

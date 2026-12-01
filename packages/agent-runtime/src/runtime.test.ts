@@ -15,8 +15,8 @@ import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
+import { addControlRequest, listPendingControlRequests } from './control-store.ts'
 import { type ApprovalRequest, Runtime, Undeliverable } from './runtime.ts'
-import { addControlRequest, listPendingControlRequests } from './store.ts'
 import type { Step } from './testing/fake-cli.ts'
 import {
   type Harness,

@@ -1,64 +1,42 @@
-import { mkdir, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
 import { accessWatch } from './access-watch.ts'
+import { type RequestKinds, makeControl } from './control.ts'
 import {
   type ApprovalDecision,
   type ApprovalRequest,
   type Policy,
   type ToolDecision,
-  consolidationPolicy,
-  maintenancePolicy,
 } from './gate.ts'
 import { makeKeyedLock } from './keyed-lock.ts'
-import { backupMemory, copyBackupTo, mergeMemory } from './memory.ts'
+import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
 import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
-import { type SessionKey, moveConversationDirs, sessionPaths } from './paths.ts'
+import { moveConversationDirs } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import {
-  type ConversationId,
-  type ConversationStyle,
-  type ForkSpec,
-  type MaintenanceReason,
-  conversationKinds,
-} from './schema.ts'
+import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
+import { makeSessionDirs, newSessionRow } from './session-setup.ts'
 import {
   type Access,
   AgentRuntimeDb,
   type ConversationRow,
-  type ControlRequest,
   type DbError,
   type SessionRow,
   type StoreError,
-  consumeHandoff,
   defaultStyle,
   ensureParent,
   ensureThread,
   findForkSpec,
   findLastTurnEnd,
-  consolidationState,
-  findLastCompletedTurn,
-  findMaintenanceFork,
-  insertConsolidation,
-  listDigestsSince,
   findParent,
   findSession,
   findThread,
   getSession,
   insertSession,
   interruptDisallowedInbound,
-  interruptUnassignedInbound,
-  listMaintainable,
-  listPendingControlRequests,
-  maintenanceState,
-  markControlHandled,
   listAccess,
   listSessionsAwaitingHandoff,
   listUnassignedInbound,
-  replaceSession,
   storeInbound,
 } from './store.ts'
 import {
@@ -66,7 +44,6 @@ import {
   type CredentialGatewayPort,
   type TurnControl,
   type TurnGrant,
-  runMaintenanceTurn,
   runTurn,
 } from './turn.ts'
 
@@ -74,6 +51,7 @@ export { Undeliverable }
 
 export type {
   AgentConfig,
+  MaintenanceConfig,
   ApprovalDecision,
   ApprovalRequest,
   CredentialGatewayPort,
@@ -118,18 +96,6 @@ export type ConversationKind = (typeof conversationKinds)[number]
 /** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'not-allowed'
 
-export type MaintenanceConfig = {
-  /** 最後の発言からこの時間がたった会話の Digest を作る */
-  readonly idle?: Duration.Input
-  /** 整理が要る会話を状態から探す間隔 */
-  readonly interval?: Duration.Input
-  readonly timeout?: Duration.Input
-  /** 今の時刻（ms）。「最後の発言から 30 分後」を、時計を進めて確かめるために差し込める */
-  readonly now?: () => number
-  /** Memory を統合する夜の始まりの、ホストのローカル時間の時（0〜23）。毎日この時刻を過ぎた後の最初の整理で 1 回行う。指定しなければ Memory は統合しない */
-  readonly nightHour?: number
-}
-
 export type RuntimeConfig = {
   readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
@@ -160,18 +126,8 @@ const accessCheckInterval = '1 second'
 const requestCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
-const defaultMaintenanceIdle: Duration.Input = '30 minutes'
 const defaultMaintenanceInterval: Duration.Input = '1 minute'
-const defaultMaintenanceTimeout: Duration.Input = '5 minutes'
 const maintenanceSlotPoll = '50 millis'
-
-/** `now` 以前で最も新しい、ローカル時間の `hour` 時 */
-const lastNightStart = (now: number, hour: number) => {
-  const start = new Date(now)
-  start.setHours(hour, 0, 0, 0)
-  if (start.getTime() > now) start.setDate(start.getDate() - 1)
-  return start.getTime()
-}
 
 /** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
 export type Delivery = 'wake' | 'keep' | 'drop'
@@ -221,19 +177,7 @@ const admit = (s: Situation): Delivery => {
 const isAllowed = (access: Access | undefined, fromUser: boolean) =>
   access === 'everyone' || (access === 'user' && fromUser)
 
-type RequestKinds = 'stops' | 'all'
-
 type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
-
-// 子の CLI の会話の id は先に決め、fork が済んだかを、その id の会話記録の中身で判定できるようにする。
-const newSessionRow = (conversationId: ConversationId, fork?: ForkSpec) =>
-  ({
-    id: crypto.randomUUID(),
-    conversationId,
-    status: 'active',
-    ...(fork === undefined ? {} : { fork }),
-    ...(fork !== undefined && 'atUuid' in fork ? { claudeSessionId: crypto.randomUUID() } : {}),
-  }) as const
 
 /** `threads` 型の本流でメンションされたら、その発言を根とするスレッドで答える */
 const threadRootOf = (message: InboundInput, style: ConversationStyle) =>
@@ -250,20 +194,6 @@ const toNewInbound = (message: InboundInput, conversationId: ConversationId) => 
   body: message.body,
   receivedAt: message.receivedAt,
 })
-
-const makeSessionDirs = (agent: AgentConfig, session: SessionKey) =>
-  Effect.promise(async () => {
-    const dirs = sessionPaths(agent.dir, session)
-    await mkdir(dirs.configDir, { recursive: true })
-    await mkdir(dirs.workspaceDir, { recursive: true })
-    await mkdir(dirs.homeDir, { recursive: true })
-  })
-
-// rm の再帰はリンクを lstat で見て消すだけで、先をたどらない。
-const removeSessionDir = (agent: AgentConfig, session: SessionKey) =>
-  Effect.promise(() =>
-    rm(dirname(sessionPaths(agent.dir, session).configDir), { recursive: true, force: true }),
-  )
 
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
@@ -331,16 +261,6 @@ const makeRuntime = (config: RuntimeConfig) =>
         }
       })
 
-    // やり直しの Digest を作る間、その会話の受信はターンに渡さず、やり直した後の Session が答える。
-    const heldForReset = new Map<ConversationId, number>()
-    const holdForReset = (key: ConversationId) =>
-      void heldForReset.set(key, (heldForReset.get(key) ?? 0) + 1)
-    const releaseAfterReset = (key: ConversationId) => {
-      const count = (heldForReset.get(key) ?? 1) - 1
-      if (count <= 0) heldForReset.delete(key)
-      else heldForReset.set(key, count)
-    }
-
     const processSessionOnce = (target: SessionTarget) => {
       const key = target.conversationId
       return lockOf(key).withPermit(
@@ -362,14 +282,14 @@ const makeRuntime = (config: RuntimeConfig) =>
             // 止める合図を読む前に置くので、読む間に届いた停止もこのターンに届く。
             const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
               function* () {
-                if (heldForReset.has(session.conversationId)) return
-                const control = {
+                if (control.isHeldForReset(session.conversationId)) return
+                const turnControl = {
                   stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                   accept: undefined,
                   parentId: session.conversation.parentId ?? session.conversationId,
                   agent: session.conversation.agent,
                 }
-                activeTurns.set(key, control)
+                activeTurns.set(key, turnControl)
                 const waiting = yield* listUnassignedInbound(session.conversationId)
                 // 分岐した子の最初のターンは、利用者の受信を待たずに、Handoff だけで始める。
                 if (
@@ -378,12 +298,12 @@ const makeRuntime = (config: RuntimeConfig) =>
                 )
                   return
                 // 読む間に停止が届いたら、受信の取り消しと Handoff の消化が済んだ後の状態を、新しい合図で読み直す。
-                if (yield* Deferred.isDone(control.stop)) {
+                if (yield* Deferred.isDone(turnControl.stop)) {
                   yield* startTurn
                   return
                 }
                 if ((yield* getSession(session.id))?.status !== 'active') return
-                yield* runTurn({ ...turnDeps, agent }, session, waiting, control)
+                yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl)
                 for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
                 // CLI が会話を見つけられなかったターンは何も実行しておらず、受信は戻されている。次のターンは必ず組み直すので、1 回で終わる。
                 if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* startTurn
@@ -429,208 +349,6 @@ const makeRuntime = (config: RuntimeConfig) =>
         return session!
       })
 
-    const maintenanceRuns = new Map<
-      string,
-      { readonly stop: Deferred.Deferred<'stopped' | 'timeout'>; readonly agent: string }
-    >()
-    const maintaining = new Map<ConversationId, Deferred.Deferred<void>>()
-    const maintenanceNow = config.maintenance?.now ?? Date.now
-    const maintenanceIdleMs = Duration.toMillis(config.maintenance?.idle ?? defaultMaintenanceIdle)
-
-    const maintenanceDeps = (agent: AgentConfig, policy: Policy) => ({
-      ...turnDeps,
-      agent,
-      policy,
-      turnTimeout: config.maintenance?.timeout ?? defaultMaintenanceTimeout,
-    })
-
-    // 整理の Session は終えた行で作るので、会話の今の Session と取り違えない。置き場所はターンの後で捨てる。
-    const withMaintenanceSession = <A, E, R>(
-      agentName: string,
-      agent: AgentConfig,
-      conversationId: ConversationId,
-      fork: ForkSpec | undefined,
-      use: (session: SessionRow, control: TurnControl) => Effect.Effect<A, E, R>,
-    ) =>
-      Effect.gen(function* () {
-        const created = { ...newSessionRow(conversationId, fork), status: 'ended' } as const
-        yield* insertSession(created)
-        const session = (yield* getSession(created.id))!
-        const control: TurnControl = {
-          stop: yield* Deferred.make<'stopped' | 'timeout'>(),
-          accept: undefined,
-        }
-        maintenanceRuns.set(session.id, { stop: control.stop, agent: agentName })
-        return yield* makeSessionDirs(agent, session).pipe(
-          Effect.andThen(use(session, control)),
-          Effect.ensuring(
-            Effect.sync(() => void maintenanceRuns.delete(session.id)).pipe(
-              Effect.andThen(removeSessionDir(agent, session)),
-            ),
-          ),
-        )
-      })
-
-    const runMaintenance = (
-      conversation: ConversationRow,
-      agent: AgentConfig,
-      reason: MaintenanceReason,
-    ) =>
-      Effect.gen(function* () {
-        const active = yield* findSession(conversation.id)
-        const fork = active ? yield* findMaintenanceFork(active) : undefined
-        yield* withMaintenanceSession(
-          conversation.agent,
-          agent,
-          conversation.id,
-          fork,
-          (session, control) =>
-            Effect.gen(function* () {
-              const turn = runMaintenanceTurn(
-                maintenanceDeps(agent, maintenancePolicy),
-                session,
-                reason,
-                control,
-              )
-              yield* turn
-              // CLI が fork を受け付けなかったときは、同じ Session で、会話記録の無いまま History から読んで作り直す。
-              if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* turn
-            }),
-        )
-      })
-
-    // 同じ会話の整理は 1 つだけ走らせ、重なった呼び出しには走っているものの終わりを返す。整理は失敗しても何も起こさない。
-    const startMaintenance = (conversation: ConversationRow, reason: MaintenanceReason) =>
-      Effect.gen(function* () {
-        const running = maintaining.get(conversation.id)
-        if (running) return running
-        const agent = config.agents[conversation.agent]
-        if (!agent) return undefined
-        const done = yield* Deferred.make<void>()
-        maintaining.set(conversation.id, done)
-        yield* whenSlotIsSpare(runMaintenance(conversation, agent, reason)).pipe(
-          Effect.catchCause((cause) => Effect.logError('maintenance failed', cause)),
-          Effect.ensuring(
-            Effect.suspend(() => {
-              maintaining.delete(conversation.id)
-              return Deferred.succeed(done, undefined)
-            }),
-          ),
-          Effect.forkIn(scope),
-        )
-        return done
-      })
-
-    // 整理が要るのは、最後の整理より後に発言か圧縮があった会話。圧縮は走っているターンが終わってから、発言は止んで十分たってから。
-    const maintenanceDue = (conversation: ConversationRow) =>
-      Effect.gen(function* () {
-        const { lastActivity, lastAttempt } = yield* maintenanceState(conversation)
-        const compactedAt = conversation.compactedAt?.getTime() ?? 0
-        if (compactedAt > lastAttempt) return 'compaction' as const
-        return lastActivity > lastAttempt && maintenanceNow() - lastActivity >= maintenanceIdleMs
-          ? ('idle' as const)
-          : undefined
-      })
-
-    const sweepMaintenance = Effect.gen(function* () {
-      yield* sweepConsolidation
-      for (const conversation of yield* listMaintainable) {
-        if (maintaining.has(conversation.id) || activeTurns.has(conversation.id)) continue
-        const reason = yield* maintenanceDue(conversation)
-        if (reason) yield* startMaintenance(conversation, reason)
-      }
-    })
-
-    const digestBeforeReset = (conversation: ConversationRow) =>
-      Effect.gen(function* () {
-        const { lastActivity, lastAttempt } = yield* maintenanceState(conversation)
-        const maintainable = (yield* listMaintainable).some((c) => c.id === conversation.id)
-        if (!maintainable || lastActivity <= lastAttempt) return
-        const done = yield* startMaintenance(conversation, 'reset')
-        if (done) yield* Deferred.await(done)
-      })
-
-    const consolidating = new Set<string>()
-
-    const runConsolidation = (agentName: string, agent: AgentConfig) =>
-      Effect.gen(function* () {
-        const { lastMerged } = yield* consolidationState(agentName)
-        const sources = yield* listDigestsSince(agentName, lastMerged)
-        const sessionOwner = sources.at(-1)?.conversation
-        if (!sessionOwner) return
-        const startedAt = new Date(maintenanceNow())
-        const backup = yield* Effect.promise(() => backupMemory(agent.dir, startedAt.getTime()))
-        const scratch = join(agent.dir, 'memory-merge')
-        const workspaceDir = join(scratch, 'work')
-        yield* Effect.promise(async () => {
-          await rm(scratch, { recursive: true, force: true })
-          await copyBackupTo(agent.dir, backup, workspaceDir)
-        })
-        const completed = yield* withMaintenanceSession(
-          agentName,
-          agent,
-          sessionOwner.id,
-          undefined,
-          (session, control) =>
-            runMaintenanceTurn(
-              maintenanceDeps(agent, consolidationPolicy),
-              session,
-              'memory',
-              control,
-              {
-                workspaceDir,
-                digests: sources.map(({ digest, conversation }) => ({
-                  conversation: conversation.name ?? conversation.room,
-                  headline: digest.headline,
-                  body: digest.body,
-                  at: digest.createdAt,
-                })),
-              },
-            ).pipe(
-              Effect.andThen(findLastCompletedTurn(session.id)),
-              Effect.map((turn) => turn !== undefined),
-            ),
-        )
-        // 合わせが壊れたときは、通常のターンが書いた Memory を触らない側に倒す。
-        const merged = completed
-          ? yield* Effect.promise(() => mergeMemory(agent.dir, backup, workspaceDir)).pipe(
-              Effect.catchCause(() => Effect.succeed(undefined)),
-            )
-          : undefined
-        yield* Effect.promise(() => rm(scratch, { recursive: true, force: true }))
-        yield* insertConsolidation({
-          agent: agentName,
-          backup,
-          outcome:
-            merged === undefined
-              ? 'failed'
-              : merged.conflicts.length === 0
-                ? 'merged'
-                : 'conflicted',
-          conflicts: JSON.stringify(merged?.conflicts ?? []),
-          startedAt,
-          endedAt: new Date(maintenanceNow()),
-        })
-      })
-
-    // 夜の始まりより前に整理した Agent だけが対象で、止まっていた間に夜が過ぎても、次に起きたときに行う。
-    const sweepConsolidation = Effect.gen(function* () {
-      const nightHour = config.maintenance?.nightHour
-      if (nightHour === undefined) return
-      const night = lastNightStart(maintenanceNow(), nightHour)
-      for (const [name, agent] of Object.entries(config.agents)) {
-        if (consolidating.has(name)) continue
-        const { lastAttempt } = yield* consolidationState(name)
-        if (lastAttempt >= night) continue
-        consolidating.add(name)
-        yield* whenSlotIsSpare(runConsolidation(name, agent)).pipe(
-          Effect.catchCause((cause) => Effect.logError('memory consolidation failed', cause)),
-          Effect.ensuring(Effect.sync(() => void consolidating.delete(name))),
-          Effect.forkIn(scope),
-        )
-      }
-    })
-
     const stopTurnOf = (key: ConversationId) => {
       const control = activeTurns.get(key)
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
@@ -642,21 +360,30 @@ const makeRuntime = (config: RuntimeConfig) =>
         { discard: true },
       )
 
-    // 整理のターンも止める。整理はチャットに何も出さないので、止めても知らせは出ない。
     const stopTurnsOfAgent = (agent: string) =>
       Effect.forEach(
         [...activeTurns].filter(([, control]) => control.agent === agent),
         ([key]) => stopTurnOf(key),
         { discard: true },
-      ).pipe(
-        Effect.andThen(
-          Effect.forEach(
-            [...maintenanceRuns.values()].filter((run) => run.agent === agent),
-            (run) => Deferred.succeed(run.stop, 'stopped'),
-            { discard: true },
-          ),
-        ),
-      )
+      ).pipe(Effect.andThen(maintenance.stopRunsOfAgent(agent)))
+
+    const maintenance = makeMaintenance({
+      agents: config.agents,
+      config: config.maintenance,
+      scope,
+      turnDeps,
+      whenSlotIsSpare,
+      hasActiveTurn: (conversationId) => activeTurns.has(conversationId),
+    })
+
+    const control = makeControl({
+      scope,
+      stopTurnOf,
+      stopTurnsOfAgent,
+      digestBeforeReset: maintenance.digestBeforeReset,
+      ensureSession,
+      kick,
+    })
 
     const watch = accessWatch<ConversationId>()
     const enforceAccess = Effect.gen(function* () {
@@ -667,59 +394,6 @@ const makeRuntime = (config: RuntimeConfig) =>
       for (const key of settle(new Map(rows.map((row) => [row.id, row.access!]))))
         yield* stopTurnsUnder(key)
     })
-
-    // 要求の行が指す Session を終えるので、同じ要求を 2 度処理しても、終わった Session には何も起きない。
-    const resetSession = (sessionId: string) =>
-      Effect.gen(function* () {
-        const current = yield* getSession(sessionId)
-        if (current?.status !== 'active') return
-        const { conversation } = current
-        yield* stopTurnOf(conversation.id)
-        yield* digestBeforeReset(conversation)
-        yield* replaceSession(current.id, newSessionRow(conversation.id))
-        yield* kick(yield* ensureSession(conversation))
-      })
-
-    // 止めたターンの後に、待ちの受信が回らないよう、止めるより先に受信を取り消す。
-    const handleRequest = (request: ControlRequest) =>
-      Effect.gen(function* () {
-        if (request.kind === 'reset') yield* resetSession(request.sessionId)
-        else if (request.conversationId === null) {
-          yield* interruptUnassignedInbound({ agent: request.agent })
-          yield* consumeHandoff({ agent: request.agent })
-          yield* stopTurnsOfAgent(request.agent)
-        } else {
-          yield* interruptUnassignedInbound({ conversationId: request.conversationId })
-          yield* consumeHandoff({ conversationId: request.conversationId })
-          yield* stopTurnOf(request.conversationId)
-        }
-      })
-
-    // やり直しは Digest を作る間待つので、別のファイバーで進め、Agent の停止などを待たせない。
-    const resetting = new Set<number>()
-    const handleRequests = (kinds: RequestKinds) =>
-      Effect.gen(function* () {
-        for (const request of yield* listPendingControlRequests) {
-          if (request.kind !== 'reset') {
-            yield* handleRequest(request)
-            yield* markControlHandled(request.id)
-          } else if (kinds === 'all' && !resetting.has(request.id)) {
-            resetting.add(request.id)
-            holdForReset(request.conversationId)
-            yield* handleRequest(request).pipe(
-              Effect.andThen(markControlHandled(request.id)),
-              Effect.catchCause((cause) => Effect.logError('reset failed', cause)),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  resetting.delete(request.id)
-                  releaseAfterReset(request.conversationId)
-                }),
-              ),
-              Effect.forkIn(scope),
-            )
-          }
-        }
-      })
 
     const receiveOnce = (message: InboundInput) =>
       Effect.gen(function* () {
@@ -809,11 +483,11 @@ const makeRuntime = (config: RuntimeConfig) =>
     for (const agent of Object.values(config.agents))
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
     const checkRequests = (kinds: RequestKinds) =>
-      handleRequests(kinds).pipe(
+      control.handleRequests(kinds).pipe(
         Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
         Effect.provideService(AgentRuntimeDb, db),
       )
-    const checkMaintenance = sweepMaintenance.pipe(
+    const checkMaintenance = maintenance.sweep.pipe(
       Effect.catchCause((cause) => Effect.logError('maintenance sweep failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),
     )
@@ -825,13 +499,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     yield* checkAccess
     // やり直しは、復旧が未完了のターンを閉じた後に始める。整理のターンを閉じてしまわないため。
     yield* checkRequests('stops')
-    const discardMaintenanceSession = (sessionId: string) =>
-      Effect.gen(function* () {
-        const session = yield* getSession(sessionId)
-        const agent = session && config.agents[session.conversation.agent]
-        if (session && agent) yield* removeSessionDir(agent, session)
-      })
-    const wakeSessions = yield* recover(config.sandbox, discardMaintenanceSession).pipe(
+    const wakeSessions = yield* recover(config.sandbox, maintenance.discardSession).pipe(
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,
     )

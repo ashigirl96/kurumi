@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { insertDigest } from './maintenance-store.ts'
 import { Runtime } from './runtime.ts'
 import type { Hit } from './search.ts'
-import { insertDigest, setAccess, setStyle } from './store.ts'
+import { setAccess, setStyle } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
   type Harness,

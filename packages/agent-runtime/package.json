@@ -5,6 +5,7 @@
   "exports": {
     "./schema": "./src/schema.ts",
     "./store": "./src/store.ts",
+    "./control-store": "./src/control-store.ts",
     "./migrations": "./src/migrations.ts",
     "./memory": "./src/memory.ts",
     "./paths": "./src/paths.ts",
