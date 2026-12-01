@@ -433,6 +433,34 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   )
 
   test(
+    'DM の締めの言葉に skip_reply が呼ばれ、何も送られず、受信が skipped になる',
+    async () => {
+      // 道具の説明だけでは、締めの言葉に見送るかはモデルの気分次第なので、見送りの方針は Agent の設定で渡す。
+      const h = harnessOf()
+      writeFiles(agentConfigDir(h.agentDir), {
+        '.claude-plugin/plugin.json': JSON.stringify({ name: 'agent' }),
+        'CLAUDE.md':
+          'When the user only says thanks or otherwise closes the conversation, do not reply. Call the skip_reply tool instead.\n',
+      })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* receive(inbound('What is 17+25? Reply with just the number.'))
+          yield* until('the first turn', turnState(0, 'completed'))
+          yield* receive(inbound('ありがとう、助かりました！'))
+          yield* until('the second turn', turnState(1, 'completed'))
+
+          expect(toolUseNames(h.lines)).toContain('mcp__kurumi__skip_reply')
+          expect((yield* allOutbound).map((r) => r.kind)).toEqual(['final'])
+          expect((yield* allInbound).map((r) => r.outcome)).toEqual(['answered', 'skipped'])
+        }),
+      )
+    },
+    turnTimeout,
+  )
+
+  test(
     '硬化フラグの下で、1 つのターンが完走する',
     async () => {
       const h = harnessOf()
