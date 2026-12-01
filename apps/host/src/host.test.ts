@@ -617,6 +617,16 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       'conversations.replies C1 1.0',
     ])
     const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    // 返事が届いてから、ターンを閉じて受信に結果を書くまでに間がある。
+    await until(
+      'turn closed',
+      () =>
+        db
+          .query<{ n: number }, []>(
+            'select count(*) as n from inbound_messages where outcome is null',
+          )
+          .get()?.n === 0,
+    )
     expect(
       db
         .query(
