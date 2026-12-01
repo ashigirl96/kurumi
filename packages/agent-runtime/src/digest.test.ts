@@ -142,7 +142,7 @@ describe('Digest と整理のターン', () => {
         yield* eventually('digest', digestCount(1))
         yield* eventually(
           'maintenance done',
-          Effect.map(maintenanceTurns, (r) => r.length === 1),
+          Effect.map(maintenanceTurns, (r) => r.length === 1 && r[0]?.state === 'completed'),
         )
         expect((yield* maintenanceTurns)[0]).toMatchObject({
           state: 'completed',
