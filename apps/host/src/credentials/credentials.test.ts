@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { failingOn, harness, tokens } from '../cli-harness.ts'
+import { breakSchema, failingOn, harness, tokens } from '../cli-harness.ts'
 import { lockSupported } from '../lock.ts'
 import { readLedger } from './ledger.ts'
 
@@ -216,6 +216,38 @@ describe('credential remove', () => {
     expect(h.keychain.entries.size).toBe(0)
     expect(existsSync(join(h.home, 'credentials.json.tmp'))).toBe(false)
     expect((await h.run(['credential', 'remove', 'claude'])).code).toBe(1)
+  })
+
+  test('refuses a credential an Agent still uses and names every use', async () => {
+    await addModel('claude')
+    await h.run(['instance', 'create', 'dev'])
+    await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])
+    await h.run(['instance', 'create', 'prod', '--from', 'dev'])
+    const r = await h.run(['credential', 'remove', 'claude'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('dev kurumi model')
+    expect(r.err).toContain('prod kurumi model')
+    expect((await h.run(['credential', 'list'])).out).toContain('claude')
+    expect(h.keychain.entries.size).toBe(1)
+  })
+
+  test('removes a credential no Agent uses while Instances exist', async () => {
+    await addModel('claude')
+    await addModel('spare')
+    await h.run(['instance', 'create', 'dev'])
+    await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])
+    expect((await h.run(['credential', 'remove', 'spare'])).code).toBe(0)
+    expect(readLedger(h.home).map((r) => r.name)).toEqual(['claude'])
+  })
+
+  test('refuses while an Instance DB needs a migration', async () => {
+    await addModel('claude')
+    await h.run(['instance', 'create', 'dev'])
+    breakSchema(join(h.home, 'instances', 'dev', 'kurumi.db'), 'pending')
+    const r = await h.run(['credential', 'remove', 'claude'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('kurumi migrate')
+    expect(readLedger(h.home).map((c) => c.name)).toEqual(['claude'])
   })
 })
 
