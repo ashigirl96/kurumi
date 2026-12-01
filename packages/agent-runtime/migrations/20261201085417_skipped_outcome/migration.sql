@@ -1,3 +1,4 @@
+-- rebuild reviewed: inbound_messages を参照する外部キーは無く、行は id と値のまま写す。変わるのは outcome の CHECK に skipped が加わることだけである。
 PRAGMA foreign_keys=OFF;--> statement-breakpoint
 CREATE TABLE `__new_inbound_messages` (
 	`id` integer PRIMARY KEY AUTOINCREMENT,
