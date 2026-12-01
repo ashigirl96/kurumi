@@ -3,6 +3,7 @@ import {
   type AnySQLiteColumn,
   check,
   integer,
+  primaryKey,
   sqliteTable,
   text,
   unique,
@@ -175,6 +176,20 @@ export const digests = sqliteTable(
     createdAt: timestamp('created_at').notNull(),
   },
   (t) => [unique().on(t.conversationId, t.version)],
+)
+
+// 親の Session ごとに、スレッドの Digest をどの版まで目次で渡したか。同じ版は 2 度渡さない。
+export const digestDeliveries = sqliteTable(
+  'digest_deliveries',
+  {
+    sessionId: text('session_id').notNull(),
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .notNull()
+      .references(() => conversations.id),
+    version: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.conversationId] })],
 )
 
 export const toolCalls = sqliteTable('tool_calls', {
