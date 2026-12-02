@@ -1,9 +1,9 @@
 import { ftruncateSync, readFileSync, writeSync } from 'node:fs'
 
-import { UserError } from './credentials/values.ts'
 import type { Origin } from './home.ts'
 import { release, tryLock } from './lock.ts'
 import { hostLockPath, instanceNames } from './paths.ts'
+import { UserError } from './user-error.ts'
 
 export const tryHostLock = (home: string, instance: string) => tryLock(hostLockPath(home, instance))
 

@@ -14,9 +14,9 @@ import {
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
-import { UserError } from './credentials/values.ts'
 import type { Origin, Places } from './home.ts'
 import type { System } from './system.ts'
+import { UserError } from './user-error.ts'
 
 export type ReleaseInfo = {
   readonly commit: string

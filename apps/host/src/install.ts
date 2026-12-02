@@ -10,17 +10,15 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { removeOldDockerResources, rewriteLedger } from './adopt.ts'
+import { removeOldDockerResources } from './adopt.ts'
 import {
   createBackup,
   firstBackupTo,
   pruneBackups,
   restoreDatabases,
-  restoreLedger,
   restoreStore,
 } from './backup.ts'
 import { migrateStore } from './connection-store.ts'
-import { UserError } from './credentials/values.ts'
 import { exitCodes } from './exit-codes.ts'
 import { type Origin, type Places, isUnrecorded, openHome } from './home.ts'
 import { isRunning } from './host-lock.ts'
@@ -54,6 +52,7 @@ import {
 import type { System } from './system.ts'
 import { activeTurns } from './turns.ts'
 import { takeUpdateLock } from './update-lock.ts'
+import { UserError } from './user-error.ts'
 
 export type InstallDeps = {
   readonly system: System
@@ -74,20 +73,17 @@ export type Step =
   | { readonly kind: 'recorded' }
   | { readonly kind: 'stopped'; readonly instances: readonly string[] }
   | { readonly kind: 'backedUp'; readonly backup: string }
-  | { readonly kind: 'ledgerRewritten'; readonly backup: string }
   | { readonly kind: 'migrationStarted'; readonly backup: string }
 
 export type Undo =
   | { readonly kind: 'unrecord' }
   | { readonly kind: 'restart'; readonly instances: readonly string[] }
-  | { readonly kind: 'restoreLedger'; readonly backup: string }
   | { readonly kind: 'restoreDatabases'; readonly backup: string }
 
 const undoOf = (step: Step): Undo[] => {
   if (step.kind === 'recorded') return [{ kind: 'unrecord' }]
   if (step.kind === 'stopped')
     return step.instances.length > 0 ? [{ kind: 'restart', instances: step.instances }] : []
-  if (step.kind === 'ledgerRewritten') return [{ kind: 'restoreLedger', backup: step.backup }]
   if (step.kind === 'migrationStarted') return [{ kind: 'restoreDatabases', backup: step.backup }]
   return []
 }
@@ -138,9 +134,6 @@ const rollback = async (deps: InstallDeps, progress: readonly Step[]) => {
         case 'unrecord':
           rmSync(homeRecordPath(deps.homePath), { force: true })
           break
-        case 'restoreLedger':
-          restoreLedger(deps.homePath, undo.backup)
-          break
         case 'restoreDatabases':
           restoreDatabases(deps.homePath, undo.backup)
           restoreStore(deps.homePath, undo.backup)
@@ -178,7 +171,7 @@ const manualRestore = (
     `backup: ${backup}`,
     'to go back by hand:',
     ...names.map((n) => `  launchctl bootout gui/${process.getuid!()}/${labelOf(n)}`),
-    `  copy ${backup}/credentials.json, ${backup}/connections.db (if it exists) and ${backup}/instances/<name>/kurumi.db over ${deps.homePath} (remove the -wal and -shm files next to each DB; the key file is outside the home and stays)`,
+    `  copy ${backup}/connections.db (if it exists) and ${backup}/instances/<name>/kurumi.db over ${deps.homePath} (remove the -wal and -shm files next to each DB; the key file is outside the home and stays)`,
     `  point ${deps.places.current} at the previous release`,
     ...names.map(
       (n) => `  launchctl bootstrap gui/${process.getuid!()} ${plistPathOf(deps.places, n)}`,
@@ -293,11 +286,6 @@ const applyUnderLock = async (
   mkdirSync(dirname(imageRecordPath(homePath, commit)), { recursive: true })
   writeFileSync(imageRecordPath(homePath, commit), `${id}\n`)
   out(`image: ${id}`)
-  if (flags.adopt) {
-    progress.push({ kind: 'ledgerRewritten', backup })
-    rewriteLedger(homePath)
-  }
-
   progress.push({ kind: 'migrationStarted', backup })
   for (const name of instances) {
     await migrateInstance(homePath, name)

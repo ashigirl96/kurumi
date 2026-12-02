@@ -5,7 +5,6 @@ import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
 import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
-import { bunKeychain } from './credentials/keychain.ts'
 import { dockerNames } from './docker-names.ts'
 import { exitOnFailure, failure } from './exit-codes.ts'
 import { detectEntry, homePathOf } from './home.ts'
@@ -29,7 +28,6 @@ const logLine = (entry: object) =>
 const program = runHost({
   entry: { origin, places, homePath },
   instance,
-  keychain: bunKeychain,
   sandbox: ({ gatewayPort, ca, image, home }) =>
     Effect.gen(function* () {
       const names = dockerNames(home.id, instance)

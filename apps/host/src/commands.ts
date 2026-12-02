@@ -1,20 +1,17 @@
 import { assignmentCommands } from './assignment-commands.ts'
 import type { CommandSpec, Option } from './command-spec.ts'
 import { connectionCommands } from './connection-commands.ts'
-import type { CredentialKind } from './credentials/ledger.ts'
 import { egressCommands } from './egress-commands.ts'
 import { oauthCommands } from './oauth-commands.ts'
 import { ruleCommands } from './rule-commands.ts'
 
 export type { CommandSpec } from './command-spec.ts'
 
-export const credentialKinds = ['model', 'github', 'slack'] as const
 export const accessChoices = ['none', 'user', 'everyone'] as const
 export const styleChoices = ['timeline', 'threads'] as const
 
 const instance = { kind: 'instance' } as const
 const text = { kind: 'text' } as const
-const credentialOf = (of: CredentialKind) => ({ kind: 'credential', of }) as const
 
 const conversationOptions = [
   { name: 'agent', value: text },
@@ -28,32 +25,6 @@ export const commands = {
   ...assignmentCommands,
   ...ruleCommands,
   ...egressCommands,
-  'credential add': {
-    words: ['credential', 'add'],
-    args: [{ name: 'name', value: { kind: 'new' } }],
-    options: [
-      {
-        name: 'kind',
-        value: { kind: 'choice', values: credentialKinds },
-        required: true,
-      },
-      { name: 'expires', value: text },
-    ],
-    access: 'write',
-  },
-  'credential list': { words: ['credential', 'list'], args: [], options: [], access: 'read' },
-  'credential replace': {
-    words: ['credential', 'replace'],
-    args: [{ name: 'name', value: { kind: 'credential' } }],
-    options: [],
-    access: 'write',
-  },
-  'credential remove': {
-    words: ['credential', 'remove'],
-    args: [{ name: 'name', value: { kind: 'credential' } }],
-    options: [],
-    access: 'write',
-  },
   'instance create': {
     words: ['instance', 'create'],
     args: [{ name: 'name', value: { kind: 'new' } }],
@@ -87,7 +58,7 @@ export const commands = {
       { name: 'model', value: text },
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
-      { name: 'slack-credential', value: credentialOf('slack') },
+      { name: 'slack-app', value: { kind: 'connection' } },
     ],
     access: 'write',
   },

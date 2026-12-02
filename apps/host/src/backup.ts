@@ -2,7 +2,6 @@ import { Database } from 'bun:sqlite'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { ledgerPath } from './credentials/ledger.ts'
 import { connectionsDbPath, instanceDbPath, instanceNames } from './paths.ts'
 
 const vacuumInto = (source: string, target: string) => {
@@ -31,7 +30,6 @@ export const createBackup = (
   for (let n = 2; existsSync(dir); n++) dir = `${base}-${n}`
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   try {
-    if (existsSync(ledgerPath(home))) copyFileSync(ledgerPath(home), join(dir, 'credentials.json'))
     // 保管の封は鍵がなければ開けない。鍵は Kurumi Home の外にあり、backup には入れない。
     if (existsSync(connectionsDbPath(home)))
       vacuumInto(connectionsDbPath(home), join(dir, 'connections.db'))
@@ -46,11 +44,6 @@ export const createBackup = (
     throw e
   }
   return dir
-}
-
-export const restoreLedger = (home: string, backup: string) => {
-  if (existsSync(join(backup, 'credentials.json')))
-    copyFileSync(join(backup, 'credentials.json'), ledgerPath(home))
 }
 
 /** backup が保管を持たないなら、その後に作られた保管を消す。鍵は触らない */
