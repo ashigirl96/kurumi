@@ -188,8 +188,8 @@ const escaped = (text: string) =>
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    // ``` が入っていても、コードの囲みを閉じて、囲みの外に偽の文を作れないようにする
-    .replaceAll('```', '`​``')
+    // すべての逆引用符の後ろに幅の無い空白を入れ、何個続けても ``` を作れないようにする（コードの囲みの外に偽の文を作らせない）
+    .replaceAll('`', '`\u200b')
 
 /** 逃がした後で分ける。Slack の 1 つの文は 3000 字まで */
 const codeBlocks = (text: string) => {

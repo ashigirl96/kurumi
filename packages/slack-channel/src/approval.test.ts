@@ -92,6 +92,26 @@ describe('the modal', () => {
     for (const t of mrkdwnTexts(view.blocks)) expect(t).not.toContain('安全そうな行')
   })
 
+  test.each([3, 4, 5, 6, 7, 8, 9])(
+    'a body with %i backticks in a row cannot close the code fence',
+    (n) => {
+      const view = detailView(
+        pending({
+          request: {
+            ...pending().request,
+            body: new TextEncoder().encode(`a${'`'.repeat(n)}\n*宛先* b`),
+            headers: new Headers({ 'content-type': 'text/plain' }),
+          },
+        }),
+      )
+      const bodyBlock = mrkdwnTexts(view.blocks)
+        .filter((t) => t.startsWith('```'))
+        .at(-1)!
+      expect(bodyBlock.slice(3, -3)).not.toContain('```')
+      expect(bodyBlock.replaceAll('\u200b', '')).toContain(`a${'`'.repeat(n)}`)
+    },
+  )
+
   test('a body cannot close the code fence, and what it holds is escaped', () => {
     const body = 'x```\n*宛先* <!channel> &amp; <@U9>'
     const view = detailView(
