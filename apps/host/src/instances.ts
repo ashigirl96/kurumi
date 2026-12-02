@@ -17,7 +17,6 @@ import { exportPolicy, importPolicy, listAssignments } from '@kurumi/instance/as
 import { listEgressHosts } from '@kurumi/instance/egress'
 import {
   InstanceDb,
-  assignCredential,
   ensureAgent,
   getSlackUser,
   listAgentCredentials,
@@ -125,7 +124,6 @@ export const createInstance = (home: KurumiHome, places: Places, name: string, f
                     egress: 'restricted' as const,
                   },
                 ],
-                assignments: [],
                 policy: undefined,
               }
             : await withInstanceDb(
@@ -133,7 +131,6 @@ export const createInstance = (home: KurumiHome, places: Places, name: string, f
                 from,
                 Effect.all({
                   agents: listAgents,
-                  assignments: listAgentCredentials,
                   policy: exportPolicy,
                 }),
               )
@@ -161,8 +158,6 @@ export const createInstance = (home: KurumiHome, places: Places, name: string, f
                 })
               }
               // Slack の app は動いている Instance の 1 つの Agent にだけ届くので写さない。
-              for (const c of source.assignments.filter((a) => a.purpose !== 'slack'))
-                yield* assignCredential(c.agent, c.purpose, c.credentialId)
               if (source.policy) yield* importPolicy(source.policy)
             }),
           )

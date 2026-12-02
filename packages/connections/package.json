@@ -8,14 +8,18 @@
     "./migrations": "./src/migrations.ts",
     "./seal": "./src/seal.ts",
     "./key": "./src/key.ts",
-    "./store": "./src/store.ts"
+    "./store": "./src/store.ts",
+    "./attach": "./src/attach.ts",
+    "./candidates": "./src/candidates.ts",
+    "./verify": "./src/verify.ts"
   },
   "scripts": {
     "generate": "drizzle-kit generate"
   },
   "dependencies": {
     "drizzle-orm": "catalog:",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "drizzle-kit": "catalog:"

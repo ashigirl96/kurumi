@@ -9,11 +9,13 @@ import { join } from 'node:path'
 
 import { Effect, Exit, Scope } from 'effect'
 
-import { ensureCa, issueLeaf, mitmHosts } from './ca.ts'
+import { ensureCa, issueLeaf } from './ca.ts'
+import { candidateSeed } from './candidate-seed.ts'
 import { startCredentialGateway } from './gateway.ts'
 import { makeTerminators } from './terminators.ts'
 import { memoryPorts } from './testing.ts'
 
+const upstreamHosts = ['api.anthropic.com', 'github.com', 'api.github.com']
 const dir = mkdtempSync(join(tmpdir(), 'kurumi-passthrough-test-'))
 const scope = Scope.makeUnsafe()
 
@@ -88,9 +90,8 @@ beforeAll(async () => {
       startCredentialGateway({
         port: 0,
         ca,
-        credentials: new Map(),
-        ports: memoryPorts(),
-        upstreams: Object.fromEntries(mitmHosts.map((h) => [`${h}:443`, base])),
+        ports: memoryPorts(candidateSeed({ a: { model: 'm', github: 'g' } })),
+        upstreams: Object.fromEntries(upstreamHosts.map((h) => [`${h}:443`, base])),
         log: () => {},
       }).pipe(Scope.provide(scope)),
     )
@@ -130,9 +131,9 @@ const curl = async (port: number, args: string[]) => {
 
 describe('復号した要求の中継', () => {
   test('path は畳まず、そのままの書き方で上流に届く', async () => {
-    for (const target of ['/a/../b?x=1', '/a%2Fb', '/a/./b', '/a//b'])
+    for (const target of ['/a%41b?x=1', '/a;b/c', '/a+b?q=%2F'])
       await curl(gatewayPort, [`https://api.github.com${target}`])
-    expect(seenTargets).toEqual(['/a/../b?x=1', '/a%2Fb', '/a/./b', '/a//b'])
+    expect(seenTargets).toEqual(['/a%41b?x=1', '/a;b/c', '/a+b?q=%2F'])
   })
 
   test.each(['GET', 'PUT'])(

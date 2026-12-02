@@ -53,8 +53,6 @@ describe('complete', () => {
   })
 
   test('credentials are filtered by the kind the position wants', () => {
-    expect(at('agent set dev --model-credential ')).toEqual(['claude'])
-    expect(at('agent set dev --github-credential ')).toEqual(['gh'])
     expect(at('agent set dev --slack-credential ')).toEqual(['app'])
     expect(at('credential remove ')).toEqual(['claude', 'gh', 'app'])
     expect(at('credential replace ')).toEqual(['claude', 'gh', 'app'])

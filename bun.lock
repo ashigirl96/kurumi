@@ -48,6 +48,7 @@
       "dependencies": {
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
+        "zod": "catalog:",
       },
       "devDependencies": {
         "drizzle-kit": "catalog:",

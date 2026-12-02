@@ -13,8 +13,6 @@ const execFileAsync = promisify(execFile)
 
 const opensslBin = existsSync('/usr/bin/openssl') ? '/usr/bin/openssl' : 'openssl'
 
-export const mitmHosts = ['api.anthropic.com', 'github.com', 'api.github.com'] as const
-
 export class CaError extends Data.TaggedError('CaError')<{ readonly cause: unknown }> {}
 
 export type Ca = { readonly certPem: string; readonly keyPem: string }

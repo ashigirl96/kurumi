@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import type { SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { Context, Data, Effect } from 'effect'
@@ -25,6 +25,9 @@ export class StoreError extends Data.TaggedError('StoreError')<{ readonly cause:
 }
 export class NameTaken extends Data.TaggedError('NameTaken')<{ readonly name: string }> {}
 export class NoSuchConnection extends Data.TaggedError('NoSuchConnection')<{
+  readonly name: string
+}> {}
+export class AccountChanged extends Data.TaggedError('AccountChanged')<{
   readonly name: string
 }> {}
 export class ConnectionUnavailable extends Data.TaggedError('ConnectionUnavailable')<{
@@ -139,11 +142,15 @@ export const addConnection = (
     })
   })
 
-/** 止めた Connection は止めたままにし、それ以外は使える状態に戻す。値の確かめは呼ぶ側 */
+/**
+ * 止めた Connection は止めたままにし、それ以外は使える状態に戻す。
+ * 前のアカウントがあれば、同じアカウントの値だけを受ける（前が null なら比べず、答えたアカウントを覚える）。
+ */
 export const replaceCredential = (
   name: string,
   credential: Credential,
-): S<Connection, NoSuchConnection> =>
+  account: string | null,
+): S<Connection, NoSuchConnection | AccountChanged> =>
   Effect.gen(function* () {
     const { db, key } = yield* ConnectionStore
     const row = yield* sync(
@@ -153,13 +160,23 @@ export const replaceCredential = (
           .set({
             credential: seal(key, sealAad(name), credential),
             state: sql`CASE WHEN ${connections.state} = 'stopped' THEN 'stopped' ELSE 'usable' END`,
+            account: sql`coalesce(${account}, ${connections.account})`,
             updatedAt: new Date(),
           })
-          .where(eq(connections.name, name))
+          .where(
+            and(
+              eq(connections.name, name),
+              account === null
+                ? isNull(connections.account)
+                : or(isNull(connections.account), eq(connections.account, account)),
+            ),
+          )
           .returning()
           .all()[0],
     )
-    return row ? publicOf(row) : yield* new NoSuchConnection({ name })
+    if (row) return publicOf(row)
+    const existing = yield* findConnection({ name })
+    return yield* existing ? new AccountChanged({ name }) : new NoSuchConnection({ name })
   })
 
 /** 止めるのは、どの状態からでも。再開は、止めた Connection だけを使える状態に戻す。何度流しても同じ */

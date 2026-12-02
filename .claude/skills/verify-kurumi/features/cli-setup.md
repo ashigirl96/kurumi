@@ -11,17 +11,17 @@
 
 ## How to get to it (user POV)
 
-- 端末で `kurumi credential add <name> --kind model|github|slack`、`kurumi instance create <name>`、`kurumi agent set <instance> ...`、`kurumi instance set <instance> --slack-user <id>`、`kurumi instance show|list` を流す。開発では `bun run kurumi <command>`。
+- 端末で `kurumi connection add <name> --from anthropic|github --yes`、`kurumi assignment add <instance> <name> --cli --allow`、`kurumi credential add <name> --kind slack`、`kurumi instance create <name>`、`kurumi agent set <instance> ...`、`kurumi instance set <instance> --slack-user <id>`、`kurumi instance show|list` を流す。開発では `bun run kurumi <command>`。
 
 ## Driving it with verify-kurumi
 
 Preconditions:
 
-- `up.sh` 直後の run。`up.sh` の出力に `added verify-model (model)`、`created dev`、`updated agent kurumi of dev`、`updated dev` がある。
+- `up.sh` 直後の run。`up.sh` の出力に `added verify-model`、`created dev`、`updated agent kurumi of dev`、`updated dev` がある。
 
-- **一覧。** `kcli credential list`。`verify-model	model	<登録日>	<更新日>	-	ok` の形の 3 行が出て、値は出ない。
-- **値の頭を拒む。** `echo bad-token | kcli credential add bad --kind model; echo "exit $?"`。`token must start with sk-ant-oat` と終了コード 1。`grep -c '"name": "bad"' "$RUN/home/credentials.json"` が `0`。
-- **設定を見る。** `kcli instance show dev`。`agent kurumi`、`model: haiku`、`git: Kurumi <29683674+ashigirl96@users.noreply.github.com>`、`model credential: verify-model`、`github credential: verify-github`、`slack credential: verify-slack`、`slack user: U1`。
+- **一覧。** `kcli connection list`。`verify-model	anthropic	usable	cli	api.anthropic.com:443` の形の行が出て、値は出ない。`kcli credential list` は Slack の 1 行だけが `ok` で出る。
+- **値の頭を拒む。** `echo bad-token | kcli connection add bad --from anthropic --yes; echo "exit $?"`。`value must start with sk-ant-oat` と終了コード 1。`kcli connection list` に `bad` が無い。
+- **設定を見る。** `kcli instance show dev`。`agent kurumi`、`model: haiku`、`git: Kurumi <29683674+ashigirl96@users.noreply.github.com>`、`assignment: verify-model default: allow cli: api.anthropic.com:443`、`slack credential: verify-slack`、`slack user: U1`。
 - **足りない設定で止まる。** Slack の app を割り当てた Agent の無い Instance を起こす。`kcli instance create bare`、`KURUMI_HOME="$RUN/home" KURUMI_USER_HOME="$RUN/user" bun --no-env-file apps/host/src/main.ts --instance bare; echo "exit $?"`。`startup check failed: config: no agent has a Slack app; assign one with kurumi agent set --slack-credential` と終了コード 11。`kcli instance remove bare` で戻す（`removed bare`）。
 - **証明。** 各コマンドと標準出力・標準エラー・終了コードを `$RUN/evidence/cli-setup.txt` に書く。
 

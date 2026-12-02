@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { SqliteClient } from '@effect/sql-sqlite-bun'
+import { listAssignments } from '@kurumi/instance/assignment'
 import { instanceMigrations } from '@kurumi/instance/migrations'
 import {
   InstanceDb,
@@ -92,7 +93,7 @@ describe('Slack の app を Agent の割り当てに移す migration', () => {
   })
 })
 
-const egressColumn = applied.at(-1)!
+const egressColumn = applied.find((n) => n.endsWith('_rich_saracen'))!
 
 describe('Agent の外への通信を絞る列を足す migration', () => {
   test('前からある Agent は開けたままで、そのあとに作る Agent は絞る', async () => {
@@ -120,5 +121,26 @@ describe('Agent の外への通信を絞る列を足す migration', () => {
     )
     expect(sql).not.toContain('__new_')
     expect(sql).toContain('ALTER TABLE `agents` ADD `egress`')
+  })
+})
+
+const assignModelAndGithub = applied.find((n) => n.endsWith('_assign_model_and_github'))!
+
+describe('モデルと GitHub の割り当てを Assignment に写す migration', () => {
+  test('古い id をそのまま Connection の id にして、Default Decision を許可にする。Slack は写さない', async () => {
+    const rows = await migratedFrom(
+      assignModelAndGithub,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO agents (name) VALUES ('kurumi')`
+        yield* sql`INSERT INTO agent_credentials VALUES ('kurumi', 'model', 'cred-model')`
+        yield* sql`INSERT INTO agent_credentials VALUES ('kurumi', 'github', 'cred-github')`
+        yield* sql`INSERT INTO agent_credentials VALUES ('kurumi', 'slack', 'cred-slack')`
+      }),
+      listAssignments,
+    )
+    expect(
+      rows.map((r) => `${r.agent} ${r.connectionId} ${r.defaultDecision} ${r.cli.length}`),
+    ).toEqual(['kurumi cred-github allow 0', 'kurumi cred-model allow 0'])
   })
 })

@@ -85,8 +85,6 @@ export const commands = {
       { name: 'model', value: text },
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
-      { name: 'model-credential', value: credentialOf('model') },
-      { name: 'github-credential', value: credentialOf('github') },
       { name: 'slack-credential', value: credentialOf('slack') },
     ],
     access: 'write',

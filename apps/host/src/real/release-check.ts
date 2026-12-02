@@ -311,10 +311,9 @@ const updateFrom = (root: string, extra: string[] = []) =>
     expect: 'any',
   })
 
-const modelCredential = `${tag}-model`
-const githubCredential = `${tag}-github`
+const modelConnection = `${tag}-model`
 const slackCredential = `${tag}-slack`
-let modelCredentialId = ''
+let keychainItemId = ''
 
 const main = async () => {
   log(`run ${tag}, temp root ${base}`)
@@ -372,8 +371,10 @@ const main = async () => {
             env: slackEnv(),
             ...(stdin !== undefined && { stdin }),
           })
-        await cli(['credential', 'add', modelCredential, '--kind', 'model'], `${modelToken}\n`)
-        await cli(['credential', 'add', githubCredential, '--kind', 'github'], 'github_pat_check\n')
+        await cli(
+          ['connection', 'add', modelConnection, '--from', 'anthropic', '--yes'],
+          `${modelToken}\n`,
+        )
         await cli(
           ['credential', 'add', slackCredential, '--kind', 'slack'],
           'xapp-check\nxoxb-check\n',
@@ -389,19 +390,16 @@ const main = async () => {
           'Kurumi',
           '--git-email',
           '29683674+ashigirl96@users.noreply.github.com',
-          '--model-credential',
-          modelCredential,
-          '--github-credential',
-          githubCredential,
           '--slack-credential',
           slackCredential,
         ])
+        await cli(['assignment', 'add', instance, modelConnection, '--cli', '--allow'])
         await cli(['instance', 'set', instance, '--slack-user', 'U1'])
-        modelCredentialId = readJson(join(homeOf(root1), 'credentials.json')).credentials.find(
-          (c: { name: string }) => c.name === modelCredential,
+        keychainItemId = readJson(join(homeOf(root1), 'credentials.json')).credentials.find(
+          (c: { name: string }) => c.name === slackCredential,
         ).id
 
-        const readMs = await keychainReadWithReleaseBun(root1, modelCredentialId)
+        const readMs = await keychainReadWithReleaseBun(root1, keychainItemId)
         note(`the release's copied bun read the keychain item without a prompt in ${readMs} ms`)
 
         await cli(['launch-agent', 'install', instance])
@@ -556,7 +554,7 @@ const main = async () => {
         readdirSync(join(homeOf(root1), 'backups')).length === before.backups + 1,
         'one new backup',
       )
-      const readMs = await keychainReadWithReleaseBun(root1, modelCredentialId)
+      const readMs = await keychainReadWithReleaseBun(root1, keychainItemId)
       note(
         `the new release's copied bun read the old bun's keychain item without a prompt in ${readMs} ms`,
       )

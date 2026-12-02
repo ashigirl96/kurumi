@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ensureCa } from '@kurumi/credential-gateway/ca'
+import { candidateSeed } from '@kurumi/credential-gateway/candidate-seed'
 import { type CredentialGateway, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { type MemoryPorts, memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
@@ -12,7 +13,7 @@ import { agentImageTag, type DockerConfig } from '../sandbox.ts'
 
 const relayPort = 3128
 
-/** ゲートウェイはこの Agent にだけ資格情報を差し込む */
+/** この Agent にだけ、同梱の候補から作った Connection を割り当てる */
 export const realAgent = 'real'
 export const realGit = { name: 'Kurumi', email: '29683674+ashigirl96@users.noreply.github.com' }
 
@@ -41,7 +42,8 @@ export const startRealStack = async (options: {
 
   const pkiDir = options.pkiDir ?? mkdtempSync(join(tmpdir(), 'kurumi-real-pki-'))
   const scope = Scope.makeUnsafe()
-  const memory = memoryPorts()
+  // 同梱の候補から作った Connection と Assignment で、本番と同じ道（`handle`）を通す。
+  const memory = memoryPorts(candidateSeed({ [realAgent]: { model: anthropic, github } }))
   const wrapped = {
     ...memory,
     records: {
@@ -57,7 +59,6 @@ export const startRealStack = async (options: {
     startCredentialGateway({
       port: 0,
       ca,
-      credentials: new Map([[realAgent, { model: anthropic, github }]]),
       ports: wrapped,
       log: (entry) => console.error(`[gateway] ${JSON.stringify(entry)}`),
     }).pipe(Scope.provide(scope)),

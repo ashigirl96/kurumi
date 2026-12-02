@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,6 +16,14 @@ const addSlack = (name: string) =>
   h.run(['credential', 'add', name, '--kind', 'slack'], slackValues)
 const addModel = (name: string) =>
   h.run(['credential', 'add', name, '--kind', 'model'], [tokens.model])
+
+// `agent set` は、モデルと GitHub の Credential を割り当てなくなった。古い割り当ては、DB の行として残る。
+const assignLegacy = (instance: string, purpose: 'model' | 'github', name: string) => {
+  const id = readLedger(h.home).find((r) => r.name === name)!.id
+  const db = new Database(join(h.home, 'instances', instance, 'kurumi.db'))
+  db.run('INSERT INTO agent_credentials VALUES (?, ?, ?)', ['kurumi', purpose, id])
+  db.close()
+}
 
 describe('credential add', () => {
   test('registers all three kinds and never prints a value', async () => {
@@ -221,8 +230,9 @@ describe('credential remove', () => {
   test('refuses a credential an Agent still uses and names every use', async () => {
     await addModel('claude')
     await h.run(['instance', 'create', 'dev'])
-    await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])
-    await h.run(['instance', 'create', 'prod', '--from', 'dev'])
+    assignLegacy('dev', 'model', 'claude')
+    await h.run(['instance', 'create', 'prod'])
+    assignLegacy('prod', 'model', 'claude')
     const r = await h.run(['credential', 'remove', 'claude'])
     expect(r.code).toBe(1)
     expect(r.err).toContain('dev kurumi model')
@@ -235,7 +245,7 @@ describe('credential remove', () => {
     await addModel('claude')
     await addModel('spare')
     await h.run(['instance', 'create', 'dev'])
-    await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])
+    assignLegacy('dev', 'model', 'claude')
     expect((await h.run(['credential', 'remove', 'spare'])).code).toBe(0)
     expect(readLedger(h.home).map((r) => r.name)).toEqual(['claude'])
   })
@@ -243,7 +253,7 @@ describe('credential remove', () => {
   test('refuses a github credential an Agent still uses', async () => {
     await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
     await h.run(['instance', 'create', 'dev'])
-    await h.run(['agent', 'set', 'dev', '--github-credential', 'gh'])
+    assignLegacy('dev', 'github', 'gh')
     const r = await h.run(['credential', 'remove', 'gh'])
     expect(r.code).toBe(1)
     expect(r.err).toContain('dev kurumi github')
@@ -301,21 +311,20 @@ const danglingAssignments = async () => {
 
 describe.skipIf(!lockSupported)('credential remove racing an assignment', () => {
   test('agent set does not assign a credential removed while it waited', async () => {
-    await addModel('claude')
+    await addSlack('slack-app')
     await h.run(['instance', 'create', 'dev'])
     await h.run(['instance', 'create', 'prod'])
     const r = await whileLedgerLocked(
-      ['agent', 'set', 'prod', '--model-credential', 'claude'],
+      ['agent', 'set', 'prod', '--slack-credential', 'slack-app'],
       async () => {},
     )
     expect(await danglingAssignments()).toEqual([])
-    expect(r.err).toContain('no credential named claude')
+    expect(r.err).toContain('no credential named slack-app')
   })
 
-  test('instance create --from does not copy a credential removed while it waited', async () => {
+  test('instance create --from does not copy an instance removed while it waited', async () => {
     await addModel('claude')
     await h.run(['instance', 'create', 'dev'])
-    await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])
     const r = await whileLedgerLocked(['instance', 'create', 'prod', '--from', 'dev'], () =>
       h.run(['instance', 'remove', 'dev']),
     )

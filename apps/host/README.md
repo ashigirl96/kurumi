@@ -49,24 +49,37 @@ Kurumi Home は、作られたときに `home.json` に識別子と所有者を�
 
 ## 2. 資格情報を登録する
 
-Credential（資格情報）は、名前と種類のひと組である。種類は `model`（Claude Code のトークン）、`github`（GitHub の PAT）、`slack`（app-level のトークンと bot のトークンの組）の 3 つ。
+モデルの API と GitHub の Credential は、Connection（接続）に入れる。Slack の app だけは、#113 まで Credential（資格情報）として鍵束に置く。
 
-- 名前・種類・登録日・期限は、Kurumi Home ごとの台帳 `credentials.json` に置く。台帳に値は入らない。
-- 値は macOS のログイン鍵束に、service `kurumi` で置く。鍵束の項目の id は乱数なので、Kurumi Home をまたいでもぶつからない。
-- 開発の Kurumi Home は台帳が別なので、使う Credential をそこにも登録する。
+### モデルの API と GitHub を Connection にする
+
+Kurumi が同梱する候補（`anthropic` と `github`）から Connection を作る。利用者は、見せられた宛先と付け方を確かめるだけでよい。
 
 ```sh
-kurumi credential add claude --kind model --expires 2027-01-31
-kurumi credential add gh --kind github --expires 2027-02-26
-kurumi credential list
+kurumi connection add claude --from anthropic
+kurumi connection add gh --from github
+kurumi assignment add prod claude --agent kurumi --cli --allow
+kurumi assignment add prod gh --agent kurumi --cli --allow
 ```
 
-値は端末では画面に出ない入力で尋ねる。端末でなければ、標準入力の行から読む（Slack は app-level のトークン、bot のトークンの順に 2 行）。値の頭は、model が `sk-ant-oat`、github が `github_pat_`、Slack の app-level が `xapp-`、bot が `xoxb-` でなければ拒む。
-
-- `credential list` は、名前・種類・登録日・更新日・期限・状態を出す。状態は、鍵束に値があれば `ok`、無ければ `missing`。値は出さない。
-- `credential replace <name>` は、値を作り直したときに使う。`credential remove <name>` は、どの Instance にも割り当てていない Credential を消す。
+- 候補の宛先・付け方・CLI の Route・確かめ方を表示し、端末なら `y/N` で確かめる。端末でなければ `--yes` が要る。値は端末では画面に出ない入力、端末でなければ標準入力の行で受ける。値の頭は、`anthropic` が `sk-ant-oat`、`github` が `github_pat_` でなければ拒む。
+- 登録のとき、`github` は提供元（`GET api.github.com/user`）に問い合わせて値を確かめ、答えたアカウントを Connection に残す。拒まれた値は何も書かずに断る。`connection replace` は同じ確かめを通し、別のアカウントの値への置き換えを断る。
+- `anthropic` には提供元に問い合わせる確かめが無い。定額プランのトークンを Claude Code の外から直接モデルの API に送らない決まりがあるためで、頭の確かめだけを行い、アカウントは残さない（置き換えのアカウントの確かめも効かない）。値が通るかは、Agent の最初のターンで分かる。
+- Agent が動くには、`model` の Connection の Assignment が CLI の Route に載って 1 つ要る。無ければ Host は起動せず（終了コード 11）、その Agent の名前を出す。
+- GitHub の Connection を CLI の Route に載せていない Agent の `gh` は、偽の `GH_TOKEN` が GitHub に届いて 401 になる。
 - GitHub の PAT は Kurumi 専用の Fine-grained PAT にする。対象は検証用などの非公開リポジトリだけに絞り、権限は `Contents`（読み書き）、`Pull requests`（読み書き）、`Issues`（読み書き）、`Metadata`（読み取り）だけにする。`Workflows` と `Secrets` は付けない。
-- Slack の Credential は、登録のときに `auth.test`（bot のトークン）と `apps.connections.open`（app-level のトークン）を呼んで確かめ、app の目印（team_id と bot_id）を台帳に書く。返った接続の URL には繋がない。同じ台帳では、同じ app を 2 つの名前で登録できない。
+
+### 古い台帳から写す
+
+`kurumi migrate`（本番は `kurumi update`）は、Instance の DB の古い割り当て（モデルと GitHub）を、同じ id の Assignment に写す。Default Decision は、今の振る舞いを保つために `allow` である。保管に同じ id の Connection が入るまでは、Host は起動時に、`kurumi connection import` を案内して止まる。
+
+```sh
+kurumi connection import
+```
+
+- 古い台帳（`credentials.json`）のモデルと GitHub の Credential を、同じ id・同じ名前の Connection にし、その Assignment に CLI の Route を足す。値は鍵束から読まず、入力で受け直して提供元に確かめる（尋ねる順は台帳の順）。台帳と鍵束には書かない。古い値は消えない。
+- 何度流しても同じ結果になる。作るものが無ければ何も尋ねず `nothing to import` と出す。Assignment の Default Decision は上書きしない。
+- 本番で流すのは利用者である。
 
 ### Connection を操作する
 
@@ -83,7 +96,7 @@ kurumi connection remove inbox
 
 - `connection list` は、名前・サービス・状態・Route・宛先を tab 区切りで出す。値は出さない。保管が無ければ何も出さない。
 - 状態は、`usable`（使える）、`reconnect`（値を入れ直す必要がある）、`stopped`（利用者が止めた）の 3 つ。
-- `connection replace <name>` は、付け方が名指す欄の値を、`credential add` と同じ入力（端末は画面に出ない入力、端末でなければ標準入力の行）で受け、置き換える。空の値は断る。`reconnect` は `usable` に戻り、`stopped` は止めたままになる。付け方の無い Connection は値を持たないので断る。
+- `connection replace <name>` は、付け方が名指す欄の値を、`connection add` と同じ入力（端末は画面に出ない入力、端末でなければ標準入力の行）で受け、置き換える。空の値は断る。`reconnect` は `usable` に戻り、`stopped` は止めたままになる。付け方の無い Connection は値を持たないので断る。
 - `connection stop <name>` は、止めた Connection への要求を、次の要求から `connection-stopped` で断る。`connection resume <name>` で戻す。
 - `connection remove <name>` は、保管の書き込みロックを持ったまま、全部の Instance の DB で Assignment を引き、使われていれば使い道を名指して断る。Instance の DB を 1 つでも開けなければ、消さない。
 - 置き換え・停止・再開は、Host を起こし直さなくても、次の要求から効く。Credential Gateway は Connection を写して持たず、要求ごとに保管から読む。
@@ -143,8 +156,9 @@ kurumi instance create prod
 kurumi agent set prod \
 	--model <モデル名> \
 	--git-name Kurumi --git-email <コミットに使うメールアドレス> \
-	--model-credential claude --github-credential gh \
 	--slack-credential slack-prod
+kurumi assignment add prod claude --cli --allow
+kurumi assignment add prod gh --cli --allow
 kurumi instance set prod --slack-user <Slack の利用者の id>
 kurumi instance show prod
 ```
@@ -156,8 +170,9 @@ kurumi slack create-app --agent work --name "Kurumi Work"
 kurumi credential add slack-work --kind slack
 kurumi agent set prod --agent work \
 	--git-name Kurumi --git-email <コミットに使うメールアドレス> \
-	--model-credential claude-work --github-credential gh-work \
 	--slack-credential slack-work
+kurumi assignment add prod claude --agent work --cli --allow
+kurumi assignment add prod gh --agent work --cli --allow
 ```
 
 - `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent（エージェント）`kurumi` の置き場所を作り、DB にマイグレーションを当てる。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・設定の置き場所（`config/`）を写す。Egress Policy は写さず、写した Agent は絞る。Slack の app の割り当て・Slack の利用者・Workspace（作業場所）・HOME・Session（セッション）は写さない。
@@ -449,11 +464,11 @@ Host は次の順に確かめ、最初に落ちた確認の終了コードで止
 6. `instances/<instance>/host.lock`。ほかのホストが持っていれば 10。取れたら、本番は Release の commit、開発は `worktree` を書く
 7. Instance の DB。マイグレーションの照合と外部キーの検査に落ちれば 11
 8. Instance と、Slack の app を割り当てた Agent の設定と、Agent の設定の置き場所（11）
-9. 台帳。読めない、版がコードより新しい、割り当てた Credential が無い、種類が合わない、のいずれかで 14
+9. 台帳（Slack の app の分）。読めない、版がコードより新しい、割り当てた Credential が無い、種類が合わない、のいずれかで 14
 10. Slack の app ごとに `~/.local/share/kurumi/locks/slack-<team_id>-<bot_id>.lock`。Slack の app が別の Instance に使われていれば 15
-11. 鍵束から、Agent ごとに 3 つの値（model、github、slack）を並列に読む。それぞれ 5 秒で打ち切る（14）
-12. Docker（12）、イメージ（13）、私設 CA（16）
-13. ゲートウェイ、中継（17）
+11. 鍵束から、Agent ごとに Slack の値を読む。5 秒で打ち切る（14）。モデルと GitHub の値は起動で読まず、要求ごとに保管から読む
+12. 私設 CA（16）、Instance の DB と保管を開く。動かす Agent ごとに、Assignment が指す Connection が保管にあること（無い id が古い台帳にあれば `kurumi connection import` を案内する、14）と、モデルの Connection の Assignment がちょうど 1 つ CLI の Route に載っていること（無ければ Agent の名前を出す、11）
+13. Docker（12）、イメージ（13）、ゲートウェイ、中継（17）
 14. app ごとに `auth.test` で bot の user id を取る。取れなければ 14
 15. Runtime（掃除と復旧を含む）、app ごとの Slack の受信
 
@@ -467,7 +482,7 @@ CLI のコマンドは、Kurumi Home への触り方で 3 つに分かれる。
 
 | 種類 | コマンド | 更新との関係 |
 | --- | --- | --- |
-| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`discard-credentials`、`credential add`・`replace`・`remove`、`instance create`・`set`・`remove`、`agent set`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
+| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`import`・`discard-credentials`、`credential add`・`replace`・`remove`、`instance create`・`set`・`remove`、`agent set`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
 | 読むだけ | `connection list`、`credential list`、`instance list`、`instance show` | ロックを取らず、いつでも動く |
 | Kurumi Home を開かない | `update`、`image prepare`、`slack create-app`、`completion zsh` | 関係しない |
 
@@ -534,7 +549,7 @@ Workspace と HOME は Agent ごとに 1 つで、その Agent のすべての�
 
 試験は偽の Slack と偽の鍵束で動くので、次は本番の環境でしか確かめられない。`kurumi-sandbox` のような検証用の非公開リポジトリを使う。
 
-1. 資格情報の登録と一覧。`credential add` で 3 種類を登録し、`credential list` が `ok` を出すこと。鍵束アクセスの許可の画面が出たら許可する。
+1. 資格情報の登録と一覧。`connection add --from` でモデルと GitHub を登録し、`credential add` で Slack の app を登録して `credential list` が `ok` を出すこと。鍵束アクセスの許可の画面が出たら許可する。
 2. 本番の Instance の 1 往復。LaunchAgent で動く `prod` に Slack の DM で文を送り、返事が届くこと。`host.log` に `startup check failed` が出ていないこと。
 3. 開発の Instance を並べて起動する。worktree の Kurumi Home に別の Slack の app を登録し、`dev` を作って割り当て、`prod` を動かしたまま前面で起動する。`dev` の app に DM を送って、`dev` だけが返事をし、`prod` のターンが消えないこと。
 4. 同じ Slack の app を 2 つの Instance に割り当てる。`prod` の app を worktree の Kurumi Home にも登録して `dev` の Agent に割り当て、起動する。`dev` が終了コード 15 で止まり、`prod` が受信を続けること。
