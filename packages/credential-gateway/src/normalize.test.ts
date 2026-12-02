@@ -13,6 +13,7 @@ describe('normalizeTarget', () => {
       { path: '/repos/o/r/git/refs/heads/feat%2Bx', query: '' },
     ],
     ['/a/b.c/..d/.e', { path: '/a/b.c/..d/.e', query: '' }],
+    ['/a?q=%E3%81%82&n=%F0%9F%99%82', { path: '/a', query: '?q=%E3%81%82&n=%F0%9F%99%82' }],
     ['/a?next=/b/../c', { path: '/a', query: '?next=/b/../c' }],
     ['/a?method=GET&_methods=1', { path: '/a', query: '?method=GET&_methods=1' }],
   ]
@@ -60,6 +61,11 @@ describe('normalizeTarget', () => {
     '/a?x=1;_method=DELETE',
     '/a?x=1;.method=DELETE',
     '/a?_method[]=DELETE',
+    '/a?_method%00=DELETE',
+    '/a?x=%00',
+    '/a?x=a%0Ab',
+    '/a?%zz=1',
+    '/a?%5Fmethod%00x=DELETE',
   ]
   for (const raw of refused)
     test(`断る: ${JSON.stringify(raw)}`, () =>

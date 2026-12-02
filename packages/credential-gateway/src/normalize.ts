@@ -27,7 +27,8 @@ export const normalizeTarget = (
     if (s === '' && i < segments.length - 1) return malformed('path に空の区切り（//）は書けない。')
     if (s === '.' || s === '..') return malformed('path に . と .. の区切りは書けない。')
   }
-  if (overridesMethodByQuery(query)) return malformed('method を上書きするクエリは、通さない。')
+  const problem = queryProblem(query)
+  if (problem !== undefined) return malformed(problem)
   return { path, query }
 }
 
@@ -47,25 +48,32 @@ const overrides = [
 // クエリで method を読み替えるフレームワークの名前（Rails、Laravel など）。`method` は正当な引数に使われるので入れない。
 const methodQueryNames = ['_method', 'x_http_method_override']
 
-const decodeName = (name: string) => {
+const decode = (s: string) => {
   try {
-    return decodeURIComponent(name.replaceAll('+', ' '))
+    return decodeURIComponent(s.replaceAll('+', ' '))
   } catch {
-    return name
+    return undefined
   }
 }
 
-// PHP などは名前の `.`・空白・`[` を `_` に読み替える。`-` と `_` も同じ字とみなし、`&` に加えて `;` でも分けて探す。
-const overridesMethodByQuery = (query: string) =>
-  query
-    .slice(1)
-    .split(/[&;]/)
-    .some((pair) => {
-      const name = decodeName(pair.split('=')[0]!)
-        .toLowerCase()
-        .replaceAll(/[.\s[-]/g, '_')
-      return methodQueryNames.some((n) => name === n || name.startsWith(`${n}_`))
-    })
+const hasControl = (s: string) =>
+  Array.prototype.some.call(s, (c: string) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)
+
+// PHP などは名前の `.`・空白・`[` を `_` に読み替え、`;` を区切りに読み、NUL で名前を切る上流がある。
+// 一覧を足し続けないよう、`&` と `;` で分け、名前の字を同じとみなし、復号できない名前と制御文字を断る。
+const queryProblem = (query: string): string | undefined => {
+  for (const pair of query.slice(1).split(/[&;]/)) {
+    const [rawName = '', ...rest] = pair.split('=')
+    const name = decode(rawName)
+    if (name === undefined) return 'クエリの名前の % を復号できない。'
+    const value = decode(rest.join('=')) ?? ''
+    if (hasControl(name) || hasControl(value)) return 'クエリに制御文字は書けない。'
+    const folded = name.toLowerCase().replaceAll(/[.\s[-]/g, '_')
+    if (methodQueryNames.some((n) => folded === n || folded.startsWith(`${n}_`)))
+      return 'method を上書きするクエリは、通さない。'
+  }
+  return undefined
+}
 
 /** 判断した method・path と、上流が実行するものが食い違いうるヘッダー */
 export const methodOverride = (headers: IncomingHttpHeaders): Refusal | undefined => {
