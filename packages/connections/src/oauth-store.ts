@@ -239,6 +239,7 @@ export const addOAuthConnection = (
 export const reconnectOAuth = (
   name: string,
   tokens: Tokens,
+  scope?: string,
 ): S<Connection, NoSuchConnection | NotOAuth> =>
   Effect.gen(function* () {
     const { db, key } = yield* ConnectionStore
@@ -260,6 +261,7 @@ export const reconnectOAuth = (
           oauthExpiresAt: tokens.expiresAt,
           oauthLeaseId: null,
           oauthLeaseUntil: null,
+          ...(scope === undefined ? {} : { oauthScope: scope }),
           state: sql`CASE WHEN ${connections.state} = 'stopped' THEN 'stopped' ELSE 'usable' END`,
           updatedAt: new Date(),
         })

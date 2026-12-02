@@ -1,4 +1,9 @@
-import { compareDestinations, setConnectorRoute } from '@kurumi/connections/connector-route'
+import {
+  compareDestinations,
+  missingScopes,
+  oauthMismatch,
+  setConnectorRoute,
+} from '@kurumi/connections/connector-route'
 import { toRoute } from '@kurumi/connections/declaration'
 import type { ConnectorRef } from '@kurumi/connections/model'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
@@ -60,6 +65,14 @@ export const connectorHandlers = {
         : 'no credential'
       deps.out(`destination ${d.host}:${d.port}\t${status}\t${attach}`)
     }
+    if (candidate.oauthScopes) deps.out(`scope ${candidate.oauthScopes.join(' ')}`)
+    const mismatch = oauthMismatch(connection, candidate)
+    if (mismatch) throw new UserError(mismatch)
+    const missing = missingScopes(connection, candidate)
+    if (missing.length > 0)
+      deps.out(
+        `missing scope ${missing.join(' ')}\tan action that needs it may be refused by the provider; add it with: kurumi connection reconnect ${name} --scope <scope>`,
+      )
     if (compared.some((c) => c.status === 'conflict'))
       throw new UserError(
         `connection ${name} already uses a destination of ${connectorId} with a different way of attaching its credential; use a new connection`,
