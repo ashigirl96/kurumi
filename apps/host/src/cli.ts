@@ -1,6 +1,11 @@
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
+import {
+  connectorContainerDir,
+  connectorImageTag,
+  dockerConnectorSandbox,
+} from '@kurumi/agent-runtime/connector-sandbox'
 import { addControlRequest } from '@kurumi/agent-runtime/control-store'
 import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
@@ -22,6 +27,7 @@ import { completeIn } from './complete.ts'
 import { zshScript } from './completion.ts'
 import { connectionHandlers } from './connection-commands.ts'
 import { connectionNames, migrateStore } from './connection-store.ts'
+import { connectorHandlers } from './connector-commands.ts'
 import { bunKeychain } from './credentials/keychain.ts'
 import { type CredentialKind, locked, readLedger } from './credentials/ledger.ts'
 import {
@@ -182,6 +188,7 @@ const findConversation = async (
 
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...connectionHandlers,
+  ...connectorHandlers,
   ...assignmentHandlers,
   ...ruleHandlers,
   ...egressHandlers,
@@ -423,6 +430,11 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       rebuild: options.rebuild === 'true',
     })
     deps.out(`${agentImageTag(join(agentContainerDir, 'Dockerfile'))}\t${id}`)
+    const connectorId = await prepareImage(deps.system, connectorContainerDir, {
+      rebuild: options.rebuild === 'true',
+      tag: connectorImageTag(),
+    })
+    deps.out(`${connectorImageTag()}\t${connectorId}`)
   },
 }
 
@@ -530,6 +542,12 @@ if (import.meta.main) {
         if ((await Bun.spawn(['open', url]).exited) !== 0)
           throw new Error('could not open the browser')
       },
+      declareConnector: (connector, image) =>
+        dockerConnectorSandbox({
+          image,
+          label: 'kurumi.connector-declare',
+          user: `${process.getuid!()}:${process.getgid!()}`,
+        }).declare(connector),
     }),
   )
 }

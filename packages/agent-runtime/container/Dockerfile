@@ -78,3 +78,28 @@ fi
 head -c "$limit" "$index" | sed '$d'
 echo "（目次は ${size} バイトで、上限の ${limit} バイトを超えたので、ここで切った。目次を短くする。）"
 SCRIPT
+# Agent が Connector の Action を呼ぶ入口。依存の無い 1 ファイルで、import すれば関数、bun で走らせれば CLI になる
+COPY --chmod=755 <<'JS' /opt/kurumi/actions.mjs
+#!/usr/bin/env bun
+const entrance = 'http://kurumi.invalid/v1'
+const post = async (op, body) => {
+  const response = await fetch(`${entrance}/${op}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return response.json()
+}
+export const call = (connection, action, input = {}) => post('call', { connection, action, input })
+if (import.meta.main) {
+  const [op, connection, action, input] = process.argv.slice(2)
+  if (op !== 'call' || !connection || !action) {
+    console.error('usage: kurumi-action call <connection> <action> [<input JSON>]')
+    process.exit(2)
+  }
+  const out = await call(connection, action, input ? JSON.parse(input) : {})
+  console.log(JSON.stringify(out))
+  process.exit(out.ok ? 0 : 1)
+}
+JS
+RUN ln -s /opt/kurumi/actions.mjs /usr/local/bin/kurumi-action

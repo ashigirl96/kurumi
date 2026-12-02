@@ -20,8 +20,34 @@ export type Attachment =
 /** 利用者が確かめた、Credential を送ってよい宛先。付け方は宛先ごとに持つ */
 export type Destination = HostPort & { readonly attach: Attachment | null }
 
+export const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
+export type Method = (typeof methods)[number]
+export const isMethod = (m: string): m is Method => (methods as readonly string[]).includes(m)
+
+/** 同梱の Connector は名前だけ。外から足した Connector は、固定した木の digest も持つ */
+export type ConnectorRef =
+  | { readonly name: string; readonly origin: 'shipped' }
+  | { readonly name: string; readonly origin: 'added'; readonly digest: string }
+
+/** Connector が使う宛先の別名の、利用者が確かめた写し。basePath は '/' で始まり '/' で終わる */
+export type ConnectorTarget = HostPort & {
+  readonly basePath: string
+  readonly methods: readonly Method[]
+  readonly headers: readonly string[]
+}
+
+export type ConnectorRoute = {
+  readonly connector: ConnectorRef
+  /** 確かめた宣言の sha256 */
+  readonly declaration: string
+  readonly targets: Readonly<Record<string, ConnectorTarget>>
+}
+
 /** Route ごとに確かめた宛先。どれも `destinations` の部分集合 */
-export type Routes = { readonly cli?: { readonly destinations: readonly HostPort[] } }
+export type Routes = {
+  readonly cli?: { readonly destinations: readonly HostPort[] }
+  readonly connector?: ConnectorRoute
+}
 
 export type ConnectionState = (typeof connectionStates)[number]
 

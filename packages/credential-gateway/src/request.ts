@@ -1,8 +1,16 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Readable } from 'node:stream'
 
-import type { Connection, ConnectionState, Credential, HostPort } from '@kurumi/connections/model'
+import type {
+  Connection,
+  ConnectionState,
+  ConnectorRef,
+  Credential,
+  HostPort,
+} from '@kurumi/connections/model'
 import type { ConnectionUnavailable } from '@kurumi/connections/store'
 import type { Decision, RequestShape, Verdict } from '@kurumi/instance/judge'
+import type { Scope } from 'effect'
 import { Data, type Effect } from 'effect'
 
 export type Route = 'cli' | 'connector' | 'mcp'
@@ -49,7 +57,11 @@ export type Submission = {
   readonly at?: HostPort
   /** 入口の仕事はこれだけ。確かめた写し（Connection）に照らして、受け取った要求を 1 つの形にする */
   readonly parse: (connection: Connection) => JudgedRequest | Refusal
+  /** 確かめていない札。記録にだけ使い、判断には使わない（Connector の Route） */
+  readonly labels?: Labels
 }
+
+export type Labels = { readonly connector: string; readonly action: string }
 
 export type Outcome =
   | { readonly kind: 'sent'; readonly response: Response }
@@ -80,6 +92,7 @@ export type RequestEntry = {
   readonly decision: Decision | null
   /** 決め手。Rule なら '12: allow GET /repos/*', Default Decision なら 'default' */
   readonly rule: string | null
+  readonly labels?: Labels
 }
 
 export type RequestResult = {
@@ -114,3 +127,51 @@ export type GatewayPorts = {
 
 export const refusalOfState = (state: Exclude<ConnectionState, 'usable'>): RefusalKind =>
   state === 'stopped' ? 'connection-stopped' : 'connection-reconnect'
+
+/** Connector Sandbox に返す、1 つの要求の結果。`unknown` は送り始めた後で結果を得られなかったとき（送り直さない） */
+export type Reply =
+  | {
+      readonly kind: 'response'
+      readonly status: number
+      readonly headers: readonly (readonly [string, string])[]
+      readonly body64: string
+    }
+  | { readonly kind: 'refused'; readonly refusal: Refusal }
+  | { readonly kind: 'unknown' }
+
+export type CallSpec = {
+  readonly connectionId: string
+  readonly connector: ConnectorRef
+  readonly action: string
+}
+
+/** Host が見た事実。Connector の申告ではない */
+export type Seen = {
+  readonly sent: number
+  readonly refused: readonly Refusal[]
+  readonly unknown: number
+}
+
+/** `submit` の失敗は無い（断るのも結果の 1 つ）。`close` の後の `submit` は `malformed` で断る */
+export type Call = {
+  readonly id: string
+  readonly submit: (raw: unknown) => Effect.Effect<Reply>
+  readonly seen: Effect.Effect<Seen>
+  readonly close: Effect.Effect<void>
+}
+
+/** 入口の処理の中でだけ手に入る。Credential の付与を頼めるのは、開いた呼び出しが生きている間だけ */
+export type EntranceContext = {
+  readonly turn: TurnRef
+  /** Turn の終わり（`revoke`）で閉じる */
+  readonly scope: Scope.Scope
+  /** Turn の取り消しで中断する */
+  readonly signal: AbortSignal
+  readonly openCall: (spec: CallSpec) => Effect.Effect<Call, Refusal>
+}
+
+export type EntranceHandler = (
+  ctx: EntranceContext,
+  req: IncomingMessage,
+  res: ServerResponse,
+) => Promise<void>

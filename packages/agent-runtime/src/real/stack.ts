@@ -4,7 +4,8 @@ import { join } from 'node:path'
 
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type CredentialGateway, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import { type MemoryPorts, memoryPorts } from '@kurumi/credential-gateway/testing'
+import type { EntranceHandler } from '@kurumi/credential-gateway/request'
+import { type MemoryPorts, type MemorySeed, memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
 
 import { startRelay, stopRelay } from '../relay.ts'
@@ -30,6 +31,12 @@ export const startRealStack = async (options: {
   readonly relayName: string
   readonly pkiDir?: string
   readonly modelOptional?: true
+  /** Connector の Route の確認が足す。入口、偽の上流、Connection の seed */
+  readonly connector?: {
+    readonly entrance: EntranceHandler
+    readonly upstreams: Readonly<Record<string, string>>
+    readonly seed: MemorySeed
+  }
 }): Promise<RealStack> => {
   const anthropic =
     process.env['CLAUDE_REAL_TOKEN'] ??
@@ -41,7 +48,7 @@ export const startRealStack = async (options: {
 
   const pkiDir = options.pkiDir ?? mkdtempSync(join(tmpdir(), 'kurumi-real-pki-'))
   const scope = Scope.makeUnsafe()
-  const memory = memoryPorts()
+  const memory = memoryPorts(options.connector?.seed)
   const wrapped = {
     ...memory,
     records: {
@@ -59,6 +66,10 @@ export const startRealStack = async (options: {
       ca,
       credentials: new Map([[realAgent, { model: anthropic, github }]]),
       ports: wrapped,
+      ...(options.connector && {
+        entrance: options.connector.entrance,
+        upstreams: options.connector.upstreams,
+      }),
       log: (entry) => console.error(`[gateway] ${JSON.stringify(entry)}`),
     }).pipe(Scope.provide(scope)),
   )

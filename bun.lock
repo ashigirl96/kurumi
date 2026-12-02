@@ -34,6 +34,7 @@
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "catalog:",
         "@effect/sql-sqlite-bun": "catalog:",
+        "@kurumi/connections": "workspace:*",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
         "zod": "catalog:",
@@ -48,6 +49,7 @@
       "dependencies": {
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
+        "zod": "catalog:",
       },
       "devDependencies": {
         "drizzle-kit": "catalog:",

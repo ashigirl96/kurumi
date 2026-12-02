@@ -13,6 +13,7 @@ import {
   type RefusalKind,
   type RequestEntry,
   type RequestResult,
+  type Route,
   type Submission,
   refusalOfState,
 } from './request.ts'
@@ -26,10 +27,12 @@ const refusedOutcome = (r: Refusal): Outcome => ({ kind: 'refused', refusal: r }
 
 const isRefusal = (x: JudgedRequest | Refusal): x is Refusal => 'kind' in x
 
-const approvalRequired = (connection: Connection) =>
+const approvalRequired = (connection: Connection, route: Route) =>
   refusal(
     'approval-required',
-    `この要求は承認が要るが、CLI の Route では承認を尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`,
+    route === 'cli'
+      ? `この要求は承認が要るが、CLI の Route では承認を尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`
+      : `この要求は承認が要るが、この Route ではまだ承認を尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`,
   )
 
 const ruleLabel = (verdict: Extract<Verdict, { kind: 'decided' }>) =>
@@ -80,7 +83,76 @@ type Cleared = {
   readonly refusal?: undefined
 }
 
-type Stage = Refused | Cleared
+export type Stage = Refused | Cleared
+
+/**
+ * 段 1〜4。記録を書かず、送らない。尋ねるだけの入口（#115）と `handle` が同じ判断を通る。
+ * 段ごとに、断るならその理由で止まる。
+ */
+export const preview =
+  (deps: { readonly ports: GatewayPorts }) =>
+  (submission: Submission): Effect.Effect<Stage> => {
+    const { ports } = deps
+    const { turn, route, connectionId } = submission
+    return Effect.gen(function* () {
+      const connection = yield* ports.connections.get(connectionId)
+      if (connection === undefined)
+        return { refusal: refusal('connection-missing', 'この Connection は無い。') }
+      if (connection.state !== 'usable')
+        return {
+          connection,
+          refusal: refusal(
+            refusalOfState(connection.state),
+            connection.state === 'stopped'
+              ? `Connection ${connection.name} は利用者が止めている。`
+              : `Connection ${connection.name} は再接続が要る。利用者が \`kurumi connection replace ${connection.name}\` で値を入れ直す。`,
+          ),
+        }
+      const judged = submission.parse(connection)
+      if (isRefusal(judged)) return { connection, refusal: judged }
+      const { destination } = judged
+      const routed =
+        (route === 'cli'
+          ? connection.routes.cli?.destinations
+          : route === 'connector'
+            ? Object.values(connection.routes.connector?.targets ?? {})
+            : undefined) ?? []
+      if (!routed.some((d) => d.host === destination.host && d.port === destination.port))
+        return {
+          connection,
+          judged,
+          refusal: refusal(
+            'destination',
+            `Connection ${connection.name} は ${destination.host}:${destination.port} をこの Route で確かめていない。`,
+          ),
+        }
+      const verdict = yield* ports.assignments.judge(turn.agent, connectionId, {
+        host: destination.host,
+        port: destination.port,
+        method: judged.method,
+        path: judged.path,
+        ...(judged.mcp && { mcp: judged.mcp }),
+      })
+      if (verdict.kind === 'unassigned')
+        return {
+          connection,
+          judged,
+          verdict,
+          refusal: refusal(
+            'unassigned',
+            `この Agent に Connection ${connection.name} は割り当てられていない。利用者が \`kurumi assignment add <instance> ${connection.name} --agent ${turn.agent}${route === 'cli' ? ' --cli' : ''}\` で割り当てる。`,
+          ),
+        }
+      if (verdict.decision === 'deny')
+        return {
+          connection,
+          judged,
+          verdict,
+          refusal: refusal('denied', `この要求は拒否されている（Connection ${connection.name}）。`),
+        }
+      return { connection, judged, verdict }
+    }).pipe(Effect.catch(() => Effect.succeed({ refusal: internal })))
+  }
 
 /**
  * 3 つの Route が通る 1 本の道。失敗しない（断るのも結果の 1 つ）。
@@ -105,65 +177,13 @@ export const handle =
       queryNames: judged ? queryNames(judged.query) : null,
       decision: verdict?.kind === 'decided' ? verdict.decision : null,
       rule: verdict?.kind === 'decided' ? ruleLabel(verdict) : null,
+      ...(submission.labels && { labels: submission.labels }),
     })
 
     const close = (id: number, result: RequestResult) =>
       ports.records.close(id, result).pipe(Effect.ignore)
 
-    // 1〜4。段ごとに、断るならその理由で止まる
-    const check: Effect.Effect<Stage> = Effect.gen(function* () {
-      const connection = yield* ports.connections.get(connectionId)
-      if (connection === undefined)
-        return { refusal: refusal('connection-missing', 'この Connection は無い。') }
-      if (connection.state !== 'usable')
-        return {
-          connection,
-          refusal: refusal(
-            refusalOfState(connection.state),
-            connection.state === 'stopped'
-              ? `Connection ${connection.name} は利用者が止めている。`
-              : `Connection ${connection.name} は再接続が要る。利用者が \`kurumi connection replace ${connection.name}\` で値を入れ直す。`,
-          ),
-        }
-      const judged = submission.parse(connection)
-      if (isRefusal(judged)) return { connection, refusal: judged }
-      const { destination } = judged
-      const routed = (route === 'cli' ? connection.routes.cli?.destinations : undefined) ?? []
-      if (!routed.some((d) => d.host === destination.host && d.port === destination.port))
-        return {
-          connection,
-          judged,
-          refusal: refusal(
-            'destination',
-            `Connection ${connection.name} は ${destination.host}:${destination.port} をこの Route で確かめていない。`,
-          ),
-        }
-      const verdict = yield* ports.assignments.judge(turn.agent, connectionId, {
-        host: destination.host,
-        port: destination.port,
-        method: judged.method,
-        path: judged.path,
-        ...(judged.mcp && { mcp: judged.mcp }),
-      })
-      if (verdict.kind === 'unassigned')
-        return {
-          connection,
-          judged,
-          verdict,
-          refusal: refusal(
-            'unassigned',
-            `この Agent に Connection ${connection.name} は割り当てられていない。利用者が \`kurumi assignment add <instance> ${connection.name} --agent ${turn.agent} --cli\` で割り当てる。`,
-          ),
-        }
-      if (verdict.decision === 'deny')
-        return {
-          connection,
-          judged,
-          verdict,
-          refusal: refusal('denied', `この要求は拒否されている（Connection ${connection.name}）。`),
-        }
-      return { connection, judged, verdict }
-    }).pipe(Effect.catch(() => Effect.succeed({ refusal: internal })))
+    const check = preview({ ports })(submission)
 
     return Effect.gen(function* () {
       const stage = yield* check
@@ -177,7 +197,7 @@ export const handle =
       const { connection, judged, verdict } = stage
       const { destination } = judged
       // 承認の口が無いので、尋ねる決定は、どの Route でも断る
-      if (verdict.decision === 'ask') return yield* settle(approvalRequired(connection))
+      if (verdict.decision === 'ask') return yield* settle(approvalRequired(connection, route))
 
       const attachment =
         connection.destinations.find(

@@ -9,12 +9,16 @@ import { BlockList, connect, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { pipeline, Readable } from 'node:stream'
 
-import { Data, Effect, type Scope } from 'effect'
+import { Data, Effect, Exit, Scope } from 'effect'
 
 import { type Ca, mitmHosts } from './ca.ts'
+import { makeCall } from './connector-route.ts'
 import { methodOverride, normalizeTarget } from './normalize.ts'
 import { handle, queryNames } from './pipeline.ts'
 import type {
+  Call,
+  EntranceContext,
+  EntranceHandler,
   GatewayPorts,
   JudgedRequest,
   Outcome,
@@ -23,6 +27,7 @@ import type {
   RequestEntry,
   RequestResult,
   Route,
+  TurnRef,
 } from './request.ts'
 import { type HostPort, makeSend, type UpstreamOverrides } from './send.ts'
 import { makeTerminators } from './terminators.ts'
@@ -52,8 +57,14 @@ export type GatewayOptions = UpstreamOverrides & {
   ca: Ca
   credentials: ReadonlyMap<string, AgentCredentials>
   ports: GatewayPorts
+  /** 予約名 `kurumi.invalid` への平文の要求を、外へ出さずに受ける。無ければ受けない */
+  entrance?: EntranceHandler
+  /** Connector の 1 つの要求の、送信から応答を読み切るまでの上限。既定は 60 秒 */
+  callTimeoutMs?: number
   log: (entry: GatewayLog) => void
 }
+
+export const entranceHost = 'kurumi.invalid'
 
 type Turn = {
   readonly id: number
@@ -62,6 +73,9 @@ type Turn = {
   readonly credentials: AgentCredentials
   readonly sockets: Set<Socket>
   readonly aborts: Set<AbortController>
+  readonly calls: Set<Call>
+  /** `revoke` がトークンを消した後で閉じる。Connector Sandbox はこれに結ぶ */
+  readonly scope: Scope.Closeable
   revoked: boolean
 }
 
@@ -224,15 +238,18 @@ const listen = (server: ReturnType<typeof createServer>, port: number) =>
 const open = async (o: GatewayOptions) => {
   const tokens = new Map<string, Turn>()
 
-  const revokeTurn = (token: string) => {
+  const revokeTurn = (token: string): Effect.Effect<void> => {
     const turn = tokens.get(token)
-    if (!turn) return
+    if (!turn) return Effect.void
     tokens.delete(token)
     turn.revoked = true
     const sockets = turn.sockets.size
     for (const a of turn.aborts) a.abort()
     for (const s of turn.sockets) s.destroy()
     o.log({ kind: 'revoke', turnId: turn.id, sockets })
+    return Effect.forEach([...turn.calls], (c) => c.close, { discard: true }).pipe(
+      Effect.andThen(Scope.close(turn.scope, Exit.void)),
+    )
   }
 
   const track = (turn: Turn, s: Socket) => {
@@ -256,6 +273,52 @@ const open = async (o: GatewayOptions) => {
 
   const send = makeSend({ ...o, resolve: (to) => resolveDest(o, to) })
   const { ports } = o
+
+  const runEntrance = async (turn: Turn, req: IncomingMessage, res: ServerResponse) => {
+    const abort = new AbortController()
+    turn.aborts.add(abort)
+    const ref: TurnRef = { token: turn.token, turnId: turn.id, agent: turn.agent }
+    const context: EntranceContext = {
+      turn: ref,
+      scope: turn.scope,
+      signal: abort.signal,
+      openCall: (spec) =>
+        ports.connections.get(spec.connectionId).pipe(
+          Effect.catch(() => Effect.succeed('failed' as const)),
+          Effect.flatMap((connection) => {
+            if (turn.revoked || connection === 'failed')
+              return Effect.fail<Refusal>({
+                kind: 'internal',
+                message: 'Kurumi の内部の失敗で、呼び出しを始められなかった。',
+              })
+            if (connection === undefined)
+              return Effect.fail<Refusal>({
+                kind: 'connection-missing',
+                message: 'この Connection は無い。',
+              })
+            const call = makeCall({
+              handle: handle({ ports, send }),
+              turn: ref,
+              spec,
+              timeoutMs: o.callTimeoutMs,
+            })
+            turn.calls.add(call)
+            return Effect.succeed<Call>({
+              ...call,
+              close: call.close.pipe(Effect.ensuring(Effect.sync(() => turn.calls.delete(call)))),
+            })
+          }),
+        ),
+    }
+    try {
+      await o.entrance!(context, req, res)
+    } catch {
+      if (res.headersSent) res.destroy()
+      else res.writeHead(500, { connection: 'close' }).end()
+    } finally {
+      turn.aborts.delete(abort)
+    }
+  }
 
   const entryFor = (
     turn: Turn,
@@ -457,6 +520,10 @@ const open = async (o: GatewayOptions) => {
     }
     track(turn, req.socket)
     const to = { host: url.hostname, port }
+    if (o.entrance && to.host === entranceHost && to.port === 80) {
+      await runEntrance(turn, req, res)
+      return
+    }
     const decision = await Effect.runPromise(ports.assignments.egress(turn.agent, to)).catch(
       () => undefined,
     )
@@ -655,7 +722,7 @@ const open = async (o: GatewayOptions) => {
   const port = await listen(server, o.port)
 
   const stop = () => {
-    for (const token of tokens.keys()) revokeTurn(token)
+    for (const token of tokens.keys()) Effect.runFork(revokeTurn(token))
     server.close()
     server.closeAllConnections()
     terminators.stop()
@@ -664,8 +731,8 @@ const open = async (o: GatewayOptions) => {
   const gateway: CredentialGateway = {
     port,
     register: ({ token, turnId, agent }) =>
-      Effect.sync(() => {
-        revokeTurn(token)
+      Effect.suspend(() => {
+        const closing = revokeTurn(token)
         tokens.set(token, {
           id: turnId,
           token,
@@ -673,10 +740,13 @@ const open = async (o: GatewayOptions) => {
           credentials: o.credentials.get(agent) ?? {},
           sockets: new Set(),
           aborts: new Set(),
+          calls: new Set(),
+          scope: Scope.makeUnsafe(),
           revoked: false,
         })
+        return closing
       }),
-    revoke: (token) => Effect.sync(() => revokeTurn(token)),
+    revoke: (token) => Effect.suspend(() => revokeTurn(token)),
   }
   return { gateway, stop }
 }

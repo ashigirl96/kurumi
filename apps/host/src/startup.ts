@@ -13,7 +13,7 @@ import { dbLayer } from './db.ts'
 import { failure } from './exit-codes.ts'
 import { type Origin, type Places, openHome } from './home.ts'
 import { lockAndRecordRelease } from './host-lock.ts'
-import { hostImage } from './image.ts'
+import { connectorHostImage, hostImage } from './image.ts'
 import { lockSupported, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
 import { agentDir, instanceDbPath, instanceDir, slackLockPath } from './paths.ts'
@@ -168,6 +168,10 @@ export const startupHead = ({
       try: () => hostImage(origin, home),
       catch: (e) => failure('image', e),
     })
+    const connectorImage = yield* Effect.try({
+      try: () => connectorHostImage(origin, home),
+      catch: (e) => failure('image', e),
+    })
 
     const rows = yield* readRows(instanceDbPath(home, instance)).pipe(
       Effect.mapError((e) => failure('config', e)),
@@ -231,5 +235,6 @@ export const startupHead = ({
       dir,
       home: kurumiHome,
       image,
+      connectorImage,
     }
   })
