@@ -21,7 +21,9 @@ export const normalizeTarget = (
   if (path.includes('\\')) return malformed('path に \\ は書けない。')
   if (/%(?![0-9a-f]{2})/i.test(path)) return malformed('path に壊れた % がある。')
   if (forbiddenEscape.test(path))
-    return malformed('path に、区切りや . と ; を符号化した書き方（%2f %5c %2e %00 %3b）は書けない。')
+    return malformed(
+      'path に、区切りや . と ; を符号化した書き方（%2f %5c %2e %00 %3b）は書けない。',
+    )
   const segments = path === '/' ? [] : path.slice(1).split('/')
   for (const [i, s] of segments.entries()) {
     if (s === '' && i < segments.length - 1) return malformed('path に空の区切り（//）は書けない。')
