@@ -34,6 +34,8 @@ export const proposeFrom = (
   assignment: { readonly defaultDecision: RuleRow['decision']; readonly rules: readonly RuleRow[] },
   shape: RequestShape,
 ): Proposal => {
+  // 道具の名前を持たない Rule は、そのサーバーの全部の道具を許してしまう。MCP の候補は、Rule の材料を足すまで出さない
+  if (shape.mcp) return { kind: 'blocked', rule: decide(assignment, shape).rule }
   const host = hostOf(shape)
   const seen = new Set<string>()
   const candidates = narrowToWide(shape)
@@ -46,6 +48,8 @@ export const proposeFrom = (
         id: Number.MAX_SAFE_INTEGER,
         agent: '',
         connectionId: '',
+        rpcMethod: null,
+        tool: null,
         ...c,
         decision: 'allow',
         source: 'approval',
