@@ -107,6 +107,20 @@ describe('decide', () => {
     ).toBe('allow')
   })
 
+  test('拒否の Rule 自身の path に大文字や ; があっても、同じ畳み方で当たる', () => {
+    for (const path of ['/Repos/Secret', '/repos/secret;v=1/x'])
+      expect(
+        against('allow', [rule(1, 'deny', { path })], { ...shape, path: '/repos/secret/x' })
+          .decision,
+      ).toBe(path === '/Repos/Secret' ? 'allow' : 'deny')
+    expect(
+      against('allow', [rule(1, 'deny', { path: '/Repos/Secret' })], {
+        ...shape,
+        path: '/repos/secret',
+      }).decision,
+    ).toBe('deny')
+  })
+
   test('% の違いで拒否の Rule を抜けられない', () =>
     expect(
       against('allow', [rule(1, 'deny', { path: '/x/secret' })], { ...shape, path: '/x/%73ecret' })

@@ -27,10 +27,7 @@ export const normalizeTarget = (
     if (s === '' && i < segments.length - 1) return malformed('path に空の区切り（//）は書けない。')
     if (s === '.' || s === '..') return malformed('path に . と .. の区切りは書けない。')
   }
-  const named = [...new URLSearchParams(query).keys()].find((k) =>
-    methodQueryNames.includes(k.toLowerCase()),
-  )
-  if (named !== undefined) return malformed(`method を上書きするクエリ ${named} は、通さない。`)
+  if (overridesMethodByQuery(query)) return malformed('method を上書きするクエリは、通さない。')
   return { path, query }
 }
 
@@ -48,7 +45,27 @@ const overrides = [
 ]
 
 // クエリで method を読み替えるフレームワークの名前（Rails、Laravel など）。`method` は正当な引数に使われるので入れない。
-const methodQueryNames = ['_method', 'x-http-method-override']
+const methodQueryNames = ['_method', 'x_http_method_override']
+
+const decodeName = (name: string) => {
+  try {
+    return decodeURIComponent(name.replaceAll('+', ' '))
+  } catch {
+    return name
+  }
+}
+
+// PHP などは名前の `.`・空白・`[` を `_` に読み替える。`-` と `_` も同じ字とみなし、`&` に加えて `;` でも分けて探す。
+const overridesMethodByQuery = (query: string) =>
+  query
+    .slice(1)
+    .split(/[&;]/)
+    .some((pair) => {
+      const name = decodeName(pair.split('=')[0]!)
+        .toLowerCase()
+        .replaceAll(/[.\s[-]/g, '_')
+      return methodQueryNames.some((n) => name === n || name.startsWith(`${n}_`))
+    })
 
 /** 判断した method・path と、上流が実行するものが食い違いうるヘッダー */
 export const methodOverride = (headers: IncomingHttpHeaders): Refusal | undefined => {

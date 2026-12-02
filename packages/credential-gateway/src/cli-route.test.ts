@@ -317,15 +317,21 @@ describe('CLI の Route', () => {
         expect(ports.seen[0]?.entry).toMatchObject({ host: destination.host, method: null })
       })
 
-    test('クエリの _method を持つ要求', async () => {
-      const r = await curl(await register(), [
-        '-X',
-        'POST',
-        `https://${destination.host}/v1/x?_method=DELETE`,
-      ])
-      expect(r.headers['x-kurumi-refusal']).toBe('malformed')
-      expect(upstream.requests).toHaveLength(0)
-    })
+    for (const query of [
+      '_method=DELETE',
+      '.method=DELETE',
+      '%20method=DELETE',
+      'a=1;_method=DELETE',
+    ])
+      test(`クエリ ${query} を持つ要求`, async () => {
+        const r = await curl(await register(), [
+          '-X',
+          'POST',
+          `https://${destination.host}/v1/x?${query}`,
+        ])
+        expect(r.headers['x-kurumi-refusal']).toBe('malformed')
+        expect(upstream.requests).toHaveLength(0)
+      })
 
     for (const name of [
       'X-HTTP-Method-Override',

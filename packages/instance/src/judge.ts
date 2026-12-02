@@ -46,7 +46,7 @@ export const matchPath = (
   mode: 'exact' | 'loose' = 'exact',
 ): boolean => {
   const loose = mode === 'loose'
-  const want = parts(pattern).map((w) => (loose ? w.toLowerCase() : w))
+  const want = parts(pattern).map((w) => (loose ? w.split(';')[0]!.toLowerCase() : w))
   const have = parts(path)
   if (loose && have.at(-1) === '') have.pop()
   const rest = want.at(-1) === '**'

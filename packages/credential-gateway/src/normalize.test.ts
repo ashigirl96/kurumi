@@ -51,6 +51,15 @@ describe('normalizeTarget', () => {
     '/a?_method=DELETE',
     '/a?x=1&_METHOD=PUT',
     '/a?X-HTTP-Method-Override=DELETE',
+    '/a?.method=DELETE',
+    '/a?%20method=DELETE',
+    '/a?+method=DELETE',
+    '/a?[method=DELETE',
+    '/a?%5Fmethod=DELETE',
+    '/a?x_http.method-override=DELETE',
+    '/a?x=1;_method=DELETE',
+    '/a?x=1;.method=DELETE',
+    '/a?_method[]=DELETE',
   ]
   for (const raw of refused)
     test(`断る: ${JSON.stringify(raw)}`, () =>
