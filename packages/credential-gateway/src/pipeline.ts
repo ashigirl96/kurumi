@@ -6,9 +6,11 @@ import type { Verdict } from '@kurumi/instance/judge'
 import { Effect } from 'effect'
 
 import {
+  type ApprovalResult,
   type GatewayPorts,
   type JudgedRequest,
   type Outcome,
+  type PendingApproval,
   type Refusal,
   type RefusalKind,
   type RequestEntry,
@@ -32,13 +34,41 @@ const reconnectFix = (connection: Connection) =>
     ? `利用者が \`kurumi connection reconnect ${connection.name}\` で同意し直す。`
     : `利用者が \`kurumi connection replace ${connection.name}\` で値を入れ直す。`
 
-const approvalRequired = (connection: Connection, route: Route) =>
+const approvalRequired = (connection: Connection, route: Route, interactive: boolean) =>
   refusal(
     'approval-required',
     route === 'cli'
       ? `この要求は承認が要るが、CLI の Route では承認を尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`
-      : `この要求は承認が要るが、この Route ではまだ承認を尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`,
+      : interactive
+        ? `この要求は承認が要るが、利用者に尋ねられなかった。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`
+        : `この要求は承認が要るが、会話の無い Turn では尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`,
   )
+
+const afterApproval = (
+  connection: Connection,
+  result: Exclude<ApprovalResult, { answer: 'approved' }>,
+) =>
+  result.answer === 'denied'
+    ? refusal('approval-denied', `利用者がこの要求を断った（Connection ${connection.name}）。`)
+    : refusal(
+        'approval-unanswered',
+        `利用者の答えが無かった（${result.why === 'timeout' ? '15 分の時間切れ' : 'Turn が終わった'}）。要求は送っていない。`,
+      )
+
+const sha256 = (body: JudgedRequest['body']) =>
+  body instanceof Uint8Array ? createHash('sha256').update(body).digest('hex') : null
+
+const attachmentOf = (connection: Connection, to: JudgedRequest['destination']) =>
+  JSON.stringify(
+    connection.destinations.find((d) => d.host === to.host && d.port === to.port)?.attach ?? null,
+  )
+
+const sameRequest = (a: JudgedRequest, b: JudgedRequest) =>
+  a.destination.host === b.destination.host &&
+  a.destination.port === b.destination.port &&
+  a.method === b.method &&
+  a.path === b.path &&
+  a.query === b.query
 
 const ruleLabel = (verdict: Extract<Verdict, { kind: 'decided' }>) =>
   verdict.rule === undefined
@@ -185,8 +215,9 @@ export const handle =
       ...(submission.labels && { labels: submission.labels }),
     })
 
+    let answered: Pick<RequestResult, 'approval' | 'answeredBy' | 'answeredAt'> = {}
     const close = (id: number, result: RequestResult) =>
-      ports.records.close(id, result).pipe(Effect.ignore)
+      ports.records.close(id, { ...answered, ...result }).pipe(Effect.ignore)
 
     const check = preview({ ports })(submission)
 
@@ -200,14 +231,65 @@ export const handle =
         close(id, { outcome: 'refused', refusal: r.kind }).pipe(Effect.as(refusedOutcome(r)))
       if (stage.refusal) return yield* settle(stage.refusal)
       const { connection, judged, verdict } = stage
+      let current = connection
       const { destination } = judged
-      // 承認の口が無いので、尋ねる決定は、どの Route でも断る
-      if (verdict.decision === 'ask') return yield* settle(approvalRequired(connection, route))
+      const before = attachmentOf(connection, destination)
+      if (verdict.decision === 'ask') {
+        const approvals = ports.approvals
+        if (route === 'cli' || !turn.interactive || approvals === undefined)
+          return yield* settle(approvalRequired(connection, route, turn.interactive))
+        const pending: Omit<PendingApproval, 'expiresAt'> = {
+          id: crypto.randomUUID(),
+          turn,
+          route,
+          connection: { id: connection.id, name: connection.name, service: connection.service },
+          request: judged,
+          bodySha256: sha256(judged.body),
+          ...(submission.labels && { labels: submission.labels }),
+        }
+        const result = yield* approvals.request(pending, submission.waiting ?? Effect.void).pipe(
+          Effect.onInterrupt(() =>
+            close(id, {
+              outcome: 'refused',
+              refusal: 'approval-unanswered',
+              approval: 'unanswered',
+            }),
+          ),
+          Effect.catch(() => Effect.succeed(undefined)),
+        )
+        if (result === undefined) return yield* settle(approvalRequired(connection, route, true))
+        if (result.answer !== 'approved') {
+          answered =
+            result.answer === 'denied'
+              ? { approval: 'denied', answeredBy: result.by, answeredAt: result.at }
+              : { approval: 'unanswered' }
+          return yield* settle(afterApproval(connection, result))
+        }
+        answered = { approval: 'approved', answeredBy: result.by, answeredAt: result.at }
+        // 待つ間に、止めた・外した・拒否にした変更が効く。承認が上書きするのは `ask` だけ
+        const again = yield* check
+        if (again.refusal) return yield* settle(again.refusal)
+        if (
+          !sameRequest(again.judged, judged) ||
+          attachmentOf(again.connection, destination) !== before
+        )
+          return yield* settle(
+            refusal(
+              'destination',
+              `承認を待つ間に Connection ${connection.name} の宛先か付け方が変わったので、要求は送っていない。`,
+            ),
+          )
+        current = again.connection
+        const recorded = yield* ports.records.sending(id, { by: result.by, at: result.at }).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        )
+        if (!recorded) return yield* settle(internal)
+      }
 
       const attachment =
-        connection.destinations.find(
-          (d) => d.host === destination.host && d.port === destination.port,
-        )?.attach ?? null
+        current.destinations.find((d) => d.host === destination.host && d.port === destination.port)
+          ?.attach ?? null
       const attached = yield* ports.connections.credential(connectionId, destination).pipe(
         Effect.flatMap((credential) =>
           Effect.try({
@@ -248,7 +330,11 @@ export const handle =
             signal,
           ),
         catch: (e) => e,
-      }).pipe(Effect.onInterrupt(() => close(id, { outcome: 'unknown', ...counted.summary() })))
+      }).pipe(
+        Effect.onInterrupt(() => close(id, { outcome: 'unknown', ...counted.summary() })),
+        (e) =>
+          submission.sendTimeoutMs === undefined ? e : Effect.timeout(e, submission.sendTimeoutMs),
+      )
       return yield* sending.pipe(
         Effect.matchEffect({
           onSuccess: (response) =>

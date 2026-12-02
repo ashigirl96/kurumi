@@ -376,18 +376,13 @@ describe.skipIf(!lockSupported)('an Agent calls a Connector action', () => {
       expect(gatewayRows().map((r) => [r['outcome'], r['refusal']])).toEqual([['refused', kind]])
     })
 
-  test('a Rule that denies or asks keeps the request inside, and the Agent is told', async () => {
+  test('a Rule that denies keeps the request inside, and the Agent is told', async () => {
     const upstream = fakeUpstream()
-    const host = await ready(
-      {
-        steps: [[callStep('inbox')]],
-        upstreams: { [`${destination}:443`]: upstream.origin },
-        connectorScript: script(get('repos/o/r')),
-      },
-      [],
-    )
-    await turns(1)
-    expect(answers()[0]?.body).toMatchObject({ ok: false, error: { kind: 'approval-required' } })
+    const host = await ready({
+      steps: [[callStep('inbox')]],
+      upstreams: { [`${destination}:443`]: upstream.origin },
+      connectorScript: script(get('repos/o/r')),
+    })
     await h.run([
       'rule',
       'add',
@@ -401,7 +396,7 @@ describe.skipIf(!lockSupported)('an Agent calls a Connector action', () => {
       '/repos/**',
     ])
     await turns(1)
-    expect(answers()[1]?.body).toMatchObject({ ok: false, error: { kind: 'denied' } })
+    expect(answers()[0]?.body).toMatchObject({ ok: false, error: { kind: 'denied' } })
     expect(upstream.requests).toHaveLength(0)
     host.kill()
     upstream.stop()

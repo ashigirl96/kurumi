@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./gateway": "./src/gateway.ts",
+    "./approvals": "./src/approvals.ts",
     "./ca": "./src/ca.ts",
     "./request": "./src/request.ts",
     "./testing": "./src/testing.ts",

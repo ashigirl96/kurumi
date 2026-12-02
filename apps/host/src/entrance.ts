@@ -30,6 +30,8 @@ const failure = (kind: string, message: string, requests?: Seen) => ({
   ...(requests && { requests }),
 })
 
+const line = (body: unknown) => `${JSON.stringify(body)}\n`
+
 const readBody = async (req: IncomingMessage): Promise<Buffer | undefined> => {
   const chunks: Buffer[] = []
   let size = 0
@@ -81,6 +83,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     ctx: EntranceContext,
     req: IncomingMessage,
     res: ServerResponse,
+    onWaiting: () => void,
   ): Promise<Answer | undefined> => {
     const url = new URL(req.url ?? '/', 'http://kurumi.invalid')
     if (req.method !== 'POST' || url.pathname !== '/v1/call')
@@ -117,7 +120,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
       )
     const opened = await Effect.runPromise(
       ctx
-        .openCall({ connectionId: connection.id, connector: route.connector, action })
+        .openCall({ connectionId: connection.id, connector: route.connector, action, onWaiting })
         .pipe(Effect.result),
     )
     if (opened._tag === 'Failure')
@@ -148,12 +151,16 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
       await Effect.runPromise(call.close)
     }
   }
+  // 応答は 1 行 1 JSON。承認を利用者に出したときだけ、結果の前に待っている行を出す
+  const headers = { 'content-type': 'application/x-ndjson' }
   return async (ctx, req, res) => {
-    const out = await handle(ctx, req, res)
+    const waiting = () => {
+      if (res.headersSent || res.destroyed) return
+      res.writeHead(200, headers).write(line({ state: 'waiting', reason: 'approval-required' }))
+    }
+    const out = await handle(ctx, req, res, waiting)
     if (out === undefined) res.destroy()
-    else
-      res
-        .writeHead(out.status, { 'content-type': 'application/json' })
-        .end(JSON.stringify(out.body))
+    else if (res.headersSent) res.end(line(out.body))
+    else res.writeHead(out.status, headers).end(line(out.body))
   }
 }

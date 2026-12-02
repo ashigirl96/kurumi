@@ -31,7 +31,7 @@ export const slackManifest = (appName: string) => ({
     event_subscriptions: {
       bot_events: ['message.im', 'message.channels', 'message.groups', 'agent_session_stopped'],
     },
-    interactivity: { is_enabled: false },
+    interactivity: { is_enabled: true },
     org_deploy_enabled: false,
     socket_mode_enabled: true,
     token_rotation_enabled: false,

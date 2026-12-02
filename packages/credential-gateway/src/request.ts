@@ -16,7 +16,13 @@ import { Data, type Effect } from 'effect'
 export type Route = 'cli' | 'connector' | 'mcp'
 
 /** `register` で受けた Turn の許可から作る。token は記録に出さない */
-export type TurnRef = { readonly token: string; readonly turnId: number; readonly agent: string }
+export type TurnRef = {
+  readonly token: string
+  readonly turnId: number
+  readonly agent: string
+  /** 会話のある Turn。承認を利用者に尋ねられるのは、この Turn だけ */
+  readonly interactive: boolean
+}
 
 /** Route の入口が作る、判断と送信に使う 1 つの形。作った後は誰も書き換えない */
 export type JudgedRequest = {
@@ -39,6 +45,8 @@ export type RefusalKind =
   | 'malformed'
   | 'denied'
   | 'approval-required'
+  | 'approval-denied'
+  | 'approval-unanswered'
   | 'connection-missing'
   | 'connection-stopped'
   | 'connection-reconnect'
@@ -59,6 +67,10 @@ export type Submission = {
   readonly parse: (connection: Connection) => JudgedRequest | Refusal
   /** 確かめていない札。記録にだけ使い、判断には使わない（Connector の Route） */
   readonly labels?: Labels
+  /** 承認を待つ間に、利用者へ表示を出し終えたときに呼ぶ */
+  readonly waiting?: Effect.Effect<void>
+  /** 送信から応答のヘッダーまでの上限。承認を待つ時間は数えない */
+  readonly sendTimeoutMs?: number
 }
 
 export type Labels = { readonly connector: string; readonly action: string }
@@ -95,9 +107,15 @@ export type RequestEntry = {
   readonly labels?: Labels
 }
 
+export type ApprovalAnswer = 'approved' | 'denied' | 'unanswered'
+
 export type RequestResult = {
   readonly outcome: 'sent' | 'refused' | 'unknown'
   readonly refusal?: RefusalKind
+  /** 尋ねたときだけ。誰がいつ答えたか（答えが無ければ無し） */
+  readonly approval?: ApprovalAnswer
+  readonly answeredBy?: string
+  readonly answeredAt?: Date
   /** 上流の status */
   readonly status?: number
   readonly bodyBytes?: number
@@ -122,7 +140,35 @@ export type GatewayPorts = {
   readonly records: {
     readonly open: (entry: RequestEntry) => Port<RecordId>
     readonly close: (id: RecordId, result: RequestResult) => Port<void>
+    /** 承認した要求を、送る直前に 1 回の書き込みで記録する */
+    readonly sending: (id: RecordId, approved: { by: string; at: Date }) => Port<void>
   }
+  readonly approvals?: ApprovalPort
+}
+
+/** 承認を待つ要求。Credential を付ける前の値で、待っている fiber が持つ同じ値を、承認の後に送る */
+export type PendingApproval = {
+  readonly id: string
+  readonly turn: TurnRef
+  readonly route: 'connector' | 'mcp'
+  readonly connection: Pick<Connection, 'id' | 'name' | 'service'>
+  readonly request: JudgedRequest
+  readonly bodySha256: string | null
+  readonly labels?: Labels
+  readonly expiresAt: Date
+}
+
+export type ApprovalResult =
+  | { readonly answer: 'approved'; readonly by: string; readonly at: Date }
+  | { readonly answer: 'denied'; readonly by: string; readonly at: Date }
+  | { readonly answer: 'unanswered'; readonly why: 'timeout' | 'turn-ended' }
+
+/** `shown` は、利用者への表示を出し終えたときに走る。表示できなければ失敗し、許可にはしない */
+export type ApprovalPort = {
+  readonly request: (
+    pending: Omit<PendingApproval, 'expiresAt'>,
+    shown: Effect.Effect<void>,
+  ) => Effect.Effect<ApprovalResult, Error>
 }
 
 export const refusalOfState = (state: Exclude<ConnectionState, 'usable'>): RefusalKind =>
@@ -143,6 +189,8 @@ export type CallSpec = {
   readonly connectionId: string
   readonly connector: ConnectorRef
   readonly action: string
+  /** 承認を利用者の DM に出したときに呼ぶ。Agent に「待っている」と知らせるため */
+  readonly onWaiting?: () => void
 }
 
 /** Host が見た事実。Connector の申告ではない */

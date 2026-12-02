@@ -4,6 +4,7 @@ import {
   Runtime,
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
+import type { Interaction } from '@kurumi/slack-channel/approval'
 import { callSlack, makeSlackDeliver, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
@@ -23,6 +24,8 @@ export type ServeOptions = {
   readonly values: Readonly<Record<string, AgentValues>>
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
+  /** ボタンの押下。承認依頼の答えを受ける */
+  readonly interact?: (interaction: Interaction) => Effect.Effect<void>
   readonly slackApiBase: string
   readonly log: (entry: object) => void
 }
@@ -90,7 +93,6 @@ export const serve = (options: ServeOptions) =>
             Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
         },
       },
-      onApprovalRequest: () => Effect.void,
       credentialGateway: options.credentialGateway,
       maintenance: { nightHour: memoryNightHour },
     })
@@ -125,6 +127,7 @@ export const serve = (options: ServeOptions) =>
                 Effect.tap((outcome) => (outcome === 'not-allowed' ? guide(input) : Effect.void)),
               ),
           stop: runtime.stopFromIndicator,
+          ...(options.interact && { interact: options.interact }),
           log: (entry) => options.log({ ...entry, agent: app.agent }),
         })
       }

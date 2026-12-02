@@ -79,6 +79,7 @@
       "name": "@kurumi/slack-channel",
       "dependencies": {
         "@kurumi/agent-runtime": "workspace:*",
+        "@kurumi/credential-gateway": "workspace:*",
         "effect": "catalog:",
         "zod": "catalog:",
       },

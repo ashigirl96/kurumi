@@ -103,7 +103,6 @@ export const harness = (
             return [`${m.id}.000100`]
           })),
     },
-    onApprovalRequest: () => Effect.void,
     credentialGateway: {
       register: (grant) =>
         Effect.sync(() => void gateway.registered.push(grant)).pipe(
