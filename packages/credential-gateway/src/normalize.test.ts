@@ -45,6 +45,8 @@ describe('normalizeTarget', () => {
     '/a/..;/b',
     '/a/..;x=1/b',
     '/a/.;/b',
+    '/a/..%3b/b',
+    '/a/..%3B/b',
     '/a/%',
     '/a/%4',
     '/a/%zz',

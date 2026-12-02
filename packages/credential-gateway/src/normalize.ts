@@ -5,7 +5,7 @@ import type { Refusal } from './request.ts'
 const malformed = (message: string): Refusal => ({ kind: 'malformed', message })
 
 // 判断した path と送る path を同じ byte にするため、意味が変わりうる書き方は、直さずに断る。
-const forbiddenEscape = /%(2f|5c|2e|00)/i
+const forbiddenEscape = /%(2f|5c|2e|00|3b)/i
 
 /** 変換しない。受け取った書き方のまま送れるものだけを通し、ほかは `malformed` で断る */
 export const normalizeTarget = (
@@ -21,7 +21,7 @@ export const normalizeTarget = (
   if (path.includes('\\')) return malformed('path に \\ は書けない。')
   if (/%(?![0-9a-f]{2})/i.test(path)) return malformed('path に壊れた % がある。')
   if (forbiddenEscape.test(path))
-    return malformed('path に、区切りや . を符号化した書き方（%2f %5c %2e %00）は書けない。')
+    return malformed('path に、区切りや . と ; を符号化した書き方（%2f %5c %2e %00 %3b）は書けない。')
   const segments = path === '/' ? [] : path.slice(1).split('/')
   for (const [i, s] of segments.entries()) {
     if (s === '' && i < segments.length - 1) return malformed('path に空の区切り（//）は書けない。')
