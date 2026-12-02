@@ -5,7 +5,13 @@ import { ConnectionUnavailable } from '@kurumi/connections/store'
 import { type Decision, type RuleRow, type Verdict, decide } from '@kurumi/instance/judge'
 import { Effect } from 'effect'
 
-import { type GatewayPorts, PortFailure, type RequestEntry, type RequestResult } from './request.ts'
+import {
+  type ApprovalPort,
+  type GatewayPorts,
+  PortFailure,
+  type RequestEntry,
+  type RequestResult,
+} from './request.ts'
 
 export type SeenRequest = {
   readonly method: string
@@ -81,11 +87,18 @@ export type MemorySeed = {
   /** Connection の id から、Credential の値 */
   readonly credentials?: Readonly<Record<string, Credential>>
   readonly assignments?: readonly MemoryAssignment[]
+  /** 承認の口。無ければ、承認の要る要求はどの Route でも断る */
+  readonly approvals?: ApprovalPort
   /** 通る宛先の判断。既定は全部通す */
   readonly egress?: (agent: string, to: HostPort) => 'allow' | 'deny'
 }
 
-export type SeenRecord = { readonly entry: RequestEntry; result?: RequestResult }
+export type SeenRecord = {
+  readonly entry: RequestEntry
+  result?: RequestResult
+  /** `sending` が書いた、承認した答え */
+  sending?: { readonly by: string; readonly at: Date }
+}
 
 export type MemoryPorts = GatewayPorts & {
   /** 開いた順の記録。`close` が来るまで result は無い */
@@ -120,11 +133,13 @@ export const memoryPorts = (seed: MemorySeed = {}): MemoryPorts => {
     failRecords: false,
   }
   const seen: SeenRecord[] = []
+  const approvals = seed.approvals
   const assignmentOf = (agent: string, connectionId: string) =>
     state.assignments.find((a) => a.agent === agent && a.connectionId === connectionId)
   return {
     seen,
     state,
+    ...(approvals && { approvals }),
     connections: {
       get: (id) => Effect.sync(() => state.connections.get(id)),
       credential: (id, to) =>
@@ -181,6 +196,12 @@ export const memoryPorts = (seed: MemorySeed = {}): MemoryPorts => {
         Effect.suspend(() => {
           if (state.failRecords) return Effect.fail(new PortFailure({ cause: 'injected' }))
           seen[id]!.result = result
+          return Effect.void
+        }),
+      sending: (id, approved) =>
+        Effect.suspend(() => {
+          if (state.failRecords) return Effect.fail(new PortFailure({ cause: 'injected' }))
+          seen[id]!.sending = approved
           return Effect.void
         }),
     },

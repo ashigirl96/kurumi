@@ -1,13 +1,24 @@
 import type { ConnectorSandbox } from '@kurumi/agent-runtime/connector-sandbox'
 import { type ConnectorLimits, makeConnectors } from '@kurumi/agent-runtime/connectors'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
-import { ConnectionStore, findConnection, listConnections } from '@kurumi/connections/store'
+import { TurnId } from '@kurumi/agent-runtime/schema'
+import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
+import { turnOrigin } from '@kurumi/agent-runtime/turn-origin'
+import {
+  ConnectionStore,
+  findConnection,
+  listConnections,
+  readCredential,
+} from '@kurumi/connections/store'
+import { makeApprovals } from '@kurumi/credential-gateway/approvals'
 import { type CaFiles, ensureCa } from '@kurumi/credential-gateway/ca'
 import { type UpstreamOverrides, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { preview } from '@kurumi/credential-gateway/pipeline'
 import { listAssignments } from '@kurumi/instance/assignment'
 import { InstanceDb } from '@kurumi/instance/store'
-import { Effect, Layer, type Scope } from 'effect'
+import { makeSlackApprovals } from '@kurumi/slack-channel/approval'
+import type { Token } from '@kurumi/slack-channel/deliver'
+import { Duration, Effect, Layer, type Scope } from 'effect'
 
 import { storeLayer } from './connection-store.ts'
 import { dbLayer } from './db.ts'
@@ -39,6 +50,10 @@ export type HostOptions = {
   /** Connector の 1 つの要求の、送信から応答を読み切るまでの上限。試験だけが縮める */
   readonly callTimeoutMs?: number
   readonly connectorLimits?: ConnectorLimits
+  /** 承認を待つ上限。既定は 15 分で、試験だけが縮める */
+  readonly approvalTimeoutMs?: number
+  /** 承認を待つ間に、Agent への状態の行を繰り返す間隔。既定は 30 秒で、試験だけが縮める */
+  readonly heartbeatMs?: number
   readonly slackApiBase: string
   readonly log: (entry: object) => void
 }
@@ -60,9 +75,43 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
     return yield* Effect.gen(function* () {
       yield* checkAgentConnections(home.path, instance, settings)
       yield* lockSlackApps(entry.places, settings)
-      const ports = yield* gatewayPorts
+      const basePorts = yield* gatewayPorts
+      const runtimeDb = yield* AgentRuntimeDb
       const instanceDb = yield* InstanceDb
       const connectionStore = yield* ConnectionStore
+      // 承認の依頼は、その Agent の Slack の app から利用者の DM に出す。値は使うたびに保管から読む
+      const botToken = (agent: string): Token | undefined => {
+        const app = settings.agents.find((a) => a.name === agent)?.slackApp
+        return app === undefined
+          ? undefined
+          : readCredential(app).pipe(
+              Effect.provideService(ConnectionStore, connectionStore),
+              Effect.mapError(
+                (e) => new Error(`cannot read the Slack app of agent ${agent}: ${e._tag}`),
+              ),
+              Effect.flatMap((credential) =>
+                credential?.botToken === undefined
+                  ? Effect.fail(new Error(`the Slack app of agent ${agent} has no botToken`))
+                  : Effect.succeed(credential.botToken),
+              ),
+            )
+      }
+      const slackApprovals = makeSlackApprovals({
+        apiBase: options.slackApiBase,
+        userId: settings.slackUserId,
+        botToken,
+        origin: (turnId) =>
+          turnOrigin(TurnId(turnId)).pipe(Effect.provideService(AgentRuntimeDb, runtimeDb)),
+        answer: (id, answer, by) => approvals.answer(id, answer, by),
+        log: (e) => log({ ...e }),
+      })
+      const approvals = makeApprovals({
+        view: slackApprovals.view,
+        ...(options.approvalTimeoutMs !== undefined && {
+          timeout: Duration.millis(options.approvalTimeoutMs),
+        }),
+      })
+      const ports = { ...basePorts, approvals: approvals.port }
       // 入口は Credential Gateway と一緒に起こすが、Connector Sandbox は Agent Sandbox と一緒に後から届く
       let connectorSandbox: ConnectorSandbox | undefined
       const connectors = makeConnectors(
@@ -104,7 +153,13 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         port: 0,
         ca,
         ports,
-        entrance: makeEntrance({ connectors, assigned, assignedAll, preview: preview({ ports }) }),
+        entrance: makeEntrance({
+          connectors,
+          assigned,
+          assignedAll,
+          preview: preview({ ports }),
+          ...(options.heartbeatMs !== undefined && { heartbeatMs: options.heartbeatMs }),
+        }),
         ...(options.callTimeoutMs !== undefined && { callTimeoutMs: options.callTimeoutMs }),
         ...options.upstream,
         log,
@@ -124,6 +179,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         settings,
         sandbox,
         credentialGateway: gateway,
+        interact: slackApprovals.interact,
         slackApiBase: options.slackApiBase,
         log,
       })

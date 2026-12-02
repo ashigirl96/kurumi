@@ -2,7 +2,7 @@ import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/cla
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
-import { type GateDeps, type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
+import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
 import { agentConfigDir, sessionPaths } from './paths.ts'
@@ -57,7 +57,12 @@ export type TurnGrant = {
   readonly conversationId: ConversationId
   readonly sessionId: string
   readonly turnId: TurnId
+  /** 会話のある Turn。承認を利用者に尋ねられるのは、この Turn だけ */
+  readonly interactive: boolean
 }
+
+/** フックは記録を書くだけなので、短くてよい */
+const toolHookTimeoutSeconds = 60
 
 export type CredentialGatewayPort = {
   readonly register: (grant: TurnGrant) => Effect.Effect<void>
@@ -78,9 +83,6 @@ export type TurnDeps = {
   readonly notifyOutbound: Effect.Effect<void>
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
-  readonly onApprovalRequest: GateDeps['onApprovalRequest']
-  readonly approvalTimeout: Duration.Input
-  readonly approvals: GateDeps['approvals']
   readonly indicators: Readonly<Record<string, WorkingIndicator>>
   readonly indicatorRefreshInterval: Duration.Input
 }
@@ -98,7 +100,6 @@ export type TurnProgress = {
   readonly phase: 'running' | 'closing'
   readonly awaitingResult: boolean
   readonly pushed: ReadonlyMap<string, CommandState>
-  readonly openApprovals: number
   readonly cliTurns: number
   readonly lastAssistantUuid: string | null
 }
@@ -113,8 +114,6 @@ export type TurnEvent =
     }
   | { readonly type: 'assistant'; readonly uuid: string }
   | { readonly type: 'result'; readonly text: string }
-  | { readonly type: 'approval-opened' }
-  | { readonly type: 'approval-closed' }
 
 export type TurnEnd =
   | { readonly _tag: 'Completed' }
@@ -134,7 +133,6 @@ export const initialProgress: TurnProgress = {
   phase: 'running',
   awaitingResult: true,
   pushed: new Map(),
-  openApprovals: 0,
   cliTurns: 0,
   lastAssistantUuid: null,
 }
@@ -157,12 +155,8 @@ const step = (p: TurnProgress, e: TurnEvent): TurnProgress => {
       return withPushed(p, e.uuid, e.state)
     case 'assistant':
       return { ...p, awaitingResult: true, lastAssistantUuid: e.uuid }
-    case 'result':
-      return { ...p, awaitingResult: false, cliTurns: p.cliTurns + 1 }
-    case 'approval-opened':
-      return { ...p, openApprovals: p.openApprovals + 1 }
     default:
-      return { ...p, openApprovals: p.openApprovals - 1 }
+      return { ...p, awaitingResult: false, cliTurns: p.cliTurns + 1 }
   }
 }
 
@@ -180,8 +174,7 @@ const readByModel = (promptUuid: string, p: TurnProgress): ReadonlySet<string> =
 // 押し込んだ受信は同じ query の中で別の CLI ターンとして答えられるので、最初の result では閉じない。
 export const advance = (p: TurnProgress, e: TurnEvent): TurnProgress => {
   const next = step(p, e)
-  const ready =
-    !next.awaitingResult && next.openApprovals === 0 && [...next.pushed.values()].every(settled)
+  const ready = !next.awaitingResult && [...next.pushed.values()].every(settled)
   return next.phase === 'running' && ready ? { ...next, phase: 'closing' } : next
 }
 
@@ -598,6 +591,7 @@ const prepare = (
       conversationId: session.conversationId,
       sessionId: session.id,
       turnId,
+      interactive: !silent,
     })
     return { _tag: 'Ready', previous, resume, history, inherited, rootEntry, handoff }
   })
@@ -744,15 +738,7 @@ const executeTurn = (
       })
 
     const gate = makeGate(deps, {
-      channel: session.conversation.channel,
-      room: session.conversation.room,
-      threadRoot: optionalThreadRoot(session.conversation.threadRoot),
-      conversationId: session.conversationId,
-      sessionId: session.id,
       turnId,
-      ended: Effect.raceFirst(Deferred.await(control.stop), Deferred.await(turnOver)),
-      approvalOpened: Ref.update(progress, (p) => advance(p, { type: 'approval-opened' })),
-      approvalClosed: closeWithoutOutput({ type: 'approval-closed' }),
     })
     const preToolUse: HookCallback = async (hookInput) => {
       if (hookInput.hook_event_name !== 'PreToolUse') return {}
@@ -765,7 +751,6 @@ const executeTurn = (
       )
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision } }
     }
-    const hookTimeoutSeconds = Math.ceil(Duration.toSeconds(deps.approvalTimeout)) + 60
 
     let executing = false
     const handle = (
@@ -865,7 +850,7 @@ const executeTurn = (
                 hooks: {
                   // 既定の onFailure では、関所の記録を書けなくてもツールが動く。
                   PreToolUse: [
-                    { hooks: [preToolUse], timeout: hookTimeoutSeconds, onFailure: 'block' },
+                    { hooks: [preToolUse], timeout: toolHookTimeoutSeconds, onFailure: 'block' },
                   ],
                 },
                 ...(silent ? { tools: memoryTools } : {}),

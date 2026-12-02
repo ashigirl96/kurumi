@@ -135,7 +135,7 @@ export const makeCall = (o: {
   readonly handle: (submission: Submission) => Effect.Effect<Outcome>
   readonly turn: TurnRef
   readonly spec: CallSpec
-  /** 送信から応答を読み切るまで */
+  /** 送信から応答を読み切るまで。承認を待つ時間は数えない */
   readonly timeoutMs?: number
 }): Call => {
   const id = randomUUID()
@@ -144,6 +144,8 @@ export const makeCall = (o: {
   let closed = false
   const labels = { connector: o.spec.connector.name, action: o.spec.action }
 
+  const timeoutMs = o.timeoutMs ?? 60_000
+  const onWaiting = o.spec.onWaiting
   const run = (raw: unknown): Effect.Effect<Reply> =>
     o
       .handle({
@@ -152,6 +154,8 @@ export const makeCall = (o: {
         connectionId: o.spec.connectionId,
         labels,
         parse: parseConnector(raw),
+        sendTimeoutMs: timeoutMs,
+        ...(onWaiting && { waiting: Effect.sync(onWaiting) }),
       })
       .pipe(
         Effect.tap((outcome) =>
@@ -161,9 +165,14 @@ export const makeCall = (o: {
             else counts.unknown += 1
           }),
         ),
-        Effect.flatMap(toReply),
-        Effect.timeout(o.timeoutMs ?? 60_000),
-        Effect.catch(() => Effect.sync((): Reply => ((counts.unknown += 1), { kind: 'unknown' }))),
+        Effect.flatMap((outcome) =>
+          toReply(outcome).pipe(
+            Effect.timeout(timeoutMs),
+            Effect.catch(() =>
+              Effect.sync((): Reply => ((counts.unknown += 1), { kind: 'unknown' })),
+            ),
+          ),
+        ),
       )
 
   return {

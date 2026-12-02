@@ -43,7 +43,13 @@ export class GatewayError extends Data.TaggedError('GatewayError')<{ readonly ca
 
 export type CredentialGateway = {
   readonly port: number
-  register(grant: { token: string; turnId: number; agent: string }): Effect.Effect<void>
+  register(grant: {
+    token: string
+    turnId: number
+    agent: string
+    /** 会話のある Turn。省けば false（承認を尋ねない） */
+    interactive?: boolean
+  }): Effect.Effect<void>
   revoke(token: string): Effect.Effect<void>
 }
 
@@ -65,6 +71,7 @@ type Turn = {
   readonly id: number
   readonly token: string
   readonly agent: string
+  readonly interactive: boolean
   readonly sockets: Set<Socket>
   readonly aborts: Set<AbortController>
   readonly calls: Set<Call>
@@ -245,7 +252,12 @@ const open = async (o: GatewayOptions) => {
   const runEntrance = async (turn: Turn, req: IncomingMessage, res: ServerResponse) => {
     const abort = new AbortController()
     turn.aborts.add(abort)
-    const ref: TurnRef = { token: turn.token, turnId: turn.id, agent: turn.agent }
+    const ref: TurnRef = {
+      token: turn.token,
+      turnId: turn.id,
+      agent: turn.agent,
+      interactive: turn.interactive,
+    }
     const context: EntranceContext = {
       turn: ref,
       scope: turn.scope,
@@ -386,7 +398,12 @@ const open = async (o: GatewayOptions) => {
       }
       const outcome = await Effect.runPromise(
         handle({ ports, send })({
-          turn: { token: turn.token, turnId: turn.id, agent: turn.agent },
+          turn: {
+            token: turn.token,
+            turnId: turn.id,
+            agent: turn.agent,
+            interactive: turn.interactive,
+          },
           route,
           connectionId,
           at: to,
@@ -637,13 +654,14 @@ const open = async (o: GatewayOptions) => {
 
   const gateway: CredentialGateway = {
     port,
-    register: ({ token, turnId, agent }) =>
+    register: ({ token, turnId, agent, interactive = false }) =>
       Effect.suspend(() => {
         const closing = revokeTurn(token)
         tokens.set(token, {
           id: turnId,
           token,
           agent,
+          interactive,
           sockets: new Set(),
           aborts: new Set(),
           calls: new Set(),

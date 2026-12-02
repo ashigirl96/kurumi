@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { candidateSeed } from '@kurumi/credential-gateway/candidate-seed'
 import { type CredentialGateway, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import type { EntranceHandler } from '@kurumi/credential-gateway/request'
+import type { ApprovalPort, EntranceHandler } from '@kurumi/credential-gateway/request'
 import { type MemoryPorts, type MemorySeed, memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
 
@@ -38,6 +38,8 @@ export const startRealStack = async (options: {
     readonly upstreams: Readonly<Record<string, string>>
     readonly seed: MemorySeed
   }
+  /** 承認の口。承認の要る要求を、利用者への表示と答えを待つ形で確かめるときに渡す */
+  readonly approvals?: ApprovalPort
   /** 'host:port' から上流の基底 URL。本物の宛先に出さず、偽の上流に向ける */
   readonly upstreams?: Readonly<Record<string, string>>
 }): Promise<RealStack> => {
@@ -64,6 +66,7 @@ export const startRealStack = async (options: {
       ...(options.connector?.seed.assignments ?? []),
     ],
     ...(candidates.egress && { egress: candidates.egress }),
+    ...(options.approvals && { approvals: options.approvals }),
   })
   const wrapped = {
     ...memory,

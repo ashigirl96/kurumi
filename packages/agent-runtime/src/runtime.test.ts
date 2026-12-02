@@ -16,7 +16,7 @@ import { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
 import { addControlRequest, listPendingControlRequests } from './control-store.ts'
-import { type ApprovalRequest, Runtime, Undeliverable } from './runtime.ts'
+import { Runtime, Undeliverable } from './runtime.ts'
 import type { Step } from './testing/fake-cli.ts'
 import {
   type Harness,
@@ -73,37 +73,6 @@ const ran = (dir: string) =>
     .filter((f) => f.endsWith('.txt'))
     .toSorted()
 const atHold = (h: Harness) => Effect.promise(() => h.sandbox.gate(0).reached('hold'))
-const asking = () => {
-  const requests: ApprovalRequest[] = []
-  return {
-    requests,
-    onApprovalRequest: (r: ApprovalRequest) => Effect.sync(() => void requests.push(r)),
-  }
-}
-const requested = (requests: ApprovalRequest[]) =>
-  eventually(
-    'approval requested',
-    Effect.sync(() => requests.length === 1),
-  )
-
-const askScript = () => ({
-  first: { steps: [write('Write', 'ask.txt', { file_path: 'ask.txt' }), holdStep, doneStep] },
-})
-
-const hanging = () => {
-  const ids: string[] = []
-  const notified = Promise.withResolvers<void>()
-  return {
-    ids,
-    notified,
-    onApprovalRequest: (r: ApprovalRequest) =>
-      Effect.promise(() => {
-        ids.push(r.id)
-        return notified.promise
-      }),
-  }
-}
-
 const pendingRegister = () => {
   const entered = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
@@ -1581,190 +1550,6 @@ describe('Runtime', () => {
         }),
       )
     })
-
-    describe('ask', () => {
-      test('承認依頼は長い入力も切らずに渡す', async () => {
-        const { requests, onApprovalRequest } = asking()
-        const command = `${'echo ok; '.repeat(500)}rm -rf /work`
-        const h = harness(
-          () => ({
-            first: { steps: [write('Bash', 'ran.txt', { command }), holdStep, doneStep] },
-          }),
-          { policy: () => 'ask', onApprovalRequest },
-        )
-        await run(
-          h,
-          Effect.gen(function* () {
-            const runtime = yield* Runtime
-            yield* runtime.receive(inbound('長いコマンド'))
-            yield* requested(requests)
-            expect(requests[0]!.input).toEqual({ command })
-            yield* runtime.answerApproval(requests[0]!.id, 'deny')
-            yield* atHold(h)
-            h.sandbox.gate(0).release('hold')
-            yield* eventually('completed', turnsEnded(1))
-          }),
-        )
-      })
-
-      test('依頼が届き、allow でツールが動く。待つ間ターンは閉じず、返事は受信にならない', async () => {
-        const { requests, onApprovalRequest } = asking()
-        const h = harness(askScript, { policy: () => 'ask', onApprovalRequest })
-        await run(
-          h,
-          Effect.gen(function* () {
-            const runtime = yield* Runtime
-            yield* runtime.receive(inbound('承認して'))
-            yield* requested(requests)
-            const [request] = requests
-            const [session] = yield* allSessions
-            const [turn] = yield* allTurns
-            expect(request).toMatchObject({
-              channel: 'chat',
-              room: 'c1',
-              sessionId: session!.id,
-              turnId: turn!.id,
-              toolName: 'Write',
-            })
-            expect(request!.input).toEqual({ file_path: 'ask.txt' })
-            expect(request!.expiresAt.getTime()).toBeGreaterThan(Date.now())
-
-            yield* Effect.sleep('200 millis')
-            expect((yield* allTurns)[0]?.state).toBe('running')
-            expect(ran(pathsOf(h, session!).workspaceDir)).toEqual([])
-            expect(yield* allToolCalls).toHaveLength(0)
-            expect(yield* runtime.answerApproval('unknown', 'allow')).toBe(false)
-
-            const before = (yield* allInbound).length
-            expect(yield* runtime.answerApproval(request!.id, 'allow')).toBe(true)
-            yield* atHold(h)
-            expect(ran(pathsOf(h, session!).workspaceDir)).toEqual(['ask.txt'])
-            expect(yield* allToolCalls).toHaveLength(1)
-            expect(yield* allInbound).toHaveLength(before)
-            expect(yield* runtime.answerApproval(request!.id, 'allow')).toBe(false)
-            h.sandbox.gate(0).release('hold')
-            yield* eventually('completed', turnsEnded(1))
-            expect(yield* allInbound).toHaveLength(before)
-          }),
-        )
-      })
-
-      test('deny ならツールは動かず、記録もされない', async () => {
-        const { requests, onApprovalRequest } = asking()
-        const h = harness(askScript, { policy: () => 'ask', onApprovalRequest })
-        await run(
-          h,
-          Effect.gen(function* () {
-            const runtime = yield* Runtime
-            yield* runtime.receive(inbound('断る'))
-            yield* requested(requests)
-            expect(yield* runtime.answerApproval(requests[0]!.id, 'deny')).toBe(true)
-            yield* atHold(h)
-            expect(ran(yield* workspace(h))).toEqual([])
-            expect(yield* allToolCalls).toHaveLength(0)
-            h.sandbox.gate(0).release('hold')
-            yield* eventually('completed', turnsEnded(1))
-          }),
-        )
-      })
-
-      test('答えが来ないまま時間切れになると deny になり、その後の答えは false', async () => {
-        const { requests, onApprovalRequest } = asking()
-        const h = harness(askScript, {
-          policy: () => 'ask',
-          onApprovalRequest,
-          approvalTimeout: '300 millis',
-        })
-        await run(
-          h,
-          Effect.gen(function* () {
-            const runtime = yield* Runtime
-            yield* runtime.receive(inbound('放っておく'))
-            yield* requested(requests)
-            yield* atHold(h)
-            expect(ran(yield* workspace(h))).toEqual([])
-            expect(yield* allToolCalls).toHaveLength(0)
-            expect(yield* runtime.answerApproval(requests[0]!.id, 'allow')).toBe(false)
-            h.sandbox.gate(0).release('hold')
-            yield* eventually('completed', turnsEnded(1))
-          }),
-        )
-      })
-
-      test('/stop で待ちが終わり、ターンは interrupted になる', async () => {
-        const { requests, onApprovalRequest } = asking()
-        const h = harness(askScript, { policy: () => 'ask', onApprovalRequest })
-        await run(
-          h,
-          Effect.gen(function* () {
-            const runtime = yield* Runtime
-            yield* runtime.receive(inbound('待たせる'))
-            yield* requested(requests)
-            yield* stopConversation()
-            yield* eventually('interrupted', turnEnded('interrupted'))
-            expect((yield* allTurns)[0]?.endReason).toBe('stopped')
-            expect(ran(yield* workspace(h))).toEqual([])
-            expect(yield* allToolCalls).toHaveLength(0)
-            expect(yield* runtime.answerApproval(requests[0]!.id, 'allow')).toBe(false)
-          }),
-        )
-        expect(h.sandbox.alive()).toBe(0)
-      })
-
-      describe('依頼の通知が戻らないとき', () => {
-        test('/stop の後の答えは false で、通知が戻ってもツールは動かない', async () => {
-          const { ids, notified, onApprovalRequest } = hanging()
-          const h = harness(askScript, { policy: () => 'ask', onApprovalRequest })
-          try {
-            await run(
-              h,
-              Effect.gen(function* () {
-                const runtime = yield* Runtime
-                yield* runtime.receive(inbound('待たせる'))
-                yield* eventually(
-                  'approval requested',
-                  Effect.sync(() => ids.length === 1),
-                )
-                yield* stopConversation()
-                yield* eventually('interrupted', turnEnded('interrupted'))
-                expect(yield* runtime.answerApproval(ids[0]!, 'allow')).toBe(false)
-                notified.resolve()
-                yield* Effect.sleep('200 millis')
-                expect(yield* allToolCalls).toHaveLength(0)
-                expect(ran(yield* workspace(h))).toEqual([])
-              }),
-            )
-          } finally {
-            notified.resolve()
-          }
-        })
-
-        test('時間切れで deny になり、その後の答えは false', async () => {
-          const { ids, notified, onApprovalRequest } = hanging()
-          const h = harness(askScript, {
-            policy: () => 'ask',
-            onApprovalRequest,
-            approvalTimeout: '300 millis',
-          })
-          try {
-            await run(
-              h,
-              Effect.gen(function* () {
-                const runtime = yield* Runtime
-                yield* runtime.receive(inbound('放っておく'))
-                yield* atHold(h).pipe(Effect.timeout('2 seconds'))
-                expect(ran(yield* workspace(h))).toEqual([])
-                expect(yield* runtime.answerApproval(ids[0]!, 'allow')).toBe(false)
-                h.sandbox.gate(0).release('hold')
-                yield* eventually('completed', turnsEnded(1))
-              }),
-            )
-          } finally {
-            notified.resolve()
-          }
-        })
-      })
-    })
   })
 
   describe('送るツール', () => {
@@ -1939,11 +1724,9 @@ describe('Runtime', () => {
       )
     })
 
-    test('ポリシーが全部を拒むか尋ねる設定でも、承認依頼を出さずに許す', async () => {
-      const { requests, onApprovalRequest } = asking()
+    test('ポリシーが全部を拒む設定でも、見送りは許す', async () => {
       const h = harness(() => ({ first: { steps: [skip(), reasoning] } }), {
-        policy: () => 'ask',
-        onApprovalRequest,
+        policy: () => 'deny',
       })
       await run(
         h,
@@ -1954,7 +1737,6 @@ describe('Runtime', () => {
           expect((yield* allInbound).map((m) => m.outcome)).toEqual(['skipped'])
         }),
       )
-      expect(requests).toEqual([])
     })
 
     test('CLI へ渡す道具の一覧で、skip_reply は最初から読み込む印を持つ', async () => {

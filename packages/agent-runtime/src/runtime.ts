@@ -3,12 +3,7 @@ import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'e
 import { accessWatch } from './access-watch.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
-import {
-  type ApprovalDecision,
-  type ApprovalRequest,
-  type Policy,
-  type ToolDecision,
-} from './gate.ts'
+import { type Policy, type ToolDecision } from './gate.ts'
 import {
   type IndicatorStop,
   type IndicatorTarget,
@@ -62,8 +57,6 @@ export { Undeliverable }
 export type {
   AgentConfig,
   MaintenanceConfig,
-  ApprovalDecision,
-  ApprovalRequest,
   CredentialGatewayPort,
   Deliver,
   IndicatorStop,
@@ -114,15 +107,12 @@ export type RuntimeConfig = {
   readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
   readonly channels: Readonly<Record<string, Deliver>>
-  readonly onApprovalRequest: (request: ApprovalRequest) => Effect.Effect<void>
   readonly policy?: Policy
   readonly credentialGateway: CredentialGatewayPort
   /** 既定は 3 */
   readonly maxConcurrentTurns?: number
   /** 既定は 30 分 */
   readonly turnTimeout?: Duration.Input
-  /** 既定は 15 分 */
-  readonly approvalTimeout?: Duration.Input
   /** 配達関数を待つ時間。既定は 60 秒 */
   readonly deliveryTimeout?: Duration.Input
   readonly requestInterval?: Duration.Input
@@ -134,8 +124,6 @@ export type RuntimeConfig = {
 
 export type RuntimeApi = {
   readonly receive: (message: InboundInput) => Effect.Effect<ReceiveOutcome, DbError>
-  /** 知らない id と時間切れは false */
-  readonly answerApproval: (id: string, decision: ApprovalDecision) => Effect.Effect<boolean>
   readonly stopFromIndicator: (request: IndicatorStop) => Effect.Effect<StopOutcome, DbError>
 }
 
@@ -143,7 +131,6 @@ const deliveryRetryDelay = '1 second'
 const accessCheckInterval = '1 second'
 const requestCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
-const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
@@ -234,8 +221,6 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const threadLock = makeKeyedLock()
 
-    const approvals = new Map<string, Deferred.Deferred<ApprovalDecision>>()
-
     const turnDeps = {
       sandbox: config.sandbox,
       credentialGateway: config.credentialGateway,
@@ -243,9 +228,6 @@ const makeRuntime = (config: RuntimeConfig) =>
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
-      onApprovalRequest: config.onApprovalRequest,
-      approvalTimeout: config.approvalTimeout ?? defaultApprovalTimeout,
-      approvals,
       indicators: config.indicators ?? {},
       indicatorRefreshInterval: config.indicatorRefreshInterval ?? defaultIndicatorRefreshInterval,
     }
@@ -498,11 +480,6 @@ const makeRuntime = (config: RuntimeConfig) =>
             receiveOnce(message),
           )
 
-    const answerApproval = (id: string, decision: ApprovalDecision) => {
-      const answer = approvals.get(id)
-      return answer ? Deferred.succeed(answer, decision) : Effect.succeed(false)
-    }
-
     const stopFromIndicator = (request: IndicatorStop) =>
       Effect.gen(function* () {
         const turn = yield* findIndicatedTurn(request)
@@ -561,7 +538,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     )
     for (const session of wakeSessions) yield* kick(session)
 
-    return { receive, answerApproval, stopFromIndicator } satisfies RuntimeApi
+    return { receive, stopFromIndicator } satisfies RuntimeApi
   })
 
 export class Runtime extends Context.Service<Runtime, RuntimeApi>()(

@@ -90,8 +90,11 @@ const post = async (op, body) => {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    // 既定のままだと、承認を待つ間の沈黙を 6 分ほどで切る（測った）。待ちは Bash の timeout が決める
+    timeout: false,
   })
-  return response.json()
+  // 応答は 1 行 1 JSON。承認を待つ間は先に状態の行が来て、最後の行が結果
+  return JSON.parse((await response.text()).trimEnd().split('\n').at(-1))
 }
 export const list = () => post('list', {})
 export const describe = (connection, action) =>
@@ -150,7 +153,7 @@ if (import.meta.main) {
 }
 JS
 RUN ln -s /opt/kurumi/actions.mjs /usr/local/bin/kurumi-action
-# Skill の本文は、承認を待つ時間と Bash の timeout の関係を書く。BASH_MAX_TIMEOUT_MS は効かず、裏の仕事も止めてあるので、timeout を明示させる
+# Skill の本文は、承認を待つ時間と Bash の timeout の関係を書く。Bash の timeout の上限は環境変数 BASH_MAX_TIMEOUT_MS（20 分）で上げてあり、裏の仕事は止めてあるので、timeout を明示させる
 COPY <<'JSON' /opt/kurumi/actions-plugin/.claude-plugin/plugin.json
 { "name": "kurumi-actions" }
 JSON

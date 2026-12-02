@@ -8,6 +8,7 @@ import {
 import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
 
+import { type Interaction, toInteraction } from './approval.ts'
 import { type Token, callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
 
 export type SlackLog = {
@@ -19,6 +20,7 @@ export type SlackLog = {
     | 'receive-failed'
     | 'lookup-failed'
     | 'stop-failed'
+    | 'interact-failed'
   readonly detail?: string
 }
 
@@ -31,6 +33,8 @@ export type SocketModeOptions = {
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
   readonly stop: (request: IndicatorStop) => Effect.Effect<StopOutcome, unknown>
+  /** ボタンの押下。無ければ、操作を受け取っても何もしない */
+  readonly interact?: (interaction: Interaction) => Effect.Effect<void, unknown>
   readonly log: (entry: SlackLog) => void
   readonly reconnectDelay?: Duration.Input
   readonly pingInterval?: Duration.Input
@@ -301,6 +305,18 @@ export const connectSocketMode = (
       ack()
     })
 
+  // events_api と違って再送を頼まない操作なので、先に ack してから処理する。
+  const handleInteractive = (ws: WebSocket, envelope: Envelope) =>
+    Effect.gen(function* () {
+      if (ws.readyState === WebSocket.OPEN)
+        ws.send(JSON.stringify({ envelope_id: envelope.envelope_id }))
+      const interaction = toInteraction(envelope.payload)
+      if (!interaction || !options.interact) return
+      const outcome = yield* options.interact(interaction).pipe(Effect.exit)
+      if (outcome._tag === 'Failure')
+        options.log({ event: 'interact-failed', detail: String(outcome.cause) })
+    })
+
   const openUrl = Effect.flatMap(options.appToken, (token) =>
     callSlack(apiBase, 'apps.connections.open', token, {}),
   ).pipe(
@@ -326,6 +342,7 @@ export const connectSocketMode = (
           reason = 'disconnect'
           ws.close()
         } else if (type === 'events_api') Effect.runFork(handle(ws, envelope.data))
+        else if (type === 'interactive') Effect.runFork(handleInteractive(ws, envelope.data))
       })
       ws.addEventListener('close', () => resume(Effect.succeed(reason)))
       ws.addEventListener('error', () => ws.close())

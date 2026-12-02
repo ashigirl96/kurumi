@@ -141,13 +141,25 @@ const gatewayRows = () => {
   }
 }
 
+// 承認依頼の DM（ボタンを持つ投稿）は、Agent に見えた答えではない
+const isApproval = (p: { blocks?: readonly { type: string }[] | undefined }) =>
+  p.blocks?.some((b) => b.type === 'actions') === true
 const answers = () =>
-  h.slack.posts.map((p) => {
-    const text = p.text ?? ''
-    const i = text.indexOf(' ')
-    const body: Record<string, any> = JSON.parse(text.slice(i + 1))
-    return { status: Number(text.slice(0, i)), body }
-  })
+  h.slack.posts
+    .filter((p) => !isApproval(p))
+    .map((p) => {
+      const text = p.text ?? ''
+      const i = text.indexOf(' ')
+      // 承認を待った呼び出しの答えは、先に状態の行が付く。最後の行が結果
+      const body: Record<string, any> = JSON.parse(
+        text
+          .slice(i + 1)
+          .trimEnd()
+          .split('\n')
+          .at(-1)!,
+      )
+      return { status: Number(text.slice(0, i)), body }
+    })
 
 // fake の Agent は、Turn の最後の発言だけを返すので、1 つの操作を 1 つの Turn にする
 const turns = async (n = 1) => {
@@ -281,7 +293,21 @@ describe.skipIf(!lockSupported)('an Agent finds Actions and asks before it sends
           '--path',
           '/repos/**',
         ])
-      await turns(2)
+      if (decision === 'ask') {
+        // 尋ねる決定の要求は、利用者の答えを待つ。断って閉じる
+        await turns(1)
+        h.slack.send(dm((sent += 1)))
+        await until('approval shown', () => h.slack.posts.some(isApproval))
+        const post = h.slack.posts.find(isApproval)!
+        h.slack.sendAction({
+          user: 'U1',
+          actionId: 'approval:deny',
+          value: /"value":"([0-9a-f-]{36})"/.exec(JSON.stringify(post.blocks))![1]!,
+          channel: post.channel,
+          messageTs: post.ts,
+        })
+        await until('call answered', () => answers().length === 2)
+      } else await turns(2)
       const [asked] = answers()
       expect(asked?.body['decision']).toBe(decision)
       host.kill()

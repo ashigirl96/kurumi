@@ -8,12 +8,12 @@ import { createInterface } from 'node:readline'
 import { Effect, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-import { type ApprovalRequest, type OutboundToDeliver, Runtime } from '../runtime.ts'
+import { type OutboundToDeliver, Runtime } from '../runtime.ts'
 import { agentImageTag, dockerSandbox } from '../sandbox.ts'
 import { sqliteDbLayer } from '../testing/db.ts'
 import { realAgent, realGit, startRealStack } from './stack.ts'
 
-const usage = `usage: CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> [GITHUB_REAL_PAT=<PAT>] bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]`
+const usage = `usage: CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> [GITHUB_REAL_PAT=<PAT>] bun packages/agent-runtime/src/real/try.ts [--model haiku]`
 
 const args = process.argv.slice(2)
 const option = (name: string) => {
@@ -21,7 +21,6 @@ const option = (name: string) => {
   return i >= 0 ? args[i + 1] : undefined
 }
 const model = option('--model') ?? 'haiku'
-const ask = new Set((option('--ask') ?? '').split(',').filter(Boolean))
 
 if (!process.env['CLAUDE_REAL_TOKEN']) {
   console.error(usage)
@@ -77,8 +76,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   })
 }
 
-const pendingApprovals: ApprovalRequest[] = []
-
 const deliver = (m: OutboundToDeliver) =>
   Effect.sync(() => {
     show(color(kindColor[m.kind], `[${m.kind}]`) + ` ${m.body}`)
@@ -103,20 +100,6 @@ const program = Effect.gen(function* () {
     Effect.gen(function* () {
       const text = line.trim()
       if (!text) return
-      const answer =
-        pendingApprovals.length > 0
-          ? { y: 'allow', yes: 'allow', n: 'deny', no: 'deny' }[text.toLowerCase()]
-          : undefined
-      if (answer === 'allow' || answer === 'deny') {
-        const request = pendingApprovals.shift()!
-        const accepted = yield* runtime.answerApproval(request.id, answer)
-        show(
-          accepted
-            ? `承認依頼 ${request.toolName} に ${answer} を渡しました`
-            : `承認依頼 ${request.toolName} は時間切れの後でした`,
-        )
-        return
-      }
       yield* runtime.receive({
         channel,
         room: 'terminal',
@@ -157,16 +140,6 @@ const config = {
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { [channel]: deliver },
   credentialGateway: stack.gateway,
-  onApprovalRequest: (request: ApprovalRequest) =>
-    Effect.sync(() => {
-      pendingApprovals.push(request)
-      show(
-        color(35, `[承認依頼] ${request.toolName}`) +
-          `\n${JSON.stringify(request.input, null, 2)}\ny/n で答えてください`,
-      )
-    }),
-  policy: ({ toolName }: { toolName: string }) =>
-    ask.has(toolName) ? ('ask' as const) : ('allow' as const),
 }
 
 try {

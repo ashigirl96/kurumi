@@ -27,6 +27,8 @@ export type EntranceDeps = {
   readonly assignedAll: (agent: string) => Promise<readonly Connection[]>
   /** `handle` の段 1〜4。記録を書かず、送らない */
   readonly preview: (submission: Submission) => Effect.Effect<Stage>
+  /** 承認を待つ間、状態の行を繰り返す間隔。既定は 30 秒 */
+  readonly heartbeatMs?: number
 }
 
 const maxFilesBytes = 8 * 1024 * 1024
@@ -52,6 +54,8 @@ const AskBody = z.strictObject({
 
 type Answer = { readonly status: number; readonly body: unknown }
 const answer = (status: number, body: unknown): Answer => ({ status, body })
+
+const line = (body: unknown) => `${JSON.stringify(body)}\n`
 
 const failure = (kind: string, message: string, requests?: Seen) => ({
   ok: false as const,
@@ -242,6 +246,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     ctx: EntranceContext,
     res: ServerResponse,
     b: z.infer<typeof CallBody>,
+    onWaiting: () => void,
   ): Promise<Answer | undefined> => {
     const { connection: name, action, input } = b
     const files = b.files ?? []
@@ -255,7 +260,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     if (!route) return answer(200, noConnector(name))
     const opened = await Effect.runPromise(
       ctx
-        .openCall({ connectionId: connection.id, connector: route.connector, action })
+        .openCall({ connectionId: connection.id, connector: route.connector, action, onWaiting })
         .pipe(Effect.result),
     )
     if (opened._tag === 'Failure')
@@ -291,6 +296,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     ctx: EntranceContext,
     req: IncomingMessage,
     res: ServerResponse,
+    onWaiting: () => void,
   ): Promise<Answer | undefined> => {
     const url = new URL(req.url ?? '/', 'http://kurumi.invalid')
     const op = url.pathname.replace(/^\/v1\//, '')
@@ -319,16 +325,29 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     }
     const parsed = parseBody(CallBody, raw)
     return parsed?.success
-      ? call(ctx, res, parsed.data)
+      ? call(ctx, res, parsed.data, onWaiting)
       : bad('{ connection, action, input, files? }（files は { name, mediaType, base64 } の配列）')
   }
 
+  // 応答は 1 行 1 JSON。承認を利用者に出したときだけ、結果の前に待っている行を出す
+  const headers = { 'content-type': 'application/x-ndjson' }
+  // 黙っている接続は、Bun の `fetch` が 6 分で切る。Docker の中継を通る長い待ちも、沈黙のまま 10 分を超えると切られた（測った）。
+  // 行を繰り返して、どちらにも切らせない。
+  const waitingLine = line({ state: 'waiting', reason: 'approval-required' })
   return async (ctx, req, res) => {
-    const out = await handle(ctx, req, res)
-    if (out === undefined) res.destroy()
-    else
-      res
-        .writeHead(out.status, { 'content-type': 'application/json' })
-        .end(JSON.stringify(out.body))
+    let beat: ReturnType<typeof setInterval> | undefined
+    const waiting = () => {
+      if (beat !== undefined || res.destroyed) return
+      res.writeHead(200, headers).write(waitingLine)
+      beat = setInterval(() => void res.write(waitingLine), deps.heartbeatMs ?? 30_000)
+    }
+    try {
+      const out = await handle(ctx, req, res, waiting)
+      if (out === undefined) res.destroy()
+      else if (res.headersSent) res.end(line(out.body))
+      else res.writeHead(out.status, headers).end(line(out.body))
+    } finally {
+      clearInterval(beat)
+    }
   }
 }

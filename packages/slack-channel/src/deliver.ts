@@ -14,6 +14,7 @@ const SlackResponse = z.object({
   team_id: z.string().optional(),
   bot_id: z.string().optional(),
   user_id: z.string().optional(),
+  channel: z.string().optional(),
   ts: z.string().optional(),
 })
 

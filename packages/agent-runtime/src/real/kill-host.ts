@@ -22,7 +22,6 @@ const runtime = Runtime.layer({
   sandbox: dockerSandbox(stack.dockerConfig),
   channels: { chat: () => Effect.succeed([]) },
   credentialGateway: stack.gateway,
-  onApprovalRequest: () => Effect.void,
   policy: ({ toolName }) => {
     if (toolName === 'Bash') process.kill(process.pid, 'SIGKILL')
     return 'allow'
