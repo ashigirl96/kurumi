@@ -104,6 +104,8 @@ const containerEnv = (
     // settingSources: [] の下では、設定ファイルの autoMemoryEnabled は読まれない。
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
+    // 承認待ちの Bash が最大 15 分待てるように、Bash の timeout の上限を 20 分にする（既定の timeout は変えない）。
+    BASH_MAX_TIMEOUT_MS: '1200000',
   }
 }
 

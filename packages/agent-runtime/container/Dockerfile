@@ -153,7 +153,7 @@ if (import.meta.main) {
 }
 JS
 RUN ln -s /opt/kurumi/actions.mjs /usr/local/bin/kurumi-action
-# Skill の本文は、承認を待つ時間と Bash の timeout の関係を書く。BASH_MAX_TIMEOUT_MS は効かず、裏の仕事も止めてあるので、timeout を明示させる
+# Skill の本文は、承認を待つ時間と Bash の timeout の関係を書く。Bash の timeout の上限は環境変数 BASH_MAX_TIMEOUT_MS（20 分）で上げてあり、裏の仕事は止めてあるので、timeout を明示させる
 COPY <<'JSON' /opt/kurumi/actions-plugin/.claude-plugin/plugin.json
 { "name": "kurumi-actions" }
 JSON
