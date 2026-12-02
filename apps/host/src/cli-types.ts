@@ -1,3 +1,4 @@
+import type { ConnectorRef } from '@kurumi/connections/model'
 import type { VerifyFetch } from '@kurumi/connections/verify'
 
 import type { KurumiHome, Origin, Places } from './home.ts'
@@ -16,6 +17,8 @@ export type CliDeps = {
   out: (line: string) => void
   err: (line: string) => void
   openUrl: (url: string) => Promise<void>
+  /** 同梱の Connector の宣言を、Connector Sandbox から取り出す。信頼しない入力として返す */
+  declareConnector: (connector: ConnectorRef, image: string) => Promise<unknown>
 }
 
 export type Input = {

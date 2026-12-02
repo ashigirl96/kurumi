@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { candidateSeed } from '@kurumi/credential-gateway/candidate-seed'
 import { type CredentialGateway, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import { type MemoryPorts, memoryPorts } from '@kurumi/credential-gateway/testing'
+import type { EntranceHandler } from '@kurumi/credential-gateway/request'
+import { type MemoryPorts, type MemorySeed, memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
 
 import { startRelay, stopRelay } from '../relay.ts'
@@ -31,6 +32,12 @@ export const startRealStack = async (options: {
   readonly relayName: string
   readonly pkiDir?: string
   readonly modelOptional?: true
+  /** Connector の Route の確認が足す。入口、偽の上流、Connection の seed */
+  readonly connector?: {
+    readonly entrance: EntranceHandler
+    readonly upstreams: Readonly<Record<string, string>>
+    readonly seed: MemorySeed
+  }
   /** 'host:port' から上流の基底 URL。本物の宛先に出さず、偽の上流に向ける */
   readonly upstreams?: Readonly<Record<string, string>>
 }): Promise<RealStack> => {
@@ -45,7 +52,19 @@ export const startRealStack = async (options: {
   const pkiDir = options.pkiDir ?? mkdtempSync(join(tmpdir(), 'kurumi-real-pki-'))
   const scope = Scope.makeUnsafe()
   // 同梱の候補から作った Connection と Assignment で、本番と同じ道（`handle`）を通す。
-  const memory = memoryPorts(candidateSeed({ [realAgent]: { model: anthropic, github } }))
+  const candidates = candidateSeed({ [realAgent]: { model: anthropic, github } })
+  const memory = memoryPorts({
+    connections: [
+      ...(candidates.connections ?? []),
+      ...(options.connector?.seed.connections ?? []),
+    ],
+    credentials: { ...candidates.credentials, ...options.connector?.seed.credentials },
+    assignments: [
+      ...(candidates.assignments ?? []),
+      ...(options.connector?.seed.assignments ?? []),
+    ],
+    ...(candidates.egress && { egress: candidates.egress }),
+  })
   const wrapped = {
     ...memory,
     records: {
@@ -62,7 +81,10 @@ export const startRealStack = async (options: {
       port: 0,
       ca,
       ports: wrapped,
-      ...(options.upstreams === undefined ? {} : { upstreams: options.upstreams }),
+      ...(options.connector && { entrance: options.connector.entrance }),
+      ...(options.upstreams === undefined && options.connector === undefined
+        ? {}
+        : { upstreams: { ...options.upstreams, ...options.connector?.upstreams } }),
       log: (entry) => console.error(`[gateway] ${JSON.stringify(entry)}`),
     }).pipe(Scope.provide(scope)),
   )

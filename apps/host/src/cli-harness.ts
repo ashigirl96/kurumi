@@ -106,6 +106,9 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
       out: (l) => out.push(l),
       err: (l) => err.push(l),
       openUrl: async (url) => void opened.push(url),
+      declareConnector: async () => {
+        throw new Error('this test did not provide a connector declaration')
+      },
       ...over,
     })
     return { code, out: out.join('\n'), err: err.join('\n') }

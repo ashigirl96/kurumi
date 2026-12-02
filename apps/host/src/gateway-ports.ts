@@ -73,7 +73,17 @@ export const gatewayPorts: Effect.Effect<
       egress: (agent, to) => port(withInstance(egress(agent, to))),
     },
     records: {
-      open: (entry) => port(withRuntime(openRequest({ ...entry, turnId: TurnId(entry.turnId) }))),
+      open: ({ labels, ...entry }) =>
+        port(
+          withRuntime(
+            openRequest({
+              ...entry,
+              turnId: TurnId(entry.turnId),
+              labelConnector: labels?.connector ?? null,
+              labelAction: labels?.action ?? null,
+            }),
+          ),
+        ),
       close: (id, result) => port(withRuntime(closeRequest(id, result))),
     },
   }

@@ -11,7 +11,7 @@ import { dbLayer } from './db.ts'
 import { StartupFailure, failure } from './exit-codes.ts'
 import { type Origin, type Places, openHome } from './home.ts'
 import { lockAndRecordRelease } from './host-lock.ts'
-import { hostImage } from './image.ts'
+import { connectorHostImage, hostImage } from './image.ts'
 import { type LegacyRecord, readLegacyLedger } from './legacy-ledger.ts'
 import { lockSupported, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
@@ -101,6 +101,10 @@ export const startupHead = ({ origin, places, homePath, instance }: StartupOptio
       try: () => hostImage(origin, home),
       catch: (e) => failure('image', e),
     })
+    const connectorImage = yield* Effect.try({
+      try: () => connectorHostImage(origin, home),
+      catch: (e) => failure('image', e),
+    })
 
     const rows = yield* readRows(instanceDbPath(home, instance)).pipe(
       Effect.mapError((e) => failure('config', e)),
@@ -111,7 +115,7 @@ export const startupHead = ({ origin, places, homePath, instance }: StartupOptio
       catch: (e) => failure('config', e),
     })
 
-    return { settings, dir, home: kurumiHome, image }
+    return { settings, dir, home: kurumiHome, image, connectorImage }
   })
 
 /** 動かす Agent ごとに、Assignment の指す Connection が保管にあり、モデルの Connection が 1 つ CLI の Route に載っていること */

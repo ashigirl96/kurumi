@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util'
 
+import { dockerConnectorSandbox } from '@kurumi/agent-runtime/connector-sandbox'
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
 import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
 import { defaultApiBase } from '@kurumi/slack-channel/deliver'
@@ -28,10 +29,10 @@ const logLine = (entry: object) =>
 const program = runHost({
   entry: { origin, places, homePath },
   instance,
-  sandbox: ({ gatewayPort, ca, image, home }) =>
+  sandbox: ({ gatewayPort, ca, image, home, connectorImage }) =>
     Effect.gen(function* () {
       const names = dockerNames(home.id, instance)
-      yield* preflight(image)
+      yield* preflight(image, connectorImage)
       const user = `${process.getuid!()}:${process.getgid!()}`
       const startThisRelay = startRelay({
         image,
@@ -45,14 +46,22 @@ const program = runHost({
         startThisRelay.pipe(Effect.mapError((e) => failure('relay', e.cause))),
         () => stopRelay(names.relay).pipe(Effect.ignore),
       )
-      return dockerSandbox({
-        image,
-        relay: { name: names.relay, port: relayPort, start: startThisRelay },
-        caBundlePath: ca.bundlePath,
-        user,
-        // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
-        label: names.agentLabel,
-      })
+      return {
+        sandbox: dockerSandbox({
+          image,
+          relay: { name: names.relay, port: relayPort, start: startThisRelay },
+          caBundlePath: ca.bundlePath,
+          user,
+          // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
+          label: names.agentLabel,
+        }),
+        // 名札は Agent Sandbox と同じなので、今の掃除が Connector Sandbox も拾う。
+        connectors: dockerConnectorSandbox({
+          image: connectorImage,
+          label: names.agentLabel,
+          user,
+        }),
+      }
     }),
   slackApiBase,
   log: logLine,

@@ -1,0 +1,162 @@
+import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { promisify } from 'node:util'
+
+import type { ConnectorRef } from '@kurumi/connections/model'
+
+const execFileAsync = promisify(execFile)
+
+export const connectorContainerDir = join(import.meta.dir, '..', 'connector-container')
+
+// build に使う全部のファイル。名前順に `名前\0中身\0` を hash して、タグにする。
+const contextFiles = [
+  '.dockerignore',
+  'Dockerfile',
+  'bun.lock',
+  'codemode.ts',
+  'package.json',
+  'runner.ts',
+]
+
+export const connectorImageTag = (contextDir = connectorContainerDir) => {
+  const hash = createHash('sha256')
+  for (const name of contextFiles)
+    hash
+      .update(`${name}\0`)
+      .update(readFileSync(join(contextDir, name)))
+      .update('\0')
+  return `kurumi-connector:${hash.digest('hex').slice(0, 12)}`
+}
+
+export type ConnectorConfig = {
+  readonly image: string
+  /** Agent Sandbox と同じ名札。起動時の掃除（`sweep`）が拾う */
+  readonly label: string
+  /** `uid:gid` */
+  readonly user: string
+}
+
+export type ConnectorRunOptions = {
+  readonly name: string
+  readonly connector: ConnectorRef
+  readonly mode: 'run' | 'declare'
+  /** 外から足した Connector の固定の置き場（#118）。同梱は mount 0 個 */
+  readonly mount?: string
+}
+
+// docker の client の設定 `proxies` は、`-e` に名前の出ていないプロキシの変数を、起こすコンテナに足す。
+// 値を渡さずに名前だけを `-e` に書くと、足されず、client の環境にも無いので、コンテナには入らない。
+const proxyVariables = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'FTP_PROXY', 'ALL_PROXY'].flatMap(
+  (v) => [v, v.toLowerCase()],
+)
+
+/** Turn の sandbox、宣言の取り出し、（#118）取得が使う、引数を作る 1 か所。ネットワークも Credential も Agent のファイルも持たない */
+export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions): string[] => [
+  'run',
+  '-i',
+  '--rm',
+  '--init',
+  '--pull=never',
+  '--name',
+  o.name,
+  '--label',
+  // 宣言の取り出しは CLI の子なので、動いている Host の掃除に巻き込まれない別の名札にする
+  o.mode === 'run' ? config.label : `${config.label}.declare`,
+  '--network',
+  'none',
+  '--read-only',
+  '--tmpfs',
+  '/tmp:rw,nosuid,nodev,size=64m',
+  '--cap-drop',
+  'ALL',
+  '--security-opt',
+  'no-new-privileges',
+  '--user',
+  config.user,
+  '--pids-limit',
+  '128',
+  '--memory',
+  '512m',
+  '--memory-swap',
+  '512m',
+  '--cpus',
+  '1',
+  '-e',
+  'HOME=/tmp',
+  ...proxyVariables.flatMap((v) => ['-e', v]),
+  '-w',
+  '/opt/connector',
+  ...(o.mount === undefined ? [] : ['-v', `${o.mount}:/connector:ro`]),
+  config.image,
+  'bun',
+  '/opt/connector/codemode.ts',
+  o.mode,
+  o.connector.name,
+  ...(o.mount === undefined ? [] : ['/connector']),
+]
+
+/** 子の標準入出力と、止めるための 2 つの口 */
+export type ConnectorProcess = {
+  send(line: string): void
+  /** 標準出力の行。プロセスが終わると尽きる */
+  readonly lines: AsyncIterable<string>
+  readonly exited: Promise<void>
+  /** 何度呼んでも、コンテナが消えてから返る */
+  kill(): Promise<void>
+}
+
+export type ConnectorSandbox = {
+  start(o: { readonly connector: ConnectorRef }): ConnectorProcess
+  /** 同梱の Connector の宣言を、Credential にも Agent のファイルにも届かない環境で取り出す。信頼しない入力として返す */
+  declare(connector: ConnectorRef): Promise<unknown>
+}
+
+const declareLimits = { bytes: 256 * 1024, ms: 60_000 }
+
+export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbox => ({
+  start: ({ connector }) => {
+    const name = `kurumi-connector-${crypto.randomUUID()}`
+    const child = spawn('docker', connectorRunArgs(config, { name, connector, mode: 'run' }), {
+      // docker の client に渡す環境は、docker を見つけて繋ぐための変数だけ
+      env: Object.fromEntries(
+        ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'].flatMap((k) =>
+          process.env[k] === undefined ? [] : [[k, process.env[k]]],
+        ),
+      ),
+      // 標準エラーは中身を記録せず捨てる（Connector は Agent のファイルや上流の応答を扱う）
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    child.stdin.on('error', () => {})
+    const exited = new Promise<void>((resolve) => child.once('close', () => resolve()))
+    let killing: Promise<void> | undefined
+    return {
+      send: (line) => void child.stdin.write(`${line}\n`),
+      lines: createInterface({ input: child.stdout, crlfDelay: Infinity }),
+      exited,
+      kill: () =>
+        (killing ??= (async () => {
+          child.stdin.end()
+          await execFileAsync('docker', ['rm', '-f', name], { timeout: 60_000 }).catch(() => {})
+          child.kill('SIGKILL')
+          await exited
+        })()),
+    }
+  },
+  declare: async (connector) => {
+    const name = `kurumi-connector-declare-${crypto.randomUUID()}`
+    const { stdout } = await execFileAsync(
+      'docker',
+      connectorRunArgs(config, { name, connector, mode: 'declare' }),
+      { timeout: declareLimits.ms, maxBuffer: declareLimits.bytes },
+    ).catch(async (e: unknown) => {
+      await execFileAsync('docker', ['rm', '-f', name]).catch(() => {})
+      throw new Error(
+        `cannot read the declaration of ${connector.name}: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`,
+      )
+    })
+    return JSON.parse(stdout.trim().split('\n').at(-1) ?? 'null') as unknown
+  },
+})

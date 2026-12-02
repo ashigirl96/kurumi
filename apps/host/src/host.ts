@@ -1,10 +1,16 @@
+import type { ConnectorSandbox } from '@kurumi/agent-runtime/connector-sandbox'
+import { type ConnectorLimits, makeConnectors } from '@kurumi/agent-runtime/connectors'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
+import { ConnectionStore, findConnection } from '@kurumi/connections/store'
 import { type CaFiles, ensureCa } from '@kurumi/credential-gateway/ca'
 import { type UpstreamOverrides, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
+import { listAssignments } from '@kurumi/instance/assignment'
+import { InstanceDb } from '@kurumi/instance/store'
 import { Effect, Layer, type Scope } from 'effect'
 
 import { storeLayer } from './connection-store.ts'
 import { dbLayer } from './db.ts'
+import { makeEntrance } from './entrance.ts'
 import { type StartupFailure, failure } from './exit-codes.ts'
 import { gatewayPorts } from './gateway-ports.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
@@ -21,9 +27,17 @@ export type HostOptions = {
     readonly ca: CaFiles
     readonly image: string
     readonly home: KurumiHome
-  }) => Effect.Effect<Sandbox, StartupFailure, Scope.Scope>
+    readonly connectorImage: string
+  }) => Effect.Effect<
+    { readonly sandbox: Sandbox; readonly connectors: ConnectorSandbox },
+    StartupFailure,
+    Scope.Scope
+  >
   /** 試験だけが渡す。本番の入口（`main.ts`）は渡さない */
   readonly upstream?: UpstreamOverrides
+  /** Connector の 1 つの要求の、送信から応答を読み切るまでの上限。試験だけが縮める */
+  readonly callTimeoutMs?: number
+  readonly connectorLimits?: ConnectorLimits
   readonly slackApiBase: string
   readonly log: (entry: object) => void
 }
@@ -32,7 +46,7 @@ export type HostOptions = {
 export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailure, Scope.Scope> =>
   Effect.gen(function* () {
     const { entry, instance, log } = options
-    const { settings, home, image } = yield* startupHead({ ...entry, instance })
+    const { settings, home, image, connectorImage } = yield* startupHead({ ...entry, instance })
     const ca = yield* ensureCa(caDir(home.path, instance)).pipe(
       Effect.mapError((e) => failure('ca', e.cause)),
     )
@@ -46,15 +60,50 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       yield* checkAgentConnections(home.path, instance, settings)
       yield* lockSlackApps(entry.places, settings)
       const ports = yield* gatewayPorts
+      const instanceDb = yield* InstanceDb
+      const connectionStore = yield* ConnectionStore
+      // 入口は Credential Gateway と一緒に起こすが、Connector Sandbox は Agent Sandbox と一緒に後から届く
+      let connectorSandbox: ConnectorSandbox | undefined
+      const connectors = makeConnectors(
+        {
+          start: (o) => connectorSandbox!.start(o),
+          declare: (c) => connectorSandbox!.declare(c),
+        },
+        options.connectorLimits,
+      )
+      const assigned = (agent: string, name: string) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const connection = yield* findConnection({ name })
+            if (!connection) return undefined
+            const rows = yield* listAssignments
+            return rows.some((r) => r.agent === agent && r.connectionId === connection.id)
+              ? connection
+              : undefined
+          }).pipe(
+            Effect.provideService(ConnectionStore, connectionStore),
+            Effect.provideService(InstanceDb, instanceDb),
+          ),
+        )
       // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
       const gateway = yield* startCredentialGateway({
         port: 0,
         ca,
         ports,
+        entrance: makeEntrance({ connectors, assigned }),
+        ...(options.callTimeoutMs !== undefined && { callTimeoutMs: options.callTimeoutMs }),
         ...options.upstream,
         log,
       }).pipe(Effect.orDie)
-      const sandbox = yield* options.sandbox({ gatewayPort: gateway.port, ca, image, home })
+      const wired = yield* options.sandbox({
+        gatewayPort: gateway.port,
+        ca,
+        image,
+        home,
+        connectorImage,
+      })
+      connectorSandbox = wired.connectors
+      const sandbox = wired.sandbox
       yield* serve({
         home: home.path,
         instance,
