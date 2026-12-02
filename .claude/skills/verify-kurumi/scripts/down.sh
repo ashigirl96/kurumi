@@ -22,13 +22,6 @@ fi
 db="$run/home/instances/dev/kurumi.db"
 [ -f "$db" ] && sqlite3 "$db" ".backup '$run/evidence/kurumi.db'" && note "copied DB to evidence/kurumi.db"
 
-# credential remove は Instance に割り当てた Credential を拒むので、台帳の id で鍵束から直接消す。
-if [ -f "$run/home/credentials.json" ]; then
-  for id in $(grep -oE '"id": *"[^"]+"' "$run/home/credentials.json" | cut -d'"' -f4); do
-    security delete-generic-password -s kurumi -a "$id" >/dev/null 2>&1 && note "keychain $id"
-  done
-fi
-
 if [ -f "$run/slack.pid" ] && kill -0 "$(cat "$run/slack.pid")" 2>/dev/null; then
   kill -TERM "$(cat "$run/slack.pid")" && note "fake Slack pid $(cat "$run/slack.pid")"
 fi

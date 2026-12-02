@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 
 import type { ConnectorRef } from '@kurumi/connections/model'
 
-import type { ConnectorProcess, ConnectorSandbox } from '../connector-sandbox.ts'
+import { type ConnectorProcess, type ConnectorSandbox, boundedLines } from '../connector-sandbox.ts'
+import { maxLineBytes } from '../connector-wire.ts'
 import type { Script } from './fake-connector.ts'
 
 const fakeConnectorPath = join(import.meta.dir, 'fake-connector.ts')
@@ -42,7 +42,7 @@ export const fakeConnectorSandbox = (
       )
       return {
         send: (line) => void child.stdin.write(`${line}\n`),
-        lines: createInterface({ input: child.stdout, crlfDelay: Infinity }),
+        lines: boundedLines(child.stdout, maxLineBytes),
         exited,
         kill: async () => {
           child.kill('SIGKILL')

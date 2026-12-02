@@ -10,7 +10,6 @@ import { InstanceDb } from '@kurumi/instance/store'
 import { Effect, Layer, type Scope } from 'effect'
 
 import { storeLayer } from './connection-store.ts'
-import type { Keychain } from './credentials/keychain.ts'
 import { dbLayer } from './db.ts'
 import { makeEntrance } from './entrance.ts'
 import { type StartupFailure, failure } from './exit-codes.ts'
@@ -18,13 +17,11 @@ import { gatewayPorts } from './gateway-ports.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
 import { caDir, instanceDbPath } from './paths.ts'
 import { serve } from './serve.ts'
-import { checkAgentConnections, startupHead } from './startup.ts'
+import { checkAgentConnections, lockSlackApps, startupHead } from './startup.ts'
 
 export type HostOptions = {
   readonly entry: { readonly origin: Origin; readonly places: Places; readonly homePath: string }
   readonly instance: string
-  /** Slack の値は、#113 までは鍵束から読む */
-  readonly keychain: Keychain
   /** `main.ts` は本物の Docker と中継を、試験の fixture は偽の Agent Sandbox を渡す */
   readonly sandbox: (wire: {
     readonly gatewayPort: number
@@ -50,11 +47,7 @@ export type HostOptions = {
 export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailure, Scope.Scope> =>
   Effect.gen(function* () {
     const { entry, instance, log } = options
-    const { settings, values, home, image, connectorImage } = yield* startupHead({
-      ...entry,
-      instance,
-      keychain: options.keychain,
-    })
+    const { settings, home, image, connectorImage } = yield* startupHead({ ...entry, instance })
     const ca = yield* ensureCa(caDir(home.path, instance)).pipe(
       Effect.mapError((e) => failure('ca', e.cause)),
     )
@@ -66,6 +59,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
     )
     return yield* Effect.gen(function* () {
       yield* checkAgentConnections(home.path, instance, settings)
+      yield* lockSlackApps(entry.places, settings)
       const ports = yield* gatewayPorts
       const instanceDb = yield* InstanceDb
       const connectionStore = yield* ConnectionStore
@@ -128,7 +122,6 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         home: home.path,
         instance,
         settings,
-        values,
         sandbox,
         credentialGateway: gateway,
         slackApiBase: options.slackApiBase,

@@ -25,8 +25,12 @@ const register = async (slackApp: string, identity: { teamId: string; botId: str
   h.slack.identity.teamId = identity.teamId
   h.slack.identity.botId = identity.botId
   expect(
-    (await h.run(['credential', 'add', slackApp, '--kind', 'slack'], [tokens.app, tokens.bot]))
-      .code,
+    (
+      await h.run(
+        ['connection', 'add', slackApp, '--from', 'slack-app', '--yes'],
+        [tokens.app, tokens.bot],
+      )
+    ).code,
   ).toBe(0)
 }
 
@@ -66,7 +70,7 @@ const configureAgent = async (instance: string, agent: string, app?: string) => 
     'Kurumi',
     '--git-email',
     'k@example.com',
-    ...(app ? ['--slack-credential', app] : []),
+    ...(app ? ['--slack-app', app] : []),
   ])
   await assignConnections(instance, agent)
   return result
@@ -79,23 +83,13 @@ const configureInstance = async (name: string, app: string) => {
 
 const hostConfig = () => ({ origin: h.origin, places: h.places, homePath: h.home })
 
-const start = (
-  instance: string,
-  options: { timeoutMs?: number; hang?: boolean; config?: object } = {},
-) => {
-  const file = join(h.dir, 'keychain.json')
-  writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
+const start = (instance: string, options: { config?: object } = {}) => {
   const child = Bun.spawn(
-    [
-      'bun',
-      fixture,
-      JSON.stringify(options.config ?? hostConfig()),
-      instance,
-      file,
-      String(options.timeoutMs ?? 5000),
-      options.hang ? 'hang' : '',
-    ],
-    { stdout: 'pipe', stderr: 'pipe' },
+    ['bun', fixture, JSON.stringify(options.config ?? hostConfig()), instance],
+    {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
   )
   children.push(child)
   return child
@@ -132,7 +126,7 @@ describe.skipIf(!lockSupported)('host startup', () => {
   test('an agent with a Slack app but no git name exits with the config code and names the agent', async () => {
     await setupBase()
     await createInstance('dev', 'app-a')
-    await h.run(['agent', 'set', 'dev', '--agent', 'work', '--slack-credential', 'app-b'])
+    await h.run(['agent', 'set', 'dev', '--agent', 'work', '--slack-app', 'app-b'])
     const child = start('dev')
     expect(await child.exited).toBe(exitCodes.config)
     expect(await stderrOf(child)).toContain('agent work')
@@ -191,19 +185,6 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(await start('../x').exited).toBe(exitCodes.config)
   })
 
-  test('a value missing from the keychain exits with the credential code and names it', async () => {
-    await setupBase()
-    await createInstance('dev')
-    h.keychain.entries.delete(
-      JSON.parse(await Bun.file(join(h.home, 'credentials.json')).text()).credentials.find(
-        (r: { name: string }) => r.name === 'app-a',
-      ).id,
-    )
-    const child = start('dev')
-    expect(await child.exited).toBe(exitCodes.credential)
-    expect(await stderrOf(child)).toContain('app-a')
-  })
-
   test('an agent with no model Connection, or one that is off the CLI route, exits with the config code and names the agent', async () => {
     await setupBase()
     await createInstance('dev')
@@ -221,47 +202,44 @@ describe.skipIf(!lockSupported)('host startup', () => {
     await ready(start('dev'))
   })
 
-  test('an assignment to a credential of the old ledger that was not imported exits with the credential code and points to the import', async () => {
+  test('an assignment or a Slack app that is not in the store exits with the credential code', async () => {
     await setupBase()
     await createInstance('dev')
-    await h.run(['credential', 'add', 'old', '--kind', 'model'], [tokens.model])
-    const id = JSON.parse(await Bun.file(join(h.home, 'credentials.json')).text()).credentials.find(
-      (r: { name: string }) => r.name === 'old',
-    ).id
     const db = new Database(join(h.home, 'instances/dev/kurumi.db'))
-    db.run("INSERT INTO assignments VALUES ('kurumi', ?, 'allow')", [id])
+    db.run("INSERT INTO assignments VALUES ('kurumi', 'gone', 'allow')")
     db.close()
+    const child = start('dev')
+    expect(await child.exited).toBe(exitCodes.credential)
+    expect(await stderrOf(child)).toContain('agent kurumi')
+  })
+
+  test('a Slack app of the old ledger that was not imported stops the host and points to the import; after the import the host starts', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const id = crypto.randomUUID()
+    writeFileSync(
+      join(h.home, 'credentials.json'),
+      JSON.stringify({
+        version: 1,
+        credentials: [{ id, name: 'old-app', kind: 'slack', teamId: 'T1', botId: 'B1' }],
+      }),
+    )
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'))
+    db.run('UPDATE channels SET connection_id = ?', [id])
+    db.close()
+    // 取り込む前のストアには、同じ app の Connection（app-a）がまだ無い状態にする
+    expect((await h.run(['connection', 'remove', 'app-a'])).code).toBe(0)
     const child = start('dev')
     expect(await child.exited).toBe(exitCodes.credential)
     const message = await stderrOf(child)
     expect(message).toContain('agent kurumi')
-    expect(message).toContain('old')
+    expect(message).toContain('old-app')
     expect(message).toContain('kurumi connection import')
-  })
-
-  test('a credential that is not in the ledger exits with the credential code', async () => {
-    await setupBase()
-    await createInstance('dev')
-    rmSync(join(h.home, 'credentials.json'))
-    expect(await start('dev').exited).toBe(exitCodes.credential)
-  })
-
-  test('a ledger newer than this code exits with the credential code and names the reason', async () => {
-    await setupBase()
-    await createInstance('dev')
-    const file = join(h.home, 'credentials.json')
-    writeFileSync(file, JSON.stringify({ ...JSON.parse(await Bun.file(file).text()), version: 99 }))
-    const child = start('dev')
-    expect(await child.exited).toBe(exitCodes.credential)
-    expect(await stderrOf(child)).toContain('version 99')
-  })
-
-  test('a keychain read that never returns is cut off and exits with the credential code', async () => {
-    await setupBase()
-    await createInstance('dev')
-    const child = start('dev', { hang: true, timeoutMs: 300 })
-    expect(await child.exited).toBe(exitCodes.credential)
-    expect(await stderrOf(child)).toContain('300 ms')
+    h.slack.identity.botId = 'B1'
+    const imported = await h.run(['connection', 'import'], [tokens.app, tokens.bot])
+    expect(imported.err).toBe('')
+    expect(imported.code).toBe(0)
+    await ready(start('dev'))
   })
 
   test('a host does not start while an update holds the lock, and writes its release when it runs', async () => {
@@ -330,7 +308,10 @@ describe.skipIf(!lockSupported)('host startup', () => {
       h.run(argv, values, other)
     await addConnections(run)
     h.slack.identity.botId = 'B1'
-    await run(['credential', 'add', 'app-a', '--kind', 'slack'], [tokens.app, tokens.bot])
+    await run(
+      ['connection', 'add', 'app-a', '--from', 'slack-app', '--yes'],
+      [tokens.app, tokens.bot],
+    )
     await run(['instance', 'create', 'dev'])
     await run([
       'agent',
@@ -340,7 +321,7 @@ describe.skipIf(!lockSupported)('host startup', () => {
       'K',
       '--git-email',
       'k@example.com',
-      '--slack-credential',
+      '--slack-app',
       'app-a',
     ])
     await assignConnections('dev', 'kurumi', run)
@@ -399,15 +380,12 @@ const serveHost = (
   extra: { steps?: unknown[][]; upstreams?: Record<string, string> } = {},
   config: object = hostConfig(),
 ) => {
-  const file = join(h.dir, 'keychain.json')
-  writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
   const child = Bun.spawn(
     [
       'bun',
       serveFixture,
       JSON.stringify(config),
       instance,
-      file,
       h.slack.apiBase,
       script,
       JSON.stringify(extra),
@@ -469,7 +447,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     ] as const) {
       h.slack.identity.botId = botId
       await h.run(
-        ['credential', 'add', `app-${agent}`, '--kind', 'slack'],
+        ['connection', 'add', `app-${agent}`, '--from', 'slack-app', '--yes'],
         [`xapp-${agent}`, `xoxb-${agent}`],
       )
     }

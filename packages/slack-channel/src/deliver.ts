@@ -19,6 +19,9 @@ const SlackResponse = z.object({
 
 export type SlackApiOptions = { readonly apiBase?: string }
 
+/** 使うたびに読む。置き換えた値が次の呼び出しから効く */
+export type Token = Effect.Effect<string, Error>
+
 export class SlackApiError extends Error {
   readonly code: string
   constructor(method: string, code: string) {
@@ -89,7 +92,7 @@ const noticeBlocks = (text: string, first: boolean) => [
   { type: 'section', text: { type: 'mrkdwn', text } },
 ]
 
-export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions): Deliver => {
+export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {
   // 送り直しで続きから出すために、投稿し終えた部分の ts を送信メッセージごとに覚える。
   const postedParts = new Map<number, string[]>()
   return (message) => {
@@ -100,14 +103,16 @@ export const makeSlackDeliver = (options: { botToken: string } & SlackApiOptions
       (text, index) =>
         index < posted.length
           ? Effect.void
-          : callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', options.botToken, {
-              channel: message.room,
-              ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
-              text,
-              ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
-              unfurl_links: false,
-              unfurl_media: false,
-            }).pipe(
+          : Effect.flatMap(options.botToken, (token) =>
+              callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', token, {
+                channel: message.room,
+                ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
+                text,
+                ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
+                unfurl_links: false,
+                unfurl_media: false,
+              }),
+            ).pipe(
               Effect.flatMap(({ ts }) =>
                 ts === undefined
                   ? Effect.fail(new Error('slack chat.postMessage: no ts'))

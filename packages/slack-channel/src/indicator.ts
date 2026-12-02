@@ -1,17 +1,20 @@
 import type { WorkingIndicator } from '@kurumi/agent-runtime/runtime'
+import { Effect } from 'effect'
 
-import { type SlackApiOptions, callSlack, defaultApiBase } from './deliver.ts'
+import { type SlackApiOptions, type Token, callSlack, defaultApiBase } from './deliver.ts'
 
 /** `processing` は止めるボタンが付く表示で、`active` で消える */
 export const makeSlackIndicator = (
-  options: { botToken: string } & SlackApiOptions,
+  options: { botToken: Token } & SlackApiOptions,
 ): WorkingIndicator => {
   const setStatus =
     (status: 'processing' | 'active') => (target: { room: string; anchor: string }) =>
-      callSlack(options.apiBase ?? defaultApiBase, 'agents.sessions.setStatus', options.botToken, {
-        channel_id: target.room,
-        thread_ts: target.anchor,
-        status,
-      })
+      Effect.flatMap(options.botToken, (token) =>
+        callSlack(options.apiBase ?? defaultApiBase, 'agents.sessions.setStatus', token, {
+          channel_id: target.room,
+          thread_ts: target.anchor,
+          status,
+        }),
+      )
   return { show: setStatus('processing'), clear: setStatus('active') }
 }

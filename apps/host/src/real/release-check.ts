@@ -163,19 +163,6 @@ const collectHomes = () => {
   }
 }
 
-const findLedgers = (dir: string): string[] =>
-  existsSync(dir)
-    ? readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
-        const p = join(dir, e.name)
-        if (
-          e.isDirectory() &&
-          !['node_modules', '.git', 'releases', 'clone', 'interim'].includes(e.name)
-        )
-          return findLedgers(p)
-        return e.name === 'credentials.json' ? [p] : []
-      })
-    : []
-
 let cleaned = false
 const cleanup = async () => {
   if (cleaned) return
@@ -226,31 +213,14 @@ const cleanup = async () => {
       removed.push(`docker container ${leftover}`)
   if ((await run(['docker', 'network', 'rm', oldNetwork], { expect: 'any' })).code === 0)
     removed.push(`docker network ${oldNetwork}`)
-  const ledgers = findLedgers(base)
-  const ids = new Set<string>()
-  for (const file of ledgers)
-    try {
-      for (const r of readJson(file).credentials ?? []) ids.add(String(r.id))
-    } catch {}
-  for (const root of [root1, root2]) {
-    if (!existsSync(wrapperOf(root))) continue
-    const listed = await run([wrapperOf(root), 'credential', 'list'], {
+  // 暫定のコードが鍵束に入れた項目は、そのコードの CLI で消す。
+  const interimCli = join(interimDir, 'apps/host/src/cli.ts')
+  if (existsSync(interimCli)) {
+    const r = await run([bun, interimCli, 'credential', 'remove', `${tag}-adopt-github`], {
       expect: 'any',
-      env: { KURUMI_SLACK_API_BASE: slack.apiBase },
+      env: { KURUMI_HOME: adoptHome },
     })
-    for (const line of listed.stdout.split('\n').filter(Boolean)) {
-      const name = line.split('\t')[0] ?? ''
-      const r = await run([wrapperOf(root), 'credential', 'remove', name], {
-        expect: 'any',
-        env: { KURUMI_SLACK_API_BASE: slack.apiBase },
-      })
-      if (r.code === 0) removed.push(`credential ${name} (cli)`)
-    }
-  }
-  for (const id of ids) {
-    if (await Bun.secrets.delete({ service: 'kurumi', name: id })) removed.push(`keychain ${id}`)
-    if ((await Bun.secrets.get({ service: 'kurumi', name: id })) !== null)
-      log(`  WARNING: keychain item ${id} is still there`)
+    if (r.code === 0) removed.push('interim credential (its own cli)')
   }
   slack.stop()
   await run(['chmod', '-R', 'u+w', base], { expect: 'any' })
@@ -290,18 +260,6 @@ const askAndWait = async (note: (s: string) => void, what: string) => {
   )
 }
 
-const keychainReadWithReleaseBun = async (root: string, id: string) => {
-  const script = `console.log((await Bun.secrets.get({ service: 'kurumi', name: process.argv[1] }))?.length ?? 'null')`
-  const r = await run([join(currentOf(root), 'bun'), '--no-env-file', '-e', script, id], {
-    expect: 'any',
-  })
-  expectThat(
-    r.code === 0 && /^\d+$/.test(r.stdout.trim()),
-    `the release's bun to read the keychain item (got ${r.stdout.trim()})`,
-  )
-  return r.ms
-}
-
 const cloneCli = join(clone, 'apps/host/src/cli.ts')
 const slackEnv = () => ({ KURUMI_SLACK_API_BASE: slack.apiBase })
 const updateFrom = (root: string, extra: string[] = []) =>
@@ -312,8 +270,7 @@ const updateFrom = (root: string, extra: string[] = []) =>
   })
 
 const modelConnection = `${tag}-model`
-const slackCredential = `${tag}-slack`
-let keychainItemId = ''
+const slackApp = `${tag}-slack`
 
 const main = async () => {
   log(`run ${tag}, temp root ${base}`)
@@ -376,7 +333,7 @@ const main = async () => {
           `${modelToken}\n`,
         )
         await cli(
-          ['credential', 'add', slackCredential, '--kind', 'slack'],
+          ['connection', 'add', slackApp, '--from', 'slack-app', '--yes'],
           'xapp-check\nxoxb-check\n',
         )
         await cli(['instance', 'create', instance])
@@ -390,18 +347,11 @@ const main = async () => {
           'Kurumi',
           '--git-email',
           '29683674+ashigirl96@users.noreply.github.com',
-          '--slack-credential',
-          slackCredential,
+          '--slack-app',
+          slackApp,
         ])
         await cli(['assignment', 'add', instance, modelConnection, '--cli', '--allow'])
         await cli(['instance', 'set', instance, '--slack-user', 'U1'])
-        keychainItemId = readJson(join(homeOf(root1), 'credentials.json')).credentials.find(
-          (c: { name: string }) => c.name === slackCredential,
-        ).id
-
-        const readMs = await keychainReadWithReleaseBun(root1, keychainItemId)
-        note(`the release's copied bun read the keychain item without a prompt in ${readMs} ms`)
-
         await cli(['launch-agent', 'install', instance])
         const ms = await until(
           'the host to connect',
@@ -437,8 +387,6 @@ const main = async () => {
         ['credential', 'add', `${tag}-adopt-github`, '--kind', 'github'],
         'github_pat_check\n',
       )
-      const ledger = readJson(join(adoptHome, 'credentials.json'))
-      expectThat(ledger.version === undefined, 'the interim ledger to have no version')
       expectThat(
         !existsSync(join(adoptHome, 'home.json')),
         'the interim home to have no owner record',
@@ -466,7 +414,6 @@ const main = async () => {
 
       const snapshot = () => ({
         record: readFileSync(join(homeOf(root2), 'home.json'), 'utf8'),
-        ledger: readFileSync(join(homeOf(root2), 'credentials.json'), 'utf8'),
         image: readFileSync(join(homeOf(root2), 'images', current(root2)), 'utf8'),
         migrations: migrationRows(join(homeOf(root2), 'instances', adoptInstance, 'kurumi.db')),
         current: current(root2),
@@ -497,7 +444,6 @@ const main = async () => {
         const cli = (args: string[]) => run([wrapperOf(root2), ...args], { env: slackEnv() })
         const shown = await cli(['instance', 'show', adoptInstance])
         expectThat(shown.stdout.includes('agent kurumi'), 'instance show to pass the DB check')
-        await cli(['credential', 'list'])
       }
       const a = states.get(1)
       const b = states.get(2)
@@ -505,10 +451,6 @@ const main = async () => {
       expectThat(
         readJson(join(homeOf(root2), 'home.json')).owner.kind === 'release',
         'a release owner',
-      )
-      expectThat(
-        readJson(join(homeOf(root2), 'credentials.json')).version === 1,
-        'a versioned ledger',
       )
       expectThat(a.image.trim().startsWith('sha256:'), 'an image record with an ID')
       expectThat(
@@ -553,10 +495,6 @@ const main = async () => {
       expectThat(
         readdirSync(join(homeOf(root1), 'backups')).length === before.backups + 1,
         'one new backup',
-      )
-      const readMs = await keychainReadWithReleaseBun(root1, keychainItemId)
-      note(
-        `the new release's copied bun read the old bun's keychain item without a prompt in ${readMs} ms`,
       )
       await until('the Slack connection', 15_000, () => slack.openConnections() === 1)
       await askAndWait(note, 'second release')
