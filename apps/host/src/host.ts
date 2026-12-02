@@ -1,9 +1,10 @@
 import type { ConnectorSandbox } from '@kurumi/agent-runtime/connector-sandbox'
 import { type ConnectorLimits, makeConnectors } from '@kurumi/agent-runtime/connectors'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
-import { ConnectionStore, findConnection } from '@kurumi/connections/store'
+import { ConnectionStore, findConnection, listConnections } from '@kurumi/connections/store'
 import { type CaFiles, ensureCa } from '@kurumi/credential-gateway/ca'
 import { type UpstreamOverrides, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
+import { preview } from '@kurumi/credential-gateway/pipeline'
 import { listAssignments } from '@kurumi/instance/assignment'
 import { InstanceDb } from '@kurumi/instance/store'
 import { Effect, Layer, type Scope } from 'effect'
@@ -77,8 +78,15 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         },
         options.connectorLimits,
       )
-      const assigned = (agent: string, name: string) =>
+      const asStores = <A, E>(e: Effect.Effect<A, E, ConnectionStore | InstanceDb>) =>
         Effect.runPromise(
+          e.pipe(
+            Effect.provideService(ConnectionStore, connectionStore),
+            Effect.provideService(InstanceDb, instanceDb),
+          ),
+        )
+      const assigned = (agent: string, name: string) =>
+        asStores(
           Effect.gen(function* () {
             const connection = yield* findConnection({ name })
             if (!connection) return undefined
@@ -86,17 +94,23 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
             return rows.some((r) => r.agent === agent && r.connectionId === connection.id)
               ? connection
               : undefined
-          }).pipe(
-            Effect.provideService(ConnectionStore, connectionStore),
-            Effect.provideService(InstanceDb, instanceDb),
-          ),
+          }),
+        )
+      const assignedAll = (agent: string) =>
+        asStores(
+          Effect.gen(function* () {
+            const ids = new Set(
+              (yield* listAssignments).filter((r) => r.agent === agent).map((r) => r.connectionId),
+            )
+            return (yield* listConnections).filter((c) => ids.has(c.id))
+          }),
         )
       // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
       const gateway = yield* startCredentialGateway({
         port: 0,
         ca,
         ports,
-        entrance: makeEntrance({ connectors, assigned }),
+        entrance: makeEntrance({ connectors, assigned, assignedAll, preview: preview({ ports }) }),
         ...(options.callTimeoutMs !== undefined && { callTimeoutMs: options.callTimeoutMs }),
         ...options.upstream,
         log,

@@ -65,6 +65,9 @@ export const containerAgentConfigDir = '/agent-config'
 /** ルートは読み取り専用なので、イメージに焼いた記憶のプラグインはエージェントが書き換えられない */
 export const containerMemoryPluginDir = '/opt/kurumi/memory-plugin'
 
+/** Action の入口・案内の Skill を置いた plugin。イメージに焼く */
+export const containerActionsPluginDir = '/opt/kurumi/actions-plugin'
+
 const dummyOauthToken = 'kurumi-dummy-oauth-token'
 const dummyGithubToken = 'kurumi-dummy-github-token'
 

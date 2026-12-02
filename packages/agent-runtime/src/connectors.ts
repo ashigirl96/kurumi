@@ -183,7 +183,12 @@ export const makeConnectors = (
   const call = (
     key: ConnectorKey,
     scope: Scope.Scope,
-    spec: { readonly id: string; readonly action: string; readonly input: unknown },
+    spec: {
+      readonly id: string
+      readonly action: string
+      readonly input: unknown
+      readonly files?: readonly WireFile[]
+    },
     request: (raw: unknown) => Promise<HostReply>,
   ): Promise<CallOutcome> =>
     sessionFor(key, scope).then((session) => {
@@ -224,7 +229,7 @@ export const makeConnectors = (
               call: spec.id,
               action: spec.action,
               input: spec.input ?? null,
-              files: [],
+              files: spec.files ?? [],
             }),
           )
         })
