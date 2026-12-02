@@ -29,7 +29,7 @@ const SessionStatus = z.object({
 })
 const Ack = z.object({
   envelope_id: z.string(),
-  payload: z.object({ response_type: z.string(), text: z.string() }).optional(),
+  payload: z.looseObject({}).optional(),
 })
 
 export type ThreadMessage = {
@@ -76,6 +76,15 @@ export type FakeSlack = {
       channel: string
       messageTs: string
       triggerId?: string
+    },
+    appToken?: string,
+  ) => void
+  /** モーダルの確定（`view_submission`）。`view` は、`views.open` で受けたモーダル */
+  readonly sendSubmit: (
+    submit: {
+      user: string
+      view: Record<string, unknown>
+      selected: string
     },
     appToken?: string,
   ) => void
@@ -277,6 +286,33 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
               trigger_id: action.triggerId ?? 'trigger-1',
               container: { channel_id: action.channel, message_ts: action.messageTs },
               actions: [{ action_id: action.actionId, value: action.value }],
+            },
+          }),
+        ),
+    sendSubmit: (submit, appToken) =>
+      sockets
+        .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
+        ?.send(
+          JSON.stringify({
+            type: 'interactive',
+            envelope_id: `act-${(actions += 1)}`,
+            payload: {
+              type: 'view_submission',
+              user: { id: submit.user },
+              view: {
+                callback_id: submit.view.callback_id,
+                private_metadata: submit.view.private_metadata,
+                state: {
+                  values: {
+                    candidate: {
+                      candidate: {
+                        type: 'radio_buttons',
+                        selected_option: { value: submit.selected },
+                      },
+                    },
+                  },
+                },
+              },
             },
           }),
         ),

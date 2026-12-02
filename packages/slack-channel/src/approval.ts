@@ -10,7 +10,39 @@ export const approvalActions = {
   view: 'approval:view',
   approve: 'approval:approve',
   deny: 'approval:deny',
+  always: 'approval:always',
 } as const
+
+const callbackId = 'approval:always'
+const choiceBlock = 'candidate'
+
+/** 今後も許す Rule の候補。Host の写しで、Slack から来た文字列では作らない */
+export type RuleCandidate = {
+  readonly host: string
+  readonly method: string
+  readonly path: string
+}
+
+/** 承認から確定できる Rule。`blocked` は、どの許可の Rule を足しても通らないときの、決めている Rule の説明 */
+export type RuleOffer =
+  | {
+      readonly kind: 'candidates'
+      readonly candidates: readonly RuleCandidate[]
+      readonly cli: boolean
+    }
+  | { readonly kind: 'blocked'; readonly by: string }
+  | { readonly kind: 'none' }
+
+/** モーダルの確定。`selected` は、候補の番号 */
+export type Submission = {
+  readonly kind: 'submit'
+  readonly user: string
+  readonly approvalId: string
+  readonly selected: string
+}
+
+/** `view_submission` への答え。errors があれば、モーダルを閉じずに出す */
+export type InteractReply = { readonly errors: Record<string, string> } | undefined
 
 /** Slack の操作部品（ボタン）の押下。`channel` と `messageTs` は、押されたメッセージの場所 */
 export type Interaction = {
@@ -30,8 +62,34 @@ const BlockActions = z.object({
   actions: z.array(z.object({ action_id: z.string(), value: z.string().optional() })).min(1),
 })
 
-/** `interactive` の封筒の中身。ボタン以外の操作と、メッセージの外の操作は読まない */
-export const toInteraction = (payload: unknown): Interaction | undefined => {
+const ViewSubmission = z.object({
+  type: z.literal('view_submission'),
+  user: z.object({ id: z.string() }),
+  view: z.object({
+    callback_id: z.literal(callbackId),
+    private_metadata: z.string(),
+    state: z.object({
+      values: z.record(
+        z.string(),
+        z.record(
+          z.string(),
+          z.looseObject({ selected_option: z.object({ value: z.string() }).nullish() }),
+        ),
+      ),
+    }),
+  }),
+})
+
+/** `interactive` の封筒の中身。ボタンと今後も許すの確定以外の操作と、メッセージの外のボタンは読まない */
+export const toInteraction = (payload: unknown): Interaction | Submission | undefined => {
+  const submitted = ViewSubmission.safeParse(payload)
+  if (submitted.success) {
+    const { user, view } = submitted.data
+    const selected = view.state.values[choiceBlock]?.[choiceBlock]?.selected_option?.value
+    return selected === undefined
+      ? undefined
+      : { kind: 'submit', user: user.id, approvalId: view.private_metadata, selected }
+  }
   const parsed = BlockActions.safeParse(payload)
   if (!parsed.success) return undefined
   const { user, trigger_id, container, actions } = parsed.data
@@ -87,7 +145,11 @@ const headerNames = (request: PendingApproval['request']) =>
   [...request.headers.keys()].toSorted().join(', ') || 'なし'
 
 /** 履歴に残るメッセージには、path の区切りと、本文、クエリの値を出さない */
-export const summaryBlocks = (p: PendingApproval, origin: TurnOrigin | undefined) => {
+export const summaryBlocks = (
+  p: PendingApproval,
+  origin: TurnOrigin | undefined,
+  offer: RuleOffer = { kind: 'none' },
+) => {
   const { request } = p
   const where = origin
     ? `${origin.kind === 'dm' ? 'DM' : `<#${origin.room}>`}${origin.threadRoot ? ' のスレッド' : ''}`
@@ -158,6 +220,16 @@ export const summaryBlocks = (p: PendingApproval, origin: TurnOrigin | undefined
           text: { type: 'plain_text', text: '今回だけ許す' },
           value: p.id,
         },
+        ...(offer.kind === 'candidates'
+          ? [
+              {
+                type: 'button',
+                action_id: approvalActions.always,
+                text: { type: 'plain_text', text: '今後も許す' },
+                value: p.id,
+              },
+            ]
+          : []),
         {
           type: 'button',
           action_id: approvalActions.deny,
@@ -167,6 +239,14 @@ export const summaryBlocks = (p: PendingApproval, origin: TurnOrigin | undefined
         },
       ],
     },
+    ...(offer.kind === 'blocked'
+      ? [
+          {
+            type: 'section',
+            text: plainText(`今後も許すは出せません。決めている Rule: ${plain(offer.by, 200)}`),
+          },
+        ]
+      : []),
     {
       type: 'context',
       elements: [
@@ -187,6 +267,55 @@ const resultText = (p: PendingApproval, r: ApprovalResult) => {
     ? `:hourglass: 答えが無いまま期限が切れたので、断りました。${what}`
     : `:stop_button: Turn が終わったので、断りました。${what}`
 }
+
+const ruleText = (c: RuleCandidate) => `${c.method} ${c.host} ${c.path}`
+
+/** 足す Rule をそのまま見せる。足すのは、この Agent とこの Connection の許可の Rule 1 行だけ */
+export const alwaysView = (
+  p: PendingApproval,
+  offer: Extract<RuleOffer, { kind: 'candidates' }>,
+) => ({
+  type: 'modal',
+  callback_id: callbackId,
+  private_metadata: p.id,
+  title: { type: 'plain_text', text: '今後も許す' },
+  submit: { type: 'plain_text', text: '確定' },
+  close: { type: 'plain_text', text: '戻る' },
+  blocks: [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `Agent \`${inline(p.turn.agent)}\` が Connection \`${inline(p.connection.name)}\` へ送る、次の形の要求を、今後は承認なしで許します（Rule の decision は allow）。狭い順です。`,
+      },
+    },
+    ...codeBlocks(offer.candidates.map((c, i) => `${i + 1}. ${ruleText(c)}`).join('\n')),
+    {
+      type: 'input',
+      block_id: choiceBlock,
+      label: { type: 'plain_text', text: '足す Rule' },
+      element: {
+        type: 'radio_buttons',
+        action_id: choiceBlock,
+        options: offer.candidates.map((_, i) => ({
+          text: { type: 'plain_text', text: `${i + 1}` },
+          value: String(i),
+        })),
+      },
+    },
+    {
+      type: 'context',
+      elements: [
+        {
+          type: 'mrkdwn',
+          text: offer.cli
+            ? 'この Rule は、この Agent が CLI の Route から送る同じ形の要求にも効きます。確定すると、今回の要求も許します。'
+            : '確定すると、今回の要求も許します。取り消しは CLI の `kurumi rule remove` です。',
+        },
+      ],
+    },
+  ],
+})
 
 const escaped = (text: string) =>
   text
@@ -274,6 +403,14 @@ export type SlackApprovalOptions = {
     turnId: PendingApproval['turn']['turnId'],
   ) => Effect.Effect<TurnOrigin | undefined, unknown>
   readonly answer: (id: string, answer: 'approved' | 'denied', by: string) => Effect.Effect<boolean>
+  /** 今後も許す。`offer` は今の Rule で候補を作り直し、`add` は、候補がまだ通ることを確かめてから Rule を足す（足せたら true） */
+  readonly rules?: {
+    readonly offer: (pending: PendingApproval) => Effect.Effect<RuleOffer, unknown>
+    readonly add: (
+      pending: PendingApproval,
+      candidate: RuleCandidate,
+    ) => Effect.Effect<boolean, unknown>
+  }
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
 }
 
@@ -283,7 +420,13 @@ type Shown = {
   readonly dm: { readonly channel: string; readonly ts: string }
   /** 承認を待っていることだけを出した、元の会話の発言 */
   notice: { readonly channel: string; readonly ts: string } | undefined
+  /** モーダルに出した候補。確定の番号はここから引く */
+  offered: readonly RuleCandidate[] | undefined
+  /** 確定で足した Rule */
+  ruled: RuleCandidate | undefined
 }
+
+const fail = (message: string): InteractReply => ({ errors: { [choiceBlock]: message } })
 
 export const makeSlackApprovals = (options: SlackApprovalOptions) => {
   const apiBase = options.apiBase ?? defaultApiBase
@@ -306,10 +449,15 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         const origin = yield* options
           .origin(p.turn.turnId)
           .pipe(Effect.catch(() => Effect.succeed(undefined)))
+        const offer = options.rules
+          ? yield* options.rules
+              .offer(p)
+              .pipe(Effect.catch(() => Effect.succeed<RuleOffer>({ kind: 'none' })))
+          : ({ kind: 'none' } as const)
         const posted = yield* call(token, 'chat.postMessage', {
           channel: options.userId,
           text: `承認依頼: ${plain(p.connection.name)} への ${p.request.method}`,
-          blocks: summaryBlocks(p, origin),
+          blocks: summaryBlocks(p, origin, offer),
           unfurl_links: false,
           unfurl_media: false,
         })
@@ -317,7 +465,14 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
           channel: yield* present(posted.channel, 'slack chat.postMessage: no channel'),
           ts: yield* present(posted.ts, 'slack chat.postMessage: no ts'),
         }
-        const entry: Shown = { pending: p, token, dm, notice: undefined }
+        const entry: Shown = {
+          pending: p,
+          token,
+          dm,
+          notice: undefined,
+          offered: undefined,
+          ruled: undefined,
+        }
         yield* Deferred.succeed(ready, entry)
         // 元の会話が利用者との DM そのものなら、同じ場所に 2 つ出さない
         if (origin && origin.channel === 'slack' && origin.room !== dm.channel)
@@ -342,7 +497,11 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         shown.delete(p.id)
         if (!ready || !(yield* Deferred.isDone(ready))) return
         const s = yield* Deferred.await(ready)
-        const text = resultText(p, r)
+        const text =
+          resultText(p, r) +
+          (r.answer === 'approved' && s.ruled
+            ? ` 今後も許す Rule を足しました: ${plain(ruleText(s.ruled), 200)}`
+            : '')
         yield* call(s.token, 'chat.update', {
           channel: s.dm.channel,
           ts: s.dm.ts,
@@ -364,7 +523,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
   }
 
   /** 答えられるのは、Instance の利用者が、依頼を出した DM のメッセージで押したときだけ。違えば何もせず、依頼は待ったまま */
-  const interact = (i: Interaction): Effect.Effect<void> =>
+  const press = (i: Interaction): Effect.Effect<void> =>
     Effect.gen(function* () {
       const ready = shown.get(i.value)
       const found = ready
@@ -382,13 +541,46 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
           trigger_id: i.triggerId,
           view: detailView(s.pending),
         }).pipe(Effect.catch(noteFailure('views.open')))
-      else if (i.actionId === approvalActions.approve || i.actionId === approvalActions.deny)
+      else if (i.actionId === approvalActions.always && options.rules) {
+        // 押した時点の Rule で作り直す。DM に出した後で Rule が増えて、通らなくなっていることがある
+        const offer = yield* options.rules.offer(s.pending).pipe(Effect.option)
+        if (Option.isSome(offer) && offer.value.kind === 'candidates') {
+          s.offered = offer.value.candidates
+          yield* call(s.token, 'views.open', {
+            trigger_id: i.triggerId,
+            view: alwaysView(s.pending, offer.value),
+          }).pipe(Effect.catch(noteFailure('views.open')))
+        }
+      } else if (i.actionId === approvalActions.approve || i.actionId === approvalActions.deny)
         yield* options.answer(
           i.value,
           i.actionId === approvalActions.approve ? 'approved' : 'denied',
           i.user,
         )
     })
+
+  /** 確定できるのは、利用者が、まだ待っている承認の、モーダルに出した候補を選んだときだけ。Rule を足してから承認する */
+  const submit = (i: Submission): Effect.Effect<InteractReply> =>
+    Effect.gen(function* () {
+      const s = shown.has(i.approvalId)
+        ? yield* Deferred.await(shown.get(i.approvalId)!)
+        : undefined
+      const candidate = /^\d+$/.test(i.selected) ? s?.offered?.[Number(i.selected)] : undefined
+      if (!s || !candidate || i.user !== options.userId || !options.rules) {
+        options.log({ event: 'approval-rejected', detail: `submit by ${i.user}` })
+        return fail('この承認は、もう確定できません。')
+      }
+      const added = yield* options.rules.add(s.pending, candidate).pipe(Effect.option)
+      if (!Option.isSome(added) || !added.value)
+        return fail('この Rule では、今回の要求を許せなくなりました。閉じてやり直してください。')
+      s.ruled = candidate
+      return (yield* options.answer(i.approvalId, 'approved', i.user))
+        ? undefined
+        : fail('承認は、もう終わっています。')
+    })
+
+  const interact = (i: Interaction | Submission): Effect.Effect<InteractReply> =>
+    'kind' in i ? submit(i) : press(i).pipe(Effect.as(undefined))
 
   return { view, interact }
 }

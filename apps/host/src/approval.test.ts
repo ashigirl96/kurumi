@@ -43,7 +43,7 @@ const until = async (what: string, condition: () => boolean) => {
   }
 }
 
-const setup = async () => {
+const setup = async (cli = false) => {
   await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
   await h.run(['connection', 'add', 'gh', '--from', 'github', '--yes'], [tokens.github])
   h.slack.identity.teamId = 'T1'
@@ -70,7 +70,9 @@ const setup = async () => {
   )
   expect(added.code).toBe(0)
   // --allow を付けないので、Default Decision は ask
-  expect((await h.run(['assignment', 'add', 'dev', 'inbox'])).code).toBe(0)
+  expect((await h.run(['assignment', 'add', 'dev', 'inbox', ...(cli ? ['--cli'] : [])])).code).toBe(
+    0,
+  )
 }
 
 const serveHost = (extra: object) => {
@@ -160,7 +162,7 @@ const replies = () =>
 const finalReply = (i = 0): Record<string, any> => JSON.parse(replies()[i]!.at(-1)!)
 
 const press = (
-  actionId: 'approval:approve' | 'approval:deny' | 'approval:view',
+  actionId: 'approval:approve' | 'approval:deny' | 'approval:view' | 'approval:always',
   over: Partial<Parameters<typeof h.slack.sendAction>[0]> = {},
 ) => {
   const post = approvalPosts()[0]!
@@ -185,8 +187,8 @@ const gatewayRows = () => {
   }
 }
 
-const ready = async (extra: object) => {
-  await setup()
+const ready = async (extra: object, cli = false) => {
+  await setup(cli)
   const host = serveHost(extra)
   await until('connected', () => h.slack.openConnections() === 1)
   return host
@@ -468,6 +470,174 @@ describe.skipIf(!lockSupported)('an Approval Request in the user DM', () => {
     press('approval:approve')
     await until('replied', () => replies().length === 1)
     expect(finalReply().error.kind).toBe('denied')
+    expect(upstream.requests).toHaveLength(0)
+    host.kill()
+    upstream.stop()
+  })
+})
+
+const always = (p = approvalPosts()[0]!) => JSON.stringify(p.blocks).includes('approval:always')
+const submit = (selected: string, user = 'U1') =>
+  h.slack.sendSubmit({ user, view: h.slack.views.at(-1)!.view, selected })
+const stores = async () =>
+  [(await h.run(['connection', 'list'])).out, (await h.run(['assignment', 'list', 'dev'])).out]
+    .join('\n')
+    .replace(/\d+ rules/g, '')
+
+describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', () => {
+  const issue = request({ path: 'repos/o/r/issues/42' })
+  test('candidates are offered narrowest first, do nothing until confirmed, and then the same shape passes without approval, on the CLI Route too', async () => {
+    const upstream = fakeUpstream()
+    const cliRequest = {
+      kind: 'http' as const,
+      url: `https://${destination}/repos/o/r/issues/43`,
+      method: 'POST',
+      headers: {},
+      body: '{}',
+      say: true,
+    }
+    const host = await ready(
+      {
+        steps: [[callStep], [callStep], [cliRequest]],
+        upstreams: { [`${destination}:443`]: upstream.origin },
+        connectorScript: script(issue),
+      },
+      true,
+    )
+    const before = await stores()
+    turn()
+    await until('approval shown', () => approvalPosts().length === 1)
+    expect(always()).toBe(true)
+
+    press('approval:always')
+    await until('modal opened', () => h.slack.views.length === 1)
+    const modal = JSON.stringify(h.slack.views[0]!.view)
+    expect(modal.indexOf('/repos/o/r/issues/42')).toBeLessThan(modal.indexOf('/repos/o/r/issues/*'))
+    expect(modal.indexOf('/repos/o/r/issues/*')).toBeLessThan(
+      modal.indexOf('POST api.example.test /**'),
+    )
+    expect(modal).toContain('CLI の Route から送る同じ形の要求にも効きます')
+    expect((await h.run(['rule', 'list', 'dev'])).out).toBe('')
+    expect(upstream.requests).toHaveLength(0)
+
+    submit('1')
+    await until('replied', () => replies().length === 1)
+    expect(upstream.requests).toHaveLength(1)
+    expect(h.slack.updates.at(-1)?.text).toContain('今後も許す Rule を足しました')
+    const listed = (await h.run(['rule', 'list', 'dev'])).out
+    expect(listed).toContain('allow')
+    expect(listed).toContain('/repos/o/r/issues/*')
+    expect(listed).toContain('approval')
+    expect(await stores()).toBe(before)
+
+    turn()
+    await until('second reply', () => replies().length === 2)
+    expect(approvalPosts()).toHaveLength(1)
+    expect(upstream.requests).toHaveLength(2)
+
+    turn()
+    await until('cli request', () => upstream.requests.length === 3)
+    expect(upstream.requests[2]).toMatchObject({ method: 'POST', path: '/repos/o/r/issues/43' })
+
+    const id = /^(\d+)/.exec(listed.trim())![1]!
+    expect((await h.run(['rule', 'remove', 'dev', id])).code).toBe(0)
+    host.kill()
+    upstream.stop()
+  })
+
+  test('removing the Rule puts the same request back to approval', async () => {
+    const upstream = fakeUpstream()
+    const host = await ready({
+      steps: [[callStep], [callStep]],
+      upstreams: { [`${destination}:443`]: upstream.origin },
+      connectorScript: script(issue),
+    })
+    turn()
+    await until('approval shown', () => approvalPosts().length === 1)
+    press('approval:always')
+    await until('modal opened', () => h.slack.views.length === 1)
+    submit('0')
+    await until('replied', () => replies().length === 1)
+    const id = /^(\d+)/.exec((await h.run(['rule', 'list', 'dev'])).out.trim())![1]!
+    expect((await h.run(['rule', 'remove', 'dev', id])).code).toBe(0)
+    turn()
+    await until('approval again', () => approvalPosts().length === 2)
+    expect(upstream.requests).toHaveLength(1)
+    host.kill()
+    upstream.stop()
+  })
+
+  test('a stricter Rule is shown instead of the offer, and nothing can be confirmed', async () => {
+    const upstream = fakeUpstream()
+    await setup()
+    await h.run('rule add dev inbox --decision ask --method POST --path /repos/**'.split(' '))
+    const host = serveHost({
+      steps: [[callStep]],
+      upstreams: { [`${destination}:443`]: upstream.origin },
+      connectorScript: script(issue),
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+    turn()
+    await until('approval shown', () => approvalPosts().length === 1)
+    expect(always()).toBe(false)
+    expect(JSON.stringify(approvalPosts()[0]!.blocks)).toContain(
+      '決めている Rule: Rule 1（ask POST',
+    )
+    press('approval:always')
+    await Bun.sleep(300)
+    expect(h.slack.views).toHaveLength(0)
+    host.kill()
+    upstream.stop()
+  })
+
+  test('only the user can confirm, only a shown candidate, and a refused confirmation leaves the request held', async () => {
+    const upstream = fakeUpstream()
+    const host = await ready({
+      steps: [[callStep]],
+      upstreams: { [`${destination}:443`]: upstream.origin },
+      connectorScript: script(issue),
+    })
+    turn()
+    await until('approval shown', () => approvalPosts().length === 1)
+    press('approval:always', { user: 'U9' })
+    await Bun.sleep(200)
+    expect(h.slack.views).toHaveLength(0)
+    press('approval:always')
+    await until('modal opened', () => h.slack.views.length === 1)
+    const acked = () => h.slack.acks.filter((a) => a.envelope_id.startsWith('act-'))
+    submit('0', 'U9')
+    submit('9')
+    submit('-1')
+    await until('three answers', () => acked().length === 5)
+    for (const a of acked().slice(2))
+      expect(JSON.stringify(a.payload ?? null)).toContain('response_action')
+    expect((await h.run(['rule', 'list', 'dev'])).out).toBe('')
+    expect(upstream.requests).toHaveLength(0)
+    expect(replies()).toHaveLength(0)
+    submit('2')
+    await until('replied', () => replies().length === 1)
+    expect(upstream.requests).toHaveLength(1)
+    host.kill()
+    upstream.stop()
+  })
+
+  test('a Rule that turned stricter after the modal opened is not added, and the request stays held', async () => {
+    const upstream = fakeUpstream()
+    const host = await ready({
+      steps: [[callStep]],
+      upstreams: { [`${destination}:443`]: upstream.origin },
+      connectorScript: script(issue),
+    })
+    turn()
+    await until('approval shown', () => approvalPosts().length === 1)
+    press('approval:always')
+    await until('modal opened', () => h.slack.views.length === 1)
+    await h.run('rule add dev inbox --decision deny --method POST --path /repos/**'.split(' '))
+    submit('0')
+    await until('acked', () =>
+      h.slack.acks.some((a) => JSON.stringify(a.payload ?? null).includes('errors')),
+    )
+    expect((await h.run(['rule', 'list', 'dev'])).out.split('\n')).toHaveLength(1)
     expect(upstream.requests).toHaveLength(0)
     host.kill()
     upstream.stop()

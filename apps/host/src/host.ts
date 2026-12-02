@@ -20,6 +20,7 @@ import { makeSlackApprovals } from '@kurumi/slack-channel/approval'
 import { type Token, callSlack } from '@kurumi/slack-channel/deliver'
 import { Duration, Effect, Layer, type Scope } from 'effect'
 
+import { makeApprovalRules } from './approval-rules.ts'
 import { storeLayer } from './connection-store.ts'
 import { dbLayer } from './db.ts'
 import { makeEntrance } from './entrance.ts'
@@ -103,6 +104,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         origin: (turnId) =>
           turnOrigin(TurnId(turnId)).pipe(Effect.provideService(AgentRuntimeDb, runtimeDb)),
         answer: (id, answer, by) => approvals.answer(id, answer, by),
+        rules: makeApprovalRules({ instanceDb, connectionStore }),
         log: (e) => log({ ...e }),
       })
       const approvals = makeApprovals({
