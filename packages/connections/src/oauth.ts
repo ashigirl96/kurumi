@@ -69,6 +69,7 @@ export const startConsent = async (
   app: OAuthApp,
   redirectUri: string,
   scope: string,
+  resource?: string,
 ): Promise<Consent> => {
   const verifier = oauth.generateRandomCodeVerifier()
   const state = oauth.generateRandomState()
@@ -80,6 +81,8 @@ export const startConsent = async (
   url.searchParams.set('code_challenge', await oauth.calculatePKCECodeChallenge(verifier))
   url.searchParams.set('code_challenge_method', 'S256')
   if (scope !== '') url.searchParams.set('scope', scope)
+  // RFC 8707。MCP のサーバーの URL。トークンの宛先をこのサーバーに絞る
+  if (resource !== undefined) url.searchParams.set('resource', resource)
   return { url: url.href, verifier, state }
 }
 
@@ -90,6 +93,7 @@ export const exchangeCode = async (
   consent: Consent,
   redirectUri: string,
   callback: URL,
+  resource?: string,
 ): Promise<Tokens> => {
   const as = server(endpoints)
   const client: oauth.Client = { client_id: app.clientId }
@@ -105,7 +109,10 @@ export const exchangeCode = async (
       checked,
       redirectUri,
       consent.verifier,
-      requestOptions(endpoints),
+      {
+        ...requestOptions(endpoints),
+        ...(resource !== undefined && { additionalParameters: { resource } }),
+      },
     )
     return tokensOf(await oauth.processAuthorizationCodeResponse(as, client, response))
   } catch (e) {

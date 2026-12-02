@@ -77,6 +77,8 @@ export const oauthCommands = {
       { name: 'scope', value: text },
       { name: 'port', value: text },
       { name: 'yes', value: 'flag' },
+      // 手で登録した Client で、resource を付けると断るサーバーのとき
+      { name: 'no-resource', value: 'flag' },
     ],
     access: 'write',
   },
@@ -124,6 +126,7 @@ const consent = async (
   app: OAuthApp,
   scope: string,
   port: number,
+  resource?: string,
 ): Promise<Tokens> => {
   const received = Promise.withResolvers<URL>()
   let server: Bun.Server<undefined>
@@ -149,7 +152,7 @@ const consent = async (
   )
   try {
     const redirectUri = `http://127.0.0.1:${server.port}/callback`
-    const started = await startConsent(endpoints, app, redirectUri, scope)
+    const started = await startConsent(endpoints, app, redirectUri, scope, resource)
     deps.out(`authorization server: ${new URL(endpoints.authorization).origin}`)
     deps.out(
       `token endpoint: ${new URL(endpoints.token).origin}${new URL(endpoints.token).pathname}`,
@@ -162,7 +165,7 @@ const consent = async (
     await deps.openUrl(started.url).catch(() => undefined)
     const callback = await received.promise
     try {
-      return await exchangeCode(endpoints, app, started, redirectUri, callback)
+      return await exchangeCode(endpoints, app, started, redirectUri, callback, resource)
     } catch (e) {
       if (e instanceof Rejected) throw new UserError(`the provider refused: ${e.message}`)
       throw e
@@ -277,7 +280,9 @@ export const oauthHandlers = {
           scope: (options.scope ?? '').trim(),
           port: parsePort(options.port),
           yes: options.yes === 'true',
-          consent: (endpoints, app, scope, port) => consent(deps, endpoints, app, scope, port),
+          resource: options['no-resource'] !== 'true',
+          consent: (endpoints, app, scope, port, resource) =>
+            consent(deps, endpoints, app, scope, port, resource),
           clientOf: (client) => clientOf(client, deps, home),
         },
         ctx,
@@ -285,7 +290,8 @@ export const oauthHandlers = {
     }
     if (options.client === undefined || options.destination === undefined)
       throw new UserError('--client and --destination are required (or give --mcp)')
-    if (options.yes === 'true') throw new UserError('--yes goes with --mcp')
+    if (options.yes === 'true' || options['no-resource'] === 'true')
+      throw new UserError('--yes and --no-resource go with --mcp')
     const hosts = parseDestinations(options.destination ?? '')
     const port = parsePort(options.port)
     const scope = (options.scope ?? '').trim()

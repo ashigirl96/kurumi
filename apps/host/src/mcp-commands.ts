@@ -264,10 +264,24 @@ const checkEndpoint = (raw: string) => {
 const isObject = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x)
 
+const canonical = (raw: string) => {
+  if (!URL.canParse(raw)) return undefined
+  const u = new URL(raw)
+  return `${u.origin}${u.pathname.replace(/\/$/, '')}`
+}
+
+const sameResource = (a: string, b: string) => {
+  const left = canonical(a)
+  return left !== undefined && left === canonical(b)
+}
+
 const wellKnown = (issuer: URL, suffix: string) =>
   `${issuer.origin}/.well-known/${suffix}${issuer.pathname === '/' ? '' : issuer.pathname}`
 
-const ResourceMetadata = z.looseObject({ authorization_servers: z.array(z.string()).min(1) })
+const ResourceMetadata = z.looseObject({
+  resource: z.string(),
+  authorization_servers: z.array(z.string()).min(1),
+})
 const ServerMetadata = z.looseObject({
   issuer: z.string(),
   authorization_endpoint: z.string(),
@@ -320,6 +334,11 @@ const discover = async (deps: CliDeps, url: McpRoute['url']) => {
     if (!response.ok) continue
     const resource = ResourceMetadata.safeParse(readJson(text, 'the protected resource metadata'))
     if (!resource.success) continue
+    // RFC 9728。メタデータの resource は、確かめた MCP の URL でなければならない（別の資源の同意を、この URL のものとして受けない）
+    if (!sameResource(resource.data.resource, server))
+      throw new UserError(
+        `the protected resource metadata names ${resource.data.resource.slice(0, 120)}, not ${server}`,
+      )
     const issuerText = resource.data.authorization_servers[0]!
     if (!URL.canParse(issuerText) || new URL(issuerText).protocol !== 'https:')
       throw new UserError(`the authorization server ${issuerText.slice(0, 80)} is not an https URL`)
@@ -374,11 +393,14 @@ export const connectMcp = async (
     readonly scope: string
     readonly port: number
     readonly yes: boolean
+    /** false なら、認可とトークンの要求に resource を付けない（付けると断るサーバーのため） */
+    readonly resource: boolean
     readonly consent: (
       endpoints: Endpoints,
       app: OAuthApp,
       scope: string,
       port: number,
+      resource?: string,
     ) => Promise<Tokens>
     readonly clientOf: (
       name: string,
@@ -445,7 +467,13 @@ export const connectMcp = async (
       )
       registered = true
     }
-    const tokens = await o.consent(endpoints, app, o.scope, port)
+    const tokens = await o.consent(
+      endpoints,
+      app,
+      o.scope,
+      port,
+      o.resource ? mcpUrlOf(url) : undefined,
+    )
     const authorize = bearer(tokens.accessToken)
     const tools = await probeMcp(deps, url, authorize)
     showTools(deps, url, tools, undefined)

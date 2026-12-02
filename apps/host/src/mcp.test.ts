@@ -440,6 +440,11 @@ describe('connection connect --mcp', () => {
     expect(connected.out).toMatch(/tool read_channel\t[0-9a-f]{12}\tnew/)
     expect((await h.run(['connection', 'list'])).out).toContain('mcp')
     expect(upstream.requests.some((r) => r.headers['authorization'] === 'Bearer at-1')).toBe(true)
+    // 認可の要求とトークンの要求のどちらにも、MCP のサーバーの URL を resource として付ける
+    expect(provider.authorizations[0]?.get('resource')).toBe(mcpUrl)
+    expect(provider.calls.find((c) => c.grant === 'authorization_code')?.form.get('resource')).toBe(
+      mcpUrl,
+    )
     // 同意の戻り先は、登録した戻り先の port と同じ
     const redirect = new URL(provider.authorizations[0]?.get('redirect_uri') ?? '')
     expect(redirect.href).toBe(registeredRedirect(provider))
@@ -472,9 +477,63 @@ describe('connection connect --mcp', () => {
     expect(provider.registrations).toHaveLength(0)
     expect(provider.authorizations[0]?.get('client_id')).toBe('client-1')
     expect(provider.authorizations[0]?.get('code_challenge_method')).toBe('S256')
+    expect(provider.authorizations[0]?.get('resource')).toBe(mcpUrl)
     expect(connected.out).toMatch(/tool read_channel\t[0-9a-f]{12}\tnew/)
     expect((await h.run(['connection', 'list'])).out).toContain('slack-like')
     expect(upstream.requests.some((r) => r.headers['authorization'] === 'Bearer at-1')).toBe(true)
+  })
+
+  test('--no-resource leaves resource out for a server that refuses it', async () => {
+    const { provider, fetchVia } = prepare(false)
+    await h.run(
+      [
+        'oauth-client',
+        'add',
+        'acme',
+        '--client-id',
+        'client-1',
+        '--authorization-endpoint',
+        `${provider.origin}/authorize`,
+        '--token-endpoint',
+        `${provider.origin}/token`,
+      ],
+      ['client-secret-for-tests'],
+    )
+    const connected = await h.run(
+      ['connection', 'connect', 'slack-like', '--mcp', mcpUrl, '--client', 'acme', '--no-resource'],
+      [],
+      { ...browser, fetch: fetchVia },
+    )
+    expect(connected.code).toBe(0)
+    expect(provider.authorizations[0]?.has('resource')).toBe(false)
+    expect(provider.calls.find((c) => c.grant === 'authorization_code')?.form.has('resource')).toBe(
+      false,
+    )
+  })
+
+  test('metadata that names another resource is refused before anything is registered', async () => {
+    const provider = fakeOAuth()
+    provider.state.issuer = issuer
+    cleanups.push(provider.stop)
+    served = [tool('read_channel')]
+    const upstream = server({
+      token: 'at-1',
+      authorizationServer: issuer,
+      resource: 'https://other.example.test/mcp',
+    })
+    const refused = await h.run(
+      ['connection', 'connect', 'slack-like', '--mcp', mcpUrl, '--yes'],
+      [],
+      {
+        ...browser,
+        fetch: via({ [mcpHost]: upstream.origin, 'auth.example.test': provider.origin }),
+      },
+    )
+    expect(refused.code).not.toBe(0)
+    expect(refused.err).toContain('other.example.test')
+    expect(provider.registrations).toHaveLength(0)
+    expect(provider.authorizations).toHaveLength(0)
+    expect((await h.run(['oauth-client', 'list'])).out).toBe('')
   })
 
   test('without --yes and without a terminal, nothing is registered', async () => {

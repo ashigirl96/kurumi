@@ -97,6 +97,8 @@ export const mcpResponder = (o: {
   readonly token?: string
   /** 認可サーバーの issuer。あれば、保護リソースのメタデータを返し、認証の無い要求への 401 がそれを指す */
   readonly authorizationServer?: string
+  /** 保護リソースのメタデータが名乗る resource。既定は、試験の MCP の URL */
+  readonly resource?: string
   /** 試験が途中で書き換えられる */
   sse?: boolean
   pageSize?: number
@@ -107,7 +109,7 @@ export const mcpResponder = (o: {
       req.path.startsWith('/.well-known/oauth-protected-resource')
     )
       return Response.json({
-        resource: 'https://mcp.example.test/mcp',
+        resource: o.resource ?? 'https://mcp.example.test/mcp',
         authorization_servers: [o.authorizationServer],
       })
     if (o.token !== undefined && req.headers['authorization'] !== `Bearer ${o.token}`)

@@ -70,5 +70,7 @@ kurumi connection route add mail --mcp https://mcp.example.com/mcp   # for a Con
 kurumi rule add dev mail --decision allow --rpc tools/call --tool read_channel
 ```
 
+The authorization and token requests carry `resource=<the MCP URL>` (RFC 8707), and a server whose metadata names another resource is refused; pass `--no-resource` with `--client` for a server that refuses the parameter.
+
 The tool definitions you saw are pinned by their sha256. A tool whose definition changed afterwards goes to approval until you confirm it again, even if a Rule allows it; on a Connection you allowed broadly (Default Decision `allow`) it goes through, is recorded as changed, and you get one DM. `initialize` and `tools/list` pass unless a Rule or a Default Decision of `deny` stops them. The Agent finds the tools with `describe` as Actions (including the output definition) and calls them like any Action.
 
