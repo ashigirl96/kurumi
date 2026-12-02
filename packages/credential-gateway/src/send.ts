@@ -3,6 +3,8 @@ import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 
+import type { Attachment, Credential } from '@kurumi/connections/model'
+
 export type HostPort = { readonly host: string; readonly port: number }
 
 /** 試験だけが渡す。upstreams のキーは 'host:port'、値は上流の基底 URL */
@@ -31,6 +33,40 @@ export type Send = (request: SendRequest, signal: AbortSignal) => Promise<Respon
 
 const noBody = new Set([204, 205, 304])
 
+export class AddressDenied extends Error {
+  constructor() {
+    super('destination address denied')
+  }
+}
+
+const field = (credential: Credential | null, name: string) => {
+  const value = credential?.[name]
+  if (value === undefined) throw new Error(`the credential has no field ${name}`)
+  return value
+}
+
+/** 付け方の header と replaces を落としてから付ける。attachment が null なら何も触らない */
+export const attach = (
+  headers: Headers,
+  attachment: Attachment | null,
+  credential: Credential | null,
+): Headers => {
+  if (attachment === null) return headers
+  const out = new Headers(headers)
+  if (attachment.kind === 'header') {
+    for (const h of attachment.replaces ?? []) out.delete(h)
+    out.set(
+      attachment.header,
+      attachment.format.replaceAll(/\{(\w+)\}/g, (_, name: string) => field(credential, name)),
+    )
+  } else
+    out.set(
+      'authorization',
+      `Basic ${Buffer.from(`${attachment.username}:${field(credential, attachment.field)}`).toString('base64')}`,
+    )
+  return out
+}
+
 // fetch は URL として path の `.` と `..` を畳むので、受け取った request-target をそのまま送れる node の request を使う。
 // agent: false は、接続を使い回さなければ、切れた接続での送り直しが起きる余地が無いため。
 export const makeSend =
@@ -51,7 +87,7 @@ export const makeSend =
       }
     } else {
       const dest = await o.resolve(r.destination)
-      if (!dest) throw new Error('destination address denied')
+      if (!dest) throw new AddressDenied()
       send = httpsRequest
       options = {
         host: dest.host,

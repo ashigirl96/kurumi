@@ -1,4 +1,11 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 
 import { z } from 'zod'
@@ -18,6 +25,15 @@ export const Step = z.discriminatedUnion('kind', [
   ToolStep,
   z.object({ kind: z.literal('parallel'), tools: z.array(ToolStep) }),
   z.object({ kind: z.literal('park'), name: z.string() }),
+  // 環境のプロキシと CA の束で要求を出す。`say` なら、返った status と本文を次の発言にする
+  z.object({
+    kind: z.literal('http'),
+    url: z.string(),
+    method: z.string().default('GET'),
+    headers: z.record(z.string(), z.string()).default({}),
+    body: z.string().optional(),
+    say: z.boolean().default(false),
+  }),
   z.object({ kind: z.literal('hang') }),
   z.object({ kind: z.literal('cancelQueued') }),
   z.object({ kind: z.literal('fold') }),
@@ -319,6 +335,23 @@ const result = (fields: Record<string, unknown>, numTurns: number) =>
     ...stamp(),
   })
 
+const httpStep = async (step: Extract<z.output<typeof Step>, { kind: 'http' }>) => {
+  const bundle = process.env['SSL_CERT_FILE']
+  try {
+    const response = await fetch(step.url, {
+      method: step.method,
+      headers: step.headers,
+      ...(step.body === undefined ? {} : { body: step.body }),
+      ...(process.env['HTTPS_PROXY'] === undefined ? {} : { proxy: process.env['HTTPS_PROXY'] }),
+      ...(bundle === undefined ? {} : { tls: { ca: readFileSync(bundle, 'utf8') } }),
+      keepalive: false,
+    })
+    return `${response.status} ${await response.text()}`
+  } catch (error) {
+    return `failed ${error instanceof Error ? error.message : String(error)}`
+  }
+}
+
 const runSteps = async (steps: z.output<typeof Step>[], signal: AbortSignal) => {
   let lastText = ''
   let numTurns = 1
@@ -332,6 +365,12 @@ const runSteps = async (steps: z.output<typeof Step>[], signal: AbortSignal) => 
     } else if (step.kind === 'parallel') {
       numTurns += step.tools.length
       await Promise.all(step.tools.map((tool) => runTool(tool, signal)))
+    } else if (step.kind === 'http') {
+      const seen = await httpStep(step)
+      if (step.say) {
+        lastText = seen
+        assistant([{ type: 'text', text: seen }])
+      }
     } else if (step.kind === 'park') {
       writeFileSync(join(signalDir, `${step.name}.reached`), '')
       await waitForFile(join(signalDir, `${step.name}.go`), signal)

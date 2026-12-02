@@ -8,6 +8,7 @@ import {
   type GatewayLog,
   startCredentialGateway,
 } from '@kurumi/credential-gateway/gateway'
+import { memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
 
 import { startRelay, stopRelay } from '../relay.ts'
@@ -50,6 +51,7 @@ export const startRealStack = async (options: {
       port: 0,
       ca,
       credentials: new Map([[realAgent, { model: anthropic, github }]]),
+      ports: memoryPorts(),
       log: (entry) => {
         gatewayLogs.push(entry)
         console.error(`[gateway] ${JSON.stringify(entry)}`)

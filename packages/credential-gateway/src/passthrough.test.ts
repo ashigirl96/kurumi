@@ -12,6 +12,7 @@ import { Effect, Exit, Scope } from 'effect'
 import { ensureCa, issueLeaf, mitmHosts } from './ca.ts'
 import { startCredentialGateway } from './gateway.ts'
 import { makeTerminators } from './terminators.ts'
+import { memoryPorts } from './testing.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'kurumi-passthrough-test-'))
 const scope = Scope.makeUnsafe()
@@ -88,6 +89,7 @@ beforeAll(async () => {
         port: 0,
         ca,
         credentials: new Map(),
+        ports: memoryPorts(),
         upstreams: Object.fromEntries(mitmHosts.map((h) => [`${h}:443`, base])),
         log: () => {},
       }).pipe(Scope.provide(scope)),

@@ -12,14 +12,28 @@ import { pipeline, Readable } from 'node:stream'
 import { Data, Effect, type Scope } from 'effect'
 
 import { type Ca, mitmHosts } from './ca.ts'
+import { handle } from './pipeline.ts'
+import type {
+  GatewayPorts,
+  JudgedRequest,
+  Outcome,
+  Refusal,
+  RefusalKind,
+  RequestEntry,
+  RequestResult,
+  Route,
+} from './request.ts'
 import { type HostPort, makeSend, type UpstreamOverrides } from './send.ts'
 import { makeTerminators } from './terminators.ts'
 
+export type { UpstreamOverrides }
+
 export type MitmHost = (typeof mitmHosts)[number]
 
+/** Turn に結び付かない出来事と、まだ古い仕組みで差し込む 3 つの宛先。判断した要求は `ports.records` へ行く */
 export type GatewayLog =
   | {
-      kind: 'mitm' | 'tunnel' | 'http'
+      kind: 'mitm'
       turnId: number
       host: string
       port: number
@@ -27,7 +41,7 @@ export type GatewayLog =
       path?: string
       status?: number
     }
-  | { kind: 'deny'; status: 407 | 403 | 400; host?: string; port?: number }
+  | { kind: 'deny'; status: 407 | 502 | 400; host?: string; port?: number }
   | { kind: 'revoke'; turnId: number; sockets: number }
 
 export class GatewayError extends Data.TaggedError('GatewayError')<{ readonly cause: unknown }> {}
@@ -45,11 +59,14 @@ export type GatewayOptions = UpstreamOverrides & {
   port: number
   ca: Ca
   credentials: ReadonlyMap<string, AgentCredentials>
+  ports: GatewayPorts
   log: (entry: GatewayLog) => void
 }
 
 type Turn = {
   readonly id: number
+  readonly token: string
+  readonly agent: string
   readonly credentials: AgentCredentials
   readonly sockets: Set<Socket>
   readonly aborts: Set<AbortController>
@@ -68,6 +85,22 @@ const dropped = [
   'authorization',
   'x-api-key',
 ]
+
+const cliDropped = [
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'upgrade',
+  'accept-encoding',
+]
+
+type Leg = { readonly turn: Turn } & (
+  | { readonly kind: 'legacy'; readonly host: MitmHost }
+  | { readonly kind: 'cli'; readonly to: HostPort }
+)
 
 const authorizationFor = (host: MitmHost, c: AgentCredentials) =>
   host === 'api.anthropic.com'
@@ -142,6 +175,32 @@ const resolveDest = async (o: UpstreamOverrides, to: HostPort): Promise<HostPort
   }
 }
 
+const refusalBody = (r: Refusal) =>
+  JSON.stringify({ kurumi: { refused: r.kind, message: r.message } })
+
+const parseCli = (req: IncomingMessage) => (): JudgedRequest => {
+  const target = req.url ?? '/'
+  const q = target.indexOf('?')
+  const headers = new Headers()
+  for (let i = 0; i < req.rawHeaders.length; i += 2)
+    headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!)
+  for (const h of cliDropped) headers.delete(h)
+  return {
+    method: req.method ?? 'GET',
+    path: q < 0 ? target : target.slice(0, q),
+    query: q < 0 ? '' : target.slice(q),
+    headers,
+    body: req,
+  }
+}
+
+const refuseConnect = (client: Socket, r: Refusal) => {
+  const body = refusalBody(r)
+  client.end(
+    `HTTP/1.1 403 Forbidden\r\nx-kurumi-refusal: ${r.kind}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
+  )
+}
+
 const isMitmHost = (host: string): host is MitmHost =>
   (mitmHosts as readonly string[]).includes(host)
 
@@ -201,65 +260,181 @@ const open = async (o: GatewayOptions) => {
   }
 
   const send = makeSend({ ...o, resolve: (to) => resolveDest(o, to) })
-  const terminators = makeTerminators<{ turn: Turn; host: MitmHost }>(
-    o.ca,
-    async (req, res, leg) => {
-      if (!leg || leg.turn.revoked) {
-        res.writeHead(403).end('turn revoked')
+  const { ports } = o
+
+  const entryFor = (
+    turn: Turn,
+    route: RequestEntry['route'],
+    to: HostPort,
+    extra: Partial<RequestEntry> = {},
+  ): RequestEntry => ({
+    turnId: turn.id,
+    agent: turn.agent,
+    route,
+    connectionId: null,
+    connectionName: null,
+    host: to.host,
+    port: to.port,
+    method: null,
+    path: null,
+    queryNames: null,
+    decision: null,
+    rule: null,
+    ...extra,
+  })
+
+  // 記録を書けなければ、送らない。
+  const openRecord = (entry: RequestEntry) =>
+    Effect.runPromise(ports.records.open(entry)).catch(() => undefined)
+  const closeRecord = (id: number, result: RequestResult) =>
+    Effect.runPromise(ports.records.close(id, result)).catch(() => {})
+  const refuseRecord = async (entry: RequestEntry, kind: RefusalKind) => {
+    const id = await openRecord(entry)
+    if (id !== undefined) await closeRecord(id, { outcome: 'refused', refusal: kind })
+  }
+
+  const respondTo = (res: ServerResponse, turn: Turn, abort: AbortController, outcome: Outcome) => {
+    const done = () => turn.aborts.delete(abort)
+    if (outcome.kind === 'refused') {
+      done()
+      res
+        .writeHead(403, {
+          'content-type': 'application/json',
+          'x-kurumi-refusal': outcome.refusal.kind,
+        })
+        .end(refusalBody(outcome.refusal))
+    } else if (outcome.kind === 'unknown') {
+      done()
+      res
+        .writeHead(502, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ kurumi: { outcome: 'unknown' } }))
+    } else {
+      const { response } = outcome
+      const cookies = response.headers.getSetCookie()
+      res.writeHead(response.status, {
+        ...Object.fromEntries(response.headers),
+        ...(cookies.length > 0 ? { 'set-cookie': cookies } : {}),
+      })
+      if (response.body) pipeline(Readable.fromWeb(response.body), res, done)
+      else {
+        res.end()
+        done()
+      }
+    }
+  }
+
+  // 繋いだ後に Assignment が変わりうるので、復号した要求ごとに引き直す。
+  const cliRequest = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    turn: Turn,
+    to: HostPort,
+  ) => {
+    const abort = new AbortController()
+    turn.aborts.add(abort)
+    const route: Route = 'cli'
+    try {
+      const connectionId = await Effect.runPromise(
+        ports.assignments.cliRoute(turn.agent, to),
+      ).catch(() => 'failed' as const)
+      if (connectionId === 'failed') {
+        turn.aborts.delete(abort)
+        res.writeHead(502, { connection: 'close' }).end()
         return
       }
-      const { turn, host } = leg
-      const headers = new Headers()
-      for (let i = 0; i < req.rawHeaders.length; i += 2)
-        headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!)
-      for (const h of dropped) headers.delete(h)
-      const authorization = authorizationFor(host, turn.credentials)
-      if (authorization) headers.set('authorization', authorization)
-      const abort = new AbortController()
-      turn.aborts.add(abort)
-      const target = req.url ?? '/'
-      const q = target.indexOf('?')
-      const path = q < 0 ? target : target.slice(0, q)
-      const entry: GatewayLog = {
-        kind: 'mitm',
-        turnId: turn.id,
-        host,
-        port: 443,
-        method: req.method,
-        path,
-      }
-      try {
-        const upstream = await send(
-          {
-            destination: { host, port: 443 },
-            method: req.method ?? 'GET',
-            path,
-            query: q < 0 ? '' : target.slice(q),
-            headers,
-            body: req,
-          },
-          abort.signal,
-        )
-        o.log({ ...entry, status: upstream.status })
-        const cookies = upstream.headers.getSetCookie()
-        res.writeHead(upstream.status, {
-          ...Object.fromEntries(upstream.headers),
-          ...(cookies.length > 0 ? { 'set-cookie': cookies } : {}),
-        })
-        if (upstream.body)
-          pipeline(Readable.fromWeb(upstream.body), res, () => turn.aborts.delete(abort))
-        else {
-          res.end()
-          turn.aborts.delete(abort)
-        }
-      } catch {
+      if (connectionId === undefined) {
         turn.aborts.delete(abort)
-        o.log({ ...entry, status: 502 })
-        if (res.headersSent) res.destroy()
-        else res.writeHead(502).end('upstream error')
+        const refusal: Refusal = {
+          kind: 'unassigned',
+          message: `この Agent に ${to.host}:${to.port} の Connection は割り当てられていない。`,
+        }
+        await refuseRecord(entryFor(turn, route, to), 'unassigned')
+        res
+          .writeHead(403, {
+            connection: 'close',
+            'content-type': 'application/json',
+            'x-kurumi-refusal': 'unassigned',
+          })
+          .end(refusalBody(refusal))
+        return
       }
-    },
-  )
+      const outcome = await Effect.runPromise(
+        handle({ ports, send })({
+          turn: { token: turn.token, turnId: turn.id, agent: turn.agent },
+          route,
+          connectionId,
+          destination: to,
+          parse: parseCli(req),
+        }),
+        { signal: abort.signal },
+      )
+      if (turn.revoked) {
+        res.destroy()
+        return
+      }
+      respondTo(res, turn, abort, outcome)
+    } catch {
+      turn.aborts.delete(abort)
+      if (res.headersSent) res.destroy()
+      else res.writeHead(502, { connection: 'close' }).end()
+    }
+  }
+
+  const legacyRequest = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    turn: Turn,
+    host: MitmHost,
+  ) => {
+    const headers = new Headers()
+    for (let i = 0; i < req.rawHeaders.length; i += 2)
+      headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!)
+    for (const h of dropped) headers.delete(h)
+    const authorization = authorizationFor(host, turn.credentials)
+    if (authorization) headers.set('authorization', authorization)
+    const abort = new AbortController()
+    turn.aborts.add(abort)
+    const target = req.url ?? '/'
+    const q = target.indexOf('?')
+    const path = q < 0 ? target : target.slice(0, q)
+    const entry: GatewayLog = {
+      kind: 'mitm',
+      turnId: turn.id,
+      host,
+      port: 443,
+      method: req.method,
+      path,
+    }
+    try {
+      const upstream = await send(
+        {
+          destination: { host, port: 443 },
+          method: req.method ?? 'GET',
+          path,
+          query: q < 0 ? '' : target.slice(q),
+          headers,
+          body: req,
+        },
+        abort.signal,
+      )
+      o.log({ ...entry, status: upstream.status })
+      respondTo(res, turn, abort, { kind: 'sent', response: upstream })
+    } catch {
+      turn.aborts.delete(abort)
+      o.log({ ...entry, status: 502 })
+      if (res.headersSent) res.destroy()
+      else res.writeHead(502).end('upstream error')
+    }
+  }
+
+  const terminators = makeTerminators<Leg>(o.ca, async (req, res, leg) => {
+    if (!leg || leg.turn.revoked) {
+      res.writeHead(403).end('turn revoked')
+      return
+    }
+    if (leg.kind === 'legacy') await legacyRequest(req, res, leg.turn, leg.host)
+    else await cliRequest(req, res, leg.turn, leg.to)
+  })
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const turn = turnOf(req.headers['proxy-authorization'])
@@ -283,11 +458,38 @@ const open = async (o: GatewayOptions) => {
       return
     }
     track(turn, req.socket)
-    const dest = await resolveDest(o, { host: url.hostname, port })
+    const to = { host: url.hostname, port }
+    const decision = await Effect.runPromise(ports.assignments.egress(turn.agent, to)).catch(
+      () => undefined,
+    )
+    if (turn.revoked || req.socket.destroyed) return
+    if (decision === undefined) {
+      o.log({ kind: 'deny', status: 502, ...to })
+      req.socket.end(closeWith('502 Bad Gateway'))
+      return
+    }
+    const request = entryFor(turn, 'egress', to, {
+      method: req.method ?? 'GET',
+      path: url.pathname,
+    })
+    if (decision === 'deny') {
+      await refuseRecord(request, 'egress')
+      refuseConnect(req.socket, {
+        kind: 'egress',
+        message: `${to.host} への通信は許可されていない。`,
+      })
+      return
+    }
+    const dest = await resolveDest(o, to)
     if (turn.revoked || req.socket.destroyed) return
     if (!dest) {
-      o.log({ kind: 'deny', status: 403, host: url.hostname, port })
-      req.socket.end(closeWith('403 Forbidden'))
+      await refuseRecord(request, 'address')
+      refuseConnect(req.socket, { kind: 'address', message: `${to.host} の宛先は断った。` })
+      return
+    }
+    const recordId = await openRecord(request)
+    if (recordId === undefined) {
+      req.socket.end(closeWith('502 Bad Gateway'))
       return
     }
     const headers = { ...req.headers }
@@ -302,79 +504,128 @@ const open = async (o: GatewayOptions) => {
         agent: false,
       })
     } catch {
-      o.log({
-        kind: 'http',
-        turnId: turn.id,
-        host: url.hostname,
-        port,
-        method: req.method,
-        path: url.pathname,
-        status: 502,
-      })
+      void closeRecord(recordId, { outcome: 'refused', refusal: 'internal' })
       req.socket.end(closeWith('502 Bad Gateway'))
       return
     }
     upstream.on('socket', (s) => track(turn, s))
     upstream.on('response', (r) => {
-      o.log({
-        kind: 'http',
-        turnId: turn.id,
-        host: url.hostname,
-        port,
-        method: req.method,
-        path: url.pathname,
-        status: r.statusCode,
-      })
+      void closeRecord(recordId, { outcome: 'sent', status: r.statusCode })
       res.writeHead(r.statusCode ?? 502, r.headers)
       r.pipe(res)
     })
     upstream.on('error', () => {
-      if (!res.headersSent) {
-        o.log({
-          kind: 'http',
-          turnId: turn.id,
-          host: url.hostname,
-          port,
-          method: req.method,
-          path: url.pathname,
-          status: 502,
-        })
-        res.writeHead(502).end()
-      } else res.destroy()
+      void closeRecord(recordId, { outcome: 'unknown' })
+      if (!res.headersSent) res.writeHead(502).end()
+      else res.destroy()
     })
     req.pipe(upstream)
   })
 
+  type Plan = {
+    readonly dest: HostPort
+    readonly terminator?: { readonly port: number; readonly legs: Map<number, Leg> }
+    readonly leg?: Leg
+    readonly recordId?: number
+  }
+
+  const planConnect = async (
+    turn: Turn,
+    client: Socket,
+    target: HostPort,
+  ): Promise<Plan | undefined> => {
+    const mitm = isMitmHost(target.host) && target.port === 443 ? target.host : undefined
+    // この枝は #112 で消える。3 つの宛先に手入力の Connection を載せても、それまでは効かない。
+    if (mitm) {
+      const terminator = await terminators.open(mitm)
+      return {
+        dest: { host: '127.0.0.1', port: terminator.port },
+        terminator,
+        leg: { kind: 'legacy', turn, host: mitm },
+      }
+    }
+    const connectionId = await Effect.runPromise(
+      ports.assignments.cliRoute(turn.agent, target),
+    ).catch(() => 'failed' as const)
+    if (turn.revoked || client.destroyed) return undefined
+    if (connectionId === 'failed') {
+      o.log({ kind: 'deny', status: 502, ...target })
+      client.end(closeWith('502 Bad Gateway'))
+      return undefined
+    }
+    if (connectionId !== undefined) {
+      // 差し替えた上流は名前を引かないので、内部の番地の検査は本物の宛先だけにかかる。
+      const replaced = o.upstreams?.[`${target.host}:${target.port}`] !== undefined
+      if (!replaced && !(await resolveDest(o, target))) {
+        await refuseRecord(entryFor(turn, 'cli', target, { connectionId }), 'address')
+        refuseConnect(client, { kind: 'address', message: `${target.host} の宛先は断った。` })
+        return undefined
+      }
+      const terminator = await terminators.open(target.host)
+      return {
+        dest: { host: '127.0.0.1', port: terminator.port },
+        terminator,
+        leg: { kind: 'cli', turn, to: target },
+      }
+    }
+    const entry = entryFor(turn, 'egress', target)
+    const decision = await Effect.runPromise(ports.assignments.egress(turn.agent, target)).catch(
+      () => undefined,
+    )
+    if (turn.revoked || client.destroyed) return undefined
+    if (decision === undefined) {
+      o.log({ kind: 'deny', status: 502, ...target })
+      client.end(closeWith('502 Bad Gateway'))
+      return undefined
+    }
+    if (decision === 'deny') {
+      await refuseRecord(entry, 'egress')
+      refuseConnect(client, {
+        kind: 'egress',
+        message: `${target.host} への通信は許可されていない。`,
+      })
+      return undefined
+    }
+    const dest = await resolveDest(o, target)
+    if (turn.revoked || client.destroyed) return undefined
+    if (!dest) {
+      await refuseRecord(entry, 'address')
+      refuseConnect(client, { kind: 'address', message: `${target.host} の宛先は断った。` })
+      return undefined
+    }
+    const recordId = await openRecord(entry)
+    if (recordId === undefined) {
+      client.end(closeWith('502 Bad Gateway'))
+      return undefined
+    }
+    return { dest, recordId }
+  }
+
   server.on('connect', async (req: IncomingMessage, client: Socket, head: Buffer) => {
     client.on('error', () => {})
-    const target = splitTarget(req.url ?? '', 443)
+    const requested = splitTarget(req.url ?? '', 443)
     const turn = turnOf(req.headers['proxy-authorization'])
     if (!turn) {
-      o.log({ kind: 'deny', status: 407, ...target })
+      o.log({ kind: 'deny', status: 407, ...requested })
       client.end(deny407)
       return
     }
-    if (!target.host || !validPort(target.port)) {
+    if (!requested.host || !validPort(requested.port)) {
       o.log({ kind: 'deny', status: 400 })
       client.end(closeWith('400 Bad Request'))
       return
     }
-    const mitm = isMitmHost(target.host) && target.port === 443 ? target.host : undefined
+    const target = { host: requested.host.toLowerCase(), port: requested.port }
     track(turn, client)
-    const terminator = mitm ? await terminators.open(mitm) : undefined
-    const dest = terminator
-      ? { host: '127.0.0.1', port: terminator.port }
-      : await resolveDest(o, target)
-    if (turn.revoked || client.destroyed) return
-    if (!dest) {
-      o.log({ kind: 'deny', status: 403, ...target })
-      client.end(closeWith('403 Forbidden'))
-      return
-    }
+    const chosen = await planConnect(turn, client, target)
+    if (!chosen || turn.revoked || client.destroyed) return
+    const { dest, terminator, leg, recordId } = chosen
     let upstream: Socket
     try {
       upstream = connect(dest.port, dest.host)
     } catch {
+      if (recordId !== undefined)
+        void closeRecord(recordId, { outcome: 'refused', refusal: 'internal' })
       client.end(closeWith('502 Bad Gateway'))
       return
     }
@@ -382,18 +633,22 @@ const open = async (o: GatewayOptions) => {
     let established = false
     upstream.on('connect', () => {
       established = true
-      if (terminator) {
+      if (terminator && leg) {
         const p = upstream.localPort!
-        terminator.legs.set(p, { turn, host: mitm! })
+        terminator.legs.set(p, leg)
         upstream.once('close', () => terminator.legs.delete(p))
       }
-      o.log({ kind: mitm ? 'mitm' : 'tunnel', turnId: turn.id, ...target })
+      if (recordId !== undefined) void closeRecord(recordId, { outcome: 'sent' })
+      else if (leg?.kind === 'legacy') o.log({ kind: 'mitm', turnId: turn.id, ...target })
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head.length) upstream.write(head)
       client.pipe(upstream).pipe(client)
     })
     upstream.on('error', () => {
-      if (!established) client.end(closeWith('502 Bad Gateway'))
+      if (established) return
+      if (recordId !== undefined)
+        void closeRecord(recordId, { outcome: 'refused', refusal: 'internal' })
+      client.end(closeWith('502 Bad Gateway'))
     })
     const closeBoth = () => (client.destroy(), upstream.destroy())
     client.on('close', closeBoth)
@@ -416,6 +671,8 @@ const open = async (o: GatewayOptions) => {
         revokeTurn(token)
         tokens.set(token, {
           id: turnId,
+          token,
+          agent,
           credentials: o.credentials.get(agent) ?? {},
           sockets: new Set(),
           aborts: new Set(),

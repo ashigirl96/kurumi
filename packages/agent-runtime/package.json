@@ -12,6 +12,7 @@
     "./sandbox": "./src/sandbox.ts",
     "./relay": "./src/relay.ts",
     "./runtime": "./src/runtime.ts",
+    "./testing/fake-cli": "./src/testing/fake-cli.ts",
     "./testing/fake-sandbox": "./src/testing/fake-sandbox.ts"
   },
   "scripts": {

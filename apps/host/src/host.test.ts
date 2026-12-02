@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 
 import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
+import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { exitCodes } from './exit-codes.ts'
@@ -349,11 +350,24 @@ describe.skipIf(!lockSupported)('host startup', () => {
 
 const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
 
-const serveHost = (instance: string, script: 'reply' | 'parked' = 'reply') => {
+const serveHost = (
+  instance: string,
+  script: 'reply' | 'parked' = 'reply',
+  extra: { steps?: unknown[][]; upstreams?: Record<string, string> } = {},
+) => {
   const file = join(h.dir, 'keychain.json')
   writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
   const child = Bun.spawn(
-    ['bun', serveFixture, JSON.stringify(hostConfig()), instance, file, h.slack.apiBase, script],
+    [
+      'bun',
+      serveFixture,
+      JSON.stringify(hostConfig()),
+      instance,
+      file,
+      h.slack.apiBase,
+      script,
+      JSON.stringify(extra),
+    ],
     { stdout: 'pipe', stderr: 'pipe' },
   )
   children.push(child)
@@ -781,5 +795,85 @@ describe.skipIf(!lockSupported)('host release', () => {
     host.kill('SIGKILL')
     await host.exited
     expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'], [], elsewhere)).code).toBe(0)
+  })
+})
+
+describe.skipIf(!lockSupported)('host with a Connection', () => {
+  const secret = 'made-up-credential-value-for-tests'
+  const queryValue = 'made-up-query-value-for-tests'
+  const destination = 'api.example.test'
+
+  test('a Connection assigned while the host runs puts its value on the Agent request from the next one, and an unassigned Agent gets nothing', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const upstream = fakeUpstream()
+    const host = serveHost('dev', 'reply', {
+      steps: [
+        [
+          {
+            kind: 'http',
+            url: `https://${destination}/v1/x?k=${queryValue}`,
+            headers: { authorization: 'Bearer container-fake' },
+            say: true,
+          },
+        ],
+      ],
+      upstreams: { [`${destination}:443`]: upstream.origin },
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(dm('e1', 'D1', '1.1'))
+    await until('the first reply', () => h.slack.posts.length === 1)
+    expect(upstream.requests).toHaveLength(0)
+
+    expect(
+      (
+        await h.run(
+          ['connection', 'add', 'inbox', '--destination', destination, '--header', 'authorization'],
+          [secret],
+        )
+      ).code,
+    ).toBe(0)
+    expect((await h.run(['assignment', 'add', 'dev', 'inbox', '--cli'])).code).toBe(0)
+    h.slack.send(dm('e2', 'D1', '2.1'))
+    await until('the second reply', () => h.slack.posts.length === 2)
+    expect(upstream.requests).toHaveLength(1)
+    expect(upstream.requests[0]).toMatchObject({
+      path: '/v1/x',
+      query: `?k=${queryValue}`,
+      headers: { authorization: `Bearer ${secret}` },
+    })
+    expect(h.slack.posts[1]?.text).toStartWith('200 ')
+
+    expect((await h.run(['assignment', 'remove', 'dev', 'inbox'])).code).toBe(0)
+    h.slack.send(dm('e3', 'D1', '3.1'))
+    await until('the third reply', () => h.slack.posts.length === 3)
+    expect(upstream.requests).toHaveLength(1)
+    expect([h.slack.posts[0]?.text, h.slack.posts[2]?.text]).toEqual([
+      expect.stringContaining('403'),
+      expect.stringContaining('403'),
+    ])
+
+    host.kill()
+    upstream.stop()
+    const output = await new Response(host.stdout).text()
+    const records = output
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+      .filter((l) => l.event === 'gateway-request')
+    expect(records.filter((r) => r.route === 'cli')).toEqual([
+      expect.objectContaining({
+        connectionName: 'inbox',
+        host: destination,
+        method: 'GET',
+        path: '/v1/x',
+        queryNames: ['k'],
+        outcome: 'sent',
+        status: 200,
+      }),
+    ])
+    for (const text of [output, await new Response(host.stderr).text()])
+      for (const forbidden of [secret, queryValue]) expect(text).not.toContain(forbidden)
   })
 })

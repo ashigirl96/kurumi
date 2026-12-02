@@ -4,9 +4,13 @@
   "type": "module",
   "exports": {
     "./gateway": "./src/gateway.ts",
-    "./ca": "./src/ca.ts"
+    "./ca": "./src/ca.ts",
+    "./request": "./src/request.ts",
+    "./testing": "./src/testing.ts"
   },
   "dependencies": {
+    "@kurumi/connections": "workspace:*",
+    "@kurumi/instance": "workspace:*",
     "effect": "catalog:"
   }
 }

@@ -8,6 +8,7 @@ import { Effect, Exit, Scope } from 'effect'
 
 import { ensureCa, issueLeaf, mitmHosts } from './ca.ts'
 import { type GatewayLog, isDeniedAddress, startCredentialGateway } from './gateway.ts'
+import { memoryPorts } from './testing.ts'
 
 const anthropic = 'ANTHROPIC_OAUTH_CANARY'
 const github = 'GITHUB_PAT_CANARY'
@@ -20,6 +21,7 @@ const credentials = new Map([
 ])
 
 const logs: GatewayLog[] = []
+const mainPorts = memoryPorts()
 const scope = Scope.makeUnsafe()
 const dir = mkdtempSync(join(tmpdir(), 'kurumi-gateway-test-'))
 
@@ -77,6 +79,7 @@ beforeAll(async () => {
       port: 0,
       ca,
       credentials,
+      ports: mainPorts,
       upstreams: Object.fromEntries(mitmHosts.map((h) => [`${h}:443`, `${base}/${h}`])),
       connectTo: (host, port) =>
         host === 'slow.test'
@@ -232,20 +235,32 @@ describe('Credential Gateway', () => {
       path: '/t',
       authorization: 'Bearer container-fake',
     })
-    expect(logs).toContainEqual({ kind: 'tunnel', turnId: 1, host: 'plain.test', port: 8080 })
+    expect(mainPorts.seen).toContainEqual({
+      entry: expect.objectContaining({
+        route: 'egress',
+        turnId: 1,
+        host: 'plain.test',
+        port: 8080,
+        method: null,
+        path: null,
+      }),
+      result: { outcome: 'sent' },
+    })
   })
 
   test('平文の HTTP を転送し、ログに出す', async () => {
     const r = await curl(['-x', proxyUrl('t-inject'), 'http://plain.test:8080/p?q=1'], 't-inject')
     expect(JSON.parse(r.stdout)).toMatchObject({ path: '/p', proxyAuthorization: null })
-    expect(logs).toContainEqual({
-      kind: 'http',
-      turnId: 1,
-      host: 'plain.test',
-      port: 8080,
-      method: 'GET',
-      path: '/p',
-      status: 200,
+    expect(mainPorts.seen).toContainEqual({
+      entry: expect.objectContaining({
+        route: 'egress',
+        turnId: 1,
+        host: 'plain.test',
+        port: 8080,
+        method: 'GET',
+        path: '/p',
+      }),
+      result: { outcome: 'sent', status: 200 },
     })
   })
 
@@ -342,6 +357,7 @@ const withGateway = async (
       port: 0,
       ca,
       credentials,
+      ports: memoryPorts(),
       ...(connectTo ? { connectTo } : {}),
       log: () => {},
     }).pipe(Scope.provide(gScope)),
@@ -402,7 +418,7 @@ describe('Credential Gateway の宛先検査', () => {
     const a = victim.address()
     const victimPort = a !== null && typeof a === 'object' ? a.port : 0
 
-    const denyLogs: GatewayLog[] = []
+    const guardPorts = memoryPorts()
     const guardScope = Scope.makeUnsafe()
     const ca = await Effect.runPromise(ensureCa(join(dir, 'pki')))
     const guarded = await Effect.runPromise(
@@ -410,7 +426,8 @@ describe('Credential Gateway の宛先検査', () => {
         port: 0,
         ca,
         credentials,
-        log: (e) => void denyLogs.push(e),
+        ports: guardPorts,
+        log: () => {},
       }).pipe(Scope.provide(guardScope)),
     )
     await Effect.runPromise(guarded.register({ token: 't-guard', turnId: 9, agent: 'personal' }))
@@ -421,12 +438,10 @@ describe('Credential Gateway の宛先検査', () => {
     await Bun.sleep(100)
 
     expect(accepted).toBe(0)
-    expect(denyLogs.filter((e) => e.kind === 'deny' && e.status === 403).length).toBe(3)
-    expect(denyLogs).toContainEqual({
-      kind: 'deny',
-      status: 403,
-      host: '127.0.0.1',
-      port: victimPort,
+    expect(guardPorts.seen.filter((r) => r.result?.refusal === 'address').length).toBe(3)
+    expect(guardPorts.seen).toContainEqual({
+      entry: expect.objectContaining({ route: 'egress', host: '127.0.0.1', port: victimPort }),
+      result: { outcome: 'refused', refusal: 'address' },
     })
 
     await Effect.runPromise(Scope.close(guardScope, Exit.void))

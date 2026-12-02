@@ -9,9 +9,8 @@ import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Effect } from 'effect'
 
-import { dbLayer } from './db.ts'
 import { failure } from './exit-codes.ts'
-import { agentDir, instanceDbPath } from './paths.ts'
+import { agentDir } from './paths.ts'
 import type { AgentValues, HostSettings } from './startup.ts'
 
 // Agent の Memory を統合する夜の始まり（ホストのローカル時間）。
@@ -130,8 +129,5 @@ export const serve = (options: ServeOptions) =>
         })
       }
       yield* Effect.never
-    }).pipe(
-      Effect.provide(runtimeLayer),
-      Effect.provide(dbLayer(instanceDbPath(options.home, options.instance), 'check')),
-    )
+    }).pipe(Effect.provide(runtimeLayer))
   })

@@ -1,0 +1,241 @@
+import { createHash } from 'node:crypto'
+import { Readable, Transform } from 'node:stream'
+
+import type { Connection } from '@kurumi/connections/model'
+import type { Verdict } from '@kurumi/instance/judge'
+import { Effect } from 'effect'
+
+import {
+  type GatewayPorts,
+  type JudgedRequest,
+  type Outcome,
+  type Refusal,
+  type RefusalKind,
+  type RequestEntry,
+  type RequestResult,
+  type Submission,
+  refusalOfState,
+} from './request.ts'
+import { AddressDenied, type Send, attach } from './send.ts'
+
+const refusal = (kind: RefusalKind, message: string): Refusal => ({ kind, message })
+
+const internal = refusal('internal', 'Kurumi の内部の失敗で、要求を送らなかった。')
+
+const refusedOutcome = (r: Refusal): Outcome => ({ kind: 'refused', refusal: r })
+
+const isRefusal = (x: JudgedRequest | Refusal): x is Refusal => 'kind' in x
+
+const approvalRequired = (connection: Connection) =>
+  refusal(
+    'approval-required',
+    `この要求は承認が要るが、CLI の Route では承認を尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`,
+  )
+
+const ruleLabel = (verdict: Extract<Verdict, { kind: 'decided' }>) =>
+  verdict.rule === undefined
+    ? 'default'
+    : `${verdict.rule.id}: ${verdict.rule.decision} ${verdict.rule.method} ${verdict.rule.path}`
+
+const queryNames = (query: string) => [...new Set(new URLSearchParams(query).keys())]
+
+/** 流しながら大きさと SHA-256 を数える。送り先の Readable には元の本文がそのまま流れる */
+const counting = (body: JudgedRequest['body']) => {
+  const hash = createHash('sha256')
+  let bytes = 0
+  if (body === null || body instanceof Uint8Array) {
+    if (body) {
+      hash.update(body)
+      bytes = body.length
+    }
+    return { body, summary: () => ({ bodyBytes: bytes, bodySha256: hash.copy().digest('hex') }) }
+  }
+  const tap = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      bytes += chunk.length
+      hash.update(chunk)
+      callback(null, chunk)
+    },
+  })
+  body.once('error', (e) => tap.destroy(e))
+  return {
+    body: body.pipe(tap) as Readable,
+    summary: () => ({ bodyBytes: bytes, bodySha256: hash.copy().digest('hex') }),
+  }
+}
+
+type Decided = Extract<Verdict, { kind: 'decided' }>
+
+type Refused = {
+  readonly connection?: Connection
+  readonly judged?: JudgedRequest
+  readonly verdict?: Verdict
+  readonly refusal: Refusal
+}
+
+type Cleared = {
+  readonly connection: Connection
+  readonly judged: JudgedRequest
+  readonly verdict: Decided
+  readonly refusal?: undefined
+}
+
+type Stage = Refused | Cleared
+
+/**
+ * 3 つの Route が通る 1 本の道。失敗しない（断るのも結果の 1 つ）。
+ * 口が失敗したら、閉じる側に倒して送らない。
+ */
+export const handle =
+  (deps: { readonly ports: GatewayPorts; readonly send: Send }) =>
+  (submission: Submission): Effect.Effect<Outcome> => {
+    const { ports, send } = deps
+    const { turn, route, connectionId, destination } = submission
+
+    const entryOf = ({ connection, judged, verdict }: Stage): RequestEntry => ({
+      turnId: turn.turnId,
+      agent: turn.agent,
+      route,
+      connectionId,
+      connectionName: connection?.name ?? null,
+      host: destination.host,
+      port: destination.port,
+      method: judged?.method ?? null,
+      path: judged?.path ?? null,
+      queryNames: judged ? queryNames(judged.query) : null,
+      decision: verdict?.kind === 'decided' ? verdict.decision : null,
+      rule: verdict?.kind === 'decided' ? ruleLabel(verdict) : null,
+    })
+
+    const close = (id: number, result: RequestResult) =>
+      ports.records.close(id, result).pipe(Effect.ignore)
+
+    // 1〜4。段ごとに、断るならその理由で止まる
+    const check: Effect.Effect<Stage> = Effect.gen(function* () {
+      const connection = yield* ports.connections.get(connectionId)
+      if (connection === undefined)
+        return { refusal: refusal('connection-missing', 'この Connection は無い。') }
+      if (connection.state !== 'usable')
+        return {
+          connection,
+          refusal: refusal(
+            refusalOfState(connection.state),
+            connection.state === 'stopped'
+              ? `Connection ${connection.name} は利用者が止めている。`
+              : `Connection ${connection.name} は再接続が要る。利用者が \`kurumi connection replace ${connection.name}\` で値を入れ直す。`,
+          ),
+        }
+      const judged = submission.parse(connection)
+      if (isRefusal(judged)) return { connection, refusal: judged }
+      const routed = (route === 'cli' ? connection.routes.cli?.destinations : undefined) ?? []
+      if (!routed.some((d) => d.host === destination.host && d.port === destination.port))
+        return {
+          connection,
+          judged,
+          refusal: refusal(
+            'destination',
+            `Connection ${connection.name} は ${destination.host}:${destination.port} をこの Route で確かめていない。`,
+          ),
+        }
+      const verdict = yield* ports.assignments.judge(turn.agent, connectionId, {
+        host: destination.host,
+        port: destination.port,
+        method: judged.method,
+        path: judged.path,
+      })
+      if (verdict.kind === 'unassigned')
+        return {
+          connection,
+          judged,
+          verdict,
+          refusal: refusal(
+            'unassigned',
+            `この Agent に Connection ${connection.name} は割り当てられていない。利用者が \`kurumi assignment add <instance> ${connection.name} --agent ${turn.agent} --cli\` で割り当てる。`,
+          ),
+        }
+      if (verdict.decision === 'deny')
+        return {
+          connection,
+          judged,
+          verdict,
+          refusal: refusal('denied', `この要求は拒否されている（Connection ${connection.name}）。`),
+        }
+      return { connection, judged, verdict }
+    }).pipe(Effect.catch(() => Effect.succeed({ refusal: internal })))
+
+    return Effect.gen(function* () {
+      const stage = yield* check
+      const id = yield* ports.records
+        .open(entryOf(stage))
+        .pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (id === undefined) return refusedOutcome(internal)
+      const settle = (r: Refusal) =>
+        close(id, { outcome: 'refused', refusal: r.kind }).pipe(Effect.as(refusedOutcome(r)))
+      if (stage.refusal) return yield* settle(stage.refusal)
+      const { connection, judged, verdict } = stage
+      // 承認の口が無いので、尋ねる決定は、どの Route でも断る
+      if (verdict.decision === 'ask') return yield* settle(approvalRequired(connection))
+
+      const attachment =
+        connection.destinations.find(
+          (d) => d.host === destination.host && d.port === destination.port,
+        )?.attach ?? null
+      const attached = yield* ports.connections.credential(connectionId, destination).pipe(
+        Effect.flatMap((credential) =>
+          Effect.try({
+            try: () => attach(judged.headers, attachment, credential),
+            catch: () => internal,
+          }),
+        ),
+        Effect.map((headers) => ({ headers })),
+        Effect.catch((e) =>
+          Effect.succeed({
+            refusal:
+              'kind' in e
+                ? e
+                : e._tag === 'ConnectionUnavailable'
+                  ? refusal(
+                      e.reason === 'missing' ? 'connection-missing' : refusalOfState(e.reason),
+                      `Connection ${connection.name} の Credential を使えない（${e.reason}）。`,
+                    )
+                  : internal,
+          }),
+        ),
+      )
+      if ('refusal' in attached) return yield* settle(attached.refusal)
+      const { headers } = attached
+
+      const counted = counting(judged.body)
+      const sending = Effect.tryPromise({
+        try: (signal) =>
+          send(
+            {
+              destination,
+              method: judged.method,
+              path: judged.path,
+              query: judged.query,
+              headers,
+              body: counted.body,
+            },
+            signal,
+          ),
+        catch: (e) => e,
+      }).pipe(Effect.onInterrupt(() => close(id, { outcome: 'unknown', ...counted.summary() })))
+      return yield* sending.pipe(
+        Effect.matchEffect({
+          onSuccess: (response) =>
+            close(id, { outcome: 'sent', status: response.status, ...counted.summary() }).pipe(
+              Effect.as<Outcome>({ kind: 'sent', response }),
+            ),
+          onFailure: (e) =>
+            e instanceof AddressDenied
+              ? settle(
+                  refusal('address', `${destination.host} の宛先は、内部の番地を指すので断った。`),
+                )
+              : close(id, { outcome: 'unknown', ...counted.summary() }).pipe(
+                  Effect.as<Outcome>({ kind: 'unknown' }),
+                ),
+        }),
+      )
+    })
+  }

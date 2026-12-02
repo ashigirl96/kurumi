@@ -2,8 +2,6 @@ import { parseArgs } from 'node:util'
 
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
 import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
-import { ensureCa } from '@kurumi/credential-gateway/ca'
-import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
@@ -11,10 +9,8 @@ import { bunKeychain } from './credentials/keychain.ts'
 import { dockerNames } from './docker-names.ts'
 import { exitOnFailure, failure } from './exit-codes.ts'
 import { detectEntry, homePathOf } from './home.ts'
-import { caDir } from './paths.ts'
+import { runHost } from './host.ts'
 import { preflight } from './preflight.ts'
-import { serve } from './serve.ts'
-import { startupHead } from './startup.ts'
 
 const { instance } = parseArgs({ options: { instance: { type: 'string' } } }).values
 if (instance === undefined) {
@@ -30,63 +26,38 @@ const slackApiBase = process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase
 const logLine = (entry: object) =>
   console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
 
-const program = Effect.gen(function* () {
-  const { settings, values, home, image } = yield* startupHead({
-    origin,
-    places,
-    homePath,
-    instance,
-    keychain: bunKeychain,
-  })
-  const names = dockerNames(home.id, instance)
-  yield* preflight(image)
-
-  const ca = yield* ensureCa(caDir(home.path, instance)).pipe(
-    Effect.mapError((e) => failure('ca', e.cause)),
-  )
-  // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
-  const gateway = yield* startCredentialGateway({
-    port: 0,
-    ca,
-    credentials: new Map(
-      Object.entries(values).map(([agent, v]) => [
-        agent,
-        { model: v.modelToken, github: v.githubPat },
-      ]),
-    ),
-    log: logLine,
-  })
-  const user = `${process.getuid!()}:${process.getgid!()}`
-  const startThisRelay = startRelay({
-    image,
-    name: names.relay,
-    port: relayPort,
-    gatewayPort: gateway.port,
-    label: names.relayLabel,
-    user,
-  })
-  yield* Effect.acquireRelease(
-    startThisRelay.pipe(Effect.mapError((e) => failure('relay', e.cause))),
-    () => stopRelay(names.relay).pipe(Effect.ignore),
-  )
-
-  yield* serve({
-    home: home.path,
-    instance,
-    settings,
-    values,
-    sandbox: dockerSandbox({
-      image,
-      relay: { name: names.relay, port: relayPort, start: startThisRelay },
-      caBundlePath: ca.bundlePath,
-      user,
-      // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
-      label: names.agentLabel,
+const program = runHost({
+  entry: { origin, places, homePath },
+  instance,
+  keychain: bunKeychain,
+  sandbox: ({ gatewayPort, ca, image, home }) =>
+    Effect.gen(function* () {
+      const names = dockerNames(home.id, instance)
+      yield* preflight(image)
+      const user = `${process.getuid!()}:${process.getgid!()}`
+      const startThisRelay = startRelay({
+        image,
+        name: names.relay,
+        port: relayPort,
+        gatewayPort,
+        label: names.relayLabel,
+        user,
+      })
+      yield* Effect.acquireRelease(
+        startThisRelay.pipe(Effect.mapError((e) => failure('relay', e.cause))),
+        () => stopRelay(names.relay).pipe(Effect.ignore),
+      )
+      return dockerSandbox({
+        image,
+        relay: { name: names.relay, port: relayPort, start: startThisRelay },
+        caBundlePath: ca.bundlePath,
+        user,
+        // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
+        label: names.agentLabel,
+      })
     }),
-    credentialGateway: gateway,
-    slackApiBase,
-    log: logLine,
-  })
+  slackApiBase,
+  log: logLine,
 }).pipe(Effect.scoped)
 
 // Effect.never は event loop を握らないので、timer で process を生かす。

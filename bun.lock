@@ -56,6 +56,8 @@
     "packages/credential-gateway": {
       "name": "@kurumi/credential-gateway",
       "dependencies": {
+        "@kurumi/connections": "workspace:*",
+        "@kurumi/instance": "workspace:*",
         "effect": "catalog:",
       },
     },

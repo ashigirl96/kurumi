@@ -1,0 +1,113 @@
+import type { Readable } from 'node:stream'
+
+import type { Connection, ConnectionState, Credential, HostPort } from '@kurumi/connections/model'
+import type { ConnectionUnavailable } from '@kurumi/connections/store'
+import type { Decision, RequestShape, Verdict } from '@kurumi/instance/judge'
+import { Data, type Effect } from 'effect'
+
+export type Route = 'cli' | 'connector' | 'mcp'
+
+/** `register` で受けた Turn の許可から作る。token は記録に出さない */
+export type TurnRef = { readonly token: string; readonly turnId: number; readonly agent: string }
+
+/** Route の入口が作る、判断と送信に使う 1 つの形。作った後は誰も書き換えない */
+export type JudgedRequest = {
+  readonly method: string
+  /** 判断に使い、そのまま送る */
+  readonly path: string
+  /** '' か '?…'。判断に使わず、そのまま送る。記録には名前だけ */
+  readonly query: string
+  /** 送ってよいと入口が決めたものだけ。Credential のヘッダーは `handle` が付ける */
+  readonly headers: Headers
+  /** stream は CLI の Route だけ。流しながら大きさと要約値を数える */
+  readonly body: Uint8Array | Readable | null
+}
+
+export type RefusalKind =
+  | 'unassigned'
+  | 'destination'
+  | 'malformed'
+  | 'denied'
+  | 'approval-required'
+  | 'connection-missing'
+  | 'connection-stopped'
+  | 'connection-reconnect'
+  | 'egress'
+  | 'address'
+  | 'internal'
+
+/** message は Agent が読む。Credential の値と Rule の一覧は入れない */
+export type Refusal = { readonly kind: RefusalKind; readonly message: string }
+
+export type Submission = {
+  readonly turn: TurnRef
+  readonly route: Route
+  readonly connectionId: string
+  /** 入口が受け取った宛先。入口が断った要求も、記録にはこの宛先を残す */
+  readonly destination: HostPort
+  /** 入口の仕事はこれだけ。確かめた写し（Connection）に照らして、受け取った要求を 1 つの形にする */
+  readonly parse: (connection: Connection) => JudgedRequest | Refusal
+}
+
+export type Outcome =
+  | { readonly kind: 'sent'; readonly response: Response }
+  | { readonly kind: 'refused'; readonly refusal: Refusal }
+  | { readonly kind: 'unknown' }
+
+export class PortFailure extends Data.TaggedError('PortFailure')<{ readonly cause: unknown }> {}
+
+type Port<A, E = never> = Effect.Effect<A, E | PortFailure>
+
+export type RecordId = number
+
+/** 秘密も本文もクエリの値も入らない */
+export type RequestEntry = {
+  readonly turnId: number
+  readonly agent: string
+  /** 'egress' は Connection を使わない通信 */
+  readonly route: Route | 'egress'
+  readonly connectionId: string | null
+  readonly connectionName: string | null
+  readonly host: string
+  readonly port: number
+  /** 復号しない通信（tunnel）は、method と path と queryNames が null */
+  readonly method: string | null
+  readonly path: string | null
+  readonly queryNames: readonly string[] | null
+  readonly decision: Decision | null
+  /** 決め手。Rule なら '12: allow GET /repos/*', Default Decision なら 'default' */
+  readonly rule: string | null
+}
+
+export type RequestResult = {
+  readonly outcome: 'sent' | 'refused' | 'unknown'
+  readonly refusal?: RefusalKind
+  /** 上流の status */
+  readonly status?: number
+  readonly bodyBytes?: number
+  readonly bodySha256?: string
+}
+
+export type GatewayPorts = {
+  readonly connections: {
+    /** 秘密を含まない */
+    readonly get: (id: string) => Port<Connection | undefined>
+    /** その宛先の付け方が名指す欄だけを返す。付け方が null なら null */
+    readonly credential: (
+      id: string,
+      to: HostPort,
+    ) => Port<Credential | null, ConnectionUnavailable>
+  }
+  readonly assignments: {
+    readonly cliRoute: (agent: string, to: HostPort) => Port<string | undefined>
+    readonly judge: (agent: string, connectionId: string, shape: RequestShape) => Port<Verdict>
+    readonly egress: (agent: string, to: HostPort) => Port<'allow' | 'deny'>
+  }
+  readonly records: {
+    readonly open: (entry: RequestEntry) => Port<RecordId>
+    readonly close: (id: RecordId, result: RequestResult) => Port<void>
+  }
+}
+
+export const refusalOfState = (state: Exclude<ConnectionState, 'usable'>): RefusalKind =>
+  state === 'stopped' ? 'connection-stopped' : 'connection-reconnect'
