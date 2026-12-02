@@ -171,6 +171,11 @@ export const summaryBlocks = (
           `*経路* ${p.route}　*宛先* \`${request.destination.host}:${request.destination.port}\``,
           `*method* \`${request.method}\`　*path* \`${maskedPath(request.path)}\`　*クエリ* ${queryCount(request.query)} 個`,
           `*大きさ* ${sizeOf(request)} bytes`,
+          ...(request.mcp
+            ? [
+                `*MCP* \`${request.mcp.method}\`${request.mcp.tool === undefined ? '' : `　*道具* \`${request.mcp.tool}\``}${request.mcp.changed ? '　:warning: 確かめた後に定義が変わっている' : ''}`,
+              ]
+            : []),
           `*会話* ${where}　*依頼した人* ${who}`,
         ].join('\n'),
       },

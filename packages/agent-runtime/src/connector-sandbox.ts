@@ -18,6 +18,7 @@ const contextFiles = [
   'Dockerfile',
   'bun.lock',
   'codemode.ts',
+  'mcp.ts',
   'package.json',
   'runner.ts',
 ]
@@ -93,10 +94,14 @@ export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions
   ...(o.mount === undefined ? [] : ['-v', `${o.mount}:/connector:ro`]),
   config.image,
   'bun',
-  '/opt/connector/codemode.ts',
-  o.mode,
-  o.connector.name,
-  ...(o.mount === undefined ? [] : ['/connector']),
+  ...(o.connector.origin === 'mcp'
+    ? ['/opt/connector/mcp.ts']
+    : [
+        '/opt/connector/codemode.ts',
+        o.mode,
+        o.connector.name,
+        ...(o.mount === undefined ? [] : ['/connector']),
+      ]),
 ]
 
 export class LineTooLong extends Error {}

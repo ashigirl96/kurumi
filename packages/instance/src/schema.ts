@@ -92,6 +92,9 @@ export const rules = sqliteTable(
     // 大文字。'*' は任意。
     method: text().notNull(),
     path: text().notNull(),
+    // MCP の Route の Rule だけが持つ。null は任意（MCP でない要求には、値のある Rule は当たらない）。
+    rpcMethod: text('rpc_method'),
+    tool: text(),
     decision: text({ enum: decisions }).notNull(),
     source: text({ enum: ruleSources }).notNull(),
     createdAt: timestamp('created_at').notNull(),

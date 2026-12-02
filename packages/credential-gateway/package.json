@@ -9,6 +9,7 @@
     "./request": "./src/request.ts",
     "./pipeline": "./src/pipeline.ts",
     "./connector-route": "./src/connector-route.ts",
+    "./mcp-route": "./src/mcp-route.ts",
     "./normalize": "./src/normalize.ts",
     "./testing": "./src/testing.ts",
     "./candidate-seed": "./src/candidate-seed.ts"

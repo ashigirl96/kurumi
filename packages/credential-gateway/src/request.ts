@@ -101,6 +101,10 @@ export type RequestEntry = {
   readonly method: string | null
   readonly path: string | null
   readonly queryNames: readonly string[] | null
+  /** MCP の Route の、検査を通った JSON-RPC の method と道具の名前。`toolChanged` は `tools/call` だけが持つ */
+  readonly rpcMethod: string | null
+  readonly tool: string | null
+  readonly toolChanged: boolean | null
   readonly decision: Decision | null
   /** 決め手。Rule なら '12: allow GET /repos/*', Default Decision なら 'default' */
   readonly rule: string | null
@@ -144,6 +148,15 @@ export type GatewayPorts = {
     readonly sending: (id: RecordId, approved: { by: string; at: Date }) => Port<void>
   }
   readonly approvals?: ApprovalPort
+  /** 利用者への知らせ。送る判断を変えず、失敗しても要求は止めない */
+  readonly notices?: {
+    /** 広く許した Connection が、確かめた後に定義の変わった道具を呼ぶとき */
+    readonly toolChanged: (n: {
+      readonly agent: string
+      readonly connection: Pick<Connection, 'id' | 'name'>
+      readonly tool: string
+    }) => Effect.Effect<void>
+  }
 }
 
 /** 承認を待つ要求。Credential を付ける前の値で、待っている fiber が持つ同じ値を、承認の後に送る */

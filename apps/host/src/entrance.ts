@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { WireFile } from '@kurumi/agent-runtime/connector-wire'
-import type { Connectors } from '@kurumi/agent-runtime/connectors'
-import type { Connection } from '@kurumi/connections/model'
+import type { CallOutcome, Connectors } from '@kurumi/agent-runtime/connectors'
+import { toolNameRule } from '@kurumi/connections/mcp'
+import { type Connection, type ConnectorRef, mcpRef } from '@kurumi/connections/model'
 import { parseConnector } from '@kurumi/credential-gateway/connector-route'
+import { askSession, parseMcp } from '@kurumi/credential-gateway/mcp-route'
 import { normalizeTarget } from '@kurumi/credential-gateway/normalize'
 import type { Stage } from '@kurumi/credential-gateway/pipeline'
 import type {
@@ -31,6 +33,8 @@ export type EntranceDeps = {
   readonly heartbeatMs?: number
 }
 
+type WireFileList = NonNullable<z.infer<typeof CallBody>['files']>
+
 const maxFilesBytes = 8 * 1024 * 1024
 
 const CallBody = z.strictObject({
@@ -46,6 +50,8 @@ const DescribeBody = z.strictObject({
 const AskBody = z.strictObject({
   connection: z.string().max(128),
   action: z.string().max(200).optional(),
+  /** MCP の Connection の道具の名前 */
+  tool: z.string().max(128).optional(),
   method: z.string().max(16).optional(),
   host: z.string().max(253).optional(),
   port: z.number().int().min(1).max(65535).optional(),
@@ -115,8 +121,20 @@ const unassigned = (agent: string, name: string) =>
 const noConnector = (name: string) =>
   failure(
     'no-connector',
-    `Connection ${name} に Connector の Route が無い。利用者が \`kurumi connection route add ${name} --connector <名前>\` で足す。`,
+    `Connection ${name} に Connector か MCP の Route が無い。利用者が \`kurumi connection route add ${name} --connector <名前>\` か \`--mcp <URL>\` で足す。`,
   )
+
+/** MCP のサーバーが出した道具の一覧。サーバーの申告で、確かめていない */
+const McpTools = z.object({
+  tools: z.array(
+    z.object({
+      name: z.string().regex(toolNameRule),
+      description: z.string(),
+      inputSchema: z.unknown(),
+      outputSchema: z.unknown(),
+    }),
+  ),
+})
 
 const denied = (r: Refusal) => ({
   decision: 'deny' as const,
@@ -169,13 +187,17 @@ const askSubmission = (
   }
 }
 
+/** 1 つの Connection の呼び出しは、Connector か MCP のどちらかの Connector Sandbox へ行く（Connector の Route があればそちら） */
+const refOf = (connection: Connection): ConnectorRef | undefined =>
+  connection.routes.connector?.connector ?? (connection.routes.mcp ? mcpRef : undefined)
+
 const keyOf = (ctx: EntranceContext, connection: Connection) => {
-  const route = connection.routes.connector
+  const connector = refOf(connection)
   return (
-    route && {
+    connector && {
       turnId: ctx.turn.turnId,
       connectionId: connection.id,
-      connector: route.connector,
+      connector,
     }
   )
 }
@@ -201,11 +223,119 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     })
   }
 
-  const describe = async (ctx: EntranceContext, b: z.infer<typeof DescribeBody>) => {
+  /** undefined は、答えるクライアントがもういないこと */
+  const invoke = async (
+    ctx: EntranceContext,
+    res: ServerResponse,
+    connection: Connection,
+    connector: ConnectorRef,
+    spec: { readonly action: string; readonly input: unknown; readonly files: WireFileList },
+    onWaiting: () => void,
+  ): Promise<
+    | { readonly done: Answer }
+    | { readonly outcome: Extract<CallOutcome, { kind: 'done' }>; readonly seen: Seen }
+    | undefined
+  > => {
+    const { action, input, files } = spec
+    const opened = await Effect.runPromise(
+      ctx
+        .openCall({ connectionId: connection.id, connector, action, onWaiting })
+        .pipe(Effect.result),
+    )
+    if (opened._tag === 'Failure')
+      return { done: answer(200, failure(opened.failure.kind, opened.failure.message)) }
+    const opening = opened.success
+    // 切れたクライアントの呼び出しは、待つ人がいないので送らない
+    const disconnected = new AbortController()
+    res.once('close', () => disconnected.abort())
+    const signal = AbortSignal.any([ctx.signal, disconnected.signal])
+    signal.addEventListener('abort', () => void Effect.runPromise(opening.close), { once: true })
+    try {
+      const outcome = await deps.connectors.call(
+        { turnId: ctx.turn.turnId, connectionId: connection.id, connector },
+        ctx.scope,
+        { id: opening.id, action, input, files },
+        (request) => Effect.runPromise(opening.submit(request), { signal }),
+      )
+      const seen = await Effect.runPromise(opening.seen)
+      if (signal.aborted) return undefined
+      if (outcome.kind === 'sandbox-failed')
+        return {
+          done: answer(
+            200,
+            failure('sandbox-failed', `Connector Sandbox を捨てた（${outcome.reason}）。`, seen),
+          ),
+        }
+      return { outcome, seen }
+    } finally {
+      await Effect.runPromise(opening.close)
+    }
+  }
+
+  /** MCP のサーバーの道具の一覧。道具を発見する入口の代わりに、予約名 `tools/list` で Connector Sandbox の中のクライアントに頼む */
+  const mcpTools = async (
+    ctx: EntranceContext,
+    res: ServerResponse,
+    connection: Connection,
+  ): Promise<
+    { readonly done: Answer } | { readonly tools: z.infer<typeof McpTools>['tools'] } | undefined
+  > => {
+    const ran = await invoke(
+      ctx,
+      res,
+      connection,
+      mcpRef,
+      { action: 'tools/list', input: null, files: [] },
+      () => {},
+    )
+    if (!ran) return undefined
+    if ('done' in ran) return ran
+    if (!ran.outcome.ok) return { done: answer(200, reasonOf(ran.seen, ran.outcome.error)) }
+    const parsed = McpTools.safeParse(ran.outcome.value)
+    return parsed.success
+      ? { tools: parsed.data.tools }
+      : {
+          done: answer(
+            200,
+            failure('action-failed', unverified('道具の一覧が、知らない形で返った。'), ran.seen),
+          ),
+        }
+  }
+
+  const describe = async (
+    ctx: EntranceContext,
+    res: ServerResponse,
+    b: z.infer<typeof DescribeBody>,
+  ): Promise<Answer | undefined> => {
     const connection = await deps.assigned(ctx.turn.agent, b.connection)
     if (!connection) return answer(200, unassigned(ctx.turn.agent, b.connection))
     const key = keyOf(ctx, connection)
     if (!key) return answer(200, noConnector(b.connection))
+    if (key.connector.origin === 'mcp') {
+      const found = await mcpTools(ctx, res, connection)
+      if (!found) return undefined
+      if ('done' in found) return found.done
+      if (b.action === undefined)
+        return answer(200, {
+          ok: true,
+          connection: b.connection,
+          actions: found.tools.map((t) => ({ action: t.name, description: t.description })),
+        })
+      const tool = found.tools.find((t) => t.name === b.action)
+      if (!tool)
+        return answer(
+          200,
+          failure('unknown-action', `Connection ${b.connection} に道具 ${b.action} は無い。`),
+        )
+      return answer(200, {
+        ok: true,
+        connection: b.connection,
+        action: tool.name,
+        description: tool.description,
+        input: tool.inputSchema ?? {},
+        output: tool.outputSchema ?? null,
+      })
+    }
     const sandboxFailed = answer(
       200,
       failure('sandbox-failed', 'Connector Sandbox が答えなかったので、捨てた。'),
@@ -228,11 +358,35 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
   const ask = async (ctx: EntranceContext, b: z.infer<typeof AskBody>) => {
     const connection = await deps.assigned(ctx.turn.agent, b.connection)
     if (!connection) return answer(200, unassigned(ctx.turn.agent, b.connection))
+    if (connection.routes.mcp && b.tool !== undefined) {
+      const raw = {
+        method: 'POST',
+        body64: Buffer.from(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: b.tool },
+          }),
+        ).toString('base64'),
+      }
+      const stage = await Effect.runPromise(
+        deps.preview({
+          turn: ctx.turn,
+          route: 'mcp',
+          connectionId: connection.id,
+          parse: parseMcp(raw, askSession(connection, b.tool)),
+        }),
+      )
+      if (stage.refusal) return answer(200, denied(stage.refusal))
+      return answer(200, { decision: stage.verdict.decision })
+    }
     if (b.method === undefined || b.path === undefined)
       return answer(200, {
         decision: 'requires-request-shape',
-        message:
-          'Action の名前だけでは、許可・承認・拒否を前もって答えられない。要求の形（method、path と、必要なら host、port）を渡す。',
+        message: connection.routes.mcp
+          ? 'MCP の道具は tool に名前を渡す。ほかは、要求の形（method、path と、必要なら host、port）を渡す。'
+          : 'Action の名前だけでは、許可・承認・拒否を前もって答えられない。要求の形（method、path と、必要なら host、port）を渡す。',
       })
     const stage = await Effect.runPromise(
       deps.preview(askSubmission(ctx, connection, { ...b, method: b.method, path: b.path })),
@@ -256,40 +410,20 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
       return answer(413, failure('bad-request', 'files の合計は 8 MiB まで。'))
     const connection = await deps.assigned(ctx.turn.agent, name)
     if (!connection) return answer(200, unassigned(ctx.turn.agent, name))
-    const route = connection.routes.connector
-    if (!route) return answer(200, noConnector(name))
-    const opened = await Effect.runPromise(
-      ctx
-        .openCall({ connectionId: connection.id, connector: route.connector, action, onWaiting })
-        .pipe(Effect.result),
-    )
-    if (opened._tag === 'Failure')
-      return answer(200, failure(opened.failure.kind, opened.failure.message))
-    const opening = opened.success
-    // 切れたクライアントの呼び出しは、待つ人がいないので送らない
-    const disconnected = new AbortController()
-    res.once('close', () => disconnected.abort())
-    const signal = AbortSignal.any([ctx.signal, disconnected.signal])
-    signal.addEventListener('abort', () => void Effect.runPromise(opening.close), { once: true })
-    try {
-      const outcome = await deps.connectors.call(
-        { turnId: ctx.turn.turnId, connectionId: connection.id, connector: route.connector },
-        ctx.scope,
-        { id: opening.id, action, input, files },
-        (request) => Effect.runPromise(opening.submit(request), { signal }),
+    const connector = refOf(connection)
+    if (!connector) return answer(200, noConnector(name))
+    // 予約名は、道具の名前に使えない（`/` を含む）
+    if (connector.origin === 'mcp' && !toolNameRule.test(action))
+      return answer(
+        200,
+        failure('unknown-action', `道具の名前 ${action.slice(0, 64)} が正しくない。`),
       )
-      const seen = await Effect.runPromise(opening.seen)
-      if (signal.aborted) return undefined
-      if (outcome.kind === 'sandbox-failed')
-        return answer(
-          200,
-          failure('sandbox-failed', `Connector Sandbox を捨てた（${outcome.reason}）。`, seen),
-        )
-      if (!outcome.ok) return answer(200, reasonOf(seen, outcome.error))
-      return answer(200, { ok: true, value: outcome.value, files: outcome.files, requests: seen })
-    } finally {
-      await Effect.runPromise(opening.close)
-    }
+    const ran = await invoke(ctx, res, connection, connector, { action, input, files }, onWaiting)
+    if (!ran) return undefined
+    if ('done' in ran) return ran.done
+    const { outcome, seen } = ran
+    if (!outcome.ok) return answer(200, reasonOf(seen, outcome.error))
+    return answer(200, { ok: true, value: outcome.value, files: outcome.files, requests: seen })
   }
 
   const handle = async (
@@ -315,7 +449,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     }
     if (op === 'describe') {
       const parsed = parseBody(DescribeBody, raw)
-      return parsed?.success ? describe(ctx, parsed.data) : bad('{ connection, action? }')
+      return parsed?.success ? describe(ctx, res, parsed.data) : bad('{ connection, action? }')
     }
     if (op === 'ask') {
       const parsed = parseBody(AskBody, raw)
