@@ -22,7 +22,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 
 - 本物の資格情報は、テストのプロセスだけが環境変数から読む。`startRealStack`（`stack.ts`）が Credential Gateway に渡した後で環境から消す。コンテナには、ターンごとの偽の token（プロキシの利用者情報）と、決まったダミーの値だけが渡る。表示も記録もしない。
 - 経路は本番と同じ形である。ゲートウェイはテストのプロセスの中で動き、`127.0.0.1` の空いている port で待つ。中継のコンテナ（`kurumi-real-relay`）が各ターンの `--internal` ネットワークに繋がり、`host.docker.internal` のゲートウェイに流す。CA は一時ディレクトリに作る。
-- ゲートウェイが判断した要求は、結果が決まるたびに標準エラー出力へ `[gateway] {...}` と出る（本番の `gateway_requests` の行と同じ項目）。同じものを `stack.requests` からも読める。Turn に結び付かない出来事（407・400・取り消し）も同じ形で出る。
+- ゲートウェイが判断した要求は、結果が決まるたびに標準エラー出力へ `[gateway] {...}` と出る（本番の `gateway_requests` の行と同じ項目）。同じものを `stack.ports.seen` からも読める。Turn に結び付かない出来事（407・400・取り消し）も同じ形で出る。
 - GitHub への書き込みは、検証用の非公開リポジトリ `ashigirl96/kurumi-sandbox` だけに限る。使い捨ての branch は `kurumi-check/<uuid>` で、テストの最後に PR を閉じて branch を消す。
 - エージェントのコンテナのラベルは `kurumi.agent=real-checks`。ホストのラベル（置き場所ごとの `kurumi.agent=<印>`）と分けてあるので、`Runtime` の起動時の掃除が、手元の別のコンテナを巻き込まない。各テストの後と全部の後に、このラベルのコンテナと中継、ネットワーク、一時ディレクトリを消す。
 - 途中で落とした後に残ったものは `docker rm -f $(docker ps -aq --filter label=kurumi.agent=real-checks) kurumi-real-relay kurumi-real-kill-relay; docker network rm $(docker network ls -q --filter label=kurumi.agent=real-checks)` で消せる。残った PR と branch は、検証用リポジトリで `kurumi-check/` の branch を探して消す。

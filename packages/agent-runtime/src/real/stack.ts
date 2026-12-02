@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type CredentialGateway, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import { type SeenRecord, memoryPorts } from '@kurumi/credential-gateway/testing'
+import { type MemoryPorts, memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
 
 import { startRelay, stopRelay } from '../relay.ts'
@@ -19,8 +19,8 @@ export const realGit = { name: 'Kurumi', email: '29683674+ashigirl96@users.norep
 export type RealStack = {
   readonly dockerConfig: DockerConfig
   readonly gateway: CredentialGateway
-  /** 判断した要求の記録。本番の `gateway_requests` の行と同じ形 */
-  readonly requests: readonly SeenRecord[]
+  /** 判断した要求の記録（`ports.seen`）は、本番の `gateway_requests` の行と同じ形 */
+  readonly ports: MemoryPorts
   readonly credentials: { readonly anthropic: string; readonly github: string }
   readonly stop: () => Promise<void>
 }
@@ -42,7 +42,7 @@ export const startRealStack = async (options: {
   const pkiDir = options.pkiDir ?? mkdtempSync(join(tmpdir(), 'kurumi-real-pki-'))
   const scope = Scope.makeUnsafe()
   const memory = memoryPorts()
-  const ports = {
+  const wrapped = {
     ...memory,
     records: {
       ...memory.records,
@@ -58,7 +58,7 @@ export const startRealStack = async (options: {
       port: 0,
       ca,
       credentials: new Map([[realAgent, { model: anthropic, github }]]),
-      ports,
+      ports: wrapped,
       log: (entry) => console.error(`[gateway] ${JSON.stringify(entry)}`),
     }).pipe(Scope.provide(scope)),
   )
@@ -81,7 +81,7 @@ export const startRealStack = async (options: {
       label: options.agentLabel,
     },
     gateway,
-    requests: memory.seen,
+    ports: memory,
     credentials: { anthropic, github },
     stop: async () => {
       await Effect.runPromise(stopRelay(options.relayName).pipe(Effect.ignore))

@@ -3,7 +3,7 @@ import { and, count, eq } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
 import type { Decision } from './judge.ts'
-import { assignments, cliRoutes, egressHosts, rules } from './schema.ts'
+import { assignments, cliRoutes, rules } from './schema.ts'
 import { type I, InstanceDb } from './store.ts'
 
 export class CliRouteTaken extends Data.TaggedError('CliRouteTaken')<{
@@ -91,14 +91,13 @@ export const listAssignments: I<readonly AssignmentRow[]> = Effect.gen(function*
   }))
 })
 
-/** Assignment・CLI の Route・Rule・Egress の追加ホストの全部。`instance create --from` が写すもの */
+/** Assignment・CLI の Route・Rule の全部。Egress Policy は新しい Agent として絞るので写さない。`instance create --from` が写すもの */
 export const exportPolicy = Effect.gen(function* () {
   const db = yield* InstanceDb
   return {
     assignments: yield* db.select().from(assignments),
     cliRoutes: yield* db.select().from(cliRoutes),
     rules: yield* db.select().from(rules),
-    egressHosts: yield* db.select().from(egressHosts),
   }
 })
 
@@ -125,7 +124,6 @@ export const importPolicy = (policy: Policy): I<void> =>
               createdAt: r.createdAt,
             })),
           )
-        if (policy.egressHosts.length > 0) yield* tx.insert(egressHosts).values(policy.egressHosts)
       }),
     )
   })

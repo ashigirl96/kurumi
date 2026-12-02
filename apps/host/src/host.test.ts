@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
@@ -8,6 +8,7 @@ import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { exitCodes } from './exit-codes.ts'
+import { placesOf } from './home.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof harness>
@@ -354,6 +355,7 @@ const serveHost = (
   instance: string,
   script: 'reply' | 'parked' = 'reply',
   extra: { steps?: unknown[][]; upstreams?: Record<string, string> } = {},
+  config: object = hostConfig(),
 ) => {
   const file = join(h.dir, 'keychain.json')
   writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
@@ -361,7 +363,7 @@ const serveHost = (
     [
       'bun',
       serveFixture,
-      JSON.stringify(hostConfig()),
+      JSON.stringify(config),
       instance,
       file,
       h.slack.apiBase,
@@ -1033,5 +1035,202 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
       expect((await rule('first', path)).code).not.toBe(0)
     expect((await h.run(['rule', 'list', 'dev'])).out).toBe('')
     expect((await h.run(['rule', 'remove', 'dev', '99'])).code).not.toBe(0)
+  })
+
+  const stepsTo = (path: string) => [
+    [
+      {
+        kind: 'http',
+        url: `https://${destination}${path}`,
+        headers: { authorization: 'Bearer container-fake' },
+        say: true,
+      },
+    ],
+  ]
+
+  test('replace, stop and resume take effect from the next request, without restarting the host', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const upstream = fakeUpstream()
+    const host = serveHost('dev', 'reply', {
+      steps: stepsTo('/v1/x'),
+      upstreams: { [`${destination}:443`]: upstream.origin },
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+    await h.run(
+      ['connection', 'add', 'inbox', '--destination', destination, '--header', 'authorization'],
+      [secret],
+    )
+    await h.run(['assignment', 'add', 'dev', 'inbox', '--cli', '--allow'])
+
+    let n = 0
+    const turn = async () => {
+      n += 1
+      const before = h.slack.posts.length
+      h.slack.send(dm(`s${n}`, 'D1', `${n}.1`))
+      await until(`reply ${n}`, () => h.slack.posts.length === before + 1)
+      return h.slack.posts[before]!.text
+    }
+    const authorizations = () => upstream.requests.map((r) => r.headers.authorization)
+
+    expect(await turn()).toStartWith('200 ')
+    const replaced = 'made-up-replacement-value-for-tests'
+    expect((await h.run(['connection', 'replace', 'inbox'], [replaced])).code).toBe(0)
+    expect(await turn()).toStartWith('200 ')
+    expect(authorizations()).toEqual([`Bearer ${secret}`, `Bearer ${replaced}`])
+
+    expect((await h.run(['connection', 'stop', 'inbox'])).code).toBe(0)
+    const refused = await turn()
+    expect(refused).toStartWith('403 ')
+    expect(refused).toContain('connection-stopped')
+    expect(upstream.requests).toHaveLength(2)
+
+    expect((await h.run(['connection', 'resume', 'inbox'])).code).toBe(0)
+    expect(await turn()).toStartWith('200 ')
+    expect(authorizations()).toEqual([
+      `Bearer ${secret}`,
+      `Bearer ${replaced}`,
+      `Bearer ${replaced}`,
+    ])
+
+    host.kill()
+    upstream.stop()
+    for (const text of [
+      await new Response(host.stdout).text(),
+      await new Response(host.stderr).text(),
+    ])
+      for (const forbidden of [secret, replaced]) expect(text).not.toContain(forbidden)
+  })
+})
+
+const keyFile = () => {
+  const [name] = readdirSync(h.places.keys)
+  return join(h.places.keys, name ?? '')
+}
+const setup = async () => {
+  await setupBase()
+  await createInstance('dev')
+  await h.run(
+    [
+      'connection',
+      'add',
+      'inbox',
+      '--destination',
+      'api.example.test',
+      '--header',
+      'authorization',
+    ],
+    ['made-up-credential-value-for-tests'],
+  )
+}
+const refusal = async (config?: object) => {
+  const child = serveHost('dev', 'reply', {}, config)
+  const code = await child.exited
+  return { code, err: await stderrOf(child) }
+}
+
+describe.skipIf(!lockSupported)('host and the key of the connection store', () => {
+  test('a store whose key file is missing or does not match exits with the credential code, names both ways out, and makes no key', async () => {
+    await setup()
+    const file = keyFile()
+    const original = readFileSync(file, 'utf8')
+    for (const lose of [() => rmSync(file), () => writeFileSync(file, `${'ab'.repeat(32)}\n`)]) {
+      lose()
+      const before = existsSync(file) ? readFileSync(file, 'utf8') : undefined
+      const r = await refusal()
+      expect(r.code).toBe(exitCodes.credential)
+      expect(r.err).toContain('restore the key file')
+      expect(r.err).toContain('kurumi connection discard-credentials --yes')
+      expect(existsSync(file) ? readFileSync(file, 'utf8') : undefined).toBe(before)
+    }
+    writeFileSync(file, original)
+    serveHost('dev')
+    await until('the right key starts it', () => h.slack.openConnections() === 1)
+  })
+
+  test('without a store it exits with the credential code and points at kurumi migrate', async () => {
+    await setup()
+    rmSync(join(h.home, 'connections.db'))
+    const r = await refusal()
+    expect(r.code).toBe(exitCodes.credential)
+    expect(r.err).toContain('kurumi migrate')
+  })
+
+  test('a key file that would sit inside the Kurumi Home keeps the host from starting', async () => {
+    await setup()
+    const inside = placesOf(join(h.home, 'user'))
+    const r = await refusal({ origin: h.origin, places: inside, homePath: h.home })
+    expect(r.code).toBe(exitCodes.credential)
+    expect(r.err).toContain('inside the Kurumi Home')
+  })
+})
+
+// 名前を引けない宛先なので、方針を通ったものは `address` で、通らなかったものは `egress` で断られる。
+const kinds = (texts: (string | undefined)[]) =>
+  texts.map((t) => /"refused":"(\w+)"/.exec(t ?? '')?.[1] ?? t)
+const turns = () => {
+  let n = 0
+  return async () => {
+    n++
+    h.slack.send(dm(`e${n}`, 'D1', `${n}.1`))
+    await until(`reply ${n}`, () => h.slack.posts.length === n)
+    return h.slack.posts[n - 1]?.text
+  }
+}
+
+describe.skipIf(!lockSupported)('host with an Egress Policy', () => {
+  test('a restricted Agent reaches only its CLI route and added hosts, and a change takes effect from the next request', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const blocked = 'http://blocked.example.test/x'
+    const upstream = fakeUpstream()
+    const host = serveHost('dev', 'reply', {
+      steps: [
+        [{ kind: 'http', url: blocked, say: true }],
+        [{ kind: 'http', url: blocked, say: true }],
+        [{ kind: 'http', url: blocked, say: true }],
+        [{ kind: 'http', url: blocked, say: true }],
+        [{ kind: 'http', url: 'https://api.example.test/v1/x', say: true }],
+      ],
+      upstreams: { 'api.example.test:443': upstream.origin },
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+    const next = turns()
+    const run = (...args: string[]) => h.run(args).then((r) => expect(r.code).toBe(0))
+
+    const replies = [await next()]
+    await run('egress', 'allow', 'dev', '--host', 'blocked.example.test')
+    replies.push(await next())
+    await run('egress', 'disallow', 'dev', '--host', 'blocked.example.test')
+    replies.push(await next())
+    await run('egress', 'set', 'dev', '--policy', 'open')
+    replies.push(await next())
+    expect(kinds(replies)).toEqual(['egress', 'address', 'egress', 'address'])
+
+    await run('egress', 'set', 'dev', '--policy', 'restricted')
+    const add = ['connection', 'add', 'api', '--destination', 'api.example.test']
+    expect((await h.run([...add, '--header', 'x-key'], ['made-up-value'])).code).toBe(0)
+    await run('assignment', 'add', 'dev', 'api', '--cli', '--allow')
+    replies.push(await next())
+    expect(replies[4]).toStartWith('200 ')
+    expect(upstream.requests).toHaveLength(1)
+    host.kill()
+    upstream.stop()
+  })
+
+  test('an open Agent still cannot reach the host, a LAN or an internal address', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const targets = ['127.0.0.1:9', '169.254.169.254', '[::1]:9']
+    const host = serveHost('dev', 'reply', {
+      steps: targets.map((t) => [{ kind: 'http', url: `http://${t}/x`, say: true }]),
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+    expect((await h.run(['egress', 'set', 'dev', '--policy', 'open'])).code).toBe(0)
+    const next = turns()
+    const replies: (string | undefined)[] = []
+    for (const _ of targets) replies.push(await next())
+    expect(kinds(replies)).toEqual(targets.map(() => 'address'))
+    host.kill()
   })
 })

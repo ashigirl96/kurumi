@@ -14,6 +14,7 @@ import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { exclusive } from '@kurumi/connections/store'
 import { exportPolicy, importPolicy, listAssignments } from '@kurumi/instance/assignment'
+import { listEgressHosts } from '@kurumi/instance/egress'
 import {
   InstanceDb,
   assignCredential,
@@ -157,7 +158,6 @@ export const createInstance = (home: KurumiHome, places: Places, name: string, f
                   model: a.model,
                   gitName: a.gitName,
                   gitEmail: a.gitEmail,
-                  egress: a.egress,
                 })
               }
               // Slack の app は動いている Instance の 1 つの Agent にだけ届くので写さない。
@@ -205,6 +205,7 @@ export const readInstance = (home: string, name: string) => {
     Effect.all({
       agents: listAgents,
       assignments: listAgentCredentials,
+      egressHosts: listEgressHosts,
       slackUser: getSlackUser,
       policy: listAssignments,
     }),

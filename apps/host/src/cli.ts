@@ -31,6 +31,7 @@ import {
   replaceCredential,
 } from './credentials/ops.ts'
 import { UserError, prompts } from './credentials/values.ts'
+import { egressHandlers, egressLimits } from './egress-commands.ts'
 import { type KurumiHome, detectEntry, homePathOf, openHome } from './home.ts'
 import { assertSameRelease } from './host-lock.ts'
 import { prepareImage } from './image.ts'
@@ -183,6 +184,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...connectionHandlers,
   ...assignmentHandlers,
   ...ruleHandlers,
+  ...egressHandlers,
   'credential add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
     const kind = credentialKinds.find((k) => k === options.kind)
     if (!kind) throw new UsageError('--kind is required')
@@ -220,7 +222,10 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       deps.out(`${i.name}\t${i.running ? 'running' : 'stopped'}`)
   },
   'instance show': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    const { agents, assignments, slackUser, policy } = await readInstance(home.path, name)
+    const { agents, assignments, egressHosts, slackUser, policy } = await readInstance(
+      home.path,
+      name,
+    )
     const connections = connectionNames(home.path)
     const names = new Map(readLedger(home.path).map((r) => [r.id, r.name]))
     const label = (id: string) => names.get(id) ?? `${id} (not in the ledger)`
@@ -234,8 +239,16 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
         deps.out(
           `  assignment: ${connections.get(p.connectionId) ?? `${p.connectionId} (not in the store)`} default: ${p.defaultDecision} cli: ${p.cli.map((d) => `${d.host}:${d.port}`).join(',') || '-'} rules: ${p.rules}`,
         )
+      deps.out(
+        a.egress === 'open'
+          ? '  egress: open (traffic that does not use a Connection is not restricted)'
+          : '  egress: restricted',
+      )
+      for (const h of egressHosts.filter((x) => x.agent === a.name))
+        deps.out(`  egress host: ${h.host}`)
     }
     deps.out(`slack user: ${slackUser ?? '-'}`)
+    for (const line of egressLimits) deps.out(`note: ${line}`)
   },
   'instance set': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
     existingInstance(home.path, name)
