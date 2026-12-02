@@ -6,6 +6,9 @@
     "./gateway": "./src/gateway.ts",
     "./ca": "./src/ca.ts",
     "./request": "./src/request.ts",
+    "./pipeline": "./src/pipeline.ts",
+    "./connector-route": "./src/connector-route.ts",
+    "./normalize": "./src/normalize.ts",
     "./testing": "./src/testing.ts",
     "./candidate-seed": "./src/candidate-seed.ts"
   },

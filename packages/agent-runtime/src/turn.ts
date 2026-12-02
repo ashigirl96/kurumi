@@ -11,6 +11,7 @@ import {
   type Sandbox,
   type TurnSandbox,
   containerAgentConfigDir,
+  containerActionsPluginDir,
   containerMemoryPluginDir,
 } from './sandbox.ts'
 import {
@@ -855,6 +856,7 @@ const executeTurn = (
                 plugins: [
                   { type: 'local', path: containerAgentConfigDir },
                   { type: 'local', path: containerMemoryPluginDir },
+                  { type: 'local', path: containerActionsPluginDir },
                 ],
                 strictMcpConfig: true,
                 permissionMode: 'bypassPermissions',
