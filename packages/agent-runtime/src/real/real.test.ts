@@ -22,6 +22,7 @@ import { agentConfigDir } from '../paths.ts'
 import { stopRelay } from '../relay.ts'
 import { Runtime } from '../runtime.ts'
 import { containerAgentConfigDir, containerMemoryPluginDir, dockerSandbox } from '../sandbox.ts'
+import { setAccess } from '../store.ts'
 import {
   allInbound,
   allOutbound,
@@ -55,6 +56,15 @@ import {
 // ゲートウェイは realAgent にだけ資格情報を差し込むので、受信もその Agent で受ける。
 const inbound: typeof fakeInbound = (body, overrides) =>
   fakeInbound(body, { agent: realAgent, ...overrides })
+
+const mention = (body: string, platformMessageId: string) =>
+  inbound(`<@UBOT> ${body}`, {
+    room: 'C1',
+    conversationKind: 'channel',
+    conversationName: 'general',
+    mentioned: true,
+    platformMessageId,
+  })
 
 const turnTimeout = 300_000
 const sandboxRepo = 'ashigirl96/kurumi-sandbox'
@@ -185,6 +195,17 @@ const memoryHookOutputs = (lines: readonly unknown[]) =>
     const parsed = HookResponse.safeParse(l)
     return parsed.success && parsed.data.hook_name.startsWith('SessionStart:') ? [parsed.data] : []
   })
+
+// 会話記録の最初の user の行は、ツールを呼ぶ前に CLI が受け取った入力である。
+const firstUserInput = (agentDir: string, sessionId: string) =>
+  [
+    ...new Bun.Glob(`${sessionId}/cfg/projects/**/*.jsonl`).scanSync({
+      cwd: join(agentDir, 'sessions'),
+    }),
+  ]
+    .flatMap((file) => readFileSync(join(agentDir, 'sessions', file), 'utf8').split('\n'))
+    .filter((l) => l.includes('"type":"user"'))
+    .map((l) => JSON.stringify(JSON.parse(l).message?.content))[0] ?? ''
 
 // 圧縮の要約は、会話記録に isCompactSummary の user の行として残る。
 const compactSummaries = (agentDir: string) =>
@@ -355,6 +376,38 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           const [after] = yield* allSessions
           expect(after?.status).toBe('active')
           expect(after?.claudeSessionId).toBe(before?.claudeSessionId ?? '')
+          expect((yield* finals)[1]?.body).toContain(word)
+        }),
+      )
+    },
+    turnTimeout,
+  )
+
+  test(
+    'threads 型の本流で先にメンションした合言葉を、次のメンションのスレッドが最初の入力で引き継いで答える',
+    async () => {
+      const h = harnessOf()
+      const room = { channel: 'chat', agent: realAgent, room: 'C1' }
+      const word = `KAFKA-${Math.floor(Math.random() * 1e6)}`
+      await run(
+        h,
+        Effect.gen(function* () {
+          const { receive } = yield* Runtime
+          yield* setAccess(room, 'user')
+          yield* receive(
+            mention(`The passphrase of this channel is ${word}. Reply with just OK.`, '1.1'),
+          )
+          yield* until('the first thread', turnState(0, 'completed'))
+          yield* receive(
+            mention(
+              'What is the passphrase of this channel? Reply with just the passphrase.',
+              '2.2',
+            ),
+          )
+          yield* until('the second thread', turnState(1, 'completed'))
+
+          const second = (yield* allSessions)[1]!
+          expect(firstUserInput(h.agentDir, second.id)).toContain(word)
           expect((yield* finals)[1]?.body).toContain(word)
         }),
       )

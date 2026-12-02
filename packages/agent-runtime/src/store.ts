@@ -1086,28 +1086,54 @@ const sentEntry = (o: { readonly body: string; readonly at: Date }): HistoryEntr
 /**
  * 組み直しと分岐の引き継ぎに使う、会話の 1 つのやり直しの世代の発言を、古い順に直近の `limit` 件返す。
  * `currentTurnId` を渡すと、そのターンの受信と、まだターンに割り当てられていない受信を入れない。
+ * threads 型の本流のメンションは、それを根とするスレッドの最初の受信なので、本流の発言として入れる。
  */
 export const listHistory = (
   session: { readonly conversationId: ConversationId; readonly afterReset: number },
   currentTurnId: TurnId | undefined,
   limit: number,
-  /** この時刻より後の発言は入れない（ms） */
-  until?: number,
+  branch?: {
+    /** この時刻より後の発言は入れない（ms） */
+    readonly until: number
+    /** 分岐するスレッド。その根は、スレッドの最初の受信として渡るので入れない */
+    readonly thread: ConversationId
+  },
 ) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const { conversationId, afterReset: resets } = session
+    const until = branch && lte(inboundMessages.receivedAt, new Date(branch.until))
+    const own = and(
+      eq(inboundMessages.conversationId, conversationId),
+      eq(inboundMessages.afterReset, resets),
+    )
+    // 根の受信はスレッドの Reset の世代を持つので、親のどの世代の発言かは、スレッドが分岐したときの手がかりで決める。
+    // 手がかりは根のメンションで始まったスレッドにだけあるので、本流に残した根を加わる前の発言として写したスレッドは入らず、二重にならない。
+    const mentionRoot = exists(
+      db
+        .select({ id: conversations.id })
+        .from(conversations)
+        .innerJoin(sessions, eq(sessions.conversationId, conversations.id))
+        .where(
+          and(
+            eq(conversations.id, inboundMessages.conversationId),
+            eq(conversations.parentId, conversationId),
+            eq(conversations.threadRoot, inboundMessages.platformMessageId),
+            branch && ne(conversations.id, branch.thread),
+            sql`json_extract(${sessions.branch}, '$.parentResets') = ${resets}`,
+          ),
+        ),
+    )
     const received = yield* db
       .select()
       .from(inboundMessages)
       .where(
         and(
-          eq(inboundMessages.conversationId, conversationId),
-          eq(inboundMessages.afterReset, resets),
+          or(own, mentionRoot),
           currentTurnId === undefined
             ? undefined
             : and(isNotNull(inboundMessages.turnId), ne(inboundMessages.turnId, currentTurnId)),
-          until === undefined ? undefined : lte(inboundMessages.receivedAt, new Date(until)),
+          until,
         ),
       )
     const sent = yield* db
@@ -1121,7 +1147,7 @@ export const listHistory = (
           ne(outboundMessages.kind, 'notice'),
           // 届ける前の返事も入れる。分岐した子は、親の返事が届くのを待たずに動き出す。
           ne(outboundMessages.state, 'failed'),
-          until === undefined ? undefined : lte(outboundMessages.createdAt, new Date(until)),
+          branch && lte(outboundMessages.createdAt, new Date(branch.until)),
         ),
       )
     const entries = [...received.map(receivedEntry), ...sent.map(sentEntry)]
