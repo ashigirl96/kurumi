@@ -23,7 +23,7 @@ yield* gateway.revoke(token)
 ```
 
 - `ensureCa(dir)` は `dir/ca.key`（0600）と `dir/ca.crt` を無ければ作り、`bundlePath` に `tls.rootCertificates` と Kurumi の CA を連結して書く。コンテナの `SSL_CERT_FILE` などにはこの束を使う。tunnel の宛先は本物の証明書なので、CA だけの束では通らない。openssl は `/usr/bin/openssl`（なければ PATH の `openssl`）を使う。
-- `startCredentialGateway` は `Scope` が閉じると止まる。試験用に `upstreams`（3 つの宛先の上流の基底 URL）と `connectTo`（tunnel と平文の宛先）を差し替えられる。
+- `startCredentialGateway` は `Scope` が閉じると止まる。試験用に `upstreams`（キー `host:port` の宛先ごとの上流の基底 URL）と `connectTo`（tunnel と平文の宛先）を差し替えられる。
 
 ## 試験
 

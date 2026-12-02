@@ -7,10 +7,13 @@ import {
 } from 'node:http'
 import { BlockList, connect, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
+import { pipeline, Readable } from 'node:stream'
 
 import { Data, Effect, type Scope } from 'effect'
 
-import { type Ca, issueLeaf, mitmHosts } from './ca.ts'
+import { type Ca, mitmHosts } from './ca.ts'
+import { type HostPort, makeSend, type UpstreamOverrides } from './send.ts'
+import { makeTerminators } from './terminators.ts'
 
 export type MitmHost = (typeof mitmHosts)[number]
 
@@ -37,16 +40,11 @@ export type CredentialGateway = {
   revoke(token: string): Effect.Effect<void>
 }
 
-export type GatewayOptions = {
+export type GatewayOptions = UpstreamOverrides & {
   /** 0 なら空いている port。 */
   port: number
   ca: Ca
   credentials: ReadonlyMap<string, AgentCredentials>
-  upstreams?: Partial<Record<MitmHost, string>>
-  connectTo?: (
-    host: string,
-    port: number,
-  ) => { host: string; port: number } | Promise<{ host: string; port: number }>
   log: (entry: GatewayLog) => void
 }
 
@@ -132,17 +130,13 @@ export const isDeniedAddress = (address: string, family: number) => {
 }
 
 /** 検査した IP をそのまま返す。名前を引き直すと、検査のあとに宛先を変えられるため。 */
-const resolveDest = async (
-  o: GatewayOptions,
-  host: string,
-  port: number,
-): Promise<{ host: string; port: number } | undefined> => {
-  if (o.connectTo) return o.connectTo(host, port)
+const resolveDest = async (o: UpstreamOverrides, to: HostPort): Promise<HostPort | undefined> => {
+  if (o.connectTo) return o.connectTo(to.host, to.port)
   try {
-    const addrs = await lookup(host.replace(/^\[(.*)\]$/, '$1'), { all: true })
+    const addrs = await lookup(to.host.replace(/^\[(.*)\]$/, '$1'), { all: true })
     const first = addrs[0]
     if (!first || addrs.some((a) => isDeniedAddress(a.address, a.family))) return undefined
-    return { host: first.address, port }
+    return { host: first.address, port: to.port }
   } catch {
     return undefined
   }
@@ -174,9 +168,7 @@ const listen = (server: ReturnType<typeof createServer>, port: number) =>
   })
 
 const open = async (o: GatewayOptions) => {
-  const leaf = await issueLeaf(o.ca)
   const tokens = new Map<string, Turn>()
-  const legs = new Map<number, { turn: Turn; host: MitmHost }>()
 
   const revokeTurn = (token: string) => {
     const turn = tokens.get(token)
@@ -208,55 +200,66 @@ const open = async (o: GatewayOptions) => {
     return tokens.get(token)
   }
 
-  const mitmServer = Bun.serve({
-    hostname: '127.0.0.1',
-    port: 0,
-    idleTimeout: 255,
-    tls: { cert: leaf.cert, key: leaf.key },
-    async fetch(req, server) {
-      const leg = legs.get(server.requestIP(req)?.port ?? -1)
-      if (!leg || leg.turn.revoked) return new Response('turn revoked', { status: 403 })
+  const send = makeSend({ ...o, resolve: (to) => resolveDest(o, to) })
+  const terminators = makeTerminators<{ turn: Turn; host: MitmHost }>(
+    o.ca,
+    async (req, res, leg) => {
+      if (!leg || leg.turn.revoked) {
+        res.writeHead(403).end('turn revoked')
+        return
+      }
       const { turn, host } = leg
-      const url = new URL(req.url)
-      const headers = new Headers(req.headers)
+      const headers = new Headers()
+      for (let i = 0; i < req.rawHeaders.length; i += 2)
+        headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!)
       for (const h of dropped) headers.delete(h)
       const authorization = authorizationFor(host, turn.credentials)
       if (authorization) headers.set('authorization', authorization)
       const abort = new AbortController()
       turn.aborts.add(abort)
+      const target = req.url ?? '/'
+      const q = target.indexOf('?')
+      const path = q < 0 ? target : target.slice(0, q)
       const entry: GatewayLog = {
         kind: 'mitm',
         turnId: turn.id,
         host,
         port: 443,
         method: req.method,
-        path: url.pathname,
+        path,
       }
       try {
-        const res = await fetch(
-          `${o.upstreams?.[host] ?? `https://${host}`}${url.pathname}${url.search}`,
+        const upstream = await send(
           {
-            method: req.method,
+            destination: { host, port: 443 },
+            method: req.method ?? 'GET',
+            path,
+            query: q < 0 ? '' : target.slice(q),
             headers,
-            body: req.body,
-            redirect: 'manual',
-            signal: abort.signal,
-            duplex: 'half',
+            body: req,
           },
+          abort.signal,
         )
-        o.log({ ...entry, status: res.status })
-        const out = new Headers(res.headers)
-        for (const h of ['content-encoding', 'content-length', 'connection', 'transfer-encoding'])
-          out.delete(h)
-        return new Response(res.body, { status: res.status, headers: out })
+        o.log({ ...entry, status: upstream.status })
+        const cookies = upstream.headers.getSetCookie()
+        res.writeHead(upstream.status, {
+          ...Object.fromEntries(upstream.headers),
+          ...(cookies.length > 0 ? { 'set-cookie': cookies } : {}),
+        })
+        if (upstream.body)
+          pipeline(Readable.fromWeb(upstream.body), res, () => turn.aborts.delete(abort))
+        else {
+          res.end()
+          turn.aborts.delete(abort)
+        }
       } catch {
-        o.log({ ...entry, status: 502 })
-        return new Response('upstream error', { status: 502 })
-      } finally {
         turn.aborts.delete(abort)
+        o.log({ ...entry, status: 502 })
+        if (res.headersSent) res.destroy()
+        else res.writeHead(502).end('upstream error')
       }
     },
-  })
+  )
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const turn = turnOf(req.headers['proxy-authorization'])
@@ -280,7 +283,7 @@ const open = async (o: GatewayOptions) => {
       return
     }
     track(turn, req.socket)
-    const dest = await resolveDest(o, url.hostname, port)
+    const dest = await resolveDest(o, { host: url.hostname, port })
     if (turn.revoked || req.socket.destroyed) return
     if (!dest) {
       o.log({ kind: 'deny', status: 403, host: url.hostname, port })
@@ -358,9 +361,10 @@ const open = async (o: GatewayOptions) => {
     }
     const mitm = isMitmHost(target.host) && target.port === 443 ? target.host : undefined
     track(turn, client)
-    const dest = mitm
-      ? { host: '127.0.0.1', port: mitmServer.port! }
-      : await resolveDest(o, target.host, target.port)
+    const terminator = mitm ? await terminators.open(mitm) : undefined
+    const dest = terminator
+      ? { host: '127.0.0.1', port: terminator.port }
+      : await resolveDest(o, target)
     if (turn.revoked || client.destroyed) return
     if (!dest) {
       o.log({ kind: 'deny', status: 403, ...target })
@@ -378,10 +382,10 @@ const open = async (o: GatewayOptions) => {
     let established = false
     upstream.on('connect', () => {
       established = true
-      if (mitm) {
+      if (terminator) {
         const p = upstream.localPort!
-        legs.set(p, { turn, host: mitm })
-        upstream.once('close', () => legs.delete(p))
+        terminator.legs.set(p, { turn, host: mitm! })
+        upstream.once('close', () => terminator.legs.delete(p))
       }
       o.log({ kind: mitm ? 'mitm' : 'tunnel', turnId: turn.id, ...target })
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
@@ -402,7 +406,7 @@ const open = async (o: GatewayOptions) => {
     for (const token of tokens.keys()) revokeTurn(token)
     server.close()
     server.closeAllConnections()
-    void mitmServer.stop(true)
+    terminators.stop()
   }
 
   const gateway: CredentialGateway = {

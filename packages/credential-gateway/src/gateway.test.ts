@@ -6,13 +6,8 @@ import { join } from 'node:path'
 
 import { Effect, Exit, Scope } from 'effect'
 
-import { ensureCa, issueLeaf } from './ca.ts'
-import {
-  type GatewayLog,
-  type MitmHost,
-  isDeniedAddress,
-  startCredentialGateway,
-} from './gateway.ts'
+import { ensureCa, issueLeaf, mitmHosts } from './ca.ts'
+import { type GatewayLog, isDeniedAddress, startCredentialGateway } from './gateway.ts'
 
 const anthropic = 'ANTHROPIC_OAUTH_CANARY'
 const github = 'GITHUB_PAT_CANARY'
@@ -82,12 +77,7 @@ beforeAll(async () => {
       port: 0,
       ca,
       credentials,
-      upstreams: Object.fromEntries(
-        (['api.anthropic.com', 'github.com', 'api.github.com'] as MitmHost[]).map((h) => [
-          h,
-          `${base}/${h}`,
-        ]),
-      ),
+      upstreams: Object.fromEntries(mitmHosts.map((h) => [`${h}:443`, `${base}/${h}`])),
       connectTo: (host, port) =>
         host === 'slow.test'
           ? { host: '127.0.0.1', port: slowPort() }
@@ -379,7 +369,7 @@ const rawVia = (port: number, head: string) =>
 
 test('葉の証明書は SHA-256 で署名される（SHA-1 は GnuTLS の git に拒まれる）', async () => {
   const ca = await Effect.runPromise(ensureCa(join(dir, 'pki')))
-  const leaf = await issueLeaf(ca)
+  const leaf = await issueLeaf(ca, mitmHosts)
   const proc = Bun.spawn(['openssl', 'x509', '-noout', '-text'], {
     stdin: new Blob([leaf.cert]),
     stdout: 'pipe',
