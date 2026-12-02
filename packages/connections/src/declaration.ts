@@ -24,6 +24,7 @@ export const Declaration = z.strictObject({
       header: z.string().max(64),
       prefix: z.string().max(64),
     }),
+    z.strictObject({ kind: z.literal('oauth'), scopes: z.array(z.string().max(256)).max(32) }),
     z.strictObject({ kind: z.literal('unsupported'), reason: z.string().max(200) }),
   ]),
   targets: z.record(
@@ -74,6 +75,8 @@ export type RouteCandidate = {
   readonly route: ConnectorRoute
   /** `routes.connector` と一緒に `destinations` へ足す。付け方は宣言の `auth` から来る */
   readonly destinations: readonly Destination[]
+  /** OAuth の宣言だけが持つ。Route を足せるのは、これを全部持つ OAuth の Connection だけ */
+  readonly oauthScopes?: readonly string[]
 }
 
 export type ToRoute =
@@ -143,6 +146,8 @@ export const toRoute = (ref: ConnectorRef, raw: unknown): ToRoute => {
   if (d.auth.kind === 'unsupported')
     return fail(`the connector authenticates in a way Kurumi cannot attach (${d.auth.reason})`)
   let attach: Attachment | null = null
+  if (d.auth.kind === 'oauth')
+    attach = { kind: 'header', header: 'authorization', format: 'Bearer {value}' }
   if (d.auth.kind === 'header') {
     const header = d.auth.header
     if (!headerRule.test(header) || isForbidden(header))
@@ -166,5 +171,6 @@ export const toRoute = (ref: ConnectorRef, raw: unknown): ToRoute => {
     ok: true,
     route: { connector: ref, declaration: declarationDigest(d), targets },
     destinations,
+    ...(d.auth.kind === 'oauth' ? { oauthScopes: d.auth.scopes } : {}),
   }
 }

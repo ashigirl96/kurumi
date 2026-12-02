@@ -6,15 +6,19 @@ import type { Script } from '@kurumi/agent-runtime/testing/fake-connector'
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 
 import { harness, tokens } from './cli-harness.ts'
+import { fakeOAuth } from './fixtures/fake-oauth.ts'
 import { lockSupported } from './lock.ts'
 
 let h: ReturnType<typeof harness>
+let provider: ReturnType<typeof fakeOAuth>
 const children: Bun.Subprocess<'ignore', 'pipe', 'pipe'>[] = []
 beforeEach(() => {
   h = harness()
+  provider = fakeOAuth()
   sent = 0
 })
 afterEach(() => {
+  provider.stop()
   for (const c of children.splice(0)) c.kill()
   h.cleanup()
 })
@@ -495,3 +499,187 @@ describe.skipIf(!lockSupported)('an Agent calls a Connector action', () => {
     host.kill()
   })
 })
+
+// 同梱の gmail の `codemode.ts declare gmail` が出した形
+const gmailScopes = [
+  'https://mail.google.com/',
+  'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/gmail.compose',
+  'https://www.googleapis.com/auth/gmail.labels',
+]
+const gmailDeclaration = {
+  connector: 'gmail',
+  auth: { kind: 'oauth', scopes: gmailScopes },
+  targets: {
+    gmail: {
+      baseUrl: 'https://gmail.googleapis.com/gmail/v1/users/me/',
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      headers: [],
+    },
+  },
+}
+const gmailHost = 'gmail.googleapis.com'
+const clientSecret = 'client-secret-for-tests'
+const browser = { openUrl: async (url: string) => void fetch(url).catch(() => undefined) }
+
+const oauthConnection = async (name: string, scope: string) => {
+  expect(
+    (
+      await h.run(
+        [
+          'oauth-client',
+          'add',
+          'acme',
+          '--client-id',
+          'client-1',
+          '--authorization-endpoint',
+          `${provider.origin}/authorize`,
+          '--token-endpoint',
+          `${provider.origin}/token`,
+        ],
+        [clientSecret],
+      )
+    ).code,
+  ).toBe(0)
+  const connected = await h.run(
+    [
+      'connection',
+      'connect',
+      name,
+      '--client',
+      'acme',
+      '--destination',
+      gmailHost,
+      '--scope',
+      scope,
+    ],
+    [],
+    browser,
+  )
+  expect(connected.err).toBe('')
+}
+const addGmail = (name: string) =>
+  h.run(
+    ['connection', 'route', 'add', name, '--connector', 'gmail', '--yes'],
+    [],
+    declares(gmailDeclaration),
+  )
+
+describe('an OAuth connection on a Connector route', () => {
+  test('shows the target, the way of attaching and the scope, and adds the route', async () => {
+    await oauthConnection('mail', gmailScopes.join(' '))
+    const added = await addGmail('mail')
+    expect(added.err).toBe('')
+    expect(added.out).toContain(`target gmail\thttps://${gmailHost}:443/gmail/v1/users/me/\t`)
+    expect(added.out).toContain(
+      `destination ${gmailHost}:443\tknown\tauthorization: Bearer {value}`,
+    )
+    expect(added.out).toContain(`scope ${gmailScopes.join(' ')}`)
+    expect((await h.run(['connection', 'list'])).out).toContain('connector')
+  })
+
+  test('refuses a connection that lacks a scope, and reconnect --scope makes it addable', async () => {
+    await oauthConnection('mail', gmailScopes.slice(0, 2).join(' '))
+    const refused = await addGmail('mail')
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain(gmailScopes[2] ?? '')
+    expect(refused.err).toContain('kurumi connection reconnect mail --scope')
+    expect((await h.run(['connection', 'list'])).out).not.toContain('connector')
+
+    const reconnected = await h.run(
+      ['connection', 'reconnect', 'mail', '--scope', gmailScopes.slice(2).join(' ')],
+      [],
+      browser,
+    )
+    expect(reconnected.err).toBe('')
+    expect(provider.authorizations.at(-1)?.get('scope')).toBe(gmailScopes.join(' '))
+    expect((await addGmail('mail')).code).toBe(0)
+  })
+
+  test('refuses a connection that is not OAuth', async () => {
+    await h.run(
+      ['connection', 'add', 'gh', '--destination', gmailHost, '--header', 'authorization'],
+      [secret],
+    )
+    const refused = await addGmail('gh')
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('does not')
+    expect((await h.run(['connection', 'list'])).out).not.toContain('connector')
+  })
+
+  test('a connector that attaches in a way Host cannot is still refused', async () => {
+    await oauthConnection('mail', gmailScopes.join(' '))
+    const refused = await h.run(
+      ['connection', 'route', 'add', 'mail', '--connector', 'gmail', '--yes'],
+      [],
+      declares({ ...gmailDeclaration, auth: { kind: 'unsupported', reason: 'oauth2 jwtBearer' } }),
+    )
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('oauth2 jwtBearer')
+  })
+})
+
+describe.skipIf(!lockSupported)(
+  'an Agent calls a Connector action over an OAuth connection',
+  () => {
+    test('the request carries the access token, a refreshed one after expiry, and no refresh value or client secret leaves Host', async () => {
+      await setupBase()
+      await oauthConnection('mail', gmailScopes.join(' '))
+      expect((await addGmail('mail')).code).toBe(0)
+      expect((await h.run(['assignment', 'add', 'dev', 'mail', '--allow'])).code).toBe(0)
+      const upstream = fakeUpstream()
+      const list = callStep('mail', 'gmail.messages.list', {})
+      const host = serveHost({
+        steps: [[list]],
+        upstreams: { [`${gmailHost}:443`]: upstream.origin },
+        connectorScript: {
+          actions: {
+            'gmail.messages.list': [
+              {
+                kind: 'request',
+                request: {
+                  target: 'gmail',
+                  method: 'GET',
+                  path: 'messages?maxResults=1',
+                  headers: {},
+                },
+              },
+              { kind: 'return', value: { ok: true } },
+            ],
+          },
+        } satisfies Script,
+      })
+      await until('connected', () => h.slack.openConnections() === 1)
+
+      await turns(1)
+      expect(upstream.requests).toHaveLength(1)
+      expect(upstream.requests[0]).toMatchObject({
+        path: '/gmail/v1/users/me/messages',
+        headers: { authorization: 'Bearer at-1' },
+      })
+      expect(provider.refreshCalls()).toHaveLength(0)
+
+      const db = new Database(join(h.home, 'connections.db'))
+      db.run('UPDATE connections SET oauth_expires_at = ? WHERE name = ?', [
+        Date.now() - 1000,
+        'mail',
+      ])
+      db.close()
+      await turns(1)
+      expect(upstream.requests).toHaveLength(2)
+      expect(upstream.requests[1]?.headers['authorization']).toBe('Bearer at-2')
+      expect(provider.refreshCalls()).toHaveLength(1)
+
+      host.kill()
+      upstream.stop()
+      const everything = [
+        await new Response(host.stdout).text(),
+        await new Response(host.stderr).text(),
+        JSON.stringify(gatewayRows()),
+        JSON.stringify(h.slack.posts),
+      ].join('\n')
+      for (const leaked of ['rt-1', 'rt-2', clientSecret, 'at-1', 'at-2'])
+        expect(everything).not.toContain(leaked)
+    })
+  },
+)

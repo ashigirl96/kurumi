@@ -79,7 +79,10 @@ export const oauthCommands = {
   'connection reconnect': {
     words: ['connection', 'reconnect'],
     args: [{ name: 'name', value: { kind: 'connection' } }],
-    options: [{ name: 'port', value: text }],
+    options: [
+      { name: 'port', value: text },
+      { name: 'scope', value: text },
+    ],
     access: 'write',
   },
 } as const satisfies Record<string, CommandSpec>
@@ -300,12 +303,16 @@ export const oauthHandlers = {
     if (!connection) throw new UserError(`no connection named ${name}`)
     if (!connection.oauth) throw new UserError(`connection ${name} is not an oauth connection`)
     const { app, endpoints } = await clientOf(connection.oauth.client, deps, home)
-    const tokens = await consent(deps, endpoints, app, connection.oauth.scope, port)
+    // --scope は今の scope に足す。同意をやり直さないと提供元が新しい scope を出さない
+    const scope = [...new Set(`${connection.oauth.scope} ${options.scope ?? ''}`.split(/\s+/))]
+      .filter((s) => s !== '')
+      .join(' ')
+    const tokens = await consent(deps, endpoints, app, scope, port)
     await withStore(
       home,
       deps.places,
       'create',
-      reconnectOAuth(name, tokens).pipe(
+      reconnectOAuth(name, tokens, scope).pipe(
         Effect.catchTag('NoSuchConnection', () =>
           Effect.fail(new UserError(`no connection named ${name}`)),
         ),

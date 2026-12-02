@@ -39,7 +39,12 @@ const declaration = () => {
               header: String(placement.name).toLowerCase(),
               prefix: placement.prefix ?? '',
             }
-          : { kind: 'unsupported', reason: `${auth.kind}` },
+          : auth.kind === 'oauth2' && auth.renewal === 'refresh' && plugin.oauth?.scopes
+            ? { kind: 'oauth', scopes: plugin.oauth.scopes as string[] }
+            : {
+                kind: 'unsupported',
+                reason: auth.renewal ? `${auth.kind} ${auth.renewal}` : `${auth.kind}`,
+              },
     targets: Object.fromEntries(
       Object.entries((method?.targets ?? {}) as Record<string, any>)
         .filter(([, t]) => !t.socket)
