@@ -667,6 +667,74 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
   })
 })
 
+const stopFrom = (id: string, user: string) =>
+  h.slack.sendStop({ envelopeId: id, channel: 'D1', user, threadTs: '1.1' })
+const turnStates = (db: Database) => db.query('select state from turns').all()
+
+describe.skipIf(!lockSupported)('host Working Indicator', () => {
+  test('shows processing while a turn runs, clears it when the turn ends, and a stop from the user interrupts the turn', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const host = serveHost('dev', 'parked')
+    await until('connected', () => h.slack.openConnections() === 1)
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+
+    h.slack.send(dm('e1', 'D1', '1.1'))
+    await until('processing', () => h.slack.statuses.length === 1)
+    expect(h.slack.statuses[0]).toEqual({
+      token: tokens.bot,
+      channel_id: 'D1',
+      thread_ts: '1.1',
+      status: 'processing',
+    })
+
+    stopFrom('s1', 'U1')
+    await until('cleared', () => h.slack.statuses.length === 2)
+    expect(h.slack.statuses[1]).toMatchObject({ thread_ts: '1.1', status: 'active' })
+    await until('notice', () => h.slack.posts.length === 1)
+    expect(h.slack.posts[0]).toMatchObject({ channel: 'D1', text: '作業を中断しました。' })
+    expect(turnStates(db)).toEqual([{ state: 'interrupted' }])
+    db.close()
+    host.kill()
+  })
+
+  test('a stop from someone the conversation does not allow is dropped, and the turn keeps its indicator', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const host = serveHost('dev', 'parked')
+    await until('connected', () => h.slack.openConnections() === 1)
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+
+    h.slack.send(dm('e1', 'D1', '1.1'))
+    await until('processing', () => h.slack.statuses.length === 1)
+    stopFrom('s1', 'UOTHER')
+    await until('acked', () => h.slack.acks.some((a) => a.envelope_id === 's1'))
+    await Bun.sleep(200)
+    expect(turnStates(db)).toEqual([{ state: 'running' }])
+    expect(h.slack.statuses.map((s) => s.status)).toEqual(['processing'])
+    expect(h.slack.posts).toEqual([])
+    db.close()
+    host.kill()
+  })
+
+  test('an indicator left by a host that was killed is cleared when the next host starts', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const first = serveHost('dev', 'parked')
+    await until('connected', () => h.slack.openConnections() === 1)
+    h.slack.send(dm('e1', 'D1', '1.1'))
+    await until('processing', () => h.slack.statuses.length === 1)
+    first.kill(9)
+    await first.exited
+
+    serveHost('dev', 'parked')
+    await until('cleared by the next host', () =>
+      h.slack.statuses.some((s) => s.status === 'active' && s.thread_ts === '1.1'),
+    )
+    expect(h.slack.statuses[0]?.status).toBe('processing')
+  })
+})
+
 const recordImage = (id: string) => {
   mkdirSync(join(h.home, 'images'), { recursive: true })
   writeFileSync(join(h.home, 'images', 'a'.repeat(40)), `${id}\n`)
