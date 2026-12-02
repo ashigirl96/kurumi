@@ -5,7 +5,7 @@ import {
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
-import type { Interaction } from '@kurumi/slack-channel/approval'
+import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
 import {
   type Token,
   callSlack,
@@ -30,7 +30,7 @@ export type ServeOptions = {
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
   /** ボタンの押下。承認依頼の答えを受ける */
-  readonly interact?: (interaction: Interaction) => Effect.Effect<void>
+  readonly interact?: (interaction: Interaction | Submission) => Effect.Effect<InteractReply>
   readonly slackApiBase: string
   readonly log: (entry: object) => void
 }

@@ -7,6 +7,7 @@
     "./store": "./src/store.ts",
     "./assignment": "./src/assignment.ts",
     "./judge": "./src/judge.ts",
+    "./propose": "./src/propose.ts",
     "./egress": "./src/egress.ts",
     "./migrations": "./src/migrations.ts"
   },
