@@ -126,7 +126,6 @@ const gateway = async (connectionId: string, respond?: Parameters<typeof fakeUps
     startCredentialGateway({
       port: 0,
       ca,
-      credentials: new Map(),
       ports: {
         ...base,
         connections: {

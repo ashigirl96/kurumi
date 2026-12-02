@@ -49,6 +49,7 @@
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
         "oauth4webapi": "3.8.9",
+        "zod": "catalog:",
       },
       "devDependencies": {
         "drizzle-kit": "catalog:",

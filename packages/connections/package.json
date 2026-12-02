@@ -9,6 +9,9 @@
     "./seal": "./src/seal.ts",
     "./key": "./src/key.ts",
     "./store": "./src/store.ts",
+    "./attach": "./src/attach.ts",
+    "./candidates": "./src/candidates.ts",
+    "./verify": "./src/verify.ts",
     "./oauth": "./src/oauth.ts",
     "./oauth-store": "./src/oauth-store.ts"
   },
@@ -18,7 +21,8 @@
   "dependencies": {
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
-    "oauth4webapi": "3.8.9"
+    "oauth4webapi": "3.8.9",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "drizzle-kit": "catalog:"

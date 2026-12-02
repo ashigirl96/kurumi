@@ -24,8 +24,8 @@ const pluginName = (name: string) =>
   ).name
 
 const register = async () => {
-  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
-  await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+  await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
+  await h.run(['connection', 'add', 'gh', '--from', 'github', '--yes'], [tokens.github])
   await h.run(['credential', 'add', 'slack-app', '--kind', 'slack'], [tokens.app, tokens.bot])
   h.slack.identity.botId = 'B2'
   await h.run(['credential', 'add', 'slack-work', '--kind', 'slack'], [tokens.app, tokens.bot])
@@ -62,13 +62,11 @@ describe('instance create', () => {
       'Kurumi',
       '--git-email',
       'k@example.com',
-      '--model-credential',
-      'claude',
-      '--github-credential',
-      'gh',
       '--slack-credential',
       'slack-app',
     ])
+    await h.run(['assignment', 'add', 'prod', 'claude', '--cli', '--allow'])
+    await h.run(['assignment', 'add', 'prod', 'gh', '--cli'])
     await h.run(['instance', 'set', 'prod', '--slack-user', 'U1'])
     writeFileSync(join(instance('prod'), 'agents/kurumi/config/CLAUDE.md'), 'be nice')
     mkdirSync(join(instance('prod'), 'agents/kurumi/config/skills/greet'), { recursive: true })
@@ -81,8 +79,8 @@ describe('instance create', () => {
     const shown = (await h.run(['instance', 'show', 'dev'])).out
     expect(shown).toContain('model: opus')
     expect(shown).toContain('git: Kurumi <k@example.com>')
-    expect(shown).toContain('model credential: claude')
-    expect(shown).toContain('github credential: gh')
+    expect(shown).toContain('assignment: claude default: allow cli: api.anthropic.com:443')
+    expect(shown).toContain('assignment: gh default: ask cli: api.github.com:443,github.com:443')
     expect(shown).not.toContain('slack credential:')
     expect(shown).toContain('slack user: -')
     expect(readFileSync(join(instance('dev'), 'agents/kurumi/config/CLAUDE.md'), 'utf8')).toBe(
@@ -107,21 +105,12 @@ describe('agent set and instance set', () => {
   test('changes settings, assignments and the Slack user', async () => {
     await register()
     await create('dev')
-    const set = await h.run([
-      'agent',
-      'set',
-      'dev',
-      '--model',
-      'opus',
-      '--model-credential',
-      'claude',
-    ])
+    const set = await h.run(['agent', 'set', 'dev', '--model', 'opus'])
     expect(set.code).toBe(0)
     expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])).code).toBe(0)
     expect((await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])).code).toBe(0)
     const shown = (await h.run(['instance', 'show', 'dev'])).out
     expect(shown).toContain('model: opus')
-    expect(shown).toContain('model credential: claude')
     expect(shown).toContain('slack credential: slack-app')
     expect(shown).toContain('slack user: U1')
   })
@@ -129,10 +118,9 @@ describe('agent set and instance set', () => {
   test('rejects unknown credentials and credentials of the wrong kind', async () => {
     await register()
     await create('dev')
-    expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'nope'])).code).toBe(1)
-    expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'gh'])).code).toBe(1)
-    expect((await h.run(['agent', 'set', 'dev', '--github-credential', 'claude'])).code).toBe(1)
+    expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'nope'])).code).toBe(1)
     expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'claude'])).code).toBe(1)
+    expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])).code).toBe(2)
     const shown = (await h.run(['instance', 'show', 'dev'])).out
     expect(shown).not.toContain('credential:')
   })
@@ -187,14 +175,11 @@ describe('agent set and instance set', () => {
 })
 
 test('agent set adds the default agent row when a migrated DB has none', async () => {
-  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
   await create('prod')
   const db = new Database(join(instance('prod'), 'kurumi.db'))
   db.run('delete from agents')
   db.close()
-  expect(
-    (await h.run(['agent', 'set', 'prod', '--model', 'opus', '--model-credential', 'claude'])).code,
-  ).toBe(0)
+  expect((await h.run(['agent', 'set', 'prod', '--model', 'opus'])).code).toBe(0)
   expect((await h.run(['instance', 'show', 'prod'])).out).toContain('model: opus')
 })
 

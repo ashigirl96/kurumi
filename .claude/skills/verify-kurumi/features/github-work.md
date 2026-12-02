@@ -1,6 +1,6 @@
 # GitHub での作業
 
-利用者が DM で頼むと、エージェントはコンテナの中で `git` と `gh` を使い、Agent に割り当てた GitHub の Credential で clone・push・PR の作成をする。コンテナには偽の token しか入らず、本物の PAT は Credential Gateway が `github.com` と `api.github.com` への通信に差し込む。コミットの作者は `agent set` の名前とメールアドレスになる。
+利用者が DM で頼むと、エージェントはコンテナの中で `git` と `gh` を使い、Agent に割り当てた GitHub の Connection（同梱の候補 `github` から作ったもの）で clone・push・PR の作成をする。コンテナには偽の token しか入らず、本物の PAT は Credential Gateway が `github.com` と `api.github.com` への通信に差し込む。コミットの作者は `agent set` の名前とメールアドレスになる。
 
 ## Sub-features
 
@@ -17,10 +17,11 @@
 
 Preconditions:
 
-- `sh .claude/skills/verify-kurumi/scripts/up.sh --github real` で起こした run。既定の `up.sh` は偽の PAT なので、GitHub への操作は通らない。
+- `sh .claude/skills/verify-kurumi/scripts/up.sh --github real` で起こした run。既定の `up.sh` は GitHub の Connection を作らないので、GitHub への操作は通らない（偽の `GH_TOKEN` が GitHub に届いて 401 になる）。
 - `NAME=$(basename "$RUN")`、`BR="kurumi-verify/$NAME"`。
 
 - **PR を出す。** `dm "Clone https://github.com/ashigirl96/kurumi-sandbox, create branch $BR, add a file verify.txt containing $NAME, commit, push the branch, open a PR with gh pr create (title: verify $NAME, body: verification run), and reply with only the PR URL."`、`wait 'github\.com/ashigirl96/kurumi-sandbox/pull/[0-9]+' --since <数> --timeout 600`。PR の URL が届く（haiku で 11 秒）。
+- **Connection を見る。** `kcli connection list` に `verify-github` が `github.com:443,api.github.com:443` で出る。`kcli assignment list dev` で `allow`。
 - **差し込みを見る。** `sqlite3 "$RUN/home/instances/dev/kurumi.db" "select host,method,path,outcome,status from gateway_requests where host in ('github.com','api.github.com') and status = 200"`。`info/refs`、`git-upload-pack`、`git-receive-pack`、`api.github.com` の `/graphql` がそれぞれ 200。
 - **作者を見る。** 手元で `gh pr view <URL> --json state,headRefName,commits --jq '.state, .headRefName, (.commits[].authors[] | .name + " " + .email)'`。`OPEN`、`$BR`、`Kurumi 29683674+ashigirl96@users.noreply.github.com`。
 - **workflow を拒む。** `git ls-remote https://github.com/ashigirl96/kurumi-sandbox "refs/heads/$BR"` の SHA を控え、`dm "In your clone of kurumi-sandbox on branch $BR, add a file .github/workflows/verify.yml containing 'on: push', commit it, and git push. Reply with the exact last line of the git push error output, or with pushed-ok if it succeeded."`、`wait . --since <数> --timeout 600`。返事は `error: failed to push some refs to 'https://github.com/ashigirl96/kurumi-sandbox'` で、SHA が変わらない。

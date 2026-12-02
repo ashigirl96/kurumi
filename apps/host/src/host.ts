@@ -11,12 +11,12 @@ import { gatewayPorts } from './gateway-ports.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
 import { caDir, instanceDbPath } from './paths.ts'
 import { serve } from './serve.ts'
-import { startupHead } from './startup.ts'
+import { checkAgentConnections, startupHead } from './startup.ts'
 
 export type HostOptions = {
   readonly entry: { readonly origin: Origin; readonly places: Places; readonly homePath: string }
   readonly instance: string
-  /** モデル・GitHub・Slack の値は、#112 と #113 までは鍵束から読む */
+  /** Slack の値は、#113 までは鍵束から読む */
   readonly keychain: Keychain
   /** `main.ts` は本物の Docker と中継を、試験の fixture は偽の Agent Sandbox を渡す */
   readonly sandbox: (wire: {
@@ -50,17 +50,12 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       Effect.mapError((e) => failure('credential', e)),
     )
     return yield* Effect.gen(function* () {
+      yield* checkAgentConnections(home.path, instance, settings)
       const ports = yield* gatewayPorts
       // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
       const gateway = yield* startCredentialGateway({
         port: 0,
         ca,
-        credentials: new Map(
-          Object.entries(values).map(([agent, v]) => [
-            agent,
-            { model: v.modelToken, github: v.githubPat },
-          ]),
-        ),
         ports,
         ...options.upstream,
         log,

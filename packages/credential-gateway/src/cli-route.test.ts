@@ -60,7 +60,6 @@ beforeAll(async () => {
     startCredentialGateway({
       port: 0,
       ca,
-      credentials: new Map(),
       ports,
       upstreams: { 'api.example.test:443': upstream.origin },
       log: () => {},
@@ -417,7 +416,6 @@ describe('CLI の Route', () => {
       startCredentialGateway({
         port: 0,
         ca,
-        credentials: new Map(),
         ports,
         upstreams: { 'api.example.test:443': dropping.origin },
         log: () => {},

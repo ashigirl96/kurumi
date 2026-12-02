@@ -6,7 +6,8 @@
     "./gateway": "./src/gateway.ts",
     "./ca": "./src/ca.ts",
     "./request": "./src/request.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./candidate-seed": "./src/candidate-seed.ts"
   },
   "dependencies": {
     "@kurumi/connections": "workspace:*",

@@ -30,9 +30,20 @@ const register = async (slackApp: string, identity: { teamId: string; botId: str
   ).toBe(0)
 }
 
+const addConnections = async (run: typeof h.run = h.run) => {
+  await run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
+  await run(['connection', 'add', 'gh', '--from', 'github', '--yes'], [tokens.github])
+}
+
+const assignConnections = async (instance: string, agent: string, run: typeof h.run = h.run) => {
+  for (const name of ['claude', 'gh'])
+    expect(
+      (await run(['assignment', 'add', instance, name, '--agent', agent, '--cli', '--allow'])).code,
+    ).toBe(0)
+}
+
 const setupBase = async () => {
-  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
-  await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+  await addConnections()
   await register('app-a', { teamId: 'T1', botId: 'B1' })
   await register('app-b', { teamId: 'T1', botId: 'B2' })
 }
@@ -42,8 +53,8 @@ const createInstance = async (name: string, app = 'app-a') => {
   await configureInstance(name, app)
 }
 
-const configureAgent = (instance: string, agent: string, app?: string) =>
-  h.run([
+const configureAgent = async (instance: string, agent: string, app?: string) => {
+  const result = await h.run([
     'agent',
     'set',
     instance,
@@ -55,12 +66,11 @@ const configureAgent = (instance: string, agent: string, app?: string) =>
     'Kurumi',
     '--git-email',
     'k@example.com',
-    '--model-credential',
-    'claude',
-    '--github-credential',
-    'gh',
     ...(app ? ['--slack-credential', app] : []),
   ])
+  await assignConnections(instance, agent)
+  return result
+}
 
 const configureInstance = async (name: string, app: string) => {
   await configureAgent(name, 'kurumi', app)
@@ -186,12 +196,47 @@ describe.skipIf(!lockSupported)('host startup', () => {
     await createInstance('dev')
     h.keychain.entries.delete(
       JSON.parse(await Bun.file(join(h.home, 'credentials.json')).text()).credentials.find(
-        (r: { name: string }) => r.name === 'gh',
+        (r: { name: string }) => r.name === 'app-a',
       ).id,
     )
     const child = start('dev')
     expect(await child.exited).toBe(exitCodes.credential)
-    expect(await stderrOf(child)).toContain('gh')
+    expect(await stderrOf(child)).toContain('app-a')
+  })
+
+  test('an agent with no model Connection, or one that is off the CLI route, exits with the config code and names the agent', async () => {
+    await setupBase()
+    await createInstance('dev')
+    expect((await h.run(['assignment', 'remove', 'dev', 'claude', '--cli'])).code).toBe(0)
+    const offRoute = start('dev')
+    expect(await offRoute.exited).toBe(exitCodes.config)
+    expect(await stderrOf(offRoute)).toContain('agent kurumi')
+    expect((await h.run(['assignment', 'remove', 'dev', 'claude'])).code).toBe(0)
+    const none = start('dev')
+    expect(await none.exited).toBe(exitCodes.config)
+    const message = await stderrOf(none)
+    expect(message).toContain('agent kurumi')
+    expect(message).toContain('--from anthropic')
+    expect((await h.run(['assignment', 'add', 'dev', 'claude', '--cli', '--allow'])).code).toBe(0)
+    await ready(start('dev'))
+  })
+
+  test('an assignment to a credential of the old ledger that was not imported exits with the credential code and points to the import', async () => {
+    await setupBase()
+    await createInstance('dev')
+    await h.run(['credential', 'add', 'old', '--kind', 'model'], [tokens.model])
+    const id = JSON.parse(await Bun.file(join(h.home, 'credentials.json')).text()).credentials.find(
+      (r: { name: string }) => r.name === 'old',
+    ).id
+    const db = new Database(join(h.home, 'instances/dev/kurumi.db'))
+    db.run("INSERT INTO assignments VALUES ('kurumi', ?, 'allow')", [id])
+    db.close()
+    const child = start('dev')
+    expect(await child.exited).toBe(exitCodes.credential)
+    const message = await stderrOf(child)
+    expect(message).toContain('agent kurumi')
+    expect(message).toContain('old')
+    expect(message).toContain('kurumi connection import')
   })
 
   test('a credential that is not in the ledger exits with the credential code', async () => {
@@ -281,9 +326,9 @@ describe.skipIf(!lockSupported)('host startup', () => {
     await setupBase()
     await createInstance('prod')
     const other = { origin: h.otherWorktree(), homeOverride: join(h.dir, 'home2') }
-    const run = (argv: string[], values: string[] = []) => h.run(argv, values, other)
-    await run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
-    await run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+    const run = (argv: readonly string[], values: readonly string[] = []) =>
+      h.run(argv, values, other)
+    await addConnections(run)
     h.slack.identity.botId = 'B1'
     await run(['credential', 'add', 'app-a', '--kind', 'slack'], [tokens.app, tokens.bot])
     await run(['instance', 'create', 'dev'])
@@ -295,13 +340,10 @@ describe.skipIf(!lockSupported)('host startup', () => {
       'K',
       '--git-email',
       'k@example.com',
-      '--model-credential',
-      'claude',
-      '--github-credential',
-      'gh',
       '--slack-credential',
       'app-a',
     ])
+    await assignConnections('dev', 'kurumi', run)
     await run(['instance', 'set', 'dev', '--slack-user', 'U1'])
     const first = start('prod')
     await ready(first)
@@ -420,8 +462,7 @@ const mention = (id: string, user: string, threadTs?: string) =>
 
 describe.skipIf(!lockSupported)('host with Slack', () => {
   test('two agents receive on their own Slack apps at the same time and reply through them', async () => {
-    await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
-    await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+    await addConnections()
     for (const [agent, botId] of [
       ['personal', 'B1'],
       ['work', 'B2'],
@@ -887,6 +928,65 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
     const everything = [output, await new Response(host.stderr).text(), JSON.stringify(rows)]
     for (const text of everything)
       for (const forbidden of [secret, queryValue]) expect(text).not.toContain(forbidden)
+  })
+
+  test('the model API and GitHub go the way of a Connection, a replaced value is on the next request without a restart, and no real value leaves the host', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const upstream = fakeUpstream()
+    const host = serveHost('dev', 'reply', {
+      steps: [
+        [
+          {
+            kind: 'http',
+            url: 'https://api.anthropic.com/v1/models',
+            headers: { authorization: 'Bearer container-fake', 'x-api-key': 'container-fake' },
+          },
+          {
+            kind: 'http',
+            url: 'https://api.github.com/user',
+            headers: { authorization: 'Bearer container-fake' },
+            say: true,
+          },
+        ],
+      ],
+      upstreams: {
+        'api.anthropic.com:443': upstream.origin,
+        'api.github.com:443': upstream.origin,
+      },
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+    h.slack.send(dm('e1', 'D1', '1.1'))
+    await until('the first reply', () => h.slack.posts.length === 1)
+    expect(upstream.requests.map((q) => [q.path, q.headers['authorization']])).toEqual([
+      ['/v1/models', `Bearer ${tokens.model}`],
+      ['/user', `Bearer ${tokens.github}`],
+    ])
+    expect(upstream.requests[0]?.headers['x-api-key']).toBeUndefined()
+
+    const next = 'github_pat_replacement'
+    h.provider.accounts.set(next, 'octocat')
+    expect((await h.run(['connection', 'replace', 'gh'], [next])).code).toBe(0)
+    h.slack.send(dm('e2', 'D1', '2.1'))
+    await until('the second reply', () => h.slack.posts.length === 2)
+    expect(upstream.requests.at(-1)?.headers['authorization']).toBe(`Bearer ${next}`)
+
+    host.kill()
+    upstream.stop()
+    expect(
+      gatewayRows()
+        .filter((r) => r['route'] === 'cli')
+        .map((r) => [r['connection_name'], r['host'], r['rule'], r['outcome']]),
+    ).toEqual([
+      ['claude', 'api.anthropic.com', 'default', 'sent'],
+      ['gh', 'api.github.com', 'default', 'sent'],
+      ['claude', 'api.anthropic.com', 'default', 'sent'],
+      ['gh', 'api.github.com', 'default', 'sent'],
+    ])
+    const output = [await new Response(host.stdout).text(), await new Response(host.stderr).text()]
+    for (const text of [...output, JSON.stringify(gatewayRows())])
+      for (const forbidden of [tokens.model, tokens.github, next])
+        expect(text).not.toContain(forbidden)
   })
 
   const refusedHttp = (path: string) => ({
