@@ -8,7 +8,8 @@ import {
 import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
 
-import { type Interaction, toInteraction } from './approval.ts'
+import type { InteractReply, Interaction, Submission } from './approval.ts'
+import { toInteraction } from './approval.ts'
 import { type Token, callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
 
 export type SlackLog = {
@@ -34,7 +35,9 @@ export type SocketModeOptions = {
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
   readonly stop: (request: IndicatorStop) => Effect.Effect<StopOutcome, unknown>
   /** ボタンの押下。無ければ、操作を受け取っても何もしない */
-  readonly interact?: (interaction: Interaction) => Effect.Effect<void, unknown>
+  readonly interact?: (
+    interaction: Interaction | Submission,
+  ) => Effect.Effect<InteractReply, unknown>
   readonly log: (entry: SlackLog) => void
   readonly reconnectDelay?: Duration.Input
   readonly pingInterval?: Duration.Input
@@ -305,16 +308,31 @@ export const connectSocketMode = (
       ack()
     })
 
-  // events_api と違って再送を頼まない操作なので、先に ack してから処理する。
+  // events_api と違って再送を頼まない操作なので、先に ack してから処理する。確定（view_submission）だけは、答えでモーダルの閉じ方が決まるので、処理の後に ack する。
   const handleInteractive = (ws: WebSocket, envelope: Envelope) =>
     Effect.gen(function* () {
-      if (ws.readyState === WebSocket.OPEN)
-        ws.send(JSON.stringify({ envelope_id: envelope.envelope_id }))
+      const ack = (payload?: object) => {
+        if (ws.readyState === WebSocket.OPEN)
+          ws.send(
+            JSON.stringify({ envelope_id: envelope.envelope_id, ...(payload && { payload }) }),
+          )
+      }
       const interaction = toInteraction(envelope.payload)
-      if (!interaction || !options.interact) return
+      if (!interaction || !options.interact) {
+        ack()
+        return
+      }
+      const submitted = 'kind' in interaction
+      if (!submitted) ack()
       const outcome = yield* options.interact(interaction).pipe(Effect.exit)
       if (outcome._tag === 'Failure')
         options.log({ event: 'interact-failed', detail: String(outcome.cause) })
+      if (submitted)
+        ack(
+          outcome._tag === 'Success' && outcome.value
+            ? { response_action: 'errors', errors: outcome.value.errors }
+            : undefined,
+        )
     })
 
   const openUrl = Effect.flatMap(options.appToken, (token) =>

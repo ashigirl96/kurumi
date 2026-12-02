@@ -146,6 +146,20 @@ describe('the modal', () => {
   })
 })
 
+const submit = (callback_id: string, selected: unknown) => ({
+  type: 'view_submission',
+  user: { id: 'U1' },
+  view: {
+    callback_id,
+    private_metadata: 'id',
+    state: {
+      values: {
+        candidate: { candidate: { type: 'radio_buttons', selected_option: selected } },
+      },
+    },
+  },
+})
+
 describe('toInteraction', () => {
   test('reads a button press, and ignores anything else', () => {
     const press = {
@@ -165,5 +179,16 @@ describe('toInteraction', () => {
     })
     expect(toInteraction({ ...press, type: 'view_submission' })).toBeUndefined()
     expect(toInteraction({ type: 'block_actions' })).toBeUndefined()
+  })
+
+  test('reads the confirmation of a modal only for this modal and only with a choice', () => {
+    expect(toInteraction(submit('approval:always', { value: '1' }))).toEqual({
+      kind: 'submit',
+      user: 'U1',
+      approvalId: 'id',
+      selected: '1',
+    })
+    expect(toInteraction(submit('approval:always', null))).toBeUndefined()
+    expect(toInteraction(submit('other', { value: '1' }))).toBeUndefined()
   })
 })
