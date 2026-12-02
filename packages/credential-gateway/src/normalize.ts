@@ -25,7 +25,9 @@ export const normalizeTarget = (
   const segments = path === '/' ? [] : path.slice(1).split('/')
   for (const [i, s] of segments.entries()) {
     if (s === '' && i < segments.length - 1) return malformed('path に空の区切り（//）は書けない。')
-    if (s === '.' || s === '..') return malformed('path に . と .. の区切りは書けない。')
+    // Tomcat などは `..;x` の `;` 以降を捨てて `..` と読む。
+    const head = s.split(';')[0]
+    if (head === '.' || head === '..') return malformed('path に . と .. の区切りは書けない。')
   }
   const problem = queryProblem(query)
   if (problem !== undefined) return malformed(problem)
