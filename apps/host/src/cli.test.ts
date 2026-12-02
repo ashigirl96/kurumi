@@ -273,7 +273,9 @@ describe('slack create-app', () => {
       'message.im',
       'message.channels',
       'message.groups',
+      'agent_session_stopped',
     ])
+    expect(Object.keys(manifest.features.agent_view)).toEqual(['agent_description'])
     expect(manifest.oauth_config.scopes).toEqual({
       bot: [
         'chat:write',
@@ -284,6 +286,7 @@ describe('slack create-app', () => {
         'channels:read',
         'groups:read',
         'users:read',
+        'assistant:write',
       ],
     })
     expect(manifest.features.slash_commands).toBeUndefined()

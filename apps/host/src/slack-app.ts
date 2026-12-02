@@ -7,6 +7,9 @@ export const slackManifest = (appName: string) => ({
       messages_tab_read_only_enabled: false,
     },
     bot_user: { display_name: appName, always_online: false },
+    agent_view: {
+      agent_description: `${appName} は、チャットで頼まれた作業を進めるエージェントです。`,
+    },
   },
   oauth_config: {
     // channels:join と channels:manage は与えず、bot が自分からチャンネルに入れないようにする。
@@ -20,11 +23,14 @@ export const slackManifest = (appName: string) => ({
         'channels:read',
         'groups:read',
         'users:read',
+        'assistant:write',
       ],
     },
   },
   settings: {
-    event_subscriptions: { bot_events: ['message.im', 'message.channels', 'message.groups'] },
+    event_subscriptions: {
+      bot_events: ['message.im', 'message.channels', 'message.groups', 'agent_session_stopped'],
+    },
     interactivity: { is_enabled: false },
     org_deploy_enabled: false,
     socket_mode_enabled: true,
