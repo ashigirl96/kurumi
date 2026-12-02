@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
 import {
+  type IndicatorStop,
   type InboundInput,
   type ReceiveOutcome,
+  type StopOutcome,
   Undeliverable,
 } from '@kurumi/agent-runtime/runtime'
 import { Effect, Exit, Scope } from 'effect'
 
 import { makeSlackDeliver } from './deliver.ts'
+import { makeSlackIndicator } from './indicator.ts'
 import { type SlackLog, connectSocketMode } from './socket-mode.ts'
 import { type FakeSlack, fakeSlack } from './testing.ts'
 
@@ -17,6 +20,8 @@ const dm = 'D1'
 type Rig = {
   slack: FakeSlack
   received: InboundInput[]
+  stops: IndicatorStop[]
+  stopOutcome: { value: StopOutcome | 'fail' }
   logs: SlackLog[]
   failNext: { value: boolean }
   close: () => Promise<void>
@@ -43,6 +48,8 @@ const start = async (
 ): Promise<Rig> => {
   const slack = fakeSlack(options)
   const received: InboundInput[] = []
+  const stops: IndicatorStop[] = []
+  const stopOutcome: Rig['stopOutcome'] = { value: 'requested' }
   const logs: SlackLog[] = []
   const failNext = { value: false }
   const scope = await Effect.runPromise(Scope.make())
@@ -58,6 +65,13 @@ const start = async (
       pingInterval: '30 millis',
       pongTimeout: '30 millis',
       log: (entry) => void logs.push(entry),
+      stop: (request) =>
+        Effect.suspend(() => {
+          stops.push(request)
+          return stopOutcome.value === 'fail'
+            ? Effect.fail(new Error('db down'))
+            : Effect.succeed(stopOutcome.value)
+        }),
       receive: (input) =>
         Effect.suspend(() => {
           if (failNext.value) return Effect.fail(new Error('db down'))
@@ -69,6 +83,8 @@ const start = async (
   const rig: Rig = {
     slack,
     received,
+    stops,
+    stopOutcome,
     logs,
     failNext,
     close: async () => {
@@ -569,5 +585,79 @@ describe('makeSlackDeliver', () => {
       )
     expect(await to('C-LEFT')).toBeInstanceOf(Undeliverable)
     expect(await to(dm)).not.toBeInstanceOf(Undeliverable)
+  })
+})
+
+describe('Working Indicator', () => {
+  test('出すときは processing、消すときは active を、部屋と付け先の ts を指して送る', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const indicator = makeSlackIndicator({ botToken: 'xoxb-test', apiBase: slack.apiBase })
+    const target = { channel: 'slack', agent: 'personal', room: dm, anchor: '1700.5' }
+    await Effect.runPromise(indicator.show(target))
+    await Effect.runPromise(indicator.clear(target))
+    expect(slack.statuses).toEqual([
+      { token: 'xoxb-test', channel_id: dm, thread_ts: '1700.5', status: 'processing' },
+      { token: 'xoxb-test', channel_id: dm, thread_ts: '1700.5', status: 'active' },
+    ])
+  })
+
+  test('Slack が断ると、出すのも消すのも失敗で返る', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    slack.failStatus.value = true
+    const indicator = makeSlackIndicator({ botToken: 'xoxb-test', apiBase: slack.apiBase })
+    const target = { channel: 'slack', agent: 'personal', room: dm, anchor: '1.1' }
+    expect((await Effect.runPromise(Effect.exit(indicator.show(target))))._tag).toBe('Failure')
+    expect((await Effect.runPromise(Effect.exit(indicator.clear(target))))._tag).toBe('Failure')
+  })
+})
+
+describe('agent_session_stopped', () => {
+  test('押した人が利用者かどうかと付け先が stop に届き、成功の後に ack される。利用者かどうかは設定した利用者と比べる', async () => {
+    const { slack, stops, received } = await start()
+    slack.sendStop({ envelopeId: 's1', channel: dm, user: me, threadTs: '1700.5' })
+    slack.sendStop({ envelopeId: 's2', channel: 'C1', user: 'UOTHER', threadTs: '1700.1' })
+    await until(() => slack.acks.length === 2)
+    expect(slack.acks.map((a) => a.envelope_id).toSorted()).toEqual(['s1', 's2'])
+    expect(stops.toSorted((a, b) => a.anchor.localeCompare(b.anchor))).toEqual([
+      {
+        channel: 'slack',
+        agent: 'personal',
+        room: 'C1',
+        anchor: '1700.1',
+        fromUser: false,
+      },
+      {
+        channel: 'slack',
+        agent: 'personal',
+        room: dm,
+        anchor: '1700.5',
+        fromUser: true,
+      },
+    ])
+    expect(received).toEqual([])
+  })
+
+  test('許されない停止と、走っているターンが無い停止は、ignored に記録して ack する', async () => {
+    const rig = await start()
+    rig.stopOutcome.value = 'not-allowed'
+    rig.slack.sendStop({ envelopeId: 's1', channel: dm, user: 'UOTHER', threadTs: '1.1' })
+    await until(() => rig.slack.acks.length === 1)
+    rig.stopOutcome.value = 'no-turn'
+    rig.slack.sendStop({ envelopeId: 's2', channel: dm, user: me, threadTs: '1.1' })
+    await until(() => rig.slack.acks.length === 2)
+    expect(rig.logs.filter((l) => l.event === 'ignored').map((l) => l.detail)).toEqual([
+      'stop not-allowed',
+      'stop no-turn',
+    ])
+  })
+
+  test('停止の処理が失敗したら stop-failed に記録して ack する', async () => {
+    const rig = await start()
+    rig.stopOutcome.value = 'fail'
+    rig.slack.sendStop({ envelopeId: 's1', channel: dm, user: me, threadTs: '1.1' })
+    await until(() => rig.slack.acks.length === 1)
+    expect(rig.logs.some((l) => l.event === 'stop-failed')).toBe(true)
   })
 })

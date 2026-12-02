@@ -1,7 +1,9 @@
 import {
   type EarlierMessage,
+  type IndicatorStop,
   type InboundInput,
   type ReceiveOutcome,
+  type StopOutcome,
 } from '@kurumi/agent-runtime/runtime'
 import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
@@ -16,6 +18,7 @@ export type SlackLog = {
     | 'ignored'
     | 'receive-failed'
     | 'lookup-failed'
+    | 'stop-failed'
   readonly detail?: string
 }
 
@@ -27,6 +30,7 @@ export type SocketModeOptions = {
   readonly agent: string
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
+  readonly stop: (request: IndicatorStop) => Effect.Effect<StopOutcome, unknown>
   readonly log: (entry: SlackLog) => void
   readonly reconnectDelay?: Duration.Input
   readonly pingInterval?: Duration.Input
@@ -53,6 +57,32 @@ const MessagePayload = z.object({
     thread_ts: z.string().optional(),
   }),
 })
+
+const StopPayload = z.object({
+  event: z.object({
+    type: z.literal('agent_session_stopped'),
+    channel: z.string(),
+    user: z.string(),
+    thread_ts: z.string(),
+  }),
+})
+
+/** 表示を付けた発言の ts は、イベントの `thread_ts` に戻る */
+export const toStop = (
+  envelope: Envelope,
+  { userId, agent }: Pick<SocketModeOptions, 'userId' | 'agent'>,
+): IndicatorStop | undefined => {
+  const parsed = StopPayload.safeParse(envelope.payload)
+  if (!parsed.success) return undefined
+  const { channel, user, thread_ts } = parsed.data.event
+  return {
+    channel: slackChannelName,
+    agent,
+    room: channel,
+    anchor: thread_ts,
+    fromUser: user === userId,
+  }
+}
 
 type Handled =
   | { readonly kind: 'ignore'; readonly reason: string }
@@ -227,11 +257,27 @@ export const connectSocketMode = (
       }))
     })
 
+  // 失敗しても ack するのは、スレッドではどのターンも根を付け先にするので、受け取り直した停止が同じスレッドの後のターンを止めかねないため。
+  const handleStop = (stop: IndicatorStop) =>
+    Effect.gen(function* () {
+      const outcome = yield* options.stop(stop).pipe(Effect.exit)
+      if (outcome._tag === 'Failure')
+        options.log({ event: 'stop-failed', detail: String(outcome.cause) })
+      else if (outcome.value !== 'requested')
+        options.log({ event: 'ignored', detail: `stop ${outcome.value}` })
+    })
+
   const handle = (ws: WebSocket, envelope: Envelope) =>
     Effect.gen(function* () {
       const ack = (payload?: unknown) => {
         if (ws.readyState === WebSocket.OPEN)
           ws.send(JSON.stringify({ envelope_id: envelope.envelope_id, payload }))
+      }
+      const stop = toStop(envelope, options)
+      if (stop) {
+        yield* handleStop(stop)
+        ack()
+        return
       }
       const handled = toInbound(envelope, options)
       if (handled.kind === 'ignore') {

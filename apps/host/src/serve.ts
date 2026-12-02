@@ -111,6 +111,7 @@ export const serve = (options: ServeOptions) =>
               .pipe(
                 Effect.tap((outcome) => (outcome === 'not-allowed' ? guide(input) : Effect.void)),
               ),
+          stop: runtime.stopFromIndicator,
           log: (entry) => options.log({ ...entry, agent: app.agent }),
         })
       }
