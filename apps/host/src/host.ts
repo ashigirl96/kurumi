@@ -123,8 +123,10 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
             agent: string
             connection: { id: string; name: string }
             tool: string
+            pinned: string | undefined
           }) => {
-            const key = `${n.connection.id}\0${n.tool}`
+            // 確かめ直すと pinned が変わるので、その後の変化はまた知らせる
+            const key = `${n.connection.id}\0${n.tool}\0${n.pinned ?? ''}`
             const token = botToken(n.agent)
             if (told.has(key) || token === undefined) return Effect.void
             told.add(key)

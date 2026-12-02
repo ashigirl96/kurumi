@@ -307,6 +307,9 @@ export const handle =
             agent: turn.agent,
             connection: { id: connection.id, name: connection.name },
             tool: judged.mcp.tool,
+            pinned: Object.hasOwn(connection.routes.mcp?.tools ?? {}, judged.mcp.tool)
+              ? connection.routes.mcp?.tools[judged.mcp.tool]
+              : undefined,
           }) ?? Effect.void
         ).pipe(Effect.ignore)
 

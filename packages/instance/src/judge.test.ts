@@ -162,6 +162,18 @@ const post = (id: number, decision: RuleRow['decision'], extra: Partial<RuleRow>
   rule(id, decision, { method: 'POST', path: '/mcp', rpcMethod: 'tools/call', ...extra })
 
 describe('decide: MCP', () => {
+  test('道具を名指さない許可の Rule は、道具の呼び出しを許さず、配管だけを許す', () => {
+    const wide = [rule(1, 'allow', { method: 'POST', path: '/**' })]
+    expect(against('ask', wide, mcp('tools/call', 'delete_repo')).decision).toBe('ask')
+    expect(against('deny', wide, mcp('tools/list')).decision).toBe('allow')
+  })
+
+  test('道具を名指さない拒否の Rule は、道具の呼び出しにも当たる', () =>
+    expect(
+      against('allow', [rule(1, 'deny', { method: 'POST', path: '/**' })], mcp('tools/call', 'x'))
+        .decision,
+    ).toBe('deny'))
+
   test('道具の名前の Rule で、ある道具は通り、別の道具は既定の承認になる', () => {
     const rules = [post(1, 'allow', { tool: 'read_channel' })]
     expect(against('ask', rules, mcp('tools/call', 'read_channel')).decision).toBe('allow')

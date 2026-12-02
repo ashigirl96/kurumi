@@ -155,6 +155,8 @@ export type GatewayPorts = {
       readonly agent: string
       readonly connection: Pick<Connection, 'id' | 'name'>
       readonly tool: string
+      /** 利用者が確かめた定義の要約値。確かめ直すと変わる */
+      readonly pinned: string | undefined
     }) => Effect.Effect<void>
   }
 }

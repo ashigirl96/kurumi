@@ -79,7 +79,9 @@ const fold = (s: string) => s.normalize('NFKC').toLowerCase()
 
 /** 道具の名前を大小文字を区別せずに扱うサーバーがあるので、拒否と承認の Rule は畳んで比べる（迷えば当たる側） */
 const mcpMatches = (rule: RuleRow, mcp: RequestShape['mcp'], loose: boolean) => {
-  if (rule.rpcMethod === null && rule.tool === null) return true
+  // 道具を名指さない許可の Rule は、道具の呼び出しを許さない。拒否と承認の Rule は当てる（迷えば当たる側）
+  if (rule.rpcMethod === null && rule.tool === null)
+    return loose || mcp === undefined || mcp.method !== 'tools/call'
   if (!mcp) return false
   const same = (a: string, b: string) => (loose ? fold(a) === fold(b) : a === b)
   return (
