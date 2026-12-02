@@ -31,6 +31,8 @@ export const startRealStack = async (options: {
   readonly relayName: string
   readonly pkiDir?: string
   readonly modelOptional?: true
+  /** 'host:port' から上流の基底 URL。本物の宛先に出さず、偽の上流に向ける */
+  readonly upstreams?: Readonly<Record<string, string>>
 }): Promise<RealStack> => {
   const anthropic =
     process.env['CLAUDE_REAL_TOKEN'] ??
@@ -60,6 +62,7 @@ export const startRealStack = async (options: {
       port: 0,
       ca,
       ports: wrapped,
+      ...(options.upstreams === undefined ? {} : { upstreams: options.upstreams }),
       log: (entry) => console.error(`[gateway] ${JSON.stringify(entry)}`),
     }).pipe(Scope.provide(scope)),
   )

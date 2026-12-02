@@ -8,6 +8,7 @@ import { Context, Data, Effect } from 'effect'
 
 import { connectionsMigrations } from './migrations.ts'
 import type { Connection, Credential } from './model.ts'
+import { readOAuth } from './oauth-refresh.ts'
 import { connections } from './schema.ts'
 import { seal, unseal } from './seal.ts'
 
@@ -44,7 +45,7 @@ const sync = <A>(use: (store: { db: StoreDb; key: Buffer }) => A): S<A> =>
 
 type Row = typeof connections.$inferSelect
 
-const publicOf = (row: Row): Connection => ({
+export const publicOf = (row: Row): Connection => ({
   id: row.id,
   name: row.name,
   service: row.service,
@@ -54,6 +55,9 @@ const publicOf = (row: Row): Connection => ({
   destinations: row.destinations,
   routes: row.routes,
   verify: row.verify,
+  ...(row.oauthClient !== null && {
+    oauth: { client: row.oauthClient, scope: row.oauthScope ?? '' },
+  }),
 })
 
 export const sealAad = (name: string) => `connection:${name}`
@@ -77,7 +81,7 @@ const isCredential = (value: unknown): value is Credential =>
   value !== null &&
   Object.values(value).every((v) => typeof v === 'string')
 
-/** 状態が `usable` のときだけ開封して返す。Credential の要らない Connection は null */
+/** 状態が `usable` のときだけ開封して返す。Credential の要らない Connection は null。OAuth の Connection は、期限切れなら更新してから返す */
 export const readCredential = (id: string): S<Credential | null, ConnectionUnavailable> =>
   Effect.gen(function* () {
     const { db, key } = yield* ConnectionStore
@@ -85,6 +89,15 @@ export const readCredential = (id: string): S<Credential | null, ConnectionUnava
       db.select().from(connections).where(eq(connections.id, id)).all(),
     )
     if (!row) return yield* new ConnectionUnavailable({ reason: 'missing' })
+    if (row.oauthClient !== null) {
+      const read = yield* Effect.tryPromise({
+        try: () => readOAuth({ db, key }, id),
+        catch: (cause) => new StoreError({ cause }),
+      })
+      return read.kind === 'credential'
+        ? read.credential
+        : yield* new ConnectionUnavailable({ reason: read.reason })
+    }
     if (row.state !== 'usable') return yield* new ConnectionUnavailable({ reason: row.state })
     const sealed = row.credential
     if (sealed === null) return null
