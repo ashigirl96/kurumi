@@ -17,6 +17,7 @@ import {
   pruneBackups,
   restoreDatabases,
   restoreLedger,
+  restoreStore,
 } from './backup.ts'
 import { migrateStore } from './connection-store.ts'
 import { UserError } from './credentials/values.ts'
@@ -142,6 +143,7 @@ const rollback = async (deps: InstallDeps, progress: readonly Step[]) => {
           break
         case 'restoreDatabases':
           restoreDatabases(deps.homePath, undo.backup)
+          restoreStore(deps.homePath, undo.backup)
           break
         case 'restart':
           for (const name of undo.instances) {
@@ -176,7 +178,7 @@ const manualRestore = (
     `backup: ${backup}`,
     'to go back by hand:',
     ...names.map((n) => `  launchctl bootout gui/${process.getuid!()}/${labelOf(n)}`),
-    `  copy ${backup}/credentials.json and ${backup}/instances/<name>/kurumi.db over ${deps.homePath} (remove the -wal and -shm files next to each DB)`,
+    `  copy ${backup}/credentials.json, ${backup}/connections.db (if it exists) and ${backup}/instances/<name>/kurumi.db over ${deps.homePath} (remove the -wal and -shm files next to each DB; the key file is outside the home and stays)`,
     `  point ${deps.places.current} at the previous release`,
     ...names.map(
       (n) => `  launchctl bootstrap gui/${process.getuid!()} ${plistPathOf(deps.places, n)}`,
@@ -301,7 +303,7 @@ const applyUnderLock = async (
     await migrateInstance(homePath, name)
     out(`migrated ${name}`)
   }
-  // 巻き戻しは Instance の DB だけを戻す。保管は migration が足すだけで、新しい Release も古い Release も読める。
+  // 巻き戻しは、Instance の DB と保管を backup のものに戻す。鍵は backup に無く、巻き戻しでも動かさない。
   await migrateStore(openHome(homePath, origin, places, 'open'), places)
 
   writeWrapper(places)

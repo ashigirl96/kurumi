@@ -1,11 +1,28 @@
-import type { Attachment, HostPort } from '@kurumi/connections/model'
-import { addConnection } from '@kurumi/connections/store'
+import { existsSync } from 'node:fs'
+
+import type { Attachment, Connection, HostPort } from '@kurumi/connections/model'
+import {
+  ConnectionStore,
+  addConnection,
+  exclusive,
+  findConnection,
+  listConnections,
+  removeConnection,
+  replaceCredential,
+  setStopped,
+} from '@kurumi/connections/store'
+import { usesOf } from '@kurumi/instance/assignment'
 import { Effect } from 'effect'
 
-import type { Handler } from './cli-types.ts'
+import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
-import { withStore } from './connection-store.ts'
+import { assertKeyOutsideHome, discardCredentials, withStore } from './connection-store.ts'
+import type { KurumiHome } from './home.ts'
+import { tryHostLock } from './host-lock.ts'
+import { withInstanceDb } from './instances.ts'
+import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
+import { instanceDbPath, instanceNames, connectionsDbPath } from './paths.ts'
 import { UserError } from './user-error.ts'
 
 export const connectionCommands = {
@@ -17,6 +34,42 @@ export const connectionCommands = {
       { name: 'header', value: { kind: 'text' } },
       { name: 'format', value: { kind: 'text' } },
     ],
+    access: 'write',
+  },
+  'connection list': {
+    words: ['connection', 'list'],
+    args: [],
+    options: [],
+    access: 'read',
+  },
+  'connection replace': {
+    words: ['connection', 'replace'],
+    args: [{ name: 'name', value: { kind: 'connection' } }],
+    options: [],
+    access: 'write',
+  },
+  'connection stop': {
+    words: ['connection', 'stop'],
+    args: [{ name: 'name', value: { kind: 'connection' } }],
+    options: [],
+    access: 'write',
+  },
+  'connection resume': {
+    words: ['connection', 'resume'],
+    args: [{ name: 'name', value: { kind: 'connection' } }],
+    options: [],
+    access: 'write',
+  },
+  'connection remove': {
+    words: ['connection', 'remove'],
+    args: [{ name: 'name', value: { kind: 'connection' } }],
+    options: [],
+    access: 'write',
+  },
+  'connection discard-credentials': {
+    words: ['connection', 'discard-credentials'],
+    args: [],
+    options: [{ name: 'yes', value: 'flag', required: true }],
     access: 'write',
   },
 } as const satisfies Record<string, CommandSpec>
@@ -64,6 +117,33 @@ const parseSecret = (lines: readonly string[]) => {
   return value
 }
 
+/** 付け方が名指す欄。ここに無い欄の値は、Connection は持たない */
+const fieldsOf = (connection: Connection) => {
+  const fields = new Set<string>()
+  for (const { attach } of connection.destinations) {
+    if (attach?.kind === 'header')
+      for (const m of attach.format.matchAll(/\{(\w+)\}/g)) fields.add(m[1] ?? '')
+    if (attach?.kind === 'basic') fields.add(attach.field)
+  }
+  return [...fields]
+}
+
+const noSuchConnection = (name: string) => new UserError(`no connection named ${name}`)
+
+const changeState =
+  (stopped: boolean): Handler =>
+  async ({ args: [name = ''], ctx: { deps, home } }) => {
+    await withStore(
+      home,
+      deps.places,
+      'create',
+      setStopped(name, stopped).pipe(
+        Effect.catchTag('NoSuchConnection', () => Effect.fail(noSuchConnection(name))),
+      ),
+    )
+    deps.out(`${stopped ? 'stopped' : 'resumed'} ${name}`)
+  }
+
 export const connectionHandlers = {
   'connection add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
     if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
@@ -93,4 +173,111 @@ export const connectionHandlers = {
     )
     deps.out(`added ${name}`)
   },
+  'connection list': async ({ ctx: { deps, home } }) => {
+    assertKeyOutsideHome(home, deps.places)
+    if (!existsSync(connectionsDbPath(home.path))) return
+    for (const c of await withStore(home, deps.places, 'open', listConnections))
+      deps.out(
+        [
+          c.name,
+          c.service,
+          c.state,
+          Object.keys(c.routes).join(',') || '-',
+          c.destinations.map((d) => `${d.host}:${d.port}`).join(','),
+        ].join('\t'),
+      )
+  },
+  'connection replace': async ({ args: [name = ''], ctx: { deps, home } }) => {
+    const connection = await withStore(home, deps.places, 'create', findConnection({ name }))
+    if (!connection) throw noSuchConnection(name)
+    const fields = fieldsOf(connection)
+    if (fields.length === 0) throw new UserError(`connection ${name} takes no credential`)
+    const lines = await deps.readValues(fields.map((f) => `Credential ${f}`))
+    const credential = Object.fromEntries(
+      fields.map((f, i) => [f, parseSecret(lines.slice(i, i + 1))]),
+    )
+    await withStore(
+      home,
+      deps.places,
+      'create',
+      replaceCredential(name, credential).pipe(
+        Effect.catchTag('NoSuchConnection', () => Effect.fail(noSuchConnection(name))),
+      ),
+    )
+    deps.out(`replaced ${name}`)
+  },
+  'connection stop': changeState(true),
+  'connection resume': changeState(false),
+  'connection remove': async ({ args: [name = ''], ctx: { deps, home } }) => {
+    await withStore(
+      home,
+      deps.places,
+      'create',
+      Effect.gen(function* () {
+        const store = yield* ConnectionStore
+        const find = () =>
+          Effect.runPromise(
+            findConnection({ name }).pipe(Effect.provideService(ConnectionStore, store)),
+          )
+        // 使われているかを見てから消すまで保管の書き込みロックを持つので、見た後に Assignment を足す命令と重ならない。
+        yield* exclusive(async () => {
+          const connection = await find()
+          if (!connection) throw noSuchConnection(name)
+          const uses: string[] = []
+          for (const instance of instanceNames(home.path)) {
+            if (!existsSync(instanceDbPath(home.path, instance))) continue
+            const found = await withInstanceDb(home.path, instance, usesOf(connection.id)).catch(
+              (e: unknown) => {
+                throw new UserError(
+                  `cannot read instance ${instance}, so ${name} was not removed: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`,
+                )
+              },
+            )
+            uses.push(...found.map((u) => `${u} of ${instance}`))
+          }
+          if (uses.length > 0)
+            throw new UserError(
+              `connection ${name} is used by ${uses.join(', ')}; remove the assignment first`,
+            )
+          await Effect.runPromise(
+            removeConnection(name).pipe(
+              Effect.provideService(ConnectionStore, store),
+              Effect.catchTag('NoSuchConnection', () => Effect.fail(noSuchConnection(name))),
+            ),
+          )
+        })
+      }),
+    )
+    deps.out(`removed ${name}`)
+  },
+  'connection discard-credentials': async ({ ctx: { deps, home } }) => {
+    // Host は起動時に読んだ鍵を持ち続けるので、動いている Host があるうちは鍵を替えない。確かめた後に Host が起動する隙間も、錠を持って塞ぐ。
+    const held: number[] = []
+    try {
+      if (lockSupported) {
+        const running: string[] = []
+        for (const instance of instanceNames(home.path)) {
+          const fd = tryHostLock(home.path, instance)
+          if (fd === undefined) running.push(instance)
+          else held.push(fd)
+        }
+        if (running.length > 0)
+          throw new UserError(
+            `instance ${running.join(', ')} is running and holds the current key; stop it, run this command again, then start it`,
+          )
+      }
+      await discard(home, deps)
+    } finally {
+      for (const fd of held) release(fd)
+    }
+  },
 } satisfies Record<string, Handler>
+
+const discard = async (home: KurumiHome, deps: CliDeps) => {
+  const count = discardCredentials(home, deps.places)
+  deps.out(`discarded ${count} credentials under a new key`)
+  if (!existsSync(connectionsDbPath(home.path))) return
+  for (const c of await withStore(home, deps.places, 'open', listConnections))
+    if (c.state === 'reconnect')
+      deps.out(`enter the value again: kurumi connection replace ${c.name}`)
+}

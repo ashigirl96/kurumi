@@ -1,6 +1,15 @@
 import { Database } from 'bun:sqlite'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, linkSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 import { KeyFileMalformed, createKey, readKey } from '@kurumi/connections/key'
@@ -34,6 +43,29 @@ const keyInsideHome = (home: string, keyFile: string) => {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..')
 }
 
+const keyFileOf = (home: KurumiHome, places: Places) => join(places.keys, `${home.id}.key`)
+
+// 起動の失敗は 1 行目だけが表に出るので、抜け道は 1 行に収める。
+const ways = (keyFile: string) =>
+  `restore the key file at ${keyFile}, or run kurumi connection discard-credentials --yes to drop every stored credential (names, destinations and assignments stay; enter each value again with kurumi connection replace)`
+
+const refuseKeyInsideHome = (home: KurumiHome, keyFile: string) => {
+  if (keyInsideHome(home.path, keyFile))
+    throw new StoreRefused({
+      message: `the key file ${keyFile} is inside the Kurumi Home ${home.path}, so a copy of the home would carry the key; point KURUMI_USER_HOME outside the home`,
+    })
+}
+
+/** 保管の有無によらず、鍵の置き場を確かめる。読み取りの命令が、保管の無い所でも同じ設定を断るために使う */
+export const assertKeyOutsideHome = (home: KurumiHome, places: Places) => {
+  try {
+    refuseKeyInsideHome(home, keyFileOf(home, places))
+  } catch (e) {
+    if (e instanceof StoreRefused) throw new UserError(e.message)
+    throw e
+  }
+}
+
 const createStoreFile = (file: string, key: Buffer, homeId: string) => {
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
@@ -61,13 +93,10 @@ const createStoreFile = (file: string, key: Buffer, homeId: string) => {
 
 const acquire = (home: KurumiHome, places: Places, mode: Mode) => {
   const file = connectionsDbPath(home.path)
-  const keyFile = join(places.keys, `${home.id}.key`)
+  const keyFile = keyFileOf(home, places)
   const refused = (why: string) =>
     new StoreRefused({ message: `${why} (store: ${file}, key: ${keyFile})` })
-  if (keyInsideHome(home.path, keyFile))
-    throw refused(
-      'the key file is inside the Kurumi Home, so a copy of the home would carry the key',
-    )
+  refuseKeyInsideHome(home, keyFile)
   // 保管が先に現れるので、保管を見てから鍵を読む。逆に読むと、作っている最中の鍵を無いと見る。
   const exists = existsSync(file)
   let key: Buffer | undefined
@@ -88,11 +117,13 @@ const acquire = (home: KurumiHome, places: Places, mode: Mode) => {
   }
   if (key === undefined)
     throw refused(
-      `the connection store exists but its key file is ${malformed ? 'malformed' : 'missing'}; restore the key file`,
+      `the connection store exists but its key file is ${malformed ? 'malformed' : 'missing'}; ${ways(keyFile)}`,
     )
   const sqlite = new Database(file)
   try {
     sqlite.run('PRAGMA busy_timeout = 5000')
+    // backup から戻したファイルは WAL ではないので、開くたびに確かめる。
+    sqlite.run('PRAGMA journal_mode = WAL')
     const db = drizzle({ client: sqlite })
     if (mode === 'migrate') migrate(db, connectionsMigrations)
     const problems = migrationProblems(sqlite)
@@ -107,9 +138,7 @@ const acquire = (home: KurumiHome, places: Places, mode: Mode) => {
       }
     })()
     if (opened !== home.id)
-      throw refused(
-        'the connection store cannot be opened with the key file; restore the right key file',
-      )
+      throw refused(`the connection store cannot be opened with the key file; ${ways(keyFile)}`)
     return { sqlite, db, key }
   } catch (e) {
     sqlite.close()
@@ -174,6 +203,52 @@ export const connectionNames = (home: string): Map<string, string> => {
     )
   } catch {
     return new Map()
+  } finally {
+    sqlite.close()
+  }
+}
+
+/**
+ * 古い鍵なしで開く、ただ 1 つの道。全部の Credential を捨て、新しい鍵で `key_check` を書き直す。
+ * 鍵のファイルは commit の前に置き換えるので、途中で落ちると「鍵が合わない」形になり、流し直すと収束する。
+ */
+export const discardCredentials = (home: KurumiHome, places: Places): number => {
+  const file = connectionsDbPath(home.path)
+  const keyFile = keyFileOf(home, places)
+  refuseKeyInsideHome(home, keyFile)
+  if (!existsSync(file)) return 0
+  const sqlite = new Database(file)
+  try {
+    sqlite.run('PRAGMA busy_timeout = 5000')
+    const problems = migrationProblems(sqlite)
+    if (problems.pending.length + problems.changed.length + problems.unknown.length > 0)
+      throw new SchemaMismatch({ problems: [problems] })
+    const key = randomBytes(32)
+    sqlite.run('BEGIN IMMEDIATE')
+    try {
+      const now = Date.now()
+      const { changes } = sqlite.run(
+        `UPDATE connections SET state = 'reconnect', updated_at = ? WHERE credential IS NOT NULL`,
+        [now],
+      )
+      sqlite.run('UPDATE connections SET credential = NULL')
+      sqlite.run('INSERT OR REPLACE INTO store_meta (id, key_check) VALUES (1, ?)', [
+        seal(key, keyCheckAad, home.id),
+      ])
+      mkdirSync(dirname(keyFile), { recursive: true, mode: 0o700 })
+      const temp = `${keyFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+      try {
+        writeFileSync(temp, `${key.toString('hex')}\n`, { mode: 0o600 })
+        renameSync(temp, keyFile)
+      } finally {
+        rmSync(temp, { force: true })
+      }
+      sqlite.run('COMMIT')
+      return changes
+    } catch (e) {
+      if (sqlite.inTransaction) sqlite.run('ROLLBACK')
+      throw e
+    }
   } finally {
     sqlite.close()
   }

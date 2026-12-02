@@ -68,6 +68,44 @@ kurumi credential list
 - GitHub の PAT は Kurumi 専用の Fine-grained PAT にする。対象は検証用などの非公開リポジトリだけに絞り、権限は `Contents`（読み書き）、`Pull requests`（読み書き）、`Issues`（読み書き）、`Metadata`（読み取り）だけにする。`Workflows` と `Secrets` は付けない。
 - Slack の Credential は、登録のときに `auth.test`（bot のトークン）と `apps.connections.open`（app-level のトークン）を呼んで確かめ、app の目印（team_id と bot_id）を台帳に書く。返った接続の URL には繋がない。同じ台帳では、同じ app を 2 つの名前で登録できない。
 
+### Connection を操作する
+
+Connection（接続）は、利用者が確かめた宛先と、その宛先へ値を付ける付け方、封をした値のひと組である。Kurumi Home の `connections.db`（SQLite）に置く。名前・サービス・状態・宛先は平文で、値（Credential）だけが AES-256-GCM で封をされる。封の追加の認証データは `connection:<名前>` なので、行の名前を付け替えた封は開かない。
+
+```sh
+kurumi connection add inbox --destination api.example.test --header authorization
+kurumi connection list
+kurumi connection replace inbox
+kurumi connection stop inbox
+kurumi connection resume inbox
+kurumi connection remove inbox
+```
+
+- `connection list` は、名前・サービス・状態・Route・宛先を tab 区切りで出す。値は出さない。保管が無ければ何も出さない。
+- 状態は、`usable`（使える）、`reconnect`（値を入れ直す必要がある）、`stopped`（利用者が止めた）の 3 つ。
+- `connection replace <name>` は、付け方が名指す欄の値を、`credential add` と同じ入力（端末は画面に出ない入力、端末でなければ標準入力の行）で受け、置き換える。空の値は断る。`reconnect` は `usable` に戻り、`stopped` は止めたままになる。付け方の無い Connection は値を持たないので断る。
+- `connection stop <name>` は、止めた Connection への要求を、次の要求から `connection-stopped` で断る。`connection resume <name>` で戻す。
+- `connection remove <name>` は、保管の書き込みロックを持ったまま、全部の Instance の DB で Assignment を引き、使われていれば使い道を名指して断る。Instance の DB を 1 つでも開けなければ、消さない。
+- 置き換え・停止・再開は、Host を起こし直さなくても、次の要求から効く。Credential Gateway は Connection を写して持たず、要求ごとに保管から読む。
+- どの操作も、1 つの SQLite のトランザクションで終わる。途中で落ちても、流し直すと同じ結果になる。同時に流しても、どちらの書き込みも残る。
+
+#### 鍵
+
+封の鍵は 32 byte の乱数で、`~/.local/share/kurumi/keys/<Kurumi Home の id>.key`（`KURUMI_USER_HOME` に従う）に 0600 で置く。置き場の `keys/` は 0700 である。鍵の場所だけを変える設定は無い。
+
+- 保管と鍵を作るのは、状態を変える命令（`connection add` など）、`kurumi migrate`、`kurumi update`、`instance create` だけである。Host と読み取りの命令は作らない。
+- 保管があって鍵が無いか合わないとき、Host は終了コード 14 で起動を止め、状態を変える命令と読み取りの命令も止まる。新しい鍵は作らない。出る案内の抜け道は 2 つである。
+  1. 鍵のファイルを元の場所に戻す。
+  2. `kurumi connection discard-credentials --yes` を流す。古い鍵なしで動き、新しい鍵を作り、保管の値を全部捨てる。値を持っていた Connection は `reconnect` になる。名前・宛先・Assignment・Rule は残るので、`kurumi connection replace <name>` で値だけを入れ直す。Host は起動時に読んだ鍵を持ち続けるので、動いている Instance が 1 つでもあれば（全部の Instance の `host.lock` が取れなければ）、その名前を出して断る。Host を止めてから流し、終わってから起こす。途中で落ちたら、もう一度流すと収束する。
+- 鍵の場所が Kurumi Home の内側になる設定（`KURUMI_USER_HOME` を Kurumi Home の中に向けた場合など）は、実体の path で比べて、Host も命令も止める。Kurumi Home だけの写しに鍵が付いてくるためである。
+- 保管が無いのに Host を起こすと、`kurumi migrate`（本番は `kurumi update`）を案内して終了コード 14 で止まる。
+
+#### 暗号化が守らない相手
+
+- 同じ利用者として動くプロセス。鍵のファイルも保管も、その利用者が読める。
+- 鍵を含むホーム全体の backup。鍵と保管を一緒に持ち出すと、封は開く。Kurumi は backup に鍵を入れないが、利用者が `~/.local/share/kurumi/` ごと写すなら、その写しは守られない。
+- 管理者権限を持つ相手。
+
 ## 3. Slack の app を作る
 
 Slack の app は Agent ごとに作る。1 つの app は 1 つの Agent にだけ属し、app を持たない Agent は Slack の会話を持たない。
@@ -325,14 +363,14 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 > 10 の後に CLI で書いた変更は、backup を書き戻すと失われる。
 
 1. 止めた Instance ごとに、`launchctl bootout gui/$(id -u)/dev.kurumi.host.<instance>` を流す。
-2. backup の `credentials.json` を `~/.kurumi/credentials.json` に写す。
+2. backup の `credentials.json` を `~/.kurumi/credentials.json` に写す。backup に `connections.db` があれば、`~/.kurumi/connections.db-wal` と `-shm` を消して `~/.kurumi/connections.db` に写す（無ければ、更新が作った `~/.kurumi/connections.db` を消す）。鍵のファイルは Kurumi Home の外にあり、そのまま使える。
 3. Instance ごとに、`~/.kurumi/instances/<instance>/kurumi.db-wal` と `kurumi.db-shm` を消し、backup の `instances/<instance>/kurumi.db` を `~/.kurumi/instances/<instance>/kurumi.db` に写す。
 4. `ln -sfh "$(readlink ~/.local/share/kurumi/previous)" ~/.local/share/kurumi/current` を流す。
 5. 止めた Instance ごとに、`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.kurumi.host.<instance>.plist` を流す。
 
 ### backup と消すもの
 
-backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` に置く。直前の Release は、`current` を切り替えたときに残した `previous` の行き先である。`current` がすでに入れる commit を指している流し直しでも、直前の Release は変わらない。直前の Release が無いときは、直前の commit の代わりに `none` と書く。中身は `credentials.json` と `instances/<instance>/kurumi.db` である。鍵束の値、Workspace、HOME、Session のファイル、私設 CA、ログは backup しない。
+backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` に置く。直前の Release は、`current` を切り替えたときに残した `previous` の行き先である。`current` がすでに入れる commit を指している流し直しでも、直前の Release は変わらない。直前の Release が無いときは、直前の commit の代わりに `none` と書く。中身は `credentials.json`、`connections.db`（`VACUUM INTO` で取った保管。保管がある場合）、`instances/<instance>/kurumi.db` である。保管の鍵のファイルは入れない（封をした値だけでは開けない）。更新が失敗して巻き戻すときは、保管も backup のものに戻す。鍵束の値、Workspace、HOME、Session のファイル、私設 CA、ログは backup しない。
 
 更新が最後まで通ったときだけ、次を消す。
 
@@ -429,8 +467,8 @@ CLI のコマンドは、Kurumi Home への触り方で 3 つに分かれる。
 
 | 種類 | コマンド | 更新との関係 |
 | --- | --- | --- |
-| 状態を変える | `credential add`・`replace`・`remove`、`instance create`・`set`・`remove`、`agent set`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
-| 読むだけ | `credential list`、`instance list`、`instance show` | ロックを取らず、いつでも動く |
+| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`discard-credentials`、`credential add`・`replace`・`remove`、`instance create`・`set`・`remove`、`agent set`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
+| 読むだけ | `connection list`、`credential list`、`instance list`、`instance show` | ロックを取らず、いつでも動く |
 | Kurumi Home を開かない | `update`、`image prepare`、`slack create-app`、`completion zsh` | 関係しない |
 
 - 更新の最中に状態を変える操作を流すと、`an update is running; try again when it has finished` で止まる。
@@ -448,7 +486,7 @@ Host の終了コードを次に示す。
 | 11 | macOS ではない。Instance の名前が不正、または Instance が無い。Kurumi Home を開けない（所有者が違う、`home.json` が不正、無いか空の置き場所）。DB のマイグレーションが合わない。Instance か Agent の設定が足りないか不正（Slack の app を割り当てた Agent が無い、Slack の利用者が無い、app を割り当てた Agent に git の名前かメール、モデルか GitHub の割り当てが無い）。app を割り当てた Agent の設定の置き場所が無い |
 | 12 | Docker が動いていない |
 | 13 | 本番で、今の Release のイメージの記録が無い。または、イメージが Docker に無い |
-| 14 | 台帳を読めないか、台帳の版がコードより新しい。割り当てた Credential が台帳に無いか、種類が合わない。鍵束から値を読めない（値が無い、5 秒で返らない）。Credential の名前を出す。bot のトークンで bot の user id を取れない。Agent の名前を出す |
+| 14 | Connection の保管が無い。保管があるのに鍵のファイルが無いか合わない。鍵の場所が Kurumi Home の内側にある。台帳を読めないか、台帳の版がコードより新しい。割り当てた Credential が台帳に無いか、種類が合わない。鍵束から値を読めない（値が無い、5 秒で返らない）。Credential の名前を出す。bot のトークンで bot の user id を取れない。Agent の名前を出す |
 | 15 | 割り当てた Slack の app を、別の Instance が使っている。Credential の名前を出す |
 | 16 | 私設 CA を用意できない |
 | 17 | 中継を確認できない |
@@ -472,6 +510,8 @@ CLI は、成功で 0、失敗で 1、使い方の誤りで 2 を返す。`kurum
 | 所有者と識別子 | `<Kurumi Home>/home.json` |
 | 更新のロック | `<Kurumi Home>/update.lock` |
 | 台帳 | `<Kurumi Home>/credentials.json` |
+| Connection の保管 | `<Kurumi Home>/connections.db` |
+| 保管の鍵 | `~/.local/share/kurumi/keys/<Kurumi Home の id>.key` |
 | イメージの ID | `<Kurumi Home>/images/<commit>` |
 | backup | `<Kurumi Home>/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` |
 | ホストのロック | `<Kurumi Home>/instances/<instance>/host.lock` |
