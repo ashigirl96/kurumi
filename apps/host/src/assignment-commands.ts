@@ -23,6 +23,7 @@ export const assignmentCommands = {
     options: [
       { name: 'agent', value: { kind: 'text' } },
       { name: 'cli', value: 'flag' },
+      { name: 'allow', value: 'flag' },
     ],
     access: 'write',
   },
@@ -77,7 +78,7 @@ export const assignmentHandlers = {
             addAssignment({
               agent,
               connectionId: connection.id,
-              defaultDecision: 'allow',
+              defaultDecision: options.allow === 'true' ? 'allow' : 'ask',
               cli,
             }),
           ).catch(async (e: unknown) => {

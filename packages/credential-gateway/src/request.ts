@@ -12,6 +12,7 @@ export type TurnRef = { readonly token: string; readonly turnId: number; readonl
 
 /** Route の入口が作る、判断と送信に使う 1 つの形。作った後は誰も書き換えない */
 export type JudgedRequest = {
+  readonly destination: HostPort
   readonly method: string
   /** 判断に使い、そのまま送る */
   readonly path: string
@@ -21,6 +22,7 @@ export type JudgedRequest = {
   readonly headers: Headers
   /** stream は CLI の Route だけ。流しながら大きさと要約値を数える */
   readonly body: Uint8Array | Readable | null
+  readonly mcp?: RequestShape['mcp']
 }
 
 export type RefusalKind =
@@ -43,8 +45,8 @@ export type Submission = {
   readonly turn: TurnRef
   readonly route: Route
   readonly connectionId: string
-  /** 入口が受け取った宛先。入口が断った要求も、記録にはこの宛先を残す */
-  readonly destination: HostPort
+  /** 入口が先に知っている宛先（CLI の Route では `CONNECT` の宛先）。`parse` が断ったときの記録にだけ使う。判断と送信は `JudgedRequest.destination` を使う */
+  readonly at?: HostPort
   /** 入口の仕事はこれだけ。確かめた写し（Connection）に照らして、受け取った要求を 1 つの形にする */
   readonly parse: (connection: Connection) => JudgedRequest | Refusal
 }
@@ -68,8 +70,9 @@ export type RequestEntry = {
   readonly route: Route | 'egress'
   readonly connectionId: string | null
   readonly connectionName: string | null
-  readonly host: string
-  readonly port: number
+  /** 宛先が決まる前に断った Connector・MCP の要求は、host と port が null */
+  readonly host: string | null
+  readonly port: number | null
   /** 復号しない通信（tunnel）は、method と path と queryNames が null */
   readonly method: string | null
   readonly path: string | null

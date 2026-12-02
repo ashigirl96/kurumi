@@ -186,6 +186,52 @@ export const toolCalls = sqliteTable('tool_calls', {
   startedAt: timestamp('started_at').notNull(),
 })
 
+export const requestRoutes = ['cli', 'connector', 'mcp', 'egress'] as const
+export const requestOutcomes = ['sent', 'refused', 'unknown'] as const
+
+/** Credential Gateway が判断した要求の記録。本文は大きさと SHA-256 だけ、クエリは名前だけを持つ */
+export const gatewayRequests = sqliteTable(
+  'gateway_requests',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    turnId: integer('turn_id')
+      .$type<TurnId>()
+      .notNull()
+      .references(() => turns.id),
+    agent: text().notNull(),
+    route: text({ enum: requestRoutes }).notNull(),
+    // 'egress' は Connection を使わないので null。
+    connectionId: text('connection_id'),
+    // Connection を消した後も読めるように、名前の写しを残す。
+    connectionName: text('connection_name'),
+    // 宛先が決まる前に断った Connector・MCP の要求は、host と port が null。
+    host: text(),
+    port: integer(),
+    // 復号しない通信（tunnel）は、method と path が null。
+    method: text(),
+    path: text(),
+    queryNames: text('query_names', { mode: 'json' }).$type<readonly string[]>(),
+    // 'allow' | 'ask' | 'deny'。'egress' と、判断の前に断った要求は null。
+    decision: text(),
+    // 決め手。Rule なら '12: allow GET /repos/*'、Default Decision なら 'default'。
+    rule: text(),
+    // null は、結果を書く前に Host が落ちた行。
+    outcome: text({ enum: requestOutcomes }),
+    // 断った理由の種類（`RefusalKind`）。
+    refusal: text(),
+    // 上流の status。
+    status: integer(),
+    bodyBytes: integer('body_bytes'),
+    bodySha256: text('body_sha256'),
+    startedAt: timestamp('started_at').notNull(),
+    endedAt: timestamp('ended_at'),
+  },
+  (t) => [
+    oneOf('gateway_requests_route_check', t.route, requestRoutes),
+    oneOf('gateway_requests_outcome_check', t.outcome, requestOutcomes),
+  ],
+)
+
 export const outboundMessages = sqliteTable(
   'outbound_messages',
   {

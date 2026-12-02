@@ -175,14 +175,19 @@ describe('Credential Gateway', () => {
         apiKey: null,
         proxyAuthorization: null,
       })
-      expect(logs).toContainEqual({
-        kind: 'mitm',
-        turnId: 1,
-        host,
-        port: 443,
-        method: 'GET',
-        path: '/v1/x',
-        status: 200,
+      expect(mainPorts.seen).toContainEqual({
+        entry: expect.objectContaining({
+          route: 'cli',
+          turnId: 1,
+          connectionId: null,
+          decision: null,
+          rule: null,
+          host,
+          port: 443,
+          method: 'GET',
+          path: '/v1/x',
+        }),
+        result: { outcome: 'sent', status: 200 },
       })
     }
   })
@@ -317,7 +322,7 @@ describe('Credential Gateway', () => {
     expect(again).toStartWith('HTTP/1.1 407')
   })
 
-  test('取り消したトークンは別のターンとしても使えず、ログのターンの id は登録したものだけになる', async () => {
+  test('取り消したトークンは別のターンとしても使えず、記録のターンの id は登録したものだけになる', async () => {
     await register('t-other', 3)
     const hits = upstreamHits
     const reused = await curl(['https://api.anthropic.com/again'], 't-revoke')
@@ -325,12 +330,15 @@ describe('Credential Gateway', () => {
     expect(upstreamHits).toBe(hits)
     const ok = await curl(['https://api.anthropic.com/again'], 't-other')
     expect(ok.code).toBe(0)
-    const ids = new Set(logs.flatMap((e) => ('turnId' in e ? [e.turnId] : [])))
+    const ids = new Set([
+      ...logs.flatMap((e) => ('turnId' in e ? [e.turnId] : [])),
+      ...mainPorts.seen.map((r) => r.entry.turnId),
+    ])
     expect([...ids].toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7])
   })
 
-  test('ログに資格情報とトークンを出さない', () => {
-    const text = JSON.stringify(logs)
+  test('ログと記録に資格情報とトークンを出さない', () => {
+    const text = JSON.stringify([logs, mainPorts.seen])
     for (const secret of [
       anthropic,
       github,

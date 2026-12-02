@@ -335,12 +335,12 @@ describe('assignment', () => {
     await addConnection('internal', `${dest},b.example.test:8443`)
     expect((await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])).code).toBe(0)
     expect((await h.run(['assignment', 'list', 'dev'])).out).toBe(
-      ['kurumi', 'internal', 'allow', `${dest}:443,b.example.test:8443`, '0 rules'].join('\t'),
+      ['kurumi', 'internal', 'ask', `${dest}:443,b.example.test:8443`, '0 rules'].join('\t'),
     )
     expect((await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])).code).toBe(0)
 
     expect((await h.run(['assignment', 'remove', 'dev', 'internal', '--cli'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('\tallow\t-\t')
+    expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('\task\t-\t')
     expect((await h.run(['assignment', 'remove', 'dev', 'internal'])).code).toBe(0)
     expect((await h.run(['assignment', 'list', 'dev'])).out).toBe('')
     const again = await h.run(['assignment', 'remove', 'dev', 'internal'])

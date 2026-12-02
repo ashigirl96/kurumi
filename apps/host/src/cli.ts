@@ -21,7 +21,7 @@ import { type CommandId, type CommandSpec, commands, credentialKinds } from './c
 import { completeIn } from './complete.ts'
 import { zshScript } from './completion.ts'
 import { connectionHandlers } from './connection-commands.ts'
-import { migrateStore } from './connection-store.ts'
+import { connectionNames, migrateStore } from './connection-store.ts'
 import { bunKeychain } from './credentials/keychain.ts'
 import { type CredentialKind, locked, readLedger } from './credentials/ledger.ts'
 import {
@@ -51,6 +51,7 @@ import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
 import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
+import { ruleHandlers } from './rule-commands.ts'
 import { createAppUrl } from './slack-app.ts'
 import { realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
@@ -181,6 +182,7 @@ const findConversation = async (
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...connectionHandlers,
   ...assignmentHandlers,
+  ...ruleHandlers,
   'credential add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
     const kind = credentialKinds.find((k) => k === options.kind)
     if (!kind) throw new UsageError('--kind is required')
@@ -218,7 +220,8 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       deps.out(`${i.name}\t${i.running ? 'running' : 'stopped'}`)
   },
   'instance show': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    const { agents, assignments, slackUser } = await readInstance(home.path, name)
+    const { agents, assignments, slackUser, policy } = await readInstance(home.path, name)
+    const connections = connectionNames(home.path)
     const names = new Map(readLedger(home.path).map((r) => [r.id, r.name]))
     const label = (id: string) => names.get(id) ?? `${id} (not in the ledger)`
     for (const a of agents) {
@@ -227,6 +230,10 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       deps.out(`  git: ${a.gitName ?? '-'} <${a.gitEmail ?? '-'}>`)
       for (const c of assignments.filter((x) => x.agent === a.name))
         deps.out(`  ${c.purpose} credential: ${label(c.credentialId)}`)
+      for (const p of policy.filter((x) => x.agent === a.name))
+        deps.out(
+          `  assignment: ${connections.get(p.connectionId) ?? `${p.connectionId} (not in the store)`} default: ${p.defaultDecision} cli: ${p.cli.map((d) => `${d.host}:${d.port}`).join(',') || '-'} rules: ${p.rules}`,
+        )
     }
     deps.out(`slack user: ${slackUser ?? '-'}`)
   },

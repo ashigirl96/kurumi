@@ -3,12 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ensureCa } from '@kurumi/credential-gateway/ca'
-import {
-  type CredentialGateway,
-  type GatewayLog,
-  startCredentialGateway,
-} from '@kurumi/credential-gateway/gateway'
-import { memoryPorts } from '@kurumi/credential-gateway/testing'
+import { type CredentialGateway, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
+import { type SeenRecord, memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
 
 import { startRelay, stopRelay } from '../relay.ts'
@@ -23,7 +19,8 @@ export const realGit = { name: 'Kurumi', email: '29683674+ashigirl96@users.norep
 export type RealStack = {
   readonly dockerConfig: DockerConfig
   readonly gateway: CredentialGateway
-  readonly gatewayLogs: readonly GatewayLog[]
+  /** 判断した要求の記録。本番の `gateway_requests` の行と同じ形 */
+  readonly requests: readonly SeenRecord[]
   readonly credentials: { readonly anthropic: string; readonly github: string }
   readonly stop: () => Promise<void>
 }
@@ -44,18 +41,25 @@ export const startRealStack = async (options: {
 
   const pkiDir = options.pkiDir ?? mkdtempSync(join(tmpdir(), 'kurumi-real-pki-'))
   const scope = Scope.makeUnsafe()
-  const gatewayLogs: GatewayLog[] = []
+  const memory = memoryPorts()
+  const ports = {
+    ...memory,
+    records: {
+      ...memory.records,
+      close: (...args: Parameters<typeof memory.records.close>) => {
+        console.error(`[gateway] ${JSON.stringify({ ...memory.seen[args[0]]?.entry, ...args[1] })}`)
+        return memory.records.close(...args)
+      },
+    },
+  }
   const ca = await Effect.runPromise(ensureCa(pkiDir))
   const gateway = await Effect.runPromise(
     startCredentialGateway({
       port: 0,
       ca,
       credentials: new Map([[realAgent, { model: anthropic, github }]]),
-      ports: memoryPorts(),
-      log: (entry) => {
-        gatewayLogs.push(entry)
-        console.error(`[gateway] ${JSON.stringify(entry)}`)
-      },
+      ports,
+      log: (entry) => console.error(`[gateway] ${JSON.stringify(entry)}`),
     }).pipe(Scope.provide(scope)),
   )
   const user = `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`
@@ -77,7 +81,7 @@ export const startRealStack = async (options: {
       label: options.agentLabel,
     },
     gateway,
-    gatewayLogs,
+    requests: memory.seen,
     credentials: { anthropic, github },
     stop: async () => {
       await Effect.runPromise(stopRelay(options.relayName).pipe(Effect.ignore))

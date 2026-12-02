@@ -1,0 +1,62 @@
+import { describe, expect, test } from 'bun:test'
+
+import { methodOverride, normalizeTarget } from './normalize.ts'
+
+describe('normalizeTarget', () => {
+  const passed: [string, { path: string; query: string }][] = [
+    ['/', { path: '/', query: '' }],
+    ['/a/b', { path: '/a/b', query: '' }],
+    ['/a/b/', { path: '/a/b/', query: '' }],
+    ['/a?x=1&y=%zz', { path: '/a', query: '?x=1&y=%zz' }],
+    [
+      '/repos/o/r/git/refs/heads/feat%2Bx',
+      { path: '/repos/o/r/git/refs/heads/feat%2Bx', query: '' },
+    ],
+    ['/a/b.c/..d/.e', { path: '/a/b.c/..d/.e', query: '' }],
+    ['/a?next=/b/../c', { path: '/a', query: '?next=/b/../c' }],
+  ]
+  for (const [raw, expected] of passed)
+    test(`通す: ${raw}`, () => expect(normalizeTarget(raw)).toEqual(expected))
+
+  const refused = [
+    'a/b',
+    '',
+    '*',
+    'http://other.test/x',
+    '/a#frag',
+    '/a?x#frag',
+    '/a\\b',
+    '/a\u0000b',
+    '/a\tb',
+    '/a\x7fb',
+    '/a/é',
+    '/a?x=é',
+    '//a',
+    '/a//b',
+    '/a/./b',
+    '/a/../b',
+    '/a/..',
+    '/..',
+    '/a/%',
+    '/a/%4',
+    '/a/%zz',
+    '/a%2fb',
+    '/a%2Fb',
+    '/a%5cb',
+    '/a%5Cb',
+    '/a/%2e/b',
+    '/a/%2E%2e/b',
+    '/a/b%00',
+  ]
+  for (const raw of refused)
+    test(`断る: ${JSON.stringify(raw)}`, () =>
+      expect(normalizeTarget(raw)).toMatchObject({ kind: 'malformed' }))
+})
+
+describe('methodOverride', () => {
+  for (const name of ['x-http-method-override', 'x-http-method', 'x-method-override'])
+    test(`${name} を断る`, () =>
+      expect(methodOverride({ [name]: 'DELETE' })).toMatchObject({ kind: 'malformed' }))
+  test('ほかのヘッダーは通す', () =>
+    expect(methodOverride({ 'x-request-id': '1', 'content-type': 'x' })).toBeUndefined())
+})

@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { exclusive } from '@kurumi/connections/store'
-import { exportPolicy, importPolicy } from '@kurumi/instance/assignment'
+import { exportPolicy, importPolicy, listAssignments } from '@kurumi/instance/assignment'
 import {
   InstanceDb,
   assignCredential,
@@ -206,6 +206,7 @@ export const readInstance = (home: string, name: string) => {
       agents: listAgents,
       assignments: listAgentCredentials,
       slackUser: getSlackUser,
+      policy: listAssignments,
     }),
   )
 }

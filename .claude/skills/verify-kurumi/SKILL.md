@@ -100,7 +100,7 @@ sqlite3 -header "$RUN/home/instances/dev/kurumi.db" \
 
 | file | 中身 | 書き手 |
 | --- | --- | --- |
-| `host.log` | Host の JSON の行。`connected`、ゲートウェイの `mitm`（宛先・パス・状態）、`tunnel`、`revoke`、起動の失敗 | Host |
+| `host.log` | Host の JSON の行。`connected`、ゲートウェイの `deny`（407・400）と `revoke`、起動の失敗。判断した要求の記録は、ここではなく DB の `gateway_requests` にある | Host |
 | `slack.jsonl` | 送ったもの（`sent`）、Host の ack（`ack`、スラッシュコマンドの返事を含む）、投稿（`post`）、`ephemeral` を時刻つきで | `slack.ts serve` |
 | `kurumi.db` | 片付けの時点の Instance の DB の写し | `down.sh` |
 | `image.txt` | 使ったイメージのタグと ID | `up.sh` |
@@ -109,7 +109,7 @@ sqlite3 -header "$RUN/home/instances/dev/kurumi.db" \
 
 - 利用者の道筋を通す。偽の Slack に発言を送り、Host が Slack の API に投稿したものを見る。`Runtime` を直接呼ぶ、DB に行を書く、といった近道は証明にならない。
 - 操作と結果の両方を残す。`slack.jsonl` の `sent` と `post` の組がそれにあたる。
-- 見えるものと一緒に副作用を確かめる。返事の文だけでなく、`inbound_messages` の `turn_id`・`outcome`、`turns` の `state`、`outbound_messages` の `delivered`、`host.log` の `api.anthropic.com` への `status:200` を見る。
+- 見えるものと一緒に副作用を確かめる。返事の文だけでなく、`inbound_messages` の `turn_id`・`outcome`、`turns` の `state`、`outbound_messages` の `delivered`、`gateway_requests` の `api.anthropic.com` への `status = 200` の行を見る（`sqlite3 "$RUN/home/instances/dev/kurumi.db" "select host,method,path,decision,rule,outcome,refusal,status from gateway_requests"`）。
 - 偽物は Slack だけである。モデル（本物の Claude Code のトークン）、Docker、ゲートウェイ、中継、鍵束は本物が動く。GitHub は `--github real` のときだけ本物で、既定では偽の PAT なので GitHub への操作は 401 になる。
 - 証拠に資格情報の値を書かない。`CLAUDE_REAL_TOKEN` と `GITHUB_REAL_PAT` の値は環境変数で `up.sh` に渡すだけにし、表示も記録もしない。`slack.jsonl` の `token` は偽の値（`xoxb-verify`）である。
 

@@ -37,7 +37,7 @@ const ruleLabel = (verdict: Extract<Verdict, { kind: 'decided' }>) =>
     ? 'default'
     : `${verdict.rule.id}: ${verdict.rule.decision} ${verdict.rule.method} ${verdict.rule.path}`
 
-const queryNames = (query: string) => [...new Set(new URLSearchParams(query).keys())]
+export const queryNames = (query: string) => [...new Set(new URLSearchParams(query).keys())]
 
 /** 流しながら大きさと SHA-256 を数える。送り先の Readable には元の本文がそのまま流れる */
 const counting = (body: JudgedRequest['body']) => {
@@ -90,7 +90,7 @@ export const handle =
   (deps: { readonly ports: GatewayPorts; readonly send: Send }) =>
   (submission: Submission): Effect.Effect<Outcome> => {
     const { ports, send } = deps
-    const { turn, route, connectionId, destination } = submission
+    const { turn, route, connectionId } = submission
 
     const entryOf = ({ connection, judged, verdict }: Stage): RequestEntry => ({
       turnId: turn.turnId,
@@ -98,8 +98,8 @@ export const handle =
       route,
       connectionId,
       connectionName: connection?.name ?? null,
-      host: destination.host,
-      port: destination.port,
+      host: (judged?.destination ?? submission.at)?.host ?? null,
+      port: (judged?.destination ?? submission.at)?.port ?? null,
       method: judged?.method ?? null,
       path: judged?.path ?? null,
       queryNames: judged ? queryNames(judged.query) : null,
@@ -127,6 +127,7 @@ export const handle =
         }
       const judged = submission.parse(connection)
       if (isRefusal(judged)) return { connection, refusal: judged }
+      const { destination } = judged
       const routed = (route === 'cli' ? connection.routes.cli?.destinations : undefined) ?? []
       if (!routed.some((d) => d.host === destination.host && d.port === destination.port))
         return {
@@ -142,6 +143,7 @@ export const handle =
         port: destination.port,
         method: judged.method,
         path: judged.path,
+        ...(judged.mcp && { mcp: judged.mcp }),
       })
       if (verdict.kind === 'unassigned')
         return {
@@ -173,6 +175,7 @@ export const handle =
         close(id, { outcome: 'refused', refusal: r.kind }).pipe(Effect.as(refusedOutcome(r)))
       if (stage.refusal) return yield* settle(stage.refusal)
       const { connection, judged, verdict } = stage
+      const { destination } = judged
       // 承認の口が無いので、尋ねる決定は、どの Route でも断る
       if (verdict.decision === 'ask') return yield* settle(approvalRequired(connection))
 
