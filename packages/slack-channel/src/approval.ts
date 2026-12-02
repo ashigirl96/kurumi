@@ -1,7 +1,7 @@
 import type { TurnOrigin } from '@kurumi/agent-runtime/turn-origin'
 import type { ApprovalView } from '@kurumi/credential-gateway/approvals'
 import type { ApprovalResult, PendingApproval } from '@kurumi/credential-gateway/request'
-import { Effect } from 'effect'
+import { Deferred, Effect, Option } from 'effect'
 import { z } from 'zod'
 
 import { type Token, callSlack, defaultApiBase } from './deliver.ts'
@@ -284,13 +284,16 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
   const apiBase = options.apiBase ?? defaultApiBase
   const call = (token: Token, method: string, body: Record<string, unknown>) =>
     Effect.flatMap(token, (t) => callSlack(apiBase, method, t, body))
-  const shown = new Map<string, Shown>()
+  // 押下は、DM の投稿の返事を Host が読み終える前に着くことがある。登録は投稿の前に作り、中身は返事の後に入れる
+  const shown = new Map<string, Deferred.Deferred<Shown>>()
   const noteFailure = (what: string) => (e: Error) =>
     Effect.sync(() => options.log({ event: 'approval-failed', detail: `${what}: ${e.message}` }))
 
   const view: ApprovalView = {
     show: (p) =>
       Effect.gen(function* () {
+        const ready = yield* Deferred.make<Shown>()
+        shown.set(p.id, ready)
         const token = yield* present(
           options.botToken(p.turn.agent),
           `no Slack app for ${p.turn.agent}`,
@@ -309,9 +312,8 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
           channel: yield* present(posted.channel, 'slack chat.postMessage: no channel'),
           ts: yield* present(posted.ts, 'slack chat.postMessage: no ts'),
         }
-        // 押下が先に着いても答えられるよう、DM を出したらすぐ登録する
         const entry: Shown = { pending: p, token, dm, notice: undefined }
-        shown.set(p.id, entry)
+        yield* Deferred.succeed(ready, entry)
         // 元の会話が利用者との DM そのものなら、同じ場所に 2 つ出さない
         if (origin && origin.channel === 'slack' && origin.room !== dm.channel)
           entry.notice = yield* call(token, 'chat.postMessage', {
@@ -328,12 +330,13 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
             ),
             Effect.catch((e) => noteFailure('notice')(e).pipe(Effect.as(undefined))),
           )
-      }),
+      }).pipe(Effect.onError(() => Effect.sync(() => void shown.delete(p.id)))),
     settle: (p, r) =>
       Effect.gen(function* () {
-        const s = shown.get(p.id)
+        const ready = shown.get(p.id)
         shown.delete(p.id)
-        if (!s) return
+        if (!ready || !(yield* Deferred.isDone(ready))) return
+        const s = yield* Deferred.await(ready)
         const text = resultText(p, r)
         yield* call(s.token, 'chat.update', {
           channel: s.dm.channel,
@@ -358,7 +361,11 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
   /** 答えられるのは、Instance の利用者が、依頼を出した DM のメッセージで押したときだけ。違えば何もせず、依頼は待ったまま */
   const interact = (i: Interaction): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const s = shown.get(i.value)
+      const ready = shown.get(i.value)
+      const found = ready
+        ? yield* Deferred.await(ready).pipe(Effect.timeout('3 seconds'), Effect.option)
+        : Option.none()
+      const s = Option.getOrUndefined(found)
       const ok =
         s !== undefined &&
         i.user === options.userId &&
