@@ -9,7 +9,7 @@ import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
 
 import { type Interaction, toInteraction } from './approval.ts'
-import { callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
+import { type Token, callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
 
 export type SlackLog = {
   readonly event:
@@ -25,8 +25,8 @@ export type SlackLog = {
 }
 
 export type SocketModeOptions = {
-  readonly appToken: string
-  readonly botToken: string
+  readonly appToken: Token
+  readonly botToken: Token
   readonly botUserId: string
   readonly userId: string
   readonly agent: string
@@ -165,7 +165,9 @@ export const connectSocketMode = (
 
   // 引けなかった名前は id のままにし、受信を止めない。
   const lookup = <T>(method: string, params: Record<string, string>, schema: z.ZodType<T>) =>
-    readSlack(apiBase, method, options.botToken, params, schema).pipe(
+    Effect.flatMap(options.botToken, (token) =>
+      readSlack(apiBase, method, token, params, schema),
+    ).pipe(
       Effect.timeout('5 seconds'),
       Effect.tapError((error) =>
         Effect.sync(() => options.log({ event: 'lookup-failed', detail: `${method}: ${error}` })),
@@ -315,7 +317,9 @@ export const connectSocketMode = (
         options.log({ event: 'interact-failed', detail: String(outcome.cause) })
     })
 
-  const openUrl = callSlack(apiBase, 'apps.connections.open', options.appToken, {}).pipe(
+  const openUrl = Effect.flatMap(options.appToken, (token) =>
+    callSlack(apiBase, 'apps.connections.open', token, {}),
+  ).pipe(
     Effect.map((json) => json.url ?? ''),
     Effect.timeout('10 seconds'),
   )

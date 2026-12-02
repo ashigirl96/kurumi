@@ -4,7 +4,7 @@ import type { ApprovalResult, PendingApproval } from '@kurumi/credential-gateway
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { callSlack, defaultApiBase } from './deliver.ts'
+import { type Token, callSlack, defaultApiBase } from './deliver.ts'
 
 export const approvalActions = {
   view: 'approval:view',
@@ -217,7 +217,7 @@ export type SlackApprovalOptions = {
   readonly apiBase?: string
   /** Instance の利用者。承認の依頼は、この人と app の DM に出す */
   readonly userId: string
-  readonly botToken: (agent: string) => string | undefined
+  readonly botToken: (agent: string) => Token | undefined
   readonly origin: (
     turnId: PendingApproval['turn']['turnId'],
   ) => Effect.Effect<TurnOrigin | undefined, unknown>
@@ -227,7 +227,7 @@ export type SlackApprovalOptions = {
 
 type Shown = {
   readonly pending: PendingApproval
-  readonly token: string
+  readonly token: Token
   readonly dm: { readonly channel: string; readonly ts: string }
   /** 承認を待っていることだけを出した、元の会話の発言 */
   readonly notice: { readonly channel: string; readonly ts: string } | undefined
@@ -235,6 +235,8 @@ type Shown = {
 
 export const makeSlackApprovals = (options: SlackApprovalOptions) => {
   const apiBase = options.apiBase ?? defaultApiBase
+  const call = (token: Token, method: string, body: Record<string, unknown>) =>
+    Effect.flatMap(token, (t) => callSlack(apiBase, method, t, body))
   const shown = new Map<string, Shown>()
   const noteFailure = (what: string) => (e: Error) =>
     Effect.sync(() => options.log({ event: 'approval-failed', detail: `${what}: ${e.message}` }))
@@ -249,7 +251,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         const origin = yield* options
           .origin(p.turn.turnId)
           .pipe(Effect.catch(() => Effect.succeed(undefined)))
-        const posted = yield* callSlack(apiBase, 'chat.postMessage', token, {
+        const posted = yield* call(token, 'chat.postMessage', {
           channel: options.userId,
           text: `承認依頼: ${p.connection.name} への ${p.request.method}`,
           blocks: summaryBlocks(p, origin),
@@ -263,7 +265,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         // 元の会話が利用者との DM そのものなら、同じ場所に 2 つ出さない
         const notice =
           origin && origin.channel === 'slack' && origin.room !== dm.channel
-            ? yield* callSlack(apiBase, 'chat.postMessage', token, {
+            ? yield* call(token, 'chat.postMessage', {
                 channel: origin.room,
                 ...((origin.threadRoot ?? origin.anchor) !== undefined && {
                   thread_ts: origin.threadRoot ?? origin.anchor,
@@ -286,14 +288,14 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         shown.delete(p.id)
         if (!s) return
         const text = resultText(p, r)
-        yield* callSlack(apiBase, 'chat.update', s.token, {
+        yield* call(s.token, 'chat.update', {
           channel: s.dm.channel,
           ts: s.dm.ts,
           text,
           blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }],
         }).pipe(Effect.catch(noteFailure('update')))
         if (s.notice)
-          yield* callSlack(apiBase, 'chat.update', s.token, {
+          yield* call(s.token, 'chat.update', {
             channel: s.notice.channel,
             ts: s.notice.ts,
             text:
@@ -317,7 +319,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         i.messageTs === s.dm.ts
       if (!ok) options.log({ event: 'approval-rejected', detail: `${i.actionId} by ${i.user}` })
       else if (i.actionId === approvalActions.view)
-        yield* callSlack(apiBase, 'views.open', s.token, {
+        yield* call(s.token, 'views.open', {
           trigger_id: i.triggerId,
           view: detailView(s.pending),
         }).pipe(Effect.catch(noteFailure('views.open')))

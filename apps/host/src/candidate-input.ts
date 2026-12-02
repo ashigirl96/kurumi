@@ -1,6 +1,7 @@
 import type { Candidate } from '@kurumi/connections/candidates'
-import type { Attachment, Credential } from '@kurumi/connections/model'
+import type { Attachment, Connection, Credential } from '@kurumi/connections/model'
 import { type VerifyFetch, VerifyFailed, verifyCredential } from '@kurumi/connections/verify'
+import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 
 import { UserError } from './user-error.ts'
 
@@ -38,6 +39,16 @@ export const verifiedAccount = async (
   }
 }
 
+/** 同じアカウントの 2 つ目を断る候補（Slack の app）で、すでに登録された Connection があれば返す */
+export const accountTaken = (
+  candidate: Candidate,
+  account: string | null,
+  existing: readonly Connection[],
+) =>
+  candidate.uniqueAccount && account !== null
+    ? existing.find((c) => c.service === candidate.service && c.account === account)
+    : undefined
+
 export const describeAttachment = (a: Attachment | null) =>
   a === null
     ? 'no credential'
@@ -53,3 +64,14 @@ export const describeCandidate = (c: Candidate) => [
   `  cli route: ${(c.routes.cli?.destinations ?? []).map((d) => `${d.host}:${d.port}`).join(', ') || '-'}`,
   `  verify: ${c.verify === null ? 'none' : c.verify.map((v) => `${v.method} ${v.host}${v.path}`).join(', ')}`,
 ]
+
+/** 偽の Slack を使う開発の Host のために、確かめの要求の slack.com を `KURUMI_SLACK_API_BASE` に向ける */
+export const routeSlack =
+  (apiBase: string, doFetch: VerifyFetch): VerifyFetch =>
+  (url, init) =>
+    doFetch(
+      apiBase !== defaultApiBase && url.startsWith(`${defaultApiBase}/`)
+        ? `${apiBase}${url.slice(defaultApiBase.length)}`
+        : url,
+      init,
+    )

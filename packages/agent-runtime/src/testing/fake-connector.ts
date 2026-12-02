@@ -1,3 +1,5 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+
 import { type Engine, run } from '../../connector-container/runner.ts'
 
 /** 台帳どおりに動く Connector。口の手順は本物の `runner.ts` で、差し替えるのは Engine だけ */
@@ -8,6 +10,8 @@ export type Step =
   | { readonly kind: 'raw'; readonly line: string }
   /** 自分の呼び出しの番号ではない番号で要求を頼む */
   | { readonly kind: 'request-as'; readonly call: string; readonly request: unknown }
+  /** 入力の `src`（Host が置いたファイルの path）を大文字にして、`out.txt` に書く */
+  | { readonly kind: 'shout-file' }
   | { readonly kind: 'hang' }
   | { readonly kind: 'return'; readonly value: unknown }
   | { readonly kind: 'fail'; readonly error: string }
@@ -26,6 +30,7 @@ const engine: Engine = {
     const steps = script.actions[action]
     if (!steps) throw new Error(`unknown action ${action}`)
     const replies: unknown[] = []
+    const { src } = (_input ?? {}) as { src?: string }
     for (const step of steps) {
       if (step.kind === 'request') {
         const reply = await io.request(step.request)
@@ -41,7 +46,10 @@ const engine: Engine = {
           `${JSON.stringify({ t: 'request', call: step.call, seq: 1, request: step.request })}\n`,
         )
       else if (step.kind === 'raw') process.stdout.write(`${step.line}\n`)
-      else if (step.kind === 'hang') await new Promise(() => {})
+      else if (step.kind === 'shout-file') {
+        writeFileSync(`${io.outDir}/out.txt`, readFileSync(src ?? '', 'utf8').toUpperCase())
+        replies.push({ read: src })
+      } else if (step.kind === 'hang') await new Promise(() => {})
       else if (step.kind === 'fail') throw new Error(step.error)
       else return step.value
     }

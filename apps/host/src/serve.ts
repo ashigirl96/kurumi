@@ -4,15 +4,21 @@ import {
   Runtime,
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
+import { ConnectionStore, readCredential } from '@kurumi/connections/store'
 import type { Interaction } from '@kurumi/slack-channel/approval'
-import { callSlack, makeSlackDeliver, slackChannelName } from '@kurumi/slack-channel/deliver'
+import {
+  type Token,
+  callSlack,
+  makeSlackDeliver,
+  slackChannelName,
+} from '@kurumi/slack-channel/deliver'
 import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Effect } from 'effect'
 
 import { failure } from './exit-codes.ts'
 import { agentDir } from './paths.ts'
-import type { AgentValues, HostSettings } from './startup.ts'
+import type { HostSettings } from './startup.ts'
 
 // Agent の Memory を統合する夜の始まり（ホストのローカル時間）。
 const memoryNightHour = 3
@@ -21,7 +27,6 @@ export type ServeOptions = {
   readonly home: string
   readonly instance: string
   readonly settings: HostSettings
-  readonly values: Readonly<Record<string, AgentValues>>
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
   /** ボタンの押下。承認依頼の答えを受ける */
@@ -30,8 +35,8 @@ export type ServeOptions = {
   readonly log: (entry: object) => void
 }
 
-const botUserIdOf = (apiBase: string, agent: string, botToken: string) =>
-  callSlack(apiBase, 'auth.test', botToken, {}).pipe(
+const botUserIdOf = (apiBase: string, agent: string, botToken: Token) =>
+  Effect.flatMap(botToken, (token) => callSlack(apiBase, 'auth.test', token, {})).pipe(
     Effect.flatMap((auth) =>
       auth.user_id ? Effect.succeed(auth.user_id) : Effect.fail(new Error('no user_id')),
     ),
@@ -49,11 +54,26 @@ const accessGuidance = (instance: string, input: InboundInput) =>
 
 export const serve = (options: ServeOptions) =>
   Effect.gen(function* () {
-    const { settings, values, slackApiBase: apiBase } = options
+    const { settings, slackApiBase: apiBase } = options
+    const store = yield* ConnectionStore
+    // 値は使うたびに保管から読むので、置き換えと停止は次の呼び出しから効く。
+    const tokenOf = (agent: string, id: string, field: 'appToken' | 'botToken'): Token =>
+      readCredential(id).pipe(
+        Effect.provideService(ConnectionStore, store),
+        Effect.mapError((e) => new Error(`cannot read the Slack app of agent ${agent}: ${e._tag}`)),
+        Effect.flatMap((credential) =>
+          credential?.[field] === undefined
+            ? Effect.fail(new Error(`the Slack app of agent ${agent} has no ${field}`))
+            : Effect.succeed(credential[field]),
+        ),
+      )
     const apps = yield* Effect.forEach(
       settings.agents,
       (agent) => {
-        const { slack } = values[agent.name]!
+        const slack = {
+          appToken: tokenOf(agent.name, agent.slackApp, 'appToken'),
+          botToken: tokenOf(agent.name, agent.slackApp, 'botToken'),
+        }
         return botUserIdOf(apiBase, agent.name, slack.botToken).pipe(
           Effect.map((botUserId) => ({ agent: agent.name, slack, botUserId })),
         )
@@ -101,12 +121,14 @@ export const serve = (options: ServeOptions) =>
       for (const app of apps) {
         options.log({ event: 'slack-app', agent: app.agent, botUserId: app.botUserId })
         const guide = (input: InboundInput) =>
-          callSlack(apiBase, 'chat.postEphemeral', app.slack.botToken, {
-            channel: input.room,
-            ...(input.threadRoot !== undefined && { thread_ts: input.threadRoot }),
-            user: input.sender,
-            text: accessGuidance(options.instance, input),
-          }).pipe(
+          Effect.flatMap(app.slack.botToken, (token) =>
+            callSlack(apiBase, 'chat.postEphemeral', token, {
+              channel: input.room,
+              ...(input.threadRoot !== undefined && { thread_ts: input.threadRoot }),
+              user: input.sender,
+              text: accessGuidance(options.instance, input),
+            }),
+          ).pipe(
             Effect.catch((error) =>
               Effect.sync(() =>
                 options.log({ event: 'guidance-failed', agent: app.agent, detail: error.message }),

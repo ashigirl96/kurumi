@@ -757,6 +757,7 @@ describe('Runtime', () => {
         }),
       )
       expect(h.sandbox.spawns[0]!.args).toContain('--plugin-dir=/opt/kurumi/memory-plugin')
+      expect(h.sandbox.spawns[0]!.args).toContain('--plugin-dir=/opt/kurumi/actions-plugin')
     })
   })
 

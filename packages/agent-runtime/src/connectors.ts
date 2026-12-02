@@ -1,8 +1,8 @@
 import type { ConnectorRef } from '@kurumi/connections/model'
 import { Effect, Scope } from 'effect'
 
-import type { ConnectorProcess, ConnectorSandbox } from './connector-sandbox.ts'
-import { FromSandbox, type WireFile, maxLineBytes } from './connector-wire.ts'
+import { type ConnectorProcess, type ConnectorSandbox, LineTooLong } from './connector-sandbox.ts'
+import { FromSandbox, type WireFile } from './connector-wire.ts'
 
 export type ConnectorLimits = {
   /** `ready` まで */
@@ -100,24 +100,28 @@ export const makeConnectors = (
     }
     void (async () => {
       let sawReady = false
-      for await (const line of process.lines) {
-        if (session.failed !== undefined) return
-        if (line.length > maxLineBytes) return session.fail('a line is too long')
-        let m: FromSandbox
-        try {
-          m = FromSandbox.parse(JSON.parse(line))
-        } catch {
-          return session.fail('a line is not part of the protocol')
+      try {
+        for await (const line of process.lines) {
+          if (session.failed !== undefined) return
+          let m: FromSandbox
+          try {
+            m = FromSandbox.parse(JSON.parse(line))
+          } catch {
+            return session.fail('a line is not part of the protocol')
+          }
+          if (!sawReady) {
+            if (m.t !== 'ready') return session.fail('a line came before ready')
+            sawReady = true
+            ready()
+          } else if (m.t === 'ready') return session.fail('ready came twice')
+          else if (session.pending?.(m)) session.pending = undefined
+          else if (m.t !== 'request' && m.t !== 'done')
+            return session.fail('a line was not asked for')
+          else if (!dispatch(session, m)) return
         }
-        if (!sawReady) {
-          if (m.t !== 'ready') return session.fail('a line came before ready')
-          sawReady = true
-          ready()
-        } else if (m.t === 'ready') return session.fail('ready came twice')
-        else if (session.pending?.(m)) session.pending = undefined
-        else if (m.t !== 'request' && m.t !== 'done')
-          return session.fail('a line was not asked for')
-        else if (!dispatch(session, m)) return
+      } catch (e) {
+        if (e instanceof LineTooLong) return session.fail('a line is too long')
+        throw e
       }
       session.fail('the process ended')
     })()
@@ -183,7 +187,12 @@ export const makeConnectors = (
   const call = (
     key: ConnectorKey,
     scope: Scope.Scope,
-    spec: { readonly id: string; readonly action: string; readonly input: unknown },
+    spec: {
+      readonly id: string
+      readonly action: string
+      readonly input: unknown
+      readonly files?: readonly WireFile[]
+    },
     request: (raw: unknown) => Promise<HostReply>,
   ): Promise<CallOutcome> =>
     sessionFor(key, scope).then((session) => {
@@ -224,7 +233,7 @@ export const makeConnectors = (
               call: spec.id,
               action: spec.action,
               input: spec.input ?? null,
-              files: [],
+              files: spec.files ?? [],
             }),
           )
         })

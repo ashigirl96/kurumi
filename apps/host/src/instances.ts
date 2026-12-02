@@ -19,15 +19,13 @@ import {
   InstanceDb,
   ensureAgent,
   getSlackUser,
-  listAgentCredentials,
   listAgents,
+  listChannels,
   updateAgent,
 } from '@kurumi/instance/store'
 import { Effect } from 'effect'
 
 import { withStore } from './connection-store.ts'
-import { locked } from './credentials/ledger.ts'
-import { UserError } from './credentials/values.ts'
 import { dbLayer, migrateDb } from './db.ts'
 import type { KurumiHome, Places } from './home.ts'
 import { isRunning, tryHostLock } from './host-lock.ts'
@@ -42,6 +40,7 @@ import {
   instanceNames,
   instructionsPath,
 } from './paths.ts'
+import { UserError } from './user-error.ts'
 
 export const defaultAgent = 'kurumi'
 
@@ -99,74 +98,71 @@ export const withInstanceDb = <A, E>(
 export const listInstances = (home: string) =>
   instanceNames(home).map((name) => ({ name, running: lockSupported && isRunning(home, name) }))
 
-// 写す割り当てを credential remove の確かめと重ねないよう、元を読んでから書き終えるまで台帳のロックを持つ。
-// 保管の書き込みロックも持ち、写す Assignment が指す Connection を消す命令と重ならないようにする。
+// 保管の書き込みロックを持ち、写す Assignment が指す Connection を消す命令と重ならないようにする。
 export const createInstance = (home: KurumiHome, places: Places, name: string, from?: string) =>
-  locked(home.path, () =>
-    withStore(
-      home,
-      places,
-      'create',
-      exclusive(async () => {
-        if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
-        if (existsSync(instanceDir(home.path, name)))
-          throw new UserError(`instance ${name} already exists`)
-        if (from !== undefined) existingInstance(home.path, from)
-        const source =
-          from === undefined
-            ? {
-                agents: [
-                  {
-                    name: defaultAgent,
-                    model: null,
-                    gitName: null,
-                    gitEmail: null,
-                    egress: 'restricted' as const,
-                  },
-                ],
-                policy: undefined,
-              }
-            : await withInstanceDb(
-                home.path,
-                from,
-                Effect.all({
-                  agents: listAgents,
-                  policy: exportPolicy,
-                }),
-              )
-        try {
-          for (const dir of [caDir(home.path, name), dirname(hostLogPath(home.path, name))])
-            mkdirSync(dir, { recursive: true })
-          for (const agent of source.agents) {
-            mkdirSync(agentDir(home.path, name, agent.name), { recursive: true })
-            const config = agentConfigDir(agentDir(home.path, name, agent.name))
-            const copied = from && agentConfigDir(agentDir(home.path, from, agent.name))
-            if (copied && existsSync(copied)) cpSync(copied, config, { recursive: true })
-            else ensureAgentConfig(config, '')
-          }
-          await migrateDb(instanceDbPath(home.path, name))
-          await withInstanceDb(
-            home.path,
-            name,
-            Effect.gen(function* () {
-              for (const a of source.agents) {
-                yield* ensureAgent(a.name)
-                yield* updateAgent(a.name, {
-                  model: a.model,
-                  gitName: a.gitName,
-                  gitEmail: a.gitEmail,
-                })
-              }
-              // Slack の app は動いている Instance の 1 つの Agent にだけ届くので写さない。
-              if (source.policy) yield* importPolicy(source.policy)
-            }),
-          )
-        } catch (e) {
-          rmSync(instanceDir(home.path, name), { recursive: true, force: true })
-          throw e
+  withStore(
+    home,
+    places,
+    'create',
+    exclusive(async () => {
+      if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
+      if (existsSync(instanceDir(home.path, name)))
+        throw new UserError(`instance ${name} already exists`)
+      if (from !== undefined) existingInstance(home.path, from)
+      const source =
+        from === undefined
+          ? {
+              agents: [
+                {
+                  name: defaultAgent,
+                  model: null,
+                  gitName: null,
+                  gitEmail: null,
+                  egress: 'restricted' as const,
+                },
+              ],
+              policy: undefined,
+            }
+          : await withInstanceDb(
+              home.path,
+              from,
+              Effect.all({
+                agents: listAgents,
+                policy: exportPolicy,
+              }),
+            )
+      try {
+        for (const dir of [caDir(home.path, name), dirname(hostLogPath(home.path, name))])
+          mkdirSync(dir, { recursive: true })
+        for (const agent of source.agents) {
+          mkdirSync(agentDir(home.path, name, agent.name), { recursive: true })
+          const config = agentConfigDir(agentDir(home.path, name, agent.name))
+          const copied = from && agentConfigDir(agentDir(home.path, from, agent.name))
+          if (copied && existsSync(copied)) cpSync(copied, config, { recursive: true })
+          else ensureAgentConfig(config, '')
         }
-      }),
-    ),
+        await migrateDb(instanceDbPath(home.path, name))
+        await withInstanceDb(
+          home.path,
+          name,
+          Effect.gen(function* () {
+            for (const a of source.agents) {
+              yield* ensureAgent(a.name)
+              yield* updateAgent(a.name, {
+                model: a.model,
+                gitName: a.gitName,
+                gitEmail: a.gitEmail,
+              })
+            }
+            // Slack の app は動いている Instance の 1 つの Agent にだけ届くので写さない。
+            if (source.policy) yield* importPolicy(source.policy)
+          }),
+        )
+      } catch (e) {
+        rmSync(instanceDir(home.path, name), { recursive: true, force: true })
+        throw e
+      }
+    }),
   )
 
 export const removeInstance = (home: string, name: string) => {
@@ -199,7 +195,7 @@ export const readInstance = (home: string, name: string) => {
     name,
     Effect.all({
       agents: listAgents,
-      assignments: listAgentCredentials,
+      channels: listChannels,
       egressHosts: listEgressHosts,
       slackUser: getSlackUser,
       policy: listAssignments,

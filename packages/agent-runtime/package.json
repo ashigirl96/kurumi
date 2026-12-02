@@ -16,6 +16,11 @@
     "./testing/fake-cli": "./src/testing/fake-cli.ts",
     "./testing/fake-sandbox": "./src/testing/fake-sandbox.ts",
     "./connectors": "./src/connectors.ts",
+    "./real/stack": "./src/real/stack.ts",
+    "./real/support": "./src/real/support.ts",
+    "./real/connector-isolation": "./src/real/connector-isolation.ts",
+    "./testing/harness": "./src/testing/harness.ts",
+    "./connector-wire": "./src/connector-wire.ts",
     "./connector-sandbox": "./src/connector-sandbox.ts",
     "./testing/fake-connector-sandbox": "./src/testing/fake-connector-sandbox.ts",
     "./testing/fake-connector": "./src/testing/fake-connector.ts"

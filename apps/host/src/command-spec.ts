@@ -1,8 +1,5 @@
-import type { CredentialKind } from './credentials/ledger.ts'
-
 export type Value =
   | { readonly kind: 'instance' }
-  | { readonly kind: 'credential'; readonly of?: CredentialKind }
   | { readonly kind: 'connection' }
   | { readonly kind: 'new' }
   | { readonly kind: 'choice'; readonly values: readonly string[] }

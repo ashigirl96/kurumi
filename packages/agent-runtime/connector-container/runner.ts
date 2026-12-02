@@ -1,3 +1,4 @@
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 type Reply =
@@ -9,6 +10,7 @@ type Reply =
     }
   | { kind: 'refused'; refusal: { kind: string; message: string } }
   | { kind: 'unknown' }
+type WireFile = { name: string; mediaType: string; base64: string }
 type Listed = readonly { action: string; description: string }[]
 
 export type Engine = {
@@ -30,13 +32,46 @@ const maxLine = 16 * 1024 * 1024
 const isObject = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x)
 
+const maxFilesBytes = 8 * 1024 * 1024
+const fileName = /^[A-Za-z0-9._-]{1,128}$/
+
+// 入力の `{ "$file": "<name>" }` を、書いたファイルの path に置き換える
+const withPaths = (input: unknown, dir: string, names: ReadonlySet<string>): unknown => {
+  if (Array.isArray(input)) return input.map((x) => withPaths(x, dir, names))
+  if (!isObject(input)) return input
+  const keys = Object.keys(input)
+  if (keys.length === 1 && keys[0] === '$file') {
+    const name = input['$file']
+    if (typeof name !== 'string' || !names.has(name))
+      throw new Error(`the input names a file that was not passed: ${String(name)}`)
+    return `${dir}/${name}`
+  }
+  return Object.fromEntries(keys.map((k) => [k, withPaths(input[k], dir, names)]))
+}
+
+// リンクを辿らず、通常のファイルだけを返す
+const readOutFiles = (dir: string): WireFile[] => {
+  const files: WireFile[] = []
+  let total = 0
+  for (const name of readdirSync(dir).sort()) {
+    const path = `${dir}/${name}`
+    if (!fileName.test(name) || !lstatSync(path).isFile()) continue
+    const bytes = readFileSync(path)
+    total += bytes.length
+    if (total > maxFilesBytes) throw new Error('the files the action wrote are over 8 MiB')
+    files.push({ name, mediaType: 'application/octet-stream', base64: bytes.toString('base64') })
+  }
+  return files
+}
+
 export const run = async (engine: Engine): Promise<void> => {
   const send = (m: unknown) => process.stdout.write(`${JSON.stringify(m)}\n`)
   const waiting = new Map<string, (reply: Reply) => void>()
   let queue: Promise<void> = Promise.resolve()
 
-  const call = async (id: string, action: string, input: unknown) => {
+  const call = async (id: string, action: string, input: unknown, files: WireFile[]) => {
     let seq = 0
+    const dir = `/tmp/calls/${id}`
     const request = (r: unknown) =>
       new Promise<Reply>((resolve) => {
         seq += 1
@@ -44,14 +79,25 @@ export const run = async (engine: Engine): Promise<void> => {
         send({ t: 'request', call: id, seq, request: r })
       })
     try {
-      const value = await engine.invoke(action, input, {
+      mkdirSync(`${dir}/in`, { recursive: true })
+      mkdirSync(`${dir}/out`, { recursive: true })
+      for (const f of files) writeFileSync(`${dir}/in/${f.name}`, Buffer.from(f.base64, 'base64'))
+      const value = await engine.invoke(
+        action,
+        withPaths(input, `${dir}/in`, new Set(files.map((f) => f.name))),
+        { call: id, outDir: `${dir}/out`, request },
+      )
+      send({
+        t: 'done',
         call: id,
-        outDir: `/tmp/calls/${id}/out`,
-        request,
+        ok: true,
+        value: value ?? null,
+        files: readOutFiles(`${dir}/out`),
       })
-      send({ t: 'done', call: id, ok: true, value: value ?? null, files: [] })
     } catch (e) {
       send({ t: 'done', call: id, ok: false, error: e instanceof Error ? e.message : String(e) })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   }
 
@@ -78,7 +124,8 @@ export const run = async (engine: Engine): Promise<void> => {
     ) {
       const id = m['call']
       const action = m['action']
-      queue = queue.then(() => call(id, action, m['input']))
+      const files = Array.isArray(m['files']) ? (m['files'] as WireFile[]) : []
+      queue = queue.then(() => call(id, action, m['input'], files))
     } else if (m['t'] === 'list') {
       queue = queue.then(async () => {
         send({ t: 'listed', actions: await engine.list() })

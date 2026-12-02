@@ -16,7 +16,13 @@ import {
 import { usesOf } from '@kurumi/instance/assignment'
 import { Effect } from 'effect'
 
-import { credentialOf, describeCandidate, parseSecret, verifiedAccount } from './candidate-input.ts'
+import {
+  accountTaken,
+  credentialOf,
+  describeCandidate,
+  parseSecret,
+  verifiedAccount,
+} from './candidate-input.ts'
 import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { assertKeyOutsideHome, discardCredentials, withStore } from './connection-store.ts'
@@ -122,10 +128,10 @@ const parseAttachment = (header: string | undefined, format: string | undefined)
   return { kind: 'header', header: name, format: shape } satisfies Attachment
 }
 
-/** 付け方が名指す欄。ここに無い欄の値は、Connection は持たない */
+/** 付け方が名指す欄（確かめの要求の付け方を先に数える）。ここに無い欄の値は、Connection は持たない */
 const fieldsOf = (connection: Connection) => {
   const fields = new Set<string>()
-  for (const { attach } of connection.destinations) {
+  for (const { attach } of [...(connection.verify ?? []), ...connection.destinations]) {
     if (attach?.kind === 'header')
       for (const m of attach.format.matchAll(/\{(\w+)\}/g)) fields.add(m[1] ?? '')
     if (attach?.kind === 'basic') fields.add(attach.field)
@@ -177,22 +183,34 @@ const addFromCandidate = async (
     home,
     deps.places,
     'create',
-    addConnection(
-      {
-        name,
-        service: candidate.service,
-        account,
-        model: candidate.model,
-        destinations: candidate.destinations,
-        routes: candidate.routes,
-        verify: candidate.verify,
-      },
-      credential,
-    ).pipe(
-      Effect.catchTag('NameTaken', () =>
-        Effect.fail(new UserError(`a connection named ${name} already exists`)),
-      ),
-    ),
+    Effect.gen(function* () {
+      const store = yield* ConnectionStore
+      const run = <A, E>(effect: Effect.Effect<A, E, ConnectionStore>) =>
+        Effect.runPromise(effect.pipe(Effect.provideService(ConnectionStore, store)))
+      // 同じアカウントの確かめから書くまで保管の書き込みロックを持つので、同時の 2 つの登録は 1 つだけが通る。
+      yield* exclusive(async () => {
+        const taken = accountTaken(candidate, account, await run(listConnections))
+        if (taken) throw new UserError(`that Slack app is already registered as ${taken.name}`)
+        await run(
+          addConnection(
+            {
+              name,
+              service: candidate.service,
+              account,
+              model: candidate.model,
+              destinations: candidate.destinations,
+              routes: candidate.routes,
+              verify: candidate.verify,
+            },
+            credential,
+          ).pipe(
+            Effect.catchTag('NameTaken', () =>
+              Effect.fail(new UserError(`a connection named ${name} already exists`)),
+            ),
+          ),
+        )
+      })
+    }),
   )
   deps.out(`added ${name}`)
 }
