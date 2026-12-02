@@ -3,6 +3,7 @@ import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
 import { type GateDeps, type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
+import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
 import { agentConfigDir, sessionPaths } from './paths.ts'
 import {
@@ -79,6 +80,8 @@ export type TurnDeps = {
   readonly onApprovalRequest: GateDeps['onApprovalRequest']
   readonly approvalTimeout: Duration.Input
   readonly approvals: GateDeps['approvals']
+  readonly indicators: Readonly<Record<string, WorkingIndicator>>
+  readonly indicatorRefreshInterval: Duration.Input
 }
 
 export type TurnControl = {
@@ -463,17 +466,33 @@ export const runTurn = (
   control: TurnControl,
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
   Effect.gen(function* () {
+    const indicator = deps.indicators[session.conversation.channel]
+    const anchor = indicator && indicatorAnchorOf(session.conversation, inbound)
     const turnId = yield* createTurn({
       sessionId: session.id,
       inboundIds: inbound.map((m) => m.id),
+      ...(anchor === undefined ? {} : { indicatorAnchor: anchor }),
     })
-    yield* guarded(
+    const guardedTurn = guarded(
       session,
       turnId,
       false,
       deps,
       executeTurn(deps, session, inbound, control, turnId),
     )
+    yield* indicator && anchor !== undefined
+      ? withIndicator(
+          indicator,
+          deps.indicatorRefreshInterval,
+          {
+            channel: session.conversation.channel,
+            agent: session.conversation.agent,
+            room: session.conversation.room,
+            anchor,
+          },
+          guardedTurn,
+        )
+      : guardedTurn
   })
 
 /**

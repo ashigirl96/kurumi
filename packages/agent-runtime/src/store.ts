@@ -385,6 +385,7 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
 export const createTurn = (input: {
   readonly sessionId: string
   readonly inboundIds: readonly InboundMessageId[]
+  readonly indicatorAnchor?: string
 }) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -392,7 +393,11 @@ export const createTurn = (input: {
       Effect.gen(function* () {
         const [turn] = yield* tx
           .insert(turns)
-          .values({ sessionId: input.sessionId, state: 'queued' })
+          .values({
+            sessionId: input.sessionId,
+            state: 'queued',
+            indicatorAnchor: input.indicatorAnchor ?? null,
+          })
           .returning({ id: turns.id })
         const assigned =
           input.inboundIds.length === 0
@@ -458,8 +463,62 @@ export const recordToolCall = (call: NewToolCall) =>
 
 export const listUnfinishedTurns = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
-  return yield* db.select().from(turns).where(inArray(turns.state, unfinishedTurnStates))
+  const rows = yield* db
+    .select({
+      turn: turns,
+      channel: conversations.channel,
+      agent: conversations.agent,
+      room: conversations.room,
+    })
+    .from(turns)
+    .leftJoin(sessions, eq(sessions.id, turns.sessionId))
+    .leftJoin(conversations, eq(conversations.id, sessions.conversationId))
+    .where(inArray(turns.state, unfinishedTurnStates))
+  return rows.map(({ turn, channel, agent, room }) => ({
+    ...turn,
+    indicator:
+      turn.indicatorAnchor === null || channel === null || agent === null || room === null
+        ? undefined
+        : { channel, agent, room, anchor: turn.indicatorAnchor },
+  }))
 })
+
+const unfinishedIndicated = and(
+  inArray(turns.state, unfinishedTurnStates),
+  isNotNull(turns.indicatorAnchor),
+)
+
+export const findIndicatedTurn = (target: {
+  readonly channel: string
+  readonly agent: string
+  readonly room: string
+  readonly anchor: string
+}) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select({ conversationId: conversations.id, parentId: conversations.parentId })
+      .from(turns)
+      .innerJoin(sessions, eq(sessions.id, turns.sessionId))
+      .innerJoin(conversations, eq(conversations.id, sessions.conversationId))
+      .where(
+        and(
+          unfinishedIndicated,
+          eq(turns.indicatorAnchor, target.anchor),
+          eq(conversations.channel, target.channel),
+          eq(conversations.agent, target.agent),
+          eq(conversations.room, target.room),
+        ),
+      )
+      .orderBy(desc(turns.id))
+      .limit(1)
+    if (!row) return undefined
+    const [parent] = yield* db
+      .select({ access: conversations.access })
+      .from(conversations)
+      .where(eq(conversations.id, row.parentId ?? row.conversationId))
+    return { conversationId: row.conversationId, access: parent?.access ?? undefined }
+  })
 
 export type InboundRow = typeof inboundMessages.$inferSelect
 export type SessionRow = typeof sessions.$inferSelect & { readonly conversation: ConversationRow }

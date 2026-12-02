@@ -79,6 +79,7 @@ export const turns = sqliteTable(
     lastAssistantUuid: text('last_assistant_uuid'),
     // 整理のターンは受信を持たず、チャットに何も出さない。CHECK を足すと表の作り直しになるので、値の集合は型でだけ縛る。
     maintenance: text({ enum: maintenanceReasons }),
+    indicatorAnchor: text('indicator_anchor'),
   },
   (t) => [oneOf('turns_state_check', t.state, turnStates)],
 )
