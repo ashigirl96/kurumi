@@ -8,14 +8,17 @@
     "./migrations": "./src/migrations.ts",
     "./seal": "./src/seal.ts",
     "./key": "./src/key.ts",
-    "./store": "./src/store.ts"
+    "./store": "./src/store.ts",
+    "./oauth": "./src/oauth.ts",
+    "./oauth-store": "./src/oauth-store.ts"
   },
   "scripts": {
     "generate": "drizzle-kit generate"
   },
   "dependencies": {
     "drizzle-orm": "catalog:",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "oauth4webapi": "3.8.9"
   },
   "devDependencies": {
     "drizzle-kit": "catalog:"

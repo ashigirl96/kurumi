@@ -50,6 +50,7 @@ import {
 import { installLaunchAgent, labelOf, removeLaunchAgent } from './launch-agent.ts'
 import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
+import { oauthHandlers } from './oauth-commands.ts'
 import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
 import { ruleHandlers } from './rule-commands.ts'
@@ -182,6 +183,7 @@ const findConversation = async (
 
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...connectionHandlers,
+  ...oauthHandlers,
   ...assignmentHandlers,
   ...ruleHandlers,
   ...egressHandlers,

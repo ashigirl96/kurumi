@@ -232,6 +232,7 @@ export const discardCredentials = (home: KurumiHome, places: Places): number => 
         [now],
       )
       sqlite.run('UPDATE connections SET credential = NULL')
+      sqlite.run('UPDATE oauth_clients SET secret = NULL WHERE is_public = 0')
       sqlite.run('INSERT OR REPLACE INTO store_meta (id, key_check) VALUES (1, ?)', [
         seal(key, keyCheckAad, home.id),
       ])
