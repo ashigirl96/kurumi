@@ -3,7 +3,7 @@
 ```mermaid
 flowchart LR
     Slack["Slack<br/>DM, channels"]
-    Keychain["Keychain<br/>real credentials"]
+    Store["Connection store<br/>sealed credentials"]
 
     subgraph Host["Host Application"]
         Channel["Slack Channel<br/>receive, send, sender check"]
@@ -26,7 +26,7 @@ flowchart LR
     end
 
     Slack <--> Channel
-    Keychain --> Secrets
+    Store --> Secrets
     Secrets -->|"real credentials"| Gateway
     Channel <--> Runtime
     Runtime -.->|"register and revoke turn token"| Gateway

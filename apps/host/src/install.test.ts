@@ -102,7 +102,7 @@ const setup = async (names: readonly string[] = ['prod', 'sub'], kind: 'release'
     docker: undefined,
   }
   h = harness(kind, launchd)
-  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
+  await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
   for (const name of names) {
     await h.run(['instance', 'create', name])
     loaded.add(name)
@@ -201,7 +201,6 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(backups()).toHaveLength(1)
     const backup = join(h.home, 'backups', backups()[0]!)
     expect(backup).toMatch(new RegExp(`Z-${previous}-to-${commit}$`))
-    expect(existsSync(join(backup, 'credentials.json'))).toBe(true)
     for (const name of ['prod', 'sub'])
       expect(existsSync(join(backup, 'instances', name, 'kurumi.db'))).toBe(true)
     expect(existsSync(join(backup, 'connections.db'))).toBe(true)
@@ -378,17 +377,15 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(h.clock.ms).toBeLessThan(2000)
   })
 
-  test('an image failure puts everything back: DBs, ledger, current, LaunchAgents', async () => {
+  test('an image failure puts everything back: DBs, current, LaunchAgents', async () => {
     await setup()
     breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
-    const ledger = readFileSync(join(h.home, 'credentials.json'), 'utf8')
     behavior.imageFails = true
     const r = await install()
     expect(r.code).toBe(1)
     expect(r.err).toContain('docker build failed')
     expect(r.err).toContain('the state before the update is back')
     expect(current()).toBe(join(h.places.releases, previous))
-    expect(readFileSync(join(h.home, 'credentials.json'), 'utf8')).toBe(ledger)
     expect(plist('prod')).toBe('old prod')
     expect(await migrationState('prod')).toContain('pending')
     expect(h.calls.filter((c) => c.cmd[1] === 'bootstrap').map((c) => c.cmd[3])).toEqual([
@@ -605,13 +602,6 @@ const dockerResources: Responder = ({ cmd }) => {
   return undefined
 }
 
-const interimLedger = () => {
-  const file = join(h.home, 'credentials.json')
-  const { credentials } = JSON.parse(readFileSync(file, 'utf8'))
-  writeFileSync(file, JSON.stringify({ credentials }))
-  return readFileSync(file, 'utf8')
-}
-
 describe.skipIf(!lockSupported)('__install on the first install', () => {
   test('a home without an owner record is refused without --adopt, before anything runs', async () => {
     await setup(['prod'])
@@ -623,17 +613,15 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
     expect(existsSync(join(h.home, 'home.json'))).toBe(false)
   })
 
-  test('--adopt records the home, versions the ledger and removes the old Docker names', async () => {
+  test('--adopt records the home and removes the old Docker names', async () => {
     await setup(['prod'])
     behavior.docker = dockerResources
     unrecord()
-    interimLedger()
     const r = await install('--adopt')
     expect(r.code).toBe(0)
     expect(JSON.parse(readFileSync(join(h.home, 'home.json'), 'utf8')).owner).toEqual({
       kind: 'release',
     })
-    expect(JSON.parse(readFileSync(join(h.home, 'credentials.json'), 'utf8')).version).toBe(1)
     const docker = h.calls.filter((c) => c.cmd[0] === 'docker').map((c) => c.cmd.join(' '))
     expect(docker).toContain('docker rm -f kurumi-relay-prod')
     expect(docker).toContain('docker rm -f c1 c2')
@@ -641,15 +629,13 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
     expect(await migrationState('prod')).toBe('ok')
   })
 
-  test('a failure after adopting puts the record and the old ledger back', async () => {
+  test('a failure after adopting puts the record back', async () => {
     await setup(['prod'])
     unrecord()
-    const ledger = interimLedger()
     breakSchema(instanceDbPath(h.home, 'prod'), 'unknown')
     const r = await install('--adopt')
     expect(r.code).toBe(1)
     expect(existsSync(join(h.home, 'home.json'))).toBe(false)
-    expect(readFileSync(join(h.home, 'credentials.json'), 'utf8')).toBe(ledger)
     expect(h.calls.some((c) => c.cmd[0] === 'docker' && c.cmd[1] === 'rm')).toBe(false)
   })
 

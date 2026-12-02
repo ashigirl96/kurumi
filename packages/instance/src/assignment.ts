@@ -3,7 +3,7 @@ import { and, count, eq } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
 import type { Decision } from './judge.ts'
-import { assignments, cliRoutes, rules } from './schema.ts'
+import { assignments, channels, cliRoutes, rules } from './schema.ts'
 import { type I, InstanceDb } from './store.ts'
 
 export class CliRouteTaken extends Data.TaggedError('CliRouteTaken')<{
@@ -136,7 +136,14 @@ export const usesOf = (connectionId: string): I<readonly string[]> =>
       .select({ agent: assignments.agent })
       .from(assignments)
       .where(eq(assignments.connectionId, connectionId))
-    return rows.map((r) => `agent ${r.agent}`)
+    const channelRows = yield* db
+      .select({ agent: channels.agent })
+      .from(channels)
+      .where(eq(channels.connectionId, connectionId))
+    return [
+      ...rows.map((r) => `agent ${r.agent}`),
+      ...channelRows.map((r) => `channel of agent ${r.agent}`),
+    ]
   })
 
 /** Connection の id。CLI の Route に載っていなければ undefined */

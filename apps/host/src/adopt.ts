@@ -1,11 +1,4 @@
-import { existsSync } from 'node:fs'
-
-import { ledgerPath, readLedger, writeLedger } from './credentials/ledger.ts'
 import type { System } from './system.ts'
-
-export const rewriteLedger = (home: string) => {
-  if (existsSync(ledgerPath(home))) writeLedger(home, readLedger(home))
-}
 
 const lines = (text: string) => text.split('\n').filter(Boolean)
 

@@ -23,7 +23,7 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> GITHUB_REAL_PAT=<検証�
   sh .claude/skills/verify-kurumi/scripts/up.sh --github real   # kurumi-sandbox に届く本物の PAT
 ```
 
-- `up.sh` は、モデルと GitHub の値を `connection add --from anthropic|github --yes` に渡して Connection にし（GitHub は提供元に確かめられる）、Slack の値を `credential add` で鍵束に入れる。Host を起こす前に環境から消す。
+- `up.sh` は、モデルと GitHub の値を `connection add --from anthropic|github --yes` に渡して Connection にし（GitHub は提供元に確かめられる）、Slack の値を `connection add --from slack-app --yes` で Connection にする。Host を起こす前に環境から消す。
 
 ### 本物の Slack に繋ぐ
 
@@ -110,7 +110,7 @@ sqlite3 -header "$RUN/home/instances/dev/kurumi.db" \
 - 利用者の道筋を通す。偽の Slack に発言を送り、Host が Slack の API に投稿したものを見る。`Runtime` を直接呼ぶ、DB に行を書く、といった近道は証明にならない。
 - 操作と結果の両方を残す。`slack.jsonl` の `sent` と `post` の組がそれにあたる。
 - 見えるものと一緒に副作用を確かめる。返事の文だけでなく、`inbound_messages` の `turn_id`・`outcome`、`turns` の `state`、`outbound_messages` の `delivered`、`gateway_requests` の `api.anthropic.com` への `status = 200` の行を見る（`sqlite3 "$RUN/home/instances/dev/kurumi.db" "select host,method,path,decision,rule,outcome,refusal,status from gateway_requests"`）。
-- 偽物は Slack だけである。モデル（本物の Claude Code のトークン）、Docker、ゲートウェイ、中継、鍵束は本物が動く。GitHub は `--github real` のときだけ本物で、既定では偽の PAT なので GitHub への操作は 401 になる。
+- 偽物は Slack だけである。モデル（本物の Claude Code のトークン）、Docker、ゲートウェイ、中継、Connection の保管は本物が動く。GitHub は `--github real` のときだけ本物で、既定では偽の PAT なので GitHub への操作は 401 になる。
 - 証拠に資格情報の値を書かない。`CLAUDE_REAL_TOKEN` と `GITHUB_REAL_PAT` の値は環境変数で `up.sh` に渡すだけにし、表示も記録もしない。`slack.jsonl` の `token` は偽の値（`xoxb-verify`）である。
 
 ## 片付け（Cleanup）
@@ -119,7 +119,7 @@ sqlite3 -header "$RUN/home/instances/dev/kurumi.db" \
 sh .claude/skills/verify-kurumi/scripts/down.sh "$RUN"
 ```
 
-- この run の Host に SIGTERM を送り（30 秒で SIGKILL）、DB を `evidence/kurumi.db` に写し、台帳の id の鍵束の項目を消し、偽の Slack を止め、この Kurumi Home の id の中継・コンテナ・ネットワークの残りを消し、`$RUN/home` と `$RUN/user` を消す。
+- この run の Host に SIGTERM を送り（30 秒で SIGKILL）、DB を `evidence/kurumi.db` に写し、偽の Slack を止め、この Kurumi Home の id の中継・コンテナ・ネットワークの残りを消し、`$RUN/home` と `$RUN/user` を消す。
 - `evidence/` は消さない。最後に残した file の一覧を出す。
 - 何度流しても同じ状態になる。失敗した試みの後も必ず流す。
 - process は pid file のものだけを止める。名前で探して止めない。`kurumi-verify/kv-` の下でない dir は拒む。

@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import anthropic from '../candidates/anthropic.json'
 import github from '../candidates/github.json'
+import slackApp from '../candidates/slack-app.json'
 import type { Connection } from './model.ts'
 
 const hostPort = z.object({ host: z.string(), port: z.number().int() })
@@ -26,6 +27,7 @@ const Candidate = z.object({
       hostPort.extend({
         method: z.enum(['GET', 'POST']),
         path: z.string(),
+        attach: attachment.optional(),
         okField: z.string().optional(),
         account: z.array(z.string()).optional(),
       }),
@@ -52,7 +54,9 @@ export type Candidate = Pick<
   readonly uniqueAccount?: true
 }
 
-export const candidates: readonly Candidate[] = z.array(Candidate).parse([anthropic, github])
+export const candidates: readonly Candidate[] = z
+  .array(Candidate)
+  .parse([anthropic, github, slackApp])
 
 export const candidateNames = candidates.map((c) => c.name)
 

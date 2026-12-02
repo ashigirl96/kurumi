@@ -4,7 +4,7 @@ import { Context, Effect, Layer } from 'effect'
 import type { SqlError } from 'effect/sql'
 
 import * as schema from './schema.ts'
-import { type CredentialPurpose, agentCredentials, agents, slackUser } from './schema.ts'
+import { agents, channels, slackUser } from './schema.ts'
 
 const relations = defineRelations(schema)
 
@@ -37,21 +37,18 @@ export const updateAgent = (name: string, settings: AgentSettings) =>
       yield* db.update(agents).set(settings).where(eq(agents.name, name))
   })
 
-export const assignCredential = (agent: string, purpose: CredentialPurpose, credentialId: string) =>
+export const setChannel = (agent: string, connectionId: string) =>
   Effect.gen(function* () {
     const db = yield* InstanceDb
     yield* db
-      .insert(agentCredentials)
-      .values({ agent, purpose, credentialId })
-      .onConflictDoUpdate({
-        target: [agentCredentials.agent, agentCredentials.purpose],
-        set: { credentialId },
-      })
+      .insert(channels)
+      .values({ agent, connectionId })
+      .onConflictDoUpdate({ target: channels.agent, set: { connectionId } })
   })
 
-export const listAgentCredentials = Effect.gen(function* () {
+export const listChannels = Effect.gen(function* () {
   const db = yield* InstanceDb
-  return yield* db.select().from(agentCredentials)
+  return yield* db.select().from(channels)
 })
 
 export const setSlackUser = (userId: string) =>

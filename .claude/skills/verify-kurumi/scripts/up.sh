@@ -64,19 +64,19 @@ if [ "$github" = real ]; then
   printf '%s\n' "$GITHUB_REAL_PAT" | cli connection add verify-github --from github --yes
 fi
 if [ "$slack" = real ]; then
-  printf '%s\n%s\n' "$SLACK_REAL_APP_TOKEN" "$SLACK_REAL_BOT_TOKEN" | cli credential add verify-slack --kind slack
+  printf '%s\n%s\n' "$SLACK_REAL_APP_TOKEN" "$SLACK_REAL_BOT_TOKEN" | cli connection add verify-slack --from slack-app --yes
   slack_user=$SLACK_REAL_USER
 else
-  printf 'xapp-verify\nxoxb-verify\n' | cli credential add verify-slack --kind slack
+  printf 'xapp-verify\nxoxb-verify\n' | cli connection add verify-slack --from slack-app --yes
   slack_user=U1
 fi
-# Host は鍵束から読むので、生の値を Host に引き継がない。
+# Host は保管から読むので、生の値を Host に引き継がない。
 unset CLAUDE_REAL_TOKEN GITHUB_REAL_PAT SLACK_REAL_APP_TOKEN SLACK_REAL_BOT_TOKEN
 
 cli instance create dev
 cli agent set dev --model "$model" \
   --git-name Kurumi --git-email 29683674+ashigirl96@users.noreply.github.com \
-  --slack-credential verify-slack
+  --slack-app verify-slack
 cli assignment add dev verify-model --cli --allow
 if [ "$github" = real ]; then cli assignment add dev verify-github --cli --allow; fi
 cli instance set dev --slack-user "$slack_user"
