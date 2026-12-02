@@ -52,6 +52,8 @@ export type HostOptions = {
   readonly connectorLimits?: ConnectorLimits
   /** 承認を待つ上限。既定は 15 分で、試験だけが縮める */
   readonly approvalTimeoutMs?: number
+  /** 承認を待つ間に、Agent への状態の行を繰り返す間隔。既定は 30 秒で、試験だけが縮める */
+  readonly heartbeatMs?: number
   readonly slackApiBase: string
   readonly log: (entry: object) => void
 }
@@ -151,7 +153,13 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         port: 0,
         ca,
         ports,
-        entrance: makeEntrance({ connectors, assigned, assignedAll, preview: preview({ ports }) }),
+        entrance: makeEntrance({
+          connectors,
+          assigned,
+          assignedAll,
+          preview: preview({ ports }),
+          ...(options.heartbeatMs !== undefined && { heartbeatMs: options.heartbeatMs }),
+        }),
         ...(options.callTimeoutMs !== undefined && { callTimeoutMs: options.callTimeoutMs }),
         ...options.upstream,
         log,

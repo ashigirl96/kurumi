@@ -21,6 +21,7 @@ const {
   callTimeoutMs,
   connectorLimits,
   approvalTimeoutMs,
+  heartbeatMs,
 } = z
   .object({
     steps: z.array(z.array(Step)).optional(),
@@ -30,6 +31,7 @@ const {
     callTimeoutMs: z.number().optional(),
     connectorLimits: z.object({ readyMs: z.number(), computeMs: z.number() }).optional(),
     approvalTimeoutMs: z.number().optional(),
+    heartbeatMs: z.number().optional(),
   })
   .parse(JSON.parse(extra))
 
@@ -55,6 +57,7 @@ const program = runHost({
   ...(callTimeoutMs !== undefined && { callTimeoutMs }),
   ...(connectorLimits && { connectorLimits }),
   ...(approvalTimeoutMs !== undefined && { approvalTimeoutMs }),
+  ...(heartbeatMs !== undefined && { heartbeatMs }),
   slackApiBase,
   log: (entry) => console.log(JSON.stringify(entry)),
 }).pipe(Effect.scoped, Effect.catchTags({ StartupFailure: exitOnFailure }))

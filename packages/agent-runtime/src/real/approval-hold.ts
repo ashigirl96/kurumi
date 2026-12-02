@@ -17,7 +17,8 @@ import { realAgent, realGit, startRealStack } from './stack.ts'
 
 const usage = `usage: CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> bun packages/agent-runtime/src/real/approval-hold.ts [--hold <秒>] [--timeout <秒>] [--model haiku]
   --hold     表示から答え（許可）までの秒。省くと答えず、時間切れを待つ
-  --timeout  承認の時間切れの秒。既定は 900（15 分）`
+  --timeout  承認の時間切れの秒。既定は 900（15 分）
+  --heartbeat 待つ間に状態の行を繰り返す秒。既定は 30、0 で繰り返さない`
 
 const args = process.argv.slice(2)
 const option = (name: string) => {
@@ -26,6 +27,8 @@ const option = (name: string) => {
 }
 const holdSeconds = option('--hold') === undefined ? undefined : Number(option('--hold'))
 const timeoutSeconds = Number(option('--timeout') ?? 900)
+// 本番の入口と同じ 30 秒。0 にすると、行を繰り返さない（切られる長さを測るとき）
+const heartbeatSeconds = Number(option('--heartbeat') ?? 30)
 const model = option('--model') ?? 'haiku'
 
 if (!process.env['CLAUDE_REAL_TOKEN']) {
@@ -115,6 +118,8 @@ const stack = await startRealStack({
       })
       const body: { action: string } = JSON.parse(text)
       log('call received', { action: body.action })
+      let beat: ReturnType<typeof setInterval> | undefined
+      res.once('close', () => clearInterval(beat))
       const opened = await Effect.runPromise(
         ctx
           .openCall({
@@ -122,10 +127,11 @@ const stack = await startRealStack({
             connector: ref,
             action: body.action,
             onWaiting: () => {
-              if (res.headersSent) return
-              res
-                .writeHead(200, { 'content-type': 'application/x-ndjson' })
-                .write(`${JSON.stringify({ state: 'waiting', reason: 'approval-required' })}\n`)
+              if (beat !== undefined) return
+              const waiting = `${JSON.stringify({ state: 'waiting', reason: 'approval-required' })}\n`
+              res.writeHead(200, { 'content-type': 'application/x-ndjson' }).write(waiting)
+              if (heartbeatSeconds > 0)
+                beat = setInterval(() => void res.write(waiting), heartbeatSeconds * 1000)
             },
           })
           .pipe(Effect.result),

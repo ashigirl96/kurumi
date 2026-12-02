@@ -27,6 +27,8 @@ export type EntranceDeps = {
   readonly assignedAll: (agent: string) => Promise<readonly Connection[]>
   /** `handle` の段 1〜4。記録を書かず、送らない */
   readonly preview: (submission: Submission) => Effect.Effect<Stage>
+  /** 承認を待つ間、状態の行を繰り返す間隔。既定は 30 秒 */
+  readonly heartbeatMs?: number
 }
 
 const maxFilesBytes = 8 * 1024 * 1024
@@ -329,14 +331,23 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
 
   // 応答は 1 行 1 JSON。承認を利用者に出したときだけ、結果の前に待っている行を出す
   const headers = { 'content-type': 'application/x-ndjson' }
+  // 黙っている接続は、Bun の `fetch` が 6 分で切る。Docker の中継を通る長い待ちも、沈黙のまま 10 分を超えると切られた（測った）。
+  // 行を繰り返して、どちらにも切らせない。
+  const waitingLine = line({ state: 'waiting', reason: 'approval-required' })
   return async (ctx, req, res) => {
+    let beat: ReturnType<typeof setInterval> | undefined
     const waiting = () => {
-      if (res.headersSent || res.destroyed) return
-      res.writeHead(200, headers).write(line({ state: 'waiting', reason: 'approval-required' }))
+      if (beat !== undefined || res.destroyed) return
+      res.writeHead(200, headers).write(waitingLine)
+      beat = setInterval(() => void res.write(waitingLine), deps.heartbeatMs ?? 30_000)
     }
-    const out = await handle(ctx, req, res, waiting)
-    if (out === undefined) res.destroy()
-    else if (res.headersSent) res.end(line(out.body))
-    else res.writeHead(out.status, headers).end(line(out.body))
+    try {
+      const out = await handle(ctx, req, res, waiting)
+      if (out === undefined) res.destroy()
+      else if (res.headersSent) res.end(line(out.body))
+      else res.writeHead(out.status, headers).end(line(out.body))
+    } finally {
+      clearInterval(beat)
+    }
   }
 }

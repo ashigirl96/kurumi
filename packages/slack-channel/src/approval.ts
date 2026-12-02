@@ -277,7 +277,7 @@ type Shown = {
   readonly token: Token
   readonly dm: { readonly channel: string; readonly ts: string }
   /** 承認を待っていることだけを出した、元の会話の発言 */
-  readonly notice: { readonly channel: string; readonly ts: string } | undefined
+  notice: { readonly channel: string; readonly ts: string } | undefined
 }
 
 export const makeSlackApprovals = (options: SlackApprovalOptions) => {
@@ -309,25 +309,25 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
           channel: yield* present(posted.channel, 'slack chat.postMessage: no channel'),
           ts: yield* present(posted.ts, 'slack chat.postMessage: no ts'),
         }
+        // 押下が先に着いても答えられるよう、DM を出したらすぐ登録する
+        const entry: Shown = { pending: p, token, dm, notice: undefined }
+        shown.set(p.id, entry)
         // 元の会話が利用者との DM そのものなら、同じ場所に 2 つ出さない
-        const notice =
-          origin && origin.channel === 'slack' && origin.room !== dm.channel
-            ? yield* call(token, 'chat.postMessage', {
-                channel: origin.room,
-                ...((origin.threadRoot ?? origin.anchor) !== undefined && {
-                  thread_ts: origin.threadRoot ?? origin.anchor,
-                }),
-                text: ':hourglass: 利用者の承認を待っています。',
-                unfurl_links: false,
-                unfurl_media: false,
-              }).pipe(
-                Effect.map((r) =>
-                  r.ts === undefined ? undefined : { channel: origin.room, ts: r.ts },
-                ),
-                Effect.catch((e) => noteFailure('notice')(e).pipe(Effect.as(undefined))),
-              )
-            : undefined
-        shown.set(p.id, { pending: p, token, dm, notice })
+        if (origin && origin.channel === 'slack' && origin.room !== dm.channel)
+          entry.notice = yield* call(token, 'chat.postMessage', {
+            channel: origin.room,
+            ...((origin.threadRoot ?? origin.anchor) !== undefined && {
+              thread_ts: origin.threadRoot ?? origin.anchor,
+            }),
+            text: ':hourglass: 利用者の承認を待っています。',
+            unfurl_links: false,
+            unfurl_media: false,
+          }).pipe(
+            Effect.map((r) =>
+              r.ts === undefined ? undefined : { channel: origin.room, ts: r.ts },
+            ),
+            Effect.catch((e) => noteFailure('notice')(e).pipe(Effect.as(undefined))),
+          )
       }),
     settle: (p, r) =>
       Effect.gen(function* () {

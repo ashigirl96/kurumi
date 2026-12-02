@@ -255,6 +255,27 @@ describe.skipIf(!lockSupported)('an Approval Request in the user DM', () => {
       expect(everything).not.toContain(secret)
   })
 
+  test('keeps writing a waiting line while it waits, and the last line is still the result', async () => {
+    const upstream = fakeUpstream()
+    const host = await ready({
+      steps: [[callStep]],
+      upstreams: { [`${destination}:443`]: upstream.origin },
+      connectorScript: script(request()),
+      heartbeatMs: 50,
+    })
+    turn()
+    await until('approval shown', () => approvalPosts().length === 1)
+    await Bun.sleep(400)
+    press('approval:approve')
+    await until('replied', () => replies().length === 1)
+    const lines = replies()[0]!
+    expect(lines.length).toBeGreaterThan(4)
+    for (const l of lines.slice(0, -1)) expect(JSON.parse(l)).toMatchObject({ state: 'waiting' })
+    expect(finalReply()).toMatchObject({ ok: true })
+    host.kill()
+    upstream.stop()
+  })
+
   test('a denial reaches nothing, and the Agent is told it was denied', async () => {
     const upstream = fakeUpstream()
     const host = await ready({
