@@ -621,6 +621,24 @@ describe('an OAuth connection on a Connector route', () => {
       ).toContain('unknown shape')
   })
 
+  test('refuses a reason or a prefix that is not plain printable ASCII', async () => {
+    await oauthConnection('mail', gmailScopes.join(' '))
+    for (const auth of [
+      { kind: 'unsupported', reason: 'a\u001b[2Jb' },
+      { kind: 'header', header: 'authorization', prefix: 'Bearer‮ ' },
+      { kind: 'header', header: 'authorization', prefix: 'a\nb' },
+    ])
+      expect(
+        (
+          await h.run(
+            ['connection', 'route', 'add', 'mail', '--connector', 'gmail', '--yes'],
+            [],
+            declares({ ...gmailDeclaration, auth }),
+          )
+        ).err,
+      ).toContain('unknown shape')
+  })
+
   test('a connector that attaches in a way Host cannot is still refused', async () => {
     await oauthConnection('mail', gmailScopes.join(' '))
     const refused = await h.run(

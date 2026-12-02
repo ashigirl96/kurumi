@@ -22,7 +22,10 @@ export const Declaration = z.strictObject({
     z.strictObject({
       kind: z.literal('header'),
       header: z.string().max(64),
-      prefix: z.string().max(64),
+      prefix: z
+        .string()
+        .max(64)
+        .regex(/^[\x21-\x7e]*( [\x21-\x7e]+)* ?$/),
     }),
     z.strictObject({
       kind: z.literal('oauth'),
@@ -35,7 +38,13 @@ export const Declaration = z.strictObject({
         )
         .max(32),
     }),
-    z.strictObject({ kind: z.literal('unsupported'), reason: z.string().max(200) }),
+    z.strictObject({
+      kind: z.literal('unsupported'),
+      reason: z
+        .string()
+        .max(200)
+        .regex(/^[\x20-\x7e]*$/),
+    }),
   ]),
   targets: z.record(
     z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
