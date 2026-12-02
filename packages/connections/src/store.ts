@@ -1,0 +1,207 @@
+import { Database } from 'bun:sqlite'
+import { randomUUID } from 'node:crypto'
+
+import { eq } from 'drizzle-orm'
+import type { SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite'
+import { readMigrationFiles } from 'drizzle-orm/migrator'
+import { Context, Data, Effect } from 'effect'
+
+import { connectionsMigrations } from './migrations.ts'
+import type { Connection, Credential } from './model.ts'
+import { connections } from './schema.ts'
+import { seal, unseal } from './seal.ts'
+
+export type StoreDb = SQLiteBunDatabase & { readonly $client: Database }
+
+export class ConnectionStore extends Context.Service<
+  ConnectionStore,
+  { readonly db: StoreDb; readonly key: Buffer }
+>()('@kurumi/connections/ConnectionStore') {}
+
+export class StoreError extends Data.TaggedError('StoreError')<{ readonly cause: unknown }> {
+  override get message() {
+    return `connection store failed: ${this.cause instanceof Error ? this.cause.message : String(this.cause)}`
+  }
+}
+export class NameTaken extends Data.TaggedError('NameTaken')<{ readonly name: string }> {}
+export class ConnectionUnavailable extends Data.TaggedError('ConnectionUnavailable')<{
+  readonly reason: 'missing' | 'stopped' | 'reconnect'
+}> {}
+
+type S<A, E = never> = Effect.Effect<A, E | StoreError, ConnectionStore>
+
+const sync = <A>(use: (store: { db: StoreDb; key: Buffer }) => A): S<A> =>
+  Effect.gen(function* () {
+    const store = yield* ConnectionStore
+    return yield* Effect.try({ try: () => use(store), catch: (cause) => new StoreError({ cause }) })
+  })
+
+type Row = typeof connections.$inferSelect
+
+const publicOf = (row: Row): Connection => ({
+  id: row.id,
+  name: row.name,
+  service: row.service,
+  account: row.account,
+  model: row.model,
+  state: row.state,
+  destinations: row.destinations,
+  routes: row.routes,
+  verify: row.verify,
+})
+
+export const sealAad = (name: string) => `connection:${name}`
+
+export const listConnections: S<readonly Connection[]> = sync(({ db }) =>
+  db.select().from(connections).orderBy(connections.name).all().map(publicOf),
+)
+
+export const findConnection = (by: { id: string } | { name: string }): S<Connection | undefined> =>
+  sync(({ db }) => {
+    const [row] = db
+      .select()
+      .from(connections)
+      .where('id' in by ? eq(connections.id, by.id) : eq(connections.name, by.name))
+      .all()
+    return row && publicOf(row)
+  })
+
+const isCredential = (value: unknown): value is Credential =>
+  typeof value === 'object' &&
+  value !== null &&
+  Object.values(value).every((v) => typeof v === 'string')
+
+/** 状態が `usable` のときだけ開封して返す。Credential の要らない Connection は null */
+export const readCredential = (id: string): S<Credential | null, ConnectionUnavailable> =>
+  Effect.gen(function* () {
+    const { db, key } = yield* ConnectionStore
+    const [row] = yield* sync(() =>
+      db.select().from(connections).where(eq(connections.id, id)).all(),
+    )
+    if (!row) return yield* new ConnectionUnavailable({ reason: 'missing' })
+    if (row.state !== 'usable') return yield* new ConnectionUnavailable({ reason: row.state })
+    const sealed = row.credential
+    if (sealed === null) return null
+    return yield* Effect.try({
+      try: () => {
+        const value = unseal(key, sealAad(row.name), sealed)
+        if (!isCredential(value))
+          throw new Error('the sealed credential is not a record of strings')
+        return value
+      },
+      catch: (cause) => new StoreError({ cause }),
+    })
+  })
+
+export type NewConnection = Pick<Connection, 'name' | 'service' | 'destinations' | 'routes'> &
+  Partial<Pick<Connection, 'id' | 'account' | 'model' | 'verify'>>
+
+const isUniqueViolation = (e: unknown): boolean =>
+  e instanceof Error &&
+  (('code' in e && e.code === 'SQLITE_CONSTRAINT_UNIQUE') ||
+    (e.cause !== undefined && isUniqueViolation(e.cause)))
+
+/** 名前の重複は、2 つの命令が同時でも、一意制約が 1 つに決める */
+export const addConnection = (
+  input: NewConnection,
+  credential: Credential | null,
+): S<Connection, NameTaken> =>
+  Effect.gen(function* () {
+    const { db, key } = yield* ConnectionStore
+    const now = new Date()
+    return yield* Effect.try({
+      try: () => {
+        const [row] = db
+          .insert(connections)
+          .values({
+            id: input.id ?? randomUUID(),
+            name: input.name,
+            service: input.service,
+            account: input.account ?? null,
+            model: input.model ?? false,
+            destinations: input.destinations,
+            routes: input.routes,
+            verify: input.verify ?? null,
+            credential: credential && seal(key, sealAad(input.name), credential),
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning()
+          .all()
+        if (!row) throw new Error('the insert returned no row')
+        return publicOf(row)
+      },
+      catch: (cause) =>
+        isUniqueViolation(cause) ? new NameTaken({ name: input.name }) : new StoreError({ cause }),
+    })
+  })
+
+const busyWait = { totalMs: 10_000, stepMs: 25 }
+
+const isBusy = (e: unknown) => e instanceof Error && 'code' in e && e.code === 'SQLITE_BUSY'
+
+/** busy_timeout は SQLite が同期で待ち、同じプロセスの別の接続を止めてしまうので、自分で間を空けて取り直す */
+const begin = async (sqlite: Database) => {
+  const deadline = Date.now() + busyWait.totalMs
+  sqlite.run('PRAGMA busy_timeout = 0')
+  try {
+    for (;;) {
+      try {
+        sqlite.run('BEGIN IMMEDIATE')
+        return
+      } catch (e) {
+        if (!isBusy(e) || Date.now() >= deadline) throw e
+        await Bun.sleep(busyWait.stepMs)
+      }
+    }
+  } finally {
+    sqlite.run('PRAGMA busy_timeout = 5000')
+  }
+}
+
+/**
+ * 保管の書き込みロックを持ったまま body を走らせる。書く操作は、どれもこの中で終わる。
+ * 入れ子で呼ばれたら、外のロックをそのまま使う。
+ */
+export const exclusive = <A>(body: () => Promise<A>): S<A> =>
+  Effect.gen(function* () {
+    const { db } = yield* ConnectionStore
+    const sqlite = db.$client
+    return yield* Effect.tryPromise({
+      try: async () => {
+        if (sqlite.inTransaction) return body()
+        await begin(sqlite)
+        try {
+          const result = await body()
+          sqlite.run('COMMIT')
+          return result
+        } catch (e) {
+          sqlite.run('ROLLBACK')
+          throw e
+        }
+      },
+      catch: (cause) => (cause instanceof StoreError ? cause : new StoreError({ cause })),
+    })
+  })
+
+/** migration の記録と、このコードが持つ migration の差 */
+export const migrationProblems = (sqlite: Database) => {
+  const table = connectionsMigrations.migrationsTable
+  const expected = readMigrationFiles({ migrationsFolder: connectionsMigrations.migrationsFolder })
+  const exists = sqlite
+    .query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(table)
+  const applied = exists
+    ? sqlite.query<{ name: string; hash: string }, []>(`SELECT name, hash FROM "${table}"`).all()
+    : []
+  const hashes = new Map(applied.map((r) => [r.name, r.hash]))
+  const known = new Set(expected.map((e) => e.name))
+  return {
+    table,
+    pending: expected.filter((e) => !hashes.has(e.name)).map((e) => e.name),
+    changed: expected
+      .filter((e) => hashes.has(e.name) && hashes.get(e.name) !== e.hash)
+      .map((e) => e.name),
+    unknown: applied.map((r) => r.name).filter((n) => !known.has(n)),
+  }
+}

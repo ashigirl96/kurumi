@@ -9,6 +9,7 @@ import { detectOrigin } from './home.ts'
 
 const sources: Sources = {
   instances: ['dev', 'prod'],
+  connections: ['github', 'internal-api'],
   credentials: [
     { name: 'claude', kind: 'model' },
     { name: 'gh', kind: 'github' },

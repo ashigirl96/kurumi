@@ -15,10 +15,14 @@ import { assignCredential, ensureAgent, setSlackUser, updateAgent } from '@kurum
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
+import { assignmentHandlers } from './assignment-commands.ts'
+import type { CliDeps, Handler } from './cli-types.ts'
 import { type CommandId, type CommandSpec, commands, credentialKinds } from './commands.ts'
 import { completeIn } from './complete.ts'
 import { zshScript } from './completion.ts'
-import { type Keychain, bunKeychain } from './credentials/keychain.ts'
+import { connectionHandlers } from './connection-commands.ts'
+import { migrateStore } from './connection-store.ts'
+import { bunKeychain } from './credentials/keychain.ts'
 import { type CredentialKind, locked, readLedger } from './credentials/ledger.ts'
 import {
   addCredential,
@@ -27,14 +31,7 @@ import {
   replaceCredential,
 } from './credentials/ops.ts'
 import { UserError, prompts } from './credentials/values.ts'
-import {
-  type KurumiHome,
-  type Origin,
-  type Places,
-  detectEntry,
-  homePathOf,
-  openHome,
-} from './home.ts'
+import { type KurumiHome, detectEntry, homePathOf, openHome } from './home.ts'
 import { assertSameRelease } from './host-lock.ts'
 import { prepareImage } from './image.ts'
 import { installRelease } from './install.ts'
@@ -55,30 +52,12 @@ import { nameRule } from './names.ts'
 import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
 import { createAppUrl } from './slack-app.ts'
-import { type System, realSystem } from './system.ts'
+import { realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
 
-export type CliDeps = {
-  origin: Origin
-  places: Places
-  homeOverride: string | undefined
-  keychain: Keychain
-  system: System
-  slackApiBase: string
-  readValues: (prompts: readonly string[]) => Promise<string[]>
-  out: (line: string) => void
-  err: (line: string) => void
-  openUrl: (url: string) => Promise<void>
-}
+export type { CliDeps } from './cli-types.ts'
 
 class UsageError extends Error {}
-
-type Input = {
-  args: string[]
-  options: Record<string, string | undefined>
-  ctx: { deps: CliDeps; home: KurumiHome }
-}
-type Handler = (input: Input) => Promise<number | void>
 
 const envOf = (deps: CliDeps, home: KurumiHome) => ({
   home: home.path,
@@ -200,6 +179,8 @@ const findConversation = async (
 }
 
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
+  ...connectionHandlers,
+  ...assignmentHandlers,
   'credential add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
     const kind = credentialKinds.find((k) => k === options.kind)
     if (!kind) throw new UsageError('--kind is required')
@@ -229,7 +210,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     deps.out(`removed ${name}`)
   },
   'instance create': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
-    await createInstance(home.path, name, options.from)
+    await createInstance(home, deps.places, name, options.from)
     deps.out(`created ${name}`)
   },
   'instance list': async ({ ctx: { deps, home } }) => {
@@ -383,6 +364,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   migrate: async ({ ctx: { deps, home } }) => {
     if (deps.origin.kind === 'release') throw new UserError('use kurumi update in production')
     for (const name of await migrateInstances(home.path)) deps.out(`migrated ${name}`)
+    await migrateStore(home, deps.places)
   },
   'slack create-app': async ({ options, ctx: { deps } }) => {
     const agent = options.agent ?? defaultAgent

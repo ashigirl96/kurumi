@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,6 +11,7 @@ import {
   ensureAgent,
   getSlackUser,
   listAgentCredentials,
+  listAgents,
 } from '@kurumi/instance/store'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { migrate } from 'drizzle-orm/effect-sqlite-bun/migrator'
@@ -88,5 +89,36 @@ describe('Slack の app を Agent の割り当てに移す migration', () => {
       }),
     )
     expect(String(failure.cause)).toContain('UNIQUE')
+  })
+})
+
+const egressColumn = applied.at(-1)!
+
+describe('Agent の外への通信を絞る列を足す migration', () => {
+  test('前からある Agent は開けたままで、そのあとに作る Agent は絞る', async () => {
+    const agents = await migratedFrom(
+      egressColumn,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO agents (name) VALUES ('old')`
+      }),
+      Effect.gen(function* () {
+        yield* ensureAgent('new')
+        return yield* listAgents
+      }),
+    )
+    expect(agents.map((a) => `${a.name} ${a.egress}`).toSorted()).toEqual([
+      'new restricted',
+      'old open',
+    ])
+  })
+
+  test('表を作り直さず、列を足すだけである', () => {
+    const sql = readFileSync(
+      join(instanceMigrations.migrationsFolder, egressColumn, 'migration.sql'),
+      'utf8',
+    )
+    expect(sql).not.toContain('__new_')
+    expect(sql).toContain('ALTER TABLE `agents` ADD `egress`')
   })
 })

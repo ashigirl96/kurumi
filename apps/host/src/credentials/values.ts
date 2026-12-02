@@ -2,9 +2,10 @@ import { callSlack } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { UserError } from '../user-error.ts'
 import type { CredentialKind } from './ledger.ts'
 
-export class UserError extends Error {}
+export { UserError }
 
 const SlackValue = z.object({ appToken: z.string(), botToken: z.string() })
 export type SlackValue = z.infer<typeof SlackValue>

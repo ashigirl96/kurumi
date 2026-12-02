@@ -564,7 +564,12 @@ describe.skipIf(!lockSupported)('__install', () => {
   })
 })
 
-const unrecord = () => rmSync(join(h.home, 'home.json'))
+// 記録の無い Kurumi Home は、保管ができる前の状態なので、保管と鍵も無い。
+const unrecord = () => {
+  rmSync(join(h.home, 'home.json'))
+  for (const suffix of ['', '-wal', '-shm'])
+    rmSync(join(h.home, `connections.db${suffix}`), { force: true })
+}
 const dockerResources: Responder = ({ cmd }) => {
   const filter = cmd.at(-1)
   if (cmd[1] === 'ps') return { stdout: filter === 'label=kurumi.agent=prod' ? 'c1\nc2\n' : '' }

@@ -1,21 +1,9 @@
+import { assignmentCommands } from './assignment-commands.ts'
+import type { CommandSpec, Option } from './command-spec.ts'
+import { connectionCommands } from './connection-commands.ts'
 import type { CredentialKind } from './credentials/ledger.ts'
 
-type Value =
-  | { readonly kind: 'instance' }
-  | { readonly kind: 'credential'; readonly of?: CredentialKind }
-  | { readonly kind: 'new' }
-  | { readonly kind: 'choice'; readonly values: readonly string[] }
-  | { readonly kind: 'text' }
-type Arg = { readonly name: string; readonly value: Value }
-type Option = { readonly name: string; readonly value: Value | 'flag'; readonly required?: true }
-
-export type CommandSpec = {
-  readonly words: readonly [string, ...string[]]
-  readonly args: readonly Arg[]
-  readonly options: readonly Option[]
-  readonly access: 'write' | 'read' | 'none'
-  readonly hidden?: true
-}
+export type { CommandSpec } from './command-spec.ts'
 
 export const credentialKinds = ['model', 'github', 'slack'] as const
 export const accessChoices = ['none', 'user', 'everyone'] as const
@@ -32,6 +20,8 @@ const conversationOptions = [
 ] as const satisfies readonly Option[]
 
 export const commands = {
+  ...connectionCommands,
+  ...assignmentCommands,
   'credential add': {
     words: ['credential', 'add'],
     args: [{ name: 'name', value: { kind: 'new' } }],

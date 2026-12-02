@@ -21,6 +21,8 @@ export const hostLockPath = (home: string, instance: string) =>
 
 export const homeRecordPath = (home: string) => join(home, 'home.json')
 
+export const connectionsDbPath = (home: string) => join(home, 'connections.db')
+
 export const updateLockPath = (home: string) => join(home, 'update.lock')
 
 export const instanceDbPath = (home: string, instance: string) =>

@@ -1,6 +1,7 @@
 import { defineRelations, eq } from 'drizzle-orm'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { Context, Effect, Layer } from 'effect'
+import type { SqlError } from 'effect/sql'
 
 import * as schema from './schema.ts'
 import { type CredentialPurpose, agentCredentials, agents, slackUser } from './schema.ts'
@@ -15,7 +16,7 @@ export class InstanceDb extends Context.Service<
 }
 
 export type AgentSettings = Partial<
-  Pick<typeof agents.$inferInsert, 'model' | 'gitName' | 'gitEmail'>
+  Pick<typeof agents.$inferInsert, 'model' | 'gitName' | 'gitEmail' | 'egress'>
 >
 
 export const ensureAgent = (name: string) =>
@@ -66,3 +67,8 @@ export const getSlackUser = Effect.gen(function* () {
   const db = yield* InstanceDb
   return (yield* db.select().from(slackUser))[0]?.userId
 })
+
+export type DbError = Effect.Error<ReturnType<typeof ensureAgent>> | SqlError.SqlError
+
+/** Instance の DB を使う操作の型。失敗は DB の失敗と、操作ごとの `E` */
+export type I<A, E = never> = Effect.Effect<A, E | DbError, InstanceDb>

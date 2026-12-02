@@ -18,6 +18,7 @@ import {
   restoreDatabases,
   restoreLedger,
 } from './backup.ts'
+import { migrateStore } from './connection-store.ts'
 import { UserError } from './credentials/values.ts'
 import { exitCodes } from './exit-codes.ts'
 import { type Origin, type Places, isUnrecorded, openHome } from './home.ts'
@@ -300,6 +301,8 @@ const applyUnderLock = async (
     await migrateInstance(homePath, name)
     out(`migrated ${name}`)
   }
+  // 巻き戻しは Instance の DB だけを戻す。保管は migration が足すだけで、新しい Release も古い Release も読める。
+  await migrateStore(openHome(homePath, origin, places, 'open'), places)
 
   writeWrapper(places)
   switchCurrent(places, origin.root)

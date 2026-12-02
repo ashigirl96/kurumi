@@ -1,4 +1,5 @@
 import { type Sources, complete } from './completion.ts'
+import { connectionNames } from './connection-store.ts'
 import { readLedger } from './credentials/ledger.ts'
 import { type Origin, type Places, detectEntry, homePathOf, openHome } from './home.ts'
 import { instanceNames } from './paths.ts'
@@ -15,9 +16,13 @@ const sourcesOf = ({ origin, places, homeOverride }: Entry): Sources => {
         return []
       }
     })()
-    return { instances: instanceNames(home), credentials }
+    return {
+      instances: instanceNames(home),
+      connections: [...connectionNames(home).values()],
+      credentials,
+    }
   } catch {
-    return { instances: [], credentials: [] }
+    return { instances: [], connections: [], credentials: [] }
   }
 }
 
