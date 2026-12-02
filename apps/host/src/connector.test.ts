@@ -578,22 +578,22 @@ describe('an OAuth connection on a Connector route', () => {
     expect((await h.run(['connection', 'list'])).out).toContain('connector')
   })
 
-  test('refuses a connection that lacks a scope, and reconnect --scope makes it addable', async () => {
-    await oauthConnection('mail', gmailScopes.slice(0, 2).join(' '))
-    const refused = await addGmail('mail')
-    expect(refused.code).toBe(1)
-    expect(refused.err).toContain(gmailScopes[2] ?? '')
-    expect(refused.err).toContain('kurumi connection reconnect mail --scope')
-    expect((await h.run(['connection', 'list'])).out).not.toContain('connector')
+  test('shows the scopes a connection lacks, and confirming still adds the route', async () => {
+    const readonly = 'https://www.googleapis.com/auth/gmail.readonly'
+    await oauthConnection('mail', readonly)
+    const added = await addGmail('mail')
+    expect(added.code).toBe(0)
+    expect(added.out).toContain(`missing scope ${gmailScopes.join(' ')}`)
+    expect(added.out).toContain('may be refused by the provider')
+    expect((await h.run(['connection', 'list'])).out).toContain('connector')
 
     const reconnected = await h.run(
-      ['connection', 'reconnect', 'mail', '--scope', gmailScopes.slice(2).join(' ')],
+      ['connection', 'reconnect', 'mail', '--scope', gmailScopes[0] ?? ''],
       [],
       browser,
     )
     expect(reconnected.err).toBe('')
-    expect(provider.authorizations.at(-1)?.get('scope')).toBe(gmailScopes.join(' '))
-    expect((await addGmail('mail')).code).toBe(0)
+    expect(provider.authorizations.at(-1)?.get('scope')).toBe(`${readonly} ${gmailScopes[0]}`)
   })
 
   test('refuses a connection that is not OAuth', async () => {
@@ -605,6 +605,20 @@ describe('an OAuth connection on a Connector route', () => {
     expect(refused.code).toBe(1)
     expect(refused.err).toContain('does not')
     expect((await h.run(['connection', 'list'])).out).not.toContain('connector')
+  })
+
+  test('refuses a declaration whose scope has a control character or a space', async () => {
+    await oauthConnection('mail', gmailScopes.join(' '))
+    for (const scope of ['a\u001b[2Jb', 'a b'])
+      expect(
+        (
+          await h.run(
+            ['connection', 'route', 'add', 'mail', '--connector', 'gmail', '--yes'],
+            [],
+            declares({ ...gmailDeclaration, auth: { kind: 'oauth', scopes: [scope] } }),
+          )
+        ).err,
+      ).toContain('unknown shape')
   })
 
   test('a connector that attaches in a way Host cannot is still refused', async () => {
@@ -624,7 +638,7 @@ describe.skipIf(!lockSupported)(
   () => {
     test('the request carries the access token, a refreshed one after expiry, and no refresh value or client secret leaves Host', async () => {
       await setupBase()
-      await oauthConnection('mail', gmailScopes.join(' '))
+      await oauthConnection('mail', 'https://www.googleapis.com/auth/gmail.readonly')
       expect((await addGmail('mail')).code).toBe(0)
       expect((await h.run(['assignment', 'add', 'dev', 'mail', '--allow'])).code).toBe(0)
       const upstream = fakeUpstream()

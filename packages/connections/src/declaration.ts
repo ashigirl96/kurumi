@@ -24,7 +24,17 @@ export const Declaration = z.strictObject({
       header: z.string().max(64),
       prefix: z.string().max(64),
     }),
-    z.strictObject({ kind: z.literal('oauth'), scopes: z.array(z.string().max(256)).max(32) }),
+    z.strictObject({
+      kind: z.literal('oauth'),
+      scopes: z
+        .array(
+          z
+            .string()
+            .max(256)
+            .regex(/^[\x21\x23-\x5B\x5D-\x7E]+$/),
+        )
+        .max(32),
+    }),
     z.strictObject({ kind: z.literal('unsupported'), reason: z.string().max(200) }),
   ]),
   targets: z.record(

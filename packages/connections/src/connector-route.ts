@@ -24,17 +24,16 @@ export const compareDestinations = (connection: Connection, candidate: RouteCand
     } as const
   })
 
-/** OAuth の宣言は、宣言の scope を全部持つ OAuth の Connection にだけ足せる。足せないなら理由と直し方を返す */
-export const oauthMismatch = (connection: Connection, candidate: RouteCandidate): string | null => {
-  const needed = candidate.oauthScopes
-  if (needed === undefined) return null
-  if (!connection.oauth)
-    return `this connector authenticates with OAuth, but connection ${connection.name} does not; make a connection with \`kurumi connection connect\``
-  const have = new Set(connection.oauth.scope.split(/\s+/))
-  const missing = needed.filter((s) => !have.has(s))
-  return missing.length === 0
-    ? null
-    : `connection ${connection.name} lacks the scope ${missing.join(' ')}; add it with \`kurumi connection reconnect ${connection.name} --scope\``
+/** OAuth の宣言は OAuth の Connection にだけ足せる。足せないなら理由を返す。scope の差は断る理由にしない */
+export const oauthMismatch = (connection: Connection, candidate: RouteCandidate): string | null =>
+  candidate.oauthScopes !== undefined && !connection.oauth
+    ? `this connector authenticates with OAuth, but connection ${connection.name} does not; make a connection with \`kurumi connection connect\``
+    : null
+
+/** 宣言が求める scope のうち、Connection が持たないもの。利用者に見せるだけで、Route の条件にしない */
+export const missingScopes = (connection: Connection, candidate: RouteCandidate) => {
+  const have = new Set((connection.oauth?.scope ?? '').split(/\s+/))
+  return (candidate.oauthScopes ?? []).filter((s) => !have.has(s))
 }
 
 /** 宛先と `routes.connector` を 1 つの更新で書く。呼ぶ側は、`exclusive` の中で、見せた比べ方の後に読み直して呼ぶ */
