@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 
-import { eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { Context, Data, Effect } from 'effect'
@@ -24,6 +24,9 @@ export class StoreError extends Data.TaggedError('StoreError')<{ readonly cause:
   }
 }
 export class NameTaken extends Data.TaggedError('NameTaken')<{ readonly name: string }> {}
+export class NoSuchConnection extends Data.TaggedError('NoSuchConnection')<{
+  readonly name: string
+}> {}
 export class ConnectionUnavailable extends Data.TaggedError('ConnectionUnavailable')<{
   readonly reason: 'missing' | 'stopped' | 'reconnect'
 }> {}
@@ -134,6 +137,57 @@ export const addConnection = (
       catch: (cause) =>
         isUniqueViolation(cause) ? new NameTaken({ name: input.name }) : new StoreError({ cause }),
     })
+  })
+
+/** 止めた Connection は止めたままにし、それ以外は使える状態に戻す。値の確かめは呼ぶ側 */
+export const replaceCredential = (
+  name: string,
+  credential: Credential,
+): S<Connection, NoSuchConnection> =>
+  Effect.gen(function* () {
+    const { db, key } = yield* ConnectionStore
+    const row = yield* sync(
+      () =>
+        db
+          .update(connections)
+          .set({
+            credential: seal(key, sealAad(name), credential),
+            state: sql`CASE WHEN ${connections.state} = 'stopped' THEN 'stopped' ELSE 'usable' END`,
+            updatedAt: new Date(),
+          })
+          .where(eq(connections.name, name))
+          .returning()
+          .all()[0],
+    )
+    return row ? publicOf(row) : yield* new NoSuchConnection({ name })
+  })
+
+/** 止めるのは、どの状態からでも。再開は、止めた Connection だけを使える状態に戻す。何度流しても同じ */
+export const setStopped = (name: string, stopped: boolean): S<Connection, NoSuchConnection> =>
+  Effect.gen(function* () {
+    const { db } = yield* ConnectionStore
+    const row = yield* sync(() => {
+      const where = stopped
+        ? eq(connections.name, name)
+        : and(eq(connections.name, name), eq(connections.state, 'stopped'))
+      const [changed] = db
+        .update(connections)
+        .set({ state: stopped ? 'stopped' : 'usable', updatedAt: new Date() })
+        .where(where)
+        .returning()
+        .all()
+      return changed ?? db.select().from(connections).where(eq(connections.name, name)).all()[0]
+    })
+    return row ? publicOf(row) : yield* new NoSuchConnection({ name })
+  })
+
+export const removeConnection = (name: string): S<void, NoSuchConnection> =>
+  Effect.gen(function* () {
+    const { db } = yield* ConnectionStore
+    const removed = yield* sync(() =>
+      db.delete(connections).where(eq(connections.name, name)).returning().all(),
+    )
+    if (removed.length === 0) yield* new NoSuchConnection({ name })
   })
 
 const busyWait = { totalMs: 10_000, stepMs: 25 }

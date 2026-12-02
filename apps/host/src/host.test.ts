@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
@@ -8,6 +8,7 @@ import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { exitCodes } from './exit-codes.ts'
+import { placesOf } from './home.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof harness>
@@ -354,6 +355,7 @@ const serveHost = (
   instance: string,
   script: 'reply' | 'parked' = 'reply',
   extra: { steps?: unknown[][]; upstreams?: Record<string, string> } = {},
+  config: object = hostConfig(),
 ) => {
   const file = join(h.dir, 'keychain.json')
   writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
@@ -361,7 +363,7 @@ const serveHost = (
     [
       'bun',
       serveFixture,
-      JSON.stringify(hostConfig()),
+      JSON.stringify(config),
       instance,
       file,
       h.slack.apiBase,
@@ -875,5 +877,132 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
     ])
     for (const text of [output, await new Response(host.stderr).text()])
       for (const forbidden of [secret, queryValue]) expect(text).not.toContain(forbidden)
+  })
+
+  const stepsTo = (path: string) => [
+    [
+      {
+        kind: 'http',
+        url: `https://${destination}${path}`,
+        headers: { authorization: 'Bearer container-fake' },
+        say: true,
+      },
+    ],
+  ]
+
+  test('replace, stop and resume take effect from the next request, without restarting the host', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const upstream = fakeUpstream()
+    const host = serveHost('dev', 'reply', {
+      steps: stepsTo('/v1/x'),
+      upstreams: { [`${destination}:443`]: upstream.origin },
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+    await h.run(
+      ['connection', 'add', 'inbox', '--destination', destination, '--header', 'authorization'],
+      [secret],
+    )
+    await h.run(['assignment', 'add', 'dev', 'inbox', '--cli'])
+
+    let n = 0
+    const turn = async () => {
+      n += 1
+      const before = h.slack.posts.length
+      h.slack.send(dm(`s${n}`, 'D1', `${n}.1`))
+      await until(`reply ${n}`, () => h.slack.posts.length === before + 1)
+      return h.slack.posts[before]!.text
+    }
+    const authorizations = () => upstream.requests.map((r) => r.headers.authorization)
+
+    expect(await turn()).toStartWith('200 ')
+    const replaced = 'made-up-replacement-value-for-tests'
+    expect((await h.run(['connection', 'replace', 'inbox'], [replaced])).code).toBe(0)
+    expect(await turn()).toStartWith('200 ')
+    expect(authorizations()).toEqual([`Bearer ${secret}`, `Bearer ${replaced}`])
+
+    expect((await h.run(['connection', 'stop', 'inbox'])).code).toBe(0)
+    const refused = await turn()
+    expect(refused).toStartWith('403 ')
+    expect(refused).toContain('connection-stopped')
+    expect(upstream.requests).toHaveLength(2)
+
+    expect((await h.run(['connection', 'resume', 'inbox'])).code).toBe(0)
+    expect(await turn()).toStartWith('200 ')
+    expect(authorizations()).toEqual([
+      `Bearer ${secret}`,
+      `Bearer ${replaced}`,
+      `Bearer ${replaced}`,
+    ])
+
+    host.kill()
+    upstream.stop()
+    for (const text of [
+      await new Response(host.stdout).text(),
+      await new Response(host.stderr).text(),
+    ])
+      for (const forbidden of [secret, replaced]) expect(text).not.toContain(forbidden)
+  })
+})
+
+const keyFile = () => {
+  const [name] = readdirSync(h.places.keys)
+  return join(h.places.keys, name ?? '')
+}
+const setup = async () => {
+  await setupBase()
+  await createInstance('dev')
+  await h.run(
+    [
+      'connection',
+      'add',
+      'inbox',
+      '--destination',
+      'api.example.test',
+      '--header',
+      'authorization',
+    ],
+    ['made-up-credential-value-for-tests'],
+  )
+}
+const refusal = async (config?: object) => {
+  const child = serveHost('dev', 'reply', {}, config)
+  const code = await child.exited
+  return { code, err: await stderrOf(child) }
+}
+
+describe.skipIf(!lockSupported)('host and the key of the connection store', () => {
+  test('a store whose key file is missing or does not match exits with the credential code, names both ways out, and makes no key', async () => {
+    await setup()
+    const file = keyFile()
+    const original = readFileSync(file, 'utf8')
+    for (const lose of [() => rmSync(file), () => writeFileSync(file, `${'ab'.repeat(32)}\n`)]) {
+      lose()
+      const before = existsSync(file) ? readFileSync(file, 'utf8') : undefined
+      const r = await refusal()
+      expect(r.code).toBe(exitCodes.credential)
+      expect(r.err).toContain('restore the key file')
+      expect(r.err).toContain('kurumi connection discard-credentials --yes')
+      expect(existsSync(file) ? readFileSync(file, 'utf8') : undefined).toBe(before)
+    }
+    writeFileSync(file, original)
+    serveHost('dev')
+    await until('the right key starts it', () => h.slack.openConnections() === 1)
+  })
+
+  test('without a store it exits with the credential code and points at kurumi migrate', async () => {
+    await setup()
+    rmSync(join(h.home, 'connections.db'))
+    const r = await refusal()
+    expect(r.code).toBe(exitCodes.credential)
+    expect(r.err).toContain('kurumi migrate')
+  })
+
+  test('a key file that would sit inside the Kurumi Home keeps the host from starting', async () => {
+    await setup()
+    const inside = placesOf(join(h.home, 'user'))
+    const r = await refusal({ origin: h.origin, places: inside, homePath: h.home })
+    expect(r.code).toBe(exitCodes.credential)
+    expect(r.err).toContain('inside the Kurumi Home')
   })
 })

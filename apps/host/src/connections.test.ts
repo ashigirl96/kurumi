@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   cpSync,
@@ -21,7 +22,8 @@ import {
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { fakeWorktree, harness } from './cli-harness.ts'
+import { createBackup, restoreStore } from './backup.ts'
+import { breakSchema, fakeWorktree, harness } from './cli-harness.ts'
 import { connectionNames, withStore } from './connection-store.ts'
 import { type KurumiHome, placesOf } from './home.ts'
 
@@ -413,5 +415,288 @@ describe('assignment', () => {
       credentials: [],
     }
     expect(complete(['assignment', 'add', 'dev', ''], sources)).toEqual(['internal'])
+  })
+})
+
+const stateOf = async (name: string) =>
+  (await readStore(listConnections)).find((c) => c.name === name)?.state
+const valueOf = async (name: string) => {
+  const found = (await readStore(listConnections)).find((c) => c.name === name)
+  return found && (await readStore(readCredential(found.id)))
+}
+
+describe('connection list', () => {
+  test('shows name, service, state, routes and destinations, and never a value', async () => {
+    await addConnection('internal', `${dest},b.example.test:8443`)
+    await h.run(['connection', 'add', 'open', '--destination', 'c.example.test'])
+    await h.run(['connection', 'stop', 'open'])
+    const r = await h.run(['connection', 'list'])
+    expect(r.code).toBe(0)
+    expect(r.out.split('\n')).toEqual([
+      ['internal', dest, 'usable', 'cli', `${dest}:443,b.example.test:8443`].join('\t'),
+      ['open', 'c.example.test', 'stopped', 'cli', 'c.example.test:443'].join('\t'),
+    ])
+    expect(r.out + r.err).not.toContain(secret)
+  })
+
+  test('is empty without a store, and creates neither a store nor a key', async () => {
+    const r = await h.run(['connection', 'list'])
+    expect([r.code, r.out]).toEqual([0, ''])
+    expect(existsSync(storeFile())).toBe(false)
+    expect(existsSync(h.places.keys)).toBe(false)
+  })
+
+  test('with the key file lost it stops and names both ways out', async () => {
+    await addConnection('internal')
+    rmSync(keyFile())
+    const r = await h.run(['connection', 'list'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain(`restore the key file at ${keyFile()}`)
+    expect(r.err).toContain('kurumi connection discard-credentials --yes')
+    expect(existsSync(keyFile())).toBe(false)
+  })
+})
+
+describe('connection replace', () => {
+  test('puts the new value in from the next read, and prints neither value', async () => {
+    await addConnection('internal')
+    const r = await h.run(['connection', 'replace', 'internal'], ['the-new-value'])
+    expect(r.code).toBe(0)
+    expect(r.out + r.err).not.toContain('the-new-value')
+    expect(await valueOf('internal')).toEqual({ value: 'the-new-value' })
+    expect(readFileSync(storeFile()).includes('the-new-value')).toBe(false)
+  })
+
+  test('refuses an empty value, a control character and a value given as an argument, and changes nothing', async () => {
+    await addConnection('internal')
+    for (const value of ['', '  ', '\u0007x'])
+      expect((await h.run(['connection', 'replace', 'internal'], [value])).code).toBe(1)
+    expect((await h.run(['connection', 'replace', 'internal', secret], [secret])).code).toBe(2)
+    expect(await valueOf('internal')).toEqual({ value: secret })
+  })
+
+  test('brings a Connection back from reconnect, and keeps a stopped one stopped', async () => {
+    await addConnection('a')
+    await addConnection('b', 'b.example.test')
+    rmSync(keyFile())
+    expect((await h.run(['connection', 'discard-credentials', '--yes'])).code).toBe(0)
+    expect(await stateOf('a')).toBe('reconnect')
+    await h.run(['connection', 'replace', 'a'], ['va'])
+    expect(await stateOf('a')).toBe('usable')
+    await h.run(['connection', 'stop', 'b'])
+    await h.run(['connection', 'replace', 'b'], ['vb'])
+    expect(await stateOf('b')).toBe('stopped')
+  })
+
+  test('refuses an unknown Connection and one that takes no credential', async () => {
+    expect((await h.run(['connection', 'replace', 'nothing'], ['v'])).err).toContain(
+      'no connection named nothing',
+    )
+    await h.run(['connection', 'add', 'open', '--destination', dest])
+    expect((await h.run(['connection', 'replace', 'open'], ['v'])).err).toContain(
+      'takes no credential',
+    )
+  })
+
+  test('stopped before the value is read, it leaves the store as it was', async () => {
+    await addConnection('internal')
+    const r = await h.run(['connection', 'replace', 'internal'], [], {
+      readValues: async () => {
+        throw new Error('interrupted')
+      },
+    })
+    expect(r.code).toBe(1)
+    expect(await valueOf('internal')).toEqual({ value: secret })
+    expect((await h.run(['connection', 'replace', 'internal'], ['again'])).code).toBe(0)
+    expect(await valueOf('internal')).toEqual({ value: 'again' })
+  })
+})
+
+describe('connection stop and resume', () => {
+  test('stop makes the Connection unreadable, resume brings it back, and both can be run again', async () => {
+    await addConnection('internal')
+    const id = (await readStore(listConnections))[0]!.id
+    for (let i = 0; i < 2; i++)
+      expect((await h.run(['connection', 'stop', 'internal'])).code).toBe(0)
+    expect(await stateOf('internal')).toBe('stopped')
+    expect(await readStore(readCredential(id).pipe(Effect.flip)).then((e) => e._tag)).toBe(
+      'ConnectionUnavailable',
+    )
+    for (let i = 0; i < 2; i++)
+      expect((await h.run(['connection', 'resume', 'internal'])).code).toBe(0)
+    expect(await valueOf('internal')).toEqual({ value: secret })
+  })
+
+  test('refuse an unknown Connection', async () => {
+    for (const verb of ['stop', 'resume'])
+      expect((await h.run(['connection', verb, 'nothing'])).err).toContain(
+        'no connection named nothing',
+      )
+  })
+})
+
+describe('connection remove', () => {
+  test('removes the Connection and its sealed value', async () => {
+    await addConnection('internal')
+    expect((await h.run(['connection', 'remove', 'internal'])).code).toBe(0)
+    expect(await readStore(listConnections)).toEqual([])
+    expect((await h.run(['connection', 'remove', 'internal'])).err).toContain(
+      'no connection named internal',
+    )
+  })
+
+  test('is refused while an Agent uses it, naming the use, and goes through once it is unassigned', async () => {
+    await instanceWithAgent()
+    await addConnection('internal')
+    await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])
+    const r = await h.run(['connection', 'remove', 'internal'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('agent kurumi of dev')
+    expect(await stateOf('internal')).toBe('usable')
+    await h.run(['assignment', 'remove', 'dev', 'internal'])
+    expect((await h.run(['connection', 'remove', 'internal'])).code).toBe(0)
+  })
+
+  test('is refused while an Instance DB cannot be read, and removes nothing', async () => {
+    await instanceWithAgent()
+    await addConnection('internal')
+    breakSchema(join(h.home, 'instances/dev/kurumi.db'), 'unknown')
+    const r = await h.run(['connection', 'remove', 'internal'])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('cannot read instance dev')
+    expect(await stateOf('internal')).toBe('usable')
+  })
+
+  test('against an assignment added at the same time, never leaves an Assignment without its Connection', async () => {
+    for (let round = 0; round < 3; round++) {
+      await h.run(['instance', 'create', `i${round}`])
+      await addConnection(`c${round}`, `c${round}.example.test`)
+      const [a, b] = await Promise.all([
+        h.run(['assignment', 'add', `i${round}`, `c${round}`, '--cli']),
+        h.run(['connection', 'remove', `c${round}`]),
+      ])
+      const assigned = (await h.run(['assignment', 'list', `i${round}`])).out.includes(`c${round}`)
+      const exists = (await stateOf(`c${round}`)) !== undefined
+      expect(assigned && !exists).toBe(false)
+      expect(a.code === 0 || b.code === 0).toBe(true)
+    }
+  })
+})
+
+describe('connection discard-credentials', () => {
+  test('needs --yes, and without it changes nothing', async () => {
+    await addConnection('internal')
+    const r = await h.run(['connection', 'discard-credentials'])
+    expect(r.code).toBe(2)
+    expect(await valueOf('internal')).toEqual({ value: secret })
+  })
+
+  test('works without the old key: values go, names, destinations and Assignments stay, and entering them again works', async () => {
+    await instanceWithAgent()
+    await addConnection('internal')
+    await addConnection('second', 'b.example.test')
+    await h.run(['connection', 'add', 'open', '--destination', 'c.example.test'])
+    await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])
+    const oldKey = readKey(keyFile())!
+    for (const lose of [
+      () => rmSync(keyFile()),
+      () => writeFileSync(keyFile(), `${'ab'.repeat(32)}\n`),
+    ]) {
+      lose()
+      expect((await h.run(['connection', 'list'])).code).toBe(1)
+      const r = await h.run(['connection', 'discard-credentials', '--yes'])
+      expect(r.code).toBe(0)
+      expect(r.out).toContain('kurumi connection replace internal')
+      expect(r.out + r.err).not.toContain(secret)
+      expect(readKey(keyFile())!.equals(oldKey)).toBe(false)
+      expect(statSync(keyFile()).mode & 0o777).toBe(0o600)
+
+      const list = (await h.run(['connection', 'list'])).out.split('\n')
+      expect(list.map((l) => l.split('\t').slice(0, 3))).toEqual([
+        ['internal', dest, 'reconnect'],
+        ['open', 'c.example.test', 'usable'],
+        ['second', 'b.example.test', 'reconnect'],
+      ])
+      expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('internal')
+
+      await h.run(['connection', 'replace', 'internal'], [secret])
+      await h.run(['connection', 'replace', 'second'], [secret])
+      expect(await valueOf('internal')).toEqual({ value: secret })
+      expect(readFileSync(storeFile()).includes(secret)).toBe(false)
+    }
+  })
+
+  test('stopped halfway after the key file was replaced, running it again converges', async () => {
+    await addConnection('internal')
+    writeFileSync(keyFile(), `${'cd'.repeat(32)}\n`)
+    expect((await h.run(['connection', 'list'])).code).toBe(1)
+    expect((await h.run(['connection', 'discard-credentials', '--yes'])).code).toBe(0)
+    expect((await h.run(['connection', 'discard-credentials', '--yes'])).out).toContain(
+      'discarded 0',
+    )
+    expect(await stateOf('internal')).toBe('reconnect')
+    expect((await h.run(['connection', 'replace', 'internal'], ['v'])).code).toBe(0)
+  })
+
+  test('with no store it does nothing, and a key file inside the Kurumi Home is refused', async () => {
+    const none = await h.run(['connection', 'discard-credentials', '--yes'])
+    expect([none.code, none.out]).toEqual([0, 'discarded 0 credentials under a new key'])
+    expect(existsSync(h.places.keys)).toBe(false)
+    const inside = placesOf(join(h.home, 'user'))
+    const r = await h.run(['connection', 'discard-credentials', '--yes'], [], { places: inside })
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('inside the Kurumi Home')
+  })
+})
+
+test('commands run together lose no write', async () => {
+  for (const n of ['a', 'b', 'c'])
+    expect(
+      await spawnCli(
+        ['connection', 'add', n, '--destination', `${n}.example.test`, '--header', 'authorization'],
+        `${secret}\n`,
+      ).exited,
+    ).toBe(0)
+  const procs = [
+    spawnCli(['connection', 'replace', 'a'], 'value-a\n'),
+    spawnCli(['connection', 'replace', 'b'], 'value-b\n'),
+    spawnCli(['connection', 'stop', 'c'], ''),
+    spawnCli(['connection', 'add', 'd', '--destination', 'd.example.test'], ''),
+  ]
+  expect(await Promise.all(procs.map((p) => p.exited))).toEqual([0, 0, 0, 0])
+  expect(await valueOf('a')).toEqual({ value: 'value-a' })
+  expect(await valueOf('b')).toEqual({ value: 'value-b' })
+  expect(await stateOf('c')).toBe('stopped')
+  expect(await stateOf('d')).toBe('usable')
+})
+
+describe('backup', () => {
+  const stamp = { now: 0, previous: undefined, commit: 'a'.repeat(40) }
+
+  test('keeps the store but not the key, and a store restored from it opens with the same key', async () => {
+    await addConnection('internal')
+    const backup = createBackup(h.home, stamp)
+    expect(readdirSync(backup)).toEqual(['connections.db'])
+    expect(readFileSync(join(backup, 'connections.db')).includes(secret)).toBe(false)
+
+    await h.run(['connection', 'replace', 'internal'], ['changed-after-backup'])
+    await addConnection('later', 'later.example.test')
+    restoreStore(h.home, backup)
+    expect((await readStore(listConnections)).map((c) => c.name)).toEqual(['internal'])
+    expect(await valueOf('internal')).toEqual({ value: secret })
+    expect((await h.run(['connection', 'replace', 'internal'], ['v2'])).code).toBe(0)
+    const sqlite = new Database(storeFile(), { readonly: true })
+    expect(sqlite.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
+    sqlite.close()
+  })
+
+  test('restoring a backup taken before the store existed removes the store, and keeps the key', async () => {
+    await h.run(['instance', 'list'])
+    const backup = createBackup(h.home, stamp)
+    await addConnection('internal')
+    restoreStore(h.home, backup)
+    expect(existsSync(storeFile())).toBe(false)
+    expect(existsSync(keyFile())).toBe(true)
+    expect((await addConnection('internal')).code).toBe(0)
   })
 })

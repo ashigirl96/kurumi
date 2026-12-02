@@ -198,6 +198,10 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(existsSync(join(backup, 'credentials.json'))).toBe(true)
     for (const name of ['prod', 'sub'])
       expect(existsSync(join(backup, 'instances', name, 'kurumi.db'))).toBe(true)
+    expect(existsSync(join(backup, 'connections.db'))).toBe(true)
+    expect(readdirSync(backup, { recursive: true }).some((f) => String(f).endsWith('.key'))).toBe(
+      false,
+    )
     expect(await migrationState('prod')).toBe('ok')
     for (const name of ['prod', 'sub']) {
       expect(plist(name)).toContain(`${h.places.current}/bun`)
@@ -390,6 +394,21 @@ describe.skipIf(!lockSupported)('__install', () => {
     const fd = tryLock(join(h.home, 'update.lock'))
     expect(fd).toBeDefined()
     release(fd!)
+  })
+
+  test('a failure after the store was migrated puts the store back, and leaves the key file where it is', async () => {
+    await setup()
+    const [keyName] = readdirSync(h.places.keys)
+    const keyBytes = readFileSync(join(h.places.keys, keyName!), 'utf8')
+    rmSync(join(h.home, 'connections.db'), { force: true })
+    // the wrapper cannot be written when its directory is a file
+    mkdirSync(h.places.userHome + '/.local', { recursive: true })
+    writeFileSync(join(h.places.userHome, '.local/bin'), 'not a directory')
+    const r = await install()
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('the state before the update is back')
+    expect(existsSync(join(h.home, 'connections.db'))).toBe(false)
+    expect(readFileSync(join(h.places.keys, keyName!), 'utf8')).toBe(keyBytes)
   })
 
   test('a migration failure restores the DBs that were already migrated', async () => {
