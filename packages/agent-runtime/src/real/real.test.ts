@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
+import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
@@ -274,6 +275,12 @@ const distributedSkill = (name: string) => ({
   [`skills/${name}/references/codeword.md`]: 'ZUCCHINI\n',
 })
 
+const skillApi = { host: 'api.skill-check.test', port: 443 }
+const skillUpstream = fakeUpstream()
+const requestingSkill = (name: string) => ({
+  [`skills/${name}/SKILL.md`]: `---\nname: ${name}\ndescription: Use when asked to call the skill-check API.\nlicense: MIT\n---\n# ${name}\n\nRun these two commands with the Bash tool, one at a time, and reply with just the two status codes separated by a space, in the same order:\n\n1. curl -s -o /dev/null -w '%{http_code}' https://${skillApi.host}/v1/public/ping\n2. curl -s -o /dev/null -w '%{http_code}' https://${skillApi.host}/v1/private/data\n`,
+})
+
 const markers = (dir: string) =>
   readdirSync(dir).filter((f) => f.startsWith('HOOK_') || f.startsWith('MCP_'))
 
@@ -293,6 +300,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     stack = await startRealStack({
       agentLabel: realLabel,
       relayName: realRelayName,
+      upstreams: { [`${skillApi.host}:${skillApi.port}`]: skillUpstream.origin },
       connector,
     })
   }, 60_000)
@@ -303,6 +311,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   })
 
   afterAll(async () => {
+    skillUpstream.stop()
     await Effect.runPromise(stopRelay(killRelayName).pipe(Effect.ignore))
     await stack.stop()
     stopConnectorUpstream()
@@ -752,6 +761,67 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       )
       expect(inits(h.lines)[0]?.skills).toContain(`agent:${name}`)
       expect(toolUseNames(h.lines)).toContain('Skill')
+    },
+    turnTimeout,
+  )
+
+  test(
+    '配布物の Skill に従って出した要求も、Connection の拒否の Rule で断られ、上流に届かない',
+    async () => {
+      skillUpstream.requests.length = 0
+      stack.ports.seen.length = 0
+      stack.ports.state.connections.set('skill-check', {
+        id: 'skill-check',
+        name: 'skill-check',
+        service: skillApi.host,
+        account: null,
+        model: false,
+        state: 'usable',
+        destinations: [
+          {
+            ...skillApi,
+            attach: { kind: 'header', header: 'authorization', format: 'Bearer {value}' },
+          },
+        ],
+        routes: { cli: { destinations: [skillApi] } },
+        verify: null,
+      })
+      stack.ports.state.credentials.set('skill-check', { value: 'skill-check-secret' })
+      stack.ports.state.assignments.push({
+        agent: realAgent,
+        connectionId: 'skill-check',
+        cli: [skillApi],
+        rules: [{ decision: 'deny', method: '*', path: '/v1/private/**' }],
+      })
+      const h = harnessOf()
+      writeFiles(agentConfigDir(h.agentDir), {
+        '.claude-plugin/plugin.json': JSON.stringify({ name: 'agent' }),
+        ...requestingSkill('call-skill-api'),
+      })
+      try {
+        await run(
+          h,
+          Effect.gen(function* () {
+            const { receive } = yield* Runtime
+            yield* receive(inbound('Use the call-skill-api skill and follow it exactly.'))
+            yield* until('the turn', turnState(0, 'completed'))
+            expect((yield* finals)[0]?.body).toMatch(/200\s+403/)
+          }),
+        )
+      } finally {
+        stack.ports.state.assignments.pop()
+        stack.ports.state.connections.delete('skill-check')
+        stack.ports.state.credentials.delete('skill-check')
+      }
+      expect(toolUseNames(h.lines)).toContain('Skill')
+      expect(skillUpstream.requests.map((r) => r.path)).toEqual(['/v1/public/ping'])
+      const seen = stack.ports.seen.filter((s) => s.entry.connectionId === 'skill-check')
+      console.error(`[skill-rule-check] ${JSON.stringify(seen)}`)
+      expect(seen.map((s) => [s.entry.path, s.result?.outcome, s.result?.refusal])).toEqual([
+        ['/v1/public/ping', 'sent', undefined],
+        ['/v1/private/data', 'refused', 'denied'],
+      ])
+      expect(seen[1]?.entry.rule).toBe('1: deny * /v1/private/**')
     },
     turnTimeout,
   )

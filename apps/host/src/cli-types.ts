@@ -1,4 +1,5 @@
 import type { ConnectorRef } from '@kurumi/connections/model'
+import type { VerifyFetch } from '@kurumi/connections/verify'
 
 import type { Keychain } from './credentials/keychain.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
@@ -11,6 +12,10 @@ export type CliDeps = {
   keychain: Keychain
   system: System
   slackApiBase: string
+  /** 提供元に Credential を確かめる要求を送る */
+  fetch: VerifyFetch
+  /** 端末のときだけ。無ければ `--yes` が要る */
+  confirm?: (question: string) => Promise<boolean>
   readValues: (prompts: readonly string[]) => Promise<string[]>
   out: (line: string) => void
   err: (line: string) => void

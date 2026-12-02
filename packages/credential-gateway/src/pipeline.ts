@@ -27,6 +27,11 @@ const refusedOutcome = (r: Refusal): Outcome => ({ kind: 'refused', refusal: r }
 
 const isRefusal = (x: JudgedRequest | Refusal): x is Refusal => 'kind' in x
 
+const reconnectFix = (connection: Connection) =>
+  connection.oauth
+    ? `利用者が \`kurumi connection reconnect ${connection.name}\` で同意し直す。`
+    : `利用者が \`kurumi connection replace ${connection.name}\` で値を入れ直す。`
+
 const approvalRequired = (connection: Connection, route: Route) =>
   refusal(
     'approval-required',
@@ -105,7 +110,7 @@ export const preview =
             refusalOfState(connection.state),
             connection.state === 'stopped'
               ? `Connection ${connection.name} は利用者が止めている。`
-              : `Connection ${connection.name} は再接続が要る。利用者が \`kurumi connection replace ${connection.name}\` で値を入れ直す。`,
+              : `Connection ${connection.name} は再接続が要る。${reconnectFix(connection)}`,
           ),
         }
       const judged = submission.parse(connection)
@@ -219,7 +224,7 @@ export const handle =
                 : e._tag === 'ConnectionUnavailable'
                   ? refusal(
                       e.reason === 'missing' ? 'connection-missing' : refusalOfState(e.reason),
-                      `Connection ${connection.name} の Credential を使えない（${e.reason}）。`,
+                      `Connection ${connection.name} の Credential を使えない（${e.reason}）。${e.reason === 'reconnect' ? reconnectFix(connection) : ''}`,
                     )
                   : internal,
           }),

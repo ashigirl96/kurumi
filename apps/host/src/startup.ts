@@ -2,6 +2,8 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
+import { listConnections } from '@kurumi/connections/store'
+import { listAssignments } from '@kurumi/instance/assignment'
 import type { CredentialPurpose } from '@kurumi/instance/schema'
 import { getSlackUser, listAgentCredentials, listAgents } from '@kurumi/instance/store'
 import { Effect } from 'effect'
@@ -10,7 +12,7 @@ import { type Keychain } from './credentials/keychain.ts'
 import { type CredentialRecord, readLedger } from './credentials/ledger.ts'
 import { type SlackValue, slackValue } from './credentials/values.ts'
 import { dbLayer } from './db.ts'
-import { failure } from './exit-codes.ts'
+import { StartupFailure, failure } from './exit-codes.ts'
 import { type Origin, type Places, openHome } from './home.ts'
 import { lockAndRecordRelease } from './host-lock.ts'
 import { connectorHostImage, hostImage } from './image.ts'
@@ -23,11 +25,7 @@ export type AgentSettings = {
   readonly name: string
   readonly model: string | undefined
   readonly git: { readonly name: string; readonly email: string }
-  readonly credentials: {
-    readonly model: string
-    readonly github: string
-    readonly slack: string
-  }
+  readonly credentials: { readonly slack: string }
 }
 
 /** app の無い Agent は会話を持たないので、動かすのは Slack の app を割り当てた Agent だけ */
@@ -36,11 +34,7 @@ export type HostSettings = {
   readonly slackUserId: string
 }
 
-export type AgentValues = {
-  readonly modelToken: string
-  readonly githubPat: string
-  readonly slack: SlackValue
-}
+export type AgentValues = { readonly slack: SlackValue }
 
 type SettingsRows = Effect.Success<ReturnType<typeof readRows>>
 
@@ -62,11 +56,6 @@ const settingsOf = (rows: SettingsRows, hasConfig: (agent: string) => boolean): 
   const agents = running.map(({ name, model, gitName, gitEmail }) => {
     if (!gitName || !gitEmail)
       throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
-    const required = (purpose: CredentialPurpose) => {
-      const id = assigned(name, purpose)
-      if (id === undefined) throw new Error(`agent ${name} has no ${purpose} credential`)
-      return id
-    }
     if (!hasConfig(name))
       throw new Error(
         `agent ${name} has no config directory; apply the migrations with kurumi migrate in development, or kurumi update in production`,
@@ -75,11 +64,7 @@ const settingsOf = (rows: SettingsRows, hasConfig: (agent: string) => boolean): 
       name,
       model: model ?? undefined,
       git: { name: gitName, email: gitEmail },
-      credentials: {
-        model: required('model'),
-        github: required('github'),
-        slack: required('slack'),
-      },
+      credentials: { slack: assigned(name, 'slack')! },
     }
   })
   return { agents, slackUserId: rows.slackUser }
@@ -186,8 +171,6 @@ export const startupHead = ({
       try: () => {
         const ledger = readLedger(home)
         return settings.agents.map((agent) => ({
-          model: recordOf(ledger, agent.credentials.model, 'model'),
-          github: recordOf(ledger, agent.credentials.github, 'github'),
           slack: recordOf(ledger, agent.credentials.slack, 'slack'),
         }))
       },
@@ -216,16 +199,13 @@ export const startupHead = ({
       records,
       (record) =>
         Effect.gen(function* () {
-          const [modelToken, githubPat, slackStored] = yield* Effect.all(
-            [read(record.model), read(record.github), read(record.slack)],
-            { concurrency: 'unbounded' },
-          )
+          const slackStored = yield* read(record.slack)
           const slack = yield* Effect.try({
             try: () => slackValue(slackStored),
             catch: () =>
               failure('credential', `credential ${record.slack.name} is not a Slack value`),
           })
-          return { modelToken, githubPat, slack } satisfies AgentValues
+          return { slack } satisfies AgentValues
         }),
       { concurrency: 'unbounded' },
     )
@@ -238,3 +218,46 @@ export const startupHead = ({
       connectorImage,
     }
   })
+
+/** 動かす Agent ごとに、Assignment の指す Connection が保管にあり、モデルの Connection が 1 つ CLI の Route に載っていること */
+export const checkAgentConnections = (home: string, instance: string, settings: HostSettings) =>
+  Effect.gen(function* () {
+    const stored = new Map((yield* listConnections).map((c) => [c.id, c]))
+    const assignments = yield* listAssignments
+    const ledger = yield* Effect.try({
+      try: () => readLedger(home),
+      catch: () => [] as CredentialRecord[],
+    }).pipe(Effect.orElseSucceed(() => [] as CredentialRecord[]))
+    for (const { name: agent } of settings.agents) {
+      const mine = assignments.filter((a) => a.agent === agent)
+      for (const a of mine)
+        if (!stored.has(a.connectionId)) {
+          const old = ledger.find((r) => r.id === a.connectionId)
+          yield* failure(
+            'credential',
+            old
+              ? `agent ${agent} is assigned credential ${old.name} of the old ledger, which is not a connection yet; run kurumi connection import`
+              : `agent ${agent} is assigned a connection (${a.connectionId}) that is not in the store`,
+          )
+        }
+      const models = mine.filter((a) => stored.get(a.connectionId)?.model)
+      const [model] = models
+      if (models.length !== 1 || !model)
+        yield* failure(
+          'config',
+          `agent ${agent} needs exactly one model connection assigned, but has ${models.length}; run kurumi connection add <name> --from anthropic, then kurumi assignment add ${instance} <name> --agent ${agent} --cli`,
+        )
+      else {
+        const connection = stored.get(model.connectionId)!
+        const wanted = connection.routes.cli?.destinations ?? []
+        if (
+          wanted.length === 0 ||
+          wanted.some((d) => !model.cli.some((c) => c.host === d.host && c.port === d.port))
+        )
+          yield* failure(
+            'config',
+            `the model connection ${connection.name} of agent ${agent} is not on the CLI route; run kurumi assignment add ${instance} ${connection.name} --agent ${agent} --cli`,
+          )
+      }
+    }
+  }).pipe(Effect.mapError((e) => (e instanceof StartupFailure ? e : failure('config', e))))

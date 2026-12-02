@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { VerifyFetch } from '@kurumi/connections/verify'
 import { fakeSlack } from '@kurumi/slack-channel/testing'
 
 import { type CliDeps, runCli } from './cli.ts'
@@ -15,6 +16,21 @@ export const tokens = {
   github: 'github_pat_secret',
   app: 'xapp-1-secret',
   bot: 'xoxb-1-secret',
+}
+
+/** GitHub の `GET /user` に答える偽の提供元。登録した値だけが通り、答えるアカウントは値ごとに決める */
+export const fakeProvider = () => {
+  const accounts = new Map([[tokens.github, 'octocat']])
+  const calls: { readonly url: string; readonly authorization: string | null }[] = []
+  const fetch: VerifyFetch = async (url, init) => {
+    const authorization = init.headers.get('authorization')
+    calls.push({ url, authorization })
+    const login = accounts.get(authorization?.replace(/^Bearer /, '') ?? '')
+    return url === 'https://api.github.com/user' && login !== undefined
+      ? Response.json({ login })
+      : new Response('{}', { status: 401 })
+  }
+  return { fetch, calls, accounts }
 }
 
 /** n 回目の呼び出しで throw する鍵束。止まった所からの流し直しを試す。 */
@@ -83,6 +99,7 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
       : { kind: 'worktree', root: join(dir, 'code'), worktree: fakeWorktree }
   const keychain = memoryKeychain()
   const slack = fakeSlack()
+  const provider = fakeProvider()
   const opened: string[] = []
   const run = async (
     argv: readonly string[],
@@ -98,6 +115,7 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
       keychain,
       system: sys.system,
       slackApiBase: slack.apiBase,
+      fetch: provider.fetch,
       readValues: async () => [...values],
       out: (l) => out.push(l),
       err: (l) => err.push(l),
@@ -129,6 +147,7 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
     places,
     keychain,
     slack,
+    provider,
     opened,
     calls: sys.calls,
     clock: sys.clock,

@@ -11,10 +11,10 @@ import { pipeline, Readable } from 'node:stream'
 
 import { Data, Effect, Exit, Scope } from 'effect'
 
-import { type Ca, mitmHosts } from './ca.ts'
+import type { Ca } from './ca.ts'
 import { makeCall } from './connector-route.ts'
 import { methodOverride, normalizeTarget } from './normalize.ts'
-import { handle, queryNames } from './pipeline.ts'
+import { handle } from './pipeline.ts'
 import type {
   Call,
   EntranceContext,
@@ -34,16 +34,12 @@ import { makeTerminators } from './terminators.ts'
 
 export type { UpstreamOverrides }
 
-export type MitmHost = (typeof mitmHosts)[number]
-
 /** Turn に結び付かない出来事だけ。判断した要求は `ports.records` へ行く */
 export type GatewayLog =
   | { kind: 'deny'; status: 407 | 502 | 400; host?: string; port?: number }
   | { kind: 'revoke'; turnId: number; sockets: number }
 
 export class GatewayError extends Data.TaggedError('GatewayError')<{ readonly cause: unknown }> {}
-
-export type AgentCredentials = { readonly model?: string; readonly github?: string }
 
 export type CredentialGateway = {
   readonly port: number
@@ -55,7 +51,6 @@ export type GatewayOptions = UpstreamOverrides & {
   /** 0 なら空いている port。 */
   port: number
   ca: Ca
-  credentials: ReadonlyMap<string, AgentCredentials>
   ports: GatewayPorts
   /** 予約名 `kurumi.invalid` への平文の要求を、外へ出さずに受ける。無ければ受けない */
   entrance?: EntranceHandler
@@ -70,7 +65,6 @@ type Turn = {
   readonly id: number
   readonly token: string
   readonly agent: string
-  readonly credentials: AgentCredentials
   readonly sockets: Set<Socket>
   readonly aborts: Set<AbortController>
   readonly calls: Set<Call>
@@ -78,19 +72,6 @@ type Turn = {
   readonly scope: Scope.Closeable
   revoked: boolean
 }
-
-const dropped = [
-  'host',
-  'connection',
-  'keep-alive',
-  'proxy-authorization',
-  'proxy-connection',
-  'te',
-  'upgrade',
-  'accept-encoding',
-  'authorization',
-  'x-api-key',
-]
 
 const cliDropped = [
   'host',
@@ -103,17 +84,7 @@ const cliDropped = [
   'accept-encoding',
 ]
 
-type Leg = { readonly turn: Turn } & (
-  | { readonly kind: 'legacy'; readonly host: MitmHost }
-  | { readonly kind: 'cli'; readonly to: HostPort }
-)
-
-const authorizationFor = (host: MitmHost, c: AgentCredentials) =>
-  host === 'api.anthropic.com'
-    ? c.model && `Bearer ${c.model}`
-    : host === 'github.com'
-      ? c.github && `Basic ${Buffer.from(`x-access-token:${c.github}`).toString('base64')}`
-      : c.github && `Bearer ${c.github}`
+type Leg = { readonly turn: Turn; readonly to: HostPort }
 
 // IPv4 の番地は、同じ BlockList の `::ffff:0:0/96` に IPv4 写しとして当たってしまうので、版ごとに分ける。
 const internal4 = new BlockList()
@@ -209,9 +180,6 @@ const refuseConnect = (client: Socket, r: Refusal) => {
     `HTTP/1.1 403 Forbidden\r\nx-kurumi-refusal: ${r.kind}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
   )
 }
-
-const isMitmHost = (host: string): host is MitmHost =>
-  (mitmHosts as readonly string[]).includes(host)
 
 const deny407 =
   'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="kurumi"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
@@ -438,63 +406,12 @@ const open = async (o: GatewayOptions) => {
     }
   }
 
-  const legacyRequest = async (
-    req: IncomingMessage,
-    res: ServerResponse,
-    turn: Turn,
-    host: MitmHost,
-  ) => {
-    const to = { host, port: 443 }
-    const target = req.url ?? '/'
-    if (!target.startsWith('/')) {
-      await refuseRecord(entryFor(turn, 'cli', to, { method: req.method ?? 'GET' }), 'malformed')
-      res.writeHead(400, { connection: 'close' }).end()
-      return
-    }
-    const headers = new Headers()
-    for (let i = 0; i < req.rawHeaders.length; i += 2)
-      headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!)
-    for (const h of dropped) headers.delete(h)
-    const authorization = authorizationFor(host, turn.credentials)
-    if (authorization) headers.set('authorization', authorization)
-    const q = target.indexOf('?')
-    const path = q < 0 ? target : target.slice(0, q)
-    const query = q < 0 ? '' : target.slice(q)
-    const recordId = await openRecord(
-      entryFor(turn, 'cli', to, {
-        method: req.method ?? 'GET',
-        path,
-        queryNames: queryNames(query),
-      }),
-    )
-    if (recordId === undefined || turn.revoked) {
-      res.writeHead(502, { connection: 'close' }).end()
-      return
-    }
-    const abort = new AbortController()
-    turn.aborts.add(abort)
-    try {
-      const upstream = await send(
-        { destination: to, method: req.method ?? 'GET', path, query, headers, body: req },
-        abort.signal,
-      )
-      void closeRecord(recordId, { outcome: 'sent', status: upstream.status })
-      respondTo(res, turn, abort, { kind: 'sent', response: upstream })
-    } catch {
-      turn.aborts.delete(abort)
-      void closeRecord(recordId, { outcome: 'unknown' })
-      if (res.headersSent) res.destroy()
-      else res.writeHead(502).end('upstream error')
-    }
-  }
-
   const terminators = makeTerminators<Leg>(o.ca, async (req, res, leg) => {
     if (!leg || leg.turn.revoked) {
       res.writeHead(403).end('turn revoked')
       return
     }
-    if (leg.kind === 'legacy') await legacyRequest(req, res, leg.turn, leg.host)
-    else await cliRequest(req, res, leg.turn, leg.to)
+    await cliRequest(req, res, leg.turn, leg.to)
   })
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -599,16 +516,6 @@ const open = async (o: GatewayOptions) => {
     client: Socket,
     target: HostPort,
   ): Promise<Plan | undefined> => {
-    const mitm = isMitmHost(target.host) && target.port === 443 ? target.host : undefined
-    // この枝は #112 で消える。3 つの宛先に手入力の Connection を載せても、それまでは効かない。
-    if (mitm) {
-      const terminator = await terminators.open(mitm)
-      return {
-        dest: { host: '127.0.0.1', port: terminator.port },
-        terminator,
-        leg: { kind: 'legacy', turn, host: mitm },
-      }
-    }
     const connectionId = await Effect.runPromise(
       ports.assignments.cliRoute(turn.agent, target),
     ).catch(() => 'failed' as const)
@@ -630,7 +537,7 @@ const open = async (o: GatewayOptions) => {
       return {
         dest: { host: '127.0.0.1', port: terminator.port },
         terminator,
-        leg: { kind: 'cli', turn, to: target },
+        leg: { turn, to: target },
       }
     }
     const entry = entryFor(turn, 'egress', target)
@@ -737,7 +644,6 @@ const open = async (o: GatewayOptions) => {
           id: turnId,
           token,
           agent,
-          credentials: o.credentials.get(agent) ?? {},
           sockets: new Set(),
           aborts: new Set(),
           calls: new Set(),

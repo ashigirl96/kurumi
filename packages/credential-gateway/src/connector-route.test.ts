@@ -106,7 +106,6 @@ beforeAll(async () => {
     startCredentialGateway({
       port: 0,
       ca,
-      credentials: new Map(),
       ports,
       upstreams: { 'api.example.test:443': upstream.origin },
       callTimeoutMs: 400,
@@ -280,7 +279,6 @@ describe('connector route', () => {
           start({
             port: 0,
             ca,
-            credentials: new Map(),
             ports,
             upstreams: { 'api.example.test:443': target.origin },
             callTimeoutMs: 400,

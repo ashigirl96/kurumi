@@ -1,0 +1,87 @@
+import { createHash } from 'node:crypto'
+
+export type TokenCall = {
+  readonly path: string
+  readonly grant: string
+  readonly form: URLSearchParams
+}
+
+const failure = (error: string) => Response.json({ error }, { status: 400 })
+
+/**
+ * 偽の認可サーバーとトークンの発行先。PKCE を確かめ、トークンの要求に付いた値をそのまま覚える。
+ * `/token` と `/token2` は同じ発行先で、利用者が確かめた endpoint が変わった場合を作るために 2 つある。
+ */
+export const fakeOAuth = (options: { delayMs?: number; rotate?: boolean } = {}) => {
+  const authorizations: URLSearchParams[] = []
+  const calls: TokenCall[] = []
+  const codes = new Map<string, { challenge: string; scope: string }>()
+  const valid = new Set<string>()
+  let issued = 0
+  const state = { delayMs: options.delayMs ?? 0, rotate: options.rotate ?? true, expiresIn: 3600 }
+
+  const issue = (scope: string, reuse?: string) => {
+    issued += 1
+    const refresh = reuse ?? `rt-${issued}`
+    valid.add(refresh)
+    return Response.json({
+      access_token: `at-${issued}`,
+      refresh_token: refresh,
+      expires_in: state.expiresIn,
+      token_type: 'Bearer',
+      scope,
+    })
+  }
+
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url)
+      if (url.pathname === '/authorize') {
+        authorizations.push(url.searchParams)
+        const code = `code-${codes.size + authorizations.length}`
+        codes.set(code, {
+          challenge: url.searchParams.get('code_challenge') ?? '',
+          scope: url.searchParams.get('scope') ?? '',
+        })
+        const back = new URL(url.searchParams.get('redirect_uri') ?? '')
+        back.searchParams.set('code', code)
+        back.searchParams.set('state', url.searchParams.get('state') ?? '')
+        return Response.redirect(back.href, 302)
+      }
+      if (url.pathname === '/token' || url.pathname === '/token2') {
+        const form = new URLSearchParams(await req.text())
+        const grant = form.get('grant_type') ?? ''
+        calls.push({ path: url.pathname, grant, form })
+        if (state.delayMs > 0) await Bun.sleep(state.delayMs)
+        if (grant === 'authorization_code') {
+          const code = codes.get(form.get('code') ?? '')
+          const verifier = form.get('code_verifier') ?? ''
+          const challenge = createHash('sha256').update(verifier).digest('base64url')
+          if (!code || code.challenge !== challenge) return failure('invalid_grant')
+          codes.delete(form.get('code') ?? '')
+          return issue(code.scope)
+        }
+        const old = form.get('refresh_token') ?? ''
+        if (!valid.has(old)) return failure('invalid_grant')
+        if (!state.rotate) return issue('', old)
+        valid.delete(old)
+        return issue('')
+      }
+      return new Response('not found', { status: 404 })
+    },
+  })
+
+  return {
+    origin: `http://127.0.0.1:${server.port}`,
+    authorizations,
+    calls,
+    state,
+    refreshCalls: () => calls.filter((c) => c.grant === 'refresh_token'),
+    /** 提供元が、更新用の値を黙って無効にした（失効、または入れ替わった） */
+    invalidate: (refreshToken: string) => valid.delete(refreshToken),
+    revokeAll: () => valid.clear(),
+    stop: () => void server.stop(true),
+  }
+}

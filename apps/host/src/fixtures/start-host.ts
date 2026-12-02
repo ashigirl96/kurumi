@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs'
 
-import { Effect } from 'effect'
+import { Effect, Layer } from 'effect'
 
+import { storeLayer } from '../connection-store.ts'
 import type { Keychain } from '../credentials/keychain.ts'
 import { dbLayer } from '../db.ts'
-import { exitOnFailure } from '../exit-codes.ts'
+import { exitOnFailure, failure } from '../exit-codes.ts'
 import { instanceDbPath } from '../paths.ts'
-import { startupHead } from '../startup.ts'
+import { checkAgentConnections, startupHead } from '../startup.ts'
 
 // 起動の前半を本物のまま呼び、鍵束だけをファイルから作ったメモリ上のものに替える。
 const [config = '', instance = '', keychainFile = '', timeoutMs = '', mode] = process.argv.slice(2)
@@ -23,7 +24,7 @@ const keychain: Keychain = {
 setInterval(() => Bun.gc(true), 50)
 
 const program = Effect.gen(function* () {
-  const { home, image } = yield* startupHead({
+  const { home, image, settings } = yield* startupHead({
     origin,
     places,
     homePath,
@@ -31,9 +32,16 @@ const program = Effect.gen(function* () {
     keychain,
     keychainTimeoutMs: Number(timeoutMs),
   })
+  const databases = yield* Layer.build(dbLayer(instanceDbPath(home.path, instance), 'check')).pipe(
+    Effect.mapError((e) => failure('config', e)),
+  )
+  const store = yield* Layer.build(storeLayer(home, places, 'open')).pipe(
+    Effect.mapError((e) => failure('credential', e)),
+  )
   yield* Effect.gen(function* () {
+    yield* checkAgentConnections(home.path, instance, settings)
     console.log(`ready ${image}`)
     yield* Effect.never
-  }).pipe(Effect.provide(dbLayer(instanceDbPath(home.path, instance), 'check')))
-}).pipe(Effect.catchTags({ StartupFailure: exitOnFailure }))
+  }).pipe(Effect.provideContext(databases), Effect.provideContext(store))
+}).pipe(Effect.scoped, Effect.catchTags({ StartupFailure: exitOnFailure }))
 void Effect.runPromise(program)

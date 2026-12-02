@@ -58,11 +58,10 @@ if [ "$slack" = fake ]; then
   export KURUMI_SLACK_API_BASE
 fi
 
-printf '%s\n' "$CLAUDE_REAL_TOKEN" | cli credential add verify-model --kind model
+printf '%s\n' "$CLAUDE_REAL_TOKEN" | cli connection add verify-model --from anthropic --yes
+# 偽の値は GitHub に確かめられないので、GitHub を使わない確認では Connection を作らない。
 if [ "$github" = real ]; then
-  printf '%s\n' "$GITHUB_REAL_PAT" | cli credential add verify-github --kind github
-else
-  echo github_pat_verify_fake | cli credential add verify-github --kind github
+  printf '%s\n' "$GITHUB_REAL_PAT" | cli connection add verify-github --from github --yes
 fi
 if [ "$slack" = real ]; then
   printf '%s\n%s\n' "$SLACK_REAL_APP_TOKEN" "$SLACK_REAL_BOT_TOKEN" | cli credential add verify-slack --kind slack
@@ -77,8 +76,9 @@ unset CLAUDE_REAL_TOKEN GITHUB_REAL_PAT SLACK_REAL_APP_TOKEN SLACK_REAL_BOT_TOKE
 cli instance create dev
 cli agent set dev --model "$model" \
   --git-name Kurumi --git-email 29683674+ashigirl96@users.noreply.github.com \
-  --model-credential verify-model --github-credential verify-github \
   --slack-credential verify-slack
+cli assignment add dev verify-model --cli --allow
+if [ "$github" = real ]; then cli assignment add dev verify-github --cli --allow; fi
 cli instance set dev --slack-user "$slack_user"
 
 (

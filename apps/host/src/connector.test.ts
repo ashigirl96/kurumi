@@ -39,8 +39,8 @@ const declaration = {
 const declares = (d: unknown = declaration) => ({ declareConnector: async () => d })
 
 const setupBase = async () => {
-  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
-  await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
+  await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
+  await h.run(['connection', 'add', 'gh', '--from', 'github', '--yes'], [tokens.github])
   h.slack.identity.teamId = 'T1'
   h.slack.identity.botId = 'B1'
   await h.run(['credential', 'add', 'app-a', '--kind', 'slack'], [tokens.app, tokens.bot])
@@ -57,13 +57,11 @@ const setupBase = async () => {
     'Kurumi',
     '--git-email',
     'k@example.com',
-    '--model-credential',
-    'claude',
-    '--github-credential',
-    'gh',
     '--slack-credential',
     'app-a',
   ])
+  for (const name of ['claude', 'gh'])
+    await h.run(['assignment', 'add', 'dev', name, '--agent', 'kurumi', '--cli', '--allow'])
   await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
 }
 

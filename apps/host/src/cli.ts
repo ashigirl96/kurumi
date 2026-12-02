@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 
 import {
@@ -56,6 +57,7 @@ import {
 import { installLaunchAgent, labelOf, removeLaunchAgent } from './launch-agent.ts'
 import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
+import { oauthHandlers } from './oauth-commands.ts'
 import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
 import { ruleHandlers } from './rule-commands.ts'
@@ -189,6 +191,7 @@ const findConversation = async (
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...connectionHandlers,
   ...connectorHandlers,
+  ...oauthHandlers,
   ...assignmentHandlers,
   ...ruleHandlers,
   ...egressHandlers,
@@ -240,7 +243,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       deps.out(`agent ${a.name}`)
       deps.out(`  model: ${a.model ?? '-'}`)
       deps.out(`  git: ${a.gitName ?? '-'} <${a.gitEmail ?? '-'}>`)
-      for (const c of assignments.filter((x) => x.agent === a.name))
+      for (const c of assignments.filter((x) => x.agent === a.name && x.purpose === 'slack'))
         deps.out(`  ${c.purpose} credential: ${label(c.credentialId)}`)
       for (const p of policy.filter((x) => x.agent === a.name))
         deps.out(
@@ -272,10 +275,6 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
     // credential remove は台帳のロックの中で割り当てを確かめるので、台帳を読んでから割り当てを書くまで同じロックを持つ。
     await locked(home.path, async () => {
-      const modelId =
-        options['model-credential'] && assigned(home.path, options['model-credential'], 'model')
-      const githubId =
-        options['github-credential'] && assigned(home.path, options['github-credential'], 'github')
       const slackApp = options['slack-credential']
       const slackId = slackApp && assigned(home.path, slackApp, 'slack')
       const owner = (await readInstance(home.path, instance)).assignments.find(
@@ -293,8 +292,6 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
             ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
             ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
           })
-          if (modelId) yield* assignCredential(agent, 'model', modelId)
-          if (githubId) yield* assignCredential(agent, 'github', githubId)
           if (slackId) yield* assignCredential(agent, 'slack', slackId)
         }),
       )
@@ -520,6 +517,15 @@ const readHidden = (prompt: string) =>
     process.stdin.on('data', onData)
   })
 
+const confirm = async (question: string) => {
+  const rl = createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim())
+  } finally {
+    rl.close()
+  }
+}
+
 const readValues = async (questions: readonly string[]) => {
   if (!process.stdin.isTTY)
     return (await Bun.stdin.text()).split('\n').map((l) => l.replace(/\r$/, ''))
@@ -535,6 +541,8 @@ if (import.meta.main) {
       keychain: bunKeychain,
       system: realSystem,
       slackApiBase: process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase,
+      fetch,
+      ...(process.stdin.isTTY && { confirm }),
       readValues,
       out: (line) => console.log(line),
       err: (line) => console.error(line),

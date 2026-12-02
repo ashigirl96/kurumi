@@ -33,11 +33,34 @@ export const connections = sqliteTable(
     verify: text({ mode: 'json' }).$type<readonly VerifyStep[]>(),
     // seal(`connection:${name}`, Credential)。Credential の要らない Connection は null。
     credential: blob({ mode: 'buffer' }),
+    // OAuth の Connection だけが持つ。`oauthClient` は `oauth_clients.name`。2 つの endpoint は、利用者が確かめた写し。
+    oauthClient: text('oauth_client'),
+    oauthScope: text('oauth_scope'),
+    oauthAuthorizationEndpoint: text('oauth_authorization_endpoint'),
+    oauthTokenEndpoint: text('oauth_token_endpoint'),
+    // null は、期限が無いトークン。
+    oauthExpiresAt: timestamp('oauth_expires_at'),
+    // 更新の貸し出し。取った 1 つのプロセスだけが更新する。
+    oauthLeaseId: text('oauth_lease_id'),
+    oauthLeaseUntil: timestamp('oauth_lease_until'),
     createdAt: timestamp('created_at').notNull(),
     updatedAt: timestamp('updated_at').notNull(),
   },
   (t) => [oneOf('connections_state_check', t.state, connectionStates)],
 )
+
+export const oauthClients = sqliteTable('oauth_clients', {
+  // 封の追加の認証データなので、付け替える命令は作らない。
+  name: text().primaryKey(),
+  clientId: text('client_id').notNull(),
+  authorizationEndpoint: text('authorization_endpoint').notNull(),
+  tokenEndpoint: text('token_endpoint').notNull(),
+  isPublic: integer('is_public', { mode: 'boolean' }).notNull(),
+  // seal(`oauth-client:${name}`, { secret })。公開クライアントは null。
+  secret: blob({ mode: 'buffer' }),
+  createdAt: timestamp('created_at').notNull(),
+  updatedAt: timestamp('updated_at').notNull(),
+})
 
 export const storeMeta = sqliteTable(
   'store_meta',

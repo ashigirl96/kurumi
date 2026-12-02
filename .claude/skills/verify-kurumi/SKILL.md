@@ -23,7 +23,7 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> GITHUB_REAL_PAT=<検証�
   sh .claude/skills/verify-kurumi/scripts/up.sh --github real   # kurumi-sandbox に届く本物の PAT
 ```
 
-- `up.sh` は値を CLI の `credential add` に渡して鍵束に入れ、Host を起こす前に環境から消す。
+- `up.sh` は、モデルと GitHub の値を `connection add --from anthropic|github --yes` に渡して Connection にし（GitHub は提供元に確かめられる）、Slack の値を `credential add` で鍵束に入れる。Host を起こす前に環境から消す。
 
 ### 本物の Slack に繋ぐ
 

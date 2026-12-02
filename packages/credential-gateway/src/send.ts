@@ -3,7 +3,9 @@ import { request as httpsRequest } from 'node:https'
 import { isIP } from 'node:net'
 import { Readable } from 'node:stream'
 
-import type { Attachment, Credential } from '@kurumi/connections/model'
+import { attach } from '@kurumi/connections/attach'
+
+export { attach }
 
 export type HostPort = { readonly host: string; readonly port: number }
 
@@ -43,34 +45,6 @@ export class AddressDenied extends Error {
   constructor() {
     super('destination address denied')
   }
-}
-
-const field = (credential: Credential | null, name: string) => {
-  const value = credential?.[name]
-  if (value === undefined) throw new Error(`the credential has no field ${name}`)
-  return value
-}
-
-/** 付け方の header と replaces を落としてから付ける。attachment が null なら何も触らない */
-export const attach = (
-  headers: Headers,
-  attachment: Attachment | null,
-  credential: Credential | null,
-): Headers => {
-  if (attachment === null) return headers
-  const out = new Headers(headers)
-  if (attachment.kind === 'header') {
-    for (const h of attachment.replaces ?? []) out.delete(h)
-    out.set(
-      attachment.header,
-      attachment.format.replaceAll(/\{(\w+)\}/g, (_, name: string) => field(credential, name)),
-    )
-  } else
-    out.set(
-      'authorization',
-      `Basic ${Buffer.from(`${attachment.username}:${field(credential, attachment.field)}`).toString('base64')}`,
-    )
-  return out
 }
 
 // fetch は URL として path の `.` と `..` を畳むので、受け取った request-target をそのまま送れる node の request を使う。

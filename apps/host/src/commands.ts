@@ -4,6 +4,7 @@ import { connectionCommands } from './connection-commands.ts'
 import { connectorCommands } from './connector-commands.ts'
 import type { CredentialKind } from './credentials/ledger.ts'
 import { egressCommands } from './egress-commands.ts'
+import { oauthCommands } from './oauth-commands.ts'
 import { ruleCommands } from './rule-commands.ts'
 
 export type { CommandSpec } from './command-spec.ts'
@@ -25,6 +26,7 @@ const conversationOptions = [
 export const commands = {
   ...connectionCommands,
   ...connectorCommands,
+  ...oauthCommands,
   ...assignmentCommands,
   ...ruleCommands,
   ...egressCommands,
@@ -87,8 +89,6 @@ export const commands = {
       { name: 'model', value: text },
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
-      { name: 'model-credential', value: credentialOf('model') },
-      { name: 'github-credential', value: credentialOf('github') },
       { name: 'slack-credential', value: credentialOf('slack') },
     ],
     access: 'write',

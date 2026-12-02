@@ -6,7 +6,8 @@ import { join } from 'node:path'
 
 import { Effect, Exit, Scope } from 'effect'
 
-import { ensureCa, issueLeaf, mitmHosts } from './ca.ts'
+import { ensureCa, issueLeaf } from './ca.ts'
+import { candidateSeed } from './candidate-seed.ts'
 import { type GatewayLog, isDeniedAddress, startCredentialGateway } from './gateway.ts'
 import { memoryPorts } from './testing.ts'
 
@@ -14,14 +15,18 @@ const anthropic = 'ANTHROPIC_OAUTH_CANARY'
 const github = 'GITHUB_PAT_CANARY'
 const workAnthropic = 'WORK_ANTHROPIC_OAUTH_CANARY'
 const workGithub = 'WORK_GITHUB_PAT_CANARY'
-const credentials = new Map([
-  ['personal', { model: anthropic, github }],
-  ['work', { model: workAnthropic, github: workGithub }],
-  ['model-only', { model: workAnthropic }],
-])
+const hosts = ['api.anthropic.com', 'github.com', 'api.github.com'] as const
+const seed = candidateSeed({
+  personal: { model: anthropic, github },
+  work: { model: workAnthropic, github: workGithub },
+  'model-only': { model: workAnthropic },
+})
+// 割り当てていない宛先は、Egress Policy が通すかどうかで決まる。この 2 つの Agent は絞ってある。
+const restricted = new Set(['model-only', 'unknown'])
+const egress = (agent: string) => (restricted.has(agent) ? 'deny' : 'allow')
 
 const logs: GatewayLog[] = []
-const mainPorts = memoryPorts()
+const mainPorts = memoryPorts({ ...seed, egress })
 const scope = Scope.makeUnsafe()
 const dir = mkdtempSync(join(tmpdir(), 'kurumi-gateway-test-'))
 
@@ -78,9 +83,8 @@ beforeAll(async () => {
     startCredentialGateway({
       port: 0,
       ca,
-      credentials,
       ports: mainPorts,
-      upstreams: Object.fromEntries(mitmHosts.map((h) => [`${h}:443`, `${base}/${h}`])),
+      upstreams: Object.fromEntries(hosts.map((h) => [`${h}:443`, `${base}/${h}`])),
       connectTo: (host, port) =>
         host === 'slow.test'
           ? { host: '127.0.0.1', port: slowPort() }
@@ -172,22 +176,21 @@ describe('Credential Gateway', () => {
       expect(JSON.parse(r.stdout)).toMatchObject({
         path: `/${host}/v1/x`,
         authorization: expected,
-        apiKey: null,
         proxyAuthorization: null,
       })
       expect(mainPorts.seen).toContainEqual({
         entry: expect.objectContaining({
           route: 'cli',
           turnId: 1,
-          connectionId: null,
-          decision: null,
-          rule: null,
+          connectionId: expect.any(String),
+          decision: 'allow',
+          rule: 'default',
           host,
           port: 443,
           method: 'GET',
           path: '/v1/x',
         }),
-        result: { outcome: 'sent', status: 200 },
+        result: expect.objectContaining({ outcome: 'sent', status: 200 }),
       })
     }
   })
@@ -206,24 +209,26 @@ describe('Credential Gateway', () => {
     )
   })
 
-  test('割り当ての無い用途と、資格情報の無い Agent の宛先へは、何も差し込まない', async () => {
+  test('割り当ての無い宛先と、割り当ての無い Agent の宛先へは、何も差し込まず、絞った Agent は通さない', async () => {
     await register('t-model-only', 6, 'model-only')
     await register('t-unknown', 7, 'unknown')
     await expectAuthorization('api.anthropic.com', 't-model-only', `Bearer ${workAnthropic}`)
+    const hits = upstreamHits
     for (const host of ['github.com', 'api.github.com'])
-      await expectAuthorization(host, 't-model-only', null)
-    for (const host of ['api.anthropic.com', 'github.com', 'api.github.com'])
-      await expectAuthorization(host, 't-unknown', null)
+      expect((await curl([`https://${host}/a`], 't-model-only')).code).not.toBe(0)
+    for (const host of hosts)
+      expect((await curl([`https://${host}/a`], 't-unknown')).code).not.toBe(0)
+    expect(upstreamHits).toBe(hits)
   })
 
-  test('絶対形式の request-target は、3 つの宛先でも上流に届かず 400 になる', async () => {
+  test('絶対形式の request-target は、3 つの宛先でも上流に届かず 403 になる', async () => {
     const hits = upstreamHits
     for (const target of ['http://other.example.test/x', 'https://other.example.test:8443/x?y=1']) {
       const r = await curl(
         ['--request-target', target, '-w', '%{http_code}', 'https://api.github.com/'],
         't-inject',
       )
-      expect(r.stdout).toBe('400')
+      expect(r.stdout).toEndWith('403')
     }
     expect(upstreamHits).toBe(hits)
   })
@@ -376,8 +381,7 @@ const withGateway = async (
     startCredentialGateway({
       port: 0,
       ca,
-      credentials,
-      ports: memoryPorts(),
+      ports: memoryPorts(seed),
       ...(connectTo ? { connectTo } : {}),
       log: () => {},
     }).pipe(Scope.provide(gScope)),
@@ -405,7 +409,7 @@ const rawVia = (port: number, head: string) =>
 
 test('葉の証明書は SHA-256 で署名される（SHA-1 は GnuTLS の git に拒まれる）', async () => {
   const ca = await Effect.runPromise(ensureCa(join(dir, 'pki')))
-  const leaf = await issueLeaf(ca, mitmHosts)
+  const leaf = await issueLeaf(ca, hosts)
   const proc = Bun.spawn(['openssl', 'x509', '-noout', '-text'], {
     stdin: new Blob([leaf.cert]),
     stdout: 'pipe',
@@ -438,14 +442,13 @@ describe('Credential Gateway の宛先検査', () => {
     const a = victim.address()
     const victimPort = a !== null && typeof a === 'object' ? a.port : 0
 
-    const guardPorts = memoryPorts()
+    const guardPorts = memoryPorts(seed)
     const guardScope = Scope.makeUnsafe()
     const ca = await Effect.runPromise(ensureCa(join(dir, 'pki')))
     const guarded = await Effect.runPromise(
       startCredentialGateway({
         port: 0,
         ca,
-        credentials,
         ports: guardPorts,
         log: () => {},
       }).pipe(Scope.provide(guardScope)),
