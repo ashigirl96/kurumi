@@ -25,6 +25,21 @@ CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> GITHUB_REAL_PAT=<検証�
 
 - `up.sh` は値を CLI の `credential add` に渡して鍵束に入れ、Host を起こす前に環境から消す。
 
+### 本物の Slack に繋ぐ
+
+偽の Slack では分からないもの（本物の Socket Mode、manifest の権限、Slack の表示）を確かめるときは、`--slack real` で本物の Slack の app に繋ぐ。
+
+```sh
+CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
+SLACK_REAL_APP_TOKEN=<xapp-> SLACK_REAL_BOT_TOKEN=<xoxb-> SLACK_REAL_USER=<利用者の Slack の user id> \
+  sh .claude/skills/verify-kurumi/scripts/up.sh --slack real
+```
+
+- app は、ほかの Host が使っていないものにする。同じ app に 2 つの Host が繋ぐと、Socket Mode はイベントごとに片方にだけ届けるので、本番の Host と受信を取り合う。
+- `scripts/slack.ts` は偽の Slack だけを動かす。本物の Slack では、利用者の Slack から送り、bot をチャンネルに招き、`kcli access set` と `kcli style set` で許可と会話の型を決める。
+- 証拠は、Slack の画面に加えて `host.log`、DB、`$RUN/home/instances/dev/agents/kurumi/sessions/<session>/cfg/projects/` の会話記録（エージェントが受け取った入力）から取る。`slack.jsonl` は作られない。
+- `doctor.sh` は、偽の Slack の process と接続の数を飛ばす。
+
 - 最後の行が `RUN=<run-dir>` である。以降はこの値を `RUN` に入れて使う。最初に出る `RUN=... (creating)` の行は、途中で落ちたときに場所を知るためのもので、`grep RUN=` では両方が当たるので `tail -1` で取る。run-dir は `$TMPDIR/kurumi-verify/kv-<6 桁の 16 進>/`。
 - 準備ができた印は、出力の `ready: host pid ...` と、`$RUN/evidence/host.log` の `"event":"connected"`。初回はイメージの build で数分かかる。2 回目からは 20 秒ほど。
 - `up.sh` がすること: イメージの用意（`image prepare`）、偽の Slack と操作用の server の起動、空の Kurumi Home（`$RUN/home`、所有者はこの worktree）に 3 つの Credential（model は本物、slack は偽の値）を登録、Instance `dev` の作成、既定の Agent `kurumi` に `--model haiku` と git の名前を設定、Slack の利用者を `U1` にする、Host を前面の入口 `apps/host/src/main.ts --instance dev` で裏に起動。
@@ -123,6 +138,6 @@ sh .claude/skills/verify-kurumi/scripts/down.sh "$RUN"
 
 ## この方法で確かめられないもの
 
-- 本物の Slack（Socket Mode の接続の振り分け、manifest、`users.info` の本物の応答、Slack の表示）。偽の Slack は `auth.test` に `T1`/`B1`/`UBOT1` を返す。
+- 偽の Slack では、本物の Slack（Socket Mode の接続の振り分け、manifest、`users.info` の本物の応答、Slack の表示）は分からない。偽の Slack は `auth.test` に `T1`/`B1`/`UBOT1` を返す。これは「本物の Slack に繋ぐ」で確かめる。
 - LaunchAgent・Release・`kurumi update`。これは `apps/host/src/real/release-check.ts`（`apps/host/src/real/README.md`）が受け持つ。
 - コンテナの隔離と SDK の版に依る振る舞い。これは `packages/agent-runtime/src/real/`（`KURUMI_REAL_CHECKS=1`）が受け持つ。
