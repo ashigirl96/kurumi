@@ -563,7 +563,7 @@ const prepare = (
           { conversationId: branch.parentId, afterReset: branch.parentResets },
           undefined,
           historyLimit,
-          branch.until,
+          { until: branch.until, thread: session.conversationId },
         )
       : []
     // 根は、引き継いだ発言に入っていない（分岐の時点より後の）ときだけ添える。

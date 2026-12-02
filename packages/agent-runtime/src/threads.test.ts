@@ -203,6 +203,78 @@ describe('threads 型のメンションのスレッドの引き継ぎ', () => {
     )
   })
 
+  test('先に本流でメンションした発言は入り、そのスレッドの中の発言と返事は入らない', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        const start = Date.now()
+        yield* runtime.receive(main('前の話', { receivedAt: new Date(start - 3000) }))
+        yield* runtime.receive(
+          mention('合言葉は「カフカ」だよ', {
+            platformMessageId: '1.1',
+            receivedAt: new Date(start - 2000),
+          }),
+        )
+        yield* eventually('first thread', turnsEnded(1))
+        yield* runtime.receive(
+          main('スレッドの中の話', { threadRoot: '1.1', receivedAt: new Date(start - 1000) }),
+        )
+        yield* eventually('reply in first thread', turnsEnded(2))
+        yield* runtime.receive(
+          mention('合言葉は？', { platformMessageId: '2.2', receivedAt: new Date(start) }),
+        )
+        yield* eventually('second thread', turnsEnded(3))
+        expect(inherited(firstPrompt(h, 2)).map((e) => e.text)).toEqual([
+          '<@UBOT> 前の話',
+          '<@UBOT> 合言葉は「カフカ」だよ',
+        ])
+      }),
+    )
+  })
+
+  test('本流に残した発言を、加わったスレッドが加わる前の発言として読んでも、1 度だけ入る', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(channelKey, 'user')
+        const start = Date.now()
+        const rootAt = new Date(start - 2000)
+        yield* runtime.receive(main('根になる話', { platformMessageId: '1.1', receivedAt: rootAt }))
+        yield* runtime.receive(
+          mention('見て', {
+            threadRoot: '1.1',
+            platformMessageId: '1.2',
+            receivedAt: new Date(start - 1000),
+            earlierInThread: Effect.succeed([
+              {
+                platformMessageId: '1.1',
+                sender: 'user',
+                senderName: '利用者',
+                fromUser: true,
+                mentioned: false,
+                body: '<@UBOT> 根になる話',
+                receivedAt: rootAt,
+              },
+            ]),
+          }),
+        )
+        yield* eventually('joined thread', turnsEnded(1))
+        const roots = (yield* allInbound).filter((r) => r.platformMessageId === '1.1')
+        expect(roots).toHaveLength(2)
+        yield* runtime.receive(
+          mention('どう思う？', { platformMessageId: '2.2', receivedAt: new Date(start) }),
+        )
+        yield* eventually('second thread', turnsEnded(2))
+        expect(inherited(firstPrompt(h, 1)).map((e) => e.text)).toEqual(['<@UBOT> 根になる話'])
+      }),
+    )
+  })
+
   test('根より後の時刻の本流の発言は入らない', async () => {
     const h = harness(() => say('はい'))
     await run(

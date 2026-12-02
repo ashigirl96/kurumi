@@ -44,7 +44,7 @@ if [ -n "$home_id" ]; then
   done
 fi
 
-rm -rf "$run/home" "$run/user" "$run/slack.api" "$run/slack.control" "$run/slack.pid" "$run/host.pid"
+rm -rf "$run/home" "$run/user" "$run/slack.api" "$run/slack.control" "$run/slack.pid" "$run/slack.mode" "$run/host.pid"
 note "scratch home under $run"
 echo "removed:$removed"
 echo "evidence kept: $run/evidence"

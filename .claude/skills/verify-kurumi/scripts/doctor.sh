@@ -10,11 +10,13 @@ check() {
 }
 
 check "run dir exists" "[ -d '$run/home' ]"
-check "fake Slack process alive" "kill -0 \$(cat '$run/slack.pid')"
+# 本物の Slack の run には偽の Slack の process も接続の数の記録も無いので、その 2 つを飛ばす。
+fake_slack=$([ "$(cat "$run/slack.mode" 2>/dev/null)" = real ] && echo no || echo yes)
+[ "$fake_slack" = yes ] && check "fake Slack process alive" "kill -0 \$(cat '$run/slack.pid')"
 check "host process alive" "kill -0 \$(cat '$run/host.pid')"
 check "host log says connected" "grep -q '\"event\":\"connected\"' '$run/evidence/host.log'"
 check "no startup check failed" "! grep -q 'startup check failed' '$run/evidence/host.log'"
-check "one open Socket Mode connection" \
+[ "$fake_slack" = yes ] && check "one open Socket Mode connection" \
   "bun --no-env-file '$repo/.claude/skills/verify-kurumi/scripts/slack.ts' '$run' status | grep -q '\"open\":1'"
 check "instance list shows dev running" \
   "KURUMI_HOME='$run/home' KURUMI_USER_HOME='$run/user' bun --no-env-file '$repo/apps/host/src/cli.ts' instance list | grep -q '^dev	running'"
