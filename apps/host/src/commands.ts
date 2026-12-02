@@ -1,6 +1,7 @@
 import { assignmentCommands } from './assignment-commands.ts'
 import type { CommandSpec, Option } from './command-spec.ts'
 import { connectionCommands } from './connection-commands.ts'
+import { connectorCommands } from './connector-commands.ts'
 import type { CredentialKind } from './credentials/ledger.ts'
 import { egressCommands } from './egress-commands.ts'
 import { oauthCommands } from './oauth-commands.ts'
@@ -24,6 +25,7 @@ const conversationOptions = [
 
 export const commands = {
   ...connectionCommands,
+  ...connectorCommands,
   ...oauthCommands,
   ...assignmentCommands,
   ...ruleCommands,

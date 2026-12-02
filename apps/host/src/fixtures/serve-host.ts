@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 
 import { Step } from '@kurumi/agent-runtime/testing/fake-cli'
+import type { Script as ConnectorScript } from '@kurumi/agent-runtime/testing/fake-connector'
+import { fakeConnectorSandbox } from '@kurumi/agent-runtime/testing/fake-connector-sandbox'
 import { fakeSandbox } from '@kurumi/agent-runtime/testing/fake-sandbox'
 import { Effect } from 'effect'
 import { z } from 'zod'
@@ -19,11 +21,15 @@ const [
 ] = process.argv.slice(2)
 const { origin, places, homePath } = JSON.parse(config)
 // steps は n 回目に起こした Agent の段取り。足りない分は最後のものを使う。upstreams は偽の上流、root は合図の置き場。
-const { steps, upstreams, root } = z
+// connectorScript は偽の Connector の台本、callTimeoutMs と connectorLimits は上流と Connector を待つ上限。
+const { steps, upstreams, root, connectorScript, callTimeoutMs, connectorLimits } = z
   .object({
     steps: z.array(z.array(Step)).optional(),
     upstreams: z.record(z.string(), z.string()).optional(),
     root: z.string().optional(),
+    connectorScript: z.custom<ConnectorScript>().optional(),
+    callTimeoutMs: z.number().optional(),
+    connectorLimits: z.object({ readyMs: z.number(), computeMs: z.number() }).optional(),
   })
   .parse(JSON.parse(extra))
 const entries: Record<string, string> = JSON.parse(readFileSync(keychainFile, 'utf8'))
@@ -35,8 +41,9 @@ const program = runHost({
   instance,
   keychain,
   sandbox: ({ gatewayPort, ca }) =>
-    Effect.succeed(
-      fakeSandbox(
+    Effect.succeed({
+      connectors: fakeConnectorSandbox(() => connectorScript ?? { actions: {} }),
+      sandbox: fakeSandbox(
         (n) => ({
           first: {
             steps: steps?.[Math.min(n, steps.length - 1)] ?? [
@@ -47,8 +54,10 @@ const program = runHost({
         }),
         { proxy: `127.0.0.1:${gatewayPort}`, caBundlePath: ca.bundlePath, ...(root && { root }) },
       ),
-    ),
+    }),
   ...(upstreams && { upstream: { upstreams } }),
+  ...(callTimeoutMs !== undefined && { callTimeoutMs }),
+  ...(connectorLimits && { connectorLimits }),
   slackApiBase,
   log: (entry) => console.log(JSON.stringify(entry)),
 }).pipe(Effect.scoped, Effect.catchTags({ StartupFailure: exitOnFailure }))

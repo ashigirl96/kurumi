@@ -19,6 +19,7 @@ import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { connectorImageTag } from '../connector-sandbox.ts'
 import { agentConfigDir } from '../paths.ts'
 import { stopRelay } from '../relay.ts'
 import { Runtime } from '../runtime.ts'
@@ -35,6 +36,7 @@ import {
   run,
   stopConversation,
 } from '../testing/harness.ts'
+import { prepareConnectorCheck } from './connector-isolation.ts'
 import { type RealStack, realAgent, startRealStack } from './stack.ts'
 import {
   agentContainers,
@@ -76,6 +78,7 @@ const sandboxRepo = 'ashigirl96/kurumi-sandbox'
 let killHostEnv: Record<string, string | undefined> = {}
 const dataDirs: string[] = []
 let stack: RealStack
+let stopConnectorUpstream = () => {}
 
 const scratch = () => {
   const dirs = scratchDirs()
@@ -285,10 +288,20 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   beforeAll(async () => {
     const { CLAUDE_REAL_TOKEN, GITHUB_REAL_PAT } = process.env
     killHostEnv = { CLAUDE_REAL_TOKEN, GITHUB_REAL_PAT }
+    const connector = await prepareConnectorCheck(
+      () => ({
+        image: connectorImageTag(),
+        label: realLabel,
+        user: `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
+      }),
+      { credential: GITHUB_REAL_PAT ?? '' },
+    )
+    stopConnectorUpstream = connector.upstream.stop
     stack = await startRealStack({
       agentLabel: realLabel,
       relayName: realRelayName,
       upstreams: { [`${skillApi.host}:${skillApi.port}`]: skillUpstream.origin },
+      connector,
     })
   }, 60_000)
 
@@ -301,6 +314,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     skillUpstream.stop()
     await Effect.runPromise(stopRelay(killRelayName).pipe(Effect.ignore))
     await stack.stop()
+    stopConnectorUpstream()
     for (const dir of dataDirs) rmSync(dir, { recursive: true, force: true })
   })
 
@@ -1345,6 +1359,51 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
         await api('DELETE', `git/refs/heads/${branch}`)
       }
     }, 60_000)
+
+    test(
+      'Connector の Action で、検証用リポジトリを読める。Host が組み立てた要求が、本物の GitHub に 1 回だけ届く',
+      async () => {
+        const before = stack.ports.seen.length
+        const out = succeeded(
+          await runInContainer(stack, scratch(), [
+            'kurumi-action',
+            'call',
+            'inbox',
+            'github.repository.get',
+            JSON.stringify({ owner: 'ashigirl96', repo: 'kurumi-sandbox' }),
+          ]),
+        )
+        const answer = z
+          .object({
+            ok: z.literal(true),
+            value: z.unknown(),
+            requests: z.looseObject({ sent: z.literal(1) }),
+          })
+          .parse(JSON.parse(out))
+        expect(JSON.stringify(answer.value)).toContain('kurumi-sandbox')
+        expect(out.includes(stack.credentials.github)).toBe(false)
+        expect(
+          stack.ports.seen
+            .slice(before)
+            .map((r) => [
+              r.entry.route,
+              r.entry.path,
+              r.result?.outcome,
+              r.result?.status,
+              r.entry.labels,
+            ]),
+        ).toEqual([
+          [
+            'connector',
+            '/repos/ashigirl96/kurumi-sandbox',
+            'sent',
+            200,
+            { connector: 'github', action: 'github.repository.get' },
+          ],
+        ])
+      },
+      turnTimeout,
+    )
 
     test(
       '非公開リポジトリを clone し、使い捨ての branch に push して、PR を作れる',

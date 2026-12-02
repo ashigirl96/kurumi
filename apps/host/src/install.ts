@@ -10,6 +10,8 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+import { connectorImageTag } from '@kurumi/agent-runtime/connector-sandbox'
+
 import { removeOldDockerResources, rewriteLedger } from './adopt.ts'
 import {
   createBackup,
@@ -293,6 +295,16 @@ const applyUnderLock = async (
   mkdirSync(dirname(imageRecordPath(homePath, commit)), { recursive: true })
   writeFileSync(imageRecordPath(homePath, commit), `${id}\n`)
   out(`image: ${id}`)
+  const connectorId = await prepareImage(
+    system,
+    join(origin.root, 'packages/agent-runtime/connector-container'),
+    {
+      rebuild: flags.rebuildImage,
+      tag: connectorImageTag(join(origin.root, 'packages/agent-runtime/connector-container')),
+    },
+  )
+  writeFileSync(`${imageRecordPath(homePath, commit)}.connector`, `${connectorId}\n`)
+  out(`connector image: ${connectorId}`)
   if (flags.adopt) {
     progress.push({ kind: 'ledgerRewritten', backup })
     rewriteLedger(homePath)

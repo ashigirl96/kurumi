@@ -13,7 +13,9 @@
     "./candidates": "./src/candidates.ts",
     "./verify": "./src/verify.ts",
     "./oauth": "./src/oauth.ts",
-    "./oauth-store": "./src/oauth-store.ts"
+    "./oauth-store": "./src/oauth-store.ts",
+    "./declaration": "./src/declaration.ts",
+    "./connector-route": "./src/connector-route.ts"
   },
   "scripts": {
     "generate": "drizzle-kit generate"

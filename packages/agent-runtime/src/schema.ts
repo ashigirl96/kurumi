@@ -223,6 +223,9 @@ export const gatewayRequests = sqliteTable(
     status: integer(),
     bodyBytes: integer('body_bytes'),
     bodySha256: text('body_sha256'),
+    // Connector の Route の、確かめていない札。判断には使わない。
+    labelConnector: text('label_connector'),
+    labelAction: text('label_action'),
     startedAt: timestamp('started_at').notNull(),
     endedAt: timestamp('ended_at'),
   },

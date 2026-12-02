@@ -795,6 +795,7 @@ describe.skipIf(!lockSupported)('host Working Indicator', () => {
 const recordImage = (id: string) => {
   mkdirSync(join(h.home, 'images'), { recursive: true })
   writeFileSync(join(h.home, 'images', 'a'.repeat(40)), `${id}\n`)
+  writeFileSync(join(h.home, 'images', `${'a'.repeat(40)}.connector`), `${id}\n`)
 }
 
 describe.skipIf(!lockSupported)('host release', () => {

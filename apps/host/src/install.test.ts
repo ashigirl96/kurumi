@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
+import { connectorContainerDir } from '@kurumi/agent-runtime/connector-sandbox'
 import { agentContainerDir } from '@kurumi/agent-runtime/sandbox'
 import { transitionTurn } from '@kurumi/agent-runtime/store'
 import { Effect } from 'effect'
@@ -111,6 +112,10 @@ const setup = async (names: readonly string[] = ['prod', 'sub'], kind: 'release'
   const container = join(newRoot(), 'packages/agent-runtime/container')
   mkdirSync(container, { recursive: true })
   copyFileSync(join(agentContainerDir, 'Dockerfile'), join(container, 'Dockerfile'))
+  const connectors = join(newRoot(), 'packages/agent-runtime/connector-container')
+  mkdirSync(connectors, { recursive: true })
+  for (const name of readdirSync(connectorContainerDir).filter((n) => n !== 'node_modules'))
+    copyFileSync(join(connectorContainerDir, name), join(connectors, name))
   mkdirSync(join(h.places.releases, previous), { recursive: true })
   mkdirSync(join(h.places.current, '..'), { recursive: true })
   Bun.spawnSync(['ln', '-s', join(h.places.releases, previous), h.places.current])
@@ -172,6 +177,7 @@ describe.skipIf(!lockSupported)('__install', () => {
       'launchctl print',
       'launchctl bootout',
       'launchctl bootout',
+      'docker',
       'docker',
       'plutil',
       'launchctl bootstrap',
@@ -514,7 +520,9 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(backups()).toHaveLength(3)
     expect(backups().some((b) => b.endsWith(`to-${commit}`))).toBe(true)
     expect(backups()).not.toContain('19600101T000000Z-x')
-    expect(readdirSync(join(h.home, 'images')).toSorted()).toEqual([old[0]!, commit].toSorted())
+    expect(readdirSync(join(h.home, 'images')).toSorted()).toEqual(
+      [old[0]!, commit, `${commit}.connector`].toSorted(),
+    )
   })
 
   test('a rerun after current was switched still names and keeps the release before it', async () => {
@@ -654,6 +662,6 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
       kind: 'release',
     })
     expect(current()).toBe(newRoot())
-    expect(tags()).toEqual(['bun', 'docker'])
+    expect(tags()).toEqual(['bun', 'docker', 'docker'])
   })
 })
