@@ -1,6 +1,7 @@
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
 import { accessWatch } from './access-watch.ts'
+import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
 import {
   type ApprovalDecision,
@@ -8,6 +9,13 @@ import {
   type Policy,
   type ToolDecision,
 } from './gate.ts'
+import {
+  type IndicatorStop,
+  type IndicatorTarget,
+  type StopOutcome,
+  type WorkingIndicator,
+  clearIndicator,
+} from './indicator.ts'
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
 import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
@@ -28,6 +36,7 @@ import {
   ensureParent,
   ensureThread,
   findBranchSpec,
+  findIndicatedTurn,
   findLastTurnEnd,
   findParent,
   findSession,
@@ -57,6 +66,10 @@ export type {
   ApprovalRequest,
   CredentialGatewayPort,
   Deliver,
+  IndicatorStop,
+  IndicatorTarget,
+  StopOutcome,
+  WorkingIndicator,
   OutboundToDeliver,
   Policy,
   ToolDecision,
@@ -114,12 +127,16 @@ export type RuntimeConfig = {
   readonly deliveryTimeout?: Duration.Input
   readonly requestInterval?: Duration.Input
   readonly maintenance?: MaintenanceConfig
+  readonly indicators?: Readonly<Record<string, WorkingIndicator>>
+  /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
+  readonly indicatorRefreshInterval?: Duration.Input
 }
 
 export type RuntimeApi = {
   readonly receive: (message: InboundInput) => Effect.Effect<ReceiveOutcome, DbError>
   /** 知らない id と時間切れは false */
   readonly answerApproval: (id: string, decision: ApprovalDecision) => Effect.Effect<boolean>
+  readonly stopFromIndicator: (request: IndicatorStop) => Effect.Effect<StopOutcome, DbError>
 }
 
 const deliveryRetryDelay = '1 second'
@@ -128,6 +145,7 @@ const requestCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultApprovalTimeout: Duration.Input = '15 minutes'
 const defaultMaintenanceInterval: Duration.Input = '1 minute'
+const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
 
 /** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
@@ -228,6 +246,8 @@ const makeRuntime = (config: RuntimeConfig) =>
       onApprovalRequest: config.onApprovalRequest,
       approvalTimeout: config.approvalTimeout ?? defaultApprovalTimeout,
       approvals,
+      indicators: config.indicators ?? {},
+      indicatorRefreshInterval: config.indicatorRefreshInterval ?? defaultIndicatorRefreshInterval,
     }
 
     // 利用許可は親の会話に持つので、実行中のターンは、親の会話の id（スレッドなら親の id）も持つ。
@@ -483,6 +503,22 @@ const makeRuntime = (config: RuntimeConfig) =>
       return answer ? Deferred.succeed(answer, decision) : Effect.succeed(false)
     }
 
+    const stopFromIndicator = (request: IndicatorStop) =>
+      Effect.gen(function* () {
+        const turn = yield* findIndicatedTurn(request)
+        if (!turn) {
+          yield* clearIndicator(config.indicators ?? {}, request)
+          return 'no-turn' as const
+        }
+        if (!isAllowed(turn.access, request.fromUser)) return 'not-allowed' as const
+        yield* addControlRequest({
+          kind: 'stop',
+          agent: request.agent,
+          conversationId: turn.conversationId,
+        })
+        return 'requested' as const
+      }).pipe(Effect.provideService(AgentRuntimeDb, db))
+
     // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
     for (const agent of Object.values(config.agents))
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
@@ -503,10 +539,11 @@ const makeRuntime = (config: RuntimeConfig) =>
     yield* checkAccess
     // やり直しは、復旧が未完了のターンを閉じた後に始める。やり直しが起こしたターンを閉じてしまわないため。
     yield* checkRequests('stops')
-    const wakeSessions = yield* recover(config.sandbox, maintenance.discardSession).pipe(
-      Effect.provideService(AgentRuntimeDb, db),
-      Effect.orDie,
-    )
+    const wakeSessions = yield* recover(
+      config.sandbox,
+      maintenance.discardSession,
+      config.indicators,
+    ).pipe(Effect.provideService(AgentRuntimeDb, db), Effect.orDie)
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
     yield* checkAccess.pipe(Effect.delay(accessCheckInterval), Effect.forever, Effect.forkIn(scope))
     yield* checkRequests('all')
@@ -524,7 +561,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     )
     for (const session of wakeSessions) yield* kick(session)
 
-    return { receive, answerApproval } satisfies RuntimeApi
+    return { receive, answerApproval, stopFromIndicator } satisfies RuntimeApi
   })
 
 export class Runtime extends Context.Service<Runtime, RuntimeApi>()(

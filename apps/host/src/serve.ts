@@ -5,6 +5,7 @@ import {
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
 import { callSlack, makeSlackDeliver, slackChannelName } from '@kurumi/slack-channel/deliver'
+import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Effect } from 'effect'
 
@@ -60,6 +61,9 @@ export const serve = (options: ServeOptions) =>
     const delivers = new Map(
       apps.map((app) => [app.agent, makeSlackDeliver({ botToken: app.slack.botToken, apiBase })]),
     )
+    const indicators = new Map(
+      apps.map((app) => [app.agent, makeSlackIndicator({ botToken: app.slack.botToken, apiBase })]),
+    )
     const runtimeLayer = Runtime.layer({
       agents: Object.fromEntries(
         settings.agents.map((agent) => [
@@ -76,6 +80,16 @@ export const serve = (options: ServeOptions) =>
         [slackChannelName]: (message) =>
           delivers.get(message.agent)?.(message) ??
           Effect.fail(new Error(`agent ${message.agent} has no Slack app`)),
+      },
+      indicators: {
+        [slackChannelName]: {
+          show: (target) =>
+            indicators.get(target.agent)?.show(target) ??
+            Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
+          clear: (target) =>
+            indicators.get(target.agent)?.clear(target) ??
+            Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
+        },
       },
       onApprovalRequest: () => Effect.void,
       credentialGateway: options.credentialGateway,
@@ -111,6 +125,7 @@ export const serve = (options: ServeOptions) =>
               .pipe(
                 Effect.tap((outcome) => (outcome === 'not-allowed' ? guide(input) : Effect.void)),
               ),
+          stop: runtime.stopFromIndicator,
           log: (entry) => options.log({ ...entry, agent: app.agent }),
         })
       }

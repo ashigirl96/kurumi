@@ -15,6 +15,11 @@ const Ephemeral = z.object({
   user: z.string(),
   text: z.string(),
 })
+const SessionStatus = z.object({
+  channel_id: z.string(),
+  thread_ts: z.string(),
+  status: z.string(),
+})
 const Ack = z.object({
   envelope_id: z.string(),
   payload: z.object({ response_type: z.string(), text: z.string() }).optional(),
@@ -33,6 +38,8 @@ export type FakeSlack = {
   readonly posts: (z.infer<typeof Post> & { readonly token: string; readonly ts: string })[]
   readonly acks: z.infer<typeof Ack>[]
   readonly ephemerals: (z.infer<typeof Ephemeral> & { readonly token: string })[]
+  readonly statuses: (z.infer<typeof SessionStatus> & { readonly token: string })[]
+  readonly failStatus: { value: boolean }
   readonly users: Map<string, string>
   readonly conversations: Map<string, string>
   /** スレッドの発言（根を含む）。キーは `<チャンネルの id>:<根の ts>`。無いスレッドは thread_not_found */
@@ -45,6 +52,10 @@ export type FakeSlack = {
   readonly connections: () => number
   /** 開いたまま、まだ閉じていない接続の数 */
   readonly openConnections: () => number
+  readonly sendStop: (
+    stop: { envelopeId: string; channel: string; user: string; threadTs: string },
+    appToken?: string,
+  ) => void
   readonly send: (message: Record<string, unknown>, appToken?: string) => void
   readonly sendRaw: (frame: string) => void
   readonly stop: () => void
@@ -77,6 +88,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const posts: FakeSlack['posts'] = []
   const acks: FakeSlack['acks'] = []
   const ephemerals: FakeSlack['ephemerals'] = []
+  const statuses: FakeSlack['statuses'] = []
+  const failStatus = { value: false }
   const users = new Map<string, string>()
   const conversations = new Map<string, string>()
   const threads = new Map<string, ThreadMessage[]>()
@@ -142,6 +155,10 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           messages ? { ok: true, messages } : { ok: false, error: 'thread_not_found' },
         )
       }
+      if (url.pathname === '/api/agents.sessions.setStatus') {
+        statuses.push({ ...SessionStatus.parse(await request.json()), token })
+        return Response.json(failStatus.value ? { ok: false, error: 'ratelimited' } : { ok: true })
+      }
       if (url.pathname === '/api/chat.postEphemeral') {
         ephemerals.push({ ...Ephemeral.parse(await request.json()), token })
         return Response.json({ ok: true })
@@ -179,6 +196,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     posts,
     acks,
     ephemerals,
+    statuses,
+    failStatus,
     users,
     conversations,
     threads,
@@ -188,6 +207,25 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     identity,
     connections: () => opened,
     openConnections: () => opened - closed,
+    sendStop: (stop, appToken) =>
+      sockets
+        .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
+        ?.send(
+          JSON.stringify({
+            type: 'events_api',
+            envelope_id: stop.envelopeId,
+            payload: {
+              event: {
+                type: 'agent_session_stopped',
+                channel: stop.channel,
+                user: stop.user,
+                thread_ts: stop.threadTs,
+                streaming_message_ts: [],
+                event_ts: '1700000000.000200',
+              },
+            },
+          }),
+        ),
     send: (message, appToken) =>
       sockets
         .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)

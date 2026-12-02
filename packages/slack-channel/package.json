@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./deliver": "./src/deliver.ts",
+    "./indicator": "./src/indicator.ts",
     "./socket-mode": "./src/socket-mode.ts",
     "./testing": "./src/testing.ts"
   },
