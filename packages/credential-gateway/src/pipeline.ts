@@ -34,15 +34,25 @@ const reconnectFix = (connection: Connection) =>
     ? `利用者が \`kurumi connection reconnect ${connection.name}\` で同意し直す。`
     : `利用者が \`kurumi connection replace ${connection.name}\` で値を入れ直す。`
 
-const approvalRequired = (connection: Connection, route: Route, interactive: boolean) =>
-  refusal(
+const approvalRequired = (
+  connection: Connection,
+  route: Route,
+  interactive: boolean,
+  mcp: JudgedRequest['mcp'],
+) => {
+  const fix =
+    route === 'mcp' && mcp?.tool !== undefined
+      ? `\`kurumi rule add <instance> ${connection.name} --decision allow --rpc tools/call --tool ${mcp.tool}\``
+      : `\`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\``
+  return refusal(
     'approval-required',
     route === 'cli'
-      ? `この要求は承認が要るが、CLI の Route では承認を尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`
+      ? `この要求は承認が要るが、CLI の Route では承認を尋ねられない。利用者が ${fix} で許可する。`
       : interactive
-        ? `この要求は承認が要るが、利用者に尋ねられなかった。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`
-        : `この要求は承認が要るが、会話の無い Turn では尋ねられない。利用者が \`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\` で許可する。`,
+        ? `この要求は承認が要るが、利用者に尋ねられなかった。利用者が ${fix} で許可する。`
+        : `この要求は承認が要るが、会話の無い Turn では尋ねられない。利用者が ${fix} で許可する。`,
   )
+}
 
 const afterApproval = (
   connection: Connection,
@@ -151,7 +161,7 @@ export const preview =
           ? connection.routes.cli?.destinations
           : route === 'connector'
             ? Object.values(connection.routes.connector?.targets ?? {})
-            : undefined) ?? []
+            : connection.routes.mcp && [connection.routes.mcp.url]) ?? []
       if (!routed.some((d) => d.host === destination.host && d.port === destination.port))
         return {
           connection,
@@ -210,6 +220,9 @@ export const handle =
       method: judged?.method ?? null,
       path: judged?.path ?? null,
       queryNames: judged ? queryNames(judged.query) : null,
+      rpcMethod: judged?.mcp?.method ?? null,
+      tool: judged?.mcp?.tool ?? null,
+      toolChanged: judged?.mcp?.tool === undefined ? null : (judged.mcp.changed ?? false),
       decision: verdict?.kind === 'decided' ? verdict.decision : null,
       rule: verdict?.kind === 'decided' ? ruleLabel(verdict) : null,
       ...(submission.labels && { labels: submission.labels }),
@@ -237,7 +250,7 @@ export const handle =
       if (verdict.decision === 'ask') {
         const approvals = ports.approvals
         if (route === 'cli' || !turn.interactive || approvals === undefined)
-          return yield* settle(approvalRequired(connection, route, turn.interactive))
+          return yield* settle(approvalRequired(connection, route, turn.interactive, judged.mcp))
         const pending: Omit<PendingApproval, 'expiresAt'> = {
           id: crypto.randomUUID(),
           turn,
@@ -257,7 +270,8 @@ export const handle =
           ),
           Effect.catch(() => Effect.succeed(undefined)),
         )
-        if (result === undefined) return yield* settle(approvalRequired(connection, route, true))
+        if (result === undefined)
+          return yield* settle(approvalRequired(connection, route, true, judged.mcp))
         if (result.answer !== 'approved') {
           answered =
             result.answer === 'denied'
@@ -286,6 +300,15 @@ export const handle =
         )
         if (!recorded) return yield* settle(internal)
       }
+
+      if (verdict.decision === 'allow' && judged.mcp?.changed && judged.mcp.tool !== undefined)
+        yield* (
+          ports.notices?.toolChanged({
+            agent: turn.agent,
+            connection: { id: connection.id, name: connection.name },
+            tool: judged.mcp.tool,
+          }) ?? Effect.void
+        ).pipe(Effect.ignore)
 
       const attachment =
         current.destinations.find((d) => d.host === destination.host && d.port === destination.port)

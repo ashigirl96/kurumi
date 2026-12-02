@@ -15,6 +15,8 @@ const rule = (
   method: 'POST',
   path: '/x/**',
   decision,
+  rpcMethod: null,
+  tool: null,
   source: 'cli',
   createdAt: new Date(0),
   ...extra,
@@ -67,4 +69,12 @@ describe('proposeFrom', () => {
         },
       ),
     ).toEqual({ kind: 'blocked', rule: rule(1, 'ask', { path: '/**' }) }))
+
+  test('MCP の呼び出しには、道具を絞れない候補を出さない', () => {
+    const mcp = { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post_message' } }
+    expect(proposeFrom({ defaultDecision: 'ask', rules: [] }, mcp)).toEqual({
+      kind: 'blocked',
+      rule: undefined,
+    })
+  })
 })

@@ -26,6 +26,7 @@ import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { parseDestinations } from './connection-commands.ts'
 import { withStore } from './connection-store.ts'
+import { connectMcp } from './mcp-commands.ts'
 import { nameRule } from './names.ts'
 import { UserError } from './user-error.ts'
 
@@ -69,10 +70,15 @@ export const oauthCommands = {
     words: ['connection', 'connect'],
     args: [{ name: 'name', value: { kind: 'new' } }],
     options: [
-      { name: 'client', value: text, required: true },
-      { name: 'destination', value: text, required: true },
+      { name: 'client', value: text },
+      { name: 'destination', value: text },
+      // リモートの MCP サーバー。--client が無ければ、サーバーが受けるなら Host が動的に登録する
+      { name: 'mcp', value: text },
       { name: 'scope', value: text },
       { name: 'port', value: text },
+      { name: 'yes', value: 'flag' },
+      // 手で登録した Client で、resource を付けると断るサーバーのとき
+      { name: 'no-resource', value: 'flag' },
     ],
     access: 'write',
   },
@@ -123,6 +129,7 @@ const consent = async (
   app: OAuthApp,
   scope: string,
   port: number,
+  resource?: string,
 ): Promise<Tokens> => {
   const received = Promise.withResolvers<URL>()
   let server: Bun.Server<undefined>
@@ -148,7 +155,7 @@ const consent = async (
   )
   try {
     const redirectUri = `http://127.0.0.1:${server.port}/callback`
-    const started = await startConsent(endpoints, app, redirectUri, scope)
+    const started = await startConsent(endpoints, app, redirectUri, scope, resource)
     deps.out(`authorization server: ${new URL(endpoints.authorization).origin}`)
     deps.out(
       `token endpoint: ${new URL(endpoints.token).origin}${new URL(endpoints.token).pathname}`,
@@ -161,7 +168,7 @@ const consent = async (
     await deps.openUrl(started.url).catch(() => undefined)
     const callback = await received.promise
     try {
-      return await exchangeCode(endpoints, app, started, redirectUri, callback)
+      return await exchangeCode(endpoints, app, started, redirectUri, callback, resource)
     } catch (e) {
       if (e instanceof Rejected) throw new UserError(`the provider refused: ${e.message}`)
       throw e
@@ -262,8 +269,32 @@ export const oauthHandlers = {
     )
     deps.out(`removed ${name}`)
   },
-  'connection connect': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+  'connection connect': async ({ args: [name = ''], options, ctx }) => {
+    const { deps, home } = ctx
     if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
+    if (options.mcp !== undefined) {
+      if (options.destination !== undefined)
+        throw new UserError('--destination is not used with --mcp; the destination is the URL')
+      return connectMcp(
+        name,
+        options.mcp,
+        {
+          client: options.client,
+          scope: (options.scope ?? '').trim(),
+          port: parsePort(options.port),
+          yes: options.yes === 'true',
+          resource: options['no-resource'] !== 'true',
+          consent: (endpoints, app, scope, port, resource) =>
+            consent(deps, endpoints, app, scope, port, resource),
+          clientOf: (client) => clientOf(client, deps, home),
+        },
+        ctx,
+      )
+    }
+    if (options.client === undefined || options.destination === undefined)
+      throw new UserError('--client and --destination are required (or give --mcp)')
+    if (options.yes === 'true' || options['no-resource'] === 'true')
+      throw new UserError('--yes and --no-resource go with --mcp')
     const hosts = parseDestinations(options.destination ?? '')
     const port = parsePort(options.port)
     const scope = (options.scope ?? '').trim()

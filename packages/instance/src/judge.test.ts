@@ -38,6 +38,8 @@ const rule = (
   host: null,
   method: 'GET',
   path: '/x/**',
+  rpcMethod: null,
+  tool: null,
   decision,
   source: 'cli',
   createdAt: new Date(0),
@@ -147,5 +149,76 @@ describe('validateRule', () => {
     ])
       expect(validateRule(bad)).toBeString()
     expect(validateRule({ ...ok, method: '*', host: 'a.test:8443' })).toBeUndefined()
+  })
+})
+
+const mcp = (method: string, tool?: string, changed?: true) => ({
+  ...shape,
+  method: 'POST',
+  path: '/mcp',
+  mcp: { method, ...(tool && { tool }), ...(changed && { changed }) },
+})
+const post = (id: number, decision: RuleRow['decision'], extra: Partial<RuleRow> = {}) =>
+  rule(id, decision, { method: 'POST', path: '/mcp', rpcMethod: 'tools/call', ...extra })
+
+describe('decide: MCP', () => {
+  test('道具の名前の Rule で、ある道具は通り、別の道具は既定の承認になる', () => {
+    const rules = [post(1, 'allow', { tool: 'read_channel' })]
+    expect(against('ask', rules, mcp('tools/call', 'read_channel')).decision).toBe('allow')
+    expect(against('ask', rules, mcp('tools/call', 'post_message')).decision).toBe('ask')
+  })
+
+  test('rpc と tool を持つ Rule は、MCP でない要求には当たらない', () =>
+    expect(
+      against('ask', [post(1, 'allow', { tool: 'x' })], { ...shape, method: 'POST', path: '/mcp' })
+        .decision,
+    ).toBe('ask'))
+
+  test('拒否と承認の Rule は、道具の名前の大小文字や互換文字の違いでは抜けられない', () => {
+    for (const tool of ['Delete_Repo', 'DELETE_REPO', 'delete_repo'])
+      expect(
+        against('allow', [post(1, 'deny', { tool: 'delete_repo' })], mcp('tools/call', tool))
+          .decision,
+      ).toBe('deny')
+    expect(
+      against('ask', [post(1, 'allow', { tool: 'delete_repo' })], mcp('tools/call', 'Delete_Repo'))
+        .decision,
+    ).toBe('ask')
+  })
+
+  test('配管は、Rule に当たらず既定が承認なら通り、既定が拒否なら拒否のまま', () => {
+    for (const method of ['initialize', 'notifications/initialized', 'tools/list'])
+      expect(against('ask', [], mcp(method)).decision).toBe('allow')
+    expect(against('deny', [], mcp('tools/list')).decision).toBe('deny')
+    expect(against('ask', [], mcp('tools/call', 'x')).decision).toBe('ask')
+    expect(
+      against('ask', [post(1, 'deny', { rpcMethod: 'tools/list' })], mcp('tools/list')).decision,
+    ).toBe('deny')
+  })
+
+  test('定義が変わった道具は、既定が許可でなければ許可の Rule でも承認になり、許可なら通る', () => {
+    const rules = [post(1, 'allow', { tool: 'post_message' })]
+    expect(against('ask', rules, mcp('tools/call', 'post_message', true))).toEqual({
+      decision: 'ask',
+      rule: rules[0],
+    })
+    expect(against('deny', rules, mcp('tools/call', 'post_message', true)).decision).toBe('ask')
+    expect(against('allow', [], mcp('tools/call', 'post_message', true)).decision).toBe('allow')
+    expect(
+      against(
+        'allow',
+        [post(1, 'deny', { tool: 'post_message' })],
+        mcp('tools/call', 'post_message', true),
+      ).decision,
+    ).toBe('deny')
+  })
+
+  test('rpc と tool の書き方', () => {
+    const ok = { host: null, method: 'POST', path: '/**' }
+    expect(validateRule({ ...ok, rpcMethod: 'tools/call', tool: 'a.b-c_1' })).toBeUndefined()
+    expect(validateRule({ ...ok, rpcMethod: 'tools/list' })).toBeUndefined()
+    expect(validateRule({ ...ok, rpcMethod: 'tasks/update' })).toBeDefined()
+    expect(validateRule({ ...ok, tool: 'a b' })).toBeDefined()
+    expect(validateRule({ ...ok, rpcMethod: 'tools/list', tool: 'a' })).toBeDefined()
   })
 })

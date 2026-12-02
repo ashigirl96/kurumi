@@ -24,10 +24,23 @@ export const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as cons
 export type Method = (typeof methods)[number]
 export const isMethod = (m: string): m is Method => (methods as readonly string[]).includes(m)
 
-/** 同梱の Connector は名前だけ。外から足した Connector は、固定した木の digest も持つ */
+/** 同梱の Connector は名前だけ。外から足した Connector は、固定した木の digest も持つ。'mcp' は MCP のクライアント（`ConnectorRoute` には入らない） */
 export type ConnectorRef =
   | { readonly name: string; readonly origin: 'shipped' }
   | { readonly name: string; readonly origin: 'added'; readonly digest: string }
+  | { readonly name: 'mcp'; readonly origin: 'mcp' }
+
+export const mcpRef: ConnectorRef = { name: 'mcp', origin: 'mcp' }
+
+/** 出す版は 1 つだけ。サーバーが別の版を選べば、使わない */
+export const mcpProtocol = '2025-11-25'
+
+/** 利用者が確かめた MCP サーバー。tools は、確かめたときの道具ごとの定義の sha256 */
+export type McpRoute = {
+  readonly url: HostPort & { readonly path: string }
+  readonly protocol: string
+  readonly tools: Readonly<Record<string, string>>
+}
 
 /** Connector が使う宛先の別名の、利用者が確かめた写し。basePath は '/' で始まり '/' で終わる */
 export type ConnectorTarget = HostPort & {
@@ -47,6 +60,7 @@ export type ConnectorRoute = {
 export type Routes = {
   readonly cli?: { readonly destinations: readonly HostPort[] }
   readonly connector?: ConnectorRoute
+  readonly mcp?: McpRoute
 }
 
 export type ConnectionState = (typeof connectionStates)[number]

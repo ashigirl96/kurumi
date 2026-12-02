@@ -137,6 +137,13 @@ export const makeCall = (o: {
   readonly spec: CallSpec
   /** 送信から応答を読み切るまで。承認を待つ時間は数えない */
   readonly timeoutMs?: number
+  /** Connector の Route の入口の代わりに使う入口（MCP） */
+  readonly entry?: {
+    readonly route: 'mcp'
+    readonly parse: (raw: unknown) => (connection: Connection) => JudgedRequest | Refusal
+    /** 検査を通った要求と、その応答。呼び出しごとの状態を覚える */
+    readonly observe: (judged: JudgedRequest, reply: Reply) => void
+  }
 }): Call => {
   const id = randomUUID()
   const running = new Set<Fiber.Fiber<Reply>>()
@@ -146,14 +153,20 @@ export const makeCall = (o: {
 
   const timeoutMs = o.timeoutMs ?? 60_000
   const onWaiting = o.spec.onWaiting
-  const run = (raw: unknown): Effect.Effect<Reply> =>
-    o
+  const run = (raw: unknown): Effect.Effect<Reply> => {
+    let judged: JudgedRequest | undefined
+    const parse = (connection: Connection) => {
+      const parsed = (o.entry?.parse ?? parseConnector)(raw)(connection)
+      if (!('kind' in parsed)) judged = parsed
+      return parsed
+    }
+    return o
       .handle({
         turn: o.turn,
-        route: 'connector',
+        route: o.entry?.route ?? 'connector',
         connectionId: o.spec.connectionId,
         labels,
-        parse: parseConnector(raw),
+        parse,
         sendTimeoutMs: timeoutMs,
         ...(onWaiting && { waiting: Effect.sync(onWaiting) }),
       })
@@ -171,9 +184,11 @@ export const makeCall = (o: {
             Effect.catch(() =>
               Effect.sync((): Reply => ((counts.unknown += 1), { kind: 'unknown' })),
             ),
+            Effect.tap((reply) => Effect.sync(() => judged && o.entry?.observe(judged, reply))),
           ),
         ),
       )
+  }
 
   return {
     id,

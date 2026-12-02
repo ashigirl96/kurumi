@@ -224,6 +224,10 @@ export const gatewayRequests = sqliteTable(
     status: integer(),
     bodyBytes: integer('body_bytes'),
     bodySha256: text('body_sha256'),
+    // MCP の Route の、JSON-RPC の method と道具の名前（どちらも Host が検査した値）。toolChanged は、確かめた後に定義が変わっていたとき true。
+    rpcMethod: text('rpc_method'),
+    tool: text(),
+    toolChanged: integer('tool_changed', { mode: 'boolean' }),
     // Connector の Route の、確かめていない札。判断には使わない。
     labelConnector: text('label_connector'),
     labelAction: text('label_action'),
