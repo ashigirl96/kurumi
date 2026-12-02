@@ -3,7 +3,7 @@ export const connectionStates = ['usable', 'reconnect', 'stopped'] as const
 /** host は小文字。https だけ */
 export type HostPort = { readonly host: string; readonly port: number }
 
-/** 秘密の値の組。静的な 1 つの値は { value }、Slack の app は { appToken, botToken } */
+/** 秘密の値の組。静的な 1 つの値は { value }、Slack の app は { appToken, botToken }、OAuth の Connection は { value }（アクセストークン） */
 export type Credential = Readonly<Record<string, string>>
 
 export type Attachment =
@@ -45,4 +45,15 @@ export type Connection = {
   readonly destinations: readonly Destination[]
   readonly routes: Routes
   readonly verify: readonly VerifyStep[] | null
+  /** OAuth の Connection だけが持つ */
+  readonly oauth?: { readonly client: string; readonly scope: string }
+}
+
+/** 秘密を含まない。2 つの endpoint は、Credential の送り先として利用者が確かめたもの */
+export type OAuthClient = {
+  readonly name: string
+  readonly clientId: string
+  readonly authorizationEndpoint: string
+  readonly tokenEndpoint: string
+  readonly isPublic: boolean
 }

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 
 import type { Attachment, Connection, HostPort } from '@kurumi/connections/model'
+import { listOAuthClients } from '@kurumi/connections/oauth-store'
 import {
   ConnectionStore,
   addConnection,
@@ -86,7 +87,7 @@ const parseDestination = (raw: string): HostPort => {
 }
 
 /** 宛先は、コンマで区切って 1 つの option に並べる */
-const parseDestinations = (raw: string) => {
+export const parseDestinations = (raw: string) => {
   const parsed = raw.split(',').map(parseDestination)
   const seen = new Set<string>()
   for (const d of parsed) {
@@ -190,6 +191,8 @@ export const connectionHandlers = {
   'connection replace': async ({ args: [name = ''], ctx: { deps, home } }) => {
     const connection = await withStore(home, deps.places, 'create', findConnection({ name }))
     if (!connection) throw noSuchConnection(name)
+    if (connection.oauth)
+      throw new UserError(`connection ${name} uses OAuth; run: kurumi connection reconnect ${name}`)
     const fields = fieldsOf(connection)
     if (fields.length === 0) throw new UserError(`connection ${name} takes no credential`)
     const lines = await deps.readValues(fields.map((f) => `Credential ${f}`))
@@ -279,5 +282,12 @@ const discard = async (home: KurumiHome, deps: CliDeps) => {
   if (!existsSync(connectionsDbPath(home.path))) return
   for (const c of await withStore(home, deps.places, 'open', listConnections))
     if (c.state === 'reconnect')
-      deps.out(`enter the value again: kurumi connection replace ${c.name}`)
+      deps.out(
+        c.oauth
+          ? `consent again: kurumi connection reconnect ${c.name}`
+          : `enter the value again: kurumi connection replace ${c.name}`,
+      )
+  for (const c of await withStore(home, deps.places, 'open', listOAuthClients))
+    if (!c.isPublic)
+      deps.out(`enter the client secret again: kurumi oauth-client replace ${c.name}`)
 }
