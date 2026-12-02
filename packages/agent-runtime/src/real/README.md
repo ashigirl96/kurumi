@@ -58,6 +58,8 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | 見送り | Agent の設定の `CLAUDE.md` に従い、DM の締めの言葉に `skip_reply` が呼ばれる。送信は最初の答えの `final` 1 つだけで、受信は `answered` と `skipped` になる。モデルの判断に頼るので、流すたびに通るとは限らない | `skip_reply` の `alwaysLoad`（道具の `_meta`）、`result` の `user_message_uuids` |
 | 硬化フラグ | 動いているコンテナを `docker inspect` で見て、フラグが付いている。そのうえで 1 つのターンが完走する | `dockerRunArgs` のフラグ一式 |
 | 仕込まれた設定 | 作業場所と `CLAUDE_CONFIG_DIR` に置いたフックと MCP の設定が動かない。同じファイルは `settingSources` を開けると動く（対照） | `settingSources: []`、`strictMcpConfig` |
+| 配布物の Skill | `config/skills/` に参照ファイルごと置いた Skill が、次のターンから `Skill` ツールで読まれ、参照ファイルの中身で答えられる。`KURUMI_PUBLIC_SKILL_DIR` に公開されている Skill のディレクトリを渡すと、それも置いて読まれることを確かめる | `agent@inline` の plugin の `skills/` |
+| 配布物のフックと MCP の設定 | `hooks/hooks.json` のフックが動く（Agent の権限の中で、`/agent-config` には書けない）。フックが `allow` と答えても、Tool Gate の `deny` は覆らない。`.mcp.json` のサーバーは起動せず、`mcp_servers` は `kurumi` だけ | plugin の `hooks/hooks.json` の読み込み、`strictMcpConfig` |
 | Agent の設定の置き場所 | 読み取り専用の置き場所の `CLAUDE.md`（合言葉を答える）、スキル、サブエージェント（`init` の `skills`・`agents` に `agent:<名前>`）が読まれる。`CLAUDE.md` の書き換えとスキルの追加が、同じ Session の次のターンから効く | `additionalDirectories` と `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`、`plugins`（local） |
 | 設定の置き場所に書く | コンテナの中から `/agent-config` に書くと `Read-only file system` で失敗し、ホストのファイルが変わらない | `:ro` のマウント |
 | 書ける場所の設定 | 作業場所、HOME、`cfg` に置いた `CLAUDE.md`、スキル、サブエージェントが読まれない（合言葉も名前も出ない） | `settingSources: []` |

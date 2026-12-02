@@ -136,6 +136,14 @@ kurumi agent set prod --agent work \
   | プラグインの宣言 | `.claude-plugin/plugin.json` | `instance create` が `name` を `agent` にして置く。名前空間を決めるので書き換えない |
 
   コンテナには `/agent-config` に読み取り専用でマウントするので、エージェントは書き換えられない。`CLAUDE.md` とスキルの変更は次のターンから効き、サブエージェントの説明の書き換えは圧縮か次の Session から効く。作業場所、HOME、Session ごとの `cfg` に置いた `CLAUDE.md`、スキル、フック、設定は読まない。Claude Code の Auto Memory は止めてある。
+- 配布されている Skill（出どころは問わない）は、利用者が `config/skills/` に、ディレクトリごと（`SKILL.md` と、それが参照する `references/` などの隣のファイル）コピーして入れる。次のターンから `agent:<名前>` として使える。Agent は `/agent-config` に書けないので、自分では入れられない。Skill は権限を持たず、Skill に従って出した要求も、ほかの要求と同じ Rule で判断される。取得した Skill は信頼できないデータなので、入れる前に中身を読む。
+- 配布物（Claude Code の plugin の形）に付いている設定の扱いは、次のとおりである。`config/` の下に置いたものだけが対象で、`config/` を丸ごと配布物で置き換えると `.claude-plugin/plugin.json` が消えるので、置き換えずに必要なディレクトリだけ足す。
+
+  | 配布物の設定 | 扱い | 理由 |
+  | --- | --- | --- |
+  | `hooks/hooks.json` のフック | 読む | コンテナの中で、Agent と同じ権限（書けるのは作業場所・HOME・`cfg` と `/tmp` だけで、`/agent-config` は読み取り専用）で動く。Tool Gate の拒否を `allow` と答えても覆せない |
+  | `.mcp.json` の MCP サーバー | 読まない（`strictMcpConfig`） | リモートの MCP サーバーは Connection の Route として Connector Sandbox で動かし、Agent の CLI には任せない |
+
 - Agent の Memory（記憶）は、作業場所の `memory/` にエージェントが書く Markdown で、`memory/MEMORY.md` がその目次である。目次と記憶の書き方の案内は、新しい Session の始まりと圧縮の後に、8000 バイトを上限として文脈に入る。resume では入らないので、目次の変更は次の圧縮か次の Session から効く。Host は記憶のファイルを読まない。
 - Host が動かすのは、Slack の app を割り当てた Agent だけである。app の無い Agent は設定が足りなくても起動を止めない。
 - `--model` は省ける。省くと Claude Code の既定のモデルを使う。app を割り当てた Agent に git の名前とメールアドレス、モデルと GitHub の割り当て、設定の置き場所が無いとき、app を割り当てた Agent が 1 つも無いとき、Slack の利用者が無いとき、Host は終了コード 11 で止まる。
