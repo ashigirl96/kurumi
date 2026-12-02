@@ -6,11 +6,11 @@
 
 **Agent（エージェント）**:
 指示と権限をひと組にした、依頼を処理する主体で、情報と権限を共有し隔離する単位。
-1 つの Instance に属し、自分の作業場所、記憶、使ってよい資格情報の割り当てを持つ。
+1 つの Instance に属し、自分の作業場所、記憶、使ってよい Connection を決める Assignment、Egress Policy を持つ。
 _Avoid_: agent group、bot
 
 **Channel（チャンネル）**:
-1 つのエージェントに属する、チャットサービスとの接続 1 つ。Slack では 1 つの app に当たる。
+1 つのエージェントに属する、チャットサービスとの窓口 1 つ。Slack では 1 つの app に当たる。
 _Avoid_: adapter、platform
 
 **Conversation（会話）**:
@@ -98,7 +98,7 @@ _Avoid_: clear、new session、restart
 _Avoid_: seed、synthetic message
 
 **Approval Request（承認依頼）**:
-エージェントの操作を進めてよいか、ターンの途中で利用者に尋ねるもの。利用者の返事はこの依頼への答えであり、エージェントへの受信メッセージではない。
+エージェントの操作が外部サービスへ送る要求を、送ってよいか、ターンの途中で利用者に尋ねるもの。尋ねるのは Credential Gateway だけで、内容を見て答えられるのは利用者だけである。利用者の返事はこの依頼への答えであり、エージェントへの受信メッセージではない。
 _Avoid_: permission prompt、confirmation
 
 ## メッセージ
@@ -113,18 +113,70 @@ _Avoid_: messages_out、reply、output
 
 ## 境界
 
-**Credential Gateway（資格情報ゲートウェイ）**:
-エージェントの外への通信をすべて受け、許可した宛先にだけ、そのエージェントに割り当てた本物の資格情報を差し込んで通すもの。エージェントは本物の資格情報を持たず、ほかのエージェントの資格情報も使えない。
-_Avoid_: proxy、vault、OneCLI
+**Connection（接続）**:
+1 つの外部サービスとの繋がり。利用者が確かめた宛先を持ち、Credential が要るサービスでは、1 つのアカウントの Credential とその付け方も持つ。状態は、使える、再接続が要る、利用者が止めた、のいずれか。Kurumi Home ごとに保管し、同じ Kurumi Home のどの Instance からも使える。
+_Avoid_: integration、account、link
 
 **Credential（資格情報）**:
-Kurumi が外のサービスに自分を証明するための 1 つ以上の値と、その名前と種類のひと組。種類は、モデルのトークン、GitHub のトークン、Slack の app（app-level のトークンと bot のトークンの組）のいずれか。Kurumi Home ごとの 1 つの台帳で管理し、同じ Kurumi Home のどの Instance からも使える。
+Connection か OAuth Client が持つ、外部サービスに自分を証明するための秘密の値。
 _Avoid_: secret、token、key
+
+**OAuth Client（OAuth クライアント）**:
+提供元に登録した、Kurumi がその提供元に名乗る身元。複数の Connection が共有でき、Credential を持たない形もある。
+_Avoid_: OAuth app、integration
+
+**Route（経路）**:
+要求が Connection に届く入口の種類。Connector、MCP サーバー、CLI のいずれか。宛先は Route ごとに利用者が確かめ、Rule は Route を区別しない。
+_Avoid_: path、channel、entry
+
+**Connector（コネクタ）**:
+Connection を使って外部サービスを操作する Action を提供するコード。同梱のもの、外から足したもの、利用者が作ったものがあり、どれも Connector Sandbox の中でだけ動く。Claude Code の plugin とは別のものである。
+_Avoid_: plugin、integration、adapter
+
+**Action（アクション）**:
+エージェントが名前と入力で呼ぶ 1 つの操作。Connector が提供するものと、MCP サーバーの道具が当たる。判断の根拠は、呼んだ Action の名前ではなく、実際に送る要求の中身である。MCP では道具の名前が要求に含まれるので、判断に使う。
+_Avoid_: tool、function、operation
+
+**Assignment（割り当て）**:
+1 つの Agent が 1 つの Connection を使ってよいと利用者が決めたもの。その Agent からの要求を判断する Rule と Default Decision を持つ。
+_Avoid_: grant、permission、binding
+
+**Rule（規則）**:
+Assignment の中で、要求の形に Decision を結び付けるもの。要求の形は、宛先、method、path と、MCP では道具の名前で表す。
+_Avoid_: policy、ACL、allowlist
+
+**Decision（判断）**:
+1 つの要求に対する、許可、承認、拒否のいずれか。複数の Rule が当たったら、拒否、承認、許可の順に厳しいものを採る。
+_Avoid_: verdict、permission
+
+**Default Decision（既定の判断）**:
+どの Rule にも当たらない要求への Decision。Assignment ごとに利用者が決める。
+_Avoid_: fallback、default policy
+
+**Egress Policy（外向き通信の方針）**:
+Connection を使わない外への通信を、Agent ごとに絞るか開けるかを利用者が決めたもの。絞ると、モデルの API、CLI の Route で使える Connection の宛先、利用者が足したホストにだけ出られる。
+_Avoid_: firewall、network mode
+
+**Credential Gateway（資格情報ゲートウェイ）**:
+エージェントと Connector の外への通信をすべて受けるもの。Connection への要求は、Assignment に従って判断し、要れば Approval Request を出し、Credential を付けて送り、記録する。それ以外の通信は、Egress Policy に従って通すか断る。エージェントは Credential を持たず、ほかの Agent の Connection も使えない。
+_Avoid_: proxy、vault、OneCLI
+
+**Tool Gate（ツールの関所）**:
+エージェントがツールを使う前に、禁止か許可かを決める所。外部サービスへの要求の承認は扱わない。
+_Avoid_: permission system、hook
+
+**Agent Sandbox（エージェントの実行環境）**:
+Agent の CLI と、モデルが書いたコードが動く、Turn ごとの隔離された環境。Credential を持たず、外への通信はすべて Credential Gateway を通る。
+_Avoid_: container、agent container
+
+**Connector Sandbox（コネクタの実行環境）**:
+Connector と MCP のクライアントが動く、ネットワークも Credential も持たない隔離された環境。外への要求は、すべて Credential Gateway が判断して送る。
+_Avoid_: runner、plugin container
 
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-1 つの台帳と、そこに属する Instance 群を持つ置き場所。本番の Release か 1 つの worktree の、どちらか 1 つのコードの系統だけが扱う。
+Connection と OAuth Client の保管と、そこに属する Instance 群を持つ置き場所。本番の Release か 1 つの worktree の、どちらか 1 つのコードの系統だけが扱う。
 _Avoid_: data dir、environment、profile
 
 **Release（リリース）**:
@@ -132,5 +184,5 @@ main の 1 つの commit から作った、書き換えないコード・依存�
 _Avoid_: deploy、build、version、app worktree
 
 **Instance（インスタンス）**:
-1 つの Kurumi Home に属し、自分の置き場所を持ち、1 つの Kurumi のホストとして動くもの。本番も開発も同じ扱いで、別々の Instance なら同時にいくつも動かせる。同じ Instance は同時に 1 つしか動かない。チャンネルとの接続と会話の記録を持ち、その中で Agent が依頼を処理する。
+1 つの Kurumi Home に属し、自分の置き場所を持ち、1 つの Kurumi のホストとして動くもの。本番も開発も同じ扱いで、別々の Instance なら同時にいくつも動かせる。同じ Instance は同時に 1 つしか動かない。Channel と会話の記録を持ち、その中で Agent が依頼を処理する。
 _Avoid_: environment、home、deployment
