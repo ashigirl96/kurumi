@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 
 import type { Connection, Credential, HostPort } from '@kurumi/connections/model'
 import { ConnectionUnavailable } from '@kurumi/connections/store'
-import type { Decision, Verdict } from '@kurumi/instance/judge'
+import { type Decision, type RuleRow, type Verdict, decide } from '@kurumi/instance/judge'
 import { Effect } from 'effect'
 
 import { type GatewayPorts, PortFailure, type RequestEntry, type RequestResult } from './request.ts'
@@ -63,11 +63,17 @@ export const fakeUpstream = (respond: Respond = echo) => {
   }
 }
 
+/** id は並びの順（1 から）。host の既定は null、ほかの列は `RuleRow` と同じ */
+export type MemoryRule = Pick<RuleRow, 'decision' | 'method' | 'path'> & {
+  readonly host?: string | null
+}
+
 export type MemoryAssignment = {
   readonly agent: string
   readonly connectionId: string
   readonly defaultDecision?: Decision
   readonly cli?: readonly HostPort[]
+  readonly rules?: readonly MemoryRule[]
 }
 
 export type MemorySeed = {
@@ -104,7 +110,7 @@ const fieldsOf = (to: HostPort, connection: Connection) => {
     : [...attach.format.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!)
 }
 
-/** `judge` は Default Decision だけを見る。Rule の当たり方は #110 で本物の `decide` を使う */
+/** `judge` は本物の `decide` を呼ぶので、Rule の当たり方は本物と同じ */
 export const memoryPorts = (seed: MemorySeed = {}): MemoryPorts => {
   const state: MemoryPorts['state'] = {
     connections: new Map((seed.connections ?? []).map((c) => [c.id, c])),
@@ -142,12 +148,25 @@ export const memoryPorts = (seed: MemorySeed = {}): MemoryPorts => {
                 a.agent === agent && a.cli?.some((c) => c.host === to.host && c.port === to.port),
             )?.connectionId,
         ),
-      judge: (agent, connectionId) =>
+      judge: (agent, connectionId, shape) =>
         Effect.sync((): Verdict => {
           const a = assignmentOf(agent, connectionId)
-          return a
-            ? { kind: 'decided', decision: a.defaultDecision ?? 'allow', rule: undefined }
-            : { kind: 'unassigned' }
+          if (!a) return { kind: 'unassigned' }
+          const rules = (a.rules ?? []).map((r, i): RuleRow => ({
+            id: i + 1,
+            agent,
+            connectionId,
+            host: r.host ?? null,
+            method: r.method,
+            path: r.path,
+            decision: r.decision,
+            source: 'cli',
+            createdAt: new Date(0),
+          }))
+          return {
+            kind: 'decided',
+            ...decide({ defaultDecision: a.defaultDecision ?? 'allow', rules }, shape),
+          }
         }),
       egress: (agent, to) => Effect.sync(() => state.egress(agent, to)),
     },

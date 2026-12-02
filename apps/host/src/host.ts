@@ -50,7 +50,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       Effect.mapError((e) => failure('credential', e)),
     )
     return yield* Effect.gen(function* () {
-      const ports = yield* gatewayPorts(log)
+      const ports = yield* gatewayPorts
       // 別のプロセスに置くと、ホストが死んだ後も古いトークンを通す。
       const gateway = yield* startCredentialGateway({
         port: 0,

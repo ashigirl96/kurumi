@@ -12,7 +12,8 @@ import { pipeline, Readable } from 'node:stream'
 import { Data, Effect, type Scope } from 'effect'
 
 import { type Ca, mitmHosts } from './ca.ts'
-import { handle } from './pipeline.ts'
+import { methodOverride, normalizeTarget } from './normalize.ts'
+import { handle, queryNames } from './pipeline.ts'
 import type {
   GatewayPorts,
   JudgedRequest,
@@ -30,17 +31,8 @@ export type { UpstreamOverrides }
 
 export type MitmHost = (typeof mitmHosts)[number]
 
-/** Turn に結び付かない出来事と、まだ古い仕組みで差し込む 3 つの宛先。判断した要求は `ports.records` へ行く */
+/** Turn に結び付かない出来事だけ。判断した要求は `ports.records` へ行く */
 export type GatewayLog =
-  | {
-      kind: 'mitm'
-      turnId: number
-      host: string
-      port: number
-      method?: string
-      path?: string
-      status?: number
-    }
   | { kind: 'deny'; status: 407 | 502 | 400; host?: string; port?: number }
   | { kind: 'revoke'; turnId: number; sockets: number }
 
@@ -178,19 +170,20 @@ const resolveDest = async (o: UpstreamOverrides, to: HostPort): Promise<HostPort
 const refusalBody = (r: Refusal) =>
   JSON.stringify({ kurumi: { refused: r.kind, message: r.message } })
 
-const parseCli = (req: IncomingMessage) => (): JudgedRequest | Refusal => {
-  const target = req.url ?? '/'
-  if (!target.startsWith('/'))
-    return { kind: 'malformed', message: 'request-target は / で始まる path だけを受け付ける。' }
-  const q = target.indexOf('?')
+const parseCli = (to: HostPort, req: IncomingMessage) => (): JudgedRequest | Refusal => {
+  const target = normalizeTarget(req.url ?? '')
+  if ('kind' in target) return target
+  const override = methodOverride(req.headers)
+  if (override) return override
   const headers = new Headers()
   for (let i = 0; i < req.rawHeaders.length; i += 2)
     headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!)
   for (const h of cliDropped) headers.delete(h)
   return {
+    destination: to,
     method: req.method ?? 'GET',
-    path: q < 0 ? target : target.slice(0, q),
-    query: q < 0 ? '' : target.slice(q),
+    path: target.path,
+    query: target.query,
     headers,
     body: req,
   }
@@ -365,8 +358,8 @@ const open = async (o: GatewayOptions) => {
           turn: { token: turn.token, turnId: turn.id, agent: turn.agent },
           route,
           connectionId,
-          destination: to,
-          parse: parseCli(req),
+          at: to,
+          parse: parseCli(to, req),
         }),
         { signal: abort.signal },
       )
@@ -388,8 +381,10 @@ const open = async (o: GatewayOptions) => {
     turn: Turn,
     host: MitmHost,
   ) => {
-    if (!(req.url ?? '/').startsWith('/')) {
-      o.log({ kind: 'deny', status: 400, host })
+    const to = { host, port: 443 }
+    const target = req.url ?? '/'
+    if (!target.startsWith('/')) {
+      await refuseRecord(entryFor(turn, 'cli', to, { method: req.method ?? 'GET' }), 'malformed')
       res.writeHead(400, { connection: 'close' }).end()
       return
     }
@@ -399,36 +394,32 @@ const open = async (o: GatewayOptions) => {
     for (const h of dropped) headers.delete(h)
     const authorization = authorizationFor(host, turn.credentials)
     if (authorization) headers.set('authorization', authorization)
-    const abort = new AbortController()
-    turn.aborts.add(abort)
-    const target = req.url ?? '/'
     const q = target.indexOf('?')
     const path = q < 0 ? target : target.slice(0, q)
-    const entry: GatewayLog = {
-      kind: 'mitm',
-      turnId: turn.id,
-      host,
-      port: 443,
-      method: req.method,
-      path,
+    const query = q < 0 ? '' : target.slice(q)
+    const recordId = await openRecord(
+      entryFor(turn, 'cli', to, {
+        method: req.method ?? 'GET',
+        path,
+        queryNames: queryNames(query),
+      }),
+    )
+    if (recordId === undefined || turn.revoked) {
+      res.writeHead(502, { connection: 'close' }).end()
+      return
     }
+    const abort = new AbortController()
+    turn.aborts.add(abort)
     try {
       const upstream = await send(
-        {
-          destination: { host, port: 443 },
-          method: req.method ?? 'GET',
-          path,
-          query: q < 0 ? '' : target.slice(q),
-          headers,
-          body: req,
-        },
+        { destination: to, method: req.method ?? 'GET', path, query, headers, body: req },
         abort.signal,
       )
-      o.log({ ...entry, status: upstream.status })
+      void closeRecord(recordId, { outcome: 'sent', status: upstream.status })
       respondTo(res, turn, abort, { kind: 'sent', response: upstream })
     } catch {
       turn.aborts.delete(abort)
-      o.log({ ...entry, status: 502 })
+      void closeRecord(recordId, { outcome: 'unknown' })
       if (res.headersSent) res.destroy()
       else res.writeHead(502).end('upstream error')
     }
@@ -646,7 +637,6 @@ const open = async (o: GatewayOptions) => {
         upstream.once('close', () => terminator.legs.delete(p))
       }
       if (recordId !== undefined) void closeRecord(recordId, { outcome: 'sent' })
-      else if (leg?.kind === 'legacy') o.log({ kind: 'mitm', turnId: turn.id, ...target })
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       if (head.length) upstream.write(head)
       client.pipe(upstream).pipe(client)

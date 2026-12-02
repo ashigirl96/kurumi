@@ -12,7 +12,7 @@ import { Effect, Exit, Scope } from 'effect'
 import { ensureCa } from './ca.ts'
 import { startCredentialGateway } from './gateway.ts'
 import type { RefusalKind } from './request.ts'
-import { fakeUpstream, memoryPorts } from './testing.ts'
+import { type MemoryRule, fakeUpstream, memoryPorts } from './testing.ts'
 
 const destination = { host: 'api.example.test', port: 443 }
 const secret = 'SECRET-VALUE-FOR-TESTS'
@@ -125,6 +125,17 @@ const get = (token: string, path = '/v1/x') =>
     `https://${destination.host}${path}?k=${queryValue}`,
   ])
 
+const assign = (defaultDecision: 'allow' | 'ask' | 'deny', rules: MemoryRule[]) =>
+  ports.state.assignments.splice(0, 1, {
+    agent: 'a',
+    connectionId: 'c1',
+    defaultDecision,
+    cli: [destination],
+    rules,
+  })
+const ask = async (path: string, extra: string[] = []) =>
+  curl(await register(), [...extra, `https://${destination.host}${path}`])
+
 describe('CLI の Route', () => {
   test('割り当てた Connection の宛先には、付け方どおりに値が付き、同じ名前のヘッダーは上流に届かない', async () => {
     const r = await get(await register())
@@ -206,6 +217,143 @@ describe('CLI の Route', () => {
       expect(ports.seen).toHaveLength(1)
       expect(ports.seen[0]?.result).toEqual({ outcome: 'refused', refusal: kind })
     })
+
+  describe('Rule と Decision', () => {
+    test('許可の Rule が当たる要求は通り、当たらない要求は Default Decision（承認）で、理由付きで断る', async () => {
+      assign('ask', [{ decision: 'allow', method: 'GET', path: '/repos/*/*/issues/**' }])
+      expect((await ask('/repos/o/r/issues/1')).status).toBe(200)
+      expect(ports.seen[0]?.entry).toMatchObject({
+        decision: 'allow',
+        rule: '1: allow GET /repos/*/*/issues/**',
+      })
+      const r = await ask('/repos/o/r/pulls/1')
+      expect(r.status).toBe(403)
+      expect(r.headers['x-kurumi-refusal']).toBe('approval-required')
+      expect(JSON.parse(r.body).kurumi.message).toContain('kurumi rule add')
+      expect(ports.seen[1]?.entry).toMatchObject({ decision: 'ask', rule: 'default' })
+      expect(upstream.requests.map((q) => q.path)).toEqual(['/repos/o/r/issues/1'])
+    })
+
+    test('1 つの指定で許可にした Assignment は、Rule に当たらない要求も通る', async () => {
+      assign('allow', [])
+      expect((await ask('/anything')).status).toBe(200)
+    })
+
+    test('許可と拒否の Rule が両方当たる要求は断る', async () => {
+      assign('allow', [
+        { decision: 'allow', method: '*', path: '/v1/**' },
+        { decision: 'deny', method: 'GET', path: '/v1/x' },
+      ])
+      const r = await ask('/v1/x')
+      expect(r.headers['x-kurumi-refusal']).toBe('denied')
+      expect(ports.seen[0]?.entry.rule).toBe('2: deny GET /v1/x')
+      expect(upstream.requests).toHaveLength(0)
+    })
+
+    test('1 区切りの任意は区切りの単位で当たり、末尾の残り全部は 0 個以上に当たる', async () => {
+      assign('deny', [{ decision: 'allow', method: 'GET', path: '/a/*/c/**' }])
+      expect((await ask('/a/b/c')).status).toBe(200)
+      expect((await ask('/a/b/c/d/e')).status).toBe(200)
+      expect((await ask('/a/b/b/c')).status).toBe(403)
+      expect((await ask('/a/c')).status).toBe(403)
+      expect(upstream.requests).toHaveLength(2)
+    })
+
+    test('% の書き方を変えても拒否の Rule は抜けられず、送る path は 1 byte も変わらない', async () => {
+      assign('allow', [{ decision: 'deny', method: 'GET', path: '/v1/secret' }])
+      expect((await ask('/v1/%73ecret')).headers['x-kurumi-refusal']).toBe('denied')
+      assign('deny', [{ decision: 'allow', method: 'GET', path: '/v1/file' }])
+      expect((await ask('/v1/f%69le')).status).toBe(200)
+      expect(upstream.requests[0]?.path).toBe('/v1/f%69le')
+    })
+
+    test('Rule を書き換えると、開いた接続の次の要求から効く', async () => {
+      assign('deny', [])
+      expect((await ask('/p')).status).toBe(403)
+      assign('deny', [{ decision: 'allow', method: 'GET', path: '/p' }])
+      expect((await ask('/p')).status).toBe(200)
+    })
+  })
+
+  describe('Rule の path は、上流が同じ資源として扱う書き方でも抜けられない', () => {
+    test('拒否の Rule は末尾の /・大文字小文字・; 以降の違いで抜けられず、許可の Rule は末尾の /・大文字小文字の違いでは当たらない', async () => {
+      for (const path of ['/repos/a/b/', '/Repos/a/b', '/repos/a/b;x']) {
+        assign('allow', [{ decision: 'deny', method: 'GET', path: '/repos/*/*' }])
+        expect((await ask(path)).headers['x-kurumi-refusal']).toBe('denied')
+      }
+      for (const path of ['/repos/a/b/', '/Repos/a/b']) {
+        assign('deny', [{ decision: 'allow', method: 'GET', path: '/repos/*/*' }])
+        expect((await ask(path)).headers['x-kurumi-refusal']).toBe('denied')
+      }
+      expect(upstream.requests).toHaveLength(0)
+    })
+  })
+
+  describe('意味が変わりうる要求は、外へ出ずに断る', () => {
+    const targets = [
+      '/a/../b',
+      '/a/./b',
+      '/a//b',
+      '/a%2fb',
+      '/a%2Fb',
+      '/a%5Cb',
+      '/a/%2e%2e/b',
+      '/a%00',
+      '/a/%zz',
+      '/a\\b',
+      '/a#x',
+    ]
+    for (const target of targets)
+      test(`request-target ${target}`, async () => {
+        const r = await curl(await register(), [
+          '--request-target',
+          target,
+          `https://${destination.host}/`,
+        ])
+        expect(r.status).toBe(403)
+        expect(r.headers['x-kurumi-refusal']).toBe('malformed')
+        expect(upstream.requests).toHaveLength(0)
+        expect(ports.seen[0]?.result).toEqual({ outcome: 'refused', refusal: 'malformed' })
+        expect(ports.seen[0]?.entry).toMatchObject({ host: destination.host, method: null })
+      })
+
+    for (const query of [
+      '_method=DELETE',
+      '.method=DELETE',
+      '%20_method=DELETE',
+      'a=1;_method=DELETE',
+    ])
+      test(`クエリ ${query} を持つ要求`, async () => {
+        const r = await curl(await register(), [
+          '-X',
+          'POST',
+          `https://${destination.host}/v1/x?${query}`,
+        ])
+        expect(r.headers['x-kurumi-refusal']).toBe('malformed')
+        expect(upstream.requests).toHaveLength(0)
+      })
+
+    for (const name of [
+      'X-HTTP-Method-Override',
+      'X-HTTP-Method',
+      'X-Method-Override',
+      'X-Original-URL',
+      'X-Rewrite-URL',
+      'X-Forwarded-Path',
+      'X-Forwarded-Prefix',
+    ])
+      test(`${name} を持つ要求`, async () => {
+        const r = await curl(await register(), [
+          '-X',
+          'POST',
+          '-H',
+          `${name}: DELETE`,
+          `https://${destination.host}/v1/x`,
+        ])
+        expect(r.headers['x-kurumi-refusal']).toBe('malformed')
+        expect(upstream.requests).toHaveLength(0)
+      })
+  })
 
   test('開いたままの TLS の接続の上でも、書き換えた状態が次の要求から効き、割り当てを外すと tunnel に落ちずに断る', async () => {
     const token = await register()

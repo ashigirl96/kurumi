@@ -1106,8 +1106,8 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
         }),
       )
       expect(
-        stack.gatewayLogs.some(
-          (l) => l.kind === 'mitm' && l.host === 'api.anthropic.com' && l.status === 200,
+        stack.ports.seen.some(
+          (r) => r.entry.host === 'api.anthropic.com' && r.result?.status === 200,
         ),
       ).toBe(true)
     },
