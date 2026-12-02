@@ -83,6 +83,30 @@ describe('decide', () => {
     )
   })
 
+  test('拒否と承認の Rule は、末尾の /・大文字小文字・; 以降の違いでは抜けられず、許可の Rule は厳しいまま', () => {
+    const variants = [
+      '/repos/a/b/',
+      '/Repos/A/B',
+      '/repos/a/b;x=1',
+      '/repos/a;v/b',
+      '/repos/%41/B/',
+    ]
+    for (const decision of ['deny', 'ask'] as const)
+      for (const path of variants)
+        expect(
+          against('allow', [rule(1, decision, { path: '/repos/*/*' })], { ...shape, path })
+            .decision,
+        ).toBe(decision)
+    for (const path of variants.filter((v) => !v.includes(';')))
+      expect(
+        against('ask', [rule(1, 'allow', { path: '/repos/*/*' })], { ...shape, path }).decision,
+      ).toBe('ask')
+    expect(
+      against('ask', [rule(1, 'allow', { path: '/repos/*/*' })], { ...shape, path: '/repos/a/b' })
+        .decision,
+    ).toBe('allow')
+  })
+
   test('% の違いで拒否の Rule を抜けられない', () =>
     expect(
       against('allow', [rule(1, 'deny', { path: '/x/secret' })], { ...shape, path: '/x/%73ecret' })

@@ -25,6 +25,8 @@ export type Verdict =
   | { readonly kind: 'unassigned' }
   | { readonly kind: 'decided'; readonly decision: Decision; readonly rule: RuleRow | undefined }
 
+const parts = (s: string) => (s === '/' ? [] : s.slice(1).split('/'))
+
 const decode = (segment: string) => {
   try {
     return decodeURIComponent(segment)
@@ -35,19 +37,26 @@ const decode = (segment: string) => {
 
 /**
  * 型は '/' で区切る。'*' は空でない 1 区切り、末尾の '**' は残り全部（0 個以上）。
- * 区切りは % を復号してから、大文字小文字を分けて比べる。送る path は変えないので、`%41` と `A` の違いで Rule を抜けられない。
+ * 区切りは % を復号してから比べる。送る path は変えないので、`%41` と `A` の違いで Rule を抜けられない。
+ * 'loose' は拒否と承認の Rule 用で、上流が同じ資源として扱いうる違い（大文字小文字、区切りの `;` 以降、末尾の `/`）を無視し、'*' は空の区切りにも当たる。迷えば当たる側に倒す。
  */
-const parts = (s: string) => (s === '/' ? [] : s.slice(1).split('/'))
-
-export const matchPath = (pattern: string, path: string): boolean => {
-  const want = parts(pattern)
+export const matchPath = (
+  pattern: string,
+  path: string,
+  mode: 'exact' | 'loose' = 'exact',
+): boolean => {
+  const loose = mode === 'loose'
+  const want = parts(pattern).map((w) => (loose ? w.toLowerCase() : w))
   const have = parts(path)
+  if (loose && have.at(-1) === '') have.pop()
   const rest = want.at(-1) === '**'
   const fixed = rest ? want.slice(0, -1) : want
   if (rest ? have.length < fixed.length : have.length !== fixed.length) return false
   return fixed.every((w, i) => {
-    const h = decode(have[i]!)
-    return h !== undefined && (w === '*' ? h !== '' : h === w)
+    const raw = loose ? have[i]!.split(';')[0]! : have[i]!
+    const h = decode(raw)
+    if (h === undefined) return loose
+    return w === '*' ? loose || h !== '' : (loose ? h.toLowerCase() : h) === w
   })
 }
 
@@ -67,7 +76,7 @@ export const decide = (
       (r) =>
         (r.method === '*' || r.method === shape.method) &&
         hostMatches(r, shape) &&
-        matchPath(r.path, shape.path),
+        matchPath(r.path, shape.path, r.decision === 'allow' ? 'exact' : 'loose'),
     )
     .toSorted((a, b) => severity[b.decision] - severity[a.decision] || a.id - b.id)[0]
   return hit

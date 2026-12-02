@@ -27,15 +27,33 @@ export const normalizeTarget = (
     if (s === '' && i < segments.length - 1) return malformed('path に空の区切り（//）は書けない。')
     if (s === '.' || s === '..') return malformed('path に . と .. の区切りは書けない。')
   }
+  const named = [...new URLSearchParams(query).keys()].find((k) =>
+    methodQueryNames.includes(k.toLowerCase()),
+  )
+  if (named !== undefined) return malformed(`method を上書きするクエリ ${named} は、通さない。`)
   return { path, query }
 }
 
-const overrides = ['x-http-method-override', 'x-http-method', 'x-method-override']
+// 上流が method や path を、判断した値とは別のものに読み替えうるヘッダー。
+const overrides = [
+  'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
+  'x-original-url',
+  'x-original-uri',
+  'x-rewrite-url',
+  'x-forwarded-path',
+  'x-forwarded-prefix',
+  'x-forwarded-uri',
+]
 
-/** method を上書きするヘッダー。これがあると、判断した method と上流が実行する method が食い違う */
+// クエリで method を読み替えるフレームワークの名前（Rails、Laravel など）。`method` は正当な引数に使われるので入れない。
+const methodQueryNames = ['_method', 'x-http-method-override']
+
+/** 判断した method・path と、上流が実行するものが食い違いうるヘッダー */
 export const methodOverride = (headers: IncomingHttpHeaders): Refusal | undefined => {
   const found = overrides.find((h) => headers[h] !== undefined)
   return found === undefined
     ? undefined
-    : malformed(`method を上書きするヘッダー ${found} は、通さない。`)
+    : malformed(`method や path を上書きするヘッダー ${found} は、通さない。`)
 }

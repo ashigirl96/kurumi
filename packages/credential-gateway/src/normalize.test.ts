@@ -14,6 +14,7 @@ describe('normalizeTarget', () => {
     ],
     ['/a/b.c/..d/.e', { path: '/a/b.c/..d/.e', query: '' }],
     ['/a?next=/b/../c', { path: '/a', query: '?next=/b/../c' }],
+    ['/a?method=GET&_methods=1', { path: '/a', query: '?method=GET&_methods=1' }],
   ]
   for (const [raw, expected] of passed)
     test(`通す: ${raw}`, () => expect(normalizeTarget(raw)).toEqual(expected))
@@ -47,6 +48,9 @@ describe('normalizeTarget', () => {
     '/a/%2e/b',
     '/a/%2E%2e/b',
     '/a/b%00',
+    '/a?_method=DELETE',
+    '/a?x=1&_METHOD=PUT',
+    '/a?X-HTTP-Method-Override=DELETE',
   ]
   for (const raw of refused)
     test(`断る: ${JSON.stringify(raw)}`, () =>
@@ -54,7 +58,17 @@ describe('normalizeTarget', () => {
 })
 
 describe('methodOverride', () => {
-  for (const name of ['x-http-method-override', 'x-http-method', 'x-method-override'])
+  for (const name of [
+    'x-http-method-override',
+    'x-http-method',
+    'x-method-override',
+    'x-original-url',
+    'x-original-uri',
+    'x-rewrite-url',
+    'x-forwarded-path',
+    'x-forwarded-prefix',
+    'x-forwarded-uri',
+  ])
     test(`${name} を断る`, () =>
       expect(methodOverride({ [name]: 'DELETE' })).toMatchObject({ kind: 'malformed' }))
   test('ほかのヘッダーは通す', () =>

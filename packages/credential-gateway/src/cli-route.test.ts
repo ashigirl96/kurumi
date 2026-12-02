@@ -275,6 +275,20 @@ describe('CLI の Route', () => {
     })
   })
 
+  describe('Rule の path は、上流が同じ資源として扱う書き方でも抜けられない', () => {
+    test('拒否の Rule は末尾の /・大文字小文字・; 以降の違いで抜けられず、許可の Rule は末尾の /・大文字小文字の違いでは当たらない', async () => {
+      for (const path of ['/repos/a/b/', '/Repos/a/b', '/repos/a/b;x']) {
+        assign('allow', [{ decision: 'deny', method: 'GET', path: '/repos/*/*' }])
+        expect((await ask(path)).headers['x-kurumi-refusal']).toBe('denied')
+      }
+      for (const path of ['/repos/a/b/', '/Repos/a/b']) {
+        assign('deny', [{ decision: 'allow', method: 'GET', path: '/repos/*/*' }])
+        expect((await ask(path)).headers['x-kurumi-refusal']).toBe('denied')
+      }
+      expect(upstream.requests).toHaveLength(0)
+    })
+  })
+
   describe('意味が変わりうる要求は、外へ出ずに断る', () => {
     const targets = [
       '/a/../b',
@@ -303,7 +317,25 @@ describe('CLI の Route', () => {
         expect(ports.seen[0]?.entry).toMatchObject({ host: destination.host, method: null })
       })
 
-    for (const name of ['X-HTTP-Method-Override', 'X-HTTP-Method', 'X-Method-Override'])
+    test('クエリの _method を持つ要求', async () => {
+      const r = await curl(await register(), [
+        '-X',
+        'POST',
+        `https://${destination.host}/v1/x?_method=DELETE`,
+      ])
+      expect(r.headers['x-kurumi-refusal']).toBe('malformed')
+      expect(upstream.requests).toHaveLength(0)
+    })
+
+    for (const name of [
+      'X-HTTP-Method-Override',
+      'X-HTTP-Method',
+      'X-Method-Override',
+      'X-Original-URL',
+      'X-Rewrite-URL',
+      'X-Forwarded-Path',
+      'X-Forwarded-Prefix',
+    ])
       test(`${name} を持つ要求`, async () => {
         const r = await curl(await register(), [
           '-X',
