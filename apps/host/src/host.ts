@@ -17,7 +17,7 @@ import { preview } from '@kurumi/credential-gateway/pipeline'
 import { listAssignments } from '@kurumi/instance/assignment'
 import { InstanceDb } from '@kurumi/instance/store'
 import { makeSlackApprovals } from '@kurumi/slack-channel/approval'
-import type { Token } from '@kurumi/slack-channel/deliver'
+import { type Token, callSlack } from '@kurumi/slack-channel/deliver'
 import { Duration, Effect, Layer, type Scope } from 'effect'
 
 import { storeLayer } from './connection-store.ts'
@@ -111,7 +111,32 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
           timeout: Duration.millis(options.approvalTimeoutMs),
         }),
       })
-      const ports = { ...basePorts, approvals: approvals.port }
+      // 広く許した Connection が、定義の変わった道具を呼ぶとき、利用者の DM に 1 度だけ知らせる（Host が動いている間）
+      const told = new Set<string>()
+      const ports = {
+        ...basePorts,
+        approvals: approvals.port,
+        notices: {
+          toolChanged: (n: {
+            agent: string
+            connection: { id: string; name: string }
+            tool: string
+          }) => {
+            const key = `${n.connection.id}\0${n.tool}`
+            const token = botToken(n.agent)
+            if (told.has(key) || token === undefined) return Effect.void
+            told.add(key)
+            return Effect.flatMap(token, (t) =>
+              callSlack(options.slackApiBase, 'chat.postMessage', t, {
+                channel: settings.slackUserId,
+                text: `Connection ${n.connection.name} の道具 ${n.tool} の定義が、確かめた後に変わっています。この Connection は広く許してあるので、止めずに通しました。確かめ直すまで、同じ知らせは出しません。\`kurumi connection route add ${n.connection.name} --mcp <URL>\` で確かめ直せます。`,
+                unfurl_links: false,
+                unfurl_media: false,
+              }),
+            ).pipe(Effect.catch(() => Effect.sync(() => void told.delete(key))))
+          },
+        },
+      }
       // 入口は Credential Gateway と一緒に起こすが、Connector Sandbox は Agent Sandbox と一緒に後から届く
       let connectorSandbox: ConnectorSandbox | undefined
       const connectors = makeConnectors(

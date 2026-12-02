@@ -69,9 +69,113 @@ export const fakeUpstream = (respond: Respond = echo) => {
   }
 }
 
+export type FakeTool = {
+  readonly name: string
+  readonly description?: string
+  readonly inputSchema?: unknown
+  readonly outputSchema?: unknown
+}
+
+const rpcJson = (id: unknown, result: unknown, headers: Record<string, string> = {}) =>
+  Response.json({ jsonrpc: '2.0', id, result }, { headers })
+const sseEvent = (m: unknown) => `data: ${JSON.stringify(m)}\n\n`
+
+type McpMessage = {
+  id?: unknown
+  method: string
+  params?: { cursor?: string; name?: string; arguments?: unknown }
+}
+
+/**
+ * 偽の MCP サーバー（Streamable HTTP、版 2025-11-25）の応答。`fakeUpstream` に渡す。
+ * `token` があれば `Authorization: Bearer <token>` だけを通す。道具の一覧は呼ぶたびに `tools()` から読むので、定義を途中で変えられる。
+ * `sse` なら、道具の応答に、サーバーからの問い合わせ（elicitation）と通知を載せた SSE を返す。
+ */
+export const mcpResponder = (o: {
+  readonly tools: () => readonly FakeTool[]
+  readonly call?: (name: string, args: unknown) => unknown
+  readonly token?: string
+  /** 認可サーバーの issuer。あれば、保護リソースのメタデータを返し、認証の無い要求への 401 がそれを指す */
+  readonly authorizationServer?: string
+  /** 試験が途中で書き換えられる */
+  sse?: boolean
+  pageSize?: number
+}): ((req: SeenRequest) => Response) => {
+  return (req) => {
+    if (
+      o.authorizationServer !== undefined &&
+      req.path.startsWith('/.well-known/oauth-protected-resource')
+    )
+      return Response.json({
+        resource: 'https://mcp.example.test/mcp',
+        authorization_servers: [o.authorizationServer],
+      })
+    if (o.token !== undefined && req.headers['authorization'] !== `Bearer ${o.token}`)
+      return new Response('{}', {
+        status: 401,
+        headers:
+          o.authorizationServer === undefined
+            ? {}
+            : {
+                'www-authenticate':
+                  'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource"',
+              },
+      })
+    if (req.method !== 'POST') return new Response('{}', { status: 405 })
+    const message: McpMessage = JSON.parse(req.body)
+    if (message.method === 'initialize')
+      return rpcJson(
+        message.id,
+        {
+          protocolVersion: '2025-11-25',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'fake', version: '1' },
+        },
+        { 'mcp-session-id': 'session-1' },
+      )
+    if (
+      req.headers['mcp-session-id'] !== 'session-1' ||
+      req.headers['mcp-protocol-version'] !== '2025-11-25'
+    )
+      return new Response('{}', { status: 400 })
+    if (message.method === 'notifications/initialized') return new Response(null, { status: 202 })
+    if (message.method === 'tools/list') {
+      const all = o.tools()
+      const size = o.pageSize ?? all.length
+      const from = Number(message.params?.cursor ?? 0)
+      const next = from + size
+      return rpcJson(message.id, {
+        tools: all.slice(from, next),
+        ...(next < all.length && { nextCursor: String(next) }),
+      })
+    }
+    if (message.method === 'tools/call') {
+      const result = {
+        content: [{ type: 'text', text: `called ${message.params?.name}` }],
+        structuredContent: o.call?.(message.params?.name ?? '', message.params?.arguments) ?? null,
+      }
+      if (!o.sse) return rpcJson(message.id, result)
+      return new Response(
+        sseEvent({
+          jsonrpc: '2.0',
+          id: 'srv-1',
+          method: 'elicitation/create',
+          params: { message: 'sure?' },
+        }) +
+          sseEvent({ jsonrpc: '2.0', method: 'notifications/progress', params: { progress: 1 } }) +
+          sseEvent({ jsonrpc: '2.0', id: message.id, result }),
+        { headers: { 'content-type': 'text/event-stream' } },
+      )
+    }
+    return Response.json({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'no' } })
+  }
+}
+
 /** id は並びの順（1 から）。host の既定は null、ほかの列は `RuleRow` と同じ */
 export type MemoryRule = Pick<RuleRow, 'decision' | 'method' | 'path'> & {
   readonly host?: string | null
+  readonly rpcMethod?: string
+  readonly tool?: string
 }
 
 export type MemoryAssignment = {
@@ -174,6 +278,8 @@ export const memoryPorts = (seed: MemorySeed = {}): MemoryPorts => {
             host: r.host ?? null,
             method: r.method,
             path: r.path,
+            rpcMethod: r.rpcMethod ?? null,
+            tool: r.tool ?? null,
             decision: r.decision,
             source: 'cli',
             createdAt: new Date(0),

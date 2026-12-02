@@ -37,6 +37,17 @@ describe('connectorRunArgs', () => {
     expect(args.join(' ')).not.toMatch(/TOKEN|CA|SSL/)
   })
 
+  test('starts the MCP client with the same isolation and no connector name', () => {
+    const mcp = connectorRunArgs(config, {
+      name: 'c3',
+      connector: { name: 'mcp', origin: 'mcp' },
+      mode: 'run',
+    })
+    expect(mcp.slice(-2)).toEqual(['bun', '/opt/connector/mcp.ts'])
+    expect(valueOf(mcp, '--network')).toBe('none')
+    expect(mcp).not.toContain('-v')
+  })
+
   test('puts the run under the label of the agent sandbox and the declaration under another', () => {
     expect(valueOf(args, '--label')).toBe(config.label)
     const declare = connectorRunArgs(config, { name: 'c2', connector: shipped, mode: 'declare' })

@@ -15,7 +15,9 @@
     "./oauth": "./src/oauth.ts",
     "./oauth-store": "./src/oauth-store.ts",
     "./declaration": "./src/declaration.ts",
-    "./connector-route": "./src/connector-route.ts"
+    "./connector-route": "./src/connector-route.ts",
+    "./mcp": "./src/mcp.ts",
+    "./mcp-store": "./src/mcp-store.ts"
   },
   "scripts": {
     "generate": "drizzle-kit generate"

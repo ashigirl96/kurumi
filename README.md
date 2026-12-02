@@ -58,3 +58,17 @@ ssh -L <port>:127.0.0.1:<port> <host>
 ```
 
 When the provider revokes the grant, the Connection becomes `reconnect`, requests stop at the Host, and the Agent tells you in the conversation to run `kurumi connection reconnect <name>`. Reconnecting keeps the name, Assignments, and Rules.
+
+## Remote MCP servers
+
+A remote MCP server is a Route of a Connection. The MCP client runs in a Connector Sandbox without a network or a credential; the Host reads each request as one JSON-RPC message, rebuilds it from the keys it knows, adds the headers and the token itself, and sends it. It refuses, without sending, a body that two parsers could read differently (duplicate or case-folded keys, a batch), a method it does not know, a body without a method (an answer to a server question), and a second request. Questions from the server are never answered. Only MCP version 2025-11-25 over POST is used.
+
+```sh
+kurumi connection connect mail --mcp https://mcp.example.com/mcp   # a server that accepts dynamic registration: you confirm only the authorization server
+kurumi connection connect mail --mcp https://mcp.example.com/mcp --client acme   # a client you registered yourself
+kurumi connection route add mail --mcp https://mcp.example.com/mcp   # for a Connection you made another way; run it again to confirm changed tool definitions
+kurumi rule add dev mail --decision allow --rpc tools/call --tool read_channel
+```
+
+The tool definitions you saw are pinned by their sha256. A tool whose definition changed afterwards goes to approval until you confirm it again, even if a Rule allows it; on a Connection you allowed broadly (Default Decision `allow`) it goes through, is recorded as changed, and you get one DM. `initialize` and `tools/list` pass unless a Rule or a Default Decision of `deny` stops them. The Agent finds the tools with `describe` as Actions (including the output definition) and calls them like any Action.
+

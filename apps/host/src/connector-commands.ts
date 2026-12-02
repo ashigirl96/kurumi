@@ -8,6 +8,7 @@ import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { withStore } from './connection-store.ts'
 import { connectorHostImage } from './image.ts'
+import { addMcpRoute } from './mcp-commands.ts'
 import { UserError } from './user-error.ts'
 
 export const connectorCommands = {
@@ -15,7 +16,9 @@ export const connectorCommands = {
     words: ['connection', 'route', 'add'],
     args: [{ name: 'connection', value: { kind: 'connection' } }],
     options: [
-      { name: 'connector', value: { kind: 'text' }, required: true },
+      { name: 'connector', value: { kind: 'text' } },
+      // リモートの MCP サーバー。--connector の代わりに使う
+      { name: 'mcp', value: { kind: 'text' } },
       { name: 'yes', value: 'flag' },
     ],
     access: 'write',
@@ -25,7 +28,12 @@ export const connectorCommands = {
 const connectorName = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 export const connectorHandlers = {
-  'connection route add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+  'connection route add': async ({ args: [name = ''], options, ctx }) => {
+    const { deps, home } = ctx
+    if ((options.connector === undefined) === (options.mcp === undefined))
+      throw new UserError('give --connector or --mcp, not both')
+    if (options.mcp !== undefined)
+      return addMcpRoute(name, options.mcp, options.yes === 'true', ctx)
     const connectorId = options.connector ?? ''
     if (!connectorName.test(connectorId))
       throw new UserError(`invalid connector name ${connectorId}`)

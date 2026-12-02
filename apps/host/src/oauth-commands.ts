@@ -26,6 +26,7 @@ import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { parseDestinations } from './connection-commands.ts'
 import { withStore } from './connection-store.ts'
+import { connectMcp } from './mcp-commands.ts'
 import { nameRule } from './names.ts'
 import { UserError } from './user-error.ts'
 
@@ -69,10 +70,13 @@ export const oauthCommands = {
     words: ['connection', 'connect'],
     args: [{ name: 'name', value: { kind: 'new' } }],
     options: [
-      { name: 'client', value: text, required: true },
-      { name: 'destination', value: text, required: true },
+      { name: 'client', value: text },
+      { name: 'destination', value: text },
+      // リモートの MCP サーバー。--client が無ければ、サーバーが受けるなら Host が動的に登録する
+      { name: 'mcp', value: text },
       { name: 'scope', value: text },
       { name: 'port', value: text },
+      { name: 'yes', value: 'flag' },
     ],
     access: 'write',
   },
@@ -259,8 +263,29 @@ export const oauthHandlers = {
     )
     deps.out(`removed ${name}`)
   },
-  'connection connect': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+  'connection connect': async ({ args: [name = ''], options, ctx }) => {
+    const { deps, home } = ctx
     if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
+    if (options.mcp !== undefined) {
+      if (options.destination !== undefined)
+        throw new UserError('--destination is not used with --mcp; the destination is the URL')
+      return connectMcp(
+        name,
+        options.mcp,
+        {
+          client: options.client,
+          scope: (options.scope ?? '').trim(),
+          port: parsePort(options.port),
+          yes: options.yes === 'true',
+          consent: (endpoints, app, scope, port) => consent(deps, endpoints, app, scope, port),
+          clientOf: (client) => clientOf(client, deps, home),
+        },
+        ctx,
+      )
+    }
+    if (options.client === undefined || options.destination === undefined)
+      throw new UserError('--client and --destination are required (or give --mcp)')
+    if (options.yes === 'true') throw new UserError('--yes goes with --mcp')
     const hosts = parseDestinations(options.destination ?? '')
     const port = parsePort(options.port)
     const scope = (options.scope ?? '').trim()
