@@ -14,10 +14,13 @@ import {
 import { usesOf } from '@kurumi/instance/assignment'
 import { Effect } from 'effect'
 
-import type { Handler } from './cli-types.ts'
+import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { assertKeyOutsideHome, discardCredentials, withStore } from './connection-store.ts'
+import type { KurumiHome } from './home.ts'
+import { tryHostLock } from './host-lock.ts'
 import { withInstanceDb } from './instances.ts'
+import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
 import { instanceDbPath, instanceNames, connectionsDbPath } from './paths.ts'
 import { UserError } from './user-error.ts'
@@ -248,11 +251,33 @@ export const connectionHandlers = {
     deps.out(`removed ${name}`)
   },
   'connection discard-credentials': async ({ ctx: { deps, home } }) => {
-    const count = discardCredentials(home, deps.places)
-    deps.out(`discarded ${count} credentials under a new key`)
-    if (!existsSync(connectionsDbPath(home.path))) return
-    for (const c of await withStore(home, deps.places, 'open', listConnections))
-      if (c.state === 'reconnect')
-        deps.out(`enter the value again: kurumi connection replace ${c.name}`)
+    // Host は起動時に読んだ鍵を持ち続けるので、動いている Host があるうちは鍵を替えない。確かめた後に Host が起動する隙間も、錠を持って塞ぐ。
+    const held: number[] = []
+    try {
+      if (lockSupported) {
+        const running: string[] = []
+        for (const instance of instanceNames(home.path)) {
+          const fd = tryHostLock(home.path, instance)
+          if (fd === undefined) running.push(instance)
+          else held.push(fd)
+        }
+        if (running.length > 0)
+          throw new UserError(
+            `instance ${running.join(', ')} is running and holds the current key; stop it, run this command again, then start it`,
+          )
+      }
+      await discard(home, deps)
+    } finally {
+      for (const fd of held) release(fd)
+    }
   },
 } satisfies Record<string, Handler>
+
+const discard = async (home: KurumiHome, deps: CliDeps) => {
+  const count = discardCredentials(home, deps.places)
+  deps.out(`discarded ${count} credentials under a new key`)
+  if (!existsSync(connectionsDbPath(home.path))) return
+  for (const c of await withStore(home, deps.places, 'open', listConnections))
+    if (c.state === 'reconnect')
+      deps.out(`enter the value again: kurumi connection replace ${c.name}`)
+}

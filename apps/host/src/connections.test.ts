@@ -26,6 +26,8 @@ import { createBackup, restoreStore } from './backup.ts'
 import { breakSchema, fakeWorktree, harness } from './cli-harness.ts'
 import { connectionNames, withStore } from './connection-store.ts'
 import { type KurumiHome, placesOf } from './home.ts'
+import { tryHostLock } from './host-lock.ts'
+import { lockSupported, release } from './lock.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))
@@ -637,6 +639,30 @@ describe('connection discard-credentials', () => {
     expect(await stateOf('internal')).toBe('reconnect')
     expect((await h.run(['connection', 'replace', 'internal'], ['v'])).code).toBe(0)
   })
+
+  test.skipIf(!lockSupported)(
+    'is refused while a host runs, names it, and changes neither the store nor the key',
+    async () => {
+      await instanceWithAgent()
+      await addConnection('internal')
+      const keyBefore = readFileSync(keyFile(), 'utf8')
+      const storeBefore = readFileSync(storeFile())
+      const fd = tryHostLock(h.home, 'dev')!
+      try {
+        const r = await h.run(['connection', 'discard-credentials', '--yes'])
+        expect(r.code).toBe(1)
+        expect(r.err).toContain('instance dev is running')
+        expect(readFileSync(keyFile(), 'utf8')).toBe(keyBefore)
+        expect(readFileSync(storeFile()).equals(storeBefore)).toBe(true)
+      } finally {
+        release(fd)
+      }
+      expect((await h.run(['connection', 'discard-credentials', '--yes'])).code).toBe(0)
+      const free = tryHostLock(h.home, 'dev')
+      expect(free).toBeDefined()
+      release(free!)
+    },
+  )
 
   test('with no store it does nothing, and a key file inside the Kurumi Home is refused', async () => {
     const none = await h.run(['connection', 'discard-credentials', '--yes'])

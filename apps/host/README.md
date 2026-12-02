@@ -96,7 +96,7 @@ kurumi connection remove inbox
 - 保管と鍵を作るのは、状態を変える命令（`connection add` など）、`kurumi migrate`、`kurumi update`、`instance create` だけである。Host と読み取りの命令は作らない。
 - 保管があって鍵が無いか合わないとき、Host は終了コード 14 で起動を止め、状態を変える命令と読み取りの命令も止まる。新しい鍵は作らない。出る案内の抜け道は 2 つである。
   1. 鍵のファイルを元の場所に戻す。
-  2. `kurumi connection discard-credentials --yes` を流す。古い鍵なしで動き、新しい鍵を作り、保管の値を全部捨てる。値を持っていた Connection は `reconnect` になる。名前・宛先・Assignment・Rule は残るので、`kurumi connection replace <name>` で値だけを入れ直す。途中で落ちたら、もう一度流すと収束する。
+  2. `kurumi connection discard-credentials --yes` を流す。古い鍵なしで動き、新しい鍵を作り、保管の値を全部捨てる。値を持っていた Connection は `reconnect` になる。名前・宛先・Assignment・Rule は残るので、`kurumi connection replace <name>` で値だけを入れ直す。Host は起動時に読んだ鍵を持ち続けるので、動いている Instance が 1 つでもあれば（全部の Instance の `host.lock` が取れなければ）、その名前を出して断る。Host を止めてから流し、終わってから起こす。途中で落ちたら、もう一度流すと収束する。
 - 鍵の場所が Kurumi Home の内側になる設定（`KURUMI_USER_HOME` を Kurumi Home の中に向けた場合など）は、実体の path で比べて、Host も命令も止める。Kurumi Home だけの写しに鍵が付いてくるためである。
 - 保管が無いのに Host を起こすと、`kurumi migrate`（本番は `kurumi update`）を案内して終了コード 14 で止まる。
 
