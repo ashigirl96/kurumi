@@ -178,8 +178,10 @@ const resolveDest = async (o: UpstreamOverrides, to: HostPort): Promise<HostPort
 const refusalBody = (r: Refusal) =>
   JSON.stringify({ kurumi: { refused: r.kind, message: r.message } })
 
-const parseCli = (req: IncomingMessage) => (): JudgedRequest => {
+const parseCli = (req: IncomingMessage) => (): JudgedRequest | Refusal => {
   const target = req.url ?? '/'
+  if (!target.startsWith('/'))
+    return { kind: 'malformed', message: 'request-target は / で始まる path だけを受け付ける。' }
   const q = target.indexOf('?')
   const headers = new Headers()
   for (let i = 0; i < req.rawHeaders.length; i += 2)
@@ -386,6 +388,11 @@ const open = async (o: GatewayOptions) => {
     turn: Turn,
     host: MitmHost,
   ) => {
+    if (!(req.url ?? '/').startsWith('/')) {
+      o.log({ kind: 'deny', status: 400, host })
+      res.writeHead(400, { connection: 'close' }).end()
+      return
+    }
     const headers = new Headers()
     for (let i = 0; i < req.rawHeaders.length; i += 2)
       headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!)

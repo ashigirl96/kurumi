@@ -33,6 +33,12 @@ export type Send = (request: SendRequest, signal: AbortSignal) => Promise<Respon
 
 const noBody = new Set([204, 205, 304])
 
+export class InvalidTarget extends Error {
+  constructor() {
+    super('the request path must start with /')
+  }
+}
+
 export class AddressDenied extends Error {
   constructor() {
     super('destination address denied')
@@ -72,6 +78,8 @@ export const attach = (
 export const makeSend =
   (o: SendOptions): Send =>
   async (r, signal) => {
+    // 絶対形式の request-target は、上流が authority で振り分けると、確かめていない宛先に Credential が届く。
+    if (!r.path.startsWith('/')) throw new InvalidTarget()
     const { host, port } = r.destination
     const headers = Object.fromEntries(r.headers)
     const override = o.upstreams?.[`${host}:${port}`]

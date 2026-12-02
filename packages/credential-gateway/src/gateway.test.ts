@@ -211,6 +211,18 @@ describe('Credential Gateway', () => {
       await expectAuthorization(host, 't-unknown', null)
   })
 
+  test('絶対形式の request-target は、3 つの宛先でも上流に届かず 400 になる', async () => {
+    const hits = upstreamHits
+    for (const target of ['http://other.example.test/x', 'https://other.example.test:8443/x?y=1']) {
+      const r = await curl(
+        ['--request-target', target, '-w', '%{http_code}', 'https://api.github.com/'],
+        't-inject',
+      )
+      expect(r.stdout).toBe('400')
+    }
+    expect(upstreamHits).toBe(hits)
+  })
+
   test('宛先は CONNECT の宛先で決まり、Host ヘッダーでは変えられない', async () => {
     const r = await curl(['-H', 'Host: github.com', 'https://api.anthropic.com/h'], 't-inject')
     expect(JSON.parse(r.stdout)).toMatchObject({

@@ -295,6 +295,16 @@ describe('CLI の Route', () => {
     expect(ports.seen.at(-1)?.result).toMatchObject({ outcome: 'unknown' })
   })
 
+  test('絶対形式の request-target は、確かめていない宛先に Credential が届かないよう、上流に届かず断る', async () => {
+    const token = await register()
+    for (const target of ['http://other.example.test/x', 'https://other.example.test:8443/x?y=1']) {
+      const r = await curl(token, ['--request-target', target, `https://${destination.host}/`])
+      expect(r.status).toBe(403)
+      expect(r.headers['x-kurumi-refusal']).toBe('malformed')
+    }
+    expect(upstream.requests).toHaveLength(0)
+  })
+
   test('記録の口が失敗したら、送らずに断る', async () => {
     ports.state.failRecords = true
     const r = await get(await register())

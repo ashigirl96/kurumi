@@ -16,7 +16,7 @@ import {
   type Submission,
   refusalOfState,
 } from './request.ts'
-import { AddressDenied, type Send, attach } from './send.ts'
+import { AddressDenied, InvalidTarget, type Send, attach } from './send.ts'
 
 const refusal = (kind: RefusalKind, message: string): Refusal => ({ kind, message })
 
@@ -228,13 +228,18 @@ export const handle =
               Effect.as<Outcome>({ kind: 'sent', response }),
             ),
           onFailure: (e) =>
-            e instanceof AddressDenied
-              ? settle(
-                  refusal('address', `${destination.host} の宛先は、内部の番地を指すので断った。`),
-                )
-              : close(id, { outcome: 'unknown', ...counted.summary() }).pipe(
-                  Effect.as<Outcome>({ kind: 'unknown' }),
-                ),
+            e instanceof InvalidTarget
+              ? settle(refusal('malformed', 'request-target は / で始まる path だけを受け付ける。'))
+              : e instanceof AddressDenied
+                ? settle(
+                    refusal(
+                      'address',
+                      `${destination.host} の宛先は、内部の番地を指すので断った。`,
+                    ),
+                  )
+                : close(id, { outcome: 'unknown', ...counted.summary() }).pipe(
+                    Effect.as<Outcome>({ kind: 'unknown' }),
+                  ),
         }),
       )
     })
