@@ -2,6 +2,7 @@ import { assignmentCommands } from './assignment-commands.ts'
 import type { CommandSpec, Option } from './command-spec.ts'
 import { connectionCommands } from './connection-commands.ts'
 import type { CredentialKind } from './credentials/ledger.ts'
+import { egressCommands } from './egress-commands.ts'
 
 export type { CommandSpec } from './command-spec.ts'
 
@@ -22,6 +23,7 @@ const conversationOptions = [
 export const commands = {
   ...connectionCommands,
   ...assignmentCommands,
+  ...egressCommands,
   'credential add': {
     words: ['credential', 'add'],
     args: [{ name: 'name', value: { kind: 'new' } }],

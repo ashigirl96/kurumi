@@ -877,3 +877,73 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
       for (const forbidden of [secret, queryValue]) expect(text).not.toContain(forbidden)
   })
 })
+
+// 名前を引けない宛先なので、方針を通ったものは `address` で、通らなかったものは `egress` で断られる。
+const kinds = (texts: (string | undefined)[]) =>
+  texts.map((t) => /"refused":"(\w+)"/.exec(t ?? '')?.[1] ?? t)
+const turns = () => {
+  let n = 0
+  return async () => {
+    n++
+    h.slack.send(dm(`e${n}`, 'D1', `${n}.1`))
+    await until(`reply ${n}`, () => h.slack.posts.length === n)
+    return h.slack.posts[n - 1]?.text
+  }
+}
+
+describe.skipIf(!lockSupported)('host with an Egress Policy', () => {
+  test('a restricted Agent reaches only its CLI route and added hosts, and a change takes effect from the next request', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const blocked = 'http://blocked.example.test/x'
+    const upstream = fakeUpstream()
+    const host = serveHost('dev', 'reply', {
+      steps: [
+        [{ kind: 'http', url: blocked, say: true }],
+        [{ kind: 'http', url: blocked, say: true }],
+        [{ kind: 'http', url: blocked, say: true }],
+        [{ kind: 'http', url: blocked, say: true }],
+        [{ kind: 'http', url: 'https://api.example.test/v1/x', say: true }],
+      ],
+      upstreams: { 'api.example.test:443': upstream.origin },
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+    const next = turns()
+    const run = (...args: string[]) => h.run(args).then((r) => expect(r.code).toBe(0))
+
+    const replies = [await next()]
+    await run('egress', 'allow', 'dev', '--host', 'blocked.example.test')
+    replies.push(await next())
+    await run('egress', 'disallow', 'dev', '--host', 'blocked.example.test')
+    replies.push(await next())
+    await run('egress', 'set', 'dev', '--policy', 'open')
+    replies.push(await next())
+    expect(kinds(replies)).toEqual(['egress', 'address', 'egress', 'address'])
+
+    await run('egress', 'set', 'dev', '--policy', 'restricted')
+    const add = ['connection', 'add', 'api', '--destination', 'api.example.test']
+    expect((await h.run([...add, '--header', 'x-key'], ['made-up-value'])).code).toBe(0)
+    await run('assignment', 'add', 'dev', 'api', '--cli')
+    replies.push(await next())
+    expect(replies[4]).toStartWith('200 ')
+    expect(upstream.requests).toHaveLength(1)
+    host.kill()
+    upstream.stop()
+  })
+
+  test('an open Agent still cannot reach the host, a LAN or an internal address', async () => {
+    await setupBase()
+    await createInstance('dev')
+    const targets = ['127.0.0.1:9', '169.254.169.254', '[::1]:9']
+    const host = serveHost('dev', 'reply', {
+      steps: targets.map((t) => [{ kind: 'http', url: `http://${t}/x`, say: true }]),
+    })
+    await until('connected', () => h.slack.openConnections() === 1)
+    expect((await h.run(['egress', 'set', 'dev', '--policy', 'open'])).code).toBe(0)
+    const next = turns()
+    const replies: (string | undefined)[] = []
+    for (const _ of targets) replies.push(await next())
+    expect(kinds(replies)).toEqual(targets.map(() => 'address'))
+    host.kill()
+  })
+})

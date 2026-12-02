@@ -8,7 +8,7 @@ import {
   type GatewayLog,
   startCredentialGateway,
 } from '@kurumi/credential-gateway/gateway'
-import { memoryPorts } from '@kurumi/credential-gateway/testing'
+import { type MemoryPorts, memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
 
 import { startRelay, stopRelay } from '../relay.ts'
@@ -24,6 +24,7 @@ export type RealStack = {
   readonly dockerConfig: DockerConfig
   readonly gateway: CredentialGateway
   readonly gatewayLogs: readonly GatewayLog[]
+  readonly ports: MemoryPorts
   readonly credentials: { readonly anthropic: string; readonly github: string }
   readonly stop: () => Promise<void>
 }
@@ -45,13 +46,14 @@ export const startRealStack = async (options: {
   const pkiDir = options.pkiDir ?? mkdtempSync(join(tmpdir(), 'kurumi-real-pki-'))
   const scope = Scope.makeUnsafe()
   const gatewayLogs: GatewayLog[] = []
+  const ports = memoryPorts()
   const ca = await Effect.runPromise(ensureCa(pkiDir))
   const gateway = await Effect.runPromise(
     startCredentialGateway({
       port: 0,
       ca,
       credentials: new Map([[realAgent, { model: anthropic, github }]]),
-      ports: memoryPorts(),
+      ports,
       log: (entry) => {
         gatewayLogs.push(entry)
         console.error(`[gateway] ${JSON.stringify(entry)}`)
@@ -77,6 +79,7 @@ export const startRealStack = async (options: {
       label: options.agentLabel,
     },
     gateway,
+    ports,
     gatewayLogs,
     credentials: { anthropic, github },
     stop: async () => {

@@ -122,7 +122,7 @@ kurumi agent set prod --agent work \
 	--slack-credential slack-work
 ```
 
-- `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent（エージェント）`kurumi` の置き場所を作り、DB にマイグレーションを当てる。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・設定の置き場所（`config/`）を写す。Slack の app の割り当て・Slack の利用者・Workspace（作業場所）・HOME・Session（セッション）は写さない。
+- `instance create` は、`~/.kurumi/instances/prod/` に DB・私設 CA の置き場所・ログの置き場所と、既定の Agent（エージェント）`kurumi` の置き場所を作り、DB にマイグレーションを当てる。`--from <instance>` を付けると、別の Instance の Agent の設定・割り当て・設定の置き場所（`config/`）を写す。Egress Policy は写さず、写した Agent は絞る。Slack の app の割り当て・Slack の利用者・Workspace（作業場所）・HOME・Session（セッション）は写さない。
 - `agent set` は、`--agent` を省くと既定の Agent の `kurumi` を変える。無い Agent の名前を渡すと、その Agent と、空の設定の置き場所を作る。
 - 1 つの Slack の app は、1 つの Agent にだけ割り当てられる。ほかの Agent が持つ app を割り当てようとすると拒む。
 - Slack の利用者の id（`instance set --slack-user`）は Instance に 1 つで、すべての Agent に共通である。どの会話で誰の発言に応答するかは、次の利用許可で決める。
@@ -197,6 +197,32 @@ kurumi style set prod --agent work --conversation <チャンネルの id> --styl
 - 許されない人（`user` の許可では利用者以外）の発言は、`timeline` 型と加わったスレッドでは、会話履歴に残すだけで Agent を起こさない。次に Agent を起こす発言と同じ入力で、`sender.allowed` を `false` にして渡す。走っているターンに、その発言だけを押し込むことはなく、利用許可を下げても `stop` でも取り消されない。DM では、利用者以外の発言を保存しない。
 - 残した発言の数に上限は無い。人の多い `timeline` 型の部屋では、次に Agent を起こす発言の入力が長くなる。
 - メンションの無い発言でも、送り手と会話の名前を Slack から引く。名前は Host が動く間だけ覚える。
+
+### Egress Policy（外向き通信の絞り込み）
+
+Connection を使わない外への通信（Agent が `curl` や `git` などで出す、Credential を付けない通信）を、Agent ごとの Egress Policy で絞る。値は次の 2 つである。
+
+| 値 | 出られる宛先 |
+| --- | --- |
+| `restricted`（絞る） | その Agent の CLI の Route に載せた Connection の宛先（モデルの API と GitHub を含む）と、利用者が足したホストだけ |
+| `open`（開ける） | どの公開ホストにも出られる。Connection を使わない外への通信を絞っていない |
+
+```sh
+kurumi egress set prod --agent work --policy open
+kurumi egress allow prod --agent work --host files.example.com
+kurumi egress disallow prod --agent work --host files.example.com
+kurumi instance show prod
+```
+
+- `--agent` を省くと既定の Agent の `kurumi` に効く。`egress allow` のホストは名前だけで、port は見ない（`files.example.com` は、どの port にも出られる）。
+- 新しい Agent は `restricted` で作る。この機能が入る前からある Agent は `open` のままで、`instance show` に `egress: open` と出る。`instance create --from` は Egress Policy と足したホストを写さず、写した Agent も `restricted` になる。
+- Host は通信のたびに DB を読むので、変更は Host を再起動せずに次の要求から効く。すでに開いている復号しない通信（tunnel）は、閉じるか Turn が終わるまで続く。
+- `open` でも、Host・LAN・内部の宛先（ループバック、リンクローカル、クラウドのメタデータ、Host が居る網）への通信は、いつも断る。
+- **保証の外**:
+  - 宛先の制限は、データの持ち出しを完全には防がない。許したホストへ秘密を送る、許した宛先のクエリや path に秘密を埋めることはできる。
+  - モデルの提供元の側で動く機能（Web の取得、MCP への接続）を経る道は、Host から見えず、この制限の外にある。
+  - Web 検索は絞らない。検索はモデルの API を通り、検索のクエリは提供元の検索に渡る。
+- 絞った Agent でも、Claude Code のモデルの呼び出しと Web 検索は動く。テレメトリーなど、モデルの API のほかに開く通信は断られるが、Turn は完走する。
 
 ## 5. 常駐させる
 

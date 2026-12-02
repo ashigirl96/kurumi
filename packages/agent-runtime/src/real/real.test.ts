@@ -66,6 +66,10 @@ const mention = (body: string, platformMessageId: string) =>
     platformMessageId,
   })
 
+const ToolResults = z.array(
+  z.looseObject({ type: z.string(), is_error: z.boolean().optional(), content: z.unknown() }),
+)
+
 const turnTimeout = 300_000
 const sandboxRepo = 'ashigirl96/kurumi-sandbox'
 let killHostEnv: Record<string, string | undefined> = {}
@@ -1128,6 +1132,49 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
         }),
       )
       expect(toolUseNames(h.lines)).toEqual(expect.arrayContaining(['WebSearch', 'WebFetch']))
+    },
+    turnTimeout,
+  )
+
+  test(
+    'Egress Policy を絞っても、ターンは完走し、Web 検索が動く',
+    async () => {
+      // 口の判断を差し替える。CLI の Route も足したホストも無い絞った Agent は、モデルの API の
+      // 枝（#112 までは古い枝が先に受ける）を除く全部の宛先を断られる。
+      const before = stack.ports.state.egress
+      stack.ports.state.egress = () => 'deny'
+      stack.ports.seen.length = 0
+      const h = harnessOf()
+      try {
+        await run(
+          h,
+          Effect.gen(function* () {
+            const { receive } = yield* Runtime
+            yield* receive(
+              inbound(
+                'Use the WebSearch tool to search for "Example Domain IANA", then reply with exactly the word SEARCHED and nothing else.',
+              ),
+            )
+            yield* until('the turn', turnState(0, 'completed'))
+            expect((yield* finals)[0]?.body).toContain('SEARCHED')
+          }),
+        )
+      } finally {
+        stack.ports.state.egress = before
+      }
+      expect(toolUseNames(h.lines)).toContain('WebSearch')
+      const results = h.lines
+        .filter((l) => l.type === 'user')
+        .flatMap((l) => ToolResults.safeParse(l.message?.content).data ?? [])
+        .filter((b) => b.type === 'tool_result')
+      expect(results.some((b) => b.is_error !== true)).toBe(true)
+      const refused = stack.ports.seen
+        .filter((s) => s.entry.route === 'egress' && s.result?.outcome === 'refused')
+        .map((s) => s.entry.host)
+      console.error(`[egress-check] refused hosts: ${JSON.stringify([...new Set(refused)])}`)
+      console.error(
+        `[egress-check] web search results: ${JSON.stringify(results.map((b) => ({ is_error: b.is_error ?? false, text: JSON.stringify(b.content).slice(0, 300) })))}`,
+      )
     },
     turnTimeout,
   )
