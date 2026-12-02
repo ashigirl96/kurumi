@@ -58,6 +58,25 @@ const readable = (contentType: string | null) =>
 
 const queryCount = (query: string) => new Set(new URLSearchParams(query).keys()).size
 
+const maxShown = 64
+
+/** Agent や Connector が決められる値。改行や空白の連なりを 1 つの空白にし、長さを切る */
+export const plain = (value: string, max = maxShown) =>
+  value
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+    .trim()
+    .slice(0, max)
+
+/** mrkdwn の文に埋める値。書式と参照を作る記号を除く */
+const inline = (value: string) =>
+  plain(value)
+    .replace(/[`*_~]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+
+const plainText = (text: string) => ({ type: 'plain_text', text, emoji: false })
+
 const kindOf = (request: PendingApproval['request']) =>
   (request.headers.get('content-type') ?? 'なし').split(';')[0]!.trim()
 
@@ -74,15 +93,12 @@ export const summaryBlocks = (p: PendingApproval, origin: TurnOrigin | undefined
     ? `${origin.kind === 'dm' ? 'DM' : `<#${origin.room}>`}${origin.threadRoot ? ' のスレッド' : ''}`
     : '会話なし'
   const who = origin?.requester ? `<@${origin.requester.id}>` : '不明'
-  const labels = p.labels
-    ? `\n*Connector の申告（確かめていない）* ${p.labels.connector} / ${p.labels.action}`
-    : ''
   return [
     {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `:lock: *承認依頼*\nAgent \`${p.turn.agent}\` が Connection \`${p.connection.name}\`（${p.connection.service}）へ要求を送ろうとしています。`,
+        text: `:lock: *承認依頼*\nAgent \`${inline(p.turn.agent)}\` が Connection \`${inline(p.connection.name)}\`（${inline(p.connection.service)}）へ要求を送ろうとしています。`,
       },
     },
     {
@@ -92,12 +108,35 @@ export const summaryBlocks = (p: PendingApproval, origin: TurnOrigin | undefined
         text: [
           `*経路* ${p.route}　*宛先* \`${request.destination.host}:${request.destination.port}\``,
           `*method* \`${request.method}\`　*path* \`${maskedPath(request.path)}\`　*クエリ* ${queryCount(request.query)} 個`,
-          `*ヘッダー（名前だけ）* ${headerNames(request)}`,
-          `*種類* ${kindOf(request)}　*大きさ* ${sizeOf(request)} bytes`,
-          `*会話* ${where}　*依頼した人* ${who}${labels}`,
+          `*大きさ* ${sizeOf(request)} bytes`,
+          `*会話* ${where}　*依頼した人* ${who}`,
         ].join('\n'),
       },
     },
+    // Agent が決められる値は、書式を持たない plain_text で出し、Host が確かめた欄に見せかけられないようにする
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: '*Agent が決めた値（確かめていない）*' },
+    },
+    {
+      type: 'section',
+      fields: [
+        plainText(`種類: ${plain(kindOf(request))}`),
+        plainText(`ヘッダー（名前だけ）: ${plain(headerNames(request), 128)}`),
+      ],
+    },
+    ...(p.labels
+      ? [
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: '*Connector の申告（確かめていない）*' },
+          },
+          {
+            type: 'section',
+            text: plainText(`${plain(p.labels.connector)} / ${plain(p.labels.action)}`),
+          },
+        ]
+      : []),
     {
       type: 'actions',
       elements: [
@@ -136,7 +175,7 @@ export const summaryBlocks = (p: PendingApproval, origin: TurnOrigin | undefined
 }
 
 const resultText = (p: PendingApproval, r: ApprovalResult) => {
-  const what = `\`${p.request.method}\` \`${p.request.destination.host}\`（Connection \`${p.connection.name}\`）`
+  const what = `\`${p.request.method}\` \`${p.request.destination.host}\`（Connection \`${inline(p.connection.name)}\`）`
   if (r.answer === 'approved') return `:white_check_mark: <@${r.by}> が今回だけ許しました。${what}`
   if (r.answer === 'denied') return `:no_entry: <@${r.by}> が断りました。${what}`
   return r.why === 'timeout'
@@ -144,15 +183,25 @@ const resultText = (p: PendingApproval, r: ApprovalResult) => {
     : `:stop_button: Turn が終わったので、断りました。${what}`
 }
 
-const chunks = (text: string) =>
-  Array.from({ length: Math.ceil(text.length / sectionChars) }, (_, i) =>
-    text.slice(i * sectionChars, (i + 1) * sectionChars),
-  )
+const escaped = (text: string) =>
+  text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    // ``` が入っていても、コードの囲みを閉じて、囲みの外に偽の文を作れないようにする
+    .replaceAll('```', '`​``')
 
-const code = (text: string) => ({
-  type: 'section',
-  text: { type: 'mrkdwn', text: `\`\`\`${text.replaceAll('```', '`​``')}\`\`\`` },
-})
+/** 逃がした後で分ける。Slack の 1 つの文は 3000 字まで */
+const codeBlocks = (text: string) => {
+  const safe = escaped(text)
+  return Array.from({ length: Math.max(1, Math.ceil(safe.length / sectionChars)) }, (_, i) => ({
+    type: 'section',
+    text: {
+      type: 'mrkdwn',
+      text: `\`\`\`${safe.slice(i * sectionChars, (i + 1) * sectionChars)}\`\`\``,
+    },
+  }))
+}
 
 /** `views.open` のモーダル。履歴に投稿されないので、path・クエリ・本文をそのまま見せる */
 export const detailView = (p: PendingApproval) => {
@@ -184,17 +233,15 @@ export const detailView = (p: PendingApproval) => {
           text: `*${request.method}* \`${request.destination.host}:${request.destination.port}\`\n*path と クエリ*`,
         },
       },
-      code(`${request.path}${request.query}`.slice(0, sectionChars)),
+      ...codeBlocks(`${request.path}${request.query}`),
       {
         type: 'section',
-        text: { type: 'mrkdwn', text: `*ヘッダー（名前だけ）* ${headerNames(request)}` },
+        text: { type: 'mrkdwn', text: '*ヘッダー（名前だけ。Agent が決めた値）*' },
       },
+      { type: 'section', text: plainText(plain(headerNames(request), 256)) },
       ...(shown === undefined || shown === ''
         ? []
-        : [
-            { type: 'section', text: { type: 'mrkdwn', text: '*本文*' } },
-            ...chunks(shown).map(code),
-          ]),
+        : [{ type: 'section', text: { type: 'mrkdwn', text: '*本文*' } }, ...codeBlocks(shown)]),
       {
         type: 'context',
         elements: [
@@ -253,7 +300,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
           .pipe(Effect.catch(() => Effect.succeed(undefined)))
         const posted = yield* call(token, 'chat.postMessage', {
           channel: options.userId,
-          text: `承認依頼: ${p.connection.name} への ${p.request.method}`,
+          text: `承認依頼: ${plain(p.connection.name)} への ${p.request.method}`,
           blocks: summaryBlocks(p, origin),
           unfurl_links: false,
           unfurl_media: false,
