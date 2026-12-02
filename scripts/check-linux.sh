@@ -15,7 +15,7 @@ EOF
 exec docker run --rm --init -v "$PWD:/src:ro" "$image" sh -c '
 set -eu
 mkdir /work
-tar -C /src --exclude=node_modules --exclude=.git -cf - . | tar -C /work -xf -
+tar -C /src --exclude=node_modules --exclude=.git --exclude=.claude/worktrees -cf - . | tar -C /work -xf -
 cd /work
 git init -q && git add -A
 bun install --frozen-lockfile
