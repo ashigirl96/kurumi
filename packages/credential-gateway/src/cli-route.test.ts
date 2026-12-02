@@ -320,7 +320,7 @@ describe('CLI の Route', () => {
     for (const query of [
       '_method=DELETE',
       '.method=DELETE',
-      '%20method=DELETE',
+      '%20_method=DELETE',
       'a=1;_method=DELETE',
     ])
       test(`クエリ ${query} を持つ要求`, async () => {

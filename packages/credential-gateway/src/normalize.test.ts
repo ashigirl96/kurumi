@@ -7,7 +7,10 @@ describe('normalizeTarget', () => {
     ['/', { path: '/', query: '' }],
     ['/a/b', { path: '/a/b', query: '' }],
     ['/a/b/', { path: '/a/b/', query: '' }],
-    ['/a?x=1&y=%zz', { path: '/a', query: '?x=1&y=%zz' }],
+    [
+      '/a?payment_method=card&x_method=1&methods=2',
+      { path: '/a', query: '?payment_method=card&x_method=1&methods=2' },
+    ],
     [
       '/repos/o/r/git/refs/heads/feat%2Bx',
       { path: '/repos/o/r/git/refs/heads/feat%2Bx', query: '' },
@@ -53,8 +56,6 @@ describe('normalizeTarget', () => {
     '/a?x=1&_METHOD=PUT',
     '/a?X-HTTP-Method-Override=DELETE',
     '/a?.method=DELETE',
-    '/a?%20method=DELETE',
-    '/a?+method=DELETE',
     '/a?[method=DELETE',
     '/a?%5Fmethod=DELETE',
     '/a?x_http.method-override=DELETE',
@@ -65,6 +66,11 @@ describe('normalizeTarget', () => {
     '/a?x=%00',
     '/a?x=a%0Ab',
     '/a?%zz=1',
+    '/a?%20_method=DELETE',
+    '/a?+_method=DELETE',
+    '/a?%20%20x-http-method-override=1',
+    '/a?x=%zz',
+    '/a?x=1&y=%E3%81',
     '/a?%5Fmethod%00x=DELETE',
   ]
   for (const raw of refused)

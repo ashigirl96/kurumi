@@ -60,15 +60,19 @@ const hasControl = (s: string) =>
   Array.prototype.some.call(s, (c: string) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)
 
 // PHP などは名前の `.`・空白・`[` を `_` に読み替え、`;` を区切りに読み、NUL で名前を切る上流がある。
-// 一覧を足し続けないよう、`&` と `;` で分け、名前の字を同じとみなし、復号できない名前と制御文字を断る。
+// 一覧を足し続けないよう、`&` と `;` で分け、頭の空白を捨てて名前の字を同じとみなし、復号できない名前と値と制御文字を断る。
 const queryProblem = (query: string): string | undefined => {
   for (const pair of query.slice(1).split(/[&;]/)) {
     const [rawName = '', ...rest] = pair.split('=')
     const name = decode(rawName)
     if (name === undefined) return 'クエリの名前の % を復号できない。'
-    const value = decode(rest.join('=')) ?? ''
+    const value = decode(rest.join('='))
+    if (value === undefined) return 'クエリの値の % を復号できない。'
     if (hasControl(name) || hasControl(value)) return 'クエリに制御文字は書けない。'
-    const folded = name.toLowerCase().replaceAll(/[.\s[-]/g, '_')
+    const folded = name
+      .trimStart()
+      .toLowerCase()
+      .replaceAll(/[.\s[-]/g, '_')
     if (methodQueryNames.some((n) => folded === n || folded.startsWith(`${n}_`)))
       return 'method を上書きするクエリは、通さない。'
   }
