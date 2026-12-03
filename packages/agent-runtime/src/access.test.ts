@@ -14,6 +14,7 @@ import {
   allInbound,
   allSessions,
   allTurns,
+  deliveredRows,
   disposeSandboxes,
   eventually,
   harness,
@@ -130,6 +131,7 @@ describe('利用許可と応答の規則', () => {
           )
         }
         yield* eventually('turns completed', turnsEnded(runs.length))
+        yield* deliveredRows(runs.length)
         const rooms = new Map((yield* allConversations).map((c) => [c.id, c.room]))
         expect((yield* allInbound).map((m) => rooms.get(m.conversationId)!).toSorted()).toEqual(
           stored.toSorted(),

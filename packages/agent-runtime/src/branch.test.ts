@@ -11,6 +11,7 @@ import {
   allInbound,
   allSessions,
   allTurns,
+  deliveredRows,
   disposeSandboxes,
   eventually,
   firstPrompt,
@@ -185,6 +186,7 @@ describe('エージェントが決める分岐', () => {
         yield* runtime.receive(inbound('長い作業をお願い'))
         yield* eventually('child turn', turnsEnded(2))
         yield* Effect.sleep('100 millis')
+        yield* deliveredRows(2)
         expect(yield* allSessions).toHaveLength(2)
         expect((yield* allConversations).filter((c) => c.parentId !== null)).toHaveLength(1)
         expect(yield* allTurns).toHaveLength(2)

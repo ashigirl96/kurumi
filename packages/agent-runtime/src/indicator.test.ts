@@ -17,6 +17,7 @@ import {
 } from './store.ts'
 import {
   allTurns,
+  deliveredRows,
   disposeSandboxes,
   eventually,
   harness,
@@ -265,6 +266,7 @@ describe('ターンの間の Working Indicator', () => {
         yield* runtime.receive(inbound('調べて', { platformMessageId: '4.1' }))
         yield* eventually('turn completed', turnsEnded(1))
         yield* cleared(fake)
+        yield* deliveredRows(1)
       }),
     )
     expect(fake.calls).toEqual([
