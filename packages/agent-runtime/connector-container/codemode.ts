@@ -153,6 +153,7 @@ const engine: Engine = {
       const r = await codemode.execute(`return await ${action}(${literal(input)})`, {
         context: { callId: io.call },
         timeoutMs: 0,
+        outputDir: io.outDir,
       })
       if (r.error) throw new Error(String(r.error).split('\n')[0])
       return r.result
