@@ -68,7 +68,7 @@ const open = async (io: Io) => {
     clientInfo: { name: 'kurumi', version: '1' },
   })
   if (!isObject(init) || init['protocolVersion'] !== protocolVersion)
-    throw new Error('the server does not speak the protocol version 2025-11-25')
+    throw new Error(`the server does not speak the protocol version ${protocolVersion}`)
   await post(io, { jsonrpc: '2.0', method: 'notifications/initialized' })
   const tools = async (): Promise<Record<string, unknown>[]> => {
     const all: Record<string, unknown>[] = []

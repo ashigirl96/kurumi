@@ -1,9 +1,14 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { mcpProtocol } from '@kurumi/connections/model'
 
 import {
   type ConnectorConfig,
   LineTooLong,
   boundedLines,
+  connectorContainerDir,
   connectorFetchArgs,
   connectorImageTag,
   connectorRunArgs,
@@ -99,6 +104,12 @@ describe('connectorFetchArgs', () => {
 
 test('the image tag comes from the files of the build context', () => {
   expect(connectorImageTag()).toMatch(/^kurumi-connector:[0-9a-f]{12}$/)
+})
+
+// コンテナの中は Host の package を読めないので、版を写しで持つ
+test('the MCP client in the image speaks the same protocol version as the Host', () => {
+  const client = readFileSync(join(connectorContainerDir, 'mcp.ts'), 'utf8')
+  expect(client).toContain(`const protocolVersion = '${mcpProtocol}'`)
 })
 
 const linesOf = async (chunks: readonly string[], max: number) => {
