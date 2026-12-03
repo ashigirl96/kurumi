@@ -8,11 +8,11 @@ import { agents, channels, slackUser } from './schema.ts'
 
 const relations = defineRelations(schema)
 
-export class InstanceDb extends Context.Service<
-  InstanceDb,
+export class SettingsDb extends Context.Service<
+  SettingsDb,
   Effect.Success<ReturnType<typeof Drizzle.makeWithDefaults<typeof relations>>>
->()('@kurumi/instance/InstanceDb') {
-  static readonly layer = Layer.effect(InstanceDb, Drizzle.makeWithDefaults({ relations }))
+>()('@kurumi/settings/SettingsDb') {
+  static readonly layer = Layer.effect(SettingsDb, Drizzle.makeWithDefaults({ relations }))
 }
 
 export type AgentSettings = Partial<
@@ -21,25 +21,25 @@ export type AgentSettings = Partial<
 
 export const ensureAgent = (name: string) =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     yield* db.insert(agents).values({ name }).onConflictDoNothing()
   })
 
 export const listAgents = Effect.gen(function* () {
-  const db = yield* InstanceDb
+  const db = yield* SettingsDb
   return yield* db.select().from(agents)
 })
 
 export const updateAgent = (name: string, settings: AgentSettings) =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     if (Object.keys(settings).length > 0)
       yield* db.update(agents).set(settings).where(eq(agents.name, name))
   })
 
 export const setChannel = (agent: string, connectionId: string) =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     yield* db
       .insert(channels)
       .values({ agent, connectionId })
@@ -47,13 +47,13 @@ export const setChannel = (agent: string, connectionId: string) =>
   })
 
 export const listChannels = Effect.gen(function* () {
-  const db = yield* InstanceDb
+  const db = yield* SettingsDb
   return yield* db.select().from(channels)
 })
 
 export const setSlackUser = (userId: string) =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     yield* db
       .insert(slackUser)
       .values({ id: 1, userId })
@@ -61,11 +61,10 @@ export const setSlackUser = (userId: string) =>
   })
 
 export const getSlackUser = Effect.gen(function* () {
-  const db = yield* InstanceDb
+  const db = yield* SettingsDb
   return (yield* db.select().from(slackUser))[0]?.userId
 })
 
 export type DbError = Effect.Error<ReturnType<typeof ensureAgent>> | SqlError.SqlError
 
-/** Instance の DB を使う操作の型。失敗は DB の失敗と、操作ごとの `E` */
-export type I<A, E = never> = Effect.Effect<A, E | DbError, InstanceDb>
+export type I<A, E = never> = Effect.Effect<A, E | DbError, SettingsDb>

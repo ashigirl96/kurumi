@@ -4,7 +4,7 @@ import { Data, Effect } from 'effect'
 
 import type { Decision } from './judge.ts'
 import { assignments, channels, cliRoutes, rules } from './schema.ts'
-import { type I, InstanceDb } from './store.ts'
+import { type I, SettingsDb } from './store.ts'
 
 export class CliRouteTaken extends Data.TaggedError('CliRouteTaken')<{
   readonly host: string
@@ -20,7 +20,7 @@ export const addAssignment = (input: {
   readonly cli: readonly HostPort[]
 }): I<void, CliRouteTaken> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     const { agent, connectionId, defaultDecision, cli } = input
     yield* db.transaction((tx) =>
       Effect.gen(function* () {
@@ -50,7 +50,7 @@ export const addAssignment = (input: {
 /** `only` が 'cli' なら CLI の Route だけを外す。Assignment を外すと、その Rule と CLI の Route も消える */
 export const removeAssignment = (agent: string, connectionId: string, only?: 'cli'): I<void> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     if (only === 'cli')
       yield* db
         .delete(cliRoutes)
@@ -70,7 +70,7 @@ export type AssignmentRow = {
 }
 
 export const listAssignments: I<readonly AssignmentRow[]> = Effect.gen(function* () {
-  const db = yield* InstanceDb
+  const db = yield* SettingsDb
   const rows = yield* db
     .select()
     .from(assignments)
@@ -93,7 +93,7 @@ export const listAssignments: I<readonly AssignmentRow[]> = Effect.gen(function*
 
 /** Assignment・CLI の Route・Rule の全部。Egress Policy は新しい Agent として絞るので含めない */
 export const exportAssignments = Effect.gen(function* () {
-  const db = yield* InstanceDb
+  const db = yield* SettingsDb
   return {
     assignments: yield* db.select().from(assignments),
     cliRoutes: yield* db.select().from(cliRoutes),
@@ -106,7 +106,7 @@ export type AssignmentCopy = Effect.Success<typeof exportAssignments>
 /** 先に `assignments` を入れ、それを指す表を後に入れる。Rule の id は付け直す */
 export const importAssignments = (copied: AssignmentCopy): I<void> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     yield* db.transaction((tx) =>
       Effect.gen(function* () {
         if (copied.assignments.length > 0) yield* tx.insert(assignments).values(copied.assignments)
@@ -120,7 +120,7 @@ export const importAssignments = (copied: AssignmentCopy): I<void> =>
 /** この Connection を使っている所。'agent kurumi' の形 */
 export const usesOf = (connectionId: string): I<readonly string[]> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     const rows = yield* db
       .select({ agent: assignments.agent })
       .from(assignments)
@@ -138,7 +138,7 @@ export const usesOf = (connectionId: string): I<readonly string[]> =>
 /** Connection の id。CLI の Route に載っていなければ undefined */
 export const cliRouteFor = (agent: string, to: HostPort): I<string | undefined> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     const [row] = yield* db
       .select({ id: cliRoutes.connectionId })
       .from(cliRoutes)

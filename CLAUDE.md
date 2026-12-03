@@ -26,12 +26,11 @@ CI の `test` のジョブは、root の `test-timings.json`（ファイルご�
 | --- | --- |
 | `packages/agent-runtime/container/Dockerfile` の SDK の版は root の `package.json` の catalog に揃える。イメージのタグは Dockerfile の hash から自動で決まり、手で書かない | `scripts/check-image-sdk.sh`（`bun run check`）。`agentImageTag()` がタグを Dockerfile から作る |
 | Codemode は Connector Sandbox のイメージ（`packages/agent-runtime/connector-container/`）の中だけに入れ、版は `package.json` の 1 か所で exact に固定する。Host の依存（`apps/*`・`packages/*` の `package.json` と root の `bun.lock`）と Agent のイメージには入れない | `scripts/check-image-sdk.sh`（`bun run check`）が、exact の版・Host の側に無いこと・Agent の Dockerfile に無いことを確かめる。イメージのタグは `connectorImageTag()` がコンテキストの全ファイルから作り、手で書かない |
-| コンテナの名札と中継の名前は、Kurumi Home の識別子と Instance の名前で分ける | `DockerConfig.label` が必須の型。既定の名札は無い。`apps/host/src/docker-names.ts` の `dockerNames` が Kurumi Home の識別子と Instance の名前から作り、`docker-names.test.ts` が Kurumi Home ごとに名前が分かれることを確かめる |
+| コンテナの名札・中継の名前・LaunchAgent の label は、Kurumi Home の識別子で分ける | `DockerConfig.label` が必須の型。既定の名札は無い。`apps/host/src/docker-names.ts` の `dockerNames` と `apps/host/src/launch-agent.ts` の `hostLabel` が Kurumi Home の識別子から作り、`docker-names.test.ts` が Kurumi Home ごとに名前が分かれることを確かめる |
 | 二重起動の防止は、置き場所の `host.lock` を `O_EXLOCK` で開いて、ホストのプロセスが生きている間 fd を閉じずに持つ。DB の排他には頼らない | `apps/host/src/lock.ts` の `tryLock` が macOS 以外では throw する。`lock.test.ts` が子プロセスで、二重起動・`kill -9` 直後・回収をかけ続けた間を確かめる |
 | PR を開く前と、CI だけが落ちたときに `bun run check:linux` を流す。macOS の `bun run check` では、Linux でだけ出る失敗が見えない | 判断。`scripts/check-linux.sh` が CI と同じ版の Bun のコンテナで `bun run check` を流す |
 | PR に commit を足したら、本文の Evidence、残した危険、積み方の説明を読み直す | 判断 |
 | root の `README.md` には構成の図（mermaid）だけを置く。使い方・手順・設定の説明は `apps/host/README.md` に書く | 判断 |
-| Kurumi Home と backup の中の Instance は `paths.ts` の `instanceNames` で数え、DB の場所は `instanceDbPath` で作る。`readdirSync` の結果をそのまま Instance とみなさない（`.DS_Store` が混じる） | `backup.test.ts` が `.DS_Store` のある backup から復元する |
 | 名前とホスト名の正規表現は `apps/host/src/names.ts` の `nameRule`・`hostRule` を読む。同じ規則を写して書かない | 判断。写しを見つけたら消して `names.ts` を読む |
 | 承認を待つ呼び出しの内側の時間切れ（Bash の上限など）は、`approvalTimeout` より長くする | `sandbox.test.ts` の `lets a Bash call outlive the approval it waits for` |
 | テストは、確かめる状態（DB の行など）が書かれるのを `until` で待ってから読む。偽の Slack の数や `Bun.sleep` を待っても、Host の書き込みは終わっていない | 判断 |

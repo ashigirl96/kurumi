@@ -21,8 +21,8 @@ Preconditions:
 - `up.sh` 直後の run。DM `D1` に Session が無い。
 
 - **返事を受ける。** 利用者が DM を送る。`bun $S "$RUN" dm "Reply with exactly the single word pong and nothing else."` の後に `bun $S "$RUN" wait pong`。`{"channel":"D1","ts":"1700000000.000100","text":"pong"}` とタブの後に待った秒数が出る。
-- **保存とターンを見る。** `sqlite3 -header "$RUN/home/instances/dev/kurumi.db" "select c.room,i.sender,i.from_user,c.kind,i.outcome,i.turn_id from inbound_messages i join conversations c on c.id=i.conversation_id; select id,state from turns; select kind,state,body from outbound_messages;"`。受信は `D1|U1|1|dm|answered|1`、ターン 1 は `completed`（直後は `closing`）、送信は `final|delivered|pong`。
-- **ゲートウェイを見る。** `sqlite3 "$RUN/home/instances/dev/kurumi.db" "select route,connection_name,host,method,path,outcome,status from gateway_requests where host = 'api.anthropic.com' and status = 200"`。`cli|verify-model|api.anthropic.com|POST|/v1/messages|sent|200` の行がある。
+- **保存とターンを見る。** `sqlite3 -header "$RUN/home/kurumi.db" "select c.room,i.sender,i.from_user,c.kind,i.outcome,i.turn_id from inbound_messages i join conversations c on c.id=i.conversation_id; select id,state from turns; select kind,state,body from outbound_messages;"`。受信は `D1|U1|1|dm|answered|1`、ターン 1 は `completed`（直後は `closing`）、送信は `final|delivered|pong`。
+- **ゲートウェイを見る。** `sqlite3 "$RUN/home/kurumi.db" "select route,connection_name,host,method,path,outcome,status from gateway_requests where host = 'api.anthropic.com' and status = 200"`。`cli|verify-model|api.anthropic.com|POST|/v1/messages|sent|200` の行がある。
 - **作業中の表示。** `bun $S "$RUN" statuses` が、`turns.indicator_anchor`（DM の発言の ts）に `{"channel":"D1","thread_ts":"<ts>","status":"processing"}` と `"status":"active"` をこの順に出す。
 - **続きを覚えている。** `N=$(bun $S "$RUN" posts | wc -l | tr -d ' ')`、`bun $S "$RUN" dm "What single word did you reply with last time? Answer with that word only."`、`bun $S "$RUN" wait pong --since $N`。`pong` が返り、`sessions` の `D1` は `active` の 1 行のまま。
 - **ほかの人の DM。** `N=...` で数を控え、`bun $S "$RUN" dm "Reply with exactly the word zebra" --user U2`、10 秒待って `bun $S "$RUN" posts --since $N` が空。`inbound_messages` に `U2` の行が無く、`select count(*) from turns where maintenance is null` も増えない。

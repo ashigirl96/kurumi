@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { SqliteClient } from '@effect/sql-sqlite-bun'
-import { addAssignment } from '@kurumi/instance/assignment'
-import { addEgressHost, egress, removeEgressHost, setEgress } from '@kurumi/instance/egress'
-import { instanceMigrations } from '@kurumi/instance/migrations'
-import { type I, InstanceDb, ensureAgent, listAgents } from '@kurumi/instance/store'
+import { addAssignment } from '@kurumi/settings/assignment'
+import { addEgressHost, egress, removeEgressHost, setEgress } from '@kurumi/settings/egress'
+import { settingsMigrations } from '@kurumi/settings/migrations'
+import { type I, SettingsDb, ensureAgent, listAgents } from '@kurumi/settings/store'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { migrate } from 'drizzle-orm/effect-sqlite-bun/migrator'
 import { Effect } from 'effect'
@@ -14,8 +14,8 @@ import { harness } from './cli-harness.ts'
 const run = <A, E>(body: I<A, E>) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      yield* migrate(yield* Drizzle.makeWithDefaults(), instanceMigrations)
-      return yield* body.pipe(Effect.provide(InstanceDb.layer))
+      yield* migrate(yield* Drizzle.makeWithDefaults(), settingsMigrations)
+      return yield* body.pipe(Effect.provide(SettingsDb.layer))
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ':memory:' }))),
   )
 
@@ -69,17 +69,17 @@ describe('egress の命令', () => {
   beforeEach(() => void (h = harness()))
   afterEach(() => h.cleanup())
 
-  test('instance show は Agent ごとの方針を出し、開けた Agent には絞っていないと添え、保証の外を書く', async () => {
-    await h.run(['instance', 'create', 'dev'])
-    await h.run(['agent', 'set', 'dev', '--agent', 'work'])
-    expect((await h.run(['instance', 'show', 'dev'])).out).not.toContain('egress: open')
-    const set = await h.run(['egress', 'set', 'dev', '--agent', 'work', '--policy', 'open'])
+  test('show は Agent ごとの方針を出し、開けた Agent には絞っていないと添え、保証の外を書く', async () => {
+    await h.run(['migrate'])
+    await h.run(['agent', 'set', '--agent', 'work'])
+    expect((await h.run(['show'])).out).not.toContain('egress: open')
+    const set = await h.run(['egress', 'set', '--agent', 'work', '--policy', 'open'])
     expect(set.code).toBe(0)
     expect(set.out).toContain('does not fully prevent exfiltration')
     expect(set.out).toContain('Web search is not restricted')
-    await h.run(['egress', 'allow', 'dev', '--host', 'Files.Example.test'])
+    await h.run(['egress', 'allow', '--host', 'Files.Example.test'])
 
-    const shown = (await h.run(['instance', 'show', 'dev'])).out
+    const shown = (await h.run(['show'])).out
     expect(shown).toContain(
       'egress: open (traffic that does not use a Connection is not restricted)',
     )
@@ -87,23 +87,10 @@ describe('egress の命令', () => {
     expect(shown).toContain('outside this guarantee')
 
     const host = ['--host', 'files.example.test']
-    expect((await h.run(['egress', 'disallow', 'dev', ...host])).code).toBe(0)
-    expect((await h.run(['egress', 'disallow', 'dev', ...host])).code).toBe(1)
-    expect((await h.run(['egress', 'allow', 'dev', '--host', 'a.test:443'])).code).toBe(1)
-    expect((await h.run(['egress', 'allow', 'dev', '--host', 'a..test'])).code).toBe(1)
-    expect(
-      (await h.run(['egress', 'allow', 'dev', '--agent', 'nope', '--host', 'a.test'])).code,
-    ).toBe(1)
-  })
-
-  test('instance create --from は Egress Policy を写さず、写した Agent も絞る', async () => {
-    await h.run(['instance', 'create', 'src'])
-    await h.run(['egress', 'set', 'src', '--policy', 'open'])
-    await h.run(['egress', 'allow', 'src', '--host', 'files.example.test'])
-    expect((await h.run(['instance', 'create', 'copy', '--from', 'src'])).code).toBe(0)
-    const shown = (await h.run(['instance', 'show', 'copy'])).out
-    expect(shown).toContain('  egress: restricted')
-    expect(shown).not.toContain('egress host')
-    expect((await h.run(['instance', 'show', 'src'])).out).toContain('  egress: open')
+    expect((await h.run(['egress', 'disallow', ...host])).code).toBe(0)
+    expect((await h.run(['egress', 'disallow', ...host])).code).toBe(1)
+    expect((await h.run(['egress', 'allow', '--host', 'a.test:443'])).code).toBe(1)
+    expect((await h.run(['egress', 'allow', '--host', 'a..test'])).code).toBe(1)
+    expect((await h.run(['egress', 'allow', '--agent', 'nope', '--host', 'a.test'])).code).toBe(1)
   })
 })

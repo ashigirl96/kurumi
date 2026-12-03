@@ -1,11 +1,11 @@
 import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { createBackup, restoreDatabases } from './backup.ts'
-import { instanceDbPath } from './paths.ts'
+import { createBackup, restoreDatabase } from './backup.ts'
+import { dbPath } from './paths.ts'
 
 const writeDb = (path: string, value: string) => {
   mkdirSync(dirname(path), { recursive: true })
@@ -23,14 +23,32 @@ const readDb = (path: string) => {
   return row?.v
 }
 
-test('restoreDatabases skips files that Finder leaves next to the instance directories', () => {
+test('restoreDatabase puts the backed-up DB back, ignoring files Finder leaves in the backup', () => {
   const home = mkdtempSync(join(tmpdir(), 'kurumi-backup-'))
-  writeDb(instanceDbPath(home, 'dev'), 'before')
-  const backup = createBackup(home, { now: 0, previous: undefined, commit: 'a'.repeat(40) })
-  writeFileSync(join(backup, 'instances', '.DS_Store'), '')
-  writeDb(instanceDbPath(home, 'dev'), 'after')
+  writeDb(dbPath(home), 'before')
+  const backup = createBackup(home, dbPath(home), {
+    now: 0,
+    previous: undefined,
+    commit: 'a'.repeat(40),
+  })
+  writeFileSync(join(backup, '.DS_Store'), '')
+  writeDb(dbPath(home), 'after')
 
-  restoreDatabases(home, backup)
+  restoreDatabase(home, backup)
 
-  expect(readDb(instanceDbPath(home, 'dev'))).toBe('before')
+  expect(readDb(dbPath(home))).toBe('before')
+})
+
+test('restoreDatabase removes a DB created after a backup that had none', () => {
+  const home = mkdtempSync(join(tmpdir(), 'kurumi-backup-'))
+  const backup = createBackup(home, dbPath(home), {
+    now: 0,
+    previous: undefined,
+    commit: 'a'.repeat(40),
+  })
+  writeDb(dbPath(home), 'after')
+
+  restoreDatabase(home, backup)
+
+  expect(existsSync(dbPath(home))).toBe(false)
 })

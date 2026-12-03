@@ -1,8 +1,8 @@
 import { Database } from 'bun:sqlite'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 
-import { connectionsDbPath, instanceDbPath, instanceNames } from './paths.ts'
+import { connectionsDbPath, dbPath } from './paths.ts'
 
 const vacuumInto = (source: string, target: string) => {
   const db = new Database(source)
@@ -23,6 +23,7 @@ const stampOf = (ms: number) =>
 
 export const createBackup = (
   home: string,
+  sourceDb: string,
   { now, previous, commit }: { now: number; previous: string | undefined; commit: string },
 ) => {
   const base = join(backupsOf(home), `${stampOf(now)}-${previous ?? 'none'}-to-${commit}`)
@@ -33,12 +34,7 @@ export const createBackup = (
     // 保管の封は鍵がなければ開けない。鍵は Kurumi Home の外にあり、backup には入れない。
     if (existsSync(connectionsDbPath(home)))
       vacuumInto(connectionsDbPath(home), connectionsDbPath(dir))
-    for (const name of instanceNames(home)) {
-      const source = instanceDbPath(home, name)
-      if (!existsSync(source)) continue
-      mkdirSync(dirname(instanceDbPath(dir, name)), { recursive: true })
-      vacuumInto(source, instanceDbPath(dir, name))
-    }
+    if (existsSync(sourceDb)) vacuumInto(sourceDb, dbPath(dir))
   } catch (e) {
     rmSync(dir, { recursive: true, force: true })
     throw e
@@ -54,12 +50,11 @@ export const restoreStore = (home: string, backup: string) => {
   else rmSync(target, { force: true })
 }
 
-export const restoreDatabases = (home: string, backup: string) => {
-  for (const name of instanceNames(backup)) {
-    const target = instanceDbPath(home, name)
-    for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
-    copyFileSync(instanceDbPath(backup, name), target)
-  }
+export const restoreDatabase = (home: string, backup: string) => {
+  const target = dbPath(home)
+  for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
+  if (existsSync(dbPath(backup))) copyFileSync(dbPath(backup), target)
+  else rmSync(target, { force: true })
 }
 
 const targetOf = (name: string) => /-to-([0-9a-f]{40})(-\d+)?$/.exec(name)?.[1]

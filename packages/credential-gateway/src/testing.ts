@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 
 import type { Connection, Credential, HostPort } from '@kurumi/connections/model'
 import { ConnectionUnavailable } from '@kurumi/connections/store'
-import { type Decision, type RuleRow, type Judgment, decide } from '@kurumi/instance/judge'
+import { type Decision, type RuleRow, type Judgment, decide } from '@kurumi/settings/judge'
 import { Effect } from 'effect'
 
 import {

@@ -13,12 +13,16 @@ export const closeHarness = () => {
 
 const fixture = join(import.meta.dir, 'fixtures/start-host.ts')
 
-export const register = async (slackApp: string, identity: { teamId: string; botId: string }) => {
+export const register = async (
+  slackApp: string,
+  identity: { teamId: string; botId: string },
+  run: typeof h.run = h.run,
+) => {
   h.slack.identity.teamId = identity.teamId
   h.slack.identity.botId = identity.botId
   expect(
     (
-      await h.run(
+      await run(
         ['connection', 'add', slackApp, '--from', 'slack-app', '--yes'],
         [tokens.app, tokens.bot],
       )
@@ -31,14 +35,10 @@ export const addConnections = async (run: typeof h.run = h.run) => {
   await run(['connection', 'add', 'gh', '--from', 'github', '--yes'], [tokens.github])
 }
 
-export const assignConnections = async (
-  instance: string,
-  agent: string,
-  run: typeof h.run = h.run,
-) => {
+const assignConnections = async (agent: string, run: typeof h.run = h.run) => {
   for (const name of ['claude', 'gh'])
     expect(
-      (await run(['assignment', 'add', instance, name, '--agent', agent, '--cli', '--allow'])).code,
+      (await run(['assignment', 'add', name, '--agent', agent, '--cli', '--allow'])).code,
     ).toBe(0)
 }
 
@@ -48,16 +48,16 @@ export const setupBase = async () => {
   await register('app-b', { teamId: 'T1', botId: 'B2' })
 }
 
-export const createInstance = async (name: string, app = 'app-a') => {
-  await h.run(['instance', 'create', name])
-  await configureInstance(name, app)
+export const createHome = async (app = 'app-a') => {
+  if (h.origin.kind === 'release') await h.createDb()
+  else await h.run(['migrate'])
+  await configureHome(app)
 }
 
-export const configureAgent = async (instance: string, agent: string, app?: string) => {
-  const result = await h.run([
+export const configureAgent = async (agent: string, app?: string, run: typeof h.run = h.run) => {
+  const result = await run([
     'agent',
     'set',
-    instance,
     '--agent',
     agent,
     '--model',
@@ -68,25 +68,22 @@ export const configureAgent = async (instance: string, agent: string, app?: stri
     'k@example.com',
     ...(app ? ['--slack-app', app] : []),
   ])
-  await assignConnections(instance, agent)
+  await assignConnections(agent, run)
   return result
 }
 
-export const configureInstance = async (name: string, app: string) => {
-  await configureAgent(name, 'kurumi', app)
-  await h.run(['instance', 'set', name, '--slack-user', 'U1'])
+export const configureHome = async (app: string, run: typeof h.run = h.run) => {
+  await configureAgent('kurumi', app, run)
+  await run(['set', '--slack-user', 'U1'])
 }
 
-export const hostConfig = () => ({ origin: h.origin, places: h.places, homePath: h.home })
+const hostConfig = () => ({ origin: h.origin, places: h.places, homePath: h.home })
 
-export const start = (instance: string, options: { config?: object } = {}) => {
-  const child = Bun.spawn(
-    ['bun', fixture, JSON.stringify(options.config ?? hostConfig()), instance],
-    {
-      stdout: 'pipe',
-      stderr: 'pipe',
-    },
-  )
+export const start = (options: { config?: object } = {}) => {
+  const child = Bun.spawn(['bun', fixture, JSON.stringify(options.config ?? hostConfig())], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
   children.push(child)
   return child
 }
@@ -101,21 +98,12 @@ export const stderrOf = (child: (typeof children)[number]) => new Response(child
 const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
 
 export const serveHost = (
-  instance: string,
   script: 'reply' | 'parked' = 'reply',
   extra: { steps?: unknown[][]; upstreams?: Record<string, string> } = {},
   config: object = hostConfig(),
 ) => {
   const child = Bun.spawn(
-    [
-      'bun',
-      serveFixture,
-      JSON.stringify(config),
-      instance,
-      h.slack.apiBase,
-      script,
-      JSON.stringify(extra),
-    ],
+    ['bun', serveFixture, JSON.stringify(config), h.slack.apiBase, script, JSON.stringify(extra)],
     { stdout: 'pipe', stderr: 'pipe' },
   )
   children.push(child)

@@ -18,7 +18,7 @@ import {
   setStyle,
 } from '@kurumi/agent-runtime/store'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
-import { ensureAgent, setChannel, setSlackUser, updateAgent } from '@kurumi/instance/store'
+import { ensureAgent, setChannel, setSlackUser, updateAgent } from '@kurumi/settings/store'
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
@@ -32,22 +32,20 @@ import { connectionHandlers } from './connection-commands.ts'
 import { connectionNames, migrateStore, withStore } from './connection-store.ts'
 import { connectorHandlers } from './connector-commands.ts'
 import { egressHandlers, egressLimits } from './egress-commands.ts'
-import { type KurumiHome, detectEntry, homePathOf, openHome } from './home.ts'
-import { assertSameRelease } from './host-lock.ts'
-import { prepareImage } from './image.ts'
-import { installRelease } from './install.ts'
 import {
-  createInstance,
   defaultAgent,
   ensureAgentDir,
-  existingInstance,
-  listInstances,
-  migrateInstances,
-  readInstance,
-  removeInstance,
-  withInstanceDb,
-} from './instances.ts'
-import { installLaunchAgent, labelOf, removeLaunchAgent } from './launch-agent.ts'
+  migrateHome,
+  readSettings,
+  requireDb,
+  withDb,
+} from './home-db.ts'
+import { type KurumiHome, detectEntry, homePathOf, openHome } from './home.ts'
+import { assertSameRelease, isLocked, isRunning } from './host-lock.ts'
+import { prepareImage } from './image.ts'
+import { installRelease } from './install.ts'
+import { installLaunchAgent, hostLabel, removeLaunchAgent } from './launch-agent.ts'
+import { flattenInstance, legacyInstance, legacyLockPath } from './legacy-instance.ts'
 import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
 import { oauthHandlers } from './oauth-commands.ts'
@@ -128,14 +126,13 @@ const parseCommand = (spec: CommandSpec, rest: readonly string[]) => {
   return { args, options, lists }
 }
 
-const releaseOnly = (deps: CliDeps, home: KurumiHome, name: string) => {
+const releaseOnly = (deps: CliDeps, home: KurumiHome) => {
   if (deps.origin.kind !== 'release')
     throw new UserError('launch agents run releases; run this from an installed release')
   if (home.path !== deps.places.productionHome)
     throw new UserError(
       `launch agents run the production home ${deps.places.productionHome}, not ${home.path}; unset KURUMI_HOME`,
     )
-  if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
 }
 
 const flagsOf = (options: Record<string, string | undefined>): InstallFlags => ({
@@ -143,10 +140,10 @@ const flagsOf = (options: Record<string, string | undefined>): InstallFlags => (
   rebuildImage: options['rebuild-image'] === 'true',
 })
 
-const existingAgent = async (home: string, instance: string, name: string | undefined) => {
+const existingAgent = async (home: string, name: string | undefined) => {
   const agent = name ?? defaultAgent
-  if (!(await readInstance(home, instance)).agents.some((a) => a.name === agent))
-    throw new UserError(`no agent named ${agent} in ${instance}`)
+  if (!(await readSettings(home)).agents.some((a) => a.name === agent))
+    throw new UserError(`no agent named ${agent}`)
   return agent
 }
 
@@ -157,13 +154,11 @@ const describeConversation = (options: { conversation?: string; thread?: string 
 
 const findConversation = async (
   home: string,
-  instance: string,
   options: { agent?: string; conversation?: string; thread?: string },
 ) => {
-  const agent = await existingAgent(home, instance, options.agent)
-  const conversation = await withInstanceDb(
+  const agent = await existingAgent(home, options.agent)
+  const conversation = await withDb(
     home,
-    instance,
     findThread(
       { channel: slackChannelName, agent, room: options.conversation ?? '' },
       options.thread ?? '',
@@ -180,19 +175,9 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...assignmentHandlers,
   ...ruleHandlers,
   ...egressHandlers,
-  'instance create': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
-    await createInstance(home, deps.places, name, options.from)
-    deps.out(`created ${name}`)
-  },
-  'instance list': async ({ ctx: { deps, home } }) => {
-    for (const i of listInstances(home.path))
-      deps.out(`${i.name}\t${i.running ? 'running' : 'stopped'}`)
-  },
-  'instance show': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    const { agents, channels, egressHosts, slackUser, assignments } = await readInstance(
-      home.path,
-      name,
-    )
+  show: async ({ ctx: { deps, home } }) => {
+    const { agents, channels, egressHosts, slackUser, assignments } = await readSettings(home.path)
+    deps.out(`host: ${lockSupported && isRunning(home.path) ? 'running' : 'stopped'}`)
     const connections = connectionNames(home.path)
     for (const a of agents) {
       deps.out(`agent ${a.name}`)
@@ -217,17 +202,12 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     deps.out(`slack user: ${slackUser ?? '-'}`)
     for (const line of egressLimits) deps.out(`note: ${line}`)
   },
-  'instance set': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
-    existingInstance(home.path, name)
-    await withInstanceDb(home.path, name, setSlackUser(options['slack-user'] ?? ''))
-    deps.out(`updated ${name}`)
+  set: async ({ options, ctx: { deps, home } }) => {
+    await withDb(home.path, setSlackUser(options['slack-user'] ?? ''))
+    deps.out(`slack user: ${options['slack-user']}`)
   },
-  'instance remove': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    removeInstance(home.path, name)
-    deps.out(`removed ${name}`)
-  },
-  'agent set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
-    existingInstance(home.path, instance)
+  'agent set': async ({ options, ctx: { deps, home } }) => {
+    requireDb(home.path)
     const agent = options.agent ?? defaultAgent
     if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
     const slackApp = options['slack-app']
@@ -251,16 +231,15 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
             if (!connection) throw new UserError(`no connection named ${slackApp}`)
             if (connection.service !== 'slack')
               throw new UserError(`connection ${slackApp} is not a Slack app`)
-            const owner = (await readInstance(home.path, instance)).channels.find(
+            const owner = (await readSettings(home.path)).channels.find(
               (c) => c.connectionId === connection.id && c.agent !== agent,
             )
             if (owner)
               throw new UserError(`${slackApp} is already the Slack app of agent ${owner.agent}`)
           }
-          ensureAgentDir(home.path, instance, agent)
-          await withInstanceDb(
+          ensureAgentDir(home.path, agent)
+          await withDb(
             home.path,
-            instance,
             Effect.gen(function* () {
               yield* ensureAgent(agent)
               yield* updateAgent(agent, {
@@ -274,29 +253,27 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
         })
       }),
     )
-    deps.out(`updated agent ${agent} of ${instance}`)
+    deps.out(`updated agent ${agent}`)
   },
-  'agent stop': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
-    const agent = await existingAgent(home.path, instance, options.agent)
-    await withInstanceDb(home.path, instance, addControlRequest({ kind: 'stop', agent }))
+  'agent stop': async ({ options, ctx: { deps, home } }) => {
+    const agent = await existingAgent(home.path, options.agent)
+    await withDb(home.path, addControlRequest({ kind: 'stop', agent }))
     deps.out(`requested to stop every conversation of agent ${agent}`)
   },
-  'conversation stop': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
-    const { agent, conversation } = await findConversation(home.path, instance, options)
-    await withInstanceDb(
+  'conversation stop': async ({ options, ctx: { deps, home } }) => {
+    const { agent, conversation } = await findConversation(home.path, options)
+    await withDb(
       home.path,
-      instance,
       addControlRequest({ kind: 'stop', agent, conversationId: conversation.id }),
     )
     deps.out(`requested to stop ${describeConversation(options)}`)
   },
-  'conversation reset': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
-    const { agent, conversation } = await findConversation(home.path, instance, options)
-    const session = await withInstanceDb(home.path, instance, findSession(conversation.id))
+  'conversation reset': async ({ options, ctx: { deps, home } }) => {
+    const { agent, conversation } = await findConversation(home.path, options)
+    const session = await withDb(home.path, findSession(conversation.id))
     if (!session) throw new UserError(`${describeConversation(options)} has no session to reset`)
-    await withInstanceDb(
+    await withDb(
       home.path,
-      instance,
       addControlRequest({
         kind: 'reset',
         agent,
@@ -306,35 +283,32 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     )
     deps.out(`requested to reset ${describeConversation(options)}`)
   },
-  'memory backups': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
-    const agent = await existingAgent(home.path, instance, options.agent)
-    for (const name of await listBackups(agentDir(home.path, instance, agent))) deps.out(name)
+  'memory backups': async ({ options, ctx: { deps, home } }) => {
+    const agent = await existingAgent(home.path, options.agent)
+    for (const name of await listBackups(agentDir(home.path, agent))) deps.out(name)
   },
-  'memory restore': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
-    const agent = await existingAgent(home.path, instance, options.agent)
+  'memory restore': async ({ options, ctx: { deps, home } }) => {
+    const agent = await existingAgent(home.path, options.agent)
     const name = options.backup ?? ''
-    const before = await restoreMemory(
-      agentDir(home.path, instance, agent),
-      name,
-      Date.now(),
-    ).catch((e: unknown) => {
-      throw new UserError(e instanceof Error ? e.message : String(e))
-    })
+    const before = await restoreMemory(agentDir(home.path, agent), name, Date.now()).catch(
+      (e: unknown) => {
+        throw new UserError(e instanceof Error ? e.message : String(e))
+      },
+    )
     deps.out(
       `restored the memory of ${agent} from ${name}; the memory before it is kept as ${before}`,
     )
   },
-  'access set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+  'access set': async ({ options, ctx: { deps, home } }) => {
     const agent = options.agent ?? defaultAgent
     const level = options.access
     const conversation = options.conversation ?? ''
     if (conversation.startsWith('D'))
       throw new UserError(`${conversation} is a DM; its access is always the user only`)
-    if (!(await readInstance(home.path, instance)).agents.some((a) => a.name === agent))
-      throw new UserError(`no agent named ${agent} in ${instance}`)
-    await withInstanceDb(
+    if (!(await readSettings(home.path)).agents.some((a) => a.name === agent))
+      throw new UserError(`no agent named ${agent}`)
+    await withDb(
       home.path,
-      instance,
       setAccess(
         { channel: slackChannelName, agent, room: conversation },
         level === 'user' || level === 'everyone' ? level : undefined,
@@ -342,30 +316,37 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     )
     deps.out(`access of agent ${agent} in ${conversation}: ${level}`)
   },
-  'style set': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
+  'style set': async ({ options, ctx: { deps, home } }) => {
     const agent = options.agent ?? defaultAgent
     const conversation = options.conversation ?? ''
     if (conversation.startsWith('D'))
       throw new UserError(`${conversation} is a DM; its style is always timeline`)
-    if (!(await readInstance(home.path, instance)).agents.some((a) => a.name === agent))
-      throw new UserError(`no agent named ${agent} in ${instance}`)
+    if (!(await readSettings(home.path)).agents.some((a) => a.name === agent))
+      throw new UserError(`no agent named ${agent}`)
     const style = options.style === 'timeline' ? 'timeline' : 'threads'
-    await withInstanceDb(
+    await withDb(
       home.path,
-      instance,
       setStyle({ channel: slackChannelName, agent, room: conversation }, style),
     )
     deps.out(`style of agent ${agent} in ${conversation}: ${style}`)
   },
-  'access list': async ({ args: [instance = ''], ctx: { deps, home } }) => {
-    existingInstance(home.path, instance)
+  'access list': async ({ ctx: { deps, home } }) => {
     // DM の利用許可はいつも利用者のみなので、一覧に載せない。
-    for (const row of await withInstanceDb(home.path, instance, listAccess))
+    for (const row of await withDb(home.path, listAccess))
       if (row.kind === 'channel') deps.out([row.agent, row.room, row.access].join('\t'))
   },
   migrate: async ({ ctx: { deps, home } }) => {
     if (deps.origin.kind === 'release') throw new UserError('use kurumi update in production')
-    for (const name of await migrateInstances(home.path)) deps.out(`migrated ${name}`)
+    const legacy = legacyInstance(home.path)
+    if (legacy !== undefined) {
+      if (lockSupported && isLocked(legacyLockPath(home.path, legacy)))
+        throw new UserError(`stop the host of instance ${legacy} before migrating`)
+      flattenInstance(home.path, legacy)
+      deps.out(`moved instance ${legacy} into ${home.path}`)
+    }
+    if (lockSupported && isRunning(home.path)) throw new UserError('stop the host before migrating')
+    await migrateHome(home.path)
+    deps.out('migrated')
     await migrateStore(home, deps.places)
   },
   'slack create-app': async ({ options, ctx: { deps } }) => {
@@ -374,21 +355,21 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     deps.out(url)
     await deps.openUrl(url)
   },
-  'launch-agent install': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    releaseOnly(deps, home, name)
-    existingInstance(home.path, name)
+  'launch-agent install': async ({ ctx: { deps, home } }) => {
+    releaseOnly(deps, home)
+    requireDb(home.path)
     await installLaunchAgent(deps.system, {
       places: deps.places,
       home: home.path,
-      instance: name,
+      label: hostLabel(home.id),
       slackApiBase: process.env.KURUMI_SLACK_API_BASE,
     })
-    deps.out(`installed ${labelOf(name)}`)
+    deps.out(`installed ${hostLabel(home.id)}`)
   },
-  'launch-agent remove': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    releaseOnly(deps, home, name)
-    await removeLaunchAgent(deps.system, deps.places, name)
-    deps.out(`removed ${labelOf(name)}`)
+  'launch-agent remove': async ({ ctx: { deps, home } }) => {
+    releaseOnly(deps, home)
+    await removeLaunchAgent(deps.system, deps.places, hostLabel(home.id))
+    deps.out(`removed ${hostLabel(home.id)}`)
   },
   update: ({ options, ctx: { deps } }) =>
     update(deps.system, deps.origin, deps.places, {

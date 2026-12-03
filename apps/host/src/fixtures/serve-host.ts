@@ -8,8 +8,7 @@ import { z } from 'zod'
 import { exitOnFailure } from '../exit-codes.ts'
 import { runHost } from '../host.ts'
 
-const [config = '', instance = '', slackApiBase = '', script = 'reply', extra = '{}'] =
-  process.argv.slice(2)
+const [config = '', slackApiBase = '', script = 'reply', extra = '{}'] = process.argv.slice(2)
 const { origin, places, homePath } = JSON.parse(config)
 // steps は n 回目に起こした Agent の段取り。足りない分は最後のものを使う。upstreams は偽の上流、root は合図の置き場。
 // connectorScript は偽の Connector の台本、callTimeoutMs と connectorLimits は上流と Connector を待つ上限、approvalTimeoutMs は承認を待つ上限。
@@ -37,7 +36,6 @@ const {
 
 const program = runHost({
   entry: { origin, places, homePath },
-  instance,
   sandbox: ({ gatewayPort, ca }) =>
     Effect.succeed({
       connectors: fakeConnectorSandbox(() => connectorScript ?? { actions: {} }),

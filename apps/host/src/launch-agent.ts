@@ -5,10 +5,11 @@ import type { Places } from './home.ts'
 import { hostLogPath } from './paths.ts'
 import type { System } from './system.ts'
 
-export const labelOf = (instance: string) => `dev.kurumi.host.${instance}`
+// launchd の label は利用者に 1 つの名前空間なので、隔てた確認の Kurumi Home が本番の Host を止めないよう識別子で分ける。
+export const hostLabel = (homeId: string) => `dev.kurumi.host.${homeId}`
 
-export const plistPathOf = (places: Places, instance: string) =>
-  join(places.launchAgents, `${labelOf(instance)}.plist`)
+export const plistPathOf = (places: Places, label: string) =>
+  join(places.launchAgents, `${label}.plist`)
 
 const domain = () => `gui/${process.getuid!()}`
 
@@ -20,12 +21,12 @@ const string = (value: string) => `<string>${escapeXml(value)}</string>`
 export type PlistInput = {
   readonly places: Places
   readonly home: string
-  readonly instance: string
+  readonly label: string
   readonly slackApiBase: string | undefined
 }
 
-export const plistOf = ({ places, home, instance, slackApiBase }: PlistInput) => {
-  const log = string(hostLogPath(home, instance))
+export const plistOf = ({ places, home, label, slackApiBase }: PlistInput) => {
+  const log = string(hostLogPath(home))
   const environment = {
     PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
     KURUMI_USER_HOME: places.userHome,
@@ -35,13 +36,11 @@ export const plistOf = ({ places, home, instance, slackApiBase }: PlistInput) =>
     join(places.current, 'bun'),
     '--no-env-file',
     join(places.current, 'apps/host/src/main.ts'),
-    '--instance',
-    instance,
   ]
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key>${string(labelOf(instance))}
+  <key>Label</key>${string(label)}
   <key>ProgramArguments</key><array>${program.map(string).join('')}</array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -57,10 +56,10 @@ ${Object.entries(environment)
 }
 
 export const writePlist = async (system: System, input: PlistInput) => {
-  const path = plistPathOf(input.places, input.instance)
+  const path = plistPathOf(input.places, input.label)
   const temp = `${path}.tmp`
   mkdirSync(input.places.launchAgents, { recursive: true })
-  mkdirSync(dirname(hostLogPath(input.home, input.instance)), { recursive: true })
+  mkdirSync(dirname(hostLogPath(input.home)), { recursive: true })
   writeFileSync(temp, plistOf(input))
   const lint = await system.run({ cmd: ['plutil', '-lint', temp] })
   if (lint.code !== 0) {
@@ -71,27 +70,26 @@ export const writePlist = async (system: System, input: PlistInput) => {
   return path
 }
 
-export const bootstrapAgent = async (system: System, places: Places, instance: string) => {
+export const bootstrapAgent = async (system: System, places: Places, label: string) => {
   const r = await system.run({
-    cmd: ['launchctl', 'bootstrap', domain(), plistPathOf(places, instance)],
+    cmd: ['launchctl', 'bootstrap', domain(), plistPathOf(places, label)],
   })
-  if (r.code !== 0)
-    throw new Error(`launchctl bootstrap ${labelOf(instance)} failed: ${r.stderr.trim()}`)
+  if (r.code !== 0) throw new Error(`launchctl bootstrap ${label} failed: ${r.stderr.trim()}`)
 }
 
-export const bootoutAgent = (system: System, instance: string) =>
-  system.run({ cmd: ['launchctl', 'bootout', `${domain()}/${labelOf(instance)}`] })
+export const bootoutAgent = (system: System, label: string) =>
+  system.run({ cmd: ['launchctl', 'bootout', `${domain()}/${label}`] })
 
-export const isLoaded = async (system: System, instance: string) =>
-  (await system.run({ cmd: ['launchctl', 'print', `${domain()}/${labelOf(instance)}`] })).code === 0
+export const isLoaded = async (system: System, label: string) =>
+  (await system.run({ cmd: ['launchctl', 'print', `${domain()}/${label}`] })).code === 0
 
 export const installLaunchAgent = async (system: System, input: PlistInput) => {
   await writePlist(system, input)
-  await bootoutAgent(system, input.instance)
-  await bootstrapAgent(system, input.places, input.instance)
+  await bootoutAgent(system, input.label)
+  await bootstrapAgent(system, input.places, input.label)
 }
 
-export const removeLaunchAgent = async (system: System, places: Places, instance: string) => {
-  await bootoutAgent(system, instance)
-  rmSync(plistPathOf(places, instance), { force: true })
+export const removeLaunchAgent = async (system: System, places: Places, label: string) => {
+  await bootoutAgent(system, label)
+  rmSync(plistPathOf(places, label), { force: true })
 }

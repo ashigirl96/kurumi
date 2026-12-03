@@ -161,7 +161,7 @@ export const memoryConsolidations = sqliteTable(
   {
     id: integer().primaryKey({ autoIncrement: true }),
     agent: text().notNull(),
-    // 統合の前の Memory の控えの名前（Instance の置き場所の下のディレクトリ名）
+    // 統合の前の Memory の控えの名前（Agent の置き場所の下のディレクトリ名）
     backup: text().notNull(),
     outcome: text({ enum: consolidationOutcomes }).notNull(),
     // 統合が重なったファイルの、Memory の中での相対パス（JSON の配列）

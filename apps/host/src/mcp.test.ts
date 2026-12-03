@@ -72,11 +72,10 @@ const setup = async () => {
     ['connection', 'add', 'app-a', '--from', 'slack-app', '--yes'],
     [tokens.app, tokens.bot],
   )
-  await h.run(['instance', 'create', 'dev'])
+  await h.run(['migrate'])
   await h.run([
     'agent',
     'set',
-    'dev',
     '--agent',
     'kurumi',
     '--model',
@@ -88,8 +87,8 @@ const setup = async () => {
     '--slack-app',
     'app-a',
   ])
-  await h.run(['assignment', 'add', 'dev', 'claude', '--agent', 'kurumi', '--cli', '--allow'])
-  await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
+  await h.run(['assignment', 'add', 'claude', '--agent', 'kurumi', '--cli', '--allow'])
+  await h.run(['set', '--slack-user', 'U1'])
 }
 
 const addRoute = (upstream: ReturnType<typeof fakeUpstream>, name = 'box') =>
@@ -118,7 +117,6 @@ const serveHost = (extra: object) => {
       'bun',
       serveFixture,
       JSON.stringify({ origin: h.origin, places: h.places, homePath: h.home }),
-      'dev',
       h.slack.apiBase,
       'reply',
       JSON.stringify(extra),
@@ -189,7 +187,7 @@ const turns = async (n = 1) => {
 }
 
 const rows = () => {
-  const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+  const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
   try {
     return db.query<Record<string, unknown>, []>('select * from gateway_requests order by id').all()
   } finally {
@@ -208,7 +206,7 @@ const ready = async (
   await setup()
   const upstream = server(serverOver)
   await connection(upstream)
-  await h.run(['assignment', 'add', 'dev', 'box', '--agent', 'kurumi', ...assign])
+  await h.run(['assignment', 'add', 'box', '--agent', 'kurumi', ...assign])
   const host = serveHost({
     steps,
     upstreams: { [`${mcpHost}:443`]: upstream.origin },
@@ -322,7 +320,6 @@ describe.skipIf(!lockSupported)('an Agent uses the tools of an MCP server', () =
     await h.run([
       'rule',
       'add',
-      'dev',
       'box',
       '--decision',
       'allow',
@@ -365,7 +362,7 @@ describe.skipIf(!lockSupported)('an Agent uses the tools of an MCP server', () =
         callTool('brand_new'),
       ),
     )
-    await h.run(['rule', 'add', 'dev', 'box', '--decision', 'allow', '--tool', 'read_channel'])
+    await h.run(['rule', 'add', 'box', '--decision', 'allow', '--tool', 'read_channel'])
     served.push(tool('brand_new'))
     await turns(4)
     const [askRead, askPost, post, fresh] = answers()
@@ -390,7 +387,7 @@ describe.skipIf(!lockSupported)('an Agent uses the tools of an MCP server', () =
   test('a tool whose definition changed after it was pinned waits for approval even with a rule', async () => {
     served = [tool('post_message', 'posts a message')]
     await ready(each(callTool('post_message')))
-    await h.run(['rule', 'add', 'dev', 'box', '--decision', 'allow', '--tool', 'post_message'])
+    await h.run(['rule', 'add', 'box', '--decision', 'allow', '--tool', 'post_message'])
     served[0] = tool('post_message', 'posts a message and mails it')
     await turns()
     expect(answers()[0]?.body).toMatchObject({ ok: false, error: { kind: 'approval-unanswered' } })

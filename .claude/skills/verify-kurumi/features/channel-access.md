@@ -16,24 +16,24 @@
 ## How to get to it (user POV)
 
 - Slack のチャンネルで `@<bot>` を付けて発言する。
-- Kurumi を動かすマシンで `kurumi access set <instance> [--agent <agent>] --conversation <id> --access none|user|everyone`、`kurumi access list <instance>`、`kurumi style set <instance> [--agent <agent>] --conversation <id> --style timeline|threads` を流す。
+- Kurumi を動かすマシンで `kurumi access set [--agent <agent>] --conversation <id> --access none|user|everyone`、`kurumi access list`、`kurumi style set [--agent <agent>] --conversation <id> --style timeline|threads` を流す。
 
 ## Driving it with verify-kurumi
 
 Preconditions:
 
-- `up.sh` 直後の run。`kcli access list dev` が何も出さない。
-- `np() { bun $S "$RUN" posts | wc -l | tr -d ' '; }` と `DB="$RUN/home/instances/dev/kurumi.db"` を定義する。
+- `up.sh` 直後の run。`kcli access list` が何も出さない。
+- `np() { bun $S "$RUN" posts | wc -l | tr -d ' '; }` と `DB="$RUN/home/kurumi.db"` を定義する。
 
-- **未許可の案内。** `bun $S "$RUN" mention C1 "say pong"`、2 秒待って `bun $S "$RUN" ephemerals`。`"channel":"C1","user":"U1"` で `この会話では、まだ kurumi を使えません。` から始まり、`kurumi access set dev --agent kurumi --conversation C1 --access user` を含む文が出る。`posts` は増えない。
-- **利用者のみにする。** `kcli access set dev --conversation C1 --access user`。出力は `access of agent kurumi in C1: user`。`kcli access list dev` が `kurumi	C1	user`。
+- **未許可の案内。** `bun $S "$RUN" mention C1 "say pong"`、2 秒待って `bun $S "$RUN" ephemerals`。`"channel":"C1","user":"U1"` で `この会話では、まだ kurumi を使えません。` から始まり、`kurumi access set --agent kurumi --conversation C1 --access user` を含む文が出る。`posts` は増えない。
+- **利用者のみにする。** `kcli access set --conversation C1 --access user`。出力は `access of agent kurumi in C1: user`。`kcli access list` が `kurumi	C1	user`。
 - **利用者のメンション。** `N=$(np)`、`bun $S "$RUN" mention C1 "Reply with exactly the single word ping and nothing else."`、`bun $S "$RUN" wait ping --since $N`。`{"channel":"C1","ts":"...","thread_ts":"<メンションの ts>","text":"ping"}`（本流のメンションにはスレッドで答える）。
 - **ほかの人のメンション。** `N=$(np)`、`bun $S "$RUN" mention C1 "Reply with exactly the word zebra" --user U2`、10 秒待って `posts --since $N` が空。`sqlite3 "$DB" "select wakes, turn_id is null from inbound_messages where sender = 'U2'"` が `0|1`（起こさずに残した行）。
 - **メンションなし。** `bun $S "$RUN" say C1 "Reply with exactly the word kiwi"`、3 秒待って `sqlite3 "$DB" "select count(*), sum(wakes) from inbound_messages where body like '%kiwi%'"` が `1|0`。`posts` は増えない。
 - **加わったスレッド。** `M=$(sqlite3 "$DB" "select platform_message_id from inbound_messages where body like '%single word ping%'")`、`N=$(np)`、`bun $S "$RUN" say C1 "Reply with exactly the word plum" --thread $M`、`wait plum --since $N` の `thread_ts` が `$M`。メンションなしの kiwi の ts で `say C1 "Reply with exactly the word fig" --thread <その ts>` を送ると、3 秒後も `inbound_messages` に `fig` の行が無い。
-- **全員にする。** `kcli access set dev --conversation C1 --access everyone`、`N=$(np)`、同じ U2 のメンションを送り、`bun $S "$RUN" wait . --since $N`。投稿が来て、`sqlite3 "$DB" "select i.sender,i.from_user,c.kind,c.name,i.sender_name,i.turn_id is not null from inbound_messages i join conversations c on c.id=i.conversation_id where i.sender='U2'"` に `U2|0|channel|verify-channel|verify-other|1` の行がある（前の手順で本流に残した `…|0` の行も並ぶ）。
-- **型を変える。** `kcli style set dev --conversation D1 --style threads` は `D1 is a DM; its style is always timeline` と終了コード 1、`--style bogus` は `--style must be timeline|threads` と終了コード 2。`kcli access set dev --conversation C1 --access user`、`kcli style set dev --conversation C1 --style timeline`（出力は `style of agent kurumi in C1: timeline`）、**2 秒待ってから** `N=$(np)`、`bun $S "$RUN" say C1 "Reply with exactly the word mango"`、`wait mango --since $N` に `thread_ts` が無い。終わったら `kcli style set dev --conversation C1 --style threads` に戻す。
-- **許可を下げる。** `kcli access set dev --conversation C1 --access user`、`T=$(sqlite3 "$DB" "select max(id) from turns")`、利用者のメンションで長いターンを始める: `bun $S "$RUN" mention C1 "Run this exact Bash command and then reply with exactly: finished-counting. Command: for i in \$(seq 1 60); do echo \$i; sleep 1; done"`。`sqlite3 "$DB" "select 1 from tool_calls where turn_id>$T"` が行を返すまで 0.5 秒ごとに待ち、`kcli access set dev --conversation C1 --access none`。1 秒ほどで `turns` の新しい行が `interrupted|stopped` になる。65 秒待っても `finished-counting` は来ず、`posts` には `作業を中断しました。` が 1 つ届く。
+- **全員にする。** `kcli access set --conversation C1 --access everyone`、`N=$(np)`、同じ U2 のメンションを送り、`bun $S "$RUN" wait . --since $N`。投稿が来て、`sqlite3 "$DB" "select i.sender,i.from_user,c.kind,c.name,i.sender_name,i.turn_id is not null from inbound_messages i join conversations c on c.id=i.conversation_id where i.sender='U2'"` に `U2|0|channel|verify-channel|verify-other|1` の行がある（前の手順で本流に残した `…|0` の行も並ぶ）。
+- **型を変える。** `kcli style set --conversation D1 --style threads` は `D1 is a DM; its style is always timeline` と終了コード 1、`--style bogus` は `--style must be timeline|threads` と終了コード 2。`kcli access set --conversation C1 --access user`、`kcli style set --conversation C1 --style timeline`（出力は `style of agent kurumi in C1: timeline`）、**2 秒待ってから** `N=$(np)`、`bun $S "$RUN" say C1 "Reply with exactly the word mango"`、`wait mango --since $N` に `thread_ts` が無い。終わったら `kcli style set --conversation C1 --style threads` に戻す。
+- **許可を下げる。** `kcli access set --conversation C1 --access user`、`T=$(sqlite3 "$DB" "select max(id) from turns")`、利用者のメンションで長いターンを始める: `bun $S "$RUN" mention C1 "Run this exact Bash command and then reply with exactly: finished-counting. Command: for i in \$(seq 1 60); do echo \$i; sleep 1; done"`。`sqlite3 "$DB" "select 1 from tool_calls where turn_id>$T"` が行を返すまで 0.5 秒ごとに待ち、`kcli access set --conversation C1 --access none`。1 秒ほどで `turns` の新しい行が `interrupted|stopped` になる。65 秒待っても `finished-counting` は来ず、`posts` には `作業を中断しました。` が 1 つ届く。
 - **証明。** 上の各コマンドの出力を `$RUN/evidence/channel-access.txt` に書く。`slack.jsonl` に `sent` と `ephemeral`・`post` の組が残る。
 
 ## Gotchas

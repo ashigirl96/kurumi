@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Readable, Transform } from 'node:stream'
 
 import type { Connection } from '@kurumi/connections/model'
-import type { Judgment } from '@kurumi/instance/judge'
+import type { Judgment } from '@kurumi/settings/judge'
 import { Effect } from 'effect'
 
 import {
@@ -43,8 +43,8 @@ const approvalRequired = (
 ) => {
   const fix =
     route === 'mcp' && mcp?.tool !== undefined
-      ? `\`kurumi rule add <instance> ${connection.name} --decision allow --rpc tools/call --tool ${mcp.tool}\``
-      : `\`kurumi rule add <instance> ${connection.name} --decision allow --method <メソッド> --path <パス>\``
+      ? `\`kurumi rule add ${connection.name} --decision allow --rpc tools/call --tool ${mcp.tool}\``
+      : `\`kurumi rule add ${connection.name} --decision allow --method <メソッド> --path <パス>\``
   return refusal(
     'approval-required',
     route === 'cli'
@@ -180,7 +180,7 @@ export const preview =
           judgment,
           refusal: refusal(
             'unassigned',
-            `この Agent に Connection ${connection.name} は割り当てられていない。利用者が \`kurumi assignment add <instance> ${connection.name} --agent ${turn.agent}${route === 'cli' ? ' --cli' : ''}\` で割り当てる。`,
+            `この Agent に Connection ${connection.name} は割り当てられていない。利用者が \`kurumi assignment add ${connection.name} --agent ${turn.agent}${route === 'cli' ? ' --cli' : ''}\` で割り当てる。`,
           ),
         }
       if (judgment.decision === 'deny')

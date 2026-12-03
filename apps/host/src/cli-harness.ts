@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,6 +8,7 @@ import { fakeSlack } from '@kurumi/slack-channel/testing'
 
 import { routeSlack } from './candidate-input.ts'
 import { type CliDeps, runCli } from './cli.ts'
+import { migrateHome } from './home-db.ts'
 import { type Origin, placesOf } from './home.ts'
 import type { Run, System } from './system.ts'
 
@@ -70,6 +71,20 @@ export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) =
   db.close()
 }
 
+export const moveIntoInstance = (home: string, name: string) => {
+  mkdirSync(join(home, 'instances', name), { recursive: true })
+  for (const e of [
+    'kurumi.db',
+    'kurumi.db-wal',
+    'kurumi.db-shm',
+    'agents',
+    'ca',
+    'logs',
+    'host.lock',
+  ])
+    if (existsSync(join(home, e))) renameSync(join(home, e), join(home, 'instances', name, e))
+}
+
 export const fakeWorktree = '00000000-0000-4000-8000-000000000001'
 
 export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Responder) => {
@@ -116,6 +131,10 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
     })
     return { code, out: out.join('\n'), err: err.join('\n') }
   }
+  const createDb = async (over?: Partial<CliDeps>) => {
+    await run(['connection', 'list'], [], over)
+    await migrateHome(over?.homeOverride ?? home)
+  }
   const releaseOrigin = (): Origin => ({
     kind: 'release',
     root: join(dir, 'release'),
@@ -140,6 +159,7 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
     calls: sys.calls,
     clock: sys.clock,
     run,
+    createDb,
     cleanup: () => {
       slack.stop()
       rmSync(dir, { recursive: true, force: true })

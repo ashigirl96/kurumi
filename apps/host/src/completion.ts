@@ -1,7 +1,6 @@
 import { type CommandSpec, commands } from './commands.ts'
 
 export type Sources = {
-  readonly instances: readonly string[]
   readonly connections: readonly string[]
 }
 
@@ -11,8 +10,6 @@ const visible = (Object.values(commands) as readonly CommandSpec[]).filter((c) =
 
 const valuesOf = (value: Value, sources: Sources): readonly string[] => {
   switch (value.kind) {
-    case 'instance':
-      return sources.instances
     case 'connection':
       return sources.connections
     case 'choice':

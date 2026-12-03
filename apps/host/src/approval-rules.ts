@@ -1,8 +1,8 @@
 import { ConnectionStore, findConnection } from '@kurumi/connections/store'
 import { type PendingApproval, shapeOf } from '@kurumi/credential-gateway/request'
-import { addRule } from '@kurumi/instance/judge'
-import { type Proposal, proposeRules } from '@kurumi/instance/propose'
-import { InstanceDb } from '@kurumi/instance/store'
+import { addRule } from '@kurumi/settings/judge'
+import { type Proposal, proposeRules } from '@kurumi/settings/propose'
+import { SettingsDb } from '@kurumi/settings/store'
 import type { RuleCandidate, RuleOffer } from '@kurumi/slack-channel/approval'
 import { Effect } from 'effect'
 
@@ -16,12 +16,12 @@ const blockedBy = (p: Extract<Proposal, { kind: 'blocked' }>) =>
 
 /** 承認から Rule を確定する Host 側の処理。Slack から書くのは `rules` の 1 行だけで、中身は Host が作った候補から選ぶ */
 export const makeApprovalRules = (deps: {
-  readonly instanceDb: typeof InstanceDb.Service
+  readonly settingsDb: typeof SettingsDb.Service
   readonly connectionStore: typeof ConnectionStore.Service
 }) => {
-  const run = <A, E>(e: Effect.Effect<A, E, InstanceDb | ConnectionStore>) =>
+  const run = <A, E>(e: Effect.Effect<A, E, SettingsDb | ConnectionStore>) =>
     e.pipe(
-      Effect.provideService(InstanceDb, deps.instanceDb),
+      Effect.provideService(SettingsDb, deps.settingsDb),
       Effect.provideService(ConnectionStore, deps.connectionStore),
     )
   return {

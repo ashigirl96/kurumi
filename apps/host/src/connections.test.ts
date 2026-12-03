@@ -28,6 +28,7 @@ import { connectionNames, withStore } from './connection-store.ts'
 import { type KurumiHome, placesOf } from './home.ts'
 import { tryHostLock } from './host-lock.ts'
 import { lockSupported, release } from './lock.ts'
+import { dbPath } from './paths.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))
@@ -51,8 +52,8 @@ const addConnection = (name: string, destination = dest, value = secret) =>
 const readStore = <A, E>(effect: Effect.Effect<A, E, ConnectionStore>) =>
   withStore(homeOf(), h.places, 'open', effect)
 
-const instanceWithAgent = async () => {
-  expect((await h.run(['instance', 'create', 'dev'])).code).toBe(0)
+const homeWithAgent = async () => {
+  expect((await h.run(['migrate'])).code).toBe(0)
 }
 
 describe('connection add', () => {
@@ -165,7 +166,7 @@ describe('the key file and the store', () => {
   })
 
   test('no store and a key file: the store is created with that key', async () => {
-    await h.run(['instance', 'list'])
+    await h.run(['connection', 'list'])
     const key = createKey(keyFile())
     await addConnection('internal')
     expect(readKey(keyFile())?.equals(key)).toBe(true)
@@ -179,7 +180,7 @@ describe('the key file and the store', () => {
     rmSync(keyFile())
     for (const argv of [
       ['connection', 'add', 'second', '--destination', 'b.example.test'],
-      ['instance', 'create', 'dev'],
+      ['migrate'],
       ['migrate'],
     ]) {
       const r = await h.run(argv)
@@ -324,68 +325,67 @@ describe('exclusive', () => {
     expect(timesB![0]).toBeGreaterThanOrEqual(timesA![1]!)
   })
 
-  test('the Instance DB and the store are both read and written in one process', async () => {
-    await instanceWithAgent()
+  test('the DB and the store are both read and written in one process', async () => {
+    await homeWithAgent()
     await addConnection('internal')
-    const r = await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])
+    const r = await h.run(['assignment', 'add', 'internal', '--cli'])
     expect(r.err).toBe('')
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('internal')
+    expect((await h.run(['assignment', 'list'])).out).toContain('internal')
   })
 })
 
 describe('assignment', () => {
   test('add --cli routes the Connection destinations, list shows them, remove takes them away', async () => {
-    await instanceWithAgent()
+    await homeWithAgent()
     await addConnection('internal', `${dest},b.example.test:8443`)
-    expect((await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toBe(
+    expect((await h.run(['assignment', 'add', 'internal', '--cli'])).code).toBe(0)
+    expect((await h.run(['assignment', 'list'])).out).toBe(
       ['kurumi', 'internal', 'ask', `${dest}:443,b.example.test:8443`, '0 rules'].join('\t'),
     )
-    expect((await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])).code).toBe(0)
+    expect((await h.run(['assignment', 'add', 'internal', '--cli'])).code).toBe(0)
 
-    expect((await h.run(['assignment', 'remove', 'dev', 'internal', '--cli'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('\task\t-\t')
-    expect((await h.run(['assignment', 'remove', 'dev', 'internal'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toBe('')
-    const again = await h.run(['assignment', 'remove', 'dev', 'internal'])
+    expect((await h.run(['assignment', 'remove', 'internal', '--cli'])).code).toBe(0)
+    expect((await h.run(['assignment', 'list'])).out).toContain('\task\t-\t')
+    expect((await h.run(['assignment', 'remove', 'internal'])).code).toBe(0)
+    expect((await h.run(['assignment', 'list'])).out).toBe('')
+    const again = await h.run(['assignment', 'remove', 'internal'])
     expect(again.code).toBe(1)
   })
 
   test('a second Connection with the same destination is refused and the first is named', async () => {
-    await instanceWithAgent()
+    await homeWithAgent()
     await addConnection('first')
     await addConnection('second', `${dest},extra.example.test`)
-    await h.run(['assignment', 'add', 'dev', 'first', '--cli'])
-    const r = await h.run(['assignment', 'add', 'dev', 'second', '--cli'])
+    await h.run(['assignment', 'add', 'first', '--cli'])
+    const r = await h.run(['assignment', 'add', 'second', '--cli'])
     expect(r.code).toBe(1)
     expect(r.err).toContain('first')
     expect(r.err).toContain(`${dest}:443`)
-    const rows = (await h.run(['assignment', 'list', 'dev'])).out.split('\n')
+    const rows = (await h.run(['assignment', 'list'])).out.split('\n')
     expect(rows).toHaveLength(1)
     expect(rows[0]).toContain('first')
   })
 
-  test('refuses an unknown Connection, Agent or Instance', async () => {
-    await instanceWithAgent()
-    expect((await h.run(['assignment', 'add', 'dev', 'nothing', '--cli'])).err).toContain(
+  test('refuses an unknown Connection or Agent', async () => {
+    await homeWithAgent()
+    expect((await h.run(['assignment', 'add', 'nothing', '--cli'])).err).toContain(
       'no connection named nothing',
     )
     await addConnection('internal')
-    expect(
-      (await h.run(['assignment', 'add', 'dev', 'internal', '--agent', 'ghost'])).err,
-    ).toContain('no agent named ghost')
-    expect((await h.run(['assignment', 'add', 'nope', 'internal'])).code).toBe(1)
+    expect((await h.run(['assignment', 'add', 'internal', '--agent', 'ghost'])).err).toContain(
+      'no agent named ghost',
+    )
   })
 
   test('the Connection is checked inside the store lock, so one removed meanwhile is not assigned', async () => {
-    await instanceWithAgent()
+    await homeWithAgent()
     await addConnection('internal')
     let pending: ReturnType<typeof h.run> | undefined
     await readStore(
       Effect.gen(function* () {
         const { db } = yield* ConnectionStore
         yield* exclusive(async () => {
-          pending = h.run(['assignment', 'add', 'dev', 'internal', '--cli'])
+          pending = h.run(['assignment', 'add', 'internal', '--cli'])
           await Bun.sleep(200)
           db.$client.run('DELETE FROM connections')
         })
@@ -394,29 +394,7 @@ describe('assignment', () => {
     const r = await pending!
     expect(r.code).toBe(1)
     expect(r.err).toContain('no connection named internal')
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toBe('')
-  })
-
-  test('instance create --from copies the Assignments and CLI routes', async () => {
-    await instanceWithAgent()
-    await addConnection('internal')
-    await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])
-    expect((await h.run(['instance', 'create', 'prod', '--from', 'dev'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'prod'])).out).toBe(
-      (await h.run(['assignment', 'list', 'dev'])).out,
-    )
-  })
-
-  test('instance create --from keeps the MCP part of a Rule, so it still names its method', async () => {
-    await instanceWithAgent()
-    await addConnection('internal')
-    await h.run(['assignment', 'add', 'dev', 'internal'])
-    await h.run(['rule', 'add', 'dev', 'internal', '--decision', 'allow', '--rpc', 'tools/list'])
-    await h.run(['rule', 'add', 'dev', 'internal', '--decision', 'deny', '--tool', 'drop'])
-    expect((await h.run(['instance', 'create', 'prod', '--from', 'dev'])).code).toBe(0)
-    expect((await h.run(['rule', 'list', 'prod'])).out).toBe(
-      (await h.run(['rule', 'list', 'dev'])).out,
-    )
+    expect((await h.run(['assignment', 'list'])).out).toBe('')
   })
 
   test('completion offers Connection names without the key', async () => {
@@ -424,11 +402,10 @@ describe('assignment', () => {
     rmSync(keyFile())
     const { complete } = await import('./completion.ts')
     const sources = {
-      instances: ['dev'],
       connections: [...connectionNames(h.home).values()],
       credentials: [],
     }
-    expect(complete(['assignment', 'add', 'dev', ''], sources)).toEqual(['internal'])
+    expect(complete(['assignment', 'add', ''], sources)).toEqual(['internal'])
   })
 })
 
@@ -560,36 +537,36 @@ describe('connection remove', () => {
   })
 
   test('is refused while an Agent uses it, naming the use, and goes through once it is unassigned', async () => {
-    await instanceWithAgent()
+    await homeWithAgent()
     await addConnection('internal')
-    await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])
+    await h.run(['assignment', 'add', 'internal', '--cli'])
     const r = await h.run(['connection', 'remove', 'internal'])
     expect(r.code).toBe(1)
-    expect(r.err).toContain('agent kurumi of dev')
+    expect(r.err).toContain('agent kurumi')
     expect(await stateOf('internal')).toBe('usable')
-    await h.run(['assignment', 'remove', 'dev', 'internal'])
+    await h.run(['assignment', 'remove', 'internal'])
     expect((await h.run(['connection', 'remove', 'internal'])).code).toBe(0)
   })
 
-  test('is refused while an Instance DB cannot be read, and removes nothing', async () => {
-    await instanceWithAgent()
+  test('is refused while the DB cannot be read, and removes nothing', async () => {
+    await homeWithAgent()
     await addConnection('internal')
-    breakSchema(join(h.home, 'instances/dev/kurumi.db'), 'unknown')
+    breakSchema(join(h.home, 'kurumi.db'), 'unknown')
     const r = await h.run(['connection', 'remove', 'internal'])
     expect(r.code).toBe(1)
-    expect(r.err).toContain('cannot read instance dev')
+    expect(r.err).toContain('cannot read the DB')
     expect(await stateOf('internal')).toBe('usable')
   })
 
   test('against an assignment added at the same time, never leaves an Assignment without its Connection', async () => {
+    await homeWithAgent()
     for (let round = 0; round < 3; round++) {
-      await h.run(['instance', 'create', `i${round}`])
       await addConnection(`c${round}`, `c${round}.example.test`)
       const [a, b] = await Promise.all([
-        h.run(['assignment', 'add', `i${round}`, `c${round}`, '--cli']),
+        h.run(['assignment', 'add', `c${round}`, '--cli']),
         h.run(['connection', 'remove', `c${round}`]),
       ])
-      const assigned = (await h.run(['assignment', 'list', `i${round}`])).out.includes(`c${round}`)
+      const assigned = (await h.run(['assignment', 'list'])).out.includes(`c${round}`)
       const exists = (await stateOf(`c${round}`)) !== undefined
       expect(assigned && !exists).toBe(false)
       expect(a.code === 0 || b.code === 0).toBe(true)
@@ -606,11 +583,11 @@ describe('connection discard-credentials', () => {
   })
 
   test('works without the old key: values go, names, destinations and Assignments stay, and entering them again works', async () => {
-    await instanceWithAgent()
+    await homeWithAgent()
     await addConnection('internal')
     await addConnection('second', 'b.example.test')
     await h.run(['connection', 'add', 'open', '--destination', 'c.example.test'])
-    await h.run(['assignment', 'add', 'dev', 'internal', '--cli'])
+    await h.run(['assignment', 'add', 'internal', '--cli'])
     const oldKey = readKey(keyFile())!
     for (const lose of [
       () => rmSync(keyFile()),
@@ -631,7 +608,7 @@ describe('connection discard-credentials', () => {
         ['open', 'c.example.test', 'usable'],
         ['second', 'b.example.test', 'reconnect'],
       ])
-      expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('internal')
+      expect((await h.run(['assignment', 'list'])).out).toContain('internal')
 
       await h.run(['connection', 'replace', 'internal'], [secret])
       await h.run(['connection', 'replace', 'second'], [secret])
@@ -655,22 +632,22 @@ describe('connection discard-credentials', () => {
   test.skipIf(!lockSupported)(
     'is refused while a host runs, names it, and changes neither the store nor the key',
     async () => {
-      await instanceWithAgent()
+      await homeWithAgent()
       await addConnection('internal')
       const keyBefore = readFileSync(keyFile(), 'utf8')
       const storeBefore = readFileSync(storeFile())
-      const fd = tryHostLock(h.home, 'dev')!
+      const fd = tryHostLock(h.home)!
       try {
         const r = await h.run(['connection', 'discard-credentials', '--yes'])
         expect(r.code).toBe(1)
-        expect(r.err).toContain('instance dev is running')
+        expect(r.err).toContain('the host is running')
         expect(readFileSync(keyFile(), 'utf8')).toBe(keyBefore)
         expect(readFileSync(storeFile()).equals(storeBefore)).toBe(true)
       } finally {
         release(fd)
       }
       expect((await h.run(['connection', 'discard-credentials', '--yes'])).code).toBe(0)
-      const free = tryHostLock(h.home, 'dev')
+      const free = tryHostLock(h.home)
       expect(free).toBeDefined()
       release(free!)
     },
@@ -713,7 +690,7 @@ describe('backup', () => {
 
   test('keeps the store but not the key, and a store restored from it opens with the same key', async () => {
     await addConnection('internal')
-    const backup = createBackup(h.home, stamp)
+    const backup = createBackup(h.home, dbPath(h.home), stamp)
     expect(readdirSync(backup)).toEqual(['connections.db'])
     expect(readFileSync(join(backup, 'connections.db')).includes(secret)).toBe(false)
 
@@ -729,8 +706,8 @@ describe('backup', () => {
   })
 
   test('restoring a backup taken before the store existed removes the store, and keeps the key', async () => {
-    await h.run(['instance', 'list'])
-    const backup = createBackup(h.home, stamp)
+    await h.run(['connection', 'list'])
+    const backup = createBackup(h.home, dbPath(h.home), stamp)
     await addConnection('internal')
     restoreStore(h.home, backup)
     expect(existsSync(storeFile())).toBe(false)

@@ -117,7 +117,7 @@ const decodedBytes = (base64: string) => Math.floor((base64.length * 3) / 4)
 const unassigned = (agent: string, name: string) =>
   failure(
     'unassigned',
-    `この Agent に Connection ${name} は割り当てられていない。利用者が \`kurumi assignment add <instance> ${name} --agent ${agent}\` で割り当てる。`,
+    `この Agent に Connection ${name} は割り当てられていない。利用者が \`kurumi assignment add ${name} --agent ${agent}\` で割り当てる。`,
   )
 
 const noConnector = (name: string) =>

@@ -47,9 +47,9 @@ describe('choosing and claiming a Kurumi Home', () => {
     const root = join(h.dir, 'checkout')
     mkdirSync(join(root, '.git'), { recursive: true })
     const origin = detectOrigin(root)
-    expect((await h.run(['instance', 'list'], [], { origin, homeOverride: undefined })).code).toBe(
-      0,
-    )
+    expect(
+      (await h.run(['connection', 'list'], [], { origin, homeOverride: undefined })).code,
+    ).toBe(0)
     const written = record(join(root, '.kurumi'))
     expect(written.id).toMatch(/^[0-9a-f]{12}$/)
     expect(written.owner).toEqual({
@@ -60,9 +60,9 @@ describe('choosing and claiming a Kurumi Home', () => {
 
   test('a release origin uses the production home of the user home and records a release owner', async () => {
     const over = { origin: h.releaseOrigin(), homeOverride: undefined }
-    expect((await h.run(['instance', 'list'], [], over)).code).toBe(0)
+    expect((await h.run(['connection', 'list'], [], over)).code).toBe(0)
     expect(record(h.places.productionHome).owner).toEqual({ kind: 'release' })
-    expect((await h.run(['instance', 'list'], [], over)).code).toBe(0)
+    expect((await h.run(['connection', 'list'], [], over)).code).toBe(0)
   })
 
   test('a command that opens no home does not create one', async () => {
@@ -71,36 +71,38 @@ describe('choosing and claiming a Kurumi Home', () => {
   })
 
   test('another worktree and a release are refused a home they do not own', async () => {
-    await h.run(['instance', 'create', 'dev'])
+    await h.run(['migrate'])
     for (const origin of [h.otherWorktree(), h.releaseOrigin()]) {
-      const refused = await h.run(['instance', 'list'], [], { origin })
+      const refused = await h.run(['connection', 'list'], [], { origin })
       expect(refused.code).toBe(1)
       expect(refused.err).toContain(h.home)
       expect(refused.err).toContain('owned by')
     }
-    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped')
+    expect((await h.run(['show'])).out).toContain('host: stopped')
   })
 
   test('a worktree is refused a home owned by a release, and writes nothing into it', async () => {
     const home = h.places.productionHome
-    await h.run(['instance', 'list'], [], { origin: h.releaseOrigin(), homeOverride: home })
-    const refused = await h.run(['instance', 'create', 'dev'], [], { homeOverride: home })
+    await h.run(['connection', 'list'], [], { origin: h.releaseOrigin(), homeOverride: home })
+    const refused = await h.run(['migrate'], [], { homeOverride: home })
     expect(refused.code).toBe(1)
-    expect(existsSync(join(home, 'instances'))).toBe(false)
+    expect(existsSync(join(home, 'kurumi.db'))).toBe(false)
   })
 
   test('a non-empty directory without a record is refused and left alone', async () => {
     const home = join(h.dir, 'stray')
     mkdirSync(home)
     writeFileSync(join(home, 'note.txt'), '{}')
-    const refused = await h.run(['instance', 'list'], [], { homeOverride: home })
+    const refused = await h.run(['connection', 'list'], [], { homeOverride: home })
     expect(refused.code).toBe(1)
     expect(refused.err).toContain('no owner record')
     expect(existsSync(join(home, 'home.json'))).toBe(false)
   })
 
   test('a worktree never claims the production home, even when it does not exist yet', async () => {
-    const refused = await h.run(['instance', 'list'], [], { homeOverride: h.places.productionHome })
+    const refused = await h.run(['connection', 'list'], [], {
+      homeOverride: h.places.productionHome,
+    })
     expect(refused.code).toBe(1)
     expect(refused.err).toContain('production home')
     expect(existsSync(h.places.productionHome)).toBe(false)

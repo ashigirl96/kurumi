@@ -7,7 +7,7 @@ import {
   addConnections,
   closeHarness,
   configureAgent,
-  createInstance,
+  createHome,
   dm,
   openHarness,
   serveHost,
@@ -52,12 +52,12 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
         [`xapp-${agent}`, `xoxb-${agent}`],
       )
     }
-    await h.run(['instance', 'create', 'dev'])
-    await configureAgent('dev', 'kurumi', 'app-personal')
-    await configureAgent('dev', 'work', 'app-work')
-    await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
+    await h.run(['migrate'])
+    await configureAgent('kurumi', 'app-personal')
+    await configureAgent('work', 'app-work')
+    await h.run(['set', '--slack-user', 'U1'])
 
-    const host = serveHost('dev')
+    const host = serveHost()
     await until('both apps connected', () => h.slack.openConnections() === 2)
     h.slack.send(dm('e1', 'D-PERSONAL', '1.1'), 'xapp-personal')
     h.slack.send(dm('e2', 'D-WORK', '1.1'), 'xapp-work')
@@ -67,7 +67,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       'xoxb-personal D-PERSONAL 返事',
       'xoxb-work D-WORK 返事',
     ])
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(
       db
         .query(
@@ -92,8 +92,8 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('access set takes effect from the next message without a restart, and an unallowed mention is answered to the user only', async () => {
     await setupBase()
-    await createInstance('dev')
-    const host = serveHost('dev')
+    await createHome()
+    const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(mention('1.1', 'U1'))
@@ -111,13 +111,12 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       user: 'U1',
     })
     expect(h.slack.ephemerals[0]?.text).toContain(
-      'kurumi access set dev --agent kurumi --conversation C1 --access user',
+      'kurumi access set --agent kurumi --conversation C1 --access user',
     )
 
     const set = await h.run([
       'access',
       'set',
-      'dev',
       '--agent',
       'kurumi',
       '--conversation',
@@ -126,7 +125,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       'everyone',
     ])
     expect(set.code).toBe(0)
-    expect((await h.run(['access', 'list', 'dev'])).out).toBe('kurumi\tC1\teveryone')
+    expect((await h.run(['access', 'list'])).out).toBe('kurumi\tC1\teveryone')
 
     h.slack.send(mention('1.3', 'UOTHER'))
     await until('replied', () => h.slack.posts.length === 1)
@@ -137,11 +136,11 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('a mention in a channel is answered in the thread under that message, the thread continues it, and the posted ts are recorded', async () => {
     await setupBase()
-    await createInstance('dev')
-    expect(
-      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
-    ).toBe(0)
-    const host = serveHost('dev')
+    await createHome()
+    expect((await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])).code).toBe(
+      0,
+    )
+    const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(mention('1700.1', 'U1'))
@@ -153,7 +152,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       ['C1', '1700.1', '返事'],
       ['C1', '1700.1', '返事'],
     ])
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(
       db
         .query('select thread_root, parent_id is null as parent from conversations order by id')
@@ -180,11 +179,11 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('style set takes effect from the next message without a restart: a message without a mention starts a turn in a timeline channel, and a message from someone not allowed is only kept', async () => {
     await setupBase()
-    await createInstance('dev')
-    expect(
-      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
-    ).toBe(0)
-    const host = serveHost('dev')
+    await createHome()
+    expect((await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])).code).toBe(
+      0,
+    )
+    const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(inChannel('1.1', 'U1', '雑談'))
@@ -192,7 +191,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     await Bun.sleep(100)
     expect(h.slack.posts).toEqual([])
 
-    const set = await h.run(['style', 'set', 'dev', '--conversation', 'C1', '--style', 'timeline'])
+    const set = await h.run(['style', 'set', '--conversation', 'C1', '--style', 'timeline'])
     expect(set.code).toBe(0)
     h.slack.send(inChannel('1.2', 'U1', '雑談'))
     await until('replied in the main stream', () => h.slack.posts.length === 1)
@@ -203,7 +202,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     await until('acked', () => h.slack.acks.length === 3)
     await Bun.sleep(100)
     expect(h.slack.posts).toHaveLength(1)
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(
       db
         .query(
@@ -221,10 +220,10 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('a mention inside a thread reads the earlier thread messages once, keeps them in the history, and from then on messages without a mention are answered', async () => {
     await setupBase()
-    await createInstance('dev')
-    expect(
-      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
-    ).toBe(0)
+    await createHome()
+    expect((await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])).code).toBe(
+      0,
+    )
     h.slack.users.set('UOTHER', 'Alice')
     h.slack.threads.set('C1:1.0', [
       { ts: '1.0', user: 'UOTHER', text: '根の発言' },
@@ -232,7 +231,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       { ts: '1.2', user: 'U1', text: `<@${h.slack.identity.botUserId}> 手伝って` },
       { ts: '1.3', user: 'U1', text: '加わった後の発言' },
     ])
-    const host = serveHost('dev')
+    const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(inChannel('1.1', 'U1', '加わる前の発言', '1.0'))
@@ -252,7 +251,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     expect(h.slack.lookups.filter((l) => l.startsWith('conversations.replies'))).toEqual([
       'conversations.replies C1 1.0',
     ])
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     // 返事が届いてから、ターンを閉じて受信に結果を書くまでに間がある。
     await until(
       'turn closed',
@@ -281,15 +280,15 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('access lowered with the CLI while a turn runs stops that turn and tells the conversation', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const access = (level: string) =>
-      h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', level])
+      h.run(['access', 'set', '--conversation', 'C1', '--access', level])
     expect((await access('everyone')).code).toBe(0)
-    const host = serveHost('dev', 'parked')
+    const host = serveHost('parked')
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(mention('1.1', 'UOTHER'))
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     const turnStates = () => db.query('select state from turns').all()
     await until('turn running', () => turnStates().length === 1)
 
@@ -310,10 +309,10 @@ const turnStates = (db: Database) => db.query('select state from turns').all()
 describe.skipIf(!lockSupported)('host Working Indicator', () => {
   test('shows processing while a turn runs, clears it when the turn ends, and a stop from the user interrupts the turn', async () => {
     await setupBase()
-    await createInstance('dev')
-    const host = serveHost('dev', 'parked')
+    await createHome()
+    const host = serveHost('parked')
     await until('connected', () => h.slack.openConnections() === 1)
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
 
     h.slack.send(dm('e1', 'D1', '1.1'))
     await until('processing', () => h.slack.statuses.length === 1)
@@ -336,10 +335,10 @@ describe.skipIf(!lockSupported)('host Working Indicator', () => {
 
   test('a stop from someone the conversation does not allow is dropped, and the turn keeps its indicator', async () => {
     await setupBase()
-    await createInstance('dev')
-    const host = serveHost('dev', 'parked')
+    await createHome()
+    const host = serveHost('parked')
     await until('connected', () => h.slack.openConnections() === 1)
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
 
     h.slack.send(dm('e1', 'D1', '1.1'))
     await until('processing', () => h.slack.statuses.length === 1)
@@ -355,15 +354,15 @@ describe.skipIf(!lockSupported)('host Working Indicator', () => {
 
   test('an indicator left by a host that was killed is cleared when the next host starts', async () => {
     await setupBase()
-    await createInstance('dev')
-    const first = serveHost('dev', 'parked')
+    await createHome()
+    const first = serveHost('parked')
     await until('connected', () => h.slack.openConnections() === 1)
     h.slack.send(dm('e1', 'D1', '1.1'))
     await until('processing', () => h.slack.statuses.length === 1)
     first.kill(9)
     await first.exited
 
-    serveHost('dev', 'parked')
+    serveHost('parked')
     await until('cleared by the next host', () =>
       h.slack.statuses.some((s) => s.status === 'active' && s.thread_ts === '1.1'),
     )

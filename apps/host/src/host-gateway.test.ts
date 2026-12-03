@@ -10,7 +10,7 @@ import { exitCodes } from './exit-codes.ts'
 import { placesOf } from './home.ts'
 import {
   closeHarness,
-  createInstance,
+  createHome,
   dm,
   openHarness,
   serveHost,
@@ -25,7 +25,7 @@ beforeEach(() => void (h = openHarness()))
 afterEach(closeHarness)
 
 const gatewayRows = () => {
-  const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+  const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
   try {
     return db.query<Record<string, unknown>, []>('select * from gateway_requests order by id').all()
   } finally {
@@ -40,9 +40,9 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('a Connection assigned while the host runs puts its value on the Agent request from the next one, and an unassigned Agent gets nothing', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: [
         [
           {
@@ -69,7 +69,7 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
         )
       ).code,
     ).toBe(0)
-    expect((await h.run(['assignment', 'add', 'dev', 'inbox', '--cli', '--allow'])).code).toBe(0)
+    expect((await h.run(['assignment', 'add', 'inbox', '--cli', '--allow'])).code).toBe(0)
     h.slack.send(dm('e2', 'D1', '2.1'))
     await until('the second reply', () => h.slack.posts.length === 2)
     expect(upstream.requests).toHaveLength(1)
@@ -80,7 +80,7 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
     })
     expect(h.slack.posts[1]?.text).toStartWith('200 ')
 
-    expect((await h.run(['assignment', 'remove', 'dev', 'inbox'])).code).toBe(0)
+    expect((await h.run(['assignment', 'remove', 'inbox'])).code).toBe(0)
     h.slack.send(dm('e3', 'D1', '3.1'))
     await until('the third reply', () => h.slack.posts.length === 3)
     expect(upstream.requests).toHaveLength(1)
@@ -115,9 +115,9 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('the model API and GitHub go the way of a Connection, a replaced value is on the next request without a restart, and no real value leaves the host', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: [
         [
           {
@@ -181,7 +181,7 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('a Rule added or removed while the host runs takes effect from the next request, and an Assignment without --allow asks, which the CLI route refuses with a reason', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
     expect(
       (
@@ -191,9 +191,9 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
         )
       ).code,
     ).toBe(0)
-    expect((await h.run(['assignment', 'add', 'dev', 'inbox', '--cli'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('ask')
-    const host = serveHost('dev', 'reply', {
+    expect((await h.run(['assignment', 'add', 'inbox', '--cli'])).code).toBe(0)
+    expect((await h.run(['assignment', 'list'])).out).toContain('ask')
+    const host = serveHost('reply', {
       steps: [[refusedHttp('/repos/o/r/issues/1')]],
       upstreams: { [`${destination}:443`]: upstream.origin },
     })
@@ -210,7 +210,6 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
     const added = await h.run([
       'rule',
       'add',
-      'dev',
       'inbox',
       '--decision',
       'allow',
@@ -221,20 +220,19 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
     ])
     expect(added.code).toBe(0)
     const id = /added rule (\d+)/.exec(added.out)?.[1] ?? ''
-    expect((await h.run(['rule', 'list', 'dev', '--connection', 'inbox'])).out).toContain(
+    expect((await h.run(['rule', 'list', '--connection', 'inbox'])).out).toContain(
       `${id}\tkurumi\tinbox\tallow\tGET\t*\t/repos/*/*/issues/**\tcli`,
     )
     expect(await turn(2)).toStartWith('200 ')
     expect(upstream.requests.map((q) => q.path)).toEqual(['/repos/o/r/issues/1'])
 
-    expect((await h.run(['rule', 'remove', 'dev', id])).code).toBe(0)
+    expect((await h.run(['rule', 'remove', id])).code).toBe(0)
     expect(await turn(3)).toContain('approval-required')
     expect(
       (
         await h.run([
           'rule',
           'add',
-          'dev',
           'inbox',
           '--decision',
           'deny',
@@ -264,15 +262,15 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('--allow assigns with allow as the Default Decision, so a request no Rule matches goes through', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
     await h.run(
       ['connection', 'add', 'inbox', '--destination', destination, '--header', 'authorization'],
       [secret],
     )
-    expect((await h.run(['assignment', 'add', 'dev', 'inbox', '--cli', '--allow'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('allow')
-    const host = serveHost('dev', 'reply', {
+    expect((await h.run(['assignment', 'add', 'inbox', '--cli', '--allow'])).code).toBe(0)
+    expect((await h.run(['assignment', 'list'])).out).toContain('allow')
+    const host = serveHost('reply', {
       steps: [[refusedHttp('/anything')]],
       upstreams: { [`${destination}:443`]: upstream.origin },
     })
@@ -286,38 +284,27 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('a second Connection with the same destination cannot be assigned to the CLI route of one Agent, and a Rule needs an assigned Connection and a valid pattern', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     for (const name of ['first', 'second'])
       await h.run(['connection', 'add', name, '--destination', destination], [])
-    expect((await h.run(['assignment', 'add', 'dev', 'first', '--cli'])).code).toBe(0)
-    const taken = await h.run(['assignment', 'add', 'dev', 'second', '--cli'])
+    expect((await h.run(['assignment', 'add', 'first', '--cli'])).code).toBe(0)
+    const taken = await h.run(['assignment', 'add', 'second', '--cli'])
     expect(taken.code).not.toBe(0)
     expect(taken.err).toContain('first')
-    expect((await h.run(['assignment', 'list', 'dev'])).out).not.toContain('second')
-    expect((await h.run(['instance', 'show', 'dev'])).out).toContain(
+    expect((await h.run(['assignment', 'list'])).out).not.toContain('second')
+    expect((await h.run(['show'])).out).toContain(
       `assignment: first default: ask cli: ${destination}:443 rules: 0`,
     )
 
     const rule = (connection: string, path: string) =>
-      h.run([
-        'rule',
-        'add',
-        'dev',
-        connection,
-        '--decision',
-        'allow',
-        '--method',
-        'GET',
-        '--path',
-        path,
-      ])
+      h.run(['rule', 'add', connection, '--decision', 'allow', '--method', 'GET', '--path', path])
     const unassigned = await rule('second', '/x')
     expect(unassigned.code).not.toBe(0)
     expect(unassigned.err).toContain('not assigned')
     for (const path of ['x', '/a/**/b', '/a/b*', '/a/%41'])
       expect((await rule('first', path)).code).not.toBe(0)
-    expect((await h.run(['rule', 'list', 'dev'])).out).toBe('')
-    expect((await h.run(['rule', 'remove', 'dev', '99'])).code).not.toBe(0)
+    expect((await h.run(['rule', 'list'])).out).toBe('')
+    expect((await h.run(['rule', 'remove', '99'])).code).not.toBe(0)
   })
 
   const stepsTo = (path: string) => [
@@ -333,9 +320,9 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('replace, stop and resume take effect from the next request, without restarting the host', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: stepsTo('/v1/x'),
       upstreams: { [`${destination}:443`]: upstream.origin },
     })
@@ -344,7 +331,7 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
       ['connection', 'add', 'inbox', '--destination', destination, '--header', 'authorization'],
       [secret],
     )
-    await h.run(['assignment', 'add', 'dev', 'inbox', '--cli', '--allow'])
+    await h.run(['assignment', 'add', 'inbox', '--cli', '--allow'])
 
     let n = 0
     const turn = async () => {
@@ -392,7 +379,7 @@ const keyFile = () => {
 }
 const setup = async () => {
   await setupBase()
-  await createInstance('dev')
+  await createHome()
   await h.run(
     [
       'connection',
@@ -407,7 +394,7 @@ const setup = async () => {
   )
 }
 const refusal = async (config?: object) => {
-  const child = serveHost('dev', 'reply', {}, config)
+  const child = serveHost('reply', {}, config)
   const code = await child.exited
   return { code, err: await stderrOf(child) }
 }
@@ -427,7 +414,7 @@ describe.skipIf(!lockSupported)('host and the key of the connection store', () =
       expect(existsSync(file) ? readFileSync(file, 'utf8') : undefined).toBe(before)
     }
     writeFileSync(file, original)
-    serveHost('dev')
+    serveHost()
     await until('the right key starts it', () => h.slack.openConnections() === 1)
   })
 
@@ -464,10 +451,10 @@ const turns = () => {
 describe.skipIf(!lockSupported)('host with an Egress Policy', () => {
   test('a restricted Agent reaches only its CLI route and added hosts, and a change takes effect from the next request', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const blocked = 'http://blocked.example.test/x'
     const upstream = fakeUpstream()
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: [
         [{ kind: 'http', url: blocked, say: true }],
         [{ kind: 'http', url: blocked, say: true }],
@@ -482,18 +469,18 @@ describe.skipIf(!lockSupported)('host with an Egress Policy', () => {
     const run = (...args: string[]) => h.run(args).then((r) => expect(r.code).toBe(0))
 
     const replies = [await next()]
-    await run('egress', 'allow', 'dev', '--host', 'blocked.example.test')
+    await run('egress', 'allow', '--host', 'blocked.example.test')
     replies.push(await next())
-    await run('egress', 'disallow', 'dev', '--host', 'blocked.example.test')
+    await run('egress', 'disallow', '--host', 'blocked.example.test')
     replies.push(await next())
-    await run('egress', 'set', 'dev', '--policy', 'open')
+    await run('egress', 'set', '--policy', 'open')
     replies.push(await next())
     expect(kinds(replies)).toEqual(['egress', 'address', 'egress', 'address'])
 
-    await run('egress', 'set', 'dev', '--policy', 'restricted')
+    await run('egress', 'set', '--policy', 'restricted')
     const add = ['connection', 'add', 'api', '--destination', 'api.example.test']
     expect((await h.run([...add, '--header', 'x-key'], ['made-up-value'])).code).toBe(0)
-    await run('assignment', 'add', 'dev', 'api', '--cli', '--allow')
+    await run('assignment', 'add', 'api', '--cli', '--allow')
     replies.push(await next())
     expect(replies[4]).toStartWith('200 ')
     expect(upstream.requests).toHaveLength(1)
@@ -503,13 +490,13 @@ describe.skipIf(!lockSupported)('host with an Egress Policy', () => {
 
   test('an open Agent still cannot reach the host, a LAN or an internal address', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const targets = ['127.0.0.1:9', '169.254.169.254', '[::1]:9']
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: targets.map((t) => [{ kind: 'http', url: `http://${t}/x`, say: true }]),
     })
     await until('connected', () => h.slack.openConnections() === 1)
-    expect((await h.run(['egress', 'set', 'dev', '--policy', 'open'])).code).toBe(0)
+    expect((await h.run(['egress', 'set', '--policy', 'open'])).code).toBe(0)
     const next = turns()
     const replies: (string | undefined)[] = []
     for (const _ of targets) replies.push(await next())

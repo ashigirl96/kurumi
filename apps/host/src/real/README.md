@@ -20,7 +20,7 @@ bun apps/host/src/real/release-check.ts --only 3   # 段階 3 だけ（段階 0 
 | 段階 | 内容 |
 | --- | --- |
 | 0 | `origin/main` を作る。今の `HEAD` を一時の bare repo に `main` として push し、clone する。更新はこの clone から流す |
-| 1 | 最初の導入。`update` が Release・`current`・wrapper・空の本番の Kurumi Home（所有者は Release）を作る。wrapper からConnection（model は本物、Slack は偽の Slack）、Instance、agent、Slack の app の割り当て、`launch-agent install` を行い、Host が `connected` を出す。偽の Slack に DM を送り、本物の 1 ターンの返信が届く |
+| 1 | 最初の導入。`update` が Release・`current`・wrapper・空の本番の Kurumi Home（所有者は Release）を作る。wrapper から Connection（model は本物、Slack は偽の Slack）、Slack の利用者の id、Agent、Slack の app の割り当て、`launch-agent install` を行い、Host が `connected` を出す。偽の Slack に DM を送り、本物の 1 ターンの返信が届く |
 | 3 | Host が動いたまま 2 つ目の Release に更新する。Host が新しい process で接続し直し、`current` が替わり、前の Release が残り、もう 1 ターン通る |
 | 4 | Host の入口が import で落ちる commit を push して `update` する。起動確認で失敗し、`current`・DB・backup・動いている Host が変わらない |
 
@@ -29,7 +29,7 @@ bun apps/host/src/real/release-check.ts --only 3   # 段階 3 だけ（段階 0 
 ## 触るもの
 
 - 一時の root（`$TMPDIR/kurumi-release-check-*`）に、`KURUMI_USER_HOME` として全部を置く。plist もここに書き、ここから `launchctl bootstrap` する。`HOME` は変えない。
-- Instance の名前は流すたびに `kcheck-<6 桁の 16 進>`。label は `dev.kurumi.host.kcheck-...`。
+- LaunchAgent の label は `dev.kurumi.host.<この流しの Kurumi Home の識別子>` なので、本番の Host の label とぶつからない。
 - Docker は、この流しの Kurumi Home の id が付いたコンテナ・ネットワーク・中継だけを触る。イメージは Dockerfile の hash のタグで 1 度作るだけで、`kurumi-agent:sdk-0.3.332-r2` には触れない。
 - 実在の `~/.kurumi`・`~/.local/share/kurumi`・`~/.local/bin/kurumi`・`~/Library/LaunchAgents` には触らない。
 
@@ -41,4 +41,4 @@ bun apps/host/src/real/release-check.ts --only 3   # 段階 3 だけ（段階 0 
 - この流しの Kurumi Home の id の Docker の資源を消す。
 - 一時の root を消す。Release は書き込み権限が無いので、先に `chmod -R u+w` する。
 
-途中で process ごと落とした場合は、出力の最初の行の root（`kurumi-release-check-*`）の `home.json` の id と `kcheck-` の label から、手で同じものを探して消す。
+途中で process ごと落とした場合は、出力の最初の行の root（`kurumi-release-check-*`）の `home.json` の id と、その id の label（`dev.kurumi.host.<id>`）から、手で同じものを探して消す。

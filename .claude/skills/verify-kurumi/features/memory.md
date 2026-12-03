@@ -10,7 +10,7 @@ Agent の記憶（作業場所の `memory/`）は、毎晩 3 時を過ぎると�
 
 ## How to get to it (user POV)
 
-- Kurumi を動かすマシンで `kurumi memory backups <instance> [--agent <agent>]` と `kurumi memory restore <instance> [--agent <agent>] --backup <name>` を流す。
+- Kurumi を動かすマシンで `kurumi memory backups [--agent <agent>]` と `kurumi memory restore [--agent <agent>] --backup <name>` を流す。
 - 整理は利用者の操作なしに夜に走る。
 
 ## Driving it with verify-kurumi
@@ -18,12 +18,12 @@ Agent の記憶（作業場所の `memory/`）は、毎晩 3 時を過ぎると�
 Preconditions:
 
 - `up.sh` の run で、`dm-turn` の「返事を受ける」を 1 度通した。
-- `DB="$RUN/home/instances/dev/kurumi.db"`、`AG="$RUN/home/instances/dev/agents/kurumi"` を定義する。
+- `DB="$RUN/home/kurumi.db"`、`AG="$RUN/home/agents/kurumi"` を定義する。
 
 - **整理が走る。** DM の返事から 1〜2 分待つ。`sqlite3 "$DB" "select agent,backup,outcome from memory_consolidations"` が `kurumi|<控えの名前>|merged`、`sqlite3 "$DB" "select state from turns where maintenance = 'memory'"` が `completed`。`ls "$AG/memory-backups"` に同じ名前の dir がある。
-- **一覧。** `kcli memory backups dev` が控えの名前（`20261203T093828385Z` の形）を 1 行出し、終了コード 0。
-- **戻す。** `mkdir -p "$AG/work/memory"`、`echo junk > "$AG/work/memory/verify-junk.md"`、`kcli memory restore dev --backup <最初の控え>`。出力は `restored the memory of kurumi from <控え>; the memory before it is kept as <新しい控え>`。`ls -A "$AG/work/memory"` が空になり、`ls -A "$AG/memory-backups/<新しい控え>"` に `verify-junk.md` がある。`kcli memory backups dev` は 2 行。
-- **無い控え。** `kcli memory restore dev --backup nope`。`no backup named nope` と終了コード 1。
+- **一覧。** `kcli memory backups` が控えの名前（`20261203T093828385Z` の形）を 1 行出し、終了コード 0。
+- **戻す。** `mkdir -p "$AG/work/memory"`、`echo junk > "$AG/work/memory/verify-junk.md"`、`kcli memory restore --backup <最初の控え>`。出力は `restored the memory of kurumi from <控え>; the memory before it is kept as <新しい控え>`。`ls -A "$AG/work/memory"` が空になり、`ls -A "$AG/memory-backups/<新しい控え>"` に `verify-junk.md` がある。`kcli memory backups` は 2 行。
+- **無い控え。** `kcli memory restore --backup nope`。`no backup named nope` と終了コード 1。
 - **証明。** 上の出力と `memory_consolidations` の行を `$RUN/evidence/memory.txt` に書く。
 
 ## Gotchas
