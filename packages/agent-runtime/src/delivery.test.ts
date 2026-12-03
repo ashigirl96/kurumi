@@ -363,6 +363,7 @@ describe('残しただけの発言と走っているターン', () => {
       h,
       Effect.gen(function* () {
         const parent = yield* ensureParent({ ...key, kind: 'channel', name: 'general' })
+        yield* setAccess(key, 'user')
         yield* insertSession({ id: 's1', conversationId: parent.id, status: 'active' })
         const store = (body: string, wakes: boolean) =>
           storeInbound({

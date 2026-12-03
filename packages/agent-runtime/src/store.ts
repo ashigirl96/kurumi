@@ -1,4 +1,5 @@
 import {
+  type SQL,
   and,
   asc,
   count,
@@ -334,7 +335,7 @@ export const assignInboundToRunningTurn = (
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) => {
-      const assign = (ids: readonly InboundMessageId[]) =>
+      const assign = (ids: readonly InboundMessageId[], ...guards: SQL[]) =>
         tx
           .update(inboundMessages)
           .set({ turnId })
@@ -349,11 +350,13 @@ export const assignInboundToRunningTurn = (
                   .from(turns)
                   .where(and(eq(turns.id, turnId), eq(turns.state, 'running'))),
               ),
+              ...guards,
             ),
           )
           .returning({ id: inboundMessages.id })
       return Effect.gen(function* () {
-        const pushed = yield* assign([pushedId])
+        // 受信を読んだ後に下げた利用許可が許さない人の受信は、走っているターンに入れない。
+        const pushed = yield* assign([pushedId], exists(allowedSender(db)))
         if (pushed.length === 0) return []
         const kept = keptIds.length === 0 ? [] : yield* assign(keptIds)
         return [...kept, ...pushed].map((row) => row.id)
@@ -361,15 +364,23 @@ export const assignInboundToRunningTurn = (
     })
   })
 
+const allowedSender = (db: Effect.Success<typeof AgentRuntimeDb>) => {
+  const parent = alias(conversations, 'parent')
+  return (
+    db
+      .select({ id: conversations.id })
+      .from(conversations)
+      // スレッドの利用許可は親の会話に従う
+      .innerJoin(
+        parent,
+        eq(parent.id, sql`coalesce(${conversations.parentId}, ${conversations.id})`),
+      )
+      .where(and(eq(conversations.id, inboundMessages.conversationId), allowedUnder(parent.access)))
+  )
+}
+
 export const interruptDisallowedInbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
-  const parent = alias(conversations, 'parent')
-  const allowed = db
-    .select({ id: conversations.id })
-    .from(conversations)
-    // スレッドの利用許可は親の会話に従う
-    .innerJoin(parent, eq(parent.id, sql`coalesce(${conversations.parentId}, ${conversations.id})`))
-    .where(and(eq(conversations.id, inboundMessages.conversationId), allowedUnder(parent.access)))
   yield* db
     .update(inboundMessages)
     .set({ outcome: 'interrupted' })
@@ -379,7 +390,7 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
         eq(inboundMessages.wakes, true),
         isNull(inboundMessages.turnId),
         isNull(inboundMessages.outcome),
-        notExists(allowed),
+        notExists(allowedSender(db)),
       ),
     )
 })
