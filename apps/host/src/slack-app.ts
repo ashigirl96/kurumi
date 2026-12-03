@@ -25,7 +25,11 @@ export const slackManifest = (appName: string) => ({
         'users:read',
         'assistant:write',
       ],
+      user: ['search:read.public', 'channels:history', 'chat:write'],
     },
+    redirect_urls: ['http://127.0.0.1:53682/callback'],
+    // PKCE を有効にすると app は公開クライアントになり、戻せない。
+    pkce_enabled: false,
   },
   settings: {
     event_subscriptions: {
