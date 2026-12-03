@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { connectionsDbPath, instanceDbPath, instanceNames } from './paths.ts'
 
@@ -32,12 +32,12 @@ export const createBackup = (
   try {
     // 保管の封は鍵がなければ開けない。鍵は Kurumi Home の外にあり、backup には入れない。
     if (existsSync(connectionsDbPath(home)))
-      vacuumInto(connectionsDbPath(home), join(dir, 'connections.db'))
+      vacuumInto(connectionsDbPath(home), connectionsDbPath(dir))
     for (const name of instanceNames(home)) {
       const source = instanceDbPath(home, name)
       if (!existsSync(source)) continue
-      mkdirSync(join(dir, 'instances', name), { recursive: true })
-      vacuumInto(source, join(dir, 'instances', name, 'kurumi.db'))
+      mkdirSync(dirname(instanceDbPath(dir, name)), { recursive: true })
+      vacuumInto(source, instanceDbPath(dir, name))
     }
   } catch (e) {
     rmSync(dir, { recursive: true, force: true })
@@ -50,18 +50,15 @@ export const createBackup = (
 export const restoreStore = (home: string, backup: string) => {
   const target = connectionsDbPath(home)
   for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
-  if (existsSync(join(backup, 'connections.db')))
-    copyFileSync(join(backup, 'connections.db'), target)
+  if (existsSync(connectionsDbPath(backup))) copyFileSync(connectionsDbPath(backup), target)
   else rmSync(target, { force: true })
 }
 
 export const restoreDatabases = (home: string, backup: string) => {
-  const dir = join(backup, 'instances')
-  if (!existsSync(dir)) return
-  for (const name of readdirSync(dir)) {
+  for (const name of instanceNames(backup)) {
     const target = instanceDbPath(home, name)
     for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
-    copyFileSync(join(dir, name, 'kurumi.db'), target)
+    copyFileSync(instanceDbPath(backup, name), target)
   }
 }
 
