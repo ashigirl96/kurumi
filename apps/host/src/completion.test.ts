@@ -122,5 +122,6 @@ words=(kurumi mig); CURRENT=2; _kurumi
       stdout: 'pipe',
     })
     expect(await new Response(child.stdout).text()).toBe('slack-app\nmigrate\n')
+    rmSync(dir, { recursive: true, force: true })
   })
 })
