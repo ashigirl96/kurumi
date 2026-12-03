@@ -118,7 +118,7 @@ export const conversations = sqliteTable(
     ),
     check(
       'conversations_dm_check',
-      sql`${t.kind} <> 'dm' or ${t.threadRoot} <> '' or (${t.style} = 'timeline' and ${t.access} = 'user')`,
+      sql`${t.kind} <> 'dm' or ${t.threadRoot} <> '' or ${t.access} = 'user'`,
     ),
   ],
 )
