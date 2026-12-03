@@ -34,4 +34,4 @@ Preconditions:
 - `gh pr view` の作者には 2 人目に `Claude Haiku 5.5 noreply@anthropic.com` が並ぶ。Claude Code がコミットの本文に付けた `Co-Authored-By` の行で、コミットの作者と committer は `Kurumi` である。`gh api repos/ashigirl96/kurumi-sandbox/commits/<SHA> --jq .commit.author` で確かめる。
 - `host.log` の `github.com` への `"kind":"deny","status":407` は、git が初めに資格情報なしで proxy に繋ぎ、直後に資格情報をつけて繋ぎ直した跡で、すぐ後に同じ宛先の `gateway_requests` の行が続く。異常ではない。
 - 後始末を忘れると sandbox に PR と branch が残る。`kurumi-verify/` の branch を探して消す。
-- 2026-12-03 に 4 つとも通した（PR #88、閉じて branch を消した。haiku で 13 秒）。
+- 2026-12-04 に 4 つとも通した（PR #89、閉じて branch を消した）。

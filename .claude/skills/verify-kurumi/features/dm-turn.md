@@ -35,4 +35,4 @@ Preconditions:
 - `gateway_requests` に `route = 'egress'` で出る Anthropic でも GitHub でもない宛先は、トークンの属する組織が配る OpenTelemetry の送り先で、異常ではない。ターンの後の同じ宛先の `"kind":"deny","status":407` は、取り消した token で来た遠隔計測を拒んだ跡である。
 - 利用者でない人の DM も Host は ack するので、`slack.jsonl` に `ack` があることは動いた証明にならない。
 - 新しい run では、最初の DM の 1 分ほど後に Memory の整理のターン（`turns.maintenance = 'memory'`）が 1 つ足される。`turns` を数えるときは `maintenance is null` で絞る。
-- 2026-12-03 に 5 つとも通した（haiku で 1 ターン 2 秒）。
+- 2026-12-04 に 5 つとも通した（haiku で 1 ターン 2 秒）。

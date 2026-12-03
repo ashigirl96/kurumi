@@ -14,7 +14,7 @@ Kurumi は Slack の発言をエージェントに渡す常駐の Host である
 
 ## 起動（Launch）
 
-前提: Docker Desktop が動いている。repo の root で `bun install` 済み。資格情報は `packages/agent-runtime/src/real/` の本物の確認と同じ環境変数で渡す。
+前提: Docker Desktop が動いている。repo の root で `bun install` 済み（main を取り込んだら流し直す。workspace の package が増えた後だと、`up.sh` が `Cannot find module '@kurumi/...'` で落ちる）。資格情報は `packages/agent-runtime/src/real/` の本物の確認と同じ環境変数で渡す。
 
 ```sh
 CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \

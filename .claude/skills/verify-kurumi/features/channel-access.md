@@ -32,7 +32,7 @@ Preconditions:
 - **メンションなし。** `bun $S "$RUN" say C1 "Reply with exactly the word kiwi"`、3 秒待って `sqlite3 "$DB" "select count(*), sum(wakes) from inbound_messages where body like '%kiwi%'"` が `1|0`。`posts` は増えない。
 - **加わったスレッド。** `M=$(sqlite3 "$DB" "select platform_message_id from inbound_messages where body like '%single word ping%'")`、`N=$(np)`、`bun $S "$RUN" say C1 "Reply with exactly the word plum" --thread $M`、`wait plum --since $N` の `thread_ts` が `$M`。メンションなしの kiwi の ts で `say C1 "Reply with exactly the word fig" --thread <その ts>` を送ると、3 秒後も `inbound_messages` に `fig` の行が無い。
 - **全員にする。** `kcli access set --conversation C1 --access everyone`、`N=$(np)`、同じ U2 のメンションを送り、`bun $S "$RUN" wait . --since $N`。投稿が来て、`sqlite3 "$DB" "select i.sender,i.from_user,c.kind,c.name,i.sender_name,i.turn_id is not null from inbound_messages i join conversations c on c.id=i.conversation_id where i.sender='U2'"` に `U2|0|channel|verify-channel|verify-other|1` の行がある（前の手順で本流に残した `…|0` の行も並ぶ）。
-- **型を変える。** `kcli style set --conversation D1 --style threads` は `D1 is a DM; its style is always timeline` と終了コード 1、`--style bogus` は `--style must be timeline|threads` と終了コード 2。`kcli access set --conversation C1 --access user`、`kcli style set --conversation C1 --style timeline`（出力は `style of agent kurumi in C1: timeline`）、**2 秒待ってから** `N=$(np)`、`bun $S "$RUN" say C1 "Reply with exactly the word mango"`、`wait mango --since $N` に `thread_ts` が無い。終わったら `kcli style set --conversation C1 --style threads` に戻す。
+- **型を変える。** `kcli style set --conversation D1 --style threads` は `D1 is a DM; its style is always timeline` と終了コード 1、`--style bogus` は `--style must be timeline|threads` と終了コード 2。`kcli access set --conversation C1 --access user`、`kcli style set --conversation C1 --style timeline`（出力は `style of agent kurumi in C1: timeline`）、待たずに `N=$(np)`、`bun $S "$RUN" say C1 "Reply with exactly the word mango"`、`wait mango --since $N` に `thread_ts` が無い。終わったら `kcli style set --conversation C1 --style threads` に戻す。
 - **許可を下げる。** `kcli access set --conversation C1 --access user`、`T=$(sqlite3 "$DB" "select max(id) from turns")`、利用者のメンションで長いターンを始める: `bun $S "$RUN" mention C1 "Run this exact Bash command and then reply with exactly: finished-counting. Command: for i in \$(seq 1 60); do echo \$i; sleep 1; done"`。`sqlite3 "$DB" "select 1 from tool_calls where turn_id>$T"` が行を返すまで 0.5 秒ごとに待ち、`kcli access set --conversation C1 --access none`。1 秒ほどで `turns` の新しい行が `interrupted|stopped` になる。65 秒待っても `finished-counting` は来ず、`posts` には `作業を中断しました。` が 1 つ届く。
 - **証明。** 上の各コマンドの出力を `$RUN/evidence/channel-access.txt` に書く。`slack.jsonl` に `sent` と `ephemeral`・`post` の組が残る。
 
@@ -43,5 +43,6 @@ Preconditions:
 - `access-downgrade` は、ツールが動き始めてから下げる。モデルの応答の前に下げると、止める前にターンが終わることがある。
 - チャンネルの名前は偽の Slack の `conversations.info` が `C1` にだけ `verify-channel` を返す。ほかの id は id のまま Agent に渡る。
 - `access set` は `D` で始まる id を拒む。DM の利用許可はいつも利用者のみで、`access list` に載らない。
-- 利用許可を下げてから 1 秒以内に利用者が話しかけると、そのターンも始まってすぐ止まり、`作業を中断しました。` が届く（2026-12-03 に再現した。製品の不具合）。許可を変えた後の手順は 2 秒待ってから送る。
-- 2026-12-03 に 8 つとも通した。下げてから止まるまで 1 秒だった。
+- 許可を `everyone` から `user` に下げた直後に、待たずに利用者が話しかけても、そのターンは止まらずに `completed` になる。待つ必要はない。
+- `timeline` 型の返事は、前に本流に残したメンションの無い発言（kiwi）にも答えることがある（`kiwi\n\nmango`）。`wait mango` は当たるので、決まった語の一致で見る。
+- 2026-12-04 に 8 つとも通した。下げてから止まるまで 1 秒だった。
