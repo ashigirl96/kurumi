@@ -13,6 +13,8 @@ const usage = `usage: bun slack.ts <run-dir> <command>
                                           dm, mention and say take [--thread <root ts>] to reply in a thread
   posts [--since N]                       chat.postMessage bodies, one JSON per line
   ephemerals                              chat.postEphemeral bodies
+  statuses                                agents.sessions.setStatus bodies (the Working Indicator)
+  stop <channel> <anchor ts> [--user U1]  press stop on the Working Indicator (agent_session_stopped)
   wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches`
 
 const [runDir, command, ...rest] = process.argv.slice(2)
@@ -41,15 +43,19 @@ if (command === 'serve') {
   const posts = () =>
     slack.posts.map((p) => ({ channel: p.channel, ts: p.ts, thread_ts: p.thread_ts, text: p.text }))
   // 偽の Slack は届いたものを配列に積むだけなので、証拠を逃さないよう追いかけて書き出す。
-  let seen = { posts: 0, ephemerals: 0, acks: 0 }
+  const statuses = () =>
+    slack.statuses.map((s) => ({ channel: s.channel_id, thread_ts: s.thread_ts, status: s.status }))
+  let seen = { posts: 0, ephemerals: 0, acks: 0, statuses: 0 }
   setInterval(() => {
     for (const p of posts().slice(seen.posts)) record('post', p)
     for (const e of slack.ephemerals.slice(seen.ephemerals)) record('ephemeral', e)
     for (const a of slack.acks.slice(seen.acks)) record('ack', a)
+    for (const s of statuses().slice(seen.statuses)) record('status', s)
     seen = {
       posts: slack.posts.length,
       ephemerals: slack.ephemerals.length,
       acks: slack.acks.length,
+      statuses: slack.statuses.length,
     }
   }, 200)
   let seq = 0
@@ -82,6 +88,7 @@ if (command === 'serve') {
         )
       }
       if (url.pathname === '/ephemerals') return new Response(lines(slack.ephemerals))
+      if (url.pathname === '/statuses') return new Response(lines(statuses()))
       if (url.pathname === '/send') {
         if (slack.openConnections() === 0)
           return new Response('no open connection', { status: 409 })
@@ -137,7 +144,27 @@ if (command === 'serve') {
     await message(channel, words.join(' '), user, 'channel')
   } else if (command === 'posts') process.stdout.write(await get(`/posts?since=${since}`))
   else if (command === 'ephemerals') process.stdout.write(await get('/ephemerals'))
-  else if (command === 'wait') {
+  else if (command === 'statuses') process.stdout.write(await get('/statuses'))
+  else if (command === 'stop') {
+    const [channel = 'D1', anchor] = rest
+    if (!anchor) {
+      console.error(usage)
+      process.exit(2)
+    }
+    await send({
+      type: 'events_api',
+      payload: {
+        event: {
+          type: 'agent_session_stopped',
+          channel,
+          user,
+          thread_ts: anchor,
+          streaming_message_ts: [],
+          event_ts: ts(),
+        },
+      },
+    })
+  } else if (command === 'wait') {
     const timeout = Number(flag('timeout', '240')) * 1000
     const pattern = encodeURIComponent(rest[0] ?? '.')
     const started = Date.now()

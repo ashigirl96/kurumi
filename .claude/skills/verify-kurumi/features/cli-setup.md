@@ -21,7 +21,7 @@ Preconditions:
 
 - **一覧。** `kcli connection list`。`verify-model	anthropic	usable	cli	api.anthropic.com:443` の形の行が出て、値は出ない。Slack の `verify-slack	slack	usable	-	slack.com:443` の行も出る（Route には載らない）。
 - **値の頭を拒む。** `echo bad-token | kcli connection add bad --from anthropic --yes; echo "exit $?"`。`value must start with sk-ant-oat` と終了コード 1。`kcli connection list` に `bad` が無い。
-- **設定を見る。** `kcli instance show dev`。`agent kurumi`、`model: haiku`、`git: Kurumi <29683674+ashigirl96@users.noreply.github.com>`、`assignment: verify-model default: allow cli: api.anthropic.com:443`、`slack app: verify-slack`、`slack user: U1`。
+- **設定を見る。** `kcli instance show dev`。`agent kurumi`、`model: haiku`、`git: Kurumi <29683674+ashigirl96@users.noreply.github.com>`、`slack app: verify-slack`、`assignment: verify-model default: allow cli: api.anthropic.com:443 rules: 0`、`egress: restricted`、`slack user: U1`。続く `note:` の 3 行は Egress Policy の限界の説明である。
 - **足りない設定で止まる。** Slack の app を割り当てた Agent の無い Instance を起こす。`kcli instance create bare`、`KURUMI_HOME="$RUN/home" KURUMI_USER_HOME="$RUN/user" bun --no-env-file apps/host/src/main.ts --instance bare; echo "exit $?"`。`startup check failed: config: no agent has a Slack app; assign one with kurumi agent set --slack-app` と終了コード 11。`kcli instance remove bare` で戻す（`removed bare`）。
 - **証明。** 各コマンドと標準出力・標準エラー・終了コードを `$RUN/evidence/cli-setup.txt` に書く。
 
@@ -31,4 +31,4 @@ Preconditions:
 - Slack の app の登録と置き換えは `auth.test` と `apps.connections.open` を呼ぶので、`KURUMI_SLACK_API_BASE` に偽の Slack を指させないと本物の Slack に届いて拒まれる。`up.sh` の中では指させてある。手で足すときは `KURUMI_SLACK_API_BASE=$(cat "$RUN/slack.api")` を付ける。
 - 1 つの Slack の app は 1 つの Agent にしか割り当てられない。
 - `connection remove` は Instance の Agent に割り当てた Connection（Slack の app は `channel of agent <name>`）を拒む。
-- 2026-12-01 に 4 つとも通した。
+- 2026-12-03 に 4 つとも通した。

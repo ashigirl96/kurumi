@@ -1,6 +1,6 @@
 # DM の 1 往復
 
-利用者が Agent の bot に Slack の DM を送ると、Host がその発言を保存し、コンテナの中の Claude Code で 1 ターンを動かし、返事を同じ DM に投稿する。DM は利用許可の表に載らず、いつも利用者の発言だけで動く。同じ DM の次の発言は、同じ Session の続きとして答える。
+利用者が Agent の bot に Slack の DM を送ると、Host がその発言を保存し、コンテナの中の Claude Code で 1 ターンを動かし、返事を同じ DM に投稿する。DM は利用許可の表に載らず、いつも利用者の発言だけで動く。同じ DM の次の発言は、同じ Session の続きとして答える。ターンの間、Host は DM の発言に作業中の表示（Working Indicator）を出し、終わると消す。
 
 ## Sub-features
 
@@ -8,6 +8,7 @@
 - `dm-resume` 同じ DM の 2 つ目の発言が前の内容を覚えている。
 - `dm-other-user` 利用者でない人の DM は保存されず、返事も無い。
 - `dm-gateway` モデルへの呼び出しが Credential Gateway で資格情報を差し込まれて通る。
+- `dm-indicator` ターンの間、DM の発言に作業中の表示が出て、終わると消える。
 
 ## How to get to it (user POV)
 
@@ -19,11 +20,12 @@ Preconditions:
 
 - `up.sh` 直後の run。DM `D1` に Session が無い。
 
-- **返事を受ける。** 利用者が DM を送る。`bun $S "$RUN" dm "Reply with exactly the single word pong and nothing else."` の後に `bun $S "$RUN" wait pong`。`{"channel":"D1","text":"pong"}` とタブの後に待った秒数が出る。
+- **返事を受ける。** 利用者が DM を送る。`bun $S "$RUN" dm "Reply with exactly the single word pong and nothing else."` の後に `bun $S "$RUN" wait pong`。`{"channel":"D1","ts":"1700000000.000100","text":"pong"}` とタブの後に待った秒数が出る。
 - **保存とターンを見る。** `sqlite3 -header "$RUN/home/instances/dev/kurumi.db" "select c.room,i.sender,i.from_user,c.kind,i.outcome,i.turn_id from inbound_messages i join conversations c on c.id=i.conversation_id; select id,state from turns; select kind,state,body from outbound_messages;"`。受信は `D1|U1|1|dm|answered|1`、ターン 1 は `completed`（直後は `closing`）、送信は `final|delivered|pong`。
-- **ゲートウェイを見る。** `sqlite3 "$RUN/home/instances/dev/kurumi.db" "select host,method,path,outcome,status from gateway_requests where host = 'api.anthropic.com' and status = 200"`。`/v1/messages` で `sent`、`200` の行がある。
+- **ゲートウェイを見る。** `sqlite3 "$RUN/home/instances/dev/kurumi.db" "select route,connection_name,host,method,path,outcome,status from gateway_requests where host = 'api.anthropic.com' and status = 200"`。`cli|verify-model|api.anthropic.com|POST|/v1/messages|sent|200` の行がある。
+- **作業中の表示。** `bun $S "$RUN" statuses` が、`turns.indicator_anchor`（DM の発言の ts）に `{"channel":"D1","thread_ts":"<ts>","status":"processing"}` と `"status":"active"` をこの順に出す。
 - **続きを覚えている。** `N=$(bun $S "$RUN" posts | wc -l | tr -d ' ')`、`bun $S "$RUN" dm "What single word did you reply with last time? Answer with that word only."`、`bun $S "$RUN" wait pong --since $N`。`pong` が返り、`sessions` の `D1` は `active` の 1 行のまま。
-- **ほかの人の DM。** `N=...` で数を控え、`bun $S "$RUN" dm "Reply with exactly the word zebra" --user U2`、10 秒待って `bun $S "$RUN" posts --since $N` が空。`inbound_messages` に `U2` の行が無く、`turns` も増えない。
+- **ほかの人の DM。** `N=...` で数を控え、`bun $S "$RUN" dm "Reply with exactly the word zebra" --user U2`、10 秒待って `bun $S "$RUN" posts --since $N` が空。`inbound_messages` に `U2` の行が無く、`select count(*) from turns where maintenance is null` も増えない。
 - **証明。** `slack.jsonl` の `sent`→`ack`→`post` の組と、上の DB の出力を `$RUN/evidence/dm-turn.txt` に書く。
 
 ## Gotchas
@@ -32,4 +34,5 @@ Preconditions:
 - `turns.state` はターンの片付けの間 `closing` で、数百ミリ秒後に `completed` になる。`inbound_messages.outcome` も返事の直後は空で、少し後に `answered` になる。返事が届いてから 1 秒ほど待って DB を見る。
 - `gateway_requests` に `route = 'egress'` で出る Anthropic でも GitHub でもない宛先は、トークンの属する組織が配る OpenTelemetry の送り先で、異常ではない。ターンの後の同じ宛先の `"kind":"deny","status":407` は、取り消した token で来た遠隔計測を拒んだ跡である。
 - 利用者でない人の DM も Host は ack するので、`slack.jsonl` に `ack` があることは動いた証明にならない。
-- 2026-12-01 に 4 つとも通した（haiku で 1 ターン 2 秒）。
+- 新しい run では、最初の DM の 1 分ほど後に Memory の整理のターン（`turns.maintenance = 'memory'`）が 1 つ足される。`turns` を数えるときは `maintenance is null` で絞る。
+- 2026-12-03 に 5 つとも通した（haiku で 1 ターン 2 秒）。
