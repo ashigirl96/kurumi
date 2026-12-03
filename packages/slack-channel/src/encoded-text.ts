@@ -50,12 +50,15 @@ const encodedWords = (header: string) =>
       },
     )
 
-// RFC 2231 の name*・引用符の中の ;・= の前後の空白は、読み方が受け取る側で分かれるので、この形だけを読む
-const contentTypeForm = /^[\w.+-]+\/[\w.+-]+(?:\s*;\s*[A-Za-z0-9-]+=(?:"[^"]*"|[^\s";]+))*\s*;?\s*$/
+// RFC 2231 の name*・引用符の中の逃がし・丸括弧のコメント・= の前後の空白は、読み方が受け取る側で分かれるので、この形だけを読む
+const contentTypeParam = String.raw`;\s*([A-Za-z0-9-]+)=(?:"([^"\\]*)"|([!#$%&'*+.^_\x60|~0-9A-Za-z-]+))`
+const contentTypeForm = new RegExp(
+  String.raw`^[\w.+-]+\/[\w.+-]+(?:\s*${contentTypeParam})*\s*;?\s*$`,
+)
 
 const contentTypeParams = (type: string) =>
   contentTypeForm.test(type)
-    ? [...type.matchAll(/;\s*([A-Za-z0-9-]+)=(?:"([^"]*)"|([^\s";]+))/g)].map(
+    ? [...type.matchAll(new RegExp(contentTypeParam, 'g'))].map(
         (m) => [m[1]!.toLowerCase(), m[2] ?? m[3]!] as const,
       )
     : undefined

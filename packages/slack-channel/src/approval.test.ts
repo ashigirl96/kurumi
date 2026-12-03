@@ -373,6 +373,8 @@ describe('a mail in a base64url field', () => {
     'multipart/mixed; boundary*0=b1',
     'multipart/mixed; x="; boundary=b1"',
     'multipart/mixed; boundary = b1',
+    'multipart/mixed; x="a\\"; boundary=b1; y=""',
+    'multipart/mixed; boundary=(c)b1',
   ])('leaves the message encoded when Content-Type is %p', (type) => {
     const part = Buffer.from('hidden part').toString('base64')
     const text = modalText(
