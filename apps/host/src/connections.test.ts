@@ -407,6 +407,18 @@ describe('assignment', () => {
     )
   })
 
+  test('instance create --from keeps the MCP part of a Rule, so it still names its method', async () => {
+    await instanceWithAgent()
+    await addConnection('internal')
+    await h.run(['assignment', 'add', 'dev', 'internal'])
+    await h.run(['rule', 'add', 'dev', 'internal', '--decision', 'allow', '--rpc', 'tools/list'])
+    await h.run(['rule', 'add', 'dev', 'internal', '--decision', 'deny', '--tool', 'drop'])
+    expect((await h.run(['instance', 'create', 'prod', '--from', 'dev'])).code).toBe(0)
+    expect((await h.run(['rule', 'list', 'prod'])).out).toBe(
+      (await h.run(['rule', 'list', 'dev'])).out,
+    )
+  })
+
   test('completion offers Connection names without the key', async () => {
     await addConnection('internal')
     rmSync(keyFile())

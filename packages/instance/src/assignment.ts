@@ -112,18 +112,7 @@ export const importPolicy = (policy: Policy): I<void> =>
         if (policy.assignments.length > 0) yield* tx.insert(assignments).values(policy.assignments)
         if (policy.cliRoutes.length > 0) yield* tx.insert(cliRoutes).values(policy.cliRoutes)
         if (policy.rules.length > 0)
-          yield* tx.insert(rules).values(
-            policy.rules.map((r) => ({
-              agent: r.agent,
-              connectionId: r.connectionId,
-              host: r.host,
-              method: r.method,
-              path: r.path,
-              decision: r.decision,
-              source: r.source,
-              createdAt: r.createdAt,
-            })),
-          )
+          yield* tx.insert(rules).values(policy.rules.map((r) => ({ ...r, id: undefined })))
       }),
     )
   })
