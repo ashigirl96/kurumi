@@ -2,14 +2,12 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, relative as relativePath } from 'node:path'
+import { dirname, join, relative as relativePath } from 'node:path'
 
 import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
@@ -440,7 +438,7 @@ describe('Runtime', () => {
           }
         : say('読んだ'),
     )
-    const moved = join(mkdtempSync(join(tmpdir(), 'kurumi-moved-')), 'agent')
+    const moved = join(dirname(h.agentDir), 'moved')
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
         yield* boot(
