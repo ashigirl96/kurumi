@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  ts:
-    name: ts
+  static:
+    name: static
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -23,14 +23,43 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
-      - run: bun run check
+      - run: bun run check:static
       - name: migrations match the schema
         run: |
           bun run generate
           git status --porcelain -- ':(glob)packages/*/migrations/**'
           test -z "$(git status --porcelain -- ':(glob)packages/*/migrations/**')"
-      - name: table rebuilds are reviewed
-        run: sh scripts/check-rebuild-migrations.sh
+
+  # 各ジョブの中ではファイルを 1 つずつ流す。1 つのジョブで並べると、時間に頼る試験が CPU を取り合って落ちる。
+  test:
+    name: test (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run test --timings=test-timings.json --shard=${{ matrix.shard }}/4
+
+  # 必須のチェックは ts の 1 つなので、分けたジョブの結果をここで 1 つにまとめる。
+  # skipped の必須チェックは通ったとみなされるので、取り消された run でも走って落ちるよう always() にする。
+  ts:
+    name: ts
+    needs: [static, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: test "$STATIC" = success && test "$TEST" = success
+        env:
+          STATIC: ${{ needs.static.result }}
+          TEST: ${{ needs.test.result }}
 
   macos:
     name: macos
