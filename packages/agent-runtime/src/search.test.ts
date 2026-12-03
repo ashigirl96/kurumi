@@ -13,6 +13,7 @@ import {
   type Harness,
   allConversations,
   allSessions,
+  deliveredRows,
   disposeSandboxes,
   eventually,
   harness,
@@ -248,12 +249,14 @@ describe('会話をまたぐ参照', () => {
         yield* runtime.receive(room('E1', '全員の本流 yankee-topic'))
         yield* runtime.receive(room('E2', '別の部屋 uniform-topic'))
         yield* eventually('seeded', turnsEnded(3))
+        yield* deliveredRows(3)
         const dm = (yield* allConversations).find((c) => c.room === 'dm')!
         yield* resetConversation({ room: 'dm' })
         yield* runtime.receive(room('dm', 'やり直し後の話 victor-topic'))
         yield* eventually('after reset', turnsEnded(4))
         yield* runtime.receive({ ...room('E1', 'スレッドの話 xray-topic'), threadRoot: 't1' })
         yield* eventually('thread', turnsEnded(5))
+        yield* deliveredRows(5)
 
         let turns = 5
         const call = (

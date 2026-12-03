@@ -12,6 +12,7 @@ import {
   allOutbound,
   allSessions,
   allTurns,
+  deliveredRows,
   disposeSandboxes,
   eventually,
   firstPrompt,
@@ -101,6 +102,7 @@ describe('threads 型のチャンネルのメンション', () => {
           mention('一つ目の続き', { platformMessageId: '1.2', threadRoot: '1.1' }),
         )
         yield* eventually('third', turnsEnded(3))
+        yield* deliveredRows(3)
 
         expect((yield* allSessions).map((s) => s.status)).toEqual(['active', 'active'])
         expect((yield* allConversations).map((c) => c.threadRoot)).toEqual(['', '1.1', '2.1'])
@@ -119,6 +121,7 @@ describe('threads 型のチャンネルのメンション', () => {
         yield* setAccess(channelKey, 'user')
         yield* runtime.receive(mention('これ見て', { platformMessageId: '9.2', threadRoot: '9.1' }))
         yield* eventually('turn completed', turnsEnded(1))
+        yield* deliveredRows(1)
         const thread = (yield* allConversations).find((c) => c.threadRoot === '9.1')
         expect(thread).toMatchObject({ createdBy: 'mention', joined: true })
         expect((yield* allInbound).map((m) => m.conversationId)).toEqual([thread!.id])
@@ -412,6 +415,7 @@ describe('DM のスレッド', () => {
         yield* eventually('thread again', turnsEnded(3))
         yield* runtime.receive(inbound('本流の続き', { room: 'D1', platformMessageId: '1.4' }))
         yield* eventually('main again', turnsEnded(4))
+        yield* deliveredRows(4)
 
         const [parent, thread] = yield* allConversations
         expect(parent).toMatchObject({ kind: 'dm', style: 'timeline', access: 'user' })

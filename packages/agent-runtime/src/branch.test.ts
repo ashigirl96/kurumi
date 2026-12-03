@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import { Effect } from 'effect'
+import { Deferred, Effect } from 'effect'
 
 import { type InboundInput, Runtime } from './runtime.ts'
 import { createTurn, ensureThread, insertSession, setAccess, setStyle } from './store.ts'
@@ -11,6 +11,7 @@ import {
   allInbound,
   allSessions,
   allTurns,
+  deliveredRows,
   disposeSandboxes,
   eventually,
   firstPrompt,
@@ -90,9 +91,10 @@ describe('エージェントが決める分岐', () => {
 
   test('親の返事がまだ届いていなくても、子の最初の入力に、分岐を決めたターンの返事が入る', async () => {
     const delivered: string[] = []
+    const parentReply = Effect.runSync(Deferred.make<void>())
     const h = harness(turnScripts({ 0: branching() }), {
       deliver: (m) =>
-        Effect.sleep(m.threadRoot === undefined ? '500 millis' : '0 millis').pipe(
+        (m.threadRoot === undefined ? Deferred.await(parentReply) : Effect.void).pipe(
           Effect.andThen(Effect.sync(() => void delivered.push(m.body))),
           Effect.as([`${m.id}.000100`]),
         ),
@@ -107,6 +109,11 @@ describe('エージェントが決める分岐', () => {
           '長い作業をお願い',
           'スレッドで続けます',
         ])
+        yield* Deferred.succeed(parentReply, undefined)
+        yield* eventually(
+          'parent reply',
+          Effect.sync(() => delivered.includes('スレッドで続けます')),
+        )
       }),
     )
   })
@@ -183,6 +190,7 @@ describe('エージェントが決める分岐', () => {
         yield* runtime.receive(inbound('長い作業をお願い'))
         yield* eventually('child turn', turnsEnded(2))
         yield* Effect.sleep('100 millis')
+        yield* deliveredRows(2)
         expect(yield* allSessions).toHaveLength(2)
         expect((yield* allConversations).filter((c) => c.parentId !== null)).toHaveLength(1)
         expect(yield* allTurns).toHaveLength(2)
