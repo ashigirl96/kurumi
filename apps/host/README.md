@@ -157,14 +157,14 @@ kurumi rule add mail --decision allow --rpc tools/call --tool read_channel
 
 - 認可とトークンの要求に `resource=<MCP の URL>`（RFC 8707）を付け、別の resource を名乗るメタデータのサーバーは断る。この値を断るサーバーには、`--client` と一緒に `--no-resource` を付ける。
 - 確かめた道具の定義は sha256 で固定する。後で定義が変わった道具は、Rule が許していても、確かめ直すまで承認に回る。広く許した Connection（Default Decision が `allow`）では通し、変わったことを記録して DM を 1 回送る。`initialize` と `tools/list` は、Rule か Default Decision の `deny` が止めない限り通る。Agent は道具を Action として `describe` で見つけ（出力の定義を含む）、ほかの Action と同じく呼ぶ。
-- Slack の公式 MCP は動的な登録を受けない。workspace の内部に Slack の app を作り、道具が要る利用者の scope（例 `search:read.public`・`channels:history`・`chat:write`）を付け、MCP サーバーの設定を有効にし、戻り先 `http://127.0.0.1:<port>/callback` を足し、PKCE は無効のままにする（有効にすると app は公開クライアントになり、戻せない）。app は Kurumi Home ごとに作る。Slack は同じ利用者と同じ app に同じトークンを渡すので、開発と本番の Host が 1 つの app を共にすると 1 本のトークンを共にし、片方で取り消すともう片方も止まる。
+- Slack の公式 MCP は動的な登録を受けない。Kurumi の bot の app（「3. Slack の app を作る」）が OAuth の Client を兼ねる。`kurumi slack create-app` が作る app には、利用者の scope（`search:read.public`・`channels:history`・`chat:write`）と戻り先 `http://127.0.0.1:53682/callback` が入り、PKCE は無効になっている（有効にすると app は公開クライアントになり、戻せない）。利用者は app の設定で MCP サーバーを有効にし、`Basic Information` から Client ID と Client Secret を控えて `oauth-client add` に渡す。`connection connect` の `--port` は戻り先に合わせて `53682` にする。Slack は同じ利用者と同じ app に同じトークンを渡すので、開発と本番の Host が 1 つの app を共にすると 1 本のトークンを共にし、片方で取り消すともう片方も止まる。
 
 ```sh
 kurumi oauth-client add slack-mcp --client-id <id> \
   --authorization-endpoint https://slack.com/oauth/v2_user/authorize \
   --token-endpoint https://slack.com/api/oauth.v2.user.access          # Client の秘密を尋ねる
 kurumi connection connect slack --mcp https://mcp.slack.com/mcp --client slack-mcp \
-  --scope 'search:read.public channels:history chat:write' --port <port>
+  --scope 'search:read.public channels:history chat:write' --port 53682
 ```
 
 ## 3. Slack の app を作る
@@ -177,9 +177,10 @@ kurumi slack create-app --agent kurumi --name "Kurumi"
 
 Slack の作成の画面が、その Agent の設定を埋めた状態でブラウザに開く。開く URL は標準出力にも出る。`--agent` を省くと既定の Agent の `kurumi`、`--name`（app の表示名）を省くと Agent の名前になる。設定の中身は `src/slack-app.ts` の `slackManifest` にある。
 
-- Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。
+- Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。適用すると MCP サーバーの設定は無効に戻るので、MCP を使っていれば有効にし直す（繋いだ Connection は繋ぎ直さずにまた使える）。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
 - Slack にスラッシュコマンドは無い。停止とやり直しは管理の CLI で行う。`kurumi conversation stop --conversation <部屋> [--thread <ts>]` は、その会話 1 つのターンと待ちの受信を止める。`kurumi agent stop` は Agent のすべての会話のターンを止める。`kurumi conversation reset --conversation <部屋> [--thread <ts>]` は、その会話の Session だけを新しくし、スレッドの Session には触れない（`--agent` を省くと `kurumi`）。CLI は要求の行を DB に書き、動いている Host が 1 秒以内に読んで実行する。Host が止まっていれば、次の起動で実行する。
+- app は Slack の公式 MCP の OAuth Client も兼ねるので、利用者の scope と戻り先も入る（「リモートの MCP サーバー」）。
 - bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`commands` だけである。`*:read` の 3 つは、Agent に伝える会話と送り手の名前を引くために使う。名前を引けないと、名前の代わりに id を伝える。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
 
 1. 画面の内容を確かめて app を作り、`Install to Workspace` で導入する。
