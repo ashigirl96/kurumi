@@ -32,5 +32,5 @@ Preconditions:
 - `slack.ts` には、承認のボタンを読む口も押す口も無い（#133）。直るまでは、`packages/slack-channel/src/testing.ts` の `fakeSlack.sendAction` を呼ぶ口を足した `slack.ts` の写しを scratchpad に作り、偽の Slack をその写しで起こし直して押す。
 - Credential Gateway は loopback と private のアドレスへの送信を断るので、手元に起こした偽の上流には届かない。動いている Host には上流を差し替える設定も無い。承認の確かめは公開のエコーサービスに作った値で送る。
 - `up.sh --github real` が作る GitHub の Connection（`gh` 用の付け方）には、同梱の `github` の Connector の Route を足せない（付け方が食い違う）。同じ PAT で別の Connection（`--header authorization --format 'Bearer {value}'`）を作って Route にする。
-- Action の要求の path を宛先の `baseUrl` と食い違う形で書くと、承認の前に `malformed` で断られる。断りの文は読み違えやすい（#134）。`gateway_requests` の `refusal` を見る。
+- Action の要求の path を宛先の `baseUrl` と食い違う形で書くと、承認の前に `malformed` で断られる。断りの文が直し方を書くので、Action が受け取る文と `gateway_requests` の `refusal` を見る。
 - Connector のイメージは Connector の中身（`connector-container/`）の要約値でタグが決まる。そこを変えたコードで起こすときは、`up.sh` の `image prepare` が新しいイメージを作るので数分かかる。

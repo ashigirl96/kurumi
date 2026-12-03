@@ -21,8 +21,9 @@ export const maxBody = 8 * 1024 * 1024
 
 const refuse = (kind: Refusal['kind'], message: string): Refusal => ({ kind, message })
 const malformed = (message: string) => refuse('malformed', message)
+const tooLarge = malformed(`Connector の要求の本文は ${maxBody / 1024 / 1024} MiB までにする。`)
 
-const requestKeys = new Set(['target', 'method', 'path', 'headers', 'body64', 'retry'])
+const requestKeys = ['target', 'method', 'path', 'headers', 'body64', 'retry']
 const isObject = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x)
 
@@ -35,10 +36,15 @@ const base64Rule = /^[A-Za-z0-9+/]*={0,2}$/
 export const parseConnector =
   (raw: unknown) =>
   (connection: Connection): JudgedRequest | Refusal => {
-    if (!isObject(raw) || Object.keys(raw).some((k) => !requestKeys.has(k)))
-      return malformed('Connector の要求に、知らない欄がある。')
+    if (!isObject(raw)) return malformed('Connector の要求は、JSON のオブジェクトで書く。')
+    const unknown = Object.keys(raw).find((k) => !requestKeys.includes(k))
+    if (unknown !== undefined)
+      return malformed(
+        `Connector の要求に書ける欄は ${requestKeys.join('・')} だけ。欄 ${unknown.slice(0, 64)} を消す。`,
+      )
     const { target: alias, method, path, headers: rawHeaders, body64, retry } = raw
-    if (typeof alias !== 'string') return malformed('Connector の要求の target が文字列でない。')
+    if (typeof alias !== 'string')
+      return malformed('Connector の要求の target には、宛先の別名を文字列で書く。')
     const target = Object.hasOwn(connection.routes.connector?.targets ?? {}, alias)
       ? connection.routes.connector?.targets[alias]
       : undefined
@@ -48,37 +54,52 @@ export const parseConnector =
         `Connection ${connection.name} は、宛先の別名 ${alias.slice(0, 64)} を確かめていない。`,
       )
     if (typeof method !== 'string' || !isMethod(method))
-      return malformed('Connector の要求の method が標準の綴りでない。')
+      return malformed(
+        'Connector の要求の method は GET や POST のように大文字の標準の綴りで書く。',
+      )
     if (!target.methods.includes(method))
       return refuse('destination', `宛先 ${alias} は ${method} を確かめていない。`)
     if (typeof path !== 'string' || path.startsWith('/'))
-      return malformed('Connector の要求の path が、/ で始まらない相対の形でない。')
+      return malformed(
+        `Connector の要求の path は、宛先の basePath（${target.basePath}）に続く部分を、先頭の / を外して書く。`,
+      )
     const normalized = normalizeTarget(`${target.basePath}${path}`)
     if ('kind' in normalized) return normalized
-    if (!isObject(rawHeaders)) return malformed('Connector の要求の headers が表でない。')
+    if (!isObject(rawHeaders))
+      return malformed(
+        'Connector の要求の headers は、ヘッダーの名前から値への表（JSON のオブジェクト）で書く。',
+      )
     if (retry !== undefined && retry !== 'never')
-      return malformed('Connector の要求の retry が不正。')
+      return malformed('Connector の要求の retry は never だけを書くか、欄ごと省く。')
     const allowed = new Set(['accept', 'content-type', ...target.headers])
     const headers = new Headers()
     for (const [name, value] of Object.entries(rawHeaders)) {
       const lower = name.toLowerCase()
       if (typeof value !== 'string' || /[\p{Cc}]/u.test(value) || /[^\x21-\x7e]/.test(name))
-        return malformed('Connector の要求のヘッダーが不正。')
-      if (!allowed.has(lower) || headers.has(lower))
-        return malformed(`Connector の要求に、許していないヘッダー ${lower.slice(0, 64)} がある。`)
+        return malformed(
+          'Connector の要求のヘッダーは、名前を空白の無い ASCII で、値を制御文字の無い文字列で書く。',
+        )
+      if (!allowed.has(lower))
+        return malformed(
+          `Connector の要求に書けるヘッダーは ${[...allowed].join('・')} だけ。ヘッダー ${lower.slice(0, 64)} を消す（Credential は Kurumi が付ける）。`,
+        )
+      if (headers.has(lower))
+        return malformed(
+          `Connector の要求のヘッダー ${lower.slice(0, 64)} が 2 回ある。1 つにまとめる。`,
+        )
       headers.set(lower, value)
     }
     headers.set('user-agent', 'kurumi')
     let body: Uint8Array | null = null
     if (body64 !== undefined) {
       if (typeof body64 !== 'string' || !base64Rule.test(body64))
-        return malformed('Connector の要求の本文が base64 でない。')
-      if ((body64.length / 4) * 3 > maxBody + 3)
-        return malformed('Connector の要求の本文が大きすぎる。')
+        return malformed('Connector の要求の body64 には、本文を base64 で書く。')
+      if ((body64.length / 4) * 3 > maxBody + 3) return tooLarge
       body = Buffer.from(body64, 'base64')
-      if (body.length > maxBody) return malformed('Connector の要求の本文が大きすぎる。')
+      if (body.length > maxBody) return tooLarge
       if (method === 'GET' || method === 'HEAD')
-        if (body.length > 0) return malformed(`${method} の要求に本文は付けられない。`)
+        if (body.length > 0)
+          return malformed(`${method} の要求は本文を付けずに送る。body64 を消す。`)
     }
     return {
       destination: { host: target.host, port: target.port },
