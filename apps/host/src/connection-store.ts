@@ -190,7 +190,7 @@ export const withStore = async <A, E>(
   }
 }
 
-/** 保管が無ければ鍵とともに作り、migration を当てる。`kurumi migrate` と `kurumi update` が呼ぶ */
+/** 保管が無ければ鍵とともに作り、migration を当てる */
 export const migrateStore = (home: KurumiHome, places: Places) =>
   withStore(home, places, 'migrate', Effect.void)
 

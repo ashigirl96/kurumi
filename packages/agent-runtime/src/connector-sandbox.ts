@@ -35,7 +35,7 @@ export const connectorImageTag = (contextDir = connectorContainerDir) => {
 
 export type ConnectorConfig = {
   readonly image: string
-  /** Agent Sandbox と同じ名札。起動時の掃除（`sweep`）が拾う */
+  /** 取り残しを Agent Sandbox と一緒に掃除できるよう、同じ名札にする */
   readonly label: string
   /** `uid:gid` */
   readonly user: string
@@ -45,7 +45,7 @@ export type ConnectorRunOptions = {
   readonly name: string
   readonly connector: ConnectorRef
   readonly mode: 'run' | 'declare'
-  /** 外から足した Connector の固定の置き場（#118）。同梱は mount 0 個 */
+  /** 外から足した Connector の固定の置き場。同梱の Connector には無い */
   readonly mount?: string
 }
 

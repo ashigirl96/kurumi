@@ -308,7 +308,7 @@ export const observeMcp = (session: McpSession, judged: JudgedRequest, reply: Re
   }
 }
 
-/** 道具を呼ばずに、判断だけを尋ねる入口（`ask`）が使う。道具の定義は確かめた写しのままとみなす */
+/** 道具を呼ばずに判断だけを尋ねるときの状態。道具の定義は確かめた写しのままとみなす */
 export const askSession = (connection: Connection, tool: string): McpSession => ({
   ...newSession(),
   observed: new Map([[tool, connection.routes.mcp?.tools[tool] ?? 'unpinned']]),

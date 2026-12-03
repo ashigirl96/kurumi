@@ -91,7 +91,7 @@ export const listAssignments: I<readonly AssignmentRow[]> = Effect.gen(function*
   }))
 })
 
-/** Assignment・CLI の Route・Rule の全部。Egress Policy は新しい Agent として絞るので写さない。`instance create --from` が写すもの */
+/** Assignment・CLI の Route・Rule の全部。Egress Policy は新しい Agent として絞るので含めない */
 export const exportPolicy = Effect.gen(function* () {
   const db = yield* InstanceDb
   return {

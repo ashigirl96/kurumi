@@ -132,7 +132,7 @@ type Cleared = {
 export type Stage = Refused | Cleared
 
 /**
- * 段 1〜4。記録を書かず、送らない。尋ねるだけの入口（#115）と `handle` が同じ判断を通る。
+ * 段 1〜4。記録を書かず、送らない。尋ねるだけの判断が、送るときと食い違わないよう 1 つにする。
  * 段ごとに、断るならその理由で止まる。
  */
 export const preview =
