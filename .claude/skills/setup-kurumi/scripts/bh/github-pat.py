@@ -32,8 +32,12 @@ if step == "fill":
     print("only selected", picked, "repo shown", summary)
     if not (picked and summary):
         raise SystemExit("repository selection went wrong")
-    press("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Generate token' && b.offsetParent !== null)[0]", "Generate token", wait=2)
-    dlg = js("(() => { const d = [...document.querySelectorAll('[role=dialog], dialog[open]')].find(d => d.offsetParent !== null); return d ? d.innerText.slice(0, 400) : null; })()")
+    # The first press only closes the repository picker, so press until the summary dialog shows.
+    for _ in range(3):
+        press("[...document.querySelectorAll('button')].filter(b => b.innerText.trim() === 'Generate token' && b.offsetParent !== null)[0]", "Generate token", wait=2)
+        dlg = js("(() => { const d = [...document.querySelectorAll('[role=dialog], dialog[open], modal-dialog')].find(d => d.offsetParent !== null || d.open); return d ? d.innerText.slice(0, 400) : null; })()")
+        if dlg:
+            break
     print("dialog", json.dumps(dlg, ensure_ascii=False))
     if dlg:
         press("[...document.querySelectorAll('[role=dialog] button, dialog[open] button')].filter(b => b.innerText.trim() === 'Generate token' && b.offsetParent !== null).pop()", "confirm Generate token", wait=4)
