@@ -11,6 +11,7 @@ import {
   isMethod,
   overrideHeaders,
 } from './model.ts'
+import { hostRule } from './names.ts'
 
 /**
  * Connector Sandbox が `codemode.ts declare` で出す、Kurumi の形の宣言。
@@ -58,7 +59,6 @@ export const Declaration = z.strictObject({
 })
 export type Declaration = z.infer<typeof Declaration>
 
-const hostRule = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/
 const headerRule = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const basePathRule = /^\/([A-Za-z0-9._~-]+\/)*$/
 

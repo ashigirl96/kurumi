@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 
 import { candidateNames, findCandidate } from '@kurumi/connections/candidates'
 import type { Attachment, Connection, HostPort } from '@kurumi/connections/model'
+import { hostRule, nameRule } from '@kurumi/connections/names'
 import { listOAuthClients } from '@kurumi/connections/oauth-store'
 import {
   ConnectionStore,
@@ -30,7 +31,6 @@ import { withDb } from './home-db.ts'
 import type { KurumiHome } from './home.ts'
 import { tryHostLock } from './host-lock.ts'
 import { lockSupported, release } from './lock.ts'
-import { hostRule, nameRule } from './names.ts'
 import { connectionsDbPath, dbPath } from './paths.ts'
 import { UserError } from './user-error.ts'
 

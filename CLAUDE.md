@@ -31,7 +31,7 @@ CI の `test` のジョブは、root の `test-timings.json`（ファイルご�
 | PR を開く前と、CI だけが落ちたときに `bun run check:linux` を流す。macOS の `bun run check` では、Linux でだけ出る失敗が見えない | 判断。`scripts/check-linux.sh` が CI と同じ版の Bun のコンテナで `bun run check` を流す |
 | PR に commit を足したら、本文の Evidence、残した危険、積み方の説明を読み直す | 判断 |
 | root の `README.md` には構成の図（mermaid）だけを置く。使い方・手順・設定の説明は `apps/host/README.md` に書く | 判断 |
-| 名前とホスト名の正規表現は `apps/host/src/names.ts` の `nameRule`・`hostRule` を読む。同じ規則を写して書かない | 判断。写しを見つけたら消して `names.ts` を読む |
+| 名前とホスト名の正規表現は `packages/connections/src/names.ts`（`@kurumi/connections/names`）の `nameRule`・`hostRule` を読む。同じ規則を写して書かない | 判断。写しを見つけたら消して `names.ts` を読む |
 | 承認を待つ呼び出しの内側の時間切れ（Bash の上限など）は、`approvalTimeout` より長くする | `sandbox.test.ts` の `lets a Bash call outlive the approval it waits for` |
 | テストは、確かめる状態（DB の行など）が書かれるのを `until` で待ってから読む。偽の Slack の数や `Bun.sleep` を待っても、Host の書き込みは終わっていない | 判断 |
 | PR を出す前と、PR に commit を足したら、macOS の手元で `bun run test` を流す。Host の結合試験（`host-startup.test.ts`・`install.test.ts` など）は `lockSupported` が偽の Linux では飛ばされ、CI の `macos` のジョブは main への push でしか流れない | 判断。main で `macos` が落ちたら、その commit を直す PR を先に出す |

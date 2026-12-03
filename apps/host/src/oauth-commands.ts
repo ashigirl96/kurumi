@@ -1,3 +1,4 @@
+import { nameRule } from '@kurumi/connections/names'
 import {
   type Endpoints,
   type OAuthApp,
@@ -28,7 +29,6 @@ import type { CommandSpec } from './command-spec.ts'
 import { parseDestinations } from './connection-commands.ts'
 import { withStore } from './connection-store.ts'
 import { connectMcp } from './mcp-commands.ts'
-import { nameRule } from './names.ts'
 import { UserError } from './user-error.ts'
 
 const text = { kind: 'text' } as const

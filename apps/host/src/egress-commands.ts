@@ -1,10 +1,10 @@
+import { hostRule } from '@kurumi/connections/names'
 import { addEgressHost, removeEgressHost, setEgress } from '@kurumi/settings/egress'
 import { egressPolicies } from '@kurumi/settings/schema'
 
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { defaultAgent, readSettings, withDb } from './home-db.ts'
-import { hostRule } from './names.ts'
 import { UserError } from './user-error.ts'
 
 const agentOption = { name: 'agent', value: { kind: 'text' } } as const
