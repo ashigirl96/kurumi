@@ -18,10 +18,13 @@ import type { ConnectorRef } from '@kurumi/connections/model'
 import { z } from 'zod'
 
 const Pin = z.strictObject({
+  kind: z.enum(['path', 'registry']),
+  /** path なら絶対の path */
   source: z.string(),
   digest: z.string().regex(/^[0-9a-f]{64}$/),
 })
 export type Pin = z.infer<typeof Pin>
+export type Source = Pick<Pin, 'kind' | 'source'>
 
 export const connectorDir = (home: string, name: string) => join(home, 'connectors', name)
 const pinPath = (home: string, name: string) => join(connectorDir(home, name), 'pin.json')
@@ -77,7 +80,7 @@ export type Fetch = (o: { source: string; stage: string; sourceDir?: string }) =
 export const fetchTree = async (
   home: string,
   name: string,
-  source: string,
+  { kind, source }: Source,
   fetch: Fetch,
 ): Promise<{ digest: string; dir: string }> => {
   mkdirSync(connectorDir(home, name), { recursive: true })
@@ -86,7 +89,7 @@ export const fetchTree = async (
     await fetch({
       source,
       stage,
-      ...(existsSync(source) && { sourceDir: source }),
+      ...(kind === 'path' && { sourceDir: source }),
     })
     // 取得の木は取得元と hard link を共有しうるので、写してから要約値を取る
     const copy = mkdtempSync(join(connectorDir(home, name), '.copy-'))
