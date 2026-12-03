@@ -96,6 +96,14 @@ const createStoreFile = (file: string, key: Buffer, homeId: string) => {
   }
 }
 
+// macOS の SQLite は、WAL では既定を NORMAL にし、OS が落ちると確定した書き込みを失うので、明示する。
+const openForWrite = (file: string) => {
+  const sqlite = new Database(file)
+  sqlite.run('PRAGMA busy_timeout = 5000')
+  sqlite.run('PRAGMA synchronous = FULL')
+  return sqlite
+}
+
 const acquire = (home: KurumiHome, places: Places, mode: Mode) => {
   const file = connectionsDbPath(home.path)
   const keyFile = keyFileOf(home, places)
@@ -124,9 +132,8 @@ const acquire = (home: KurumiHome, places: Places, mode: Mode) => {
     throw refused(
       `the connection store exists but its key file is ${malformed ? 'malformed' : 'missing'}; ${ways(keyFile)}`,
     )
-  const sqlite = new Database(file)
+  const sqlite = openForWrite(file)
   try {
-    sqlite.run('PRAGMA busy_timeout = 5000')
     // backup から戻したファイルは WAL ではないので、開くたびに確かめる。
     sqlite.run('PRAGMA journal_mode = WAL')
     const db = drizzle({ client: sqlite })
@@ -222,9 +229,8 @@ export const discardCredentials = (home: KurumiHome, places: Places): number => 
   const keyFile = keyFileOf(home, places)
   refuseKeyInsideHome(home, keyFile)
   if (!existsSync(file)) return 0
-  const sqlite = new Database(file)
+  const sqlite = openForWrite(file)
   try {
-    sqlite.run('PRAGMA busy_timeout = 5000')
     const problems = migrationProblems(sqlite)
     if (problems.pending.length + problems.changed.length + problems.unknown.length > 0)
       throw new SchemaMismatch({ problems: [problems] })
