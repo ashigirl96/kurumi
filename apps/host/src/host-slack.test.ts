@@ -261,7 +261,6 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
   test('a request whose DM post failed is posted when the host starts again', async () => {
     await setupBase()
     await createHome()
-    // 利用者の id への投稿（DM）だけを、この Host の間ずっと断らせる
     h.slack.notInChannel.add('U1')
     const first = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)

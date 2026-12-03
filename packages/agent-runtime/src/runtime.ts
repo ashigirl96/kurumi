@@ -1,6 +1,6 @@
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
-import { holdMention } from './access-requests.ts'
+import { holdFirstMention } from './access-requests.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
 import { type Policy } from './gate.ts'
@@ -431,7 +431,7 @@ const makeRuntime = (config: RuntimeConfig) =>
             : delivery.open
         if (decision === 'drop') {
           if (access !== undefined || !message.mentioned) return 'ignored' as const
-          yield* holdMention(message)
+          yield* holdFirstMention(message)
           return 'access-requested' as const
         }
         if (message.channel === '' || message.room === '' || message.agent === '')

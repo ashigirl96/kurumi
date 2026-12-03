@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { Deferred, Effect, Fiber } from 'effect'
 import { z } from 'zod'
 
-import { answerAccessRequest } from './access-requests.ts'
+import { answerAccessRequestOnce } from './access-requests.ts'
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
 import { accessRequests } from './schema.ts'
@@ -687,14 +687,16 @@ describe('利用許可の依頼', () => {
         const [request] = yield* allRequests
         expect((yield* findParent(keyOf('C1')))?.access ?? undefined).toBeUndefined()
 
-        expect(yield* answerAccessRequest('other', request!.id, 'everyone', 'U1')).toBeUndefined()
+        expect(
+          yield* answerAccessRequestOnce('other', request!.id, 'everyone', 'U1'),
+        ).toBeUndefined()
         expect((yield* allRequests)[0]?.answer).toBeNull()
 
-        const first = yield* answerAccessRequest(request!.agent, request!.id, 'user', 'U1')
+        const first = yield* answerAccessRequestOnce(request!.agent, request!.id, 'user', 'U1')
         expect([first?.answer, first?.answeredBy]).toEqual(['user', 'U1'])
         expect((yield* findParent(keyOf('C1')))?.access).toBe('user')
 
-        const second = yield* answerAccessRequest(request!.agent, request!.id, 'everyone', 'U1')
+        const second = yield* answerAccessRequestOnce(request!.agent, request!.id, 'everyone', 'U1')
         expect(second?.answer).toBe('user')
         expect((yield* findParent(keyOf('C1')))?.access).toBe('user')
       }),
@@ -710,7 +712,7 @@ describe('利用許可の依頼', () => {
         yield* runtime.receive(ask('一つ目', 'C1', { platformMessageId: '1.1' }))
         yield* runtime.receive(ask('二つ目', 'C2', { platformMessageId: '2.1' }))
         const second = (yield* allRequests).find((r) => r.room === 'C2')!
-        yield* answerAccessRequest(second.agent, second.id, 'everyone', 'U1')
+        yield* answerAccessRequestOnce(second.agent, second.id, 'everyone', 'U1')
         const conversations = yield* allConversations
         expect(second.id).toBe(2)
         expect(
@@ -728,7 +730,7 @@ describe('利用許可の依頼', () => {
         const runtime = yield* Runtime
         yield* runtime.receive(ask('頼む', 'C1', { platformMessageId: '1.1' }))
         const [request] = yield* allRequests
-        yield* answerAccessRequest(request!.agent, request!.id, 'denied', 'U1')
+        yield* answerAccessRequestOnce(request!.agent, request!.id, 'denied', 'U1')
         expect((yield* findParent(keyOf('C1')))?.access ?? undefined).toBeUndefined()
         expect(yield* runtime.receive(ask('もう一度', 'C1', { platformMessageId: '2.1' }))).toBe(
           'access-requested',

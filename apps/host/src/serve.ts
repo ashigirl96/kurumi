@@ -1,5 +1,5 @@
 import {
-  answerAccessRequest,
+  answerAccessRequestOnce,
   listUnannounced,
   markAnnounced,
 } from '@kurumi/agent-runtime/access-requests'
@@ -125,7 +125,7 @@ export const serve = (options: ServeOptions) =>
         store: {
           unannounced: (agent) => inDb(listUnannounced(agent)),
           announced: (id, dmTs) => inDb(markAnnounced(id, dmTs)),
-          answer: (agent, id, answer, by) => inDb(answerAccessRequest(agent, id, answer, by)),
+          answer: (agent, id, answer, by) => inDb(answerAccessRequestOnce(agent, id, answer, by)),
         },
         log: (entry) => options.log(entry),
       })
@@ -138,7 +138,6 @@ export const serve = (options: ServeOptions) =>
           apiBase,
           userId: options.slackUser,
           agent: app.agent,
-          // 押下の処理は 1 本ずつ流す枠を持ったまま流し直すので、ここで依頼を出し終えるのを待つと止まる。
           receive: (input) =>
             runtime
               .receive(input)
@@ -156,7 +155,6 @@ export const serve = (options: ServeOptions) =>
               : accessRequests.press(interaction, app.agent, redeliver).pipe(Effect.as(undefined)),
           log: (entry) => options.log({ ...entry, agent: app.agent }),
         })
-        // 落ちる前に DM へ出せなかった依頼を、起動のたびに出し直す。
         yield* Effect.forkScoped(accessRequests.announce(app.agent))
       }
       yield* Effect.never

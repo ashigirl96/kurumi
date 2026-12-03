@@ -8,8 +8,7 @@ export type AccessRequestRow = typeof accessRequests.$inferSelect
 
 export type AccessAnswer = Access | 'denied'
 
-/** 受信のうち、残して流し直すのに要る部分。`InboundInput` はこれを含む */
-export type HeldInput = Omit<HeldMention, 'receivedAt'> & {
+export type HeldInput = Omit<HeldMention, 'receivedAtMs'> & {
   readonly channel: string
   readonly room: string
   readonly agent: string
@@ -25,11 +24,10 @@ const heldOf = (message: HeldInput): HeldMention => ({
   conversationKind: message.conversationKind,
   conversationName: message.conversationName,
   body: message.body,
-  receivedAt: message.receivedAt.getTime(),
+  receivedAtMs: message.receivedAt.getTime(),
 })
 
-/** 待っている依頼がある部屋では、最初のメンションだけを残す */
-export const holdMention = (message: HeldInput) =>
+export const holdFirstMention = (message: HeldInput) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
@@ -44,7 +42,6 @@ export const holdMention = (message: HeldInput) =>
       .onConflictDoNothing()
   })
 
-/** 待っているが、まだ DM に出せていない依頼 */
 export const listUnannounced = (agent: string) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -67,8 +64,12 @@ export const markAnnounced = (id: number, dmTs: string) =>
     yield* db.update(accessRequests).set({ dmTs }).where(eq(accessRequests.id, id))
   })
 
-/** 待っている行にだけ答えを書き、許すなら同じトランザクションで親の会話の利用許可を書く。終わった行へは何も書かず、その行を返す。別の Agent の行には触れない */
-export const answerAccessRequest = (agent: string, id: number, answer: AccessAnswer, by: string) =>
+export const answerAccessRequestOnce = (
+  agent: string,
+  id: number,
+  answer: AccessAnswer,
+  by: string,
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db.transaction((tx) =>
@@ -94,11 +95,14 @@ export const answerAccessRequest = (agent: string, id: number, answer: AccessAns
     return row
   })
 
-export const heldInput = (row: AccessRequestRow): HeldInput & { readonly mentioned: true } => ({
-  channel: row.channel,
-  room: row.room,
-  agent: row.agent,
-  ...row.mention,
-  mentioned: true,
-  receivedAt: new Date(row.mention.receivedAt),
-})
+export const heldInput = (row: AccessRequestRow): HeldInput & { readonly mentioned: true } => {
+  const { receivedAtMs, ...mention } = row.mention
+  return {
+    channel: row.channel,
+    room: row.room,
+    agent: row.agent,
+    ...mention,
+    mentioned: true,
+    receivedAt: new Date(receivedAtMs),
+  }
+}

@@ -21,17 +21,16 @@ const answerOf: Record<string, AccessAnswer> = {
 // Slack の 1 つの文は 3000 字まで
 const preview = 2_900
 
-const excerpt = (body: string) => {
-  const shown = plain(body, preview + 1)
-  return shown.length > preview ? `${shown.slice(0, preview)}…` : shown
-}
-
 const plainText = (text: string) => ({ type: 'plain_text', text, emoji: false })
+
+const untrustedText = (body: string) => {
+  const shown = plain(body, preview + 1)
+  return plainText(shown.length > preview ? `${shown.slice(0, preview)}…` : shown)
+}
 
 const whereOf = (row: AccessRequestRow) =>
   `<#${row.room}>${row.mention.threadRoot ? ' のスレッド' : ''}`
 
-/** 履歴に残るので、Agent と同じ会話の人が決められる値（本文）は書式を持たない plain_text で出す */
 const requestBlocks = (row: AccessRequestRow) => [
   {
     type: 'section',
@@ -47,7 +46,7 @@ const requestBlocks = (row: AccessRequestRow) => [
       text: `*会話* ${whereOf(row)}　*投稿した人* <@${row.mention.sender}>${row.mention.fromUser ? '（あなた）' : ''}`,
     },
   },
-  { type: 'section', text: plainText(excerpt(row.mention.body)) },
+  { type: 'section', text: untrustedText(row.mention.body) },
   {
     type: 'actions',
     elements: [
@@ -119,16 +118,15 @@ export type Redeliver = (input: InboundInput) => Effect.Effect<ReceiveOutcome, u
 
 export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
   const apiBase = options.apiBase ?? defaultApiBase
-  // 出す処理と押下の処理を 1 本ずつ流すので、同じ依頼を 2 度出さず、同じ答えを 2 度流し直さない。
-  const one = Semaphore.makeUnsafe(1)
+  const announcing = Semaphore.makeUnsafe(1)
+  const answering = Semaphore.makeUnsafe(1)
   const call = (token: Token, method: string, body: Record<string, unknown>) =>
     Effect.flatMap(token, (t) => callSlack(apiBase, method, t, body))
   const note = (event: string, agent: string, error: unknown) =>
     Effect.sync(() => options.log({ event, detail: `${agent}: ${String(error)}` }))
 
-  /** DM に出せていない待ちの依頼を、1 通ずつ出す。失敗した依頼は、次に呼ばれたときに出し直す */
   const announce = (agent: string): Effect.Effect<void> =>
-    one
+    announcing
       .withPermit(
         Effect.gen(function* () {
           const token = options.botToken(agent)
@@ -148,7 +146,6 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
       )
       .pipe(Effect.catch((error) => note('access-request-failed', agent, error)))
 
-  /** 押された DM のメッセージを、決まった答えで書き直す。失敗したら、ボタンを残したまま失敗を足す */
   const settle = (
     token: Token,
     i: Interaction,
@@ -188,9 +185,8 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
       ),
     )
 
-  /** 答えられるのは Instance の利用者だけ。待っていれば答えを書き、終わっていれば、最初の答えでやり直す */
   const press = (i: Interaction, agent: string, redeliver: Redeliver): Effect.Effect<void> =>
-    one.withPermit(
+    answering.withPermit(
       Effect.gen(function* () {
         const user = yield* options.userId.pipe(Effect.option)
         const answer = answerOf[i.actionId]
