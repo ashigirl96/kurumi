@@ -14,6 +14,10 @@ triage の 5 つの役割に、既定のラベル名（`needs-triage`・`needs-i
 
 `to-spec` で仕様を公開する前に、作業中の `GLOSSARY.md` の変更を、最新の main の上の、その file だけの commit にして main に直接 push する。仕様と issue が使う用語を、実装の PR より先に main の正本に置くため。
 
+## CI
+
+CI の `test` のジョブは、root の `test-timings.json`（ファイルごとの試験の時間）で試験のファイルを 4 つに分ける。試験のファイルを足す・分ける・大きく変えたら、`scripts/check-linux.sh` と同じ Linux のコンテナで `bun test --timings=test-timings.json --update-timings ./apps ./packages` を流し、できた表を写して commit する。macOS で作ると、Linux では skip される試験の時間が入って分け方が偏る。表が古くても全部の試験は流れるが、4 つの時間が偏って必須の `ts` が遅くなる。
+
 ## 繰り返した間違いと、それを止める仕組み
 
 この repo で 2 回以上起きた間違いと、それを止めているものの表。間違いを直したら、ここに行を足す。止める仕組みが「判断」の行は、何も落ちないので、PR を出す前に自分で確かめる。
