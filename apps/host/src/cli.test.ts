@@ -170,7 +170,10 @@ describe('slack create-app', () => {
         'users:read',
         'assistant:write',
       ],
+      user: ['search:read.public', 'channels:history', 'chat:write'],
     })
+    expect(manifest.oauth_config.redirect_urls).toEqual(['http://127.0.0.1:53682/callback'])
+    expect(manifest.oauth_config.pkce_enabled).toBe(false)
     expect(manifest.features.slash_commands).toBeUndefined()
     expect(manifest.features.app_home.messages_tab_enabled).toBe(true)
     expect(manifest.features.app_home.messages_tab_read_only_enabled).toBe(false)
