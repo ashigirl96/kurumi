@@ -564,6 +564,43 @@ describe('利用許可の読み直しと受信が重なったとき', () => {
     )
   })
 
+  test('上げた許可で起こす受信を読んだ後、ターンに割り当てる前に下げられたら、許されない人の受信でターンを始めない', async () => {
+    const h = harness(() => say('答え'), { requestInterval: '1 hour' })
+    const pause = pauseStatement(
+      (sql) =>
+        sql.startsWith('select') &&
+        sql.includes('from "inbound_messages" where') &&
+        sql.includes('"turn_id" is null'),
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        pause.arm()
+        yield* runtime.receive(ask('ほかの人の依頼', 'C1', { ...other, platformMessageId: 's1' }))
+        yield* Effect.promise(() => pause.reached)
+        yield* setAccess(keyOf('C1'), 'user')
+        pause.resume()
+        yield* runtime.receive(ask('利用者の依頼', 'C1', { threadRoot: 's1' }))
+        yield* eventually(
+          'owner answered',
+          Effect.map(outcomesOf, (rows) =>
+            rows.some(
+              ([body, outcome]) => body === '<@UBOT> 利用者の依頼' && outcome === 'answered',
+            ),
+          ),
+        )
+        expect(yield* outcomesOf).toEqual([
+          ['<@UBOT> ほかの人の依頼', null],
+          ['<@UBOT> 利用者の依頼', 'answered'],
+        ])
+        expect(h.sandbox.spawns).toHaveLength(1)
+      }),
+      pause.transformer,
+    )
+  })
+
   test('下げる前の利用許可で動くターンには、下げた後の受信を押し込まず、止めた後の新しいターンで答える', async () => {
     const h = harness((n) => (n === 0 ? parked() : say('答え')), { requestInterval: '1 second' })
     await run(
