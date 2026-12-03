@@ -259,9 +259,10 @@ export const summaryBlocks = (
   ]
 }
 
-const resultText = (p: PendingApproval, r: ApprovalResult) => {
+const resultText = (p: PendingApproval, r: ApprovalResult, ruled: boolean) => {
   const what = `\`${p.request.method}\` \`${p.request.destination.host}\`（Connection \`${inline(p.connection.name)}\`）`
-  if (r.answer === 'approved') return `:white_check_mark: <@${r.by}> が今回だけ許しました。${what}`
+  if (r.answer === 'approved')
+    return `:white_check_mark: <@${r.by}> が${ruled ? '' : '今回だけ'}許しました。${what}`
   if (r.answer === 'denied') return `:no_entry: <@${r.by}> が断りました。${what}`
   if (r.why === 'timeout') return `:hourglass: 答えが無いまま期限が切れたので、断りました。${what}`
   return r.why === 'call-ended'
@@ -499,7 +500,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         if (!ready || !(yield* Deferred.isDone(ready))) return
         const s = yield* Deferred.await(ready)
         const text =
-          resultText(p, r) +
+          resultText(p, r, s.ruled !== undefined) +
           (r.answer === 'approved' && s.ruled
             ? ` 今後も許す Rule を足しました: ${plain(ruleText({ ...s.ruled, path: maskedPath(s.ruled.path) }), 200)}（全体は \`kurumi rule list\` で見られます）`
             : '')
