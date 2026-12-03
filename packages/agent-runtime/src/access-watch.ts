@@ -6,9 +6,10 @@ type Known = { readonly level: Access }
 
 export const accessWatch = <Key = string>() => {
   const known = new Map<Key, Known>()
-  let version = 0
+  const writtenAt = new Map<Key, number>()
+  let clock = 0
   const write = (key: Key, level: Access | undefined) => {
-    version++
+    writtenAt.set(key, ++clock)
     if (level) known.set(key, { level })
     else known.delete(key)
   }
@@ -16,9 +17,9 @@ export const accessWatch = <Key = string>() => {
     lowered: (key: Key, level: Access) => rank(level) < rank(known.get(key)?.level),
     // 読んだ後に覚えた許可が変わっていれば、この読みは後の読みより古いかもしれないので、覚えずに読み直させる。
     read: () => {
-      const at = version
+      const at = clock
       return (key: Key, level: Access) => {
-        if (at !== version) return false
+        if ((writtenAt.get(key) ?? 0) > at) return false
         write(key, level)
         return true
       }
@@ -31,7 +32,8 @@ export const accessWatch = <Key = string>() => {
           .filter(([key, entry]) => rank(current.get(key)) < rank(entry.level))
           .map(([key]) => key)
         for (const key of new Set([...seen.keys(), ...current.keys()]))
-          if (known.get(key) === seen.get(key)) write(key, current.get(key))
+          if (known.get(key) === seen.get(key) && known.get(key)?.level !== current.get(key))
+            write(key, current.get(key))
         return lowered
       }
     },

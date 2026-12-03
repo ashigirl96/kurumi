@@ -431,7 +431,10 @@ const makeRuntime = (config: RuntimeConfig) =>
             : ('ignored' as const)
         if (known?.access) {
           // 下げた利用許可は、この受信のターンより先に効かせる。次の読み直しが、下げた後に通したこのターンまで止めないため。
-          if (watch.lowered(known.id, known.access)) yield* enforceAccess
+          if (watch.lowered(known.id, known.access)) {
+            yield* enforceAccess
+            return yield* receiveOnce(message)
+          }
           // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
           if (!admitAccess(known.id, known.access)) return yield* receiveOnce(message)
         }

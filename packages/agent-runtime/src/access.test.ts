@@ -430,6 +430,22 @@ describe('利用許可の読み直しと受信が重なったとき', () => {
     expect(watch.begin()(new Map([['C1', 'user']]))).toEqual([])
   })
 
+  test('別の会話の許可が変わっても、利用許可が変わらない読み直しがあっても、読み直させない', () => {
+    const watch = accessWatch()
+    watch.read()('C1', 'user')
+    const admitA = watch.read()
+    watch.read()('C2', 'everyone')
+    expect(
+      watch.begin()(
+        new Map([
+          ['C1', 'user'],
+          ['C2', 'everyone'],
+        ]),
+      ),
+    ).toEqual([])
+    expect(admitA('C1', 'user')).toBe(true)
+  })
+
   test('全員を読んだ受信が、下げる前に通っていれば、下げた後の読み直しでそのターンを止める', () => {
     const watch = accessWatch()
     const admitA = watch.read()
