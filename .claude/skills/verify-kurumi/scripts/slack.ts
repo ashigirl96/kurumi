@@ -15,6 +15,11 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   ephemerals                              chat.postEphemeral bodies
   statuses                                agents.sessions.setStatus bodies (the Working Indicator)
   stop <channel> <anchor ts> [--user U1]  press stop on the Working Indicator (agent_session_stopped)
+  buttons [--since N]                     buttons of posts: channel, ts, action_id, value, label
+  press <channel> <ts> <action_id> <value> [--user U1]  press a button (block_actions)
+  views                                   views.open bodies (modals), one JSON per line
+  submit <option value> [--view N] [--user U1]  submit modal N (default: the last) with that option
+  updates                                 chat.update bodies (rewritten posts)
   wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches`
 
 const [runDir, command, ...rest] = process.argv.slice(2)
@@ -29,6 +34,9 @@ const flag = (name: string, fallback: string) => {
   rest.splice(i, 2)
   return value
 }
+const field = (o: unknown, key: string): unknown =>
+  typeof o === 'object' && o !== null ? Reflect.get(o, key) : undefined
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
 const lines = (items: readonly unknown[]) => items.map((i) => `${JSON.stringify(i)}\n`).join('')
 const ts = () => `${Date.now() / 1000}`
 
@@ -45,17 +53,37 @@ if (command === 'serve') {
   // 偽の Slack は届いたものを配列に積むだけなので、証拠を逃さないよう追いかけて書き出す。
   const statuses = () =>
     slack.statuses.map((s) => ({ channel: s.channel_id, thread_ts: s.thread_ts, status: s.status }))
-  let seen = { posts: 0, ephemerals: 0, acks: 0, statuses: 0 }
+  const buttons = (since: number) =>
+    slack.posts.slice(since).flatMap((p) =>
+      (p.blocks ?? []).flatMap((b) =>
+        (Array.isArray(b.elements) ? b.elements : [])
+          .filter((e) => field(e, 'type') === 'button')
+          .map((e) => ({
+            channel: p.channel,
+            ts: p.ts,
+            action_id: str(field(e, 'action_id')),
+            value: str(field(e, 'value')),
+            label: str(field(field(e, 'text'), 'text')),
+          })),
+      ),
+    )
+  const views = () => slack.views.map((v) => ({ trigger_id: v.trigger_id, view: v.view }))
+  const updates = () => slack.updates.map((u) => ({ channel: u.channel, ts: u.ts, text: u.text }))
+  let seen = { posts: 0, ephemerals: 0, acks: 0, statuses: 0, views: 0, updates: 0 }
   setInterval(() => {
     for (const p of posts().slice(seen.posts)) record('post', p)
     for (const e of slack.ephemerals.slice(seen.ephemerals)) record('ephemeral', e)
     for (const a of slack.acks.slice(seen.acks)) record('ack', a)
     for (const s of statuses().slice(seen.statuses)) record('status', s)
+    for (const v of views().slice(seen.views)) record('view', v)
+    for (const u of updates().slice(seen.updates)) record('update', u)
     seen = {
       posts: slack.posts.length,
       ephemerals: slack.ephemerals.length,
       acks: slack.acks.length,
       statuses: slack.statuses.length,
+      views: slack.views.length,
+      updates: slack.updates.length,
     }
   }, 200)
   let seq = 0
@@ -89,6 +117,39 @@ if (command === 'serve') {
       }
       if (url.pathname === '/ephemerals') return new Response(lines(slack.ephemerals))
       if (url.pathname === '/statuses') return new Response(lines(statuses()))
+      if (url.pathname === '/buttons') return new Response(lines(buttons(since)))
+      if (url.pathname === '/views') return new Response(lines(views()))
+      if (url.pathname === '/updates') return new Response(lines(updates()))
+      if (url.pathname === '/press' || url.pathname === '/submit') {
+        if (slack.openConnections() === 0)
+          return new Response('no open connection', { status: 409 })
+        const body: unknown = await request.json()
+        const arg = (key: string) => str(field(body, key)) ?? ''
+        const user = arg('user') || 'U1'
+        if (url.pathname === '/press') {
+          seq += 1
+          const action = {
+            user,
+            channel: arg('channel'),
+            messageTs: arg('ts'),
+            actionId: arg('action_id'),
+            value: arg('value'),
+            triggerId: `verify-trigger-${seq}`,
+          }
+          record('press', action)
+          slack.sendAction(action)
+          return new Response(lines([action]))
+        }
+        const index = Number(arg('view') || '-1')
+        const view = Number.isInteger(index) ? slack.views.at(index) : undefined
+        if (!view) return new Response('no such view', { status: 404 })
+        const submit = { user, view: view.view, selected: arg('selected') }
+        record('submit', submit)
+        slack.sendSubmit(submit)
+        return new Response(
+          lines([{ user, trigger_id: view.trigger_id, selected: submit.selected }]),
+        )
+      }
       if (url.pathname === '/send') {
         if (slack.openConnections() === 0)
           return new Response('no open connection', { status: 409 })
@@ -108,14 +169,19 @@ if (command === 'serve') {
 } else {
   const control = readFileSync(join(runDir, 'slack.control'), 'utf8').trim()
   const get = async (path: string) => (await fetch(`${control}${path}`)).text()
-  const send = async (envelope: unknown) => {
-    const r = await fetch(`${control}/send`, { method: 'POST', body: JSON.stringify(envelope) })
+  const post = async (path: string, body: unknown) => {
+    const r = await fetch(`${control}${path}`, { method: 'POST', body: JSON.stringify(body) })
     if (r.status === 409) {
       console.error('no open Socket Mode connection: the host is not connected')
       process.exit(1)
     }
+    if (!r.ok) {
+      console.error(await r.text())
+      process.exit(1)
+    }
     process.stdout.write(await r.text())
   }
+  const send = (envelope: unknown) => post('/send', envelope)
   const message = (channel: string, text: string, user: string, kind: 'im' | 'channel') =>
     send({
       type: 'events_api',
@@ -145,7 +211,24 @@ if (command === 'serve') {
   } else if (command === 'posts') process.stdout.write(await get(`/posts?since=${since}`))
   else if (command === 'ephemerals') process.stdout.write(await get('/ephemerals'))
   else if (command === 'statuses') process.stdout.write(await get('/statuses'))
-  else if (command === 'stop') {
+  else if (command === 'buttons') process.stdout.write(await get(`/buttons?since=${since}`))
+  else if (command === 'views') process.stdout.write(await get('/views'))
+  else if (command === 'updates') process.stdout.write(await get('/updates'))
+  else if (command === 'press') {
+    const [channel, messageTs, actionId, value] = rest
+    if (!channel || !messageTs || !actionId || value === undefined) {
+      console.error(usage)
+      process.exit(2)
+    }
+    await post('/press', { channel, ts: messageTs, action_id: actionId, value, user })
+  } else if (command === 'submit') {
+    const view = flag('view', '-1')
+    if (rest[0] === undefined) {
+      console.error(usage)
+      process.exit(2)
+    }
+    await post('/submit', { selected: rest[0], view, user })
+  } else if (command === 'stop') {
     const [channel = 'D1', anchor] = rest
     if (!anchor) {
       console.error(usage)

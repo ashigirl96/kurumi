@@ -79,6 +79,11 @@ bun $S "$RUN" posts [--since N]                # chat.postMessage を 1 行 1 JS
 bun $S "$RUN" ephemerals                       # chat.postEphemeral（利用者にだけ見える文）
 bun $S "$RUN" statuses                         # agents.sessions.setStatus（作業中の表示。processing で出て active で消える）
 bun $S "$RUN" stop D1 <表示を付けた ts> [--user U2]  # 作業中の表示の止めるボタンを押す。ts は turns.indicator_anchor
+bun $S "$RUN" buttons [--since N]              # 投稿のボタン（channel・ts・action_id・value・label）を 1 行 1 JSON で
+bun $S "$RUN" press D1 <ts> <action_id> <value> [--user U2]  # ボタンを押す（block_actions）
+bun $S "$RUN" views                            # views.open で開いたモーダル
+bun $S "$RUN" submit <選んだ value> [--view N] [--user U2]  # モーダル N（既定は最後）を、その選択肢で確定する（view_submission）
+bun $S "$RUN" updates                          # chat.update（書き換えた投稿）
 bun $S "$RUN" status                           # 接続の数と、投稿・ack の数
 ```
 
@@ -103,7 +108,7 @@ sqlite3 -header "$RUN/home/instances/dev/kurumi.db" \
 | file | 中身 | 書き手 |
 | --- | --- | --- |
 | `host.log` | Host の JSON の行。`connected`、ゲートウェイの `deny`（407・400）と `revoke`、起動の失敗。判断した要求の記録は、ここではなく DB の `gateway_requests` にある | Host |
-| `slack.jsonl` | 送ったもの（`sent`）、Host の ack（`ack`）、投稿（`post`）、`ephemeral`、作業中の表示（`status`）を時刻つきで | `slack.ts serve` |
+| `slack.jsonl` | 送ったもの（`sent`）、押したボタン（`press`）と確定（`submit`）、Host の ack（`ack`）、投稿（`post`）、`ephemeral`、作業中の表示（`status`）、モーダル（`view`）、書き換え（`update`）を時刻つきで | `slack.ts serve` |
 | `kurumi.db` | 片付けの時点の Instance の DB の写し | `down.sh` |
 | `image.txt` | 使ったイメージのタグと ID | `up.sh` |
 
