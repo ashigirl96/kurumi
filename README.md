@@ -61,6 +61,13 @@ ssh -L <port>:127.0.0.1:<port> <host>
 
 When the provider revokes the grant, the Connection becomes `reconnect`, requests stop at the Host, and the Agent tells you in the conversation to run `kurumi connection reconnect <name>`. Reconnecting keeps the name, Assignments, and Rules.
 
+How long a grant lasts depends on the provider:
+
+- Google: while the OAuth app's publishing status is Testing, Google expires the refresh token after 7 days, so reconnect once a week or publish the app.
+- Slack's official MCP server, with an app that has neither PKCE nor token rotation turned on: the user token never expires and there is no refresh token. Reconnect only after you or a workspace admin revoke the app.
+
+`connection connect` and `reconnect` tell you when the provider returned no refresh token and the access token expires.
+
 ## Remote MCP servers
 
 A remote MCP server is a Route of a Connection. The MCP client runs in a Connector Sandbox without a network or a credential; the Host reads each request as one JSON-RPC message, rebuilds it from the keys it knows, adds the headers and the token itself, and sends it. It refuses, without sending, a body that two parsers could read differently (duplicate or case-folded keys, a batch), a method it does not know, a body without a method (an answer to a server question), and a second request. Questions from the server are never answered. Kurumi asks for MCP version 2025-11-25 and also accepts 2025-06-18 when the server chooses it; it refuses any other version. Only POST is used.
@@ -70,6 +77,16 @@ kurumi connection connect mail --mcp https://mcp.example.com/mcp   # a server th
 kurumi connection connect mail --mcp https://mcp.example.com/mcp --client acme   # a client you registered yourself
 kurumi connection route add mail --mcp https://mcp.example.com/mcp   # for a Connection you made another way; run it again to confirm changed tool definitions
 kurumi rule add dev mail --decision allow --rpc tools/call --tool read_channel
+```
+
+Slack's official MCP server takes no dynamic registration. Create a Slack app inside the workspace with the user scopes the tools need (for example `search:read.public`, `channels:history`, `chat:write`), turn on its MCP server setting, add the redirect URL `http://127.0.0.1:<port>/callback`, and leave PKCE off: turning it on makes the app a public client for good. Give each Kurumi Home its own app. Slack hands the same user the same token for the same app, so a development Host and the production Host on one app share one token, and revoking it for one stops the other.
+
+```sh
+kurumi oauth-client add slack-mcp --client-id <id> \
+  --authorization-endpoint https://slack.com/oauth/v2_user/authorize \
+  --token-endpoint https://slack.com/api/oauth.v2.user.access          # asks for the client secret
+kurumi connection connect slack --mcp https://mcp.slack.com/mcp --client slack-mcp \
+  --scope 'search:read.public channels:history chat:write' --port <port>
 ```
 
 The authorization and token requests carry `resource=<the MCP URL>` (RFC 8707), and a server whose metadata names another resource is refused; pass `--no-resource` with `--client` for a server that refuses the parameter.
