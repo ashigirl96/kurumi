@@ -7,7 +7,7 @@ import {
 } from '@kurumi/connections/mcp'
 import type { Connection } from '@kurumi/connections/model'
 
-import { type makeCall, maxBody } from './connector-route.ts'
+import { type makeCall, maxBody } from './connector-call.ts'
 import { normalizeTarget } from './normalize.ts'
 import type { JudgedRequest, Refusal, Reply } from './request.ts'
 

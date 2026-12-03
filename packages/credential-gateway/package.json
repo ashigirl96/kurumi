@@ -8,7 +8,7 @@
     "./ca": "./src/ca.ts",
     "./request": "./src/request.ts",
     "./pipeline": "./src/pipeline.ts",
-    "./connector-route": "./src/connector-route.ts",
+    "./connector-call": "./src/connector-call.ts",
     "./mcp-route": "./src/mcp-route.ts",
     "./normalize": "./src/normalize.ts",
     "./testing": "./src/testing.ts",

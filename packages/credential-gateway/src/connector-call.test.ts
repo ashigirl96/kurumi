@@ -83,7 +83,7 @@ const entrance: EntranceHandler = async (ctx, req, res) => {
   res.end(JSON.stringify({ replies, seen, afterClose, callId: call.id } satisfies Driven))
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'kurumi-connector-route-test-'))
+const dir = mkdtempSync(join(tmpdir(), 'kurumi-connector-call-test-'))
 const scope = Scope.makeUnsafe()
 const upstream = fakeUpstream()
 const ports = memoryPorts({

@@ -4,7 +4,7 @@ import type { Connection } from '@kurumi/connections/model'
 import { type Duration, Effect, Fiber } from 'effect'
 
 import { type ApprovalView, makeApprovals } from './approvals.ts'
-import { parseConnector } from './connector-route.ts'
+import { parseConnector } from './connector-call.ts'
 import { handle } from './pipeline.ts'
 import type { ApprovalResult, Outcome, PendingApproval, Submission, TurnRef } from './request.ts'
 import { makeSend } from './send.ts'
