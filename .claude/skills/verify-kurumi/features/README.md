@@ -6,15 +6,15 @@ Kurumi の利用者から見える振る舞いを確かめるための、保守�
 
 | id | file | 入口 | 最後に通した日 |
 | --- | --- | --- | --- |
-| `dm-turn` | [dm-turn.md](dm-turn.md) | Slack の DM と作業中の表示 | 2026-12-03 |
-| `channel-access` | [channel-access.md](channel-access.md) | チャンネルのメンションとスレッド、`access set`、`style set` | 2026-12-03 |
-| `session-commands` | [session-commands.md](session-commands.md) | `kcli conversation reset`、`kcli conversation stop`、`kcli agent stop`、作業中の表示の止めるボタン | 2026-12-03 |
-| `cli-setup` | [cli-setup.md](cli-setup.md) | `connection`・`migrate`・`set`・`agent` の CLI | 2026-12-03 |
-| `agent-config` | [agent-config.md](agent-config.md) | Agent の設定の置き場所 `config/` | 2026-12-03 |
-| `memory` | [memory.md](memory.md) | 夜の整理、`kcli memory backups`・`restore` | 2026-12-03 |
-| `egress-rules` | [egress-rules.md](egress-rules.md) | `kcli egress`・`rule`・`connection stop`・`resume` と、DM で頼む通信 | 2026-12-03 |
-| `connector-actions` | [connector-actions.md](connector-actions.md) | `connector add`、DM で頼む Action、DM の Approval Request のボタンとモーダル、`--file`・`--out` | 2026-12-03 |
-| `github-work` | [github-work.md](github-work.md) | DM で頼む clone・push・PR（`up.sh --github real`） | 2026-12-03 |
+| `dm-turn` | [dm-turn.md](dm-turn.md) | Slack の DM と作業中の表示 | 2026-12-04 |
+| `channel-access` | [channel-access.md](channel-access.md) | チャンネルのメンションとスレッド、`access set`、`style set` | 2026-12-04 |
+| `session-commands` | [session-commands.md](session-commands.md) | `kcli conversation reset`、`kcli conversation stop`、`kcli agent stop`、作業中の表示の止めるボタン | 2026-12-04 |
+| `cli-setup` | [cli-setup.md](cli-setup.md) | `connection`・`migrate`・`set`・`agent` の CLI | 2026-12-04 |
+| `agent-config` | [agent-config.md](agent-config.md) | Agent の設定の置き場所 `config/` | 2026-12-04 |
+| `memory` | [memory.md](memory.md) | 夜の整理、`kcli memory backups`・`restore` | 2026-12-04 |
+| `egress-rules` | [egress-rules.md](egress-rules.md) | `kcli egress`・`rule`・`connection stop`・`resume` と、DM で頼む通信 | 2026-12-04 |
+| `connector-actions` | [connector-actions.md](connector-actions.md) | `connector add`、DM で頼む Action、DM の Approval Request のボタンとモーダル、`--file`・`--out` | 2026-12-04 |
+| `github-work` | [github-work.md](github-work.md) | DM で頼む clone・push・PR（`up.sh --github real`） | 2026-12-04 |
 
 どの機能も、Sub-features をすべて通した。通したら日付を書き換え、違っていた手順は直す。
 

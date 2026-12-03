@@ -23,7 +23,7 @@ Preconditions:
 - `CURL="Run exactly this Bash command: curl -sS -o /dev/null -w '%{http_code}' https://example.com ; reply with only its output or its error line."`
 - `GH="Run exactly this Bash command: gh api repos/ashigirl96/kurumi-sandbox --jq .name ; reply with only its output or its error line."`
 
-- **絞られている。** `kcli show` に `egress: restricted`。`$CURL` を頼むと返事は `curl: (56) CONNECT tunnel failed, response 403`。`sqlite3 "$DB" "select route,host,outcome,refusal from gateway_requests where host='example.com'"` が `egress|example.com|refused|egress`。
+- **絞られている。** `kcli show` に `egress: restricted`。`$CURL` を頼むと返事に `curl: (56) CONNECT tunnel failed, response 403` がある（前に `-w` の出力の `000` の行が付くことがある）。`sqlite3 "$DB" "select route,host,outcome,refusal from gateway_requests where host='example.com'"` が `egress|example.com|refused|egress`。
 - **ホストを足す。** `kcli egress allow --host example.com`（出力は `allowed example.com for agent kurumi`）。`kcli show` に `egress host: example.com`。同じ頼みの返事は `200`、`gateway_requests` に `egress|example.com|sent|` の行が足される（中身は復号しないので `status` は空）。`kcli egress disallow --host example.com` で戻す（`disallowed example.com ...`）。
 - **方針を変える。** `kcli egress set --policy open` の後、`kcli show` が `egress: open (traffic that does not use a Connection is not restricted)`。`--policy restricted` で戻す。
 - **規則で断る。** `kcli rule add verify-github --decision deny --method GET --path /repos/ashigirl96/kurumi-sandbox --host api.github.com`（出力は `added rule <id>`）。`kcli rule list` が `<id>	kurumi	verify-github	deny	GET	api.github.com	/repos/ashigirl96/kurumi-sandbox	cli	*	*`。`$GH` の返事は `gh: HTTP 403`、`gateway_requests` の最後の行が `cli|api.github.com|GET|/repos/ashigirl96/kurumi-sandbox|deny|<id>: deny GET /repos/ashigirl96/kurumi-sandbox|refused|denied`。`kcli rule remove <id>` で戻す（`removed rule <id>`）。
@@ -36,4 +36,4 @@ Preconditions:
 - `gateway_requests` に `route='egress'` で出る Anthropic でも GitHub でもない宛先は、トークンの属する組織が配る OpenTelemetry の送り先で、異常ではない。
 - `ask` の Rule で Slack の承認依頼が出るのは Connector と MCP の Route だけである。CLI の Route は `approval-required` で断る。承認依頼の確かめ方は [connector-actions.md](connector-actions.md) にある。
 - `egress allow` と `rule` は `--agent` を省くと既定の Agent `kurumi` に効く。
-- 2026-12-03 に 5 つとも通した。
+- 2026-12-04 に 5 つとも通した。
