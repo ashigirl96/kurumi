@@ -1,10 +1,8 @@
 import { type CommandSpec, commands } from './commands.ts'
-import type { CredentialKind } from './credentials/ledger.ts'
 
 export type Sources = {
   readonly instances: readonly string[]
   readonly connections: readonly string[]
-  readonly credentials: readonly { readonly name: string; readonly kind: CredentialKind }[]
 }
 
 type Value = Exclude<CommandSpec['options'][number]['value'], 'flag'>
@@ -17,8 +15,6 @@ const valuesOf = (value: Value, sources: Sources): readonly string[] => {
       return sources.instances
     case 'connection':
       return sources.connections
-    case 'credential':
-      return sources.credentials.filter((c) => !value.of || c.kind === value.of).map((c) => c.name)
     case 'choice':
       return value.values
     default:

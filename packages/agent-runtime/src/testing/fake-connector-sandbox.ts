@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 
 import type { ConnectorRef } from '@kurumi/connections/model'
 
-import type { ConnectorProcess, ConnectorSandbox } from '../connector-sandbox.ts'
+import { type ConnectorProcess, type ConnectorSandbox, boundedLines } from '../connector-sandbox.ts'
+import { maxLineBytes } from '../connector-wire.ts'
 import type { Script } from './fake-connector.ts'
 
 const fakeConnectorPath = join(import.meta.dir, 'fake-connector.ts')
+const mcpClientPath = join(import.meta.dir, '..', '..', 'connector-container', 'mcp.ts')
 
 export type FakeConnectorSandbox = ConnectorSandbox & {
   readonly started: ConnectorRef[]
@@ -15,7 +16,7 @@ export type FakeConnectorSandbox = ConnectorSandbox & {
   alive(): number
 }
 
-/** Docker を使わず、`fake-connector.ts` を子のプロセスで起こす。宣言は渡した表のまま返す */
+/** Docker を使わず、`fake-connector.ts` を子のプロセスで起こす。MCP は、本物のクライアント（`mcp.ts`）を起こす。宣言は渡した表のまま返す */
 export const fakeConnectorSandbox = (
   scriptFor: (connector: ConnectorRef) => Script,
   declarations: Readonly<Record<string, unknown>> = {},
@@ -38,8 +39,11 @@ export const fakeConnectorSandbox = (
     start: ({ connector }): ConnectorProcess => {
       started.push(connector)
       alive += 1
-      const child = spawn('bun', [fakeConnectorPath], {
-        env: { ...process.env, FAKE_CONNECTOR_SCRIPT: JSON.stringify(scriptFor(connector)) },
+      const child = spawn('bun', [connector.origin === 'mcp' ? mcpClientPath : fakeConnectorPath], {
+        env:
+          connector.origin === 'mcp'
+            ? { PATH: process.env['PATH'] ?? '' }
+            : { ...process.env, FAKE_CONNECTOR_SCRIPT: JSON.stringify(scriptFor(connector)) },
         stdio: ['pipe', 'pipe', 'ignore'],
       })
       child.stdin.on('error', () => {})
@@ -51,7 +55,7 @@ export const fakeConnectorSandbox = (
       )
       return {
         send: (line) => void child.stdin.write(`${line}\n`),
-        lines: createInterface({ input: child.stdout, crlfDelay: Infinity }),
+        lines: boundedLines(child.stdout, maxLineBytes),
         exited,
         kill: async () => {
           child.kill('SIGKILL')

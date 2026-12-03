@@ -2,10 +2,11 @@ import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 
 import type { ConnectorRef } from '@kurumi/connections/model'
+
+import { maxLineBytes } from './connector-wire.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -17,6 +18,7 @@ const contextFiles = [
   'Dockerfile',
   'bun.lock',
   'codemode.ts',
+  'mcp.ts',
   'package.json',
   'runner.ts',
 ]
@@ -92,10 +94,14 @@ export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions
   ...(o.mount === undefined ? [] : ['-v', `${o.mount}:/connector:ro`]),
   config.image,
   'bun',
-  '/opt/connector/codemode.ts',
-  o.mode,
-  o.connector.name,
-  ...(o.mount === undefined ? [] : ['/connector']),
+  ...(o.connector.origin === 'mcp'
+    ? ['/opt/connector/mcp.ts']
+    : [
+        '/opt/connector/codemode.ts',
+        o.mode,
+        o.connector.name,
+        ...(o.mount === undefined ? [] : ['/connector']),
+      ]),
 ]
 
 export type FetchOptions = {
@@ -154,6 +160,36 @@ export const connectorFetchArgs = (config: ConnectorConfig, o: FetchOptions): st
   o.sourceDir === undefined ? o.source : '/source',
 ]
 
+export class LineTooLong extends Error {}
+
+/** 改行までを 1 行にする。改行の来ない出力は、溜める前に上限で断つ（子は信頼しない） */
+export async function* boundedLines(
+  input: AsyncIterable<Uint8Array>,
+  maxBytes: number,
+): AsyncGenerator<string> {
+  let pending: Uint8Array[] = []
+  let size = 0
+  for await (const chunk of input) {
+    const bytes = Buffer.from(chunk)
+    let start = 0
+    for (let i = bytes.indexOf(10); i !== -1; i = bytes.indexOf(10, start)) {
+      const part = bytes.subarray(start, i)
+      if (size + part.length > maxBytes) throw new LineTooLong()
+      yield Buffer.concat([...pending, part])
+        .toString('utf8')
+        .replace(/\r$/, '')
+      pending = []
+      size = 0
+      start = i + 1
+    }
+    const rest = bytes.subarray(start)
+    size += rest.length
+    if (size > maxBytes) throw new LineTooLong()
+    if (rest.length > 0) pending.push(rest)
+  }
+  if (size > 0) yield Buffer.concat(pending).toString('utf8')
+}
+
 /** 子の標準入出力と、止めるための 2 つの口 */
 export type ConnectorProcess = {
   send(line: string): void
@@ -202,7 +238,7 @@ export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbo
     let killing: Promise<void> | undefined
     return {
       send: (line) => void child.stdin.write(`${line}\n`),
-      lines: createInterface({ input: child.stdout, crlfDelay: Infinity }),
+      lines: boundedLines(child.stdout, maxLineBytes),
       exited,
       kill: () =>
         (killing ??= (async () => {

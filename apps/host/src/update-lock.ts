@@ -1,6 +1,6 @@
-import { UserError } from './credentials/values.ts'
 import { release, tryLock } from './lock.ts'
 import { updateLockPath } from './paths.ts'
+import { UserError } from './user-error.ts'
 
 export const takeUpdateLock = (home: string) => tryLock(updateLockPath(home))
 

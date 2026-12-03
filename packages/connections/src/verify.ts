@@ -3,7 +3,12 @@ import type { Credential, Destination, VerifyStep } from './model.ts'
 
 export type VerifyFetch = (
   url: string,
-  init: { readonly method: string; readonly headers: Headers; readonly redirect: 'manual' },
+  init: {
+    readonly method: string
+    readonly headers: Headers
+    readonly redirect: 'manual'
+    readonly body?: string
+  },
 ) => Promise<Response>
 
 export class VerifyFailed extends Error {}

@@ -2,6 +2,8 @@ import { rmSync } from 'node:fs'
 
 import {
   compareDestinations,
+  missingScopes,
+  oauthMismatch,
   removeConnectorRoute,
   setConnectorRoute,
 } from '@kurumi/connections/connector-route'
@@ -26,6 +28,7 @@ import {
   writePin,
 } from './connector-store.ts'
 import { connectorHostImage } from './image.ts'
+import { addMcpRoute } from './mcp-commands.ts'
 import { UserError } from './user-error.ts'
 
 export const connectorCommands = {
@@ -33,7 +36,9 @@ export const connectorCommands = {
     words: ['connection', 'route', 'add'],
     args: [{ name: 'connection', value: { kind: 'connection' } }],
     options: [
-      { name: 'connector', value: { kind: 'text' }, required: true },
+      { name: 'connector', value: { kind: 'text' } },
+      // リモートの MCP サーバー。--connector の代わりに使う
+      { name: 'mcp', value: { kind: 'text' } },
       { name: 'yes', value: 'flag' },
     ],
     access: 'write',
@@ -63,7 +68,12 @@ const addedName = /^[a-z][a-z0-9]*$/
 const connectorName = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 export const connectorHandlers = {
-  'connection route add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+  'connection route add': async ({ args: [name = ''], options, ctx }) => {
+    const { deps, home } = ctx
+    if ((options.connector === undefined) === (options.mcp === undefined))
+      throw new UserError('give --connector or --mcp, not both')
+    if (options.mcp !== undefined)
+      return addMcpRoute(name, options.mcp, options.yes === 'true', ctx)
     const connectorId = options.connector ?? ''
     if (!connectorName.test(connectorId))
       throw new UserError(`invalid connector name ${connectorId}`)
@@ -97,6 +107,14 @@ export const connectorHandlers = {
         : 'no credential'
       deps.out(`destination ${d.host}:${d.port}\t${status}\t${attach}`)
     }
+    if (candidate.oauthScopes) deps.out(`scope ${candidate.oauthScopes.join(' ')}`)
+    const mismatch = oauthMismatch(connection, candidate)
+    if (mismatch) throw new UserError(mismatch)
+    const missing = missingScopes(connection, candidate)
+    if (missing.length > 0)
+      deps.out(
+        `missing scope ${missing.join(' ')}\tan action that needs it may be refused by the provider; add it with: kurumi connection reconnect ${name} --scope <scope>`,
+      )
     if (compared.some((c) => c.status === 'conflict'))
       throw new UserError(
         `connection ${name} already uses a destination of ${connectorId} with a different way of attaching its credential; use a new connection`,

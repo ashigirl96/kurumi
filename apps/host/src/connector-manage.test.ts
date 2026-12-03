@@ -177,15 +177,12 @@ describe('connector add, update and remove', () => {
 })
 
 const serveHost = (extra: object) => {
-  const file = join(h.dir, 'keychain.json')
-  writeFileSync(file, JSON.stringify(Object.fromEntries(h.keychain.entries)))
   const child = Bun.spawn(
     [
       'bun',
       serveFixture,
       JSON.stringify({ origin: h.origin, places: h.places, homePath: h.home }),
       'dev',
-      file,
       h.slack.apiBase,
       'reply',
       JSON.stringify(extra),
@@ -251,11 +248,14 @@ const prepare = async () => {
   h.slack.identity.teamId = 'T1'
   h.slack.identity.botId = 'B1'
   await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
-  await h.run(['credential', 'add', 'app-a', '--kind', 'slack'], [tokens.app, tokens.bot])
+  await h.run(
+    ['connection', 'add', 'app-a', '--from', 'slack-app', '--yes'],
+    [tokens.app, tokens.bot],
+  )
   await h.run(['instance', 'create', 'dev'])
   await h.run([
     ...'agent set dev --agent kurumi --model opus'.split(' '),
-    ...'--git-name K --git-email k@example.com --slack-credential app-a'.split(' '),
+    ...'--git-name K --git-email k@example.com --slack-app app-a'.split(' '),
   ])
   await h.run(['assignment', 'add', 'dev', 'claude', '--agent', 'kurumi', '--cli', '--allow'])
   await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])

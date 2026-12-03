@@ -18,9 +18,12 @@ export const ruleCommands = {
     options: [
       { name: 'agent', value: { kind: 'text' } },
       { name: 'decision', value: { kind: 'choice', values: decisionChoices }, required: true },
-      { name: 'method', value: { kind: 'text' }, required: true },
-      { name: 'path', value: { kind: 'text' }, required: true },
+      { name: 'method', value: { kind: 'text' } },
+      { name: 'path', value: { kind: 'text' } },
       { name: 'host', value: { kind: 'text' } },
+      // MCP の Route の材料。どちらかを付けると、--method は POST、--path は /** が既定になる
+      { name: 'rpc', value: { kind: 'text' } },
+      { name: 'tool', value: { kind: 'text' } },
     ],
     access: 'write',
   },
@@ -56,6 +59,11 @@ export const ruleHandlers = {
     const agent = options.agent ?? defaultAgent
     const decision = decisionChoices.find((d) => d === options.decision)
     if (!decision) throw new UserError('--decision must be allow, ask or deny')
+    const mcp = options.rpc !== undefined || options.tool !== undefined
+    const method = options.method ?? (mcp ? 'POST' : undefined)
+    const path = options.path ?? (mcp ? '/**' : undefined)
+    if (method === undefined || path === undefined)
+      throw new UserError('--method and --path are required unless --rpc or --tool is given')
     const rule = await withInstanceDb(
       home.path,
       instance,
@@ -63,8 +71,10 @@ export const ruleHandlers = {
         agent,
         connectionId: idOf(home.path, name),
         host: options.host ?? null,
-        method: options.method ?? '',
-        path: options.path ?? '',
+        method,
+        path,
+        rpcMethod: options.rpc ?? null,
+        tool: options.tool ?? null,
         decision,
         source: 'cli',
       }),
@@ -100,6 +110,8 @@ export const ruleHandlers = {
           r.host ?? '*',
           r.path,
           r.source,
+          r.rpcMethod ?? '*',
+          r.tool ?? '*',
         ].join('\t'),
       )
   },

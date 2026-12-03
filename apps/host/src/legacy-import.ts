@@ -10,47 +10,50 @@ import {
   listConnections,
 } from '@kurumi/connections/store'
 import { CliRouteTaken, addAssignment, listAssignments } from '@kurumi/instance/assignment'
-import { listAgentCredentials } from '@kurumi/instance/store'
+import { listChannels } from '@kurumi/instance/store'
 import { Effect } from 'effect'
 
-import { credentialOf, verifiedAccount } from './candidate-input.ts'
+import { accountTaken, credentialOf, verifiedAccount } from './candidate-input.ts'
 import type { CliDeps } from './cli-types.ts'
 import { withStore } from './connection-store.ts'
-import { type CredentialRecord, readLedger } from './credentials/ledger.ts'
 import type { KurumiHome } from './home.ts'
 import { withInstanceDb } from './instances.ts'
+import { type LegacyRecord, readLegacyLedger } from './legacy-ledger.ts'
 import { instanceDbPath, instanceNames } from './paths.ts'
 import { UserError } from './user-error.ts'
 
-const candidateOf = (record: CredentialRecord): Candidate => {
-  const candidate = findCandidate(record.kind === 'model' ? 'anthropic' : 'github')
+const candidateNameOf = { model: 'anthropic', github: 'github', slack: 'slack-app' } as const
+
+const candidateOf = (record: LegacyRecord): Candidate => {
+  const candidate = findCandidate(candidateNameOf[record.kind])
   if (!candidate) throw new Error(`no candidate for ${record.kind}`)
   return candidate
 }
 
 type Pointer = { readonly instance: string; readonly agent: string; readonly id: string }
 
+/** Instance の DB が指している Connection の id。Assignment（CLI の Route を足す対象）と Channel の app */
 const pointersOf = async (home: KurumiHome) => {
-  const pointers: Pointer[] = []
+  const assigned: Pointer[] = []
+  const channels: Pointer[] = []
   for (const instance of instanceNames(home.path)) {
     if (!existsSync(instanceDbPath(home.path, instance))) continue
-    for (const a of await withInstanceDb(home.path, instance, listAgentCredentials))
-      if (a.purpose !== 'slack') pointers.push({ instance, agent: a.agent, id: a.credentialId })
+    for (const a of await withInstanceDb(home.path, instance, listAssignments))
+      assigned.push({ instance, agent: a.agent, id: a.connectionId })
+    for (const c of await withInstanceDb(home.path, instance, listChannels))
+      channels.push({ instance, agent: c.agent, id: c.connectionId })
   }
-  return pointers
+  return { assigned, channels }
 }
 
 /**
- * 古い台帳のモデルと GitHub の Credential を、同じ id と名前の Connection にし、Assignment に CLI の Route を足す。
+ * 古い台帳のモデル・GitHub・Slack の app を、同じ id と名前の Connection にし、Assignment に CLI の Route を足す。
  * 値は鍵束から読まず、入力で受け直して提供元に確かめる。台帳と鍵束には書かない。段ごとに収束するので、何度流しても同じ。
  */
 export const importLegacy = async (home: KurumiHome, deps: CliDeps): Promise<string[]> => {
-  const ledger = readLedger(home.path)
-  const pointers = await pointersOf(home)
-  const ids = new Set(pointers.map((p) => p.id))
-  for (const id of ids)
-    if (!ledger.some((r) => r.id === id))
-      throw new UserError(`credential ${id} is assigned but not in the ledger`)
+  const ledger = readLegacyLedger(home.path)
+  const { assigned: pointers, channels } = await pointersOf(home)
+  const ids = new Set([...pointers, ...channels].map((p) => p.id))
   // 値を尋ねる順を台帳の順に決めるので、流すたびに同じ並びで尋ねる。
   const records = ledger.filter((r) => ids.has(r.id))
 
@@ -65,7 +68,7 @@ export const importLegacy = async (home: KurumiHome, deps: CliDeps): Promise<str
   const lines = prompts.length === 0 ? [] : await deps.readValues(prompts)
   let offset = 0
   const verified: {
-    record: CredentialRecord
+    record: LegacyRecord
     candidate: Candidate
     credential: Credential
     account: string | null
@@ -80,6 +83,8 @@ export const importLegacy = async (home: KurumiHome, deps: CliDeps): Promise<str
       credential,
       deps.fetch,
     )
+    if (record.kind === 'slack' && account !== `${record.teamId}-${record.botId}`)
+      throw new UserError(`the tokens entered for ${record.name} belong to a different Slack app`)
     verified.push({ record, candidate, credential, account })
   }
 
@@ -95,6 +100,8 @@ export const importLegacy = async (home: KurumiHome, deps: CliDeps): Promise<str
       // 保管の書き込みロックを持ったまま Instance の DB に書くので、Connection を消す命令と重ならない。
       yield* exclusive(async () => {
         for (const { record, candidate, credential, account } of verified) {
+          const taken = accountTaken(candidate, account, await run(listConnections))
+          if (taken) throw new UserError(`that Slack app is already registered as ${taken.name}`)
           await run(
             addConnection(
               {

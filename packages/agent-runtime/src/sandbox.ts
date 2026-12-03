@@ -65,6 +65,9 @@ export const containerAgentConfigDir = '/agent-config'
 /** ルートは読み取り専用なので、イメージに焼いた記憶のプラグインはエージェントが書き換えられない */
 export const containerMemoryPluginDir = '/opt/kurumi/memory-plugin'
 
+/** Action の入口・案内の Skill を置いた plugin。イメージに焼く */
+export const containerActionsPluginDir = '/opt/kurumi/actions-plugin'
+
 const dummyOauthToken = 'kurumi-dummy-oauth-token'
 const dummyGithubToken = 'kurumi-dummy-github-token'
 
@@ -101,6 +104,8 @@ const containerEnv = (
     // settingSources: [] の下では、設定ファイルの autoMemoryEnabled は読まれない。
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
+    // 承認待ちの Bash が最大 15 分待てるように、Bash の timeout の上限を 20 分にする（既定の timeout は変えない）。
+    BASH_MAX_TIMEOUT_MS: '1200000',
   }
 }
 

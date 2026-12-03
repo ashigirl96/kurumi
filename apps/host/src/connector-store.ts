@@ -62,7 +62,7 @@ export const treeDigest = (root: string): string => {
 
 /** 固定した木の path。要約値が合わないものは返さずに投げる */
 export const pinnedTree = (home: string, ref: ConnectorRef): string | undefined => {
-  if (ref.origin === 'shipped') return undefined
+  if (ref.origin !== 'added') return undefined
   const pin = readPin(home, ref.name)
   if (!pin) throw new Error(`connector ${ref.name} is not pinned`)
   const dir = treeDir(home, ref.name, pin.digest)

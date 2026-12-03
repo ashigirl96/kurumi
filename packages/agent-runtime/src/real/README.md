@@ -35,13 +35,12 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 ```sh
 CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
-  bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]
+  bun packages/agent-runtime/src/real/try.ts [--model haiku]
 ```
 
 - `GITHUB_REAL_PAT` は GitHub を使わないなら要らない。
 - イメージがなければ、上の `docker build` を示して終わる。ゲートウェイと中継（`kurumi-try-relay`）は起動時に作り、終了時（Ctrl-C か入力の終わり）に片付ける。入力の終わりのときは、動いているターンが終わり、送信が届くのを待ってから閉じる。
 - 1 行が 1 つの受信になる。停止とやり直しは受信ではなく、管理の CLI が書く要求の行を `Runtime` が読んで行う（ハーネスの `stopConversation` と `resetConversation`）。
-- `--ask` に並べたツールは承認依頼になり、ツール名と入力を表示する。`y` か `n` で答える。ほかのツールは許可する。
 - 状態は `KURUMI_TRY_DIR`（既定は `~/.kurumi/try`）の `try.db` と `data/` に残り、起こし直しても会話が続く。最初からやり直すには、このディレクトリを消す。
 - コンテナのラベルは `kurumi.agent=try`。
 - ゲートウェイは試用のプロセスの中で動く。プロセスが落ちると、エージェントの通信はすべて止まる。
@@ -102,4 +101,5 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | `kill-host.ts` | ホストを強制終了する筋書きで、別のプロセスとして起こすホスト |
 | `stack.ts` | Credential Gateway、中継、私設 CA を起こして片付ける（`startRealStack`）。確認と試用の script が使う |
 | `try.ts` | 手元で使ってみる script（上の「手元で使ってみる」） |
+| `approval-hold.ts` | 承認待ちの Bash が、本物の Claude Code の中で切れずに待てるかと、承認の保留の長さを測る script（コンテナのラベルは `kurumi.agent=approval-hold`）。`--hold <秒>` の後に許可を出す。省くと時間切れ（既定 15 分、`--timeout <秒>`）まで待ち、Agent に「答えが無かった」が返る |
 | `isolation-check.ts` | 隔離の確認の script（`isolation-check.md`） |

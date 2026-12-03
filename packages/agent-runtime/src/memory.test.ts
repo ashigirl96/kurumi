@@ -198,6 +198,8 @@ describe('Memory の統合', () => {
         ],
       ],
     ])
+    // 会話のある Turn だけが、承認を利用者に尋ねられる
+    expect(h.gateway.registered.map((g) => g.interactive)).toEqual([true, true, true, false])
   })
 
   test('別の Agent の会話と、利用許可を外した会話は、統合に渡らない', async () => {

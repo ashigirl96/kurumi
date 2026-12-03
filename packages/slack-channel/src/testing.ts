@@ -5,7 +5,7 @@ const Post = z.object({
   channel: z.string(),
   thread_ts: z.string().optional(),
   text: z.string(),
-  blocks: z.array(z.object({ type: z.string() })).optional(),
+  blocks: z.array(z.looseObject({ type: z.string() })).optional(),
   unfurl_links: z.boolean(),
   unfurl_media: z.boolean(),
 })
@@ -15,6 +15,13 @@ const Ephemeral = z.object({
   user: z.string(),
   text: z.string(),
 })
+const Update = z.object({
+  channel: z.string(),
+  ts: z.string(),
+  text: z.string(),
+  blocks: z.array(z.looseObject({ type: z.string() })).optional(),
+})
+const ViewOpen = z.object({ trigger_id: z.string(), view: z.looseObject({ type: z.string() }) })
 const SessionStatus = z.object({
   channel_id: z.string(),
   thread_ts: z.string(),
@@ -22,7 +29,7 @@ const SessionStatus = z.object({
 })
 const Ack = z.object({
   envelope_id: z.string(),
-  payload: z.object({ response_type: z.string(), text: z.string() }).optional(),
+  payload: z.looseObject({}).optional(),
 })
 
 export type ThreadMessage = {
@@ -37,6 +44,10 @@ export type FakeSlack = {
   readonly apiBase: string
   readonly posts: (z.infer<typeof Post> & { readonly token: string; readonly ts: string })[]
   readonly acks: z.infer<typeof Ack>[]
+  /** `chat.update` の呼び出し */
+  readonly updates: (z.infer<typeof Update> & { readonly token: string })[]
+  /** `views.open` の呼び出し（履歴には投稿されない） */
+  readonly views: (z.infer<typeof ViewOpen> & { readonly token: string })[]
   readonly ephemerals: (z.infer<typeof Ephemeral> & { readonly token: string })[]
   readonly statuses: (z.infer<typeof SessionStatus> & { readonly token: string })[]
   readonly failStatus: { value: boolean }
@@ -54,6 +65,27 @@ export type FakeSlack = {
   readonly openConnections: () => number
   readonly sendStop: (
     stop: { envelopeId: string; channel: string; user: string; threadTs: string },
+    appToken?: string,
+  ) => void
+  /** ボタンの押下（Socket Mode の `interactive` の封筒） */
+  readonly sendAction: (
+    action: {
+      user: string
+      actionId: string
+      value: string
+      channel: string
+      messageTs: string
+      triggerId?: string
+    },
+    appToken?: string,
+  ) => void
+  /** モーダルの確定（`view_submission`）。`view` は、`views.open` で受けたモーダル */
+  readonly sendSubmit: (
+    submit: {
+      user: string
+      view: Record<string, unknown>
+      selected: string
+    },
     appToken?: string,
   ) => void
   readonly send: (message: Record<string, unknown>, appToken?: string) => void
@@ -87,6 +119,9 @@ const startDeafSocket = (onOpen: () => void, onClose: () => void) =>
 export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const posts: FakeSlack['posts'] = []
   const acks: FakeSlack['acks'] = []
+  const updates: FakeSlack['updates'] = []
+  const views: FakeSlack['views'] = []
+  let actions = 0
   const ephemerals: FakeSlack['ephemerals'] = []
   const statuses: FakeSlack['statuses'] = []
   const failStatus = { value: false }
@@ -163,6 +198,14 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         ephemerals.push({ ...Ephemeral.parse(await request.json()), token })
         return Response.json({ ok: true })
       }
+      if (url.pathname === '/api/chat.update') {
+        updates.push({ ...Update.parse(await request.json()), token })
+        return Response.json({ ok: true })
+      }
+      if (url.pathname === '/api/views.open') {
+        views.push({ ...ViewOpen.parse(await request.json()), token })
+        return Response.json({ ok: true })
+      }
       if (url.pathname === '/api/chat.postMessage') {
         attempts += 1
         if (failPostAttempts.has(attempts))
@@ -170,10 +213,12 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         const post = Post.parse(await request.json())
         if (notInChannel.has(post.channel))
           return Response.json({ ok: false, error: 'not_in_channel' })
+        // 本物の Slack と同じく、利用者の id を渡すと app との DM（U1 なら D1）に投稿して、その channel を返す。
+        const channel = post.channel.startsWith('U') ? `D${post.channel.slice(1)}` : post.channel
         // 本物の Slack と同じく、投稿ごとに違う ts を返す。
         const ts = `${1_700_000_000 + posts.length}.000100`
-        posts.push({ ...post, token, ts })
-        return Response.json({ ok: true, ts })
+        posts.push({ ...post, channel, token, ts })
+        return Response.json({ ok: true, ts, channel })
       }
       return new Response('not found', { status: 404 })
     },
@@ -195,6 +240,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     apiBase: `http://127.0.0.1:${listener.port}/api`,
     posts,
     acks,
+    updates,
+    views,
     ephemerals,
     statuses,
     failStatus,
@@ -222,6 +269,49 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
                 thread_ts: stop.threadTs,
                 streaming_message_ts: [],
                 event_ts: '1700000000.000200',
+              },
+            },
+          }),
+        ),
+    sendAction: (action, appToken) =>
+      sockets
+        .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
+        ?.send(
+          JSON.stringify({
+            type: 'interactive',
+            envelope_id: `act-${(actions += 1)}`,
+            payload: {
+              type: 'block_actions',
+              user: { id: action.user },
+              trigger_id: action.triggerId ?? 'trigger-1',
+              container: { channel_id: action.channel, message_ts: action.messageTs },
+              actions: [{ action_id: action.actionId, value: action.value }],
+            },
+          }),
+        ),
+    sendSubmit: (submit, appToken) =>
+      sockets
+        .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
+        ?.send(
+          JSON.stringify({
+            type: 'interactive',
+            envelope_id: `act-${(actions += 1)}`,
+            payload: {
+              type: 'view_submission',
+              user: { id: submit.user },
+              view: {
+                callback_id: submit.view.callback_id,
+                private_metadata: submit.view.private_metadata,
+                state: {
+                  values: {
+                    candidate: {
+                      candidate: {
+                        type: 'radio_buttons',
+                        selected_option: { value: submit.selected },
+                      },
+                    },
+                  },
+                },
               },
             },
           }),

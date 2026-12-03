@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test'
 
 import {
   type ConnectorConfig,
+  LineTooLong,
+  boundedLines,
   connectorFetchArgs,
   connectorImageTag,
   connectorRunArgs,
@@ -34,6 +36,17 @@ describe('connectorRunArgs', () => {
     for (const v of ['HTTP_PROXY', 'https_proxy', 'NO_PROXY', 'all_proxy'])
       expect(named).toContain(v)
     expect(args.join(' ')).not.toMatch(/TOKEN|CA|SSL/)
+  })
+
+  test('starts the MCP client with the same isolation and no connector name', () => {
+    const mcp = connectorRunArgs(config, {
+      name: 'c3',
+      connector: { name: 'mcp', origin: 'mcp' },
+      mode: 'run',
+    })
+    expect(mcp.slice(-2)).toEqual(['bun', '/opt/connector/mcp.ts'])
+    expect(valueOf(mcp, '--network')).toBe('none')
+    expect(mcp).not.toContain('-v')
   })
 
   test('puts the run under the label of the agent sandbox and the declaration under another', () => {
@@ -86,4 +99,46 @@ describe('connectorFetchArgs', () => {
 
 test('the image tag comes from the files of the build context', () => {
   expect(connectorImageTag()).toMatch(/^kurumi-connector:[0-9a-f]{12}$/)
+})
+
+const linesOf = async (chunks: readonly string[], max: number) => {
+  const out: string[] = []
+  for await (const line of boundedLines(
+    (async function* () {
+      for (const c of chunks) yield Buffer.from(c)
+    })(),
+    max,
+  ))
+    out.push(line)
+  return out
+}
+
+describe('boundedLines', () => {
+  test('改行で分け、塊をまたぐ行と CRLF と最後の行を 1 行にする', async () =>
+    expect(await linesOf(['a\nb', 'c\r\nd'], 8)).toEqual(['a', 'bc', 'd']))
+
+  test('改行の来ない出力は、上限を超えた塊で断ち、続きを読まない', async () => {
+    let read = 0
+    const input = (async function* () {
+      for (;;) {
+        read += 1
+        yield Buffer.alloc(4, 'x')
+      }
+    })()
+    const seen: string[] = []
+    const failure = await (async () => {
+      try {
+        for await (const line of boundedLines(input, 10)) seen.push(line)
+      } catch (e) {
+        return e
+      }
+      return undefined
+    })()
+    expect(failure).toBeInstanceOf(LineTooLong)
+    expect(seen).toEqual([])
+    expect(read).toBe(3)
+  })
+
+  test('上限ちょうどの行は通す', async () =>
+    expect(await linesOf(['x'.repeat(8), '\n'], 8)).toEqual(['x'.repeat(8)]))
 })

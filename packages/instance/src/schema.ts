@@ -7,12 +7,7 @@ import {
   primaryKey,
   sqliteTable,
   text,
-  uniqueIndex,
 } from 'drizzle-orm/sqlite-core'
-
-export const credentialPurposes = ['model', 'github', 'slack'] as const
-
-export type CredentialPurpose = (typeof credentialPurposes)[number]
 
 export const decisions = ['allow', 'ask', 'deny'] as const
 export const egressPolicies = ['restricted', 'open'] as const
@@ -34,27 +29,14 @@ export const agents = sqliteTable('agents', {
   egress: text({ enum: egressPolicies }).notNull().default('restricted'),
 })
 
-export const agentCredentials = sqliteTable(
-  'agent_credentials',
-  {
-    agent: text()
-      .notNull()
-      .references(() => agents.name, { onDelete: 'cascade' }),
-    purpose: text({ enum: credentialPurposes }).notNull(),
-    credentialId: text('credential_id').notNull(),
-  },
-  (t) => [
-    primaryKey({ columns: [t.agent, t.purpose] }),
-    check(
-      'agent_credentials_purpose_check',
-      sql`${t.purpose} in (${sql.raw(credentialPurposes.map((v) => `'${v}'`).join(','))})`,
-    ),
-    // 受信の宛先は届いた app で決まるので、1 つの app は 1 つの Agent にだけ属する。
-    uniqueIndex('agent_credentials_slack_app')
-      .on(t.credentialId)
-      .where(sql`${t.purpose} = 'slack'`),
-  ],
-)
+// Agent の Channel が使う Slack の app の Connection。受信の宛先は届いた app で決まるので、1 つの app は 1 つの Agent にだけ属する。
+export const channels = sqliteTable('channels', {
+  agent: text()
+    .primaryKey()
+    .references(() => agents.name, { onDelete: 'cascade' }),
+  // 保管の `connections.id`。DB をまたぐので外部キーは無い。
+  connectionId: text('connection_id').notNull().unique(),
+})
 
 export const slackUser = sqliteTable(
   'slack_connection',
@@ -110,6 +92,9 @@ export const rules = sqliteTable(
     // 大文字。'*' は任意。
     method: text().notNull(),
     path: text().notNull(),
+    // MCP の Route の Rule だけが持つ。null は任意（MCP でない要求には、値のある Rule は当たらない）。
+    rpcMethod: text('rpc_method'),
+    tool: text(),
     decision: text({ enum: decisions }).notNull(),
     source: text({ enum: ruleSources }).notNull(),
     createdAt: timestamp('created_at').notNull(),

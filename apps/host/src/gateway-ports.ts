@@ -1,5 +1,5 @@
 import { TurnId } from '@kurumi/agent-runtime/schema'
-import { AgentRuntimeDb, closeRequest, openRequest } from '@kurumi/agent-runtime/store'
+import { AgentRuntimeDb, closeRequest, markSending, openRequest } from '@kurumi/agent-runtime/store'
 import type { Attachment, HostPort } from '@kurumi/connections/model'
 import {
   ConnectionStore,
@@ -85,6 +85,7 @@ export const gatewayPorts: Effect.Effect<
           ),
         ),
       close: (id, result) => port(withRuntime(closeRequest(id, result))),
+      sending: (id, approved) => port(withRuntime(markSending(id, approved))),
     },
   }
 })

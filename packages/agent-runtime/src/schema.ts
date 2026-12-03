@@ -188,6 +188,7 @@ export const toolCalls = sqliteTable('tool_calls', {
 
 export const requestRoutes = ['cli', 'connector', 'mcp', 'egress'] as const
 export const requestOutcomes = ['sent', 'refused', 'unknown'] as const
+export const approvalAnswers = ['approved', 'denied', 'unanswered'] as const
 
 /** Credential Gateway が判断した要求の記録。本文は大きさと SHA-256 だけ、クエリは名前だけを持つ */
 export const gatewayRequests = sqliteTable(
@@ -223,15 +224,26 @@ export const gatewayRequests = sqliteTable(
     status: integer(),
     bodyBytes: integer('body_bytes'),
     bodySha256: text('body_sha256'),
+    // MCP の Route の、JSON-RPC の method と道具の名前（どちらも Host が検査した値）。toolChanged は、確かめた後に定義が変わっていたとき true。
+    rpcMethod: text('rpc_method'),
+    tool: text(),
+    toolChanged: integer('tool_changed', { mode: 'boolean' }),
     // Connector の Route の、確かめていない札。判断には使わない。
     labelConnector: text('label_connector'),
     labelAction: text('label_action'),
+    // 承認を尋ねたときだけ。尋ねなければ null。
+    approval: text({ enum: approvalAnswers }),
+    answeredBy: text('answered_by'),
+    answeredAt: timestamp('answered_at'),
+    // 承認した要求だけ、送る直前に書く。結果が null でこれがあれば、送ったかもしれない。
+    sendStartedAt: timestamp('send_started_at'),
     startedAt: timestamp('started_at').notNull(),
     endedAt: timestamp('ended_at'),
   },
   (t) => [
     oneOf('gateway_requests_route_check', t.route, requestRoutes),
     oneOf('gateway_requests_outcome_check', t.outcome, requestOutcomes),
+    oneOf('gateway_requests_approval_check', t.approval, approvalAnswers),
   ],
 )
 
