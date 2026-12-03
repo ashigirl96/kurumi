@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { Effect } from 'effect'
+import { approvalTimeout } from '@kurumi/credential-gateway/approvals'
+import { Duration, Effect } from 'effect'
 
 import { relayRunArgs } from './relay.ts'
 import {
@@ -229,6 +230,12 @@ describe('dockerRunArgs', () => {
       CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
       BASH_MAX_TIMEOUT_MS: '1200000',
     })
+  })
+
+  test('lets a Bash call outlive the approval it waits for', () => {
+    expect(Number(clientEnv({}).BASH_MAX_TIMEOUT_MS)).toBeGreaterThan(
+      Duration.toMillis(Duration.fromInputUnsafe(approvalTimeout)),
+    )
   })
 
   test('omits CLAUDE_CODE_ENTRYPOINT when the SDK did not set it', () => {

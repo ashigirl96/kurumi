@@ -31,7 +31,7 @@ import { tryHostLock } from './host-lock.ts'
 import { withInstanceDb } from './instances.ts'
 import { importLegacy } from './legacy-import.ts'
 import { lockSupported, release } from './lock.ts'
-import { nameRule } from './names.ts'
+import { hostRule, nameRule } from './names.ts'
 import { instanceDbPath, instanceNames, connectionsDbPath } from './paths.ts'
 import { UserError } from './user-error.ts'
 
@@ -92,7 +92,6 @@ export const connectionCommands = {
   },
 } as const satisfies Record<string, CommandSpec>
 
-const hostRule = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/
 const headerRule = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 const parseDestination = (raw: string): HostPort => {

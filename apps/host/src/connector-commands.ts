@@ -31,6 +31,7 @@ import {
 } from './connector-store.ts'
 import { connectorHostImage } from './image.ts'
 import { addMcpRoute } from './mcp-commands.ts'
+import { nameRule } from './names.ts'
 import { UserError } from './user-error.ts'
 
 export const connectorCommands = {
@@ -67,7 +68,6 @@ export const connectorCommands = {
 
 // Codemode の plugin の名前は JS の識別子で、ハイフンを含められない
 const addedName = /^[a-z][a-z0-9]*$/
-const connectorName = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 export const connectorHandlers = {
   'connection route add': async ({ args: [name = ''], options, ctx }) => {
@@ -77,8 +77,7 @@ export const connectorHandlers = {
     if (options.mcp !== undefined)
       return addMcpRoute(name, options.mcp, options.yes === 'true', ctx)
     const connectorId = options.connector ?? ''
-    if (!connectorName.test(connectorId))
-      throw new UserError(`invalid connector name ${connectorId}`)
+    if (!nameRule.test(connectorId)) throw new UserError(`invalid connector name ${connectorId}`)
     const pin = readPin(home.path, connectorId)
     const ref: ConnectorRef = pin
       ? { name: connectorId, origin: 'added', digest: pin.digest }
