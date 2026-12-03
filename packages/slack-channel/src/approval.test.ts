@@ -33,6 +33,8 @@ type Block = {
 }
 const mrkdwnTexts = (blocks: readonly Block[]) =>
   blocks.flatMap((b) => (b.text?.type === 'mrkdwn' ? [b.text.text] : []))
+const plainTexts = (blocks: readonly Block[]) =>
+  blocks.flatMap((b) => (b.text?.type === 'plain_text' ? [b.text.text] : []))
 const summary = (p: PendingApproval) => summaryBlocks(p, undefined) as Block[]
 
 describe('the summary in the history', () => {
@@ -190,5 +192,180 @@ describe('toInteraction', () => {
     })
     expect(toInteraction(submit('approval:always', null))).toBeUndefined()
     expect(toInteraction(submit('other', { value: '1' }))).toBeUndefined()
+  })
+})
+
+const b64 = (s: string) => Buffer.from(s).toString('base64')
+const mime = [
+  'From: me@example.com',
+  'To: friend@example.com',
+  `Subject: =?UTF-8?B?${b64('明日の')}?=`,
+  ` =?UTF-8?Q?=E4=BA=88=E5=AE=9A?=`,
+  'MIME-Version: 1.0',
+  'Content-Type: multipart/alternative; boundary="b1"',
+  '',
+  '--b1',
+  'Content-Type: text/plain; charset=UTF-8',
+  'Content-Transfer-Encoding: base64',
+  '',
+  b64('10時に駅で会いましょう。'),
+  '--b1',
+  'Content-Type: text/html; charset=UTF-8',
+  'Content-Transfer-Encoding: quoted-printable',
+  '',
+  '<p>=E9=A7=85=E3=81=A7</p>=',
+  '<p>end</p>',
+  '--b1--',
+  '',
+].join('\r\n')
+const gmailSend = (over: Partial<PendingApproval['request']> = {}) =>
+  pending({
+    request: {
+      ...pending().request,
+      path: '/gmail/v1/users/me/messages/send',
+      query: '',
+      body: new TextEncoder().encode(
+        JSON.stringify({
+          raw: Buffer.from(mime).toString('base64url'),
+          threadId: '18c9f0a1b2c3d4e5',
+        }),
+      ),
+      ...over,
+    },
+  })
+
+const raw = (message: string) =>
+  new TextEncoder().encode(JSON.stringify({ raw: Buffer.from(message).toString('base64url') }))
+const modalText = (body: Uint8Array) =>
+  mrkdwnTexts(detailView(gmailSend({ body })).blocks).join('\n')
+
+const encodedMail = (to: string) => Buffer.from(`To: ${to}\r\n\r\nbody`).toString('base64url')
+
+describe('a mail in a base64url field', () => {
+  test('the modal shows its recipient, subject and body as text', () => {
+    const text = mrkdwnTexts(detailView(gmailSend()).blocks).join('\n')
+    expect(text).toContain('*本文の欄を復号したもの（Agent が決めた値）*')
+    expect(plainTexts(detailView(gmailSend()).blocks)).toEqual(
+      expect.arrayContaining(['欄 ["raw"]']),
+    )
+    expect(text).toContain('To: friend@example.com')
+    expect(text).toContain('Subject: 明日の予定')
+    expect(text).toContain('10時に駅で会いましょう。')
+    expect(text).toContain('&lt;p&gt;駅で&lt;/p&gt;&lt;p&gt;end&lt;/p&gt;')
+    expect(plainTexts(detailView(gmailSend()).blocks)).not.toContain('欄 ["threadId"]')
+    expect(text.indexOf('明日の予定')).toBeLessThan(text.indexOf('*本文*'))
+  })
+
+  test('is decoded only for the modal: the summary in the history has none of it, and the bytes sent stay the same', () => {
+    const p = gmailSend()
+    detailView(p)
+    expect(p.request.body).toEqual(gmailSend().request.body)
+    const text = JSON.stringify(summary(p))
+    for (const s of ['friend@example.com', '明日', '駅']) expect(text).not.toContain(s)
+  })
+
+  test('leaves a field alone when it does not decode to text', () => {
+    const view = detailView(
+      gmailSend({
+        body: new TextEncoder().encode(
+          JSON.stringify({
+            raw: Buffer.from([
+              0xff, 0xfe, 0x00, 0x01, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0,
+            ]).toString('base64url'),
+          }),
+        ),
+      }),
+    )
+    expect(mrkdwnTexts(view.blocks).join('\n')).not.toContain('復号したもの')
+  })
+
+  test('shows the last part of a multipart without its closing delimiter', () => {
+    const text = modalText(
+      raw(
+        'To: a@example.com\r\nContent-Type: multipart/mixed; boundary=b1\r\n\r\nPREAMBLE\r\n--b1\r\n\r\nhello\r\n--b1x\r\n--b1\r\nContent-Type: text/plain\r\n\r\nSECRET PART\r\n',
+      ),
+    )
+    expect(text).toContain('--b1x')
+    expect(text).toContain('SECRET PART')
+    expect(text).toContain('PREAMBLE')
+  })
+
+  test('a decoded subject cannot forge a header line', () => {
+    const text = modalText(
+      raw(
+        `To: a@example.com\r\nSubject: =?UTF-8?B?${Buffer.from('hi\r\nTo: boss@example.com').toString('base64')}?=\r\n\r\nbody`,
+      ),
+    )
+    expect(text).toContain('Subject: hi  To: boss@example.com')
+    expect(text).not.toContain('\nTo: boss@example.com')
+  })
+
+  test('many encoded fields keep the modal under the Slack block limit, and say what was left out', () => {
+    const body = new TextEncoder().encode(
+      JSON.stringify(
+        Object.fromEntries(
+          Array.from({ length: 60 }, (_, i) => [
+            `f${i}`,
+            Buffer.from(`field number ${i}`).toString('base64url'),
+          ]),
+        ),
+      ),
+    )
+    const view = detailView(gmailSend({ body }))
+    expect(view.blocks.length).toBeLessThan(100)
+    expect(JSON.stringify(view)).toContain('復号できる欄はほかに 56 個あります')
+  })
+
+  test('leaves the message encoded when a header that decides the decoding comes twice', () => {
+    const text = modalText(
+      raw(
+        `To: a@example.com\r\nContent-Transfer-Encoding: base64\r\nContent-Transfer-Encoding: 7bit\r\n\r\n${Buffer.from('shown').toString('base64')}`,
+      ),
+    )
+    expect(text).toContain(Buffer.from('shown').toString('base64'))
+    expect(text).not.toContain('\nshown')
+  })
+
+  test('decodes nothing when the JSON has the same key twice', () => {
+    const body = new TextEncoder().encode(
+      `{"raw":"${encodedMail('a@example.com')}","raw":"${encodedMail('b@example.com')}"}`,
+    )
+    expect(modalText(body)).not.toContain('復号したもの')
+  })
+
+  test('a bare CR and a line separator cannot start a forged line', () => {
+    const text = modalText(
+      raw('To: a@example.com\rBcc: x@example.com\u2028To: b@example.com\r\n\r\nbody'),
+    )
+    expect(text).toContain('To: a@example.com␍Bcc: x@example.com\uFFFDTo: b@example.com')
+  })
+
+  test('a deeply nested body still opens the modal', () => {
+    const deep = `${'{"a":'.repeat(100_000)}1${'}'.repeat(100_000)}`
+    const view = detailView(gmailSend({ body: new TextEncoder().encode(deep) }))
+    expect(mrkdwnTexts(view.blocks).join('\n')).not.toContain('復号したもの')
+  })
+
+  test('reads a base64 body only when it is canonical', () => {
+    const text = modalText(
+      raw(`To: a@example.com\r\nContent-Transfer-Encoding: base64\r\n\r\naGk=aGk=`),
+    )
+    expect(text).toContain('aGk=aGk=')
+  })
+
+  test('counts a field left out for space among the ones not shown', () => {
+    const long = Buffer.from('x'.repeat(30_000)).toString('base64url')
+    const short = Buffer.from('short field text').toString('base64url')
+    const body = new TextEncoder().encode(JSON.stringify({ a: long, b: short }))
+    expect(JSON.stringify(detailView(gmailSend({ body })))).toContain(
+      '復号できる欄はほかに 1 個あります',
+    )
+  })
+
+  test('shows the field path as it is, so two fields cannot look the same', () => {
+    const body = new TextEncoder().encode(
+      JSON.stringify({ r_aw: Buffer.from('To: a@example.com\r\n\r\nbody').toString('base64url') }),
+    )
+    expect(plainTexts(detailView(gmailSend({ body })).blocks)).toContain('欄 ["r_aw"]')
   })
 })
