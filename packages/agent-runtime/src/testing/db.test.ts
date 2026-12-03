@@ -276,16 +276,16 @@ describe('会話の表を入れる migration', () => {
     expect(inbound.map((r) => r.from_user)).toEqual([1, 1, 0, 1, 1])
   })
 
-  test('Agent が違う会話は別の親の会話になり、種類は受信に残した値か部屋の id から決まり、DM は流れ、チャンネルは threads の型になる', async () => {
+  test('Agent が違う会話は別の親の会話になり、種類は受信に残した値か部屋の id から決まり、DM もチャンネルも threads の型になる', async () => {
     const { conversations } = await migratedConversations()
     expect(conversations.every((c) => c.thread_root === '' && c.parent_id === null)).toBe(true)
     expect(conversations.map((c) => [c.agent, c.room, c.kind, c.style, c.name])).toEqual([
       ['kurumi', 'C1', 'channel', 'threads', 'general'],
       ['kurumi', 'C2', 'channel', 'threads', null],
-      ['kurumi', 'D1', 'dm', 'timeline', '持ち主'],
+      ['kurumi', 'D1', 'dm', 'threads', '持ち主'],
       ['kurumi', 'G5', 'channel', 'threads', null],
-      ['work', 'D1', 'dm', 'timeline', null],
-      ['work', 'D9', 'dm', 'timeline', null],
+      ['work', 'D1', 'dm', 'threads', null],
+      ['work', 'D9', 'dm', 'threads', null],
     ])
   })
 
@@ -578,5 +578,44 @@ describe('分岐の手がかりを書き換える migration', () => {
     const prompt = firstPrompt(h, 0)
     expect(prompt).toContain('戻ってから始める')
     expect(inherited(prompt).map((e) => e.text)).toEqual(['長い作業をお願い', '引き継ぎます'])
+  })
+})
+
+describe('DM の型をスレッドに揃える migration', () => {
+  test('DM の親の行だけがスレッドになり、チャンネルの timeline、スレッドの行、参照する行は残る', async () => {
+    const rows = await migratedFrom(
+      '20261203214524',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO conversations (id, channel, agent, room, thread_root, kind, style, access) VALUES (1, 'slack', 'kurumi', 'D1', '', 'dm', 'timeline', 'user'), (2, 'slack', 'kurumi', 'C1', '', 'channel', 'timeline', 'user')`
+        yield* sql`INSERT INTO conversations (id, channel, agent, room, thread_root, parent_id, kind, joined, created_by) VALUES (3, 'slack', 'kurumi', 'D1', '1.1', 1, 'dm', 1, 'user')`
+        yield* sql`INSERT INTO sessions (id, conversation_id, status) VALUES ('s1', 1, 'active')`
+        yield* sql`INSERT INTO inbound_messages (conversation_id, platform_message_id, sender, mentioned, body, received_at) VALUES (1, 'm1', 'U1', 0, 'こんにちは', 1000)`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const conversations = yield* sql<{
+          id: number
+          style: string | null
+          access: string | null
+          parent_id: number | null
+        }>`SELECT id, style, access, parent_id FROM conversations ORDER BY id`
+        const referencing = yield* sql<{
+          conversation_id: number
+        }>`SELECT conversation_id FROM sessions`
+        const inbound = yield* sql<{
+          body: string
+        }>`SELECT body FROM inbound_messages WHERE conversation_id = 1`
+        return { conversations, referencing, inbound }
+      }),
+      '20261203214524',
+    )
+    expect(rows.conversations).toEqual([
+      { id: 1, style: 'threads', access: 'user', parent_id: null },
+      { id: 2, style: 'timeline', access: 'user', parent_id: null },
+      { id: 3, style: null, access: null, parent_id: 1 },
+    ])
+    expect(rows.referencing).toEqual([{ conversation_id: 1 }])
+    expect(rows.inbound).toEqual([{ body: 'こんにちは' }])
   })
 })
