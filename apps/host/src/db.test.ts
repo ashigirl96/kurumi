@@ -64,15 +64,24 @@ describe('dbLayer startup', () => {
     expect(result.fullfsync).toBe(1)
   })
 
-  test('a file DB is in WAL mode', async () => {
-    const mode = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient
-        return (yield* sql<{ journal_mode: string }>`PRAGMA journal_mode`)[0]?.journal_mode
-      }),
-      dbLayer(join(dir, 'k.db'), 'migrate'),
-    )
-    expect(mode).toBe('wal')
+  test('a file DB opens in WAL with a five-second busy timeout and durable commits', async () => {
+    const file = join(dir, 'k.db')
+    const pragmas = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const [wal] = yield* sql`PRAGMA journal_mode`
+      const [timeout] = yield* sql`PRAGMA busy_timeout`
+      const [sync] = yield* sql`PRAGMA synchronous`
+      const [fullfsync] = yield* sql`PRAGMA fullfsync`
+      return [wal, timeout, sync, fullfsync]
+    })
+    for (const mode of ['migrate', 'check'] as const) {
+      expect(await run(pragmas, dbLayer(file, mode))).toEqual([
+        { journal_mode: 'wal' },
+        { timeout: 5000 },
+        { synchronous: 2 },
+        { fullfsync: 1 },
+      ])
+    }
   })
 
   test('restarting twice keeps the saved message and the start still succeeds', async () => {

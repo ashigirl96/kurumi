@@ -164,14 +164,21 @@ describe('the key file and the store', () => {
     expect(existsSync(storeFile())).toBe(true)
   })
 
-  test('the opened store syncs every commit to the medium, so a rotated credential survives a power loss', async () => {
+  test('the store opens in WAL with a five-second busy timeout and durable commits', async () => {
     await addConnection('internal')
     const pragmas = await readStore(
       Effect.map(ConnectionStore, ({ db }) =>
-        ['synchronous', 'fullfsync'].map((p) => db.$client.query(`PRAGMA ${p}`).get()),
+        ['journal_mode', 'busy_timeout', 'synchronous', 'fullfsync'].map((p) =>
+          db.$client.query(`PRAGMA ${p}`).get(),
+        ),
       ),
     )
-    expect(pragmas).toEqual([{ synchronous: 2 }, { fullfsync: 1 }])
+    expect(pragmas).toEqual([
+      { journal_mode: 'wal' },
+      { timeout: 5000 },
+      { synchronous: 2 },
+      { fullfsync: 1 },
+    ])
   })
 
   test('no store and a key file: the store is created with that key', async () => {

@@ -26,7 +26,7 @@ import { drizzle } from 'drizzle-orm/bun-sqlite'
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
 import { Data, Effect, Layer } from 'effect'
 
-import { SchemaMismatch } from './db.ts'
+import { SchemaMismatch, durablePragmas } from './db.ts'
 import type { KurumiHome, Places } from './home.ts'
 import { connectionsDbPath } from './paths.ts'
 import { UserError } from './user-error.ts'
@@ -96,12 +96,10 @@ const createStoreFile = (file: string, key: Buffer, homeId: string) => {
   }
 }
 
-// macOS の SQLite は、WAL では既定を NORMAL にし、fsync も記録面まで書かせないので、電源断で確定した書き込みを失わないよう明示する。
 const openForWrite = (file: string) => {
   const sqlite = new Database(file)
   sqlite.run('PRAGMA busy_timeout = 5000')
-  sqlite.run('PRAGMA synchronous = FULL')
-  sqlite.run('PRAGMA fullfsync = ON')
+  for (const pragma of durablePragmas) sqlite.run(pragma)
   return sqlite
 }
 
