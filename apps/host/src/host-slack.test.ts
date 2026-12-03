@@ -235,17 +235,16 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
   test('a request whose DM post failed is posted when the host starts again', async () => {
     await setupBase()
     await createHome()
-    h.slack.failPostAttempts.add(1)
+    // 利用者の id への投稿（DM）だけを、この Host の間ずっと断らせる
+    h.slack.notInChannel.add('U1')
     const first = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
     h.slack.send(mention('1.1', 'U1'))
-    // 返事の投稿が出るのは、失敗する依頼の投稿を試みた後
-    h.slack.send(dm('e2', 'D1', '2.1'))
-    await until('replied to the DM', () => h.slack.posts.length === 1)
-    expect(requestPost()).toBeUndefined()
+    await until('held', () => query('select id from access_requests').length === 1)
     first.kill(9)
     await first.exited
 
+    h.slack.notInChannel.delete('U1')
     serveHost()
     await until('posted at startup', () => requestPost() !== undefined)
     expect(requestPost()).toMatchObject({ channel: 'D1' })

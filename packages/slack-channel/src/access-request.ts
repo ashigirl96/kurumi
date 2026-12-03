@@ -18,7 +18,13 @@ const answerOf: Record<string, AccessAnswer> = {
   [accessActions.user]: 'user',
 }
 
-const preview = 300
+// Slack の 1 つの文は 3000 字まで
+const preview = 2_900
+
+const excerpt = (body: string) => {
+  const shown = plain(body, preview + 1)
+  return shown.length > preview ? `${shown.slice(0, preview)}…` : shown
+}
 
 const plainText = (text: string) => ({ type: 'plain_text', text, emoji: false })
 
@@ -41,7 +47,7 @@ const requestBlocks = (row: AccessRequestRow) => [
       text: `*会話* ${whereOf(row)}　*投稿した人* <@${row.mention.sender}>${row.mention.fromUser ? '（あなた）' : ''}`,
     },
   },
-  { type: 'section', text: plainText(plain(row.mention.body, preview)) },
+  { type: 'section', text: plainText(excerpt(row.mention.body)) },
   {
     type: 'actions',
     elements: [
@@ -93,6 +99,7 @@ type AccessRequestStore = {
   readonly unannounced: (agent: string) => Effect.Effect<readonly AccessRequestRow[], unknown>
   readonly announced: (id: number, dmTs: string) => Effect.Effect<void, unknown>
   readonly answer: (
+    agent: string,
     id: number,
     answer: AccessAnswer,
     by: string,
@@ -199,8 +206,8 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
           options.log({ event: 'access-request-rejected', detail: `${i.actionId} by ${i.user}` })
           return
         }
-        const row = yield* options.store.answer(id, answer, i.user)
-        if (row?.agent !== agent || row.answer === null) return
+        const row = yield* options.store.answer(agent, id, answer, i.user)
+        if (!row?.answer) return
         yield* settle(token, i, row, redeliver)
       }).pipe(Effect.catch((error) => note('access-request-failed', agent, error))),
     )

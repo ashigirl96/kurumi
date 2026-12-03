@@ -67,8 +67,8 @@ export const markAnnounced = (id: number, dmTs: string) =>
     yield* db.update(accessRequests).set({ dmTs }).where(eq(accessRequests.id, id))
   })
 
-/** 待っている行にだけ答えを書き、許すなら同じトランザクションで親の会話の利用許可を書く。終わった行へは何も書かず、その行を返す */
-export const answerAccessRequest = (id: number, answer: AccessAnswer, by: string) =>
+/** 待っている行にだけ答えを書き、許すなら同じトランザクションで親の会話の利用許可を書く。終わった行へは何も書かず、その行を返す。別の Agent の行には触れない */
+export const answerAccessRequest = (agent: string, id: number, answer: AccessAnswer, by: string) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db.transaction((tx) =>
@@ -76,12 +76,21 @@ export const answerAccessRequest = (id: number, answer: AccessAnswer, by: string
         const [written] = yield* tx
           .update(accessRequests)
           .set({ answer, answeredBy: by, answeredAt: new Date() })
-          .where(and(eq(accessRequests.id, id), isNull(accessRequests.answer)))
+          .where(
+            and(
+              eq(accessRequests.id, id),
+              eq(accessRequests.agent, agent),
+              isNull(accessRequests.answer),
+            ),
+          )
           .returning()
         if (written && answer !== 'denied') yield* writeAccess(tx, written, answer)
       }),
     )
-    const [row] = yield* db.select().from(accessRequests).where(eq(accessRequests.id, id))
+    const [row] = yield* db
+      .select()
+      .from(accessRequests)
+      .where(and(eq(accessRequests.id, id), eq(accessRequests.agent, agent)))
     return row
   })
 

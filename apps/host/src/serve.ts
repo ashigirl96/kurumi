@@ -125,7 +125,7 @@ export const serve = (options: ServeOptions) =>
         store: {
           unannounced: (agent) => inDb(listUnannounced(agent)),
           announced: (id, dmTs) => inDb(markAnnounced(id, dmTs)),
-          answer: (id, answer, by) => inDb(answerAccessRequest(id, answer, by)),
+          answer: (agent, id, answer, by) => inDb(answerAccessRequest(agent, id, answer, by)),
         },
         log: (entry) => options.log(entry),
       })
