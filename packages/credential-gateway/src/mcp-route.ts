@@ -5,7 +5,12 @@ import {
   toolNameRule,
   toolPage,
 } from '@kurumi/connections/mcp'
-import type { Connection } from '@kurumi/connections/model'
+import {
+  type Connection,
+  type McpProtocol,
+  isMcpProtocol,
+  mcpProtocols,
+} from '@kurumi/connections/model'
 
 import { type makeCall, maxBody } from './connector-call.ts'
 import { normalizeTarget } from './normalize.ts'
@@ -112,6 +117,8 @@ const base64Rule = /^[A-Za-z0-9+/]*={0,2}$/
 export type McpSession = {
   sessionId: string | undefined
   initialized: boolean
+  /** initialize の応答でサーバーが選んだ版。Kurumi が扱わない版なら undefined のままで、以後の要求は送らない */
+  protocol: McpProtocol | undefined
   pages: ToolPage[]
   /** この呼び出しで見えた道具ごとの定義の sha256。undefined の名前は、重なっていて使えない */
   observed: ReadonlyMap<string, string | undefined>
@@ -120,6 +127,7 @@ export type McpSession = {
 export const newSession = (): McpSession => ({
   sessionId: undefined,
   initialized: false,
+  protocol: undefined,
   pages: [],
   observed: new Map(),
 })
@@ -194,18 +202,23 @@ export const parseMcp =
       if (session.initialized) return malformed('initialize は 1 回の呼び出しで 1 回だけ。')
       const bad = only(p, ['protocolVersion', 'capabilities', 'clientInfo'], 'initialize の params')
       if (bad) return bad
-      if (p['protocolVersion'] !== route.protocol)
-        return malformed(`Kurumi が出す MCP の版は ${route.protocol} だけ。`)
+      const version = p['protocolVersion']
+      if (!isMcpProtocol(version))
+        return malformed(`Kurumi が出す MCP の版は ${mcpProtocols.join('・')} だけ。`)
       if (!isObject(p['capabilities']) || Object.keys(p['capabilities']).length > 0)
         return malformed(
           'capabilities は空でなければならない。入力の要求（elicitation）・sampling・roots を答える側には回らない。',
         )
       built = {
-        protocolVersion: route.protocol,
+        protocolVersion: version,
         capabilities: {},
         clientInfo: { name: 'kurumi', version: '1' },
       }
-    } else if (method === 'notifications/initialized') {
+    } else if (session.protocol === undefined)
+      return malformed(
+        'サーバーと MCP の版が決まっていない。initialize の応答に、Kurumi が扱う版が無かった。',
+      )
+    else if (method === 'notifications/initialized') {
       if (id !== undefined) return malformed('notifications/initialized に id は付けない。')
       if (Object.keys(p).length > 0)
         return malformed('notifications/initialized に params は付けない。')
@@ -260,8 +273,8 @@ export const parseMcp =
       'content-type': 'application/json',
       'user-agent': 'kurumi',
     })
-    if (method !== 'initialize') {
-      headers.set('mcp-protocol-version', route.protocol)
+    if (session.protocol !== undefined) {
+      headers.set('mcp-protocol-version', session.protocol)
       if (session.sessionId !== undefined) headers.set('mcp-session-id', session.sessionId)
     }
     const judged: JudgedRequest = {
@@ -292,6 +305,17 @@ export const observeMcp = (session: McpSession, judged: JudgedRequest, reply: Re
     session.initialized = true
     const id = header(reply, 'mcp-session-id')
     if (id !== null && /^[\x21-\x7e]{1,128}$/.test(id)) session.sessionId = id
+    const info = requestInfo.get(judged)
+    const found =
+      info &&
+      rpcResponse(
+        header(reply, 'content-type'),
+        Buffer.from(reply.body64, 'base64').toString('utf8'),
+        info.id,
+      )
+    const version =
+      found && 'result' in found && isObject(found.result) && found.result['protocolVersion']
+    if (isMcpProtocol(version)) session.protocol = version
   } else if (method === 'tools/list') {
     const info = requestInfo.get(judged)
     if (!info?.cursor) session.pages = []
@@ -311,6 +335,7 @@ export const observeMcp = (session: McpSession, judged: JudgedRequest, reply: Re
 /** 道具を呼ばずに判断だけを尋ねるときの状態。道具の定義は確かめた写しのままとみなす */
 export const askSession = (connection: Connection, tool: string): McpSession => ({
   ...newSession(),
+  protocol: mcpProtocols[0],
   observed: new Map([[tool, connection.routes.mcp?.tools[tool] ?? 'unpinned']]),
 })
 

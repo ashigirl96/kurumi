@@ -149,9 +149,10 @@ const engine: Engine = {
       throw new Error(`unknown action ${action}`)
     live.set(io.call, io.request as never)
     try {
+      // 時間は Host の computeMs だけが測る。Codemode の時計は、Host が要求を持つ間（承認待ち）も進んでしまう
       const r = await codemode.execute(`return await ${action}(${literal(input)})`, {
         context: { callId: io.call },
-        timeoutMs: 60_000,
+        timeoutMs: 0,
       })
       if (r.error) throw new Error(String(r.error).split('\n')[0])
       return r.result

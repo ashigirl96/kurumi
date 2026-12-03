@@ -263,8 +263,9 @@ const resultText = (p: PendingApproval, r: ApprovalResult) => {
   const what = `\`${p.request.method}\` \`${p.request.destination.host}\`（Connection \`${inline(p.connection.name)}\`）`
   if (r.answer === 'approved') return `:white_check_mark: <@${r.by}> が今回だけ許しました。${what}`
   if (r.answer === 'denied') return `:no_entry: <@${r.by}> が断りました。${what}`
-  return r.why === 'timeout'
-    ? `:hourglass: 答えが無いまま期限が切れたので、断りました。${what}`
+  if (r.why === 'timeout') return `:hourglass: 答えが無いまま期限が切れたので、断りました。${what}`
+  return r.why === 'call-ended'
+    ? `:stop_button: Connector の呼び出しが先に終わったので、断りました。${what}`
     : `:stop_button: Turn が終わったので、断りました。${what}`
 }
 
@@ -500,7 +501,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         const text =
           resultText(p, r) +
           (r.answer === 'approved' && s.ruled
-            ? ` 今後も許す Rule を足しました: ${plain(ruleText(s.ruled), 200)}`
+            ? ` 今後も許す Rule を足しました: ${plain(ruleText({ ...s.ruled, path: maskedPath(s.ruled.path) }), 200)}（全体は \`kurumi rule list\` で見られます）`
             : '')
         yield* call(s.token, 'chat.update', {
           channel: s.dm.channel,

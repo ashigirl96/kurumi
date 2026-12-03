@@ -457,6 +457,31 @@ describe.skipIf(!lockSupported)('an Approval Request in the user DM', () => {
     ])
   })
 
+  test('a Connector Sandbox lost while it waits closes the display with that reason, not the end of the Turn', async () => {
+    const upstream = fakeUpstream()
+    const host = await ready({
+      steps: [[callStep]],
+      upstreams: { [`${destination}:443`]: upstream.origin },
+      connectorScript: {
+        actions: {
+          'github.repository.get': [
+            { kind: 'request-then-crash', request: request(), afterMs: 1_000 },
+          ],
+        },
+      } satisfies Script,
+    })
+    turn()
+    await until('approval shown', () => approvalPosts().length === 1)
+    await until('replied', () => replies().length === 1)
+    expect(finalReply().error.kind).toBe('sandbox-failed')
+    await until('display closed', () => h.slack.updates.length === 1)
+    expect(h.slack.updates[0]?.text).toContain('Connector の呼び出しが先に終わった')
+    expect(h.slack.updates[0]?.text).not.toContain('Turn が終わった')
+    expect(upstream.requests).toHaveLength(0)
+    host.kill()
+    upstream.stop()
+  })
+
   test('a Rule added while it waits is applied after the approval', async () => {
     const upstream = fakeUpstream()
     const host = await ready({
@@ -523,7 +548,10 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
     submit('1')
     await until('replied', () => replies().length === 1)
     expect(upstream.requests).toHaveLength(1)
-    expect(h.slack.updates.at(-1)?.text).toContain('今後も許す Rule を足しました')
+    const confirmed = h.slack.updates.at(-1)?.text ?? ''
+    expect(confirmed).toContain('今後も許す Rule を足しました: POST api.example.test /…/…/…/…/…')
+    expect(confirmed).not.toContain('/repos/o/r')
+    expect(confirmed).toContain('kurumi rule list')
     const listed = (await h.run(['rule', 'list', 'dev'])).out
     expect(listed).toContain('allow')
     expect(listed).toContain('/repos/o/r/issues/*')

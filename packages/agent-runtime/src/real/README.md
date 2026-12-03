@@ -103,3 +103,4 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | `try.ts` | 手元で使ってみる script（上の「手元で使ってみる」） |
 | `approval-hold.ts` | 承認待ちの Bash が、本物の Claude Code の中で切れずに待てるかと、承認の保留の長さを測る script（コンテナのラベルは `kurumi.agent=approval-hold`）。`--hold <秒>` の後に許可を出す。省くと時間切れ（既定 15 分、`--timeout <秒>`）まで待ち、Agent に「答えが無かった」が返る |
 | `isolation-check.ts` | 隔離の確認の script（`isolation-check.md`） |
+| `connector-hold.test.ts` | 本物の Connector Sandbox が、Host の持つ要求の答えを 70 秒待っても打ち切らない（承認待ちの代わり）。Docker と Connector のイメージだけを使い、`KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/connector-hold.test.ts` で流す |

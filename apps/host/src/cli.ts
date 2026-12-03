@@ -91,7 +91,10 @@ const parseCommand = (spec: CommandSpec, rest: readonly string[]) => {
     parsed = parseArgs({
       args: [...rest],
       options: Object.fromEntries(
-        spec.options.map((o) => [o.name, { type: o.value === 'flag' ? 'boolean' : 'string' }]),
+        spec.options.map((o) => [
+          o.name,
+          { type: o.value === 'flag' ? 'boolean' : 'string', multiple: o.multiple === true },
+        ]),
       ),
       allowPositionals: true,
     })
@@ -104,8 +107,13 @@ const parseCommand = (spec: CommandSpec, rest: readonly string[]) => {
       spec.args.length === 0 ? 'unexpected argument' : `expected ${spec.args.length} argument`,
     )
   const options: Record<string, string | undefined> = {}
+  const lists: Record<string, readonly string[]> = {}
   for (const o of spec.options) {
     const raw = parsed.values[o.name]
+    if (Array.isArray(raw)) {
+      lists[o.name] = raw.filter((v): v is string => typeof v === 'string')
+      continue
+    }
     const value = raw === true ? 'true' : typeof raw === 'string' ? raw : undefined
     if (value === undefined && o.required) throw new UsageError(`--${o.name} is required`)
     if (
@@ -117,7 +125,7 @@ const parseCommand = (spec: CommandSpec, rest: readonly string[]) => {
       throw new UsageError(`--${o.name} must be ${o.value.values.join('|')}`)
     options[o.name] = value
   }
-  return { args, options }
+  return { args, options, lists }
 }
 
 const releaseOnly = (deps: CliDeps, home: KurumiHome, name: string) => {
@@ -420,7 +428,7 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
       return 0
     }
     const spec: CommandSpec = commands[id]
-    const { args, options } = parseCommand(spec, argv.slice(spec.words.length))
+    const { args, options, lists } = parseCommand(spec, argv.slice(spec.words.length))
     const home =
       spec.access === 'none'
         ? undefined
@@ -441,6 +449,7 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
       const code = await handlers[id]({
         args,
         options,
+        lists,
         ctx: {
           deps,
           get home() {

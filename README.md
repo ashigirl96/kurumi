@@ -49,6 +49,8 @@ kurumi oauth-client add acme --client-id <id> \
 kurumi connection connect acme-mail --client acme --destination api.example.com --scope mail.read
 ```
 
+For Google, add `--authorize-param access_type=offline --authorize-param prompt=consent` to `oauth-client add`; without them Google gives no refresh token and the Connection stops working when the access token expires an hour later. `--authorize-param name=value` adds any value to the authorization request except the ones Kurumi sets itself, and `oauth-client update --authorize-param` replaces them.
+
 `connection connect` prints a URL. Open it, consent, and the provider returns to `http://127.0.0.1:<port>/callback` on the machine that runs the command. Register that address at the provider; add `--port <port>` to use a fixed one.
 
 On a machine without a browser, forward the return address over SSH from the machine that has one, then open the URL there:
@@ -61,7 +63,7 @@ When the provider revokes the grant, the Connection becomes `reconnect`, request
 
 ## Remote MCP servers
 
-A remote MCP server is a Route of a Connection. The MCP client runs in a Connector Sandbox without a network or a credential; the Host reads each request as one JSON-RPC message, rebuilds it from the keys it knows, adds the headers and the token itself, and sends it. It refuses, without sending, a body that two parsers could read differently (duplicate or case-folded keys, a batch), a method it does not know, a body without a method (an answer to a server question), and a second request. Questions from the server are never answered. Only MCP version 2025-11-25 over POST is used.
+A remote MCP server is a Route of a Connection. The MCP client runs in a Connector Sandbox without a network or a credential; the Host reads each request as one JSON-RPC message, rebuilds it from the keys it knows, adds the headers and the token itself, and sends it. It refuses, without sending, a body that two parsers could read differently (duplicate or case-folded keys, a batch), a method it does not know, a body without a method (an answer to a server question), and a second request. Questions from the server are never answered. Kurumi asks for MCP version 2025-11-25 and also accepts 2025-06-18 when the server chooses it; it refuses any other version. Only POST is used.
 
 ```sh
 kurumi connection connect mail --mcp https://mcp.example.com/mcp   # a server that accepts dynamic registration: you confirm only the authorization server

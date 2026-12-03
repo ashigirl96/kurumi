@@ -10,6 +10,8 @@ export type Step =
   | { readonly kind: 'raw'; readonly line: string }
   /** 自分の呼び出しの番号ではない番号で要求を頼む */
   | { readonly kind: 'request-as'; readonly call: string; readonly request: unknown }
+  /** Host に要求を頼み、答えを待たずに `afterMs` の後でプロセスごと落ちる */
+  | { readonly kind: 'request-then-crash'; readonly request: unknown; readonly afterMs: number }
   /** 入力の `src`（Host が置いたファイルの path）を大文字にして、`out.txt` に書く */
   | { readonly kind: 'shout-file' }
   | { readonly kind: 'hang' }
@@ -41,6 +43,10 @@ const engine: Engine = {
           status: reply.status,
           body: Buffer.from(reply.body64, 'base64').toString(),
         })
+      } else if (step.kind === 'request-then-crash') {
+        void io.request(step.request)
+        await Bun.sleep(step.afterMs)
+        process.exit(1)
       } else if (step.kind === 'request-as')
         process.stdout.write(
           `${JSON.stringify({ t: 'request', call: step.call, seq: 1, request: step.request })}\n`,

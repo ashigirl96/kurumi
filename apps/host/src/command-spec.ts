@@ -9,6 +9,8 @@ export type Option = {
   readonly name: string
   readonly value: Value | 'flag'
   readonly required?: true
+  /** 何度でも渡せる。値は `Input.lists` に、渡した順で入る */
+  readonly multiple?: true
 }
 
 export type CommandSpec = {

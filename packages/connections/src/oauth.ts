@@ -63,17 +63,52 @@ const classify = (e: unknown): never => {
 
 export type Consent = { readonly url: string; readonly verifier: string; readonly state: string }
 
-/** 認可の URL。PKCE はいつも付ける（公開クライアントはこれだけが守り） */
+/** Kurumi が決める認可の要求の値。クライアントに足す値では上書きさせない */
+const ownedParams = new Set([
+  'response_type',
+  'client_id',
+  'redirect_uri',
+  'state',
+  'code_challenge',
+  'code_challenge_method',
+  'scope',
+  'resource',
+])
+
+/**
+ * クライアントが認可の要求に足す値（Google の access_type=offline など）。`name=value` の並びを、
+ * URLSearchParams の文字列にして返す。Kurumi が決める値と、同じ名前の重なりは断る。
+ */
+export const authorizeParamsOf = (pairs: readonly string[]): string => {
+  const params = new URLSearchParams()
+  for (const pair of pairs) {
+    const i = pair.indexOf('=')
+    const name = pair.slice(0, i)
+    if (i < 1 || !/^[A-Za-z0-9._~-]+$/.test(name))
+      throw new Error(`invalid authorization parameter ${pair}; give name=value`)
+    if (ownedParams.has(name)) throw new Error(`Kurumi sets ${name} itself; it cannot be added`)
+    if (params.has(name)) throw new Error(`${name} is given twice`)
+    const value = pair.slice(i + 1)
+    if (/\p{Cc}/u.test(value)) throw new Error(`the value of ${name} has a control character`)
+    params.append(name, value)
+  }
+  return params.toString()
+}
+
+/** 認可の URL。PKCE はいつも付ける（公開クライアントはこれだけが守り）。`extra` はクライアントに足した値 */
 export const startConsent = async (
   endpoints: Endpoints,
   app: OAuthApp,
   redirectUri: string,
   scope: string,
   resource?: string,
+  extra = '',
 ): Promise<Consent> => {
   const verifier = oauth.generateRandomCodeVerifier()
   const state = oauth.generateRandomState()
   const url = new URL(endpoints.authorization)
+  for (const [name, value] of new URLSearchParams(extra))
+    if (!ownedParams.has(name)) url.searchParams.set(name, value)
   url.searchParams.set('response_type', 'code')
   url.searchParams.set('client_id', app.clientId)
   url.searchParams.set('redirect_uri', redirectUri)

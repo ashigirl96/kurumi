@@ -3,6 +3,7 @@ import {
   type OAuthApp,
   type Tokens,
   Rejected,
+  authorizeParamsOf,
   exchangeCode,
   parseEndpoint,
   startConsent,
@@ -17,7 +18,7 @@ import {
   reconnectOAuth,
   removeOAuthClient,
   replaceOAuthSecret,
-  updateOAuthEndpoints,
+  updateOAuthClient,
 } from '@kurumi/connections/oauth-store'
 import { findConnection } from '@kurumi/connections/store'
 import { Effect } from 'effect'
@@ -41,6 +42,8 @@ export const oauthCommands = {
       { name: 'authorization-endpoint', value: text, required: true },
       { name: 'token-endpoint', value: text, required: true },
       { name: 'public', value: 'flag' },
+      // 認可の要求に足す name=value。Google の access_type=offline など
+      { name: 'authorize-param', value: text, multiple: true },
     ],
     access: 'write',
   },
@@ -51,6 +54,8 @@ export const oauthCommands = {
     options: [
       { name: 'authorization-endpoint', value: text },
       { name: 'token-endpoint', value: text },
+      // 渡すと、足す値を全部これに置き換える
+      { name: 'authorize-param', value: text, multiple: true },
     ],
     access: 'write',
   },
@@ -110,6 +115,14 @@ const parsePort = (raw: string | undefined) => {
   return port
 }
 
+const parseAuthorizeParams = (pairs: readonly string[]) => {
+  try {
+    return authorizeParamsOf(pairs)
+  } catch (e) {
+    throw new UserError(e instanceof Error ? e.message : String(e))
+  }
+}
+
 const parseSecret = (lines: readonly string[]) => {
   const value = (lines[0] ?? '').trim()
   if (value === '') throw new UserError('the value is empty')
@@ -130,6 +143,7 @@ const consent = async (
   scope: string,
   port: number,
   resource?: string,
+  authorizeParams = '',
 ): Promise<Tokens> => {
   const received = Promise.withResolvers<URL>()
   let server: Bun.Server<undefined>
@@ -155,7 +169,14 @@ const consent = async (
   )
   try {
     const redirectUri = `http://127.0.0.1:${server.port}/callback`
-    const started = await startConsent(endpoints, app, redirectUri, scope, resource)
+    const started = await startConsent(
+      endpoints,
+      app,
+      redirectUri,
+      scope,
+      resource,
+      authorizeParams,
+    )
     deps.out(`authorization server: ${new URL(endpoints.authorization).origin}`)
     deps.out(
       `token endpoint: ${new URL(endpoints.token).origin}${new URL(endpoints.token).pathname}`,
@@ -167,12 +188,18 @@ const consent = async (
     deps.out(started.url)
     await deps.openUrl(started.url).catch(() => undefined)
     const callback = await received.promise
+    let tokens: Tokens
     try {
-      return await exchangeCode(endpoints, app, started, redirectUri, callback, resource)
+      tokens = await exchangeCode(endpoints, app, started, redirectUri, callback, resource)
     } catch (e) {
       if (e instanceof Rejected) throw new UserError(`the provider refused: ${e.message}`)
       throw e
     }
+    if (tokens.refreshToken === null && tokens.expiresAt !== null)
+      deps.out(
+        `the provider gave no refresh token; the connection stops working at ${tokens.expiresAt.toISOString()} and then needs: kurumi connection reconnect <name> (some providers give one only with --authorize-param on the oauth client)`,
+      )
+    return tokens
   } finally {
     clearTimeout(timer)
     await server.stop()
@@ -192,7 +219,7 @@ const clientOf = (name: string, deps: CliDeps, home: Parameters<typeof withStore
   )
 
 export const oauthHandlers = {
-  'oauth-client add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+  'oauth-client add': async ({ args: [name = ''], options, lists, ctx: { deps, home } }) => {
     if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
     const clientId = (options['client-id'] ?? '').trim()
     if (clientId === '') throw new UserError('the client id is empty')
@@ -200,12 +227,13 @@ export const oauthHandlers = {
       authorization: checkEndpoint(options['authorization-endpoint']),
       token: checkEndpoint(options['token-endpoint']),
     }
+    const authorizeParams = parseAuthorizeParams(lists['authorize-param'] ?? [])
     const secret = options.public ? null : parseSecret(await deps.readValues(['Client secret']))
     await withStore(
       home,
       deps.places,
       'create',
-      addOAuthClient({ name, clientId, endpoints, secret }).pipe(
+      addOAuthClient({ name, clientId, endpoints, secret, authorizeParams }).pipe(
         Effect.catchTag('ClientNameTaken', () =>
           Effect.fail(new UserError(`an oauth client named ${name} already exists`)),
         ),
@@ -222,25 +250,30 @@ export const oauthHandlers = {
           c.isPublic ? 'public' : 'secret',
           c.authorizationEndpoint,
           c.tokenEndpoint,
+          c.authorizeParams,
         ].join('\t'),
       )
   },
-  'oauth-client update': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+  'oauth-client update': async ({ args: [name = ''], options, lists, ctx: { deps, home } }) => {
     const authorization = options['authorization-endpoint']
     const token = options['token-endpoint']
-    if (authorization === undefined && token === undefined)
-      throw new UserError('give --authorization-endpoint or --token-endpoint')
+    const params = lists['authorize-param']
+    if (authorization === undefined && token === undefined && params === undefined)
+      throw new UserError('give --authorization-endpoint, --token-endpoint or --authorize-param')
     await withStore(
       home,
       deps.places,
       'create',
-      updateOAuthEndpoints(name, {
+      updateOAuthClient(name, {
         ...(authorization !== undefined && { authorization: checkEndpoint(authorization) }),
         ...(token !== undefined && { token: checkEndpoint(token) }),
+        ...(params !== undefined && { authorizeParams: parseAuthorizeParams(params) }),
       }).pipe(Effect.catchTag('NoSuchClient', () => Effect.fail(noSuchClient(name)))),
     )
     deps.out(
-      `updated ${name}; connections that use it do not send until you run: kurumi connection reconnect <name>`,
+      authorization === undefined && token === undefined
+        ? `updated ${name}; the next consent adds the new parameters`
+        : `updated ${name}; connections that use it do not send until you run: kurumi connection reconnect <name>`,
     )
   },
   'oauth-client replace': async ({ args: [name = ''], ctx: { deps, home } }) => {
@@ -284,8 +317,8 @@ export const oauthHandlers = {
           port: parsePort(options.port),
           yes: options.yes === 'true',
           resource: options['no-resource'] !== 'true',
-          consent: (endpoints, app, scope, port, resource) =>
-            consent(deps, endpoints, app, scope, port, resource),
+          consent: (endpoints, app, scope, port, resource, authorizeParams) =>
+            consent(deps, endpoints, app, scope, port, resource, authorizeParams),
           clientOf: (client) => clientOf(client, deps, home),
         },
         ctx,
@@ -298,10 +331,18 @@ export const oauthHandlers = {
     const hosts = parseDestinations(options.destination ?? '')
     const port = parsePort(options.port)
     const scope = (options.scope ?? '').trim()
-    const { app, endpoints } = await clientOf(options.client ?? '', deps, home)
+    const { app, endpoints, client } = await clientOf(options.client ?? '', deps, home)
     if (await withStore(home, deps.places, 'create', findConnection({ name })))
       throw new UserError(`a connection named ${name} already exists`)
-    const tokens = await consent(deps, endpoints, app, scope, port)
+    const tokens = await consent(
+      deps,
+      endpoints,
+      app,
+      scope,
+      port,
+      undefined,
+      client.authorizeParams,
+    )
     await withStore(
       home,
       deps.places,
@@ -333,12 +374,20 @@ export const oauthHandlers = {
     const connection = await withStore(home, deps.places, 'create', findConnection({ name }))
     if (!connection) throw new UserError(`no connection named ${name}`)
     if (!connection.oauth) throw new UserError(`connection ${name} is not an oauth connection`)
-    const { app, endpoints } = await clientOf(connection.oauth.client, deps, home)
+    const { app, endpoints, client } = await clientOf(connection.oauth.client, deps, home)
     // --scope は今の scope に足す。同意をやり直さないと提供元が新しい scope を出さない
     const scope = [...new Set(`${connection.oauth.scope} ${options.scope ?? ''}`.split(/\s+/))]
       .filter((s) => s !== '')
       .join(' ')
-    const tokens = await consent(deps, endpoints, app, scope, port)
+    const tokens = await consent(
+      deps,
+      endpoints,
+      app,
+      scope,
+      port,
+      undefined,
+      client.authorizeParams,
+    )
     await withStore(
       home,
       deps.places,

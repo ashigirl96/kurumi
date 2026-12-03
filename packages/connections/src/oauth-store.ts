@@ -44,6 +44,7 @@ const publicClient = (row: ClientRow): OAuthClient => ({
   authorizationEndpoint: row.authorizationEndpoint,
   tokenEndpoint: row.tokenEndpoint,
   isPublic: row.isPublic,
+  authorizeParams: row.authorizeParams,
 })
 
 const isUniqueViolation = (e: unknown): boolean =>
@@ -80,12 +81,13 @@ export const readOAuthClient = (
     }
   })
 
-/** secret が null なら公開クライアント。endpoint は利用者が確かめた値で、https だけ */
+/** secret が null なら公開クライアント。endpoint は利用者が確かめた値で、https だけ。authorizeParams は `authorizeParamsOf` の結果 */
 export const addOAuthClient = (input: {
   readonly name: string
   readonly clientId: string
   readonly endpoints: Endpoints
   readonly secret: string | null
+  readonly authorizeParams?: string
 }): S<OAuthClient, ClientNameTaken> =>
   Effect.gen(function* () {
     const { db, key } = yield* ConnectionStore
@@ -100,6 +102,7 @@ export const addOAuthClient = (input: {
             authorizationEndpoint: parseEndpoint(input.endpoints.authorization),
             tokenEndpoint: parseEndpoint(input.endpoints.token),
             isPublic: input.secret === null,
+            authorizeParams: input.authorizeParams ?? '',
             secret:
               input.secret === null
                 ? null
@@ -119,20 +122,23 @@ export const addOAuthClient = (input: {
     })
   })
 
-/** 変えると、このクライアントを使う Connection は、`connection reconnect` で確かめ直すまで送らない */
-export const updateOAuthEndpoints = (
+/** endpoint を変えると、このクライアントを使う Connection は、`connection reconnect` で確かめ直すまで送らない。足す値は次の同意から効く */
+export const updateOAuthClient = (
   name: string,
-  endpoints: Partial<Endpoints>,
+  change: Partial<Endpoints> & { readonly authorizeParams?: string },
 ): S<OAuthClient, NoSuchClient> =>
   Effect.gen(function* () {
     const row = yield* sync(({ db }) => {
       const [changed] = db
         .update(oauthClients)
         .set({
-          ...(endpoints.authorization !== undefined && {
-            authorizationEndpoint: parseEndpoint(endpoints.authorization),
+          ...(change.authorization !== undefined && {
+            authorizationEndpoint: parseEndpoint(change.authorization),
           }),
-          ...(endpoints.token !== undefined && { tokenEndpoint: parseEndpoint(endpoints.token) }),
+          ...(change.token !== undefined && { tokenEndpoint: parseEndpoint(change.token) }),
+          ...(change.authorizeParams !== undefined && {
+            authorizeParams: change.authorizeParams,
+          }),
           updatedAt: new Date(),
         })
         .where(eq(oauthClients.name, name))

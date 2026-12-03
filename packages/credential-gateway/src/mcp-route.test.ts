@@ -139,6 +139,7 @@ const setup = (
 beforeEach(() => {
   server.sse = false
   delete server.pageSize
+  delete server.version
   upstream.requests.length = 0
   ports.seen.length = 0
   notices.length = 0
@@ -225,6 +226,23 @@ describe('mcp route', () => {
       ['mcp', 'tools/call', 'post_message', false],
     ])
     expect(ports.seen[3]?.entry.labels).toEqual({ connector: 'mcp', action: 'post_message' })
+  })
+
+  test('follows the version the server chose, and sends nothing more after a version Kurumi does not speak', async () => {
+    setup([tool('post_message')], [tool('post_message')], 'allow')
+    server.version = '2025-06-18'
+    const earlier = await drive([...handshake, call('post_message')])
+    expect(kinds(earlier)).toEqual(['response', 'response', 'response', 'response'])
+    expect(upstream.requests.slice(1).map((r) => r.headers['mcp-protocol-version'])).toEqual([
+      '2025-06-18',
+      '2025-06-18',
+      '2025-06-18',
+    ])
+    upstream.requests.length = 0
+    server.version = '2024-11-05'
+    const unknown = await drive(handshake)
+    expect(kinds(unknown)).toEqual(['response', 'malformed', 'malformed'])
+    expect(upstream.requests).toHaveLength(1)
   })
 
   const refusedBodies: readonly (readonly [string, unknown])[] = [

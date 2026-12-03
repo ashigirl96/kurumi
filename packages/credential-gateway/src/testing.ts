@@ -87,7 +87,7 @@ type McpMessage = {
 }
 
 /**
- * 偽の MCP サーバー（Streamable HTTP、版 2025-11-25）の応答。`fakeUpstream` に渡す。
+ * 偽の MCP サーバー（Streamable HTTP、既定の版 2025-11-25）の応答。`fakeUpstream` に渡す。`version` は、initialize に答える版で、以後の要求のヘッダーにもこの版を求める。
  * `token` があれば `Authorization: Bearer <token>` だけを通す。道具の一覧は呼ぶたびに `tools()` から読むので、定義を途中で変えられる。
  * `sse` なら、道具の応答に、サーバーからの問い合わせ（elicitation）と通知を載せた SSE を返す。
  */
@@ -102,8 +102,10 @@ export const mcpResponder = (o: {
   /** 試験が途中で書き換えられる */
   sse?: boolean
   pageSize?: number
+  version?: string
 }): ((req: SeenRequest) => Response) => {
   return (req) => {
+    const version = o.version ?? '2025-11-25'
     if (
       o.authorizationServer !== undefined &&
       req.path.startsWith('/.well-known/oauth-protected-resource')
@@ -129,7 +131,7 @@ export const mcpResponder = (o: {
       return rpcJson(
         message.id,
         {
-          protocolVersion: '2025-11-25',
+          protocolVersion: version,
           capabilities: { tools: {} },
           serverInfo: { name: 'fake', version: '1' },
         },
@@ -137,7 +139,7 @@ export const mcpResponder = (o: {
       )
     if (
       req.headers['mcp-session-id'] !== 'session-1' ||
-      req.headers['mcp-protocol-version'] !== '2025-11-25'
+      req.headers['mcp-protocol-version'] !== version
     )
       return new Response('{}', { status: 400 })
     if (message.method === 'notifications/initialized') return new Response(null, { status: 202 })

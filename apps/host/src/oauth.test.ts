@@ -461,3 +461,70 @@ describe('reconnect and the confirmed endpoints', () => {
     }
   })
 })
+
+describe('parameters the client adds to the authorization request', () => {
+  test('are sent with every consent, and a provider that then gives a refresh token gives one', async () => {
+    provider.state.offlineOnly = true
+    const added = await registerClient(
+      'google',
+      '--authorize-param',
+      'access_type=offline',
+      '--authorize-param',
+      'prompt=consent',
+    )
+    expect(added.err).toBe('')
+    expect((await h.run(['oauth-client', 'list'])).out).toContain(
+      'access_type=offline&prompt=consent',
+    )
+    const connected = await connect('mail', 'read', 'google')
+    expect(connected.err).toBe('')
+    expect(connected.out).not.toContain('no refresh token')
+    const [authorization] = provider.authorizations
+    expect(authorization?.get('access_type')).toBe('offline')
+    expect(authorization?.get('prompt')).toBe('consent')
+    expect(authorization?.get('client_id')).toBe('client-1')
+
+    expire('mail')
+    expect(await credentialOf(await idOf('mail'))).toEqual({ value: 'at-2' })
+  })
+
+  test('without them, a provider that gives no refresh token is pointed out, and update adds them', async () => {
+    provider.state.offlineOnly = true
+    await registerClient('google')
+    const connected = await connect('mail', 'read', 'google')
+    expect(connected.code).toBe(0)
+    expect(connected.out).toContain('no refresh token')
+    expect(connected.out).toContain('kurumi connection reconnect')
+
+    const updated = await h.run([
+      'oauth-client',
+      'update',
+      'google',
+      '--authorize-param',
+      'access_type=offline',
+    ])
+    expect(updated.err).toBe('')
+    const again = await h.run(['connection', 'reconnect', 'mail'], [], browser)
+    expect(again.err).toBe('')
+    expect(again.out).not.toContain('no refresh token')
+    expect(provider.authorizations.at(-1)?.get('access_type')).toBe('offline')
+  })
+
+  test('cannot replace what Kurumi sets, and must be name=value', async () => {
+    const bad = [
+      'client_id=evil',
+      'redirect_uri=https://evil.test/cb',
+      'state=x',
+      'code_challenge=x',
+      'code_challenge_method=plain',
+      'scope=admin',
+      'resource=https://evil.test',
+      'response_type=token',
+      'novalue',
+      '=x',
+    ]
+    for (const [i, param] of bad.entries())
+      expect((await registerClient(`c${i}`, '--authorize-param', param)).code).toBe(1)
+    expect((await h.run(['oauth-client', 'list'])).out).toBe('')
+  })
+})
