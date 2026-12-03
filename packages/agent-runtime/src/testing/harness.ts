@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -52,6 +52,16 @@ export const parked = (name = 'hold'): Script => ({
     ],
   },
 })
+
+export const doneStep = { kind: 'say', text: 'done' } as const
+
+export const send = (text: string, extra: { id?: string; dropMeta?: boolean } = {}) =>
+  ({
+    kind: 'tool',
+    name: 'mcp__kurumi__send_message',
+    input: { text },
+    ...extra,
+  }) as const
 
 export type Harness = ReturnType<typeof harness>
 
@@ -221,6 +231,20 @@ export const allSessions = Effect.gen(function* () {
   }))
 })
 
+export const toolResultErrors = (h: Harness) =>
+  Effect.map(allSessions, ([session]) => {
+    const { configDir } = pathsOf(h, session!)
+    return readdirSync(join(configDir, 'projects'), { recursive: true })
+      .filter((f) => String(f).endsWith('.jsonl'))
+      .flatMap((f) =>
+        readFileSync(join(configDir, 'projects', String(f)), 'utf8')
+          .split('\n')
+          .filter((line) => line !== '')
+          .map((line): unknown => JSON.parse(line)),
+      )
+      .filter((row) => JSON.stringify(row).includes('"is_error":true'))
+  })
+
 /** 起動前の DB に、Runtime が受け取ったときと同じ行を入れる */
 export const seedInbound = (message: InboundInput) =>
   Effect.gen(function* () {
@@ -252,6 +276,15 @@ export const allOutbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db.select().from(outboundMessages)
 })
+
+export const deliveredRows = (count: number) =>
+  eventually(
+    'delivered',
+    Effect.map(
+      allOutbound,
+      (rows) => rows.length === count && rows.every((r) => r.state === 'delivered'),
+    ),
+  )
 
 export const allToolCalls = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
