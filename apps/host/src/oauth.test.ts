@@ -288,7 +288,8 @@ describe('refreshing', () => {
     await registerClient()
     await connect('mail')
     const id = await idOf('mail')
-    provider.state.delayMs = 400
+    const { promise: held, resolve: release } = Promise.withResolvers<void>()
+    provider.state.hold = held
     expire('mail')
 
     const home = homeOf()
@@ -305,23 +306,19 @@ describe('refreshing', () => {
         { stdout: 'pipe', stderr: 'pipe' },
       ),
     )
-    let last = performance.now()
-    let maxGap = 0
-    const tick = setInterval(() => {
-      const now = performance.now()
-      maxGap = Math.max(maxGap, now - last)
-      last = now
-    }, 5)
-    const local = await Promise.all(Array.from({ length: 5 }, () => credentialOf(id)))
-    clearInterval(tick)
+    const local = Promise.all(Array.from({ length: 5 }, () => credentialOf(id)))
+    // 更新は提供元で止まり、ほかの呼び出しはそれを待つ。どれかが同期で待てば、このプロセスに番が回らず、解く所まで来ない
+    while (provider.refreshCalls().length === 0) await Bun.sleep(5)
+    // 待つ側が読み直しを何度か回してから解く
+    await Bun.sleep(100)
+    release()
     const remote = await Promise.all(
       children.map(async (c) => JSON.parse(await new Response(c.stdout).text())),
     )
 
     expect(provider.refreshCalls()).toHaveLength(1)
-    expect(local).toEqual(Array.from({ length: 5 }, () => ({ value: 'at-2' })))
+    expect(await local).toEqual(Array.from({ length: 5 }, () => ({ value: 'at-2' })))
     expect(remote).toEqual(Array.from({ length: 3 }, () => ({ credential: { value: 'at-2' } })))
-    expect(maxGap).toBeLessThan(150)
   })
 
   test('a provider that refuses the refresh puts the Connection into reconnect, and later requests stay inside', async () => {

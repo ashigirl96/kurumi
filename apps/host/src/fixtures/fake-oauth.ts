@@ -12,7 +12,7 @@ const failure = (error: string) => Response.json({ error }, { status: 400 })
  * 偽の認可サーバーとトークンの発行先。PKCE を確かめ、トークンの要求に付いた値をそのまま覚える。
  * `/token` と `/token2` は同じ発行先で、利用者が確かめた endpoint が変わった場合を作るために 2 つある。
  */
-export const fakeOAuth = (options: { delayMs?: number; rotate?: boolean } = {}) => {
+export const fakeOAuth = (options: { rotate?: boolean } = {}) => {
   const authorizations: URLSearchParams[] = []
   const calls: TokenCall[] = []
   const registrations: Record<string, unknown>[] = []
@@ -20,7 +20,8 @@ export const fakeOAuth = (options: { delayMs?: number; rotate?: boolean } = {}) 
   const valid = new Set<string>()
   let issued = 0
   const state = {
-    delayMs: options.delayMs ?? 0,
+    /** これが解けるまで、トークンの要求に答えない */
+    hold: Promise.resolve(),
     rotate: options.rotate ?? true,
     expiresIn: 3600,
     issuer: 'https://auth.example.test',
@@ -80,7 +81,7 @@ export const fakeOAuth = (options: { delayMs?: number; rotate?: boolean } = {}) 
         const form = new URLSearchParams(await req.text())
         const grant = form.get('grant_type') ?? ''
         calls.push({ path: url.pathname, grant, form })
-        if (state.delayMs > 0) await Bun.sleep(state.delayMs)
+        await state.hold
         if (grant === 'authorization_code') {
           const code = codes.get(form.get('code') ?? '')
           const verifier = form.get('code_verifier') ?? ''
