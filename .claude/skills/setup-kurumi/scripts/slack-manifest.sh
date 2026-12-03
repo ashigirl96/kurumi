@@ -7,7 +7,6 @@ set -eu
 [ $# -eq 3 ] || { echo "usage: slack-manifest.sh <config item> validate|create|delete|export|update <app name|app id>" >&2; exit 2; }
 item=$1 action=$2 arg=$3
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../../../.." && pwd)
 
 rotate() {
   refresh=$(kurumi-op read "op://Kurumi/$item/refresh-token")
@@ -30,17 +29,15 @@ api() {
   printf '%s\n' "$out"
 }
 
-manifest() {
-  (cd "$root" && NAME=$1 bun -e 'import { slackManifest } from "./apps/host/src/slack-app.ts"; console.log(JSON.stringify(slackManifest(process.env.NAME)))')
-}
-
 case $action in
   validate|create)
-    api "apps.manifest.$action" --data-urlencode "manifest=$(manifest "$arg")" | jq '{ok, error, errors, app_id, oauth_authorize_url}' ;;
+    manifest=$(bun "$here/slack-manifest.ts" "$arg")
+    api "apps.manifest.$action" --data-urlencode "manifest=$manifest" | jq '{ok, error, errors, app_id, oauth_authorize_url}' ;;
   update)
     name=$(api apps.manifest.export --data-urlencode "app_id=$arg" | jq -er '.manifest.display_information.name') ||
       { echo "export failed for $arg" >&2; exit 1; }
-    api apps.manifest.update --data-urlencode "app_id=$arg" --data-urlencode "manifest=$(manifest "$name")" |
+    manifest=$(bun "$here/slack-manifest.ts" "$name")
+    api apps.manifest.update --data-urlencode "app_id=$arg" --data-urlencode "manifest=$manifest" |
       jq '{ok, error, errors, permissions_updated}' ;;
   delete) api apps.manifest.delete --data-urlencode "app_id=$arg" | jq '{ok, error}' ;;
   export) api apps.manifest.export --data-urlencode "app_id=$arg" | jq '{ok, error, manifest}' ;;
