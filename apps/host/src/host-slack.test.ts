@@ -134,6 +134,30 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     host.kill()
   })
 
+  test('set --slack-user takes effect from the next message without a restart', async () => {
+    await setupBase()
+    await createHome()
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    expect((await h.run(['set', '--slack-user', 'U2'])).code).toBe(0)
+    h.slack.send(dm('1.1', 'D1', '1.1', 'U2'))
+    await until('replied to the new user', () => h.slack.posts.length === 1)
+    expect(h.slack.posts[0]).toMatchObject({ channel: 'D1', text: '返事' })
+
+    h.slack.send(dm('1.2', 'D1', '1.2'))
+    // 受信は行を書いてから ack するので、ack の後に行が無ければ、前の利用者の DM は捨てられている
+    await until('acked', () => h.slack.acks.length === 2)
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
+    expect(
+      db
+        .query('select platform_message_id as id, from_user as fromUser from inbound_messages')
+        .all(),
+    ).toEqual([{ id: '1.1', fromUser: 1 }])
+    db.close()
+    host.kill()
+  })
+
   test('a mention in a channel is answered in the thread under that message, the thread continues it, and the posted ts are recorded', async () => {
     await setupBase()
     await createHome()

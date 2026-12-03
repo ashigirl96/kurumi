@@ -58,7 +58,7 @@ const start = async (
       appToken: Effect.succeed('xapp-test'),
       botToken: Effect.succeed('xoxb-test'),
       botUserId: slack.identity.botUserId,
-      userId: me,
+      userId: Effect.succeed(me),
       agent: 'personal',
       apiBase: slack.apiBase,
       reconnectDelay: '10 millis',

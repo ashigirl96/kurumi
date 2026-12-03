@@ -227,7 +227,7 @@ kurumi assignment add gh --agent work --cli --allow
 - `kurumi update` と `kurumi migrate` は、DB が無ければ、`~/.kurumi/kurumi.db`（開発は `<worktree>/.kurumi/kurumi.db`）・私設 CA の置き場所・ログの置き場所と、既定の Agent の `kurumi` の置き場所を作り、DB にマイグレーションを当てる。DB の無い Kurumi Home では、DB を使う命令と Host が、この 2 つのコマンドを案内して止まる。
 - `agent set` は、`--agent` を省くと既定の Agent の `kurumi` を変える。無い Agent の名前を渡すと、その Agent と、空の設定の置き場所を作る。
 - 1 つの Slack の app は、1 つの Agent にだけ割り当てられる。ほかの Agent が持つ app を割り当てようとすると拒む。
-- Slack の利用者の id（`set --slack-user`）は Kurumi Home に 1 つで、すべての Agent に共通である。どの会話で誰の発言に応答するかは、次の利用許可で決める。
+- Slack の利用者の id（`set --slack-user`）は Kurumi Home に 1 つで、すべての Agent に共通である。替えると、Host を起こし直さなくても、次の受信と次の承認依頼から効く。どの会話で誰の発言に応答するかは、次の利用許可で決める。
 - Agent の指示・スキル・サブエージェントは、設定の置き場所 `~/.kurumi/agents/<agent>/config/` に Claude Code の標準の形で置く。
 
   | 内容 | path（`config/` から） | 読まれ方 |

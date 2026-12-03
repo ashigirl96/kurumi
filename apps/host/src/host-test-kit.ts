@@ -118,7 +118,7 @@ export const until = async (what: string, condition: () => boolean) => {
   }
 }
 
-export const dm = (id: string, conversation: string, ts: string) => ({
+export const dm = (id: string, conversation: string, ts: string, user = 'U1') => ({
   type: 'events_api',
   envelope_id: id,
   payload: {
@@ -128,7 +128,7 @@ export const dm = (id: string, conversation: string, ts: string) => ({
       channel_type: 'im',
       ts,
       text: 'やあ',
-      user: 'U1',
+      user,
     },
   },
 })

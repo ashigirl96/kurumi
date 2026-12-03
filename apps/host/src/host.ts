@@ -30,7 +30,7 @@ import { gatewayPorts } from './gateway-ports.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
 import { caDir, dbPath } from './paths.ts'
 import { serve } from './serve.ts'
-import { checkAgentConnections, lockSlackApps, startupHead } from './startup.ts'
+import { checkAgentConnections, lockSlackApps, slackUserOf, startupHead } from './startup.ts'
 
 const mountOf = (mount: string | undefined) => (mount === undefined ? {} : { mount })
 
@@ -81,6 +81,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       const runtimeDb = yield* AgentRuntimeDb
       const settingsDb = yield* SettingsDb
       const connectionStore = yield* ConnectionStore
+      const slackUser = slackUserOf(settingsDb)
       // 承認の依頼は、その Agent の Slack の app から利用者の DM に出す。値は使うたびに保管から読む
       const botToken = (agent: string): Token | undefined => {
         const app = settings.agents.find((a) => a.name === agent)?.slackApp
@@ -100,7 +101,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       }
       const slackApprovals = makeSlackApprovals({
         apiBase: options.slackApiBase,
-        userId: settings.slackUserId,
+        userId: slackUser,
         botToken,
         origin: (turnId) =>
           turnOrigin(TurnId(turnId)).pipe(Effect.provideService(AgentRuntimeDb, runtimeDb)),
@@ -131,14 +132,17 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
             const token = botToken(n.agent)
             if (told.has(key) || token === undefined) return Effect.void
             told.add(key)
-            return Effect.flatMap(token, (t) =>
-              callSlack(options.slackApiBase, 'chat.postMessage', t, {
-                channel: settings.slackUserId,
-                text: `Connection ${n.connection.name} の道具 ${n.tool} の定義が、確かめた後に変わっています。この Connection は広く許してあるので、止めずに通しました。確かめ直すまで、同じ知らせは出しません。\`kurumi connection route add ${n.connection.name} --mcp <URL>\` で確かめ直せます。`,
-                unfurl_links: false,
-                unfurl_media: false,
-              }),
-            ).pipe(Effect.catch(() => Effect.sync(() => void told.delete(key))))
+            return Effect.all([token, slackUser]).pipe(
+              Effect.flatMap(([t, channel]) =>
+                callSlack(options.slackApiBase, 'chat.postMessage', t, {
+                  channel,
+                  text: `Connection ${n.connection.name} の道具 ${n.tool} の定義が、確かめた後に変わっています。この Connection は広く許してあるので、止めずに通しました。確かめ直すまで、同じ知らせは出しません。\`kurumi connection route add ${n.connection.name} --mcp <URL>\` で確かめ直せます。`,
+                  unfurl_links: false,
+                  unfurl_media: false,
+                }),
+              ),
+              Effect.catch(() => Effect.sync(() => void told.delete(key))),
+            )
           },
         },
       }
@@ -210,6 +214,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       yield* serve({
         home: home.path,
         settings,
+        slackUser,
         sandbox,
         credentialGateway: gateway,
         interact: slackApprovals.interact,

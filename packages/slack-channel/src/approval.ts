@@ -445,8 +445,8 @@ const present = <A>(value: A | undefined, what: string): Effect.Effect<A, Error>
 
 export type SlackApprovalOptions = {
   readonly apiBase?: string
-  /** Instance の利用者。承認の依頼は、この人と app の DM に出す */
-  readonly userId: string
+  /** Instance の利用者。承認の依頼は、この人と app の DM に出す。設定は動いている間に変わるので、使うたびに読む */
+  readonly userId: Effect.Effect<string, Error>
   readonly botToken: (agent: string) => Token | undefined
   readonly origin: (
     turnId: PendingApproval['turn']['turnId'],
@@ -504,7 +504,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
               .pipe(Effect.catch(() => Effect.succeed<RuleOffer>({ kind: 'none' })))
           : ({ kind: 'none' } as const)
         const posted = yield* call(token, 'chat.postMessage', {
-          channel: options.userId,
+          channel: yield* options.userId,
           text: `承認依頼: ${plain(p.connection.name)} への ${p.request.method}`,
           blocks: summaryBlocks(p, origin, offer),
           unfurl_links: false,
@@ -579,9 +579,10 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         ? yield* Deferred.await(ready).pipe(Effect.timeout('3 seconds'), Effect.option)
         : Option.none()
       const s = Option.getOrUndefined(found)
+      const user = yield* options.userId.pipe(Effect.option)
       const ok =
         s !== undefined &&
-        i.user === options.userId &&
+        Option.contains(user, i.user) &&
         i.channel === s.dm.channel &&
         i.messageTs === s.dm.ts
       if (!ok) options.log({ event: 'approval-rejected', detail: `${i.actionId} by ${i.user}` })
@@ -615,7 +616,8 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         ? yield* Deferred.await(shown.get(i.approvalId)!)
         : undefined
       const candidate = /^\d+$/.test(i.selected) ? s?.offered?.[Number(i.selected)] : undefined
-      if (!s || !candidate || i.user !== options.userId || !options.rules) {
+      const user = yield* options.userId.pipe(Effect.option)
+      if (!s || !candidate || !Option.contains(user, i.user) || !options.rules) {
         options.log({ event: 'approval-rejected', detail: `submit by ${i.user}` })
         return fail('この承認は、もう確定できません。')
       }
