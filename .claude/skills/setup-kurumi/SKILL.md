@@ -1,6 +1,7 @@
 ---
 name: setup-kurumi
 description: Kurumi の資格情報を作る・作り直す・消す。Slack の app、Slack の公式 MCP の Client、GitHub の PAT、Google の OAuth Client、Claude Code のトークンを提供元で作り、1Password の保管庫 Kurumi に入れ、Instance の Connection にする。新しい環境や workspace を用意するとき、値を作り直すとき、取り消すときに使う（手元専用）。
+disable-model-invocation: true
 ---
 
 # setup-kurumi
