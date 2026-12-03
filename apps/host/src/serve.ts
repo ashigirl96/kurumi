@@ -1,10 +1,13 @@
 import {
-  type CredentialGatewayPort,
-  type InboundInput,
-  Runtime,
-} from '@kurumi/agent-runtime/runtime'
+  answerAccessRequest,
+  listUnannounced,
+  markAnnounced,
+} from '@kurumi/agent-runtime/access-requests'
+import { type CredentialGatewayPort, Runtime } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
+import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
+import { makeSlackAccessRequests } from '@kurumi/slack-channel/access-request'
 import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
 import {
   type Token,
@@ -45,17 +48,13 @@ const botUserIdOf = (apiBase: string, agent: string, botToken: Token) =>
     ),
   )
 
-const accessGuidance = (input: InboundInput) =>
-  [
-    `この会話では、まだ ${input.agent} を使えません。Kurumi を動かしているマシンで、次のどちらかを流してください。`,
-    `利用者のみ: \`kurumi access set --agent ${input.agent} --conversation ${input.room} --access user\``,
-    `全員: \`kurumi access set --agent ${input.agent} --conversation ${input.room} --access everyone\`（その Agent の記憶、作業場所、資格情報をこの会話のメンバーに見せてよい場合だけ）`,
-  ].join('\n')
-
 export const serve = (options: ServeOptions) =>
   Effect.gen(function* () {
     const { settings, slackApiBase: apiBase } = options
     const store = yield* ConnectionStore
+    const runtimeDb = yield* AgentRuntimeDb
+    const inDb = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
+      effect.pipe(Effect.provideService(AgentRuntimeDb, runtimeDb))
     // 値は使うたびに保管から読むので、置き換えと停止は次の呼び出しから効く。
     const tokenOf = (agent: string, id: string, field: 'appToken' | 'botToken'): Token =>
       readCredential(id).pipe(
@@ -118,23 +117,20 @@ export const serve = (options: ServeOptions) =>
     })
     yield* Effect.gen(function* () {
       const runtime = yield* Runtime
+      const botTokens = new Map(apps.map((app) => [app.agent, app.slack.botToken]))
+      const accessRequests = makeSlackAccessRequests({
+        apiBase,
+        userId: options.slackUser,
+        botToken: (agent) => botTokens.get(agent),
+        store: {
+          unannounced: (agent) => inDb(listUnannounced(agent)),
+          announced: (id, dmTs) => inDb(markAnnounced(id, dmTs)),
+          answer: (id, answer, by) => inDb(answerAccessRequest(id, answer, by)),
+        },
+        log: (entry) => options.log(entry),
+      })
       for (const app of apps) {
         options.log({ event: 'slack-app', agent: app.agent, botUserId: app.botUserId })
-        const guide = (input: InboundInput) =>
-          Effect.flatMap(app.slack.botToken, (token) =>
-            callSlack(apiBase, 'chat.postEphemeral', token, {
-              channel: input.room,
-              ...(input.threadRoot !== undefined && { thread_ts: input.threadRoot }),
-              user: input.sender,
-              text: accessGuidance(input),
-            }),
-          ).pipe(
-            Effect.catch((error) =>
-              Effect.sync(() =>
-                options.log({ event: 'guidance-failed', agent: app.agent, detail: error.message }),
-              ),
-            ),
-          )
         yield* connectSocketMode({
           appToken: app.slack.appToken,
           botToken: app.slack.botToken,
@@ -142,16 +138,26 @@ export const serve = (options: ServeOptions) =>
           apiBase,
           userId: options.slackUser,
           agent: app.agent,
+          // 待たずに出すのは、押下の処理の中で流し直した受信が、同じ処理の完了を待たないため。
           receive: (input) =>
             runtime
               .receive(input)
               .pipe(
-                Effect.tap((outcome) => (outcome === 'not-allowed' ? guide(input) : Effect.void)),
+                Effect.tap((outcome) =>
+                  outcome === 'access-requested'
+                    ? Effect.forkDetach(accessRequests.announce(app.agent))
+                    : Effect.void,
+                ),
               ),
           stop: runtime.stopFromIndicator,
-          ...(options.interact && { interact: options.interact }),
+          interact: (interaction, redeliver) =>
+            'kind' in interaction || !interaction.actionId.startsWith('access:')
+              ? (options.interact?.(interaction) ?? Effect.succeed(undefined))
+              : accessRequests.press(interaction, app.agent, redeliver).pipe(Effect.as(undefined)),
           log: (entry) => options.log({ ...entry, agent: app.agent }),
         })
+        // 落ちる前に DM へ出せなかった依頼を、起動のたびに出し直す。
+        yield* Effect.forkScoped(accessRequests.announce(app.agent))
       }
       yield* Effect.never
     }).pipe(Effect.provide(runtimeLayer))
