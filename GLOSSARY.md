@@ -30,7 +30,7 @@ _Avoid_: child conversation、subthread
 _Avoid_: sticky thread、subscribed thread、engaged thread
 
 **Conversation Style（会話の型）**:
-親の会話ごとに利用者が決める、エージェントがどの受信メッセージで動き、どこで答えるかの型。流れ（`timeline`）とスレッド（`threads`）のいずれかで、DM はいつも流れである。型を変えても、それまでの会話、Session、会話履歴は残る。
+親の会話ごとに利用者が決める、エージェントがどの受信メッセージで動き、どこで答えるかの型。流れ（`timeline`）とスレッド（`threads`）のいずれかで、DM もチャンネルも、利用者が選ぶまでスレッドである。型を変えても、それまでの会話、Session、会話履歴は残る。
 _Avoid_: mode、routing、policy
 
 **Participation（参加）**:
