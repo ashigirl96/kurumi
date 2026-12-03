@@ -90,14 +90,15 @@ const checkSchema = (migrations: readonly PackageMigrations[]) =>
     if (problems.length > 0) yield* new SchemaMismatch({ problems })
   })
 
+// macOS の SQLite は、WAL では既定を NORMAL にし、fsync も記録面まで書かせないので、入れ替えた refresh token や関所が先に書くツール呼び出しの記録を電源断で失わないよう明示する。
+export const durablePragmas = ['PRAGMA synchronous = FULL', 'PRAGMA fullfsync = ON'] as const
+
 export type DbMode = 'check' | 'migrate'
 
 const startup = (mode: DbMode, migrations: readonly PackageMigrations[]) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    // 関所が先に書くツール呼び出しの記録を電源断で失わないよう、記録面まで書かせない macOS の fsync に代えて fullfsync を使う。
-    yield* sql`PRAGMA synchronous = FULL`
-    yield* sql`PRAGMA fullfsync = ON`
+    for (const pragma of durablePragmas) yield* sql.unsafe(pragma)
     if (mode === 'migrate') {
       // 表の作り直しは、参照される行があると外部キーが有効なままでは失敗するので、有効にする前に流す。
       const db = yield* Drizzle.makeWithDefaults()
