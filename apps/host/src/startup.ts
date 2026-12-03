@@ -12,7 +12,6 @@ import { StartupFailure, failure } from './exit-codes.ts'
 import { type Origin, type Places, openHome } from './home.ts'
 import { lockAndRecordRelease } from './host-lock.ts'
 import { connectorHostImage, hostImage } from './image.ts'
-import { type LegacyRecord, readLegacyLedger } from './legacy-ledger.ts'
 import { lockSupported, tryLock } from './lock.ts'
 import { nameRule } from './names.ts'
 import { agentDir, instanceDbPath, instanceDir, slackLockPath } from './paths.ts'
@@ -119,29 +118,18 @@ export const startupHead = ({ origin, places, homePath, instance }: StartupOptio
   })
 
 /** 動かす Agent ごとに、Assignment の指す Connection が保管にあり、モデルの Connection が 1 つ CLI の Route に載っていること */
-export const checkAgentConnections = (home: string, instance: string, settings: HostSettings) =>
+export const checkAgentConnections = (instance: string, settings: HostSettings) =>
   Effect.gen(function* () {
     const stored = new Map((yield* listConnections).map((c) => [c.id, c]))
     const assignments = yield* listAssignments
-    const ledger = yield* Effect.sync((): LegacyRecord[] => {
-      try {
-        return readLegacyLedger(home)
-      } catch {
-        return []
-      }
-    })
     for (const { name: agent, slackApp } of settings.agents) {
       const mine = assignments.filter((a) => a.agent === agent)
       for (const id of [slackApp, ...mine.map((a) => a.connectionId)])
-        if (!stored.has(id)) {
-          const old = ledger.find((r) => r.id === id)
+        if (!stored.has(id))
           yield* failure(
             'credential',
-            old
-              ? `agent ${agent} uses credential ${old.name} of the old ledger, which is not a connection yet; run kurumi connection import`
-              : `agent ${agent} uses a connection (${id}) that is not in the store`,
+            `agent ${agent} uses a connection (${id}) that is not in the store`,
           )
-        }
       const models = mine.filter((a) => stored.get(a.connectionId)?.model)
       const [model] = models
       if (models.length !== 1 || !model)

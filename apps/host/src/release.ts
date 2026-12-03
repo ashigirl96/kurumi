@@ -194,7 +194,6 @@ export const pruneReleases = (places: Places, protectedCommits: readonly string[
 export type InstallFlags = {
   readonly now: boolean
   readonly rebuildImage: boolean
-  readonly adopt: boolean
 }
 
 export const installArgv = (commit: string, flags: InstallFlags) => [
@@ -202,7 +201,6 @@ export const installArgv = (commit: string, flags: InstallFlags) => [
   commit,
   ...(flags.now ? ['--now'] : []),
   ...(flags.rebuildImage ? ['--rebuild-image'] : []),
-  ...(flags.adopt ? ['--adopt'] : []),
 ]
 
 const heldSignals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const

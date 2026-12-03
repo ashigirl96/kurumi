@@ -53,7 +53,7 @@ describe('update (building a release)', () => {
 
   test('builds with archive, tar, install in order, ends read-only with release.json and the copied bun, then hands off with the flags', async () => {
     h = harness('worktree', scripted({ handoffCode: 5 }))
-    const r = await h.run(['update', '--now', '--rebuild-image', '--adopt'])
+    const r = await h.run(['update', '--now', '--rebuild-image'])
     expect(r.code).toBe(5)
 
     const [common, fetch, parse, ancestor, archive, tar, install, version, handoff] = h.calls
@@ -94,7 +94,6 @@ describe('update (building a release)', () => {
       sha,
       '--now',
       '--rebuild-image',
-      '--adopt',
     ])
     expect(handoff!.env).toStrictEqual({
       KURUMI_USER_HOME: h.places.userHome,

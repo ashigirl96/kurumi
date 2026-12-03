@@ -12,7 +12,6 @@ import { dirname, join } from 'node:path'
 
 import { connectorImageTag } from '@kurumi/agent-runtime/connector-sandbox'
 
-import { removeOldDockerResources } from './adopt.ts'
 import {
   createBackup,
   firstBackupTo,
@@ -35,13 +34,7 @@ import {
   writePlist,
 } from './launch-agent.ts'
 import { release } from './lock.ts'
-import {
-  homeRecordPath,
-  hostLogPath,
-  imageRecordPath,
-  instanceDbPath,
-  instanceNames,
-} from './paths.ts'
+import { hostLogPath, imageRecordPath, instanceDbPath, instanceNames } from './paths.ts'
 import {
   type InstallFlags,
   currentCommit,
@@ -72,18 +65,15 @@ const stopWaitMs = 30_000
 const connectWaitMs = 30_000
 
 export type Step =
-  | { readonly kind: 'recorded' }
   | { readonly kind: 'stopped'; readonly instances: readonly string[] }
   | { readonly kind: 'backedUp'; readonly backup: string }
   | { readonly kind: 'migrationStarted'; readonly backup: string }
 
 export type Undo =
-  | { readonly kind: 'unrecord' }
   | { readonly kind: 'restart'; readonly instances: readonly string[] }
   | { readonly kind: 'restoreDatabases'; readonly backup: string }
 
 const undoOf = (step: Step): Undo[] => {
-  if (step.kind === 'recorded') return [{ kind: 'unrecord' }]
   if (step.kind === 'stopped')
     return step.instances.length > 0 ? [{ kind: 'restart', instances: step.instances }] : []
   if (step.kind === 'migrationStarted') return [{ kind: 'restoreDatabases', backup: step.backup }]
@@ -133,9 +123,6 @@ const rollback = async (deps: InstallDeps, progress: readonly Step[]) => {
   for (const undo of undoPlan(progress)) {
     try {
       switch (undo.kind) {
-        case 'unrecord':
-          rmSync(homeRecordPath(deps.homePath), { force: true })
-          break
         case 'restoreDatabases':
           restoreDatabases(deps.homePath, undo.backup)
           restoreStore(deps.homePath, undo.backup)
@@ -265,11 +252,6 @@ const applyUnderLock = async (
   }
 
   hold()
-  if (isUnrecorded(homePath)) {
-    progress.push({ kind: 'recorded' })
-    openHome(homePath, origin, places, 'adopt')
-  }
-
   progress.push({ kind: 'stopped', instances: managed })
   for (const name of loaded) await bootoutAgent(system, name)
   const released = await waitUntil(system, stopWaitMs, 200, () =>
@@ -320,7 +302,7 @@ const installLocked = async (
   lock: number,
   hold: () => void,
 ) => {
-  const { system, places, homePath, out } = deps
+  const { places, homePath, out } = deps
   const progress: Step[] = []
   const before = currentCommit(places)
   const previous = before === commit ? previousCommit(places) : before
@@ -342,10 +324,6 @@ const installLocked = async (
   }
   release(lock)
 
-  if (flags.adopt) {
-    const left = await removeOldDockerResources(system, instanceNames(homePath))
-    for (const p of left) deps.err(`left behind: ${p}`)
-  }
   const { backup, managed } = applied
   // 流し直しでは前の実行が DB を移行済みなので、移行の前の DB は最初の backup にある。
   const restoreFrom = before === commit ? (firstBackupTo(homePath, commit) ?? backup) : backup
@@ -368,14 +346,10 @@ export const installRelease = async (
   const { origin, places, homePath, out } = deps
   if (origin.kind !== 'release' || origin.commit !== commit)
     throw new UserError('__install runs only from the release it installs; use kurumi update')
-  const adopting = isUnrecorded(homePath)
-  if (adopting && !flags.adopt)
-    throw new UserError(
-      `${homePath} has no owner record; if it is the production home, run kurumi update --adopt`,
-    )
+  if (isUnrecorded(homePath)) throw new UserError(`${homePath} has no owner record`)
   await verifyHostEntry(deps)
   out('the new release starts')
-  if (!adopting) openHome(homePath, origin, places, 'create')
+  openHome(homePath, origin, places, 'create')
 
   const lock = takeUpdateLock(homePath)
   if (lock === undefined)

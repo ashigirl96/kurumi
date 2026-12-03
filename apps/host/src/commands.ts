@@ -152,7 +152,6 @@ export const commands = {
       { name: 'commit', value: text },
       { name: 'now', value: 'flag' },
       { name: 'rebuild-image', value: 'flag' },
-      { name: 'adopt', value: 'flag' },
     ],
     access: 'none',
   },
@@ -162,7 +161,6 @@ export const commands = {
     options: [
       { name: 'now', value: 'flag' },
       { name: 'rebuild-image', value: 'flag' },
-      { name: 'adopt', value: 'flag' },
     ],
     access: 'none',
     hidden: true,

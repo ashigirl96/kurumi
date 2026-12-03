@@ -2,7 +2,6 @@ import { Database } from 'bun:sqlite'
 import { randomBytes } from 'node:crypto'
 import {
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -17,10 +16,8 @@ import { basename, join, resolve } from 'node:path'
 import { fakeSlack } from '@kurumi/slack-channel/testing'
 
 const repo = resolve(import.meta.dir, '../../../..')
-const interimCommit = 'd3bfe9c'
 const tag = `kcheck-${randomBytes(3).toString('hex')}`
 const instance = tag
-const adoptInstance = `${tag}-adopt`
 const uid = process.getuid!()
 const gitIdentity = ['-c', 'user.name=Kurumi', '-c', 'user.email=kurumi-check@example.invalid']
 const modelTokenRef = 'op://Kurumi/dev-claude-code/token'
@@ -44,9 +41,6 @@ const base = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-release-check-')))
 const bare = join(base, 'bare.git')
 const clone = join(base, 'clone')
 const root1 = join(base, 'root1')
-const root2 = join(base, 'root2')
-const interimDir = join(base, 'interim')
-const adoptHome = join(base, 'adopt-home')
 const homeOf = (root: string) => join(root, '.kurumi')
 const wrapperOf = (root: string) => join(root, '.local/bin/kurumi')
 const currentOf = (root: string) => join(root, '.local/share/kurumi/current')
@@ -54,7 +48,6 @@ const releasesOf = (root: string) => join(root, '.local/share/kurumi/releases')
 const hostLogOf = (root: string, name: string) =>
   join(homeOf(root), 'instances', name, 'logs/host.log')
 const labelOf = (name: string) => `dev.kurumi.host.${name}`
-const oldNetwork = `${tag}-oldnet`
 
 type Result = { code: number; stdout: string; stderr: string; ms: number }
 
@@ -155,7 +148,7 @@ const step = async (n: number, name: string, fn: (note: (s: string) => void) => 
 const homeIds: { path: string; id: string; names: string[] }[] = []
 const collectHomes = () => {
   homeIds.length = 0
-  for (const path of [homeOf(root1), homeOf(root2), adoptHome]) {
+  for (const path of [homeOf(root1)]) {
     const record = join(path, 'home.json')
     const instancesDir = join(path, 'instances')
     const names = existsSync(instancesDir) ? readdirSync(instancesDir) : []
@@ -170,8 +163,7 @@ const cleanup = async () => {
   log('===== cleanup')
   const removed: string[] = []
   collectHomes()
-  const names = [instance, adoptInstance]
-  for (const name of names) {
+  for (const name of [instance]) {
     const label = labelOf(name)
     if (!label.includes(tag)) throw new Error(`refusing to touch ${label}`)
     const r = await run(['launchctl', 'bootout', `gui/${uid}/${label}`], { expect: 'any' })
@@ -208,20 +200,9 @@ const cleanup = async () => {
       }
     }
   }
-  for (const leftover of [`kurumi-relay-${adoptInstance}`, `kurumi-relay-${instance}`])
-    if ((await run(['docker', 'rm', '-f', leftover], { expect: 'any' })).stdout.trim() !== '')
-      removed.push(`docker container ${leftover}`)
-  if ((await run(['docker', 'network', 'rm', oldNetwork], { expect: 'any' })).code === 0)
-    removed.push(`docker network ${oldNetwork}`)
-  // 暫定のコードが鍵束に入れた項目は、そのコードの CLI で消す。
-  const interimCli = join(interimDir, 'apps/host/src/cli.ts')
-  if (existsSync(interimCli)) {
-    const r = await run([bun, interimCli, 'credential', 'remove', `${tag}-adopt-github`], {
-      expect: 'any',
-      env: { KURUMI_HOME: adoptHome },
-    })
-    if (r.code === 0) removed.push('interim credential (its own cli)')
-  }
+  const leftover = `kurumi-relay-${instance}`
+  if ((await run(['docker', 'rm', '-f', leftover], { expect: 'any' })).stdout.trim() !== '')
+    removed.push(`docker container ${leftover}`)
   slack.stop()
   await run(['chmod', '-R', 'u+w', base], { expect: 'any' })
   await run(['rm', '-rf', base], { expect: 'any' })
@@ -262,8 +243,8 @@ const askAndWait = async (note: (s: string) => void, what: string) => {
 
 const cloneCli = join(clone, 'apps/host/src/cli.ts')
 const slackEnv = () => ({ KURUMI_SLACK_API_BASE: slack.apiBase })
-const updateFrom = (root: string, extra: string[] = []) =>
-  run([bun, cloneCli, 'update', ...extra], {
+const updateFrom = (root: string) =>
+  run([bun, cloneCli, 'update'], {
     cwd: clone,
     env: { KURUMI_USER_HOME: root, ...slackEnv() },
     expect: 'any',
@@ -369,99 +350,6 @@ const main = async () => {
       },
     )
   else log('step 1 skipped')
-
-  if (wants(2))
-    await step(2, 'adopt an interim-shaped home (#46), twice', async (note) => {
-      const archive = join(base, 'interim.tar')
-      mkdirSync(interimDir, { recursive: true })
-      await run(['git', '-C', repo, 'archive', '--format=tar', '-o', archive, interimCommit])
-      await run(['tar', '-x', '-f', archive, '-C', interimDir])
-      await run([bun, 'install', '--frozen-lockfile'], { cwd: interimDir })
-      const interim = (args: string[], stdin?: string) =>
-        run([bun, join(interimDir, 'apps/host/src/cli.ts'), ...args], {
-          env: { KURUMI_HOME: adoptHome },
-          ...(stdin !== undefined && { stdin }),
-        })
-      await interim(['instance', 'create', adoptInstance])
-      await interim(
-        ['credential', 'add', `${tag}-adopt-github`, '--kind', 'github'],
-        'github_pat_check\n',
-      )
-      expectThat(
-        !existsSync(join(adoptHome, 'home.json')),
-        'the interim home to have no owner record',
-      )
-      const oldLabel = `kurumi.agent=${adoptInstance}`
-      await run(['docker', 'network', 'create', '--label', oldLabel, oldNetwork])
-      const anyImage = (
-        await run(['docker', 'images', '-q', 'kurumi-agent'], { expect: 'any' })
-      ).stdout
-        .split('\n')
-        .find(Boolean)
-      if (anyImage)
-        await run([
-          'docker',
-          'create',
-          '--name',
-          `kurumi-relay-${adoptInstance}`,
-          '--label',
-          `kurumi.relay=${adoptInstance}`,
-          anyImage,
-        ])
-      mkdirSync(root2, { recursive: true })
-      await run(['cp', '-R', adoptHome, homeOf(root2)])
-      note(`interim home built from ${interimCommit}: ${readdirSync(homeOf(root2)).join(', ')}`)
-
-      const snapshot = () => ({
-        record: readFileSync(join(homeOf(root2), 'home.json'), 'utf8'),
-        image: readFileSync(join(homeOf(root2), 'images', current(root2)), 'utf8'),
-        migrations: migrationRows(join(homeOf(root2), 'instances', adoptInstance, 'kurumi.db')),
-        current: current(root2),
-      })
-      const states = new Map<number, ReturnType<typeof snapshot>>()
-      for (const n of [1, 2]) {
-        const r = await updateFrom(root2, ['--adopt'])
-        expectThat(r.code === 0, `adopt run ${n} to succeed (exit ${r.code}): ${tail(r.stderr)}`)
-        note(`adopt run ${n} took ${(r.ms / 1000).toFixed(1)}s`)
-        states.set(n, snapshot())
-        if (n === 1) {
-          const net = await run(['docker', 'network', 'ls', '-q', '--filter', `name=${oldNetwork}`])
-          const box = await run([
-            'docker',
-            'ps',
-            '-aq',
-            '--filter',
-            `name=kurumi-relay-${adoptInstance}`,
-          ])
-          expectThat(
-            net.stdout.trim() === '' && box.stdout.trim() === '',
-            'the old-label Docker resources to be removed',
-          )
-          note(
-            `old-label Docker resources (network${anyImage ? ' and relay container' : ''}) were removed`,
-          )
-        }
-        const cli = (args: string[]) => run([wrapperOf(root2), ...args], { env: slackEnv() })
-        const shown = await cli(['instance', 'show', adoptInstance])
-        expectThat(shown.stdout.includes('agent kurumi'), 'instance show to pass the DB check')
-      }
-      const a = states.get(1)
-      const b = states.get(2)
-      if (!a || !b) throw new Error('missing an adopt snapshot')
-      expectThat(
-        readJson(join(homeOf(root2), 'home.json')).owner.kind === 'release',
-        'a release owner',
-      )
-      expectThat(a.image.trim().startsWith('sha256:'), 'an image record with an ID')
-      expectThat(
-        JSON.stringify(a) === JSON.stringify(b),
-        'the second adopt to leave the same state',
-      )
-      const backups = readdirSync(join(homeOf(root2), 'backups')).length
-      note(
-        `state identical after the second run (record id ${JSON.parse(a.record).id}); ${backups} backups taken`,
-      )
-    })
 
   if (step1 && wants(3))
     await step(3, 'update with a running host, then one more turn', async (note) => {

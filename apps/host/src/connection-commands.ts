@@ -29,7 +29,6 @@ import { assertKeyOutsideHome, discardCredentials, withStore } from './connectio
 import type { KurumiHome } from './home.ts'
 import { tryHostLock } from './host-lock.ts'
 import { withInstanceDb } from './instances.ts'
-import { importLegacy } from './legacy-import.ts'
 import { lockSupported, release } from './lock.ts'
 import { hostRule, nameRule } from './names.ts'
 import { instanceDbPath, instanceNames, connectionsDbPath } from './paths.ts'
@@ -82,12 +81,6 @@ export const connectionCommands = {
     words: ['connection', 'discard-credentials'],
     args: [],
     options: [{ name: 'yes', value: 'flag', required: true }],
-    access: 'write',
-  },
-  'connection import': {
-    words: ['connection', 'import'],
-    args: [],
-    options: [],
     access: 'write',
   },
 } as const satisfies Record<string, CommandSpec>
@@ -345,9 +338,6 @@ export const connectionHandlers = {
       }),
     )
     deps.out(`removed ${name}`)
-  },
-  'connection import': async ({ ctx: { deps, home } }) => {
-    for (const line of await importLegacy(home, deps)) deps.out(line)
   },
   'connection discard-credentials': async ({ ctx: { deps, home } }) => {
     // Host は起動時に読んだ鍵を持ち続けるので、動いている Host があるうちは鍵を替えない。確かめた後に Host が起動する隙間も、錠を持って塞ぐ。

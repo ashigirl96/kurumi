@@ -25,7 +25,7 @@ Kurumi Home は、作られたときに `home.json` に識別子と所有者を�
 - `KURUMI_HOME` を設定すると、選んだ Kurumi Home の代わりにその directory を使う。空か、まだ無い directory なら、CLI は動いているコードの系統を所有者として新しい Kurumi Home を作る。
 - worktree のコードは、`KURUMI_HOME` で `~/.kurumi` を指しても止まる。
 - `kurumi update` は `KURUMI_HOME` を読まず、いつも `~/.kurumi` を更新する。`current`・wrapper・LaunchAgent は機械に 1 つずつしか無いためである。
-- `home.json` が無く、空でない directory は、どのコードも開かない。例外は `kurumi update --adopt` だけである。
+- `home.json` が無く、空でない directory は、どのコードも開かない。
 - `KURUMI_USER_HOME` を設定すると、`~` の代わりにその directory を使う。`~/.kurumi`、`~/.local/share/kurumi`、`~/.local/bin/kurumi`、`~/Library/LaunchAgents` がすべてその下に移る。本物での確認を本番から隔てるときにだけ使う。
 
 本番では、CLI を PATH の `kurumi <command>` で流す。開発では、worktree の root から `bun run kurumi <command>` で流す。`kurumi` を引数なしで流すと、使い方の一覧が出る。
@@ -45,11 +45,11 @@ Kurumi Home は、作られたときに `home.json` に識別子と所有者を�
 4. `~/.local/bin` を PATH に足す。
 5. 新しいシェルで `kurumi instance list` を流し、何も出さずに終わることを確かめる。
 
-`~/.kurumi` は、無いか空でなければならない。`home.json` の無いファイルがあると、更新は `has no owner record` で止まる。その場合は「[暫定の本番を Release に移す](#暫定の本番を-release-に移す)」の手順を使う。
+`~/.kurumi` は、無いか空でなければならない。`home.json` の無いファイルがあると、更新は `has no owner record` で止まる。
 
 ## 2. 資格情報を登録する
 
-モデルの API・GitHub・Slack の app の Credential は、どれも Connection（接続）に入れる。値は保管に封をして置き、台帳の JSON と OS の鍵束は使わない。
+モデルの API・GitHub・Slack の app の Credential は、どれも Connection（接続）に入れる。値は保管に封をして置く。
 
 提供元での値の作成から、1Password の保管庫への格納、Connection への登録、取り消しまでの手順と script は、Skill の [`setup-kurumi`](../../.claude/skills/setup-kurumi/SKILL.md) にある。
 
@@ -86,18 +86,6 @@ kurumi agent set prod --slack-app slack-prod
 - `agent set --slack-app` は、Connection が `slack` の候補から作られたものであることを確かめる。1 つの app は 1 つの Agent にだけ割り当てられる。
 - 同じ app を 2 つの Host が同時に使わない決まりは、Connection のアカウントから作るロック（`~/.local/share/kurumi/locks/slack-<team_id>-<bot_id>.lock`）で保つ。
 - 値の置き換えと停止がいつ効くかは、Host を起こし直さずに、使う場面ごとに決まる。bot のトークンは、次の Slack API の呼び出し（返事、表示、名前の引き直し）から効く。app-level のトークンは、次の Socket Mode の繋ぎ直しから効く。動いている接続は、Slack が切るか途切れて繋ぎ直すまで、古い値のまま続く。すぐ効かせたいときは Host を起こし直す。`connection stop` も同じで、止めた後の API の呼び出しは失敗し、繋ぎ直しは `open-failed` で待ち続ける。
-
-### 古い台帳から写す
-
-`kurumi migrate`（本番は `kurumi update`）は、Instance の DB の古い割り当てを写す。モデルと GitHub は、同じ id の Assignment（Default Decision は、今の振る舞いを保つために `allow`）に、Slack の app は、同じ id を指す Agent の Channel にする。保管に同じ id の Connection が入るまでは、Host は起動時に、Agent の名前と台帳の名前を出して、`kurumi connection import` を案内して止まる。台帳は読むだけで、どの命令も書かない。
-
-```sh
-kurumi connection import
-```
-
-- 古い台帳（`credentials.json`）のモデル・GitHub・Slack の app を、同じ id・同じ名前の Connection にし、モデルと GitHub の Assignment に CLI の Route を足す。値は OS の鍵束から読まず、入力で受け直して提供元に確かめる（尋ねる順は台帳の順）。Slack の app は、答えた team と bot が台帳の記録と同じ app であることも確かめ、違えば断る。台帳には書かない。古い値は消えない。
-- 何度流しても同じ結果になる。作るものが無ければ何も尋ねず `nothing to import` と出す。Assignment の Default Decision は上書きしない。
-- 本番で流すのは利用者である。
 
 ### Connection を操作する
 
@@ -395,7 +383,6 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 | `--commit <rev>` | 入れる commit。既定は `origin/main`。`origin/main` に含まれない commit は拒む |
 | `--now` | ターンの終わりを待たない。実行中のターンは Interrupted Turn（中断されたターン）になる |
 | `--rebuild-image` | イメージを `docker build --pull --no-cache` で作り直し、土台のイメージの更新を取り込む |
-| `--adopt` | 暫定の本番を Release に移すときにだけ使う |
 
 新しい Release には、`kurumi update` を動かしている `bun` を写す。入っている CLI から流すと、今の Release の Bun の版を引き継ぐ。Bun の版を上げるときは、新しい `bun` で clone から `bun run kurumi update` を流す。
 
@@ -454,34 +441,6 @@ backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` �
 
 イメージと `images/` の記録は消さない。
 
-## 暫定の本番を Release に移す
-
-暫定の本番は、d3bfe9c に固定した detached worktree `~/.local/share/kurumi-interim` から、LaunchAgent `dev.kurumi.host.prod` で動いている。使っている `~/.kurumi` には `home.json` が無い。次の手順で Release に移す。手順は利用者が端末から流す。
-
-1. main の checkout で `git pull` と `bun install` を流す。
-2. 同じ checkout の root で、次を流す。
-
-   ```sh
-   bun run kurumi update --adopt
-   ```
-
-3. 出力の終わりに `connected prod` が出ることを確かめる。`~/.kurumi/instances/prod/logs/host.log` に `"event":"connected"` が出ていることも確かめる。
-4. Slack の DM に文を送り、返事が届くことを確かめる。
-5. 暫定の worktree を消す。
-
-   ```sh
-   git worktree remove ~/.local/share/kurumi-interim
-   ```
-
-6. 「[1. 新しい Mac に入れる](#1-新しい-mac-に入れる)」の 4 と、「[6. zsh の補完を入れる](#6-zsh-の補完を入れる)」を行う。
-
-`--adopt` は、更新の手順に次を足す。
-
-- `home.json` の無い `~/.kurumi` に、Release の系統を所有者として記録する。5 から 9 で失敗して戻すときは、この記録も消す。
-- `update.lock` を手放した後、旧い名前の Docker の資源を消す。対象は、中継のコンテナ `kurumi-relay-<instance>` と、名札 `kurumi.agent=<instance>`・`kurumi.relay=<instance>` の付いたコンテナとネットワークである。消せなかったものは `left behind:` の行に出し、更新は止めない。
-
-`prod` の plist は、11 で `current` を指す形に書き直る。`--adopt` は何度流しても同じ状態になるので、途中で止まったときは同じコマンドを流し直す。暫定の本番が使った `kurumi-agent:sdk-0.3.332-r2` のイメージは、Release からは使わない。
-
 ## 開発
 
 開発の Kurumi Home は、worktree の中の `.kurumi` である。Kurumi Home を開く最初の CLI の操作で作られ、その worktree を所有者として記録する。worktree の識別子は、その worktree の git の置き場所の `kurumi-worktree` に置くので、`git worktree move` をしても変わらない。
@@ -524,7 +483,7 @@ Host は次の順に確かめ、最初に落ちた確認の終了コードで止
 7. Instance の DB。マイグレーションの照合と外部キーの検査に落ちれば 11
 8. Instance と、Channel の app を持つ Agent の設定と、Agent の設定の置き場所（11）
 9. 私設 CA（16）、Instance の DB と保管を開く（保管の問題は 14）。値は 1 つも読まない。モデルと GitHub の値は要求ごとに、Slack の値は使うたびに保管から読む
-10. 動かす Agent ごとに、Assignment と Channel の指す Connection が保管にあること（無い id が古い台帳にあれば `kurumi connection import` を案内する、14）と、モデルの Connection の Assignment がちょうど 1 つ CLI の Route に載っていること（無ければ Agent の名前を出す、11）
+10. 動かす Agent ごとに、Assignment と Channel の指す Connection が保管にあること（14）と、モデルの Connection の Assignment がちょうど 1 つ CLI の Route に載っていること（無ければ Agent の名前を出す、11）
 11. Channel の app の Connection のアカウントから `~/.local/share/kurumi/locks/slack-<team_id>-<bot_id>.lock`。Slack の app が別の Instance に使われていれば 15
 12. Docker（12）、イメージ（13）、ゲートウェイ、中継（17）
 13. app ごとに `auth.test` で bot の user id を取る。取れなければ 14
@@ -540,7 +499,7 @@ CLI のコマンドは、Kurumi Home への触り方で 3 つに分かれる。
 
 | 種類 | コマンド | 更新との関係 |
 | --- | --- | --- |
-| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`import`・`discard-credentials`、`instance create`・`set`・`remove`、`agent set`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
+| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`discard-credentials`、`instance create`・`set`・`remove`、`agent set`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
 | 読むだけ | `connection list`、`instance list`、`instance show` | ロックを取らず、いつでも動く |
 | Kurumi Home を開かない | `update`、`image prepare`、`slack create-app`、`completion zsh` | 関係しない |
 
@@ -559,7 +518,7 @@ Host の終了コードを次に示す。
 | 11 | macOS ではない。Instance の名前が不正、または Instance が無い。Kurumi Home を開けない（所有者が違う、`home.json` が不正、無いか空の置き場所）。DB のマイグレーションが合わない。Instance か Agent の設定が足りないか不正（Slack の app を割り当てた Agent が無い、Slack の利用者が無い、app を割り当てた Agent に git の名前かメール、モデルか GitHub の割り当てが無い）。app を割り当てた Agent の設定の置き場所が無い |
 | 12 | Docker が動いていない |
 | 13 | 本番で、今の Release のイメージの記録が無い。または、イメージが Docker に無い |
-| 14 | Connection の保管が無い。保管があるのに鍵のファイルが無いか合わない。鍵の場所が Kurumi Home の内側にある。Assignment か Channel の指す Connection が保管に無い（古い台帳にあれば `kurumi connection import` を案内する）。Agent の名前を出す。bot のトークンで bot の user id を取れない |
+| 14 | Connection の保管が無い。保管があるのに鍵のファイルが無いか合わない。鍵の場所が Kurumi Home の内側にある。Assignment か Channel の指す Connection が保管に無い。Agent の名前を出す。bot のトークンで bot の user id を取れない |
 | 15 | Channel の Slack の app を、別の Instance が使っている。Connection の名前を出す |
 | 16 | 私設 CA を用意できない |
 | 17 | 中継を確認できない |
