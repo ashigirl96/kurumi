@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 
-import { Effect } from 'effect'
+import { Deferred, Effect, Fiber } from 'effect'
 import { z } from 'zod'
 
 import { accessWatch } from './access-watch.ts'
@@ -241,6 +241,8 @@ const rootOf = (target: { room: string; agent: string }) => `root-${target.room}
 const ask = (body: string, room: string, overrides: Partial<InboundInput> = {}) =>
   fromChannel(`<@UBOT> ${body}`, { room, ...overrides })
 
+const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
+
 describe('利用許可を下げたとき', () => {
   test('未許可に下げると、その会話のその Agent のターンだけが止まって知らされ、戻すと同じ Session の文脈で答える', async () => {
     const h = harness((n) => (n === 3 ? say('続きです') : parked()))
@@ -294,7 +296,6 @@ describe('利用許可を下げたとき', () => {
   test('全員から利用者のみに下げると、ほかの人の待ちの受信は取り消され、利用者の待ちの受信は答えられる', async () => {
     const h = harness(() => say('答え'))
     const hold = h.sandbox.holdDispose()
-    const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
     await run(
       h,
       Effect.gen(function* () {
@@ -341,6 +342,48 @@ describe('利用許可を下げたとき', () => {
     )
   })
 
+  test('全員と読んだ受信が、スレッドの前の発言を読む間に利用者のみへ下げられたら、その人の受信には答えない', async () => {
+    const h = harness((n) => (n === 0 ? parked() : say('答え')))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        const reading = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        // 加わる前の発言を Slack から読む間は、利用許可を読んだ後で、受信を保存する前である。
+        const late = yield* runtime
+          .receive(
+            ask('ほかの人の依頼', 'C1', {
+              ...other,
+              threadRoot: 'r1',
+              earlierInThread: Deferred.succeed(reading, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as([]),
+              ),
+            }),
+          )
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(reading)
+        yield* setAccess(keyOf('C1'), 'user')
+        // 利用者の受信が、下げたことを先に受信の側へ知らせる。
+        yield* runtime.receive(ask('下げた後', 'C1'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* Deferred.succeed(release, undefined)
+        expect(yield* Fiber.join(late)).toBe('stored')
+        h.sandbox.gate(0).release('hold')
+        yield* eventually(
+          'both settled',
+          Effect.map(allInbound, (rows) => rows.every((m) => m.outcome !== null)),
+        )
+        expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+          ['<@UBOT> 下げた後', 'answered'],
+          ['<@UBOT> ほかの人の依頼', 'interrupted'],
+        ])
+      }),
+    )
+  })
+
   test('DM の利用許可は変えられないので、外そうとしても DM のターンは止まらない', async () => {
     const h = harness(() => parked())
     await run(
@@ -361,7 +404,6 @@ describe('利用許可を下げたとき', () => {
 
   test('Host が止まっている間に下げた利用許可でも、起動時に、動かない待ちの受信を取り消す', async () => {
     const h = harness(() => say('答え'))
-    const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
     const seed = Effect.gen(function* () {
       const dirs = sessionPaths(h.agentDir, { id: 's1' })
       for (const dir of [dirs.configDir, dirs.workspaceDir, dirs.homeDir])
