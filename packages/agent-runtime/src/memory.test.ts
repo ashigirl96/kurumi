@@ -47,6 +47,7 @@ import {
   firstPrompt,
   type Harness,
   harness,
+  timelineDm,
   inbound,
   onSharedDb,
   parked,
@@ -160,6 +161,7 @@ describe('Memory の統合', () => {
     await night.run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* openChannel('user')
         yield* runtime.receive(inbound('DM で一つ目'))
@@ -243,6 +245,7 @@ describe('Memory の統合', () => {
     await night.run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         for (const [i, body] of ['一つ目', '二つ目', '三つ目'].entries()) {
           yield* runtime.receive(inbound(body))
@@ -323,6 +326,7 @@ describe('Memory の統合', () => {
     await night.run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('やり直す前'))
         yield* eventually('before reset', turnsEnded(1))
@@ -390,6 +394,7 @@ describe('Memory の統合', () => {
     await night.run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('話し始める'))
         yield* eventually('first completed', turnsEnded(1))
@@ -559,6 +564,7 @@ describe('整理のターン', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('長い話'))
         yield* eventually('first completed', turnsEnded(1))

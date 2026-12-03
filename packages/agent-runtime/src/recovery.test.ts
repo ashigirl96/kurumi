@@ -39,6 +39,7 @@ import {
   disposeSandboxes,
   eventually,
   harness,
+  timelineDm,
   inbound,
   onSharedDb,
   pathsOf,
@@ -92,6 +93,7 @@ describe('中断の知らせ', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('長い作業'))
         yield* deliveredCount(1)
@@ -126,6 +128,7 @@ describe('中断の知らせ', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('一つ目'))
         yield* eventually('first completed', turnsEnded(1))
@@ -184,6 +187,7 @@ describe('resume の照合と /reset', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
@@ -244,6 +248,7 @@ describe('resume の照合と /reset', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('a'))
           yield* eventually('first completed', turnsEnded(1))
@@ -285,6 +290,7 @@ describe('resume の照合と /reset', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
@@ -317,6 +323,7 @@ describe('resume の照合と /reset', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
@@ -342,6 +349,7 @@ describe('resume の照合と /reset', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
@@ -384,6 +392,7 @@ describe('resume の照合と /reset', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
@@ -438,6 +447,7 @@ describe('resume の照合と /reset', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('やり直す前の話'))
         yield* eventually('first completed', turnsEnded(1))
@@ -459,6 +469,7 @@ describe('resume の照合と /reset', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('a'))
         yield* eventually('first completed', turnsEnded(1))
@@ -490,6 +501,7 @@ describe('resume の照合と /reset', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('長い作業'))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))

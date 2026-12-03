@@ -16,6 +16,7 @@ import {
   eventually,
   firstPrompt,
   harness,
+  timelineDm,
   inbound,
   inherited,
   onSharedDb,
@@ -53,6 +54,7 @@ describe('エージェントが決める分岐', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(root)
         yield* eventually('child turn', turnsEnded(2))
@@ -102,6 +104,7 @@ describe('エージェントが決める分岐', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         yield* (yield* Runtime).receive(inbound('長い作業をお願い'))
         yield* eventually('child turn', turnsEnded(2))
         expect(delivered).not.toContain('スレッドで続けます')
@@ -137,6 +140,7 @@ describe('エージェントが決める分岐', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('長い作業をお願い'))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
@@ -167,6 +171,7 @@ describe('エージェントが決める分岐', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('長い作業をお願い'))
         yield* eventually(
@@ -186,6 +191,7 @@ describe('エージェントが決める分岐', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('長い作業をお願い'))
         yield* eventually('child turn', turnsEnded(2))
@@ -216,6 +222,7 @@ describe('エージェントが決める分岐', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('長い作業をお願い'))
         yield* eventually('child turn', turnsEnded(2))
@@ -234,6 +241,7 @@ describe('エージェントが決める分岐', () => {
       const root = inbound('長い作業をお願い')
       await onSharedDb(h, (boot, db) =>
         Effect.gen(function* () {
+          yield* boot(timelineDm())
           yield* boot(
             Effect.gen(function* () {
               const runtime = yield* Runtime
@@ -288,6 +296,7 @@ describe('エージェントが決める分岐', () => {
       const seeded = await onSharedDb(h, (boot, db) =>
         Effect.gen(function* () {
           const root = inbound('長い作業をお願い')
+          yield* boot(timelineDm())
           yield* boot(
             Effect.gen(function* () {
               const runtime = yield* Runtime
@@ -390,6 +399,7 @@ describe('利用許可と停止は、Handoff だけで始まる子のターン�
     const root = inbound('長い作業をお願い')
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
+        yield* boot(timelineDm())
         yield* boot(
           Effect.gen(function* () {
             yield* (yield* Runtime).receive(root)
@@ -420,6 +430,7 @@ describe('利用許可と停止は、Handoff だけで始まる子のターン�
     const root = inbound('長い作業をお願い')
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
+        yield* boot(timelineDm())
         yield* boot(
           Effect.gen(function* () {
             yield* (yield* Runtime).receive(root)

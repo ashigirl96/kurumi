@@ -491,14 +491,24 @@ describe('conversation stop, conversation reset and agent stop', () => {
 })
 
 describe('style set', () => {
-  test('rejects a DM conversation, whose style is always timeline', async () => {
+  test('sets the style of a DM on its conversation, which only the user may use', async () => {
     await create()
-    const dm = await h.run(['style', 'set', '--conversation', 'D1', '--style', 'threads'])
-    expect(dm.code).toBe(1)
-    expect(dm.err).toContain('DM')
+    const out = await h.run(['style', 'set', '--conversation', 'D1', '--style', 'timeline'])
+    expect(out.code).toBe(0)
+    expect(out.out).toBe('style of agent kurumi in D1: timeline')
     const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
-    expect(db.query('select count(*) as n from conversations').get()).toEqual({ n: 0 })
+    expect(db.query('select room, kind, style, access from conversations').all()).toEqual([
+      { room: 'D1', kind: 'dm', style: 'timeline', access: 'user' },
+    ])
     db.close()
+    expect((await h.run(['style', 'set', '--conversation', 'D1', '--style', 'threads'])).code).toBe(
+      0,
+    )
+    const after = new Database(join(h.home, 'kurumi.db'), { readonly: true })
+    expect(after.query('select style, access from conversations').all()).toEqual([
+      { style: 'threads', access: 'user' },
+    ])
+    after.close()
   })
 
   test('rejects an unknown style and an unknown agent', async () => {

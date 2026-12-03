@@ -330,14 +330,16 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   'style set': async ({ options, ctx: { deps, home } }) => {
     const agent = options.agent ?? defaultAgent
     const conversation = options.conversation ?? ''
-    if (conversation.startsWith('D'))
-      throw new UserError(`${conversation} is a DM; its style is always timeline`)
     if (!(await readSettings(home.path)).agents.some((a) => a.name === agent))
       throw new UserError(`no agent named ${agent}`)
     const style = options.style === 'timeline' ? 'timeline' : 'threads'
     await withDb(
       home.path,
-      setStyle({ channel: slackChannelName, agent, room: conversation }, style),
+      setStyle(
+        { channel: slackChannelName, agent, room: conversation },
+        style,
+        conversation.startsWith('D') ? 'dm' : 'channel',
+      ),
     )
     deps.out(`style of agent ${agent} in ${conversation}: ${style}`)
   },

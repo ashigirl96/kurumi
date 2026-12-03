@@ -21,6 +21,7 @@ import {
   disposeSandboxes,
   eventually,
   harness,
+  timelineDm,
   inbound,
   onSharedDb,
   parked,
@@ -194,6 +195,7 @@ describe('ターンの間の Working Indicator', () => {
     await run(
       hStop,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('長い作業', { platformMessageId: '1.1' }))
         yield* Effect.promise(() => hStop.sandbox.gate(0).reached('hold'))
