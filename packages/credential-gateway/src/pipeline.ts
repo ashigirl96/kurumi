@@ -18,6 +18,7 @@ import {
   type Route,
   type Submission,
   refusalOfState,
+  shapeOf,
 } from './request.ts'
 import { AddressDenied, InvalidTarget, type Send, attach } from './send.ts'
 
@@ -171,13 +172,7 @@ export const preview =
             `Connection ${connection.name} は ${destination.host}:${destination.port} をこの Route で確かめていない。`,
           ),
         }
-      const verdict = yield* ports.assignments.judge(turn.agent, connectionId, {
-        host: destination.host,
-        port: destination.port,
-        method: judged.method,
-        path: judged.path,
-        ...(judged.mcp && { mcp: judged.mcp }),
-      })
+      const verdict = yield* ports.assignments.judge(turn.agent, connectionId, shapeOf(judged))
       if (verdict.kind === 'unassigned')
         return {
           connection,

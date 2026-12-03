@@ -39,6 +39,13 @@ export type JudgedRequest = {
   readonly mcp?: RequestShape['mcp']
 }
 
+export const shapeOf = (judged: JudgedRequest): RequestShape => ({
+  ...judged.destination,
+  method: judged.method,
+  path: judged.path,
+  ...(judged.mcp && { mcp: judged.mcp }),
+})
+
 export type RefusalKind =
   | 'unassigned'
   | 'destination'

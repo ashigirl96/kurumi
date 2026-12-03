@@ -1,19 +1,13 @@
 import { ConnectionStore, findConnection } from '@kurumi/connections/store'
-import type { PendingApproval } from '@kurumi/credential-gateway/request'
+import { type PendingApproval, shapeOf } from '@kurumi/credential-gateway/request'
 import { addRule } from '@kurumi/instance/judge'
 import { type Proposal, proposeRules } from '@kurumi/instance/propose'
 import { InstanceDb } from '@kurumi/instance/store'
 import type { RuleCandidate, RuleOffer } from '@kurumi/slack-channel/approval'
 import { Effect } from 'effect'
 
-const shapeOf = ({ request }: PendingApproval) => ({
-  ...request.destination,
-  method: request.method,
-  path: request.path,
-  ...(request.mcp && { mcp: request.mcp }),
-})
-
-const propose = (p: PendingApproval) => proposeRules(p.turn.agent, p.connection.id, shapeOf(p))
+const propose = (p: PendingApproval) =>
+  proposeRules(p.turn.agent, p.connection.id, shapeOf(p.request))
 
 const blockedBy = (p: Extract<Proposal, { kind: 'blocked' }>) =>
   p.rule
