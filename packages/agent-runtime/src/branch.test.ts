@@ -239,10 +239,14 @@ describe('エージェントが決める分岐', () => {
               const runtime = yield* Runtime
               yield* runtime.receive(root)
               yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
-              // CLI が hold に着いた合図は、Host が CLI の最初の出力を読んで開始を書き、Handoff を消化するより先に届くことがある。
+              // CLI が hold に着いた合図は、Host が CLI の最初の出力を読んで開始と会話の id を書くより先に届くことがある。
               yield* eventually(
                 'child turn executing',
                 Effect.map(allTurns, (rows) => rows[1]?.startedAt != null),
+              )
+              yield* eventually(
+                'child conversation id',
+                Effect.map(allSessions, (rows) => rows[1]?.claudeSessionId != null),
               )
             }),
           )
