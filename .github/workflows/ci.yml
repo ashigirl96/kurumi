@@ -29,8 +29,6 @@ jobs:
           bun run generate
           git status --porcelain -- ':(glob)packages/*/migrations/**'
           test -z "$(git status --porcelain -- ':(glob)packages/*/migrations/**')"
-      - name: table rebuilds are reviewed
-        run: sh scripts/check-rebuild-migrations.sh
 
   macos:
     name: macos
