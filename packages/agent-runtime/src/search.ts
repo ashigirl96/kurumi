@@ -2,7 +2,7 @@ import { type SQL, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import type { ConversationId } from './schema.ts'
-import { AgentRuntimeDb } from './store.ts'
+import { type Access, AgentRuntimeDb, isAllowed } from './store.ts'
 
 // 見える範囲は、引く側の親の会話の今の利用許可で決める。
 // 利用者のみの会話は同じ Agent のすべての会話、それ以外は同じ親の会話の中だけ。
@@ -46,17 +46,14 @@ type Row = {
   conversation_id: number
   conversation_name: string | null
   thread_root: string
-  access: string | null
+  access: Access | null
 }
 
 const toHit = (row: Row): Hit => ({
   from: row.source === 'inbound' ? 'user' : 'agent',
   name: row.name,
   // 許可は発言のあった会話の親で決まる。引く側の許可ではない。
-  allowed:
-    row.source === 'inbound'
-      ? row.access === 'everyone' || (row.access === 'user' && row.from_user === 1)
-      : null,
+  allowed: row.source === 'inbound' ? isAllowed(row.access, row.from_user === 1) : null,
   conversation: {
     id: row.conversation_id,
     name: row.conversation_name,

@@ -1,6 +1,5 @@
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
-import { accessWatch } from './access-watch.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
 import { type Policy } from './gate.ts'
@@ -38,6 +37,7 @@ import {
   getSession,
   insertSession,
   interruptDisallowedInbound,
+  isAllowed,
   listAccess,
   listSessionsAwaitingHandoff,
   listUnassignedInbound,
@@ -110,6 +110,7 @@ export type RuntimeConfig = {
   readonly turnTimeout?: Duration.Input
   /** 配達関数を待つ時間。既定は 60 秒 */
   readonly deliveryTimeout?: Duration.Input
+  /** 管理の CLI が DB に書いた要求と利用許可を読み直す間隔。既定は 1 秒 */
   readonly requestInterval?: Duration.Input
   readonly maintenance?: MaintenanceConfig
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
@@ -123,7 +124,6 @@ export type RuntimeApi = {
 }
 
 const deliveryRetryDelay = '1 second'
-const accessCheckInterval = '1 second'
 const requestCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultMaintenanceInterval: Duration.Input = '1 minute'
@@ -175,8 +175,7 @@ const admit = (s: Situation): Delivery => {
   return !s.allowed ? row.outsider : s.mentioned ? row.mention : row.open
 }
 
-const isAllowed = (access: Access | undefined, fromUser: boolean) =>
-  access === 'everyone' || (access === 'user' && fromUser)
+const rank = (level: Access | undefined) => (level === undefined ? 0 : level === 'user' ? 1 : 2)
 
 type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
 
@@ -228,10 +227,12 @@ const makeRuntime = (config: RuntimeConfig) =>
     }
 
     // 利用許可は親の会話に持つので、実行中のターンは、親の会話の id（スレッドなら親の id）も持つ。
-    const activeTurns = new Map<
-      ConversationId,
-      TurnControl & { readonly parentId: ConversationId; readonly agent: string }
-    >()
+    type ActiveTurn = TurnControl & {
+      readonly parentId: ConversationId
+      readonly agent: string
+      admittedAccess: Access | undefined
+    }
+    const activeTurns = new Map<ConversationId, ActiveTurn>()
 
     // 利用者のターンが枠を待っている間は、整理のターンに枠を渡さない。
     let waitingTurns = 0
@@ -283,14 +284,16 @@ const makeRuntime = (config: RuntimeConfig) =>
             const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
               function* () {
                 if (control.isHeldForReset(session.conversationId)) return
-                const turnControl = {
+                const access = (yield* findParent(session.conversation))?.access ?? undefined
+                const turnControl: ActiveTurn = {
                   stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                   accept: undefined,
                   parentId: session.conversation.parentId ?? session.conversationId,
                   agent: session.conversation.agent,
+                  admittedAccess: access,
                 }
                 activeTurns.set(key, turnControl)
-                const waiting = yield* listUnassignedInbound(session.conversationId)
+                const waiting = yield* listUnassignedInbound(session.conversationId, access)
                 // 分岐した子の最初のターンは、利用者の受信を待たずに、Handoff だけで始める。
                 if (
                   waiting.length === 0 &&
@@ -355,13 +358,6 @@ const makeRuntime = (config: RuntimeConfig) =>
       const control = activeTurns.get(key)
       return control ? Deferred.succeed(control.stop, 'stopped') : Effect.void
     }
-    const stopTurnsUnder = (parentId: ConversationId) =>
-      Effect.forEach(
-        [...activeTurns].filter(([, control]) => control.parentId === parentId),
-        ([key]) => stopTurnOf(key),
-        { discard: true },
-      )
-
     const stopTurnsOfAgent = (agent: string) =>
       Effect.forEach(
         [...activeTurns].filter(([, control]) => control.agent === agent),
@@ -385,23 +381,21 @@ const makeRuntime = (config: RuntimeConfig) =>
       kick,
     })
 
-    const watch = accessWatch<ConversationId>()
-    // 受信も読み直すので、古い写しを持った読み直しが、別の読み直しの後に通したターンを止めないよう 1 本ずつ流す。
-    const enforcing = yield* Semaphore.make(1)
-    const enforceAccess = enforcing.withPermit(
-      Effect.gen(function* () {
-        const settle = watch.begin()
-        const rows = yield* listAccess
-        // 止めたターンの後に、許されない待ちの受信が回らないよう、止めるより先に取り消す。
-        yield* interruptDisallowedInbound
-        for (const key of settle(new Map(rows.map((row) => [row.id, row.access!]))))
-          yield* stopTurnsUnder(key)
-      }),
-    )
+    const enforceAccess = Effect.gen(function* () {
+      // 表が写した許可より古いと、上げただけのターンを止めるので、許可は表より先に写す。
+      const running = [...activeTurns.values()].map((turn) => ({
+        turn,
+        admitted: turn.admittedAccess,
+      }))
+      const current = new Map((yield* listAccess).map((row) => [row.id, row.access ?? undefined]))
+      yield* interruptDisallowedInbound
+      for (const { turn, admitted } of running)
+        if (rank(current.get(turn.parentId)) < rank(admitted))
+          yield* Deferred.succeed(turn.stop, 'stopped')
+    })
 
     const receiveOnce = (message: InboundInput): Effect.Effect<ReceiveOutcome, DbError> =>
       Effect.gen(function* () {
-        const admitAccess = watch.read()
         // 利用許可と型は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
         const known = yield* findParent(message)
         const dm = message.conversationKind === 'dm'
@@ -424,15 +418,6 @@ const makeRuntime = (config: RuntimeConfig) =>
           return access === undefined && message.fromUser && message.mentioned
             ? ('not-allowed' as const)
             : ('ignored' as const)
-        if (known?.access) {
-          // 下げた利用許可は、この受信のターンより先に効かせる。次の読み直しが、下げた後に通したこのターンまで止めないため。
-          if (watch.lowered(known.id, known.access)) {
-            yield* enforceAccess
-            return yield* receiveOnce(message)
-          }
-          // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
-          if (!admitAccess(known.id, known.access)) return yield* receiveOnce(message)
-        }
         if (message.channel === '' || message.room === '' || message.agent === '')
           yield* Effect.die(new Error('empty agent conversation'))
         const parent = yield* ensureParent({
@@ -444,10 +429,12 @@ const makeRuntime = (config: RuntimeConfig) =>
         })
         const root = threadRootOf(message, style, decision)
         // 加わる前の発言は、threads 型のスレッドに初めて加わるときだけ読む。DM と timeline 型は、本流を会話履歴に残している前提で読まないので、型や利用許可を後から変えた部屋では、スレッドの根が履歴に無いことがある。
-        const earlier =
+        const readsEarlier =
           message.threadRoot !== undefined && existingThread === undefined && style === 'threads'
-            ? yield* message.earlierInThread ?? Effect.succeed([])
-            : []
+        const earlier = readsEarlier ? yield* message.earlierInThread ?? Effect.succeed([]) : []
+        // Slack から読む間に利用許可が変わったら、スレッドを作る前に判定し直す。
+        if (readsEarlier && (yield* findParent(message))?.access !== known?.access)
+          return yield* receiveOnce(message)
         const conversation =
           root === undefined
             ? parent
@@ -467,13 +454,18 @@ const makeRuntime = (config: RuntimeConfig) =>
         const received = toNewInbound(message, conversation.id)
         const session = yield* ensureSession(conversation, received)
         const stored = yield* storeInbound(received)
-        const pushed = stored
-          ? yield* (
-              activeTurns.get(session.conversationId)?.accept?.(stored) ?? Effect.succeed(false)
-            ).pipe(
-              Effect.catchCause((cause) => Effect.as(Effect.logError('push failed', cause), false)),
-            )
-          : false
+        const running = activeTurns.get(session.conversationId)
+        // 下げる前の利用許可のターンには押し込まない。読み直しが止める。
+        const pushed =
+          stored && running && rank(running.admittedAccess) <= rank(access)
+            ? yield* (running.accept?.(stored) ?? Effect.succeed(false)).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.as(Effect.logError('push failed', cause), false),
+                ),
+              )
+            : false
+        if (pushed && running && !isAllowed(running.admittedAccess, message.fromUser))
+          running.admittedAccess = access
         if (!pushed) yield* kick(session)
         return stored ? ('stored' as const) : ('duplicate' as const)
       }).pipe(Effect.provideService(AgentRuntimeDb, db))
@@ -529,7 +521,11 @@ const makeRuntime = (config: RuntimeConfig) =>
       config.indicators,
     ).pipe(Effect.provideService(AgentRuntimeDb, db), Effect.orDie)
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
-    yield* checkAccess.pipe(Effect.delay(accessCheckInterval), Effect.forever, Effect.forkIn(scope))
+    yield* checkAccess.pipe(
+      Effect.delay(config.requestInterval ?? requestCheckInterval),
+      Effect.forever,
+      Effect.forkIn(scope),
+    )
     yield* checkRequests('all')
     yield* checkRequests('all').pipe(
       Effect.delay(config.requestInterval ?? requestCheckInterval),

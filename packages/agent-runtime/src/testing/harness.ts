@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
-import type { SqlClient } from 'effect/sql'
+import { type SqlClient, Statement } from 'effect/sql'
 import { z } from 'zod'
 
 import { addControlRequest } from '../control-store.ts'
@@ -132,10 +132,33 @@ export const harness = (
 export const run = <A, E>(
   h: Harness,
   body: Effect.Effect<A, E, Runtime | AgentRuntimeDb | SqlClient.SqlClient>,
+  transformer?: Statement.Transformer,
 ) =>
   Effect.runPromise(
-    body.pipe(Effect.provide(Runtime.layer(h.config).pipe(Layer.provideMerge(testDbLayer)))),
+    body.pipe(
+      Effect.provide(Runtime.layer(h.config).pipe(Layer.provideMerge(testDbLayer))),
+      Effect.provideService(Statement.CurrentTransformer, transformer),
+    ),
   )
+
+/** 合う SQL 文を、`arm` の後の 1 度だけ、`resume` まで止める。止める間に、Runtime の別の処理を重ねるため */
+export const pauseStatement = (matches: (sql: string) => boolean) => {
+  const reached = Promise.withResolvers<void>()
+  const resumed = Promise.withResolvers<void>()
+  let armed = false
+  const transformer: Statement.Transformer = (statement) => {
+    if (!armed || !matches(statement.compile()[0])) return Effect.succeed(statement)
+    armed = false
+    reached.resolve()
+    return Effect.promise(() => resumed.promise).pipe(Effect.as(statement))
+  }
+  return {
+    transformer,
+    arm: () => void (armed = true),
+    reached: reached.promise,
+    resume: () => resumed.resolve(),
+  }
+}
 
 let sequence = 0
 export const inbound = (body: string, overrides: Partial<InboundInput> = {}): InboundInput => ({

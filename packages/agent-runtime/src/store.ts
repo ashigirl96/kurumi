@@ -19,7 +19,7 @@ import {
   sql,
 } from 'drizzle-orm'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
-import { alias } from 'drizzle-orm/sqlite-core'
+import { type AnySQLiteColumn, alias } from 'drizzle-orm/sqlite-core'
 import { Context, Data, Effect, Layer } from 'effect'
 
 import * as schema from './schema.ts'
@@ -92,6 +92,15 @@ export type ParentKey = {
 }
 
 export type Access = (typeof accessLevels)[number]
+
+export const isAllowed = (access: Access | null | undefined, fromUser: boolean) =>
+  access === 'everyone' || (access === 'user' && fromUser)
+
+export const allowedUnder = (parentAccess: AnySQLiteColumn) =>
+  or(
+    eq(parentAccess, 'everyone'),
+    and(eq(parentAccess, 'user'), eq(inboundMessages.fromUser, true)),
+  )
 
 const conversationOf = (key: ParentKey, threadRoot: string) =>
   and(
@@ -360,15 +369,7 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
     .from(conversations)
     // スレッドの利用許可は親の会話に従う
     .innerJoin(parent, eq(parent.id, sql`coalesce(${conversations.parentId}, ${conversations.id})`))
-    .where(
-      and(
-        eq(conversations.id, inboundMessages.conversationId),
-        or(
-          eq(parent.access, 'everyone'),
-          and(eq(parent.access, 'user'), eq(inboundMessages.fromUser, true)),
-        ),
-      ),
-    )
+    .where(and(eq(conversations.id, inboundMessages.conversationId), allowedUnder(parent.access)))
   yield* db
     .update(inboundMessages)
     .set({ outcome: 'interrupted' })
@@ -872,8 +873,8 @@ const unassigned = (conversationId: ConversationId) =>
     isNull(inboundMessages.outcome),
   )
 
-/** ターンを始める束。起こす受信が無ければ空で、残しただけの発言は、起こす受信と一緒にだけ入る */
-export const listUnassignedInbound = (conversationId: ConversationId) =>
+/** `access` で始めるターンの束。起こす受信が無ければ空で、残しただけの発言は、起こす受信と一緒にだけ入る。`access` が許さない人の起こす受信は入れない */
+export const listUnassignedInbound = (conversationId: ConversationId, access: Access | undefined) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const rows = yield* db
@@ -881,7 +882,8 @@ export const listUnassignedInbound = (conversationId: ConversationId) =>
       .from(inboundMessages)
       .where(unassigned(conversationId))
       .orderBy(asc(inboundMessages.id))
-    return rows.some((row) => row.wakes) ? rows : []
+    const taken = rows.filter((row) => !row.wakes || isAllowed(access, row.fromUser))
+    return taken.some((row) => row.wakes) ? taken : []
   })
 
 /** 走っているターンに押し込む受信と一緒に渡す、それより前に残しただけの発言 */

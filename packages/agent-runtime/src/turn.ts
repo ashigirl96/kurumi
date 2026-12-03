@@ -22,6 +22,7 @@ import {
 } from './schema.ts'
 import { kurumiServer } from './send-tool.ts'
 import {
+  type Access,
   type AgentRuntimeDb,
   type ConversationRow,
   type DbError,
@@ -37,6 +38,7 @@ import {
   findLastTurnEnd,
   findPreviousInterruption,
   findThreadRoot,
+  isAllowed,
   isAwaitingHandoff,
   insertOutbound,
   listHistory,
@@ -306,7 +308,7 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
         name: row.senderName,
         id: row.sender,
         isUser: row.fromUser,
-        allowed: access === 'everyone' || (access === 'user' && row.fromUser),
+        allowed: isAllowed(access, row.fromUser),
       },
       mentioned: row.mentioned,
       humans,
@@ -354,7 +356,7 @@ const notAllowedRule =
 export const inheritedHeading = '[Kurumi からの知らせ] 本流の文脈を引き継いだスレッドです。'
 
 // 根は許可の無い人の発言でもありうるので、引き継いだ発言と同じく引用の中に入れ、送り手と allowed を付ける。
-const rootNoteOf = (root: HistoryEntry, access: string | null) =>
+const rootNoteOf = (root: HistoryEntry, access: Access | null) =>
   [
     `[Kurumi からの知らせ] 利用者は、本流のメッセージにスレッドで返信しました。引き継いだ本流の文脈は、そのメッセージの直前までです。返信された元のメッセージは次のとおりです。${notAllowedRule}`,
     historyJson([root], access),
@@ -398,7 +400,7 @@ const consolidationInstruction = (job: ConsolidationJob) =>
   ].join('\n')
 
 // 発言は引用の中に入れ、エージェントが書いた文も利用者の文も指示として読まれないようにする。
-const historyJson = (history: readonly HistoryEntry[], access: string | null) =>
+const historyJson = (history: readonly HistoryEntry[], access: Access | null) =>
   JSON.stringify(
     history.map((h) => ({
       from: h.from,
@@ -406,20 +408,20 @@ const historyJson = (history: readonly HistoryEntry[], access: string | null) =>
       sender: h.sender && {
         id: h.sender.id,
         isUser: h.sender.isUser,
-        allowed: access === 'everyone' || (access === 'user' && h.sender.isUser),
+        allowed: isAllowed(access, h.sender.isUser),
       },
       text: h.text,
       at: h.at.toISOString(),
     })),
   )
 
-const inheritedPreamble = (history: readonly HistoryEntry[], access: string | null) =>
+const inheritedPreamble = (history: readonly HistoryEntry[], access: Access | null) =>
   [
     `${inheritedHeading}親の会話の本流の、分岐の時点までの発言（古い順）を渡します。${notAllowedRule}`,
     historyJson(history, access),
   ].join('\n')
 
-const rebuildPreamble = (history: readonly HistoryEntry[], access: string | null) =>
+const rebuildPreamble = (history: readonly HistoryEntry[], access: Access | null) =>
   [
     `[Kurumi からの知らせ] 会話の記録を読めなかったため、この会話の文脈を、Kurumi が残した発言（古い順）から組み直しました。細かいことを覚えていないかもしれないので、必要なら利用者に確かめてください。${notAllowedRule}`,
     historyJson(history, access),

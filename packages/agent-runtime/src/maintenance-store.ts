@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNotNull, ne, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, isNotNull, ne, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import { Effect } from 'effect'
 
@@ -13,7 +13,7 @@ import {
   sessions,
   turns,
 } from './schema.ts'
-import { type ConversationRow, AgentRuntimeDb } from './store.ts'
+import { type ConversationRow, AgentRuntimeDb, allowedUnder } from './store.ts'
 
 export const createMaintenanceTurn = (sessionId: string, reason: MaintenanceReason) =>
   Effect.gen(function* () {
@@ -82,10 +82,7 @@ export const historySince = (agent: string, from: HistoryPosition, limit: number
         and(
           eq(conversations.agent, agent),
           gt(inboundMessages.id, InboundMessageId(from.inbound)),
-          or(
-            eq(parent.access, 'everyone'),
-            and(eq(parent.access, 'user'), eq(inboundMessages.fromUser, true)),
-          ),
+          allowedUnder(parent.access),
         ),
       )
       .orderBy(asc(inboundMessages.id))
