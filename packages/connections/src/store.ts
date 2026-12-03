@@ -8,7 +8,7 @@ import { Context, Data, Effect } from 'effect'
 
 import { connectionsMigrations } from './migrations.ts'
 import type { Connection, Credential } from './model.ts'
-import { readOAuth } from './oauth-refresh.ts'
+import { connectionAad, readOAuth } from './oauth-refresh.ts'
 import { connections } from './schema.ts'
 import { seal, unseal } from './seal.ts'
 
@@ -60,8 +60,6 @@ export const publicOf = (row: Row): Connection => ({
   }),
 })
 
-export const sealAad = (name: string) => `connection:${name}`
-
 export const listConnections: S<readonly Connection[]> = sync(({ db }) =>
   db.select().from(connections).orderBy(connections.name).all().map(publicOf),
 )
@@ -103,7 +101,7 @@ export const readCredential = (id: string): S<Credential | null, ConnectionUnava
     if (sealed === null) return null
     return yield* Effect.try({
       try: () => {
-        const value = unseal(key, sealAad(row.name), sealed)
+        const value = unseal(key, connectionAad(row.name), sealed)
         if (!isCredential(value))
           throw new Error('the sealed credential is not a record of strings')
         return value
@@ -141,7 +139,7 @@ export const addConnection = (
             destinations: input.destinations,
             routes: input.routes,
             verify: input.verify ?? null,
-            credential: credential && seal(key, sealAad(input.name), credential),
+            credential: credential && seal(key, connectionAad(input.name), credential),
             createdAt: now,
             updatedAt: now,
           })
@@ -171,7 +169,7 @@ export const replaceCredential = (
         db
           .update(connections)
           .set({
-            credential: seal(key, sealAad(name), credential),
+            credential: seal(key, connectionAad(name), credential),
             state: sql`CASE WHEN ${connections.state} = 'stopped' THEN 'stopped' ELSE 'usable' END`,
             account: sql`coalesce(${account}, ${connections.account})`,
             updatedAt: new Date(),
