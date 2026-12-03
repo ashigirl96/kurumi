@@ -82,7 +82,7 @@ export type Submission = {
   readonly sendTimeoutMs?: number
 }
 
-export type Labels = { readonly connector: string; readonly action: string }
+type Labels = { readonly connector: string; readonly action: string }
 
 export type Outcome =
   | { readonly kind: 'sent'; readonly response: Response }
@@ -93,7 +93,7 @@ export class PortFailure extends Data.TaggedError('PortFailure')<{ readonly caus
 
 type Port<A, E = never> = Effect.Effect<A, E | PortFailure>
 
-export type RecordId = number
+type RecordId = number
 
 /** 秘密も本文もクエリの値も入らない */
 export type RequestEntry = {
@@ -120,7 +120,7 @@ export type RequestEntry = {
   readonly labels?: Labels
 }
 
-export type ApprovalAnswer = 'approved' | 'denied' | 'unanswered'
+type ApprovalAnswer = 'approved' | 'denied' | 'unanswered'
 
 export type RequestResult = {
   readonly outcome: 'sent' | 'refused' | 'unknown'

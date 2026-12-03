@@ -201,7 +201,7 @@ export type MemorySeed = {
   readonly egress?: (agent: string, to: HostPort) => 'allow' | 'deny'
 }
 
-export type SeenRecord = {
+type SeenRecord = {
   readonly entry: RequestEntry
   result?: RequestResult
   /** `sending` が書いた、承認した答え */

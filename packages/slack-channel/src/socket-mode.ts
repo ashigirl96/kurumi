@@ -76,7 +76,7 @@ const StopPayload = z.object({
 })
 
 /** 表示を付けた発言の ts は、イベントの `thread_ts` に戻る */
-export const toStop = (
+const toStop = (
   envelope: Envelope,
   { userId, agent }: { readonly userId: string; readonly agent: string },
 ): IndicatorStop | undefined => {
@@ -127,7 +127,7 @@ const Replies = z.object({
 const earlierPageSize = '200'
 
 /** 捨てるかの判断と名前の引き直しは後でするので、ここでは変換だけをする */
-export const toInbound = (
+const toInbound = (
   envelope: Envelope,
   {
     userId,

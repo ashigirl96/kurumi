@@ -1,6 +1,6 @@
 import type { OutboundToDeliver } from '@kurumi/agent-runtime/runtime'
 
-export const maxMessageLength = 3000
+const maxMessageLength = 3000
 
 const fence = '```'
 const maxLinePiece = 100

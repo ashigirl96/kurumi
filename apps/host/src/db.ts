@@ -15,10 +15,7 @@ export type PackageMigrations = {
 }
 
 // パッケージをまたぐ外部キーとトランザクションは使わず、並びの順に依らずに当てられるようにする。
-export const packageMigrations: readonly PackageMigrations[] = [
-  agentRuntimeMigrations,
-  settingsMigrations,
-]
+const packageMigrations: readonly PackageMigrations[] = [agentRuntimeMigrations, settingsMigrations]
 
 type ForeignKeyViolation = {
   readonly table: string
@@ -27,7 +24,7 @@ type ForeignKeyViolation = {
   readonly fkid: number
 }
 
-export class ForeignKeyViolations extends Data.TaggedError('ForeignKeyViolations')<{
+class ForeignKeyViolations extends Data.TaggedError('ForeignKeyViolations')<{
   readonly rows: readonly ForeignKeyViolation[]
 }> {
   override get message() {

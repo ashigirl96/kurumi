@@ -15,7 +15,7 @@ export type UpstreamOverrides = {
   readonly connectTo?: (host: string, port: number) => HostPort | Promise<HostPort>
 }
 
-export type SendRequest = {
+type SendRequest = {
   readonly destination: HostPort
   readonly method: string
   /** 受け取ったまま送る。畳まない */

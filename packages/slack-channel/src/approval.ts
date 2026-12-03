@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { type Token, callSlack, defaultApiBase } from './deliver.ts'
 import { decodedFields } from './encoded-text.ts'
 
-export const approvalActions = {
+const approvalActions = {
   view: 'approval:view',
   approve: 'approval:approve',
   deny: 'approval:deny',
@@ -274,10 +274,7 @@ const resultText = (p: PendingApproval, r: ApprovalResult, ruled: boolean) => {
 const ruleText = (c: RuleCandidate) => `${c.method} ${c.host} ${c.path}`
 
 /** 足す Rule をそのまま見せる。足すのは、この Agent とこの Connection の許可の Rule 1 行だけ */
-export const alwaysView = (
-  p: PendingApproval,
-  offer: Extract<RuleOffer, { kind: 'candidates' }>,
-) => ({
+const alwaysView = (p: PendingApproval, offer: Extract<RuleOffer, { kind: 'candidates' }>) => ({
   type: 'modal',
   callback_id: callbackId,
   private_metadata: p.id,

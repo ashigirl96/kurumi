@@ -52,12 +52,12 @@ export class AgentRuntimeDb extends Context.Service<
   static readonly layer = Layer.effect(AgentRuntimeDb, Drizzle.makeWithDefaults({ relations }))
 }
 
-export class InboundNotAssignable extends Data.TaggedError('InboundNotAssignable')<{
+class InboundNotAssignable extends Data.TaggedError('InboundNotAssignable')<{
   readonly requested: number
   readonly assigned: number
 }> {}
 
-export const turnTransitions = {
+const turnTransitions = {
   queued: ['running', 'interrupted'],
   running: ['closing', 'failed', 'interrupted'],
   closing: ['completed', 'interrupted'],
@@ -808,7 +808,7 @@ export const listSessionsWithUnassignedInbound = Effect.gen(function* () {
     )
 })
 
-export const allowedConversation = (db: Effect.Success<typeof AgentRuntimeDb>) => {
+const allowedConversation = (db: Effect.Success<typeof AgentRuntimeDb>) => {
   const parent = alias(conversations, 'parent')
   return exists(
     db

@@ -12,7 +12,7 @@ export const connectionAad = (name: string) => `connection:${name}`
 export const clientAad = (name: string) => `oauth-client:${name}`
 
 /** 貸し出しは、生きている更新（`requestTimeoutMs`）より長くする。切れたら、別のプロセスが引き継ぐ */
-export const leaseMs = requestTimeoutMs * 3
+const leaseMs = requestTimeoutMs * 3
 /** 期限のこれだけ前から、期限切れと見て更新する */
 const earlyMs = 30_000
 const waitStepMs = 25

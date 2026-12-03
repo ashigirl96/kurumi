@@ -20,7 +20,7 @@ export const tokens = {
 }
 
 /** GitHub の `GET /user` に答える偽の提供元。登録した値だけが通り、答えるアカウントは値ごとに決める */
-export const fakeProvider = () => {
+const fakeProvider = () => {
   const accounts = new Map([[tokens.github, 'octocat']])
   const calls: { readonly url: string; readonly authorization: string | null }[] = []
   const fetch: VerifyFetch = async (url, init) => {
@@ -37,7 +37,7 @@ export const fakeProvider = () => {
 type Result = { code: number; stdout: string; stderr: string }
 export type Responder = (r: Run) => Partial<Result> | undefined
 
-export const fakeSystem = (respond: Responder = () => undefined, bun = '/fake/bun') => {
+const fakeSystem = (respond: Responder = () => undefined, bun = '/fake/bun') => {
   const calls: Run[] = []
   const clock = { ms: 0, onSleep: (): void => {} }
   const system: System = {

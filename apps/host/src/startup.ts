@@ -17,7 +17,7 @@ import { lockSupported, tryLock } from './lock.ts'
 import { agentDir, dbPath, slackLockPath } from './paths.ts'
 import { isUpdating } from './update-lock.ts'
 
-export type AgentSettings = {
+type AgentSettings = {
   readonly name: string
   readonly model: string | undefined
   readonly git: { readonly name: string; readonly email: string }

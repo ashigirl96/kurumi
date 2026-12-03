@@ -17,10 +17,10 @@ import {
 } from '../connector-sandbox.ts'
 import { makeConnectors } from '../connectors.ts'
 
-export const connectorId = 'c-connector-check'
+const connectorId = 'c-connector-check'
 const ref: ConnectorRef = { name: 'github', origin: 'shipped' }
 /** 偽の上流に付く Credential。本物の上流に通すときは `prepareConnectorCheck` の `credential` が代わる */
-export const secret = `connector-check-secret-${crypto.randomUUID()}`
+const secret = `connector-check-secret-${crypto.randomUUID()}`
 
 type Exec = (
   cmd: string[],
@@ -28,7 +28,7 @@ type Exec = (
   timeoutMs?: number,
 ) => Promise<{ code: number; stdout: string; stderr: string }>
 
-export type Record_ = (
+type Record_ = (
   verdict: 'PASS' | 'FAIL' | 'INFO',
   id: string,
   what: string,

@@ -8,8 +8,8 @@ import { ruleCommands } from './rule-commands.ts'
 
 export type { CommandSpec } from './command-spec.ts'
 
-export const accessChoices = ['none', 'user', 'everyone'] as const
-export const styleChoices = ['timeline', 'threads'] as const
+const accessChoices = ['none', 'user', 'everyone'] as const
+const styleChoices = ['timeline', 'threads'] as const
 
 const text = { kind: 'text' } as const
 

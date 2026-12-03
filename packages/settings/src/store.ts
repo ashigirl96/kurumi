@@ -71,6 +71,6 @@ export const getSlackUser = Effect.gen(function* () {
   return (yield* db.select().from(slackUser))[0]?.userId
 })
 
-export type DbError = Effect.Error<ReturnType<typeof ensureAgent>> | SqlError.SqlError
+type DbError = Effect.Error<ReturnType<typeof ensureAgent>> | SqlError.SqlError
 
 export type I<A, E = never> = Effect.Effect<A, E | DbError, SettingsDb>

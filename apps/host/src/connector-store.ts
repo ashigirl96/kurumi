@@ -28,7 +28,7 @@ export type Source = Pick<Pin, 'kind' | 'source'>
 
 export const connectorDir = (home: string, name: string) => join(home, 'connectors', name)
 const pinPath = (home: string, name: string) => join(connectorDir(home, name), 'pin.json')
-export const treeDir = (home: string, name: string, digest: string) =>
+const treeDir = (home: string, name: string, digest: string) =>
   join(connectorDir(home, name), digest)
 
 export const readPin = (home: string, name: string): Pin | undefined => {
@@ -40,7 +40,7 @@ export const readPin = (home: string, name: string): Pin | undefined => {
 }
 
 /** 木の全体（依存を含む全部のファイル・リンク・実行ビット）の要約値。順序と場所に依らない */
-export const treeDigest = (root: string): string => {
+const treeDigest = (root: string): string => {
   const hash = createHash('sha256')
   const walk = (rel: string) => {
     for (const entry of readdirSync(join(root, rel)).toSorted()) {

@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { type Engine, run } from '../../connector-container/wire.ts'
 
 /** 台帳どおりに動く Connector。口の手順は本物の `wire.ts` で、差し替えるのは Engine だけ */
-export type Step =
+type Step =
   /** Host に要求を頼み、結果を `replies` に覚える。断られたら（`refused`）その理由で失敗する */
   | { readonly kind: 'request'; readonly request: unknown }
   /** 口の手順を破る行を、そのまま標準出力に書く */
