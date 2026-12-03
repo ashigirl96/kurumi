@@ -88,12 +88,12 @@ const failure = (promise: Promise<unknown>) =>
     (error: unknown) => error,
   )
 
-/** 夜の始まりを次の時に置く。`run` は前回の統合を今にした記録を起動の前に残す。`nextNight` で時計を 1 日進めると、統合が 1 回走る */
+/** 夜の始まりを次の時に置く。`seed` は時計の今に統合した記録を残し、`run` はそれを起動の前に行う。`nextNight` で時計を 1 日進めると、統合が 1 回走る */
 const nights = () => {
   let clock = 0
   const seed = Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    const at = new Date()
+    const at = new Date(Date.now() + clock)
     yield* db.insert(memoryConsolidations).values({
       agent: 'test-agent',
       backup: 'seed',
@@ -485,23 +485,36 @@ describe('Memory の統合', () => {
 
   test('枠を待つ間に今夜の統合の記録ができたら、枠が空いても統合しない', async () => {
     const night = nights()
+    let clockReads = 0
     const h = harness((n) => (n === 0 ? parked('hold') : say('整えました')), {
       maxConcurrentTurns: 1,
-      maintenance: night.maintenance,
+      maintenance: {
+        ...night.maintenance,
+        now: () => {
+          clockReads++
+          return night.maintenance.now()
+        },
+      },
     })
-    await run(
+    await night.run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('話し始める'))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
-        // 記録が無いので、見回りは統合を始めて枠を待つ。
-        yield* Effect.sleep('100 millis')
+        // 通常のターンが枠を取ってから夜にするので、見回りは統合を始めて枠を待つ。
+        night.nextNight()
+        // 見回りは 1 回に 1 度時計を読み、前の回を終えてから次を始めるので、2 度読めば、夜にした後の回は統合を始めている。
+        const readsAtNight = clockReads
+        yield* eventually(
+          'patrol waits for the slot',
+          Effect.sync(() => clockReads >= readsAtNight + 2),
+        )
         yield* night.seed
         h.sandbox.gate(0).release('hold')
         yield* eventually('first completed', turnsEnded(1))
         yield* Effect.sleep('300 millis')
-        expect(yield* consolidations).toHaveLength(1)
+        expect((yield* consolidations).map((r) => r.backup)).toEqual(['seed', 'seed'])
         expect(h.sandbox.spawns).toHaveLength(1)
       }),
     )

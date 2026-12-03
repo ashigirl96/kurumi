@@ -318,6 +318,26 @@ describe('利用許可を下げたとき', () => {
     )
   })
 
+  test('下げた後に受けた受信のターンは、その後の利用許可の読み直しで止めない', async () => {
+    const h = harness((n) => (n === 0 ? say('はい') : parked()))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        yield* runtime.receive(ask('最初', 'C1'))
+        yield* eventually('first completed', turnsEnded(1))
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* runtime.receive(ask('下げた後', 'C1'))
+        yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+        yield* Effect.sleep('1500 millis')
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['completed', 'running'])
+        h.sandbox.gate(1).release('hold')
+        yield* eventually('second completed', turnsEnded(2))
+      }),
+    )
+  })
+
   test('DM の利用許可は変えられないので、外そうとしても DM のターンは止まらない', async () => {
     const h = harness(() => parked())
     await run(

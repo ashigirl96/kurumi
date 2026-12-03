@@ -7,6 +7,7 @@ type Known = { readonly level: Access }
 export const accessWatch = <Key = string>() => {
   const known = new Map<Key, Known>()
   return {
+    lowered: (key: Key, level: Access) => rank(level) < rank(known.get(key)?.level),
     admit: (key: Key, level: Access) => {
       if (rank(level) >= rank(known.get(key)?.level)) known.set(key, { level })
     },
