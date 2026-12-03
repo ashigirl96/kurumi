@@ -135,6 +135,7 @@ describe('dockerRunArgs', () => {
       'NODE_USE_ENV_PROXY',
       'REQUESTS_CA_BUNDLE',
       'SSL_CERT_FILE',
+      'TZ',
       'http_proxy',
       'https_proxy',
     ])
@@ -229,7 +230,19 @@ describe('dockerRunArgs', () => {
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
       BASH_MAX_TIMEOUT_MS: '1200000',
+      TZ: Intl.DateTimeFormat().resolvedOptions().timeZone,
     })
+  })
+
+  test("dates the agent's today by the host's time zone, not UTC", () => {
+    const original = process.env.TZ
+    process.env.TZ = 'Asia/Tokyo'
+    try {
+      expect(clientEnv({}).TZ).toBe('Asia/Tokyo')
+    } finally {
+      if (original === undefined) delete process.env.TZ
+      else process.env.TZ = original
+    }
   })
 
   test('lets a Bash call outlive the approval it waits for', () => {
