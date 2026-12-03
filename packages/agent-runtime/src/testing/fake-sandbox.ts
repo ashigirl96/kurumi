@@ -17,6 +17,7 @@ export type Gate = {
 }
 
 export type FakeSandbox = Sandbox & {
+  readonly root: string
   readonly spawns: {
     readonly turn: TurnSandbox
     readonly args: readonly string[]
@@ -61,6 +62,7 @@ export const fakeSandbox = (scriptFor: (n: number) => Script, wire?: FakeWire): 
   }
 
   return {
+    root,
     spawns,
     disposed,
     networks,

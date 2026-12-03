@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -338,11 +338,10 @@ const bootMigratedFrom = <A>(
   )
   return Effect.runPromise(
     body.pipe(Effect.provide(Runtime.layer(h.config).pipe(Layer.provideMerge(migratedDb)))),
-  ).finally(() => {
-    rmSync(earlier, { recursive: true, force: true })
-    return disposeSandboxes()
-  })
+  ).finally(() => rmSync(earlier, { recursive: true, force: true }))
 }
+
+afterEach(disposeSandboxes)
 
 describe('History から組み直す migration', () => {
   test('既存の送信の時刻は、そのターンの終わり（無ければ始まり）、ターンの無い送信は、同じ Session の直前の送信の時刻になる', async () => {

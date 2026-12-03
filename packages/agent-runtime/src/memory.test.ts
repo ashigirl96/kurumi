@@ -2,15 +2,13 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { eq } from 'drizzle-orm'
 import { Effect } from 'effect'
@@ -583,7 +581,7 @@ describe('整理のターン', () => {
 
   test('整理のターンの途中でホストが落ちたら、更新の前の契機の行でも復旧で閉じ、残った置き場所を消し、中のリンクの先には触れない', async () => {
     const h = harness(() => say('答え'))
-    const outside = join(mkdtempSync(join(tmpdir(), 'kurumi-outside-')), 'keep.txt')
+    const outside = join(dirname(h.agentDir), 'keep.txt')
     writeFileSync(outside, '残す')
     const leftover = { id: crypto.randomUUID() }
     const { configDir } = pathsOf(h, leftover)

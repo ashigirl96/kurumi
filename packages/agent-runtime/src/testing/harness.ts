@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -34,11 +34,13 @@ import { testDbLayer } from './db.ts'
 import type { Script } from './fake-cli.ts'
 import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'
 
-const sandboxes: FakeSandbox[] = []
+const sandboxes: { sandbox: FakeSandbox; agentsDir: string }[] = []
 
 export const disposeSandboxes = async () => {
-  for (const sandbox of sandboxes.splice(0)) {
+  for (const { sandbox, agentsDir } of sandboxes.splice(0)) {
     for (const spawned of sandbox.spawns) await Effect.runPromise(sandbox.dispose(spawned.turn))
+    rmSync(sandbox.root, { recursive: true, force: true })
+    rmSync(agentsDir, { recursive: true, force: true })
   }
 }
 
@@ -75,10 +77,10 @@ export const harness = (
   } = {},
 ) => {
   const sandbox = fakeSandbox(scriptFor)
-  sandboxes.push(sandbox)
+  const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
+  sandboxes.push({ sandbox, agentsDir })
   const delivered: OutboundToDeliver[] = []
   const { deliver, register, agentName = 'test-agent', agent, ...rest } = overrides
-  const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
   const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => {
     mkdirSync(agentConfigDir(join(agentsDir, name)), { recursive: true })
     return {

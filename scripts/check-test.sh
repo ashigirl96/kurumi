@@ -10,3 +10,12 @@ workers=$(($(getconf _NPROCESSORS_ONLN) / 2))
 [ "$workers" -lt 1 ] && workers=1
 [ "$workers" -gt 12 ] && workers=12
 TMPDIR="$tmp/" bun test --parallel="$workers" --timings=test-timings.json ./apps ./packages "$@"
+rc=$?
+# 試験が消し忘れたものは開発者の $TMPDIR に溜まり、子の bun の起動を遅くするので、残したら落とす。
+left=$(ls -A "$tmp")
+if [ -n "$left" ]; then
+  echo "試験が一時ディレクトリに残したもの ($(echo "$left" | wc -l | tr -d ' ') 件):" >&2
+  echo "$left" >&2
+  [ "$rc" -eq 0 ] && rc=1
+fi
+exit "$rc"

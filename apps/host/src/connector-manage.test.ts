@@ -31,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const c of children.splice(0)) c.kill()
   h.cleanup()
+  rmSync(scratch, { recursive: true, force: true })
 })
 
 const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
