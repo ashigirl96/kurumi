@@ -11,15 +11,15 @@ import { dirname, join } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
-import { listAssignments } from '@kurumi/instance/assignment'
-import { listEgressHosts } from '@kurumi/instance/egress'
+import { listAssignments } from '@kurumi/settings/assignment'
+import { listEgressHosts } from '@kurumi/settings/egress'
 import {
-  InstanceDb,
+  SettingsDb,
   ensureAgent,
   getSlackUser,
   listAgents,
   listChannels,
-} from '@kurumi/instance/store'
+} from '@kurumi/settings/store'
 import { Effect } from 'effect'
 
 import { dbLayer, migrateDb } from './db.ts'
@@ -72,7 +72,7 @@ export const requireDb = (home: string) => {
 
 export const withDb = async <A, E>(
   home: string,
-  effect: Effect.Effect<A, E, InstanceDb | AgentRuntimeDb>,
+  effect: Effect.Effect<A, E, SettingsDb | AgentRuntimeDb>,
 ) => {
   requireDb(home)
   return Effect.runPromise(effect.pipe(Effect.provide(dbLayer(dbPath(home), 'check'))))

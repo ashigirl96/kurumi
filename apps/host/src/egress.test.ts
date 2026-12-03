@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { SqliteClient } from '@effect/sql-sqlite-bun'
-import { addAssignment } from '@kurumi/instance/assignment'
-import { addEgressHost, egress, removeEgressHost, setEgress } from '@kurumi/instance/egress'
-import { instanceMigrations } from '@kurumi/instance/migrations'
-import { type I, InstanceDb, ensureAgent, listAgents } from '@kurumi/instance/store'
+import { addAssignment } from '@kurumi/settings/assignment'
+import { addEgressHost, egress, removeEgressHost, setEgress } from '@kurumi/settings/egress'
+import { settingsMigrations } from '@kurumi/settings/migrations'
+import { type I, SettingsDb, ensureAgent, listAgents } from '@kurumi/settings/store'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { migrate } from 'drizzle-orm/effect-sqlite-bun/migrator'
 import { Effect } from 'effect'
@@ -14,8 +14,8 @@ import { harness } from './cli-harness.ts'
 const run = <A, E>(body: I<A, E>) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      yield* migrate(yield* Drizzle.makeWithDefaults(), instanceMigrations)
-      return yield* body.pipe(Effect.provide(InstanceDb.layer))
+      yield* migrate(yield* Drizzle.makeWithDefaults(), settingsMigrations)
+      return yield* body.pipe(Effect.provide(SettingsDb.layer))
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ':memory:' }))),
   )
 

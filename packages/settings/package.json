@@ -1,5 +1,5 @@
 {
-  "name": "@kurumi/instance",
+  "name": "@kurumi/settings",
   "private": true,
   "type": "module",
   "exports": {

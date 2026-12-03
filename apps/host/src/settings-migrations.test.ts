@@ -4,40 +4,40 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { SqliteClient } from '@effect/sql-sqlite-bun'
-import { listAssignments } from '@kurumi/instance/assignment'
-import { instanceMigrations } from '@kurumi/instance/migrations'
+import { listAssignments } from '@kurumi/settings/assignment'
+import { settingsMigrations } from '@kurumi/settings/migrations'
 import {
-  InstanceDb,
+  SettingsDb,
   ensureAgent,
   getSlackUser,
   listAgents,
   listChannels,
   setChannel,
-} from '@kurumi/instance/store'
+} from '@kurumi/settings/store'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { migrate } from 'drizzle-orm/effect-sqlite-bun/migrator'
 import { Effect } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-const applied = readdirSync(instanceMigrations.migrationsFolder).toSorted()
+const applied = readdirSync(settingsMigrations.migrationsFolder).toSorted()
 
 const migratedFrom = <A>(
   name: string,
   before: Effect.Effect<void, unknown, SqlClient.SqlClient>,
-  after: Effect.Effect<A, unknown, InstanceDb | SqlClient.SqlClient>,
+  after: Effect.Effect<A, unknown, SettingsDb | SqlClient.SqlClient>,
 ) => {
-  const folder = mkdtempSync(join(tmpdir(), 'kurumi-instance-migrations-'))
+  const folder = mkdtempSync(join(tmpdir(), 'kurumi-settings-migrations-'))
   for (const earlier of applied.filter((n) => n < name))
-    cpSync(join(instanceMigrations.migrationsFolder, earlier), join(folder, earlier), {
+    cpSync(join(settingsMigrations.migrationsFolder, earlier), join(folder, earlier), {
       recursive: true,
     })
   return Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* Drizzle.makeWithDefaults()
-      yield* migrate(db, { ...instanceMigrations, migrationsFolder: folder })
+      yield* migrate(db, { ...settingsMigrations, migrationsFolder: folder })
       yield* before
-      yield* migrate(db, instanceMigrations)
-      return yield* after.pipe(Effect.provide(InstanceDb.layer))
+      yield* migrate(db, settingsMigrations)
+      return yield* after.pipe(Effect.provide(SettingsDb.layer))
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ':memory:' }))),
   ).finally(() => rmSync(folder, { recursive: true, force: true }))
 }
@@ -45,7 +45,7 @@ const migratedFrom = <A>(
 const agentSlackApps = applied.find((n) => n > '20261129110721_spooky_fabian_cortez')!
 
 describe('Slack の app を Channel に移す migration', () => {
-  test('古い Instance の Slack の接続が既定の Agent の Channel になり、モデルは Assignment になり、利用者の id は Instance に残る', async () => {
+  test('古い DB の Slack の接続が既定の Agent の Channel になり、モデルは Assignment になり、利用者の id は DB に残る', async () => {
     const { channels, assignments, user } = await migratedFrom(
       agentSlackApps,
       Effect.gen(function* () {
@@ -61,7 +61,7 @@ describe('Slack の app を Channel に移す migration', () => {
     expect(user).toBe('U1')
   })
 
-  test('Slack に繋いでいない Instance には Channel を足さず、agent_credentials は無くなる', async () => {
+  test('Slack に繋いでいない DB には Channel を足さず、agent_credentials は無くなる', async () => {
     const { channels, user, tables } = await migratedFrom(
       agentSlackApps,
       Effect.gen(function* () {
@@ -120,7 +120,7 @@ describe('Agent の外への通信を絞る列を足す migration', () => {
 
   test('表を作り直さず、列を足すだけである', () => {
     const sql = readFileSync(
-      join(instanceMigrations.migrationsFolder, egressColumn, 'migration.sql'),
+      join(settingsMigrations.migrationsFolder, egressColumn, 'migration.sql'),
       'utf8',
     )
     expect(sql).not.toContain('__new_')

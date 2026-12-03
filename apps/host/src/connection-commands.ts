@@ -13,7 +13,7 @@ import {
   replaceCredential,
   setStopped,
 } from '@kurumi/connections/store'
-import { usesOf } from '@kurumi/instance/assignment'
+import { usesOf } from '@kurumi/settings/assignment'
 import { Effect } from 'effect'
 
 import {

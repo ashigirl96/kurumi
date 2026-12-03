@@ -3,7 +3,7 @@ import { and, asc, eq } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
 import { type decisions, type ruleSources, assignments, rules } from './schema.ts'
-import { type I, InstanceDb } from './store.ts'
+import { type I, SettingsDb } from './store.ts'
 
 export type Decision = (typeof decisions)[number]
 export type RuleRow = typeof rules.$inferSelect
@@ -121,7 +121,7 @@ export const decide = (
 /** 判断の入口はこれ 1 つ */
 export const judge = (agent: string, connectionId: string, shape: RequestShape): I<Judgment> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     const [row] = yield* db
       .select({ decision: assignments.defaultDecision })
       .from(assignments)
@@ -175,7 +175,7 @@ export const validateRule = (
 
 export const addRule = (rule: NewRule): I<RuleRow, NotAssigned | BadPattern> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     const reason = validateRule(rule)
     if (reason !== undefined) return yield* new BadPattern({ reason })
     return yield* db.transaction((tx) =>
@@ -206,7 +206,7 @@ export const listRules = (
   filter: { agent?: string; connectionId?: string } = {},
 ): I<readonly RuleRow[]> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     return yield* db
       .select()
       .from(rules)
@@ -223,7 +223,7 @@ export const listRules = (
 
 export const removeRule = (id: number): I<boolean> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     const gone = yield* db.delete(rules).where(eq(rules.id, id)).returning({ id: rules.id })
     return gone.length > 0
   })

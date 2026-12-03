@@ -8,10 +8,10 @@ import {
   readCredential,
 } from '@kurumi/connections/store'
 import { type GatewayPorts, PortFailure } from '@kurumi/credential-gateway/request'
-import { cliRouteFor } from '@kurumi/instance/assignment'
-import { egress } from '@kurumi/instance/egress'
-import { judge } from '@kurumi/instance/judge'
-import { InstanceDb } from '@kurumi/instance/store'
+import { cliRouteFor } from '@kurumi/settings/assignment'
+import { egress } from '@kurumi/settings/egress'
+import { judge } from '@kurumi/settings/judge'
+import { SettingsDb } from '@kurumi/settings/store'
 import { Effect } from 'effect'
 
 const fieldsOf = (attach: Attachment | null | undefined): readonly string[] =>
@@ -30,15 +30,15 @@ const port = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, PortFailure> 
 export const gatewayPorts: Effect.Effect<
   GatewayPorts,
   never,
-  ConnectionStore | InstanceDb | AgentRuntimeDb
+  ConnectionStore | SettingsDb | AgentRuntimeDb
 > = Effect.gen(function* () {
   const store = yield* ConnectionStore
-  const instance = yield* InstanceDb
+  const instance = yield* SettingsDb
   const runtime = yield* AgentRuntimeDb
   const withStore = <A, E>(effect: Effect.Effect<A, E, ConnectionStore>) =>
     effect.pipe(Effect.provideService(ConnectionStore, store))
-  const withInstance = <A, E>(effect: Effect.Effect<A, E, InstanceDb>) =>
-    effect.pipe(Effect.provideService(InstanceDb, instance))
+  const withInstance = <A, E>(effect: Effect.Effect<A, E, SettingsDb>) =>
+    effect.pipe(Effect.provideService(SettingsDb, instance))
   const withRuntime = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
     effect.pipe(Effect.provideService(AgentRuntimeDb, runtime))
   return {

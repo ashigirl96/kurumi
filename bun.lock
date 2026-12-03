@@ -19,7 +19,7 @@
         "@kurumi/agent-runtime": "workspace:*",
         "@kurumi/connections": "workspace:*",
         "@kurumi/credential-gateway": "workspace:*",
-        "@kurumi/instance": "workspace:*",
+        "@kurumi/settings": "workspace:*",
         "@kurumi/slack-channel": "workspace:*",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -60,12 +60,12 @@
       "name": "@kurumi/credential-gateway",
       "dependencies": {
         "@kurumi/connections": "workspace:*",
-        "@kurumi/instance": "workspace:*",
+        "@kurumi/settings": "workspace:*",
         "effect": "catalog:",
       },
     },
-    "packages/instance": {
-      "name": "@kurumi/instance",
+    "packages/settings": {
+      "name": "@kurumi/settings",
       "dependencies": {
         "@kurumi/connections": "workspace:*",
         "drizzle-orm": "catalog:",
@@ -128,7 +128,7 @@
 
     "@kurumi/host": ["@kurumi/host@workspace:apps/host"],
 
-    "@kurumi/instance": ["@kurumi/instance@workspace:packages/instance"],
+    "@kurumi/settings": ["@kurumi/settings@workspace:packages/settings"],
 
     "@kurumi/slack-channel": ["@kurumi/slack-channel@workspace:packages/slack-channel"],
 

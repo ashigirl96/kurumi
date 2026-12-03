@@ -1,5 +1,5 @@
-import { addEgressHost, removeEgressHost, setEgress } from '@kurumi/instance/egress'
-import { egressPolicies } from '@kurumi/instance/schema'
+import { addEgressHost, removeEgressHost, setEgress } from '@kurumi/settings/egress'
+import { egressPolicies } from '@kurumi/settings/schema'
 
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'

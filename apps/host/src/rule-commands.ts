@@ -1,4 +1,4 @@
-import { BadPattern, NotAssigned, addRule, listRules, removeRule } from '@kurumi/instance/judge'
+import { BadPattern, NotAssigned, addRule, listRules, removeRule } from '@kurumi/settings/judge'
 
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'

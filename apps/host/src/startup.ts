@@ -3,8 +3,8 @@ import { dirname } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import { findConnection, listConnections } from '@kurumi/connections/store'
-import { listAssignments } from '@kurumi/instance/assignment'
-import { getSlackUser, listAgents, listChannels } from '@kurumi/instance/store'
+import { listAssignments } from '@kurumi/settings/assignment'
+import { getSlackUser, listAgents, listChannels } from '@kurumi/settings/store'
 import { Effect } from 'effect'
 
 import { dbLayer } from './db.ts'

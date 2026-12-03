@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Readable, Transform } from 'node:stream'
 
 import type { Connection } from '@kurumi/connections/model'
-import type { Judgment } from '@kurumi/instance/judge'
+import type { Judgment } from '@kurumi/settings/judge'
 import { Effect } from 'effect'
 
 import {

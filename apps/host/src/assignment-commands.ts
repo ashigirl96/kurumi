@@ -4,7 +4,7 @@ import {
   addAssignment,
   listAssignments,
   removeAssignment,
-} from '@kurumi/instance/assignment'
+} from '@kurumi/settings/assignment'
 import { Effect } from 'effect'
 
 import type { Handler } from './cli-types.ts'

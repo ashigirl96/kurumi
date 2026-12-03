@@ -18,7 +18,7 @@ import {
   setStyle,
 } from '@kurumi/agent-runtime/store'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
-import { ensureAgent, setChannel, setSlackUser, updateAgent } from '@kurumi/instance/store'
+import { ensureAgent, setChannel, setSlackUser, updateAgent } from '@kurumi/settings/store'
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 

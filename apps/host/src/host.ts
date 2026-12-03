@@ -14,8 +14,8 @@ import { makeApprovals } from '@kurumi/credential-gateway/approvals'
 import { type CaFiles, ensureCa } from '@kurumi/credential-gateway/ca'
 import { type UpstreamOverrides, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { preview } from '@kurumi/credential-gateway/pipeline'
-import { listAssignments } from '@kurumi/instance/assignment'
-import { InstanceDb } from '@kurumi/instance/store'
+import { listAssignments } from '@kurumi/settings/assignment'
+import { SettingsDb } from '@kurumi/settings/store'
 import { makeSlackApprovals } from '@kurumi/slack-channel/approval'
 import { type Token, callSlack } from '@kurumi/slack-channel/deliver'
 import { Duration, Effect, Layer, type Scope } from 'effect'
@@ -79,7 +79,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       yield* lockSlackApps(entry.places, settings)
       const basePorts = yield* gatewayPorts
       const runtimeDb = yield* AgentRuntimeDb
-      const instanceDb = yield* InstanceDb
+      const settingsDb = yield* SettingsDb
       const connectionStore = yield* ConnectionStore
       // 承認の依頼は、その Agent の Slack の app から利用者の DM に出す。値は使うたびに保管から読む
       const botToken = (agent: string): Token | undefined => {
@@ -105,7 +105,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         origin: (turnId) =>
           turnOrigin(TurnId(turnId)).pipe(Effect.provideService(AgentRuntimeDb, runtimeDb)),
         answer: (id, answer, by) => approvals.answer(id, answer, by),
-        rules: makeApprovalRules({ instanceDb, connectionStore }),
+        rules: makeApprovalRules({ settingsDb, connectionStore }),
         log: (e) => log({ ...e }),
       })
       const approvals = makeApprovals({
@@ -154,11 +154,11 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         },
         options.connectorLimits,
       )
-      const asStores = <A, E>(e: Effect.Effect<A, E, ConnectionStore | InstanceDb>) =>
+      const asStores = <A, E>(e: Effect.Effect<A, E, ConnectionStore | SettingsDb>) =>
         Effect.runPromise(
           e.pipe(
             Effect.provideService(ConnectionStore, connectionStore),
-            Effect.provideService(InstanceDb, instanceDb),
+            Effect.provideService(SettingsDb, settingsDb),
           ),
         )
       const assigned = (agent: string, name: string) =>
