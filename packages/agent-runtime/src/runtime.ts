@@ -404,8 +404,9 @@ const makeRuntime = (config: RuntimeConfig) =>
       }),
     )
 
-    const receiveOnce = (message: InboundInput) =>
+    const receiveOnce = (message: InboundInput): Effect.Effect<ReceiveOutcome, DbError> =>
       Effect.gen(function* () {
+        const admitAccess = watch.read()
         // 利用許可と型は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
         const known = yield* findParent(message)
         const dm = message.conversationKind === 'dm'
@@ -432,7 +433,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           // 下げた利用許可は、この受信のターンより先に効かせる。次の読み直しが、下げた後に通したこのターンまで止めないため。
           if (watch.lowered(known.id, known.access)) yield* enforceAccess
           // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
-          watch.admit(known.id, known.access)
+          if (!admitAccess(known.id, known.access)) return yield* receiveOnce(message)
         }
         if (message.channel === '' || message.room === '' || message.agent === '')
           yield* Effect.die(new Error('empty agent conversation'))
