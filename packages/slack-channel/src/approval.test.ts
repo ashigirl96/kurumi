@@ -368,4 +368,19 @@ describe('a mail in a base64url field', () => {
     )
     expect(plainTexts(detailView(gmailSend({ body })).blocks)).toContain('欄 ["r_aw"]')
   })
+
+  test.each([
+    'multipart/mixed; boundary*0=b1',
+    'multipart/mixed; x="; boundary=b1"',
+    'multipart/mixed; boundary = b1',
+  ])('leaves the message encoded when Content-Type is %p', (type) => {
+    const part = Buffer.from('hidden part').toString('base64')
+    const text = modalText(
+      raw(
+        `To: a@example.com\r\nContent-Type: ${type}\r\n\r\n--b1\r\nContent-Transfer-Encoding: base64\r\n\r\n${part}\r\n--b1--\r\n`,
+      ),
+    )
+    expect(text).toContain(part)
+    expect(text).not.toContain('hidden part')
+  })
 })

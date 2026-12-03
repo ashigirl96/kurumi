@@ -50,8 +50,15 @@ const encodedWords = (header: string) =>
       },
     )
 
-const headerParam = (header: string, name: string) =>
-  new RegExp(`;\\s*${name}="?([^";]+)"?`, 'i').exec(header)?.[1]
+// RFC 2231 の name*・引用符の中の ;・= の前後の空白は、読み方が受け取る側で分かれるので、この形だけを読む
+const contentTypeForm = /^[\w.+-]+\/[\w.+-]+(?:\s*;\s*[A-Za-z0-9-]+=(?:"[^"]*"|[^\s";]+))*\s*;?\s*$/
+
+const contentTypeParams = (type: string) =>
+  contentTypeForm.test(type)
+    ? [...type.matchAll(/;\s*([A-Za-z0-9-]+)=(?:"([^"]*)"|([^\s";]+))/g)].map(
+        (m) => [m[1]!.toLowerCase(), m[2] ?? m[3]!] as const,
+      )
+    : undefined
 
 const multipart = (body: string, boundary: string, depth: number) =>
   body
@@ -72,11 +79,16 @@ const mail = (message: string, depth = 0): string | undefined => {
   const types = headerValues('content-type')
   const encodings = headerValues('content-transfer-encoding')
   const type = types[0] ?? ''
-  const params = (name: string) => type.match(new RegExp(`;\\s*${name}=`, 'gi'))?.length ?? 0
+  const params = type === '' ? [] : contentTypeParams(type)
+  const param = (name: string) => params?.filter(([n]) => n === name).map(([, v]) => v) ?? []
   const ambiguous =
-    types.length > 1 || encodings.length > 1 || params('charset') > 1 || params('boundary') > 1
-  const charset = headerParam(type, 'charset')
-  const boundary = /^multipart\//i.test(type) ? headerParam(type, 'boundary') : undefined
+    params === undefined ||
+    types.length > 1 ||
+    encodings.length > 1 ||
+    param('charset').length > 1 ||
+    param('boundary').length > 1
+  const charset = param('charset')[0]
+  const boundary = /^multipart\//i.test(type) ? param('boundary')[0] : undefined
   const encoding = (encodings[0] ?? '').toLowerCase()
   const content = ambiguous
     ? body
