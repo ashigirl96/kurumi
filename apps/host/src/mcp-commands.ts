@@ -1,7 +1,13 @@
 import { attach } from '@kurumi/connections/attach'
 import { hashTools, mcpUrlOf, parseMcpUrl, rpcResponse, toolPage } from '@kurumi/connections/mcp'
 import { setMcpRoute } from '@kurumi/connections/mcp-store'
-import { mcpProtocol, type Connection, type McpRoute } from '@kurumi/connections/model'
+import {
+  type Connection,
+  type McpProtocol,
+  type McpRoute,
+  isMcpProtocol,
+  mcpProtocols,
+} from '@kurumi/connections/model'
 import {
   type Endpoints,
   type OAuthApp,
@@ -69,6 +75,12 @@ const readJson = (text: string, what: string) => {
   return parsed.data
 }
 
+type Probed = {
+  /** サーバーが選んだ版 */
+  readonly protocol: McpProtocol
+  readonly tools: ReadonlyMap<string, { hash: string | undefined; description: string }>
+}
+
 /**
  * サーバーの道具を、Host と同じ書き方で取り込む（initialize、tools/list）。結果は、利用者が確かめる前の申告である。
  * `authorize` は、確かめた付け方で Credential を付ける。
@@ -77,17 +89,18 @@ export const probeMcp = async (
   deps: CliDeps,
   url: McpRoute['url'],
   authorize: (headers: Headers) => Headers,
-): Promise<ReadonlyMap<string, { hash: string | undefined; description: string }>> => {
+): Promise<Probed> => {
   let id = 0
   let session: string | undefined
-  const post = async (message: Record<string, unknown>, withSession: boolean) => {
+  let protocol: McpProtocol | undefined
+  const post = async (message: Record<string, unknown>) => {
     const headers = new Headers({
       accept: 'application/json, text/event-stream',
       'content-type': 'application/json',
       'user-agent': 'kurumi',
     })
-    if (withSession) {
-      headers.set('mcp-protocol-version', mcpProtocol)
+    if (protocol !== undefined) {
+      headers.set('mcp-protocol-version', protocol)
       if (session !== undefined) headers.set('mcp-session-id', session)
     }
     const { response, text } = await reach(deps.fetch, mcpUrlOf(url), {
@@ -102,30 +115,27 @@ export const probeMcp = async (
       )
     return { response, text }
   }
-  const rpc = async (method: string, params: unknown, withSession = true) => {
+  const rpc = async (method: string, params: unknown) => {
     id += 1
-    const { response, text } = await post({ id, method, params }, withSession)
+    const { response, text } = await post({ id, method, params })
     const found = rpcResponse(response.headers.get('content-type'), text, id)
     if (!found || 'error' in found) throw new UserError(`${url.host} did not answer ${method}`)
     return { result: found.result, response }
   }
-  const init = await rpc(
-    'initialize',
-    {
-      protocolVersion: mcpProtocol,
-      capabilities: {},
-      clientInfo: { name: 'kurumi', version: '1' },
-    },
-    false,
-  )
+  const init = await rpc('initialize', {
+    protocolVersion: mcpProtocols[0],
+    capabilities: {},
+    clientInfo: { name: 'kurumi', version: '1' },
+  })
   const version = isObject(init.result) ? init.result['protocolVersion'] : undefined
-  if (version !== mcpProtocol)
+  if (!isMcpProtocol(version))
     throw new UserError(
-      `${url.host} does not speak the MCP version ${mcpProtocol} that Kurumi uses`,
+      `${url.host} chose the MCP version ${oneLine(String(version), 40)}; Kurumi speaks ${mcpProtocols.join(' and ')}`,
     )
+  protocol = version
   const sessionId = init.response.headers.get('mcp-session-id')
   if (sessionId !== null && /^[\x21-\x7e]{1,128}$/.test(sessionId)) session = sessionId
-  await post({ method: 'notifications/initialized' }, true)
+  await post({ method: 'notifications/initialized' })
   const pages = []
   const described = new Map<string, string>()
   let cursor: string | undefined
@@ -145,12 +155,15 @@ export const probeMcp = async (
     cursor = page.nextCursor
     if (cursor === undefined) break
   }
-  return new Map(
-    [...hashTools(pages)].map(([name, hash]) => [
-      name,
-      { hash, description: described.get(name) ?? '' },
-    ]),
-  )
+  return {
+    protocol: version,
+    tools: new Map(
+      [...hashTools(pages)].map(([name, hash]) => [
+        name,
+        { hash, description: described.get(name) ?? '' },
+      ]),
+    ),
+  }
 }
 
 const authorizeWith = (
@@ -167,10 +180,10 @@ const authorizeWith = (
 const showTools = (
   deps: CliDeps,
   url: McpRoute['url'],
-  tools: Awaited<ReturnType<typeof probeMcp>>,
+  { protocol, tools }: Probed,
   pinned: McpRoute['tools'] | undefined,
 ) => {
-  deps.out(`mcp server\t${mcpUrlOf(url)}\tprotocol ${mcpProtocol}`)
+  deps.out(`mcp server\t${mcpUrlOf(url)}\tprotocol ${protocol}`)
   for (const [name, { hash, description }] of [...tools].toSorted(([a], [b]) => (a < b ? -1 : 1))) {
     const status =
       hash === undefined
@@ -186,9 +199,9 @@ const showTools = (
     if (!tools.has(name)) deps.out(`tool ${name}\t-\tgone`)
 }
 
-const routeOf = (url: McpRoute['url'], tools: Awaited<ReturnType<typeof probeMcp>>): McpRoute => ({
+const routeOf = (url: McpRoute['url'], { protocol, tools }: Probed): McpRoute => ({
   url,
-  protocol: mcpProtocol,
+  protocol,
   tools: Object.fromEntries(
     [...tools].flatMap(([name, { hash }]) => (hash === undefined ? [] : [[name, hash]])),
   ),
@@ -224,8 +237,8 @@ export const addMcpRoute = async (
       ),
     ),
   )
-  const tools = await probeMcp(deps, url, authorizeWith(connection, url, credential))
-  showTools(deps, url, tools, connection.routes.mcp?.tools)
+  const probed = await probeMcp(deps, url, authorizeWith(connection, url, credential))
+  showTools(deps, url, probed, connection.routes.mcp?.tools)
   await confirmed(deps, yes, 'Pin these tool definitions?')
   await withStore(
     home,
@@ -235,7 +248,7 @@ export const addMcpRoute = async (
       const store = yield* ConnectionStore
       yield* exclusive(() =>
         Effect.runPromise(
-          setMcpRoute(name, routeOf(url, tools)).pipe(
+          setMcpRoute(name, routeOf(url, probed)).pipe(
             Effect.provideService(ConnectionStore, store),
             Effect.catchTag('NoSuchConnection', () =>
               Effect.fail(new UserError(`no connection named ${name}`)),
@@ -309,7 +322,7 @@ const discover = async (deps: CliDeps, url: McpRoute['url']) => {
       id: 1,
       method: 'initialize',
       params: {
-        protocolVersion: mcpProtocol,
+        protocolVersion: mcpProtocols[0],
         capabilities: {},
         clientInfo: { name: 'kurumi', version: '1' },
       },
@@ -475,8 +488,8 @@ export const connectMcp = async (
       o.resource ? mcpUrlOf(url) : undefined,
     )
     const authorize = bearer(tokens.accessToken)
-    const tools = await probeMcp(deps, url, authorize)
-    showTools(deps, url, tools, undefined)
+    const probed = await probeMcp(deps, url, authorize)
+    showTools(deps, url, probed, undefined)
     await run(
       addOAuthConnection(
         {
@@ -489,7 +502,7 @@ export const connectMcp = async (
               attach: { kind: 'header', header: 'authorization', format: 'Bearer {value}' },
             },
           ],
-          routes: { mcp: routeOf(url, tools) },
+          routes: { mcp: routeOf(url, probed) },
           client: clientName,
           scope: o.scope,
         },

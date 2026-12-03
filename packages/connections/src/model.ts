@@ -45,10 +45,12 @@ export type ConnectorRef =
 
 export const mcpRef: ConnectorRef = { name: 'mcp', origin: 'mcp' }
 
-/** 出す版は 1 つだけ。サーバーが別の版を選べば、使わない */
-export const mcpProtocol = '2025-11-25'
+/** Kurumi が扱う MCP の版。先頭を initialize で出し、サーバーが選んだ版がこの中にあれば、その版で続ける */
+export const mcpProtocols = ['2025-11-25', '2025-06-18'] as const
+export type McpProtocol = (typeof mcpProtocols)[number]
+export const isMcpProtocol = (v: unknown): v is McpProtocol => mcpProtocols.some((p) => p === v)
 
-/** 利用者が確かめた MCP サーバー。tools は、確かめたときの道具ごとの定義の sha256 */
+/** 利用者が確かめた MCP サーバー。protocol は確かめたときにサーバーが選んだ版、tools は道具ごとの定義の sha256 */
 export type McpRoute = {
   readonly url: HostPort & { readonly path: string }
   readonly protocol: string

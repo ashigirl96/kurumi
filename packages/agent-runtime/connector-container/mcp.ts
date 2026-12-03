@@ -8,7 +8,7 @@ import { type Engine, run } from './wire.ts'
 type Reply = Awaited<ReturnType<Parameters<Engine['invoke']>[2]['request']>>
 type Io = Parameters<Engine['invoke']>[2]
 
-const protocolVersion = '2025-11-25'
+const protocolVersions = ['2025-11-25', '2025-06-18']
 const isObject = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x)
 
@@ -63,12 +63,15 @@ const open = async (io: Io) => {
     )
   }
   const init = await rpc('initialize', {
-    protocolVersion,
+    protocolVersion: protocolVersions[0],
     capabilities: {},
     clientInfo: { name: 'kurumi', version: '1' },
   })
-  if (!isObject(init) || init['protocolVersion'] !== protocolVersion)
-    throw new Error(`the server does not speak the protocol version ${protocolVersion}`)
+  const chosen = isObject(init) ? init['protocolVersion'] : undefined
+  if (typeof chosen !== 'string' || !protocolVersions.includes(chosen))
+    throw new Error(
+      `the server chose the protocol version ${String(chosen).slice(0, 40)}, which Kurumi does not speak`,
+    )
   await post(io, { jsonrpc: '2.0', method: 'notifications/initialized' })
   const tools = async (): Promise<Record<string, unknown>[]> => {
     const all: Record<string, unknown>[] = []

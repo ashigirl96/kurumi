@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { mcpProtocol } from '@kurumi/connections/model'
+import { mcpProtocols } from '@kurumi/connections/model'
 
 import {
   type ConnectorConfig,
@@ -122,9 +122,11 @@ test('the image tag comes from every file of the build context but the ignored o
 })
 
 // コンテナの中は Host の package を読めないので、版を写しで持つ
-test('the MCP client in the image speaks the same protocol version as the Host', () => {
+test('the MCP client in the image speaks the same protocol versions as the Host', () => {
   const client = readFileSync(join(connectorContainerDir, 'mcp.ts'), 'utf8')
-  expect(client).toContain(`const protocolVersion = '${mcpProtocol}'`)
+  expect(client).toContain(
+    `const protocolVersions = [${mcpProtocols.map((v) => `'${v}'`).join(', ')}]`,
+  )
 })
 
 const linesOf = async (chunks: readonly string[], max: number) => {

@@ -199,9 +199,14 @@ const rows = () => {
 const toolRows = () =>
   rows().map((r) => [r['rpc_method'], r['tool'], r['decision'], r['outcome'], r['tool_changed']])
 
-const ready = async (steps: object[][], assign: string[] = [], over: object = {}) => {
+const ready = async (
+  steps: object[][],
+  assign: string[] = [],
+  over: object = {},
+  serverOver: object = {},
+) => {
   await setup()
-  const upstream = server()
+  const upstream = server(serverOver)
   await connection(upstream)
   await h.run(['assignment', 'add', 'dev', 'box', '--agent', 'kurumi', ...assign])
   const host = serveHost({
@@ -235,6 +240,31 @@ describe('connection route add --mcp', () => {
     expect(changed.out).toMatch(/tool read_channel\t[0-9a-f]{12}\tchanged/)
     expect(changed.out).toMatch(/tool delete_all\t[0-9a-f]{12}\tnew/)
     expect(changed.out).toMatch(/tool post_message\t-\tgone/)
+  })
+
+  test('a server that answers with the earlier version Kurumi supports is used with that version', async () => {
+    served = [tool('read_channel')]
+    const upstream = server({ version: '2025-06-18' })
+    const added = await connection(upstream)
+    expect(added.out).toContain(`mcp server\t${mcpUrl}\tprotocol 2025-06-18`)
+    expect(added.out).toMatch(/tool read_channel\t[0-9a-f]{12}\tnew/)
+    expect(upstream.requests.slice(1).map((r) => r.headers['mcp-protocol-version'])).toEqual([
+      '2025-06-18',
+      '2025-06-18',
+    ])
+  })
+
+  test('a server that answers with a version Kurumi does not support is refused', async () => {
+    served = [tool('read_channel')]
+    const upstream = server({ version: '2024-11-05' })
+    await h.run(
+      ['connection', 'add', 'box', '--destination', mcpHost, '--header', 'authorization'],
+      [secret],
+    )
+    const refused = await addRoute(upstream)
+    expect(refused.code).not.toBe(0)
+    expect(refused.err).toContain('2024-11-05')
+    expect(upstream.requests).toHaveLength(1)
   })
 
   test('refuses a destination the connection has not verified, and a URL that is not plain https', async () => {
@@ -386,6 +416,25 @@ describe.skipIf(!lockSupported)('an Agent uses the tools of an MCP server', () =
     )
     expect(told).toHaveLength(1)
     expect(told[0]?.channel).toBe('D1')
+  })
+
+  test('a tool of a server that chose the earlier version is called with that version', async () => {
+    served = [tool('read_channel')]
+    const { upstream } = await ready(
+      each(callTool('read_channel')),
+      ['--allow'],
+      {},
+      {
+        version: '2025-06-18',
+      },
+    )
+    await turns()
+    expect(answers()[0]?.body).toMatchObject({
+      ok: true,
+      value: { structuredContent: { name: 'read_channel', args: { text: 'hi' } } },
+    })
+    const called = upstream.requests.filter((r) => JSON.parse(r.body).method === 'tools/call')
+    expect(called.map((r) => r.headers['mcp-protocol-version'])).toEqual(['2025-06-18'])
   })
 
   test('a Connection without a Connector or MCP route says what to run', async () => {
