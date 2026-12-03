@@ -138,7 +138,7 @@ export const serve = (options: ServeOptions) =>
           apiBase,
           userId: options.slackUser,
           agent: app.agent,
-          // 待たずに出すのは、押下の処理の中で流し直した受信が、同じ処理の完了を待たないため。
+          // 押下の処理は 1 本ずつ流す枠を持ったまま流し直すので、ここで依頼を出し終えるのを待つと止まる。
           receive: (input) =>
             runtime
               .receive(input)
