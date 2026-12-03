@@ -501,7 +501,7 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
         const text =
           resultText(p, r) +
           (r.answer === 'approved' && s.ruled
-            ? ` 今後も許す Rule を足しました: ${plain(ruleText(s.ruled), 200)}`
+            ? ` 今後も許す Rule を足しました: ${plain(ruleText({ ...s.ruled, path: maskedPath(s.ruled.path) }), 200)}（全体は \`kurumi rule list\` で見られます）`
             : '')
         yield* call(s.token, 'chat.update', {
           channel: s.dm.channel,

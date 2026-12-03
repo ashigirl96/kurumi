@@ -548,7 +548,10 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
     submit('1')
     await until('replied', () => replies().length === 1)
     expect(upstream.requests).toHaveLength(1)
-    expect(h.slack.updates.at(-1)?.text).toContain('今後も許す Rule を足しました')
+    const confirmed = h.slack.updates.at(-1)?.text ?? ''
+    expect(confirmed).toContain('今後も許す Rule を足しました: POST api.example.test /…/…/…/…/…')
+    expect(confirmed).not.toContain('/repos/o/r')
+    expect(confirmed).toContain('kurumi rule list')
     const listed = (await h.run(['rule', 'list', 'dev'])).out
     expect(listed).toContain('allow')
     expect(listed).toContain('/repos/o/r/issues/*')
