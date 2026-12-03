@@ -525,7 +525,7 @@ describe('利用許可の読み直しと受信が重なったとき', () => {
     )
   })
 
-  test('上げた許可で読んだ受信を、下げられた後に押し込んでも、そのターンは止まり、許されない人の受信は答えられない', async () => {
+  test('上げた許可で読んだ受信は、押し込む前に下げられたら、動いているターンに押し込まず、そのターンも止めない', async () => {
     const h = harness(() => parked())
     const pause = pauseStatement((sql) => sql.startsWith('insert into "inbound_messages"'))
     await run(
@@ -545,12 +545,18 @@ describe('利用許可の読み直しと受信が重なったとき', () => {
         yield* accessChecked
         pause.resume()
         expect(yield* Fiber.join(late)).toBe('stored')
-        yield* eventually(
-          'stopped',
-          Effect.map(allTurns, (rows) => rows.map((t) => t.state).join() === 'interrupted'),
-        )
+        const rows = (yield* allInbound).filter((m) => m.body !== probeBody)
+        expect(rows.map((m) => [m.body, m.turnId !== null])).toEqual([
+          ['<@UBOT> 作業', true],
+          ['<@UBOT> ほかの人の依頼', false],
+        ])
+        yield* accessChecked
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+        expect(h.sandbox.spawns).toHaveLength(1)
         expect(yield* outcomesOf).toEqual([
-          ['<@UBOT> 作業', 'interrupted'],
+          ['<@UBOT> 作業', 'answered'],
           ['<@UBOT> ほかの人の依頼', 'interrupted'],
         ])
       }),
