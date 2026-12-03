@@ -35,9 +35,10 @@ export type SocketModeOptions = {
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
   readonly stop: (request: IndicatorStop) => Effect.Effect<StopOutcome, unknown>
-  /** ボタンの押下。無ければ、操作を受け取っても何もしない */
+  /** ボタンの押下。無ければ、操作を受け取っても何もしない。`redeliver` は、残していた受信を、`receive` と同じ道（加わる前の発言の読み込みを含む）にもう一度流す */
   readonly interact?: (
     interaction: Interaction | Submission,
+    redeliver: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>,
   ) => Effect.Effect<InteractReply, unknown>
   readonly log: (entry: SlackLog) => void
   readonly reconnectDelay?: Duration.Input
@@ -274,6 +275,14 @@ export const connectSocketMode = (
       }))
     })
 
+  // 加わるかは runtime が決めるので、読み込みは、呼ばれたときにだけ走る形で渡す。
+  const receiveWithEarlier = (input: InboundInput, userId: string) =>
+    options.receive(
+      input.threadRoot !== undefined && input.mentioned && input.conversationKind === 'channel'
+        ? { ...input, earlierInThread: earlierIn(input, userId) }
+        : input,
+    )
+
   // 失敗しても ack するのは、スレッドではどのターンも根を付け先にするので、受け取り直した停止が同じスレッドの後のターンを止めかねないため。
   const handleStop = (stop: IndicatorStop) =>
     Effect.gen(function* () {
@@ -309,12 +318,7 @@ export const connectSocketMode = (
         return
       }
       const named = yield* withNames(handled.input)
-      // 加わるかは runtime が決めるので、読み込みは、呼ばれたときにだけ走る形で渡す。
-      const input =
-        named.threadRoot !== undefined && named.mentioned && named.conversationKind === 'channel'
-          ? { ...named, earlierInThread: earlierIn(named, known.userId) }
-          : named
-      const outcome = yield* options.receive(input).pipe(Effect.exit)
+      const outcome = yield* receiveWithEarlier(named, known.userId).pipe(Effect.exit)
       if (outcome._tag === 'Failure') {
         options.log({ event: 'receive-failed', detail: String(outcome.cause) })
         return
@@ -338,7 +342,9 @@ export const connectSocketMode = (
       }
       const submitted = 'kind' in interaction
       if (!submitted) ack()
-      const outcome = yield* options.interact(interaction).pipe(Effect.exit)
+      const redeliver = (input: InboundInput) =>
+        Effect.flatMap(options.userId, (userId) => receiveWithEarlier(input, userId))
+      const outcome = yield* options.interact(interaction, redeliver).pipe(Effect.exit)
       if (outcome._tag === 'Failure')
         options.log({ event: 'interact-failed', detail: String(outcome.cause) })
       if (submitted)

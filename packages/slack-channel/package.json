@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./access-request": "./src/access-request.ts",
     "./approval": "./src/approval.ts",
     "./deliver": "./src/deliver.ts",
     "./indicator": "./src/indicator.ts",
