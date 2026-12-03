@@ -1,6 +1,17 @@
+import { FFIType, dlopen } from 'bun:ffi'
 import { Database } from 'bun:sqlite'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import {
+  closeSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import { connectionsDbPath, dbPath } from './paths.ts'
 
@@ -41,20 +52,46 @@ export const createBackup = (
   return dir
 }
 
-/** backup が保管を持たないなら、その後に作られた保管を消す。鍵は触らない */
-export const restoreStore = (home: string, backup: string) => {
-  const target = connectionsDbPath(home)
-  for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
-  if (existsSync(connectionsDbPath(backup))) copyFileSync(connectionsDbPath(backup), target)
-  else rmSync(target, { force: true })
+// macOS の fsync はドライブのキャッシュまでしか送らない。Bun の fsyncSync も fsync なので、F_FULLFSYNC を直に呼ぶ。
+const F_FULLFSYNC = 51
+const libSystem =
+  process.platform === 'darwin'
+    ? dlopen('/usr/lib/libSystem.B.dylib', {
+        fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      }).symbols
+    : undefined
+
+// F_FULLFSYNC を受けない置き場所（ネットワークのボリュームなど）では、SQLite と同じく fsync に落とす。
+const durableSync = (fd: number) => {
+  if (libSystem?.fcntl(fd, F_FULLFSYNC) !== 0) fsyncSync(fd)
 }
 
-export const restoreDatabase = (home: string, backup: string) => {
-  const target = dbPath(home)
-  for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
-  if (existsSync(dbPath(backup))) copyFileSync(dbPath(backup), target)
-  else rmSync(target, { force: true })
+const syncPath = (path: string) => {
+  const fd = openSync(path, constants.O_RDONLY)
+  try {
+    durableSync(fd)
+  } finally {
+    closeSync(fd)
+  }
 }
+
+const restoreFile = (target: string, source: string) => {
+  for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
+  // 消した -wal が電源断で戻ると、次に開いたときに戻した本体へ古いページを重ねるので、写す前に消去を確定する。
+  syncPath(dirname(target))
+  if (existsSync(source)) {
+    copyFileSync(source, target)
+    syncPath(target)
+  } else rmSync(target, { force: true })
+  syncPath(dirname(target))
+}
+
+/** backup が保管を持たないなら、その後に作られた保管を消す。鍵は触らない */
+export const restoreStore = (home: string, backup: string) =>
+  restoreFile(connectionsDbPath(home), connectionsDbPath(backup))
+
+export const restoreDatabase = (home: string, backup: string) =>
+  restoreFile(dbPath(home), dbPath(backup))
 
 const targetOf = (name: string) => /-to-([0-9a-f]{40})(-\d+)?$/.exec(name)?.[1]
 
