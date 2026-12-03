@@ -12,7 +12,7 @@
 
 ## How to get to it (user POV)
 
-- Kurumi を動かすマシンで `kurumi conversation stop|reset <instance> --conversation <room> [--thread <ts>]` と `kurumi agent stop <instance>` を流す。
+- Kurumi を動かすマシンで `kurumi conversation stop|reset --conversation <room> [--thread <ts>]` と `kurumi agent stop` を流す。
 - Slack で、ターンの間に発言に出る作業中の表示の止めるボタンを押す。
 
 ## Driving it with verify-kurumi
@@ -20,12 +20,12 @@
 Preconditions:
 
 - `up.sh` 直後の run で、`dm-turn` の「返事を受ける」を 1 度通し、`D1` に `pong` と答えた Session がある。
-- `DB="$RUN/home/instances/dev/kurumi.db"` を定義し、`SKILL.md` の `kcli` を使う。
+- `DB="$RUN/home/kurumi.db"` を定義し、`SKILL.md` の `kcli` を使う。
 
-- **新しい会話。** `OLD=$(sqlite3 "$DB" "select s.id from sessions s join conversations c on c.id=s.conversation_id where c.room='D1' and c.thread_root='' and s.status='active'")` で控え、`kcli conversation reset dev --conversation D1`（出力は `requested to reset conversation D1`）。2 秒待つと `$OLD` の `status` が `ended` になり、`D1` の `active` が別の id で 1 行ある。`control_requests` の `reset` の行に `handled_at` が付く。
+- **新しい会話。** `OLD=$(sqlite3 "$DB" "select s.id from sessions s join conversations c on c.id=s.conversation_id where c.room='D1' and c.thread_root='' and s.status='active'")` で控え、`kcli conversation reset --conversation D1`（出力は `requested to reset conversation D1`）。2 秒待つと `$OLD` の `status` が `ended` になり、`D1` の `active` が別の id で 1 行ある。`control_requests` の `reset` の行に `handled_at` が付く。
 - **忘れている。** `N=...` で数を控え、`dm "What single word did you reply with earlier in this conversation? If there is no earlier reply, reply with exactly: unknown"`、`wait . --since $N` が `unknown`。
-- **止める。** `T=$(sqlite3 "$DB" "select coalesce(max(id),0) from turns")`、`bun $S "$RUN" dm "Run this exact Bash command and then reply with exactly: finished-counting. Command: for i in \$(seq 1 60); do echo \$i; sleep 1; done"`。`sqlite3 "$DB" "select 1 from tool_calls where turn_id>$T"` が行を返すまで待ち、`kcli conversation stop dev --conversation D1`。`posts` に `作業を中断しました。` が届き、`select id,state,end_reason from turns where id>$T and maintenance is null` が `interrupted|stopped`、`outbound_messages` に `notice|delivered|作業を中断しました。`。70 秒待っても `finished-counting` は来ない。
-- **Agent を止める。** 上の「止める」の送信の後、`kcli conversation stop` の代わりに `kcli agent stop dev` を流し、同じ結果になる。`control_requests` の行は `conversation_id` が空である。
+- **止める。** `T=$(sqlite3 "$DB" "select coalesce(max(id),0) from turns")`、`bun $S "$RUN" dm "Run this exact Bash command and then reply with exactly: finished-counting. Command: for i in \$(seq 1 60); do echo \$i; sleep 1; done"`。`sqlite3 "$DB" "select 1 from tool_calls where turn_id>$T"` が行を返すまで待ち、`kcli conversation stop --conversation D1`。`posts` に `作業を中断しました。` が届き、`select id,state,end_reason from turns where id>$T and maintenance is null` が `interrupted|stopped`、`outbound_messages` に `notice|delivered|作業を中断しました。`。70 秒待っても `finished-counting` は来ない。
+- **Agent を止める。** 上の「止める」の送信の後、`kcli conversation stop` の代わりに `kcli agent stop` を流し、同じ結果になる。`control_requests` の行は `conversation_id` が空である。
 - **表示から止める。** 上の「止める」と同じ長いターンを始め、`tool_calls` の行を待ち、`A=$(sqlite3 "$DB" "select indicator_anchor from turns where id>$T and maintenance is null order by id desc limit 1")`。`bun $S "$RUN" statuses | tail -1` が `"thread_ts":"$A","status":"processing"`。
   - `bun $S "$RUN" stop D1 "$A" --user U2`。2 秒後も `turns` は `running` のままで、`host.log` に `"detail":"stop not-allowed"` が出る。
   - `bun $S "$RUN" stop D1 "$A"`。`作業を中断しました。` が届き、`turns` が `interrupted|stopped`、`control_requests` に `stop` の行（`conversation_id` は D1 の会話）、`statuses` の最後が `"status":"active"`。

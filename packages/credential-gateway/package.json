@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "@kurumi/connections": "workspace:*",
-    "@kurumi/instance": "workspace:*",
+    "@kurumi/settings": "workspace:*",
     "effect": "catalog:"
   }
 }

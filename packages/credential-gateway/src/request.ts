@@ -9,7 +9,7 @@ import type {
   HostPort,
 } from '@kurumi/connections/model'
 import type { ConnectionUnavailable } from '@kurumi/connections/store'
-import type { Decision, RequestShape, Judgment } from '@kurumi/instance/judge'
+import type { Decision, RequestShape, Judgment } from '@kurumi/settings/judge'
 import type { Scope } from 'effect'
 import { Data, type Effect } from 'effect'
 

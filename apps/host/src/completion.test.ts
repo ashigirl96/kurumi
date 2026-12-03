@@ -8,7 +8,6 @@ import { type Sources, complete, zshScript } from './completion.ts'
 import { detectOrigin } from './home.ts'
 
 const sources: Sources = {
-  instances: ['dev', 'prod'],
   connections: ['github', 'internal-api'],
 }
 const at = (line: string) => complete(line.split(' '), sources)
@@ -16,10 +15,10 @@ const at = (line: string) => complete(line.split(' '), sources)
 describe('complete', () => {
   test('groups, then sub-words', () => {
     expect(at('')).toEqual(
-      expect.arrayContaining(['connection', 'instance', 'agent', 'slack', 'completion', 'migrate']),
+      expect.arrayContaining(['connection', 'show', 'agent', 'slack', 'completion', 'migrate']),
     )
-    expect(at('in')).toEqual(['instance'])
-    expect(at('instance ')).toEqual(['create', 'list', 'show', 'remove', 'set'])
+    expect(at('sh')).toEqual(['show'])
+    expect(at('agent ')).toEqual(['set', 'stop'])
     expect(at('slack c')).toEqual(['create-app'])
   })
 
@@ -40,28 +39,20 @@ describe('complete', () => {
     expect(at('connection add x --from s')).toEqual(['slack-app'])
   })
 
-  test('instance names at instance positions', () => {
-    expect(at('instance show ')).toEqual(['dev', 'prod'])
-    expect(at('instance show p')).toEqual(['prod'])
-    expect(at('instance create x --from ')).toEqual(['dev', 'prod'])
-    expect(at('agent set ')).toEqual(['dev', 'prod'])
-  })
-
   test('connection names at connection positions', () => {
-    expect(at('agent set dev --slack-app ')).toEqual(['github', 'internal-api'])
+    expect(at('agent set --slack-app ')).toEqual(['github', 'internal-api'])
     expect(at('connection remove ')).toEqual(['github', 'internal-api'])
     expect(at('connection replace i')).toEqual(['internal-api'])
   })
 
   test('nothing where a new name or free text goes', () => {
-    expect(at('instance create ')).toEqual([])
     expect(at('connection add ')).toEqual([])
-    expect(at('agent set dev --model ')).toEqual([])
+    expect(at('agent set --model ')).toEqual([])
     expect(at('connection add x --destination ')).toEqual([])
   })
 
   test('nothing once the positional is filled', () => {
-    expect(at('instance show dev ')).toEqual([])
+    expect(at('connection remove github ')).toEqual([])
   })
 })
 
@@ -82,9 +73,9 @@ describe('real entry', () => {
     return { code, lines: stdout.split('\n').filter(Boolean) }
   }
 
-  test('prints instance and connection names without taking a lock', async () => {
+  test('prints connection names without taking a lock', async () => {
     const over = { origin: detectOrigin(root), homeOverride: h.home }
-    await h.run(['instance', 'create', 'dev'], [], over)
+    await h.run(['migrate'], [], over)
     await h.run(
       ['connection', 'add', 'claude', '--from', 'anthropic', '--yes'],
       [tokens.model],
@@ -95,20 +86,19 @@ describe('real entry', () => {
       [tokens.app, tokens.bot],
       over,
     )
-    rmSync(join(h.home, 'update.lock'), { force: true })
-    expect(await run('instance', 'show', '')).toEqual({ code: 0, lines: ['dev'] })
-    expect((await run('agent', 'set', 'dev', '--slack-app', '')).lines.toSorted()).toEqual([
+    for (const lock of ['update.lock', 'host.lock']) rmSync(join(h.home, lock), { force: true })
+    expect((await run('agent', 'set', '--slack-app', '')).lines.toSorted()).toEqual([
       'app',
       'claude',
     ])
     expect((await run('connection', 'remove', '')).lines.toSorted()).toEqual(['app', 'claude'])
     expect(existsSync(join(h.home, 'update.lock'))).toBe(false)
-    expect(existsSync(join(h.home, 'instances/dev/host.lock'))).toBe(false)
+    expect(existsSync(join(h.home, 'host.lock'))).toBe(false)
   })
 
   test('still completes commands when there is no home', async () => {
-    expect(await run('instance', 's')).toEqual({ code: 0, lines: ['show', 'set'] })
-    expect(await run('instance', 'show', '')).toEqual({ code: 0, lines: [] })
+    expect((await run('s')).lines.toSorted()).toEqual(['set', 'show', 'slack', 'style'])
+    expect(await run('connection', 'remove', '')).toEqual({ code: 0, lines: [] })
   })
 })
 
@@ -124,13 +114,13 @@ compadd() { shift; print -r -- "$*" }
 compdef() { :; }
 source ${script}
 words=(kurumi connection add x --from s); CURRENT=6; _kurumi
-words=(kurumi instance show ''); CURRENT=4; _kurumi
-words=(kurumi in); CURRENT=2; _kurumi
+words=(kurumi connection remove ''); CURRENT=4; _kurumi
+words=(kurumi mig); CURRENT=2; _kurumi
 `
     const child = Bun.spawn(['zsh', '-f', '-c', driver], {
       env: { ...process.env, KURUMI_HOME: join(dir, 'none'), KURUMI_USER_HOME: dir },
       stdout: 'pipe',
     })
-    expect(await new Response(child.stdout).text()).toBe('slack-app\ninstance\n')
+    expect(await new Response(child.stdout).text()).toBe('slack-app\nmigrate\n')
   })
 })

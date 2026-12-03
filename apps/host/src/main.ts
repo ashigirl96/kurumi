@@ -1,5 +1,3 @@
-import { parseArgs } from 'node:util'
-
 import { dockerConnectorSandbox } from '@kurumi/agent-runtime/connector-sandbox'
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
 import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
@@ -12,12 +10,6 @@ import { detectEntry, homePathOf } from './home.ts'
 import { runHost } from './host.ts'
 import { preflight } from './preflight.ts'
 
-const { instance } = parseArgs({ options: { instance: { type: 'string' } } }).values
-if (instance === undefined) {
-  console.error('usage: bun apps/host/src/main.ts --instance <name>')
-  process.exit(2)
-}
-
 const { origin, places, homeOverride } = detectEntry()
 const homePath = homePathOf(origin, places, homeOverride)
 const relayPort = 3128
@@ -28,10 +20,9 @@ const logLine = (entry: object) =>
 
 const program = runHost({
   entry: { origin, places, homePath },
-  instance,
   sandbox: ({ gatewayPort, ca, image, home, connectorImage }) =>
     Effect.gen(function* () {
-      const names = dockerNames(home.id, instance)
+      const names = dockerNames(home.id)
       yield* preflight(image, connectorImage)
       const user = `${process.getuid!()}:${process.getgid!()}`
       const startThisRelay = startRelay({
@@ -52,7 +43,6 @@ const program = runHost({
           relay: { name: names.relay, port: relayPort, start: startThisRelay },
           caBundlePath: ca.bundlePath,
           user,
-          // 起動時の掃除は名札の付いたものを全部消すので、Instance ごとに名札を分ける。
           label: names.agentLabel,
         }),
         // 名札は Agent Sandbox と同じなので、今の掃除が Connector Sandbox も拾う。

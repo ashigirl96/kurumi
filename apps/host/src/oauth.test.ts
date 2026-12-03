@@ -370,17 +370,16 @@ describe('refreshing', () => {
 
 describe('reconnect and the confirmed endpoints', () => {
   test('reconnect keeps the name, the Assignment and the Rules, and requests pass again', async () => {
-    expect((await h.run(['instance', 'create', 'dev'])).code).toBe(0)
+    expect((await h.run(['migrate'])).code).toBe(0)
     await registerClient()
     await connect('mail')
     const id = await idOf('mail')
-    expect((await h.run(['assignment', 'add', 'dev', 'mail', '--cli'])).code).toBe(0)
+    expect((await h.run(['assignment', 'add', 'mail', '--cli'])).code).toBe(0)
     expect(
       (
         await h.run([
           'rule',
           'add',
-          'dev',
           'mail',
           '--decision',
           'allow',
@@ -391,10 +390,7 @@ describe('reconnect and the confirmed endpoints', () => {
         ])
       ).code,
     ).toBe(0)
-    const before = [
-      (await h.run(['assignment', 'list', 'dev'])).out,
-      (await h.run(['rule', 'list', 'dev'])).out,
-    ]
+    const before = [(await h.run(['assignment', 'list'])).out, (await h.run(['rule', 'list'])).out]
 
     provider.revokeAll()
     expire('mail')
@@ -406,8 +402,8 @@ describe('reconnect and the confirmed endpoints', () => {
     expect(provider.authorizations.at(-1)?.get('scope')).toBe('read')
     expect(await credentialOf(id)).toEqual({ value: 'at-2' })
     expect([
-      (await h.run(['assignment', 'list', 'dev'])).out,
-      (await h.run(['rule', 'list', 'dev'])).out,
+      (await h.run(['assignment', 'list'])).out,
+      (await h.run(['rule', 'list'])).out,
     ]).toEqual(before)
     const { call } = await gateway(id)
     expect(await call()).toContain('"authorization":"Bearer at-2"')

@@ -73,18 +73,18 @@ fi
 # Host は保管から読むので、生の値を Host に引き継がない。
 unset CLAUDE_REAL_TOKEN GITHUB_REAL_PAT SLACK_REAL_APP_TOKEN SLACK_REAL_BOT_TOKEN
 
-cli instance create dev
-cli agent set dev --model "$model" \
+cli migrate
+cli agent set --model "$model" \
   --git-name Kurumi --git-email 29683674+ashigirl96@users.noreply.github.com \
   --slack-app verify-slack
-cli assignment add dev verify-model --cli --allow
-if [ "$github" = real ]; then cli assignment add dev verify-github --cli --allow; fi
-cli instance set dev --slack-user "$slack_user"
+cli assignment add verify-model --cli --allow
+if [ "$github" = real ]; then cli assignment add verify-github --cli --allow; fi
+cli set --slack-user "$slack_user"
 
 (
   cd "$repo"
   KURUMI_HOME="$run/home" KURUMI_USER_HOME="$run/user" \
-    nohup bun --no-env-file apps/host/src/main.ts --instance dev >"$run/evidence/host.log" 2>&1 &
+    nohup bun --no-env-file apps/host/src/main.ts >"$run/evidence/host.log" 2>&1 &
   echo $! >"$run/host.pid"
 )
 

@@ -3,7 +3,7 @@ import { Effect } from 'effect'
 
 import { type RequestShape, type RuleRow, decide, validateRule } from './judge.ts'
 import { assignments, rules } from './schema.ts'
-import { type I, InstanceDb } from './store.ts'
+import { type I, SettingsDb } from './store.ts'
 
 /** 承認から確定できる Rule の中身。agent と Connection は承認が決める */
 export type Candidate = { readonly host: string; readonly method: string; readonly path: string }
@@ -70,7 +70,7 @@ export const proposeRules = (
   shape: RequestShape,
 ): I<Proposal> =>
   Effect.gen(function* () {
-    const db = yield* InstanceDb
+    const db = yield* SettingsDb
     const [row] = yield* db
       .select({ decision: assignments.defaultDecision })
       .from(assignments)

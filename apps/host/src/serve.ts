@@ -25,7 +25,6 @@ const memoryNightHour = 3
 
 export type ServeOptions = {
   readonly home: string
-  readonly instance: string
   readonly settings: HostSettings
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
@@ -45,11 +44,11 @@ const botUserIdOf = (apiBase: string, agent: string, botToken: Token) =>
     ),
   )
 
-const accessGuidance = (instance: string, input: InboundInput) =>
+const accessGuidance = (input: InboundInput) =>
   [
     `この会話では、まだ ${input.agent} を使えません。Kurumi を動かしているマシンで、次のどちらかを流してください。`,
-    `利用者のみ: \`kurumi access set ${instance} --agent ${input.agent} --conversation ${input.room} --access user\``,
-    `全員: \`kurumi access set ${instance} --agent ${input.agent} --conversation ${input.room} --access everyone\`（その Agent の記憶、作業場所、資格情報をこの会話のメンバーに見せてよい場合だけ）`,
+    `利用者のみ: \`kurumi access set --agent ${input.agent} --conversation ${input.room} --access user\``,
+    `全員: \`kurumi access set --agent ${input.agent} --conversation ${input.room} --access everyone\`（その Agent の記憶、作業場所、資格情報をこの会話のメンバーに見せてよい場合だけ）`,
   ].join('\n')
 
 export const serve = (options: ServeOptions) =>
@@ -91,7 +90,7 @@ export const serve = (options: ServeOptions) =>
         settings.agents.map((agent) => [
           agent.name,
           {
-            dir: agentDir(options.home, options.instance, agent.name),
+            dir: agentDir(options.home, agent.name),
             model: agent.model,
             git: agent.git,
           },
@@ -126,7 +125,7 @@ export const serve = (options: ServeOptions) =>
               channel: input.room,
               ...(input.threadRoot !== undefined && { thread_ts: input.threadRoot }),
               user: input.sender,
-              text: accessGuidance(options.instance, input),
+              text: accessGuidance(input),
             }),
           ).pipe(
             Effect.catch((error) =>

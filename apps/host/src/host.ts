@@ -14,8 +14,8 @@ import { makeApprovals } from '@kurumi/credential-gateway/approvals'
 import { type CaFiles, ensureCa } from '@kurumi/credential-gateway/ca'
 import { type UpstreamOverrides, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { preview } from '@kurumi/credential-gateway/pipeline'
-import { listAssignments } from '@kurumi/instance/assignment'
-import { InstanceDb } from '@kurumi/instance/store'
+import { listAssignments } from '@kurumi/settings/assignment'
+import { SettingsDb } from '@kurumi/settings/store'
 import { makeSlackApprovals } from '@kurumi/slack-channel/approval'
 import { type Token, callSlack } from '@kurumi/slack-channel/deliver'
 import { Duration, Effect, Layer, type Scope } from 'effect'
@@ -28,7 +28,7 @@ import { makeEntrance } from './entrance.ts'
 import { type StartupFailure, failure } from './exit-codes.ts'
 import { gatewayPorts } from './gateway-ports.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
-import { caDir, instanceDbPath } from './paths.ts'
+import { caDir, dbPath } from './paths.ts'
 import { serve } from './serve.ts'
 import { checkAgentConnections, lockSlackApps, startupHead } from './startup.ts'
 
@@ -36,7 +36,6 @@ const mountOf = (mount: string | undefined) => (mount === undefined ? {} : { mou
 
 export type HostOptions = {
   readonly entry: { readonly origin: Origin; readonly places: Places; readonly homePath: string }
-  readonly instance: string
   /** `main.ts` は本物の Docker と中継を、試験の fixture は偽の Agent Sandbox を渡す */
   readonly sandbox: (wire: {
     readonly gatewayPort: number
@@ -62,26 +61,25 @@ export type HostOptions = {
   readonly log: (entry: object) => void
 }
 
-/** Instance の DB の確かめ（`startupHead`）の後で、DB と保管を 1 回だけ開き、その下で Credential Gateway と `serve` を起こす */
 export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailure, Scope.Scope> =>
   Effect.gen(function* () {
-    const { entry, instance, log } = options
-    const { settings, home, image, connectorImage } = yield* startupHead({ ...entry, instance })
-    const ca = yield* ensureCa(caDir(home.path, instance)).pipe(
+    const { entry, log } = options
+    const { settings, home, image, connectorImage } = yield* startupHead(entry)
+    const ca = yield* ensureCa(caDir(home.path)).pipe(
       Effect.mapError((e) => failure('ca', e.cause)),
     )
-    const databases = yield* Layer.build(
-      dbLayer(instanceDbPath(home.path, instance), 'check'),
-    ).pipe(Effect.mapError((e) => failure('config', e)))
+    const databases = yield* Layer.build(dbLayer(dbPath(home.path), 'check')).pipe(
+      Effect.mapError((e) => failure('config', e)),
+    )
     const store = yield* Layer.build(storeLayer(home, entry.places, 'open')).pipe(
       Effect.mapError((e) => failure('credential', e)),
     )
     return yield* Effect.gen(function* () {
-      yield* checkAgentConnections(instance, settings)
+      yield* checkAgentConnections(settings)
       yield* lockSlackApps(entry.places, settings)
       const basePorts = yield* gatewayPorts
       const runtimeDb = yield* AgentRuntimeDb
-      const instanceDb = yield* InstanceDb
+      const settingsDb = yield* SettingsDb
       const connectionStore = yield* ConnectionStore
       // 承認の依頼は、その Agent の Slack の app から利用者の DM に出す。値は使うたびに保管から読む
       const botToken = (agent: string): Token | undefined => {
@@ -107,7 +105,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         origin: (turnId) =>
           turnOrigin(TurnId(turnId)).pipe(Effect.provideService(AgentRuntimeDb, runtimeDb)),
         answer: (id, answer, by) => approvals.answer(id, answer, by),
-        rules: makeApprovalRules({ instanceDb, connectionStore }),
+        rules: makeApprovalRules({ settingsDb, connectionStore }),
         log: (e) => log({ ...e }),
       })
       const approvals = makeApprovals({
@@ -156,11 +154,11 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         },
         options.connectorLimits,
       )
-      const asStores = <A, E>(e: Effect.Effect<A, E, ConnectionStore | InstanceDb>) =>
+      const asStores = <A, E>(e: Effect.Effect<A, E, ConnectionStore | SettingsDb>) =>
         Effect.runPromise(
           e.pipe(
             Effect.provideService(ConnectionStore, connectionStore),
-            Effect.provideService(InstanceDb, instanceDb),
+            Effect.provideService(SettingsDb, settingsDb),
           ),
         )
       const assigned = (agent: string, name: string) =>
@@ -211,7 +209,6 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       const sandbox = wired.sandbox
       yield* serve({
         home: home.path,
-        instance,
         settings,
         sandbox,
         credentialGateway: gateway,

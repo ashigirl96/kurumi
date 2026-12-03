@@ -15,9 +15,10 @@ import { basename, join, resolve } from 'node:path'
 
 import { fakeSlack } from '@kurumi/slack-channel/testing'
 
+import { hostLabel } from '../launch-agent.ts'
+
 const repo = resolve(import.meta.dir, '../../../..')
 const tag = `kcheck-${randomBytes(3).toString('hex')}`
-const instance = tag
 const uid = process.getuid!()
 const gitIdentity = ['-c', 'user.name=Kurumi', '-c', 'user.email=kurumi-check@example.invalid']
 const modelTokenRef = 'op://Kurumi/dev-claude-code/token'
@@ -45,9 +46,9 @@ const homeOf = (root: string) => join(root, '.kurumi')
 const wrapperOf = (root: string) => join(root, '.local/bin/kurumi')
 const currentOf = (root: string) => join(root, '.local/share/kurumi/current')
 const releasesOf = (root: string) => join(root, '.local/share/kurumi/releases')
-const hostLogOf = (root: string, name: string) =>
-  join(homeOf(root), 'instances', name, 'logs/host.log')
-const labelOf = (name: string) => `dev.kurumi.host.${name}`
+const hostLogOf = (root: string) => join(homeOf(root), 'logs/host.log')
+const homeIdOf = (root: string) => String(readJson(join(homeOf(root), 'home.json')).id)
+const labelOf = (root: string) => hostLabel(homeIdOf(root))
 
 type Result = { code: number; stdout: string; stderr: string; ms: number }
 
@@ -104,12 +105,12 @@ const git = (cwd: string, ...args: string[]) => run(['git', ...gitIdentity, ...a
 
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const current = (root: string) => basename(readlinkSync(currentOf(root)))
-const loadedPid = async (name: string) => {
-  const r = await run(['launchctl', 'print', `gui/${uid}/${labelOf(name)}`], { expect: 'any' })
+const loadedPid = async (root: string) => {
+  const r = await run(['launchctl', 'print', `gui/${uid}/${labelOf(root)}`], { expect: 'any' })
   return r.code === 0 ? (/\bpid = (\d+)/.exec(r.stdout)?.[1] ?? 'loaded-no-pid') : undefined
 }
-const connectedCount = (root: string, name: string) =>
-  (readFileSync(hostLogOf(root, name), 'utf8').match(/"event":"connected"/g) ?? []).length
+const connectedCount = (root: string) =>
+  (readFileSync(hostLogOf(root), 'utf8').match(/"event":"connected"/g) ?? []).length
 
 const migrationRows = (dbPath: string) => {
   const db = new Database(dbPath, { readonly: true })
@@ -145,64 +146,44 @@ const step = async (n: number, name: string, fn: (note: (s: string) => void) => 
   return ok
 }
 
-const homeIds: { path: string; id: string; names: string[] }[] = []
-const collectHomes = () => {
-  homeIds.length = 0
-  for (const path of [homeOf(root1)]) {
-    const record = join(path, 'home.json')
-    const instancesDir = join(path, 'instances')
-    const names = existsSync(instancesDir) ? readdirSync(instancesDir) : []
-    homeIds.push({ path, id: existsSync(record) ? readJson(record).id : '', names })
-  }
-}
-
 let cleaned = false
 const cleanup = async () => {
   if (cleaned) return
   cleaned = true
   log('===== cleanup')
   const removed: string[] = []
-  collectHomes()
-  for (const name of [instance]) {
-    const label = labelOf(name)
-    if (!label.includes(tag)) throw new Error(`refusing to touch ${label}`)
-    const r = await run(['launchctl', 'bootout', `gui/${uid}/${label}`], { expect: 'any' })
-    if (r.code === 0) removed.push(`launchd ${label}`)
-  }
-  for (const { id, names: homeNames } of homeIds) {
-    if (id === '') continue
-    for (const name of homeNames) {
-      if (!name.includes(tag)) continue
-      const relay = `kurumi-relay-${id}-${name}`
-      if ((await run(['docker', 'rm', '-f', relay], { expect: 'any' })).stdout.trim() !== '')
-        removed.push(`docker relay ${relay}`)
-      for (const label of [`kurumi.agent=${id}.${name}`, `kurumi.relay=${id}.${name}`]) {
-        const containers = (
-          await run(['docker', 'ps', '-aq', '--filter', `label=${label}`], { expect: 'any' })
-        ).stdout
-          .split('\n')
-          .filter(Boolean)
-        if (containers.length > 0) {
-          await run(['docker', 'rm', '-f', ...containers], { expect: 'any' })
-          removed.push(`docker containers ${label} x${containers.length}`)
-        }
-        const networks = (
-          await run(['docker', 'network', 'ls', '-q', '--filter', `label=${label}`], {
-            expect: 'any',
-          })
-        ).stdout
-          .split('\n')
-          .filter(Boolean)
-        if (networks.length > 0) {
-          await run(['docker', 'network', 'rm', ...networks], { expect: 'any' })
-          removed.push(`docker networks ${label} x${networks.length}`)
-        }
+  const record = join(homeOf(root1), 'home.json')
+  const id = existsSync(record) ? homeIdOf(root1) : ''
+  if (id !== '') {
+    const agent = hostLabel(id)
+    const r = await run(['launchctl', 'bootout', `gui/${uid}/${agent}`], { expect: 'any' })
+    if (r.code === 0) removed.push(`launchd ${agent}`)
+    const relay = `kurumi-relay-${id}`
+    if ((await run(['docker', 'rm', '-f', relay], { expect: 'any' })).stdout.trim() !== '')
+      removed.push(`docker relay ${relay}`)
+    for (const label of [`kurumi.agent=${id}`, `kurumi.relay=${id}`]) {
+      const containers = (
+        await run(['docker', 'ps', '-aq', '--filter', `label=${label}`], { expect: 'any' })
+      ).stdout
+        .split('\n')
+        .filter(Boolean)
+      if (containers.length > 0) {
+        await run(['docker', 'rm', '-f', ...containers], { expect: 'any' })
+        removed.push(`docker containers ${label} x${containers.length}`)
+      }
+      const networks = (
+        await run(['docker', 'network', 'ls', '-q', '--filter', `label=${label}`], {
+          expect: 'any',
+        })
+      ).stdout
+        .split('\n')
+        .filter(Boolean)
+      if (networks.length > 0) {
+        await run(['docker', 'network', 'rm', ...networks], { expect: 'any' })
+        removed.push(`docker networks ${label} x${networks.length}`)
       }
     }
   }
-  const leftover = `kurumi-relay-${instance}`
-  if ((await run(['docker', 'rm', '-f', leftover], { expect: 'any' })).stdout.trim() !== '')
-    removed.push(`docker container ${leftover}`)
   slack.stop()
   await run(['chmod', '-R', 'u+w', base], { expect: 'any' })
   await run(['rm', '-rf', base], { expect: 'any' })
@@ -276,87 +257,75 @@ const main = async () => {
 
   let step1 = false
   if (wants(1) || wants(3) || wants(4))
-    step1 = await step(
-      1,
-      'first install, credentials, instance, launch agent, one turn',
-      async (note) => {
-        const first = await updateFrom(root1)
-        expectThat(
-          first.code === 0,
-          `update to succeed (exit ${first.code}): ${tail(first.stderr)}`,
+    step1 = await step(1, 'first install, credentials, launch agent, one turn', async (note) => {
+      const first = await updateFrom(root1)
+      expectThat(first.code === 0, `update to succeed (exit ${first.code}): ${tail(first.stderr)}`)
+      note(`update (first install) took ${(first.ms / 1000).toFixed(1)}s`)
+      const sha = current(root1)
+      const release = join(releasesOf(root1), sha)
+      expectThat(/^[0-9a-f]{40}$/.test(sha), 'current to name a commit')
+      expectThat(existsSync(join(release, 'bun')), 'the release to hold its own bun')
+      expectThat(existsSync(wrapperOf(root1)), 'the wrapper to be written')
+      expectThat((statSync(release).mode & 0o222) === 0, 'the release to be read-only')
+      const record = readJson(join(homeOf(root1), 'home.json'))
+      expectThat(record.owner.kind === 'release', 'the production home to be owned by a release')
+      expectThat(existsSync(join(homeOf(root1), 'images', sha)), 'an image record')
+      note(
+        `release ${sha.slice(0, 8)}, home ${record.id}, image ${readFileSync(
+          join(homeOf(root1), 'images', sha),
+          'utf8',
         )
-        note(`update (first install) took ${(first.ms / 1000).toFixed(1)}s`)
-        const sha = current(root1)
-        const release = join(releasesOf(root1), sha)
-        expectThat(/^[0-9a-f]{40}$/.test(sha), 'current to name a commit')
-        expectThat(existsSync(join(release, 'bun')), 'the release to hold its own bun')
-        expectThat(existsSync(wrapperOf(root1)), 'the wrapper to be written')
-        expectThat((statSync(release).mode & 0o222) === 0, 'the release to be read-only')
-        const record = readJson(join(homeOf(root1), 'home.json'))
-        expectThat(record.owner.kind === 'release', 'the production home to be owned by a release')
-        expectThat(existsSync(join(homeOf(root1), 'images', sha)), 'an image record')
-        note(
-          `release ${sha.slice(0, 8)}, home ${record.id}, image ${readFileSync(
-            join(homeOf(root1), 'images', sha),
-            'utf8',
-          )
-            .trim()
-            .slice(0, 19)}`,
-        )
+          .trim()
+          .slice(0, 19)}`,
+      )
 
-        const cli = (args: string[], stdin?: string) =>
-          run([wrapperOf(root1), ...args], {
-            env: slackEnv(),
-            ...(stdin !== undefined && { stdin }),
-          })
-        await cli(
-          ['connection', 'add', modelConnection, '--from', 'anthropic', '--yes'],
-          `${modelToken}\n`,
-        )
-        await cli(
-          ['connection', 'add', slackApp, '--from', 'slack-app', '--yes'],
-          'xapp-check\nxoxb-check\n',
-        )
-        await cli(['instance', 'create', instance])
-        await cli([
-          'agent',
-          'set',
-          instance,
-          '--model',
-          'haiku',
-          '--git-name',
-          'Kurumi',
-          '--git-email',
-          '29683674+ashigirl96@users.noreply.github.com',
-          '--slack-app',
-          slackApp,
-        ])
-        await cli(['assignment', 'add', instance, modelConnection, '--cli', '--allow'])
-        await cli(['instance', 'set', instance, '--slack-user', 'U1'])
-        await cli(['launch-agent', 'install', instance])
-        const ms = await until(
-          'the host to connect',
-          60_000,
-          () => existsSync(hostLogOf(root1, instance)) && connectedCount(root1, instance) > 0,
-        )
-        note(`launch-agent install to "connected" took ${(ms / 1000).toFixed(1)}s`)
-        expectThat(slack.openConnections() === 1, 'one open Slack connection')
-        await askAndWait(note, 'first release')
-        const listed = await cli(['instance', 'list'])
-        expectThat(
-          listed.stdout.includes(`${instance}\trunning`),
-          'instance list to show it running',
-        )
-      },
-    )
+      const cli = (args: string[], stdin?: string) =>
+        run([wrapperOf(root1), ...args], {
+          env: slackEnv(),
+          ...(stdin !== undefined && { stdin }),
+        })
+      await cli(
+        ['connection', 'add', modelConnection, '--from', 'anthropic', '--yes'],
+        `${modelToken}\n`,
+      )
+      await cli(
+        ['connection', 'add', slackApp, '--from', 'slack-app', '--yes'],
+        'xapp-check\nxoxb-check\n',
+      )
+      await cli([
+        'agent',
+        'set',
+        '--model',
+        'haiku',
+        '--git-name',
+        'Kurumi',
+        '--git-email',
+        '29683674+ashigirl96@users.noreply.github.com',
+        '--slack-app',
+        slackApp,
+      ])
+      await cli(['assignment', 'add', modelConnection, '--cli', '--allow'])
+      await cli(['set', '--slack-user', 'U1'])
+      await cli(['launch-agent', 'install'])
+      const ms = await until(
+        'the host to connect',
+        60_000,
+        () => existsSync(hostLogOf(root1)) && connectedCount(root1) > 0,
+      )
+      note(`launch-agent install to "connected" took ${(ms / 1000).toFixed(1)}s`)
+      expectThat(slack.openConnections() === 1, 'one open Slack connection')
+      await askAndWait(note, 'first release')
+      const shown = await cli(['show'])
+      expectThat(shown.stdout.startsWith('host: running'), 'show to say the host is running')
+    })
   else log('step 1 skipped')
 
   if (step1 && wants(3))
     await step(3, 'update with a running host, then one more turn', async (note) => {
       const before = {
         sha: current(root1),
-        pid: await loadedPid(instance),
-        connected: connectedCount(root1, instance),
+        pid: await loadedPid(root1),
+        connected: connectedCount(root1),
         backups: readdirSync(join(homeOf(root1), 'backups')).length,
       }
       await run(
@@ -372,12 +341,11 @@ const main = async () => {
       const sha = current(root1)
       expectThat(sha !== before.sha, 'current to move to the new release')
       expectThat(existsSync(join(releasesOf(root1), before.sha)), 'the previous release to be kept')
-      const pid = await loadedPid(instance)
+      const pid = await loadedPid(root1)
       expectThat(pid !== undefined && pid !== before.pid, 'the host to be a new process')
-      expectThat(connectedCount(root1, instance) === before.connected + 1, 'a new connected line')
+      expectThat(connectedCount(root1) === before.connected + 1, 'a new connected line')
       expectThat(
-        readFileSync(join(homeOf(root1), 'instances', instance, 'host.lock'), 'utf8').trim() ===
-          sha,
+        readFileSync(join(homeOf(root1), 'host.lock'), 'utf8').trim() === sha,
         'the host to show the new release',
       )
       expectThat(
@@ -386,18 +354,18 @@ const main = async () => {
       )
       await until('the Slack connection', 15_000, () => slack.openConnections() === 1)
       await askAndWait(note, 'second release')
-      const listed = await run([wrapperOf(root1), 'instance', 'list'])
-      expectThat(listed.stdout.includes(`${instance}\trunning`), 'instance list to show it running')
+      const shown = await run([wrapperOf(root1), 'show'])
+      expectThat(shown.stdout.startsWith('host: running'), 'show to say the host is running')
     })
 
   if (step1 && wants(4))
     await step(4, 'a release whose host entry throws is refused', async (note) => {
       const before = {
         sha: current(root1),
-        pid: await loadedPid(instance),
-        connected: connectedCount(root1, instance),
-        migrations: migrationRows(join(homeOf(root1), 'instances', instance, 'kurumi.db')),
-        shown: (await run([wrapperOf(root1), 'instance', 'show', instance])).stdout,
+        pid: await loadedPid(root1),
+        connected: connectedCount(root1),
+        migrations: migrationRows(join(homeOf(root1), 'kurumi.db')),
+        shown: (await run([wrapperOf(root1), 'show'])).stdout,
         backups: readdirSync(join(homeOf(root1), 'backups')).join(),
       }
       const entry = join(clone, 'apps/host/src/main.ts')
@@ -412,22 +380,21 @@ const main = async () => {
       expectThat(r.code !== 0, 'update to fail')
       expectThat(r.stderr.includes('does not start'), 'the failure to come from the verification')
       expectThat(current(root1) === before.sha, 'current to be unchanged')
-      expectThat((await loadedPid(instance)) === before.pid, 'the same host process')
-      expectThat(connectedCount(root1, instance) === before.connected, 'no new connection')
+      expectThat((await loadedPid(root1)) === before.pid, 'the same host process')
+      expectThat(connectedCount(root1) === before.connected, 'no new connection')
       expectThat(
-        migrationRows(join(homeOf(root1), 'instances', instance, 'kurumi.db')) ===
-          before.migrations,
+        migrationRows(join(homeOf(root1), 'kurumi.db')) === before.migrations,
         'the DB migrations to be unchanged',
       )
       expectThat(
-        (await run([wrapperOf(root1), 'instance', 'show', instance])).stdout === before.shown,
-        'instance show to be unchanged',
+        (await run([wrapperOf(root1), 'show'])).stdout === before.shown,
+        'show to be unchanged',
       )
       expectThat(
         readdirSync(join(homeOf(root1), 'backups')).join() === before.backups,
         'no new backup',
       )
-      await run([wrapperOf(root1), 'instance', 'list'])
+      await run([wrapperOf(root1), 'show'])
     })
 }
 

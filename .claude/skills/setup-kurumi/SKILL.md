@@ -1,6 +1,6 @@
 ---
 name: setup-kurumi
-description: Kurumi の資格情報を作る・作り直す・消す。Slack の app、Slack の公式 MCP の Client、GitHub の PAT、Google の OAuth Client、Claude Code のトークンを提供元で作り、1Password の保管庫 Kurumi に入れ、Instance の Connection にする。新しい環境や workspace を用意するとき、値を作り直すとき、取り消すときに使う（手元専用）。
+description: Kurumi の資格情報を作る・作り直す・消す。Slack の app、Slack の公式 MCP の Client、GitHub の PAT、Google の OAuth Client、Claude Code のトークンを提供元で作り、1Password の保管庫 Kurumi に入れ、Kurumi Home の Connection にする。新しい環境や workspace を用意するとき、値を作り直すとき、取り消すときに使う（手元専用）。
 disable-model-invocation: true
 ---
 
@@ -17,7 +17,7 @@ disable-model-invocation: true
 - `kurumi-op vault list` が `Kurumi` を出す。
 - `browser-harness` の Skill の 1 に従って Brave に繋がり、`sh scripts/bh/run.sh scripts/bh/open.py`（`PROFILE=<プロファイル>`）で作業のタブを 1 枚開いている。以下の `bh/*.py` は全部 `sh scripts/bh/run.sh scripts/bh/<名前>.py` で流し、環境変数で引数を渡す。
 - `gcloud auth list` の有効なアカウントが、Google の Client を使うアカウントである。
-- 環境ごとの値（Instance、Kurumi Home、Slack の workspace と team id、プロファイル、Google のアカウント、利用者の Slack の user id）は、手元の指示（`~/.claude/repo-local/github.com/ashigirl96/kurumi.md`）にある。
+- 環境ごとの値（Kurumi Home、Slack の workspace と team id、プロファイル、Google のアカウント、利用者の Slack の user id）は、手元の指示（`~/.claude/repo-local/github.com/ashigirl96/kurumi.md`）にある。
 
 項目の名前は `<環境>-<サービス>-<相手>`、tag は `env/<環境>` にする（例 `prod-slack-app-fire`、`dev-claude-code`）。同じ題名の 2 つ目は `vault-put.sh` が断る。作り直すときは、先に古い項目を消す。
 
@@ -75,7 +75,7 @@ Personal mode の Client は、作ったアカウントだけが認可でき、�
 
 app は Kurumi Home ごとに作る。同じ app を 2 つの Host が使うと、1 本の利用者のトークンを共にする。
 
-### 7. Instance に入れる
+### 7. Kurumi Home に入れる
 
 開発: `scripts/dev-up.sh <利用者の Slack の user id>` が保管庫の値で `verify-kurumi` の `up.sh --slack real --github real` を流す（最後の行の `RUN=` を控える）。
 
@@ -86,14 +86,14 @@ kurumi-op read op://Kurumi/prod-claude-code/token | kurumi connection add claude
 kurumi-op read op://Kurumi/prod-github-pat/token | kurumi connection add gh --from github --yes
 { kurumi-op read op://Kurumi/prod-slack-app-<workspace>/app-token; kurumi-op read op://Kurumi/prod-slack-app-<workspace>/bot-token; } |
   kurumi connection add slack --from slack-app --yes
-kurumi assignment add prod claude --agent kurumi --cli --allow
-kurumi assignment add prod gh --agent kurumi --cli --allow
-kurumi agent set prod --slack-app slack
-kurumi instance set prod --slack-user <その workspace の利用者の Slack の user id>
-kurumi launch-agent install prod
+kurumi assignment add claude --agent kurumi --cli --allow
+kurumi assignment add gh --agent kurumi --cli --allow
+kurumi agent set --slack-app slack
+kurumi set --slack-user <その workspace の利用者の Slack の user id>
+kurumi launch-agent install
 ```
 
-古い Slack の Connection が残っていれば、付け替えた後に `kurumi connection remove <古い名前>` で消す。Instance の利用者（`--slack-user`）は workspace ごとに違い、DM の許可はその利用者にだけ効く。Host は起動時に読んだ利用者を持ち続けるので、動いている Host の利用者を替えたら `launchctl kickstart -k gui/$(id -u)/dev.kurumi.host.prod` で起こし直す。利用者の id は、DM に 1 度送ってから、bot のトークンで `conversations.history` を引くと分かる。
+古い Slack の Connection が残っていれば、付け替えた後に `kurumi connection remove <古い名前>` で消す。Slack の利用者（`set --slack-user`）は workspace ごとに違い、DM の許可はその利用者にだけ効く。Host は起動時に読んだ利用者を持ち続けるので、動いている Host の利用者を替えたら `launchctl kickstart -k gui/$(id -u)/dev.kurumi.host.<Kurumi Home の識別子>` で起こし直す。識別子は `~/.kurumi/home.json` の `id` である。利用者の id は、DM に 1 度送ってから、bot のトークンで `conversations.history` を引くと分かる。
 
 Google と Slack の MCP（開発は `KURUMI_CLI`・`KURUMI_HOME`・`KURUMI_USER_HOME` を付ける。使い方は script の頭）:
 

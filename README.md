@@ -4,7 +4,7 @@
 flowchart LR
     Slack["Slack<br/>DM, channels"]
     Store["Connection store<br/>sealed Credentials, Routes"]
-    InstanceDb["Instance DB<br/>Assignments, Rules,<br/>a record per judged request"]
+    HomeDb["Kurumi Home DB<br/>Assignments, Rules,<br/>a record per judged request"]
 
     subgraph Host["Host Application"]
         Channel["Slack Channel<br/>receive, send, sender check,<br/>Approval Requests in the user's DM"]
@@ -34,7 +34,7 @@ flowchart LR
     Gateway <-->|"stdio: Action calls<br/>and the requests they make"| Connector
     Gateway -->|"ask"| Channel
     Store --> Gateway
-    InstanceDb <--> Gateway
+    HomeDb <--> Gateway
     Gateway --> Services
     Gateway --> Web
 ```

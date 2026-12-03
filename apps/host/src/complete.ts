@@ -1,19 +1,15 @@
 import { type Sources, complete } from './completion.ts'
 import { connectionNames } from './connection-store.ts'
 import { type Origin, type Places, detectEntry, homePathOf, openHome } from './home.ts'
-import { instanceNames } from './paths.ts'
 
 type Entry = { origin: Origin; places: Places; homeOverride: string | undefined }
 
 const sourcesOf = ({ origin, places, homeOverride }: Entry): Sources => {
   try {
     const home = openHome(homePathOf(origin, places, homeOverride), origin, places, 'open').path
-    return {
-      instances: instanceNames(home),
-      connections: [...connectionNames(home).values()],
-    }
+    return { connections: [...connectionNames(home).values()] }
   } catch {
-    return { instances: [], connections: [] }
+    return { connections: [] }
   }
 }
 
