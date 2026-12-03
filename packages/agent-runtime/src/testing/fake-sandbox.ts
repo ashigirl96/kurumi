@@ -11,7 +11,7 @@ import type { Script } from './fake-cli.ts'
 
 const fakeCliPath = join(import.meta.dir, 'fake-cli.ts')
 
-export type Gate = {
+type Gate = {
   reached(name: string): Promise<void>
   release(name: string): void
 }

@@ -11,11 +11,11 @@ import { openWithoutLinks, readTranscript } from './transcript.ts'
 const { O_DIRECTORY, O_NOFOLLOW, O_RDONLY } = constants
 const execFileAsync = promisify(execFile)
 
-export const backupsKept = 14
+const backupsKept = 14
 
 export const memoryDir = (agentDir: string) => join(agentDir, 'work', 'memory')
 // コンテナが mount する場所（work・home・sessions・config）の外なので、エージェントは届かない。
-export const backupsDir = (agentDir: string) => join(agentDir, 'memory-backups')
+const backupsDir = (agentDir: string) => join(agentDir, 'memory-backups')
 
 // `root` の下を `prefix` から辿る。エージェントが差し替えられる `memory` 自体も、`root` からの経路に含めてリンクを拒む。
 type Place = { readonly root: string; readonly prefix: readonly string[] }

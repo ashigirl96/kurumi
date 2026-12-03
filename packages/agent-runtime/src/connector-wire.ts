@@ -10,7 +10,7 @@ export type WireFile = z.infer<typeof WireFile>
 
 const Refusal = z.strictObject({ kind: z.string().max(64), message: z.string().max(2000) })
 
-export const WireReply = z.discriminatedUnion('kind', [
+const WireReply = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('response'),
     status: z.number().int(),
@@ -20,9 +20,9 @@ export const WireReply = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('refused'), refusal: Refusal }),
   z.strictObject({ kind: z.literal('unknown') }),
 ])
-export type WireReply = z.infer<typeof WireReply>
+type WireReply = z.infer<typeof WireReply>
 
-export const ToSandbox = z.discriminatedUnion('t', [
+const ToSandbox = z.discriminatedUnion('t', [
   z.strictObject({
     t: z.literal('call'),
     call: z.string(),
@@ -39,7 +39,7 @@ export const ToSandbox = z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('list') }),
   z.strictObject({ t: z.literal('describe'), action: z.string() }),
 ])
-export type ToSandbox = z.infer<typeof ToSandbox>
+type ToSandbox = z.infer<typeof ToSandbox>
 
 const Action = z.strictObject({ action: z.string(), description: z.string() })
 

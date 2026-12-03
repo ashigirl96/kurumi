@@ -49,7 +49,7 @@ export const accountTaken = (
     ? existing.find((c) => c.service === candidate.service && c.account === account)
     : undefined
 
-export const describeAttachment = (a: Attachment | null) =>
+const describeAttachment = (a: Attachment | null) =>
   a === null
     ? 'no credential'
     : a.kind === 'header'

@@ -6,8 +6,6 @@ import { hostRule } from './names.ts'
 /** 仕様では SHOULD の道具名の形。外れた名前は、道具として扱わない */
 export const toolNameRule = /^[A-Za-z0-9_.-]{1,128}$/
 
-export const mcpMethods = ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']
-
 const sortKeys = (v: unknown): unknown =>
   Array.isArray(v)
     ? v.map(sortKeys)

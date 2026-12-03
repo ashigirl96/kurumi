@@ -6,7 +6,7 @@ import { z } from 'zod'
 import type { TurnId } from './schema.ts'
 import { recordToolCall } from './store.ts'
 
-export type ToolDecision = 'allow' | 'deny'
+type ToolDecision = 'allow' | 'deny'
 
 export type Policy = (call: { toolName: string; input: unknown }) => ToolDecision
 

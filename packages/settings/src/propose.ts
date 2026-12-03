@@ -6,7 +6,7 @@ import { assignments, rules } from './schema.ts'
 import { type I, SettingsDb } from './store.ts'
 
 /** 承認から確定できる Rule の中身。agent と Connection は承認が決める */
-export type Candidate = { readonly host: string; readonly method: string; readonly path: string }
+type Candidate = { readonly host: string; readonly method: string; readonly path: string }
 
 export type Proposal =
   | { readonly kind: 'unassigned' }

@@ -86,7 +86,7 @@ const ruleLabel = (judgment: Extract<Judgment, { kind: 'decided' }>) =>
     ? 'default'
     : `${judgment.rule.id}: ${judgment.rule.decision} ${judgment.rule.method} ${judgment.rule.path}`
 
-export const queryNames = (query: string) => [...new Set(new URLSearchParams(query).keys())]
+const queryNames = (query: string) => [...new Set(new URLSearchParams(query).keys())]
 
 /** 流しながら大きさと SHA-256 を数える。送り先の Readable には元の本文がそのまま流れる */
 const counting = (body: JudgedRequest['body']) => {

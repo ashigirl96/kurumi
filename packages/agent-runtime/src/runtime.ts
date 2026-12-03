@@ -3,10 +3,9 @@ import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'e
 import { accessWatch } from './access-watch.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
-import { type Policy, type ToolDecision } from './gate.ts'
+import { type Policy } from './gate.ts'
 import {
   type IndicatorStop,
-  type IndicatorTarget,
   type StopOutcome,
   type WorkingIndicator,
   clearIndicator,
@@ -56,16 +55,12 @@ export { Undeliverable }
 
 export type {
   AgentConfig,
-  MaintenanceConfig,
   CredentialGatewayPort,
   Deliver,
   IndicatorStop,
-  IndicatorTarget,
   StopOutcome,
   WorkingIndicator,
   OutboundToDeliver,
-  Policy,
-  ToolDecision,
   TurnGrant,
 }
 
@@ -98,7 +93,7 @@ export type InboundInput = {
   readonly earlierInThread?: Effect.Effect<readonly EarlierMessage[]>
 }
 
-export type ConversationKind = (typeof conversationKinds)[number]
+type ConversationKind = (typeof conversationKinds)[number]
 
 /** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'not-allowed'
@@ -136,7 +131,7 @@ const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
 
 /** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
-export type Delivery = 'wake' | 'keep' | 'drop'
+type Delivery = 'wake' | 'keep' | 'drop'
 
 type Place = 'closed' | 'dm' | 'timeline' | 'threads-main' | 'threads-joined' | 'threads-unjoined'
 

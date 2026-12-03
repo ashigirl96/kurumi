@@ -32,7 +32,7 @@ const Ack = z.object({
   payload: z.looseObject({}).optional(),
 })
 
-export type ThreadMessage = {
+type ThreadMessage = {
   readonly ts: string
   readonly user?: string
   readonly text?: string

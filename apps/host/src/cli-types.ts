@@ -28,7 +28,7 @@ export type CliDeps = {
   }) => Promise<void>
 }
 
-export type Input = {
+type Input = {
   args: string[]
   options: Record<string, string | undefined>
   lists: Record<string, readonly string[]>

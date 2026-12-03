@@ -11,7 +11,7 @@ export type ConnectorLimits = {
   readonly computeMs: number
 }
 
-export const defaultLimits: ConnectorLimits = { readyMs: 15_000, computeMs: 60_000 }
+const defaultLimits: ConnectorLimits = { readyMs: 15_000, computeMs: 60_000 }
 
 export type ConnectorKey = {
   readonly turnId: number

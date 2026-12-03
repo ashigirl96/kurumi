@@ -96,7 +96,7 @@ class SdkStreamFailed extends Data.TaggedError('SdkStreamFailed')<{ readonly cau
 
 type CommandState = 'accepted' | 'queued' | 'started' | 'completed' | 'cancelled'
 
-export type TurnProgress = {
+type TurnProgress = {
   readonly phase: 'running' | 'closing'
   readonly awaitingResult: boolean
   readonly pushed: ReadonlyMap<string, CommandState>
@@ -104,7 +104,7 @@ export type TurnProgress = {
   readonly lastAssistantUuid: string | null
 }
 
-export type TurnEvent =
+type TurnEvent =
   | { readonly type: 'accepted'; readonly uuid: string }
   | { readonly type: 'withdrawn'; readonly uuid: string }
   | {
@@ -129,7 +129,7 @@ export type TurnEnd =
         | 'resume_unreadable'
     }
 
-export const initialProgress: TurnProgress = {
+const initialProgress: TurnProgress = {
   phase: 'running',
   awaitingResult: true,
   pushed: new Map(),
@@ -172,7 +172,7 @@ const readByModel = (promptUuid: string, p: TurnProgress): ReadonlySet<string> =
   ])
 
 // 押し込んだ受信は同じ query の中で別の CLI ターンとして答えられるので、最初の result では閉じない。
-export const advance = (p: TurnProgress, e: TurnEvent): TurnProgress => {
+const advance = (p: TurnProgress, e: TurnEvent): TurnProgress => {
   const next = step(p, e)
   const ready = !next.awaitingResult && [...next.pushed.values()].every(settled)
   return next.phase === 'running' && ready ? { ...next, phase: 'closing' } : next

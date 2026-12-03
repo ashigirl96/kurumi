@@ -18,18 +18,18 @@ import type { Origin, Places } from './home.ts'
 import type { System } from './system.ts'
 import { UserError } from './user-error.ts'
 
-export type ReleaseInfo = {
+type ReleaseInfo = {
   readonly commit: string
   readonly source: string
   readonly bun: string
 }
 
-export const releaseDirOf = (places: Places, commit: string) => join(places.releases, commit)
+const releaseDirOf = (places: Places, commit: string) => join(places.releases, commit)
 
 const git = (system: System, source: string, args: readonly string[]) =>
   system.run({ cmd: ['git', '--git-dir', source, ...args] })
 
-export const sourceOf = async (system: System, origin: Origin): Promise<string> => {
+const sourceOf = async (system: System, origin: Origin): Promise<string> => {
   if (origin.kind === 'release') {
     const { source } = JSON.parse(readFileSync(join(origin.root, 'release.json'), 'utf8'))
     if (typeof source !== 'string') throw new Error('release.json has no source')
@@ -42,7 +42,7 @@ export const sourceOf = async (system: System, origin: Origin): Promise<string> 
   return resolve(origin.root, r.stdout.trim())
 }
 
-export const resolveCommit = async (system: System, source: string, rev: string) => {
+const resolveCommit = async (system: System, source: string, rev: string) => {
   const fetch = await git(system, source, ['fetch', 'origin', 'main'])
   if (fetch.code !== 0) throw new Error(`git fetch failed: ${fetch.stderr.trim()}`)
   const parsed = await git(system, source, [
@@ -109,12 +109,7 @@ const build = async (system: System, places: Places, source: string, commit: str
   return dest
 }
 
-export const ensureRelease = async (
-  system: System,
-  places: Places,
-  source: string,
-  commit: string,
-) => {
+const ensureRelease = async (system: System, places: Places, source: string, commit: string) => {
   const dest = releaseDirOf(places, commit)
   if (existsSync(join(dest, 'release.json'))) return dest
   mkdirSync(places.releases, { recursive: true })
@@ -196,7 +191,7 @@ export type InstallFlags = {
   readonly rebuildImage: boolean
 }
 
-export const installArgv = (commit: string, flags: InstallFlags) => [
+const installArgv = (commit: string, flags: InstallFlags) => [
   '__install',
   commit,
   ...(flags.now ? ['--now'] : []),

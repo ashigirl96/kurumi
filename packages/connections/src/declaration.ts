@@ -17,7 +17,7 @@ import { hostRule } from './names.ts'
  * Connector Sandbox が `codemode.ts declare` で出す、Kurumi の形の宣言。
  * Connector のコードが作った信頼しない入力なので、`toRoute` が検査してから候補として見せる。
  */
-export const Declaration = z.strictObject({
+const Declaration = z.strictObject({
   connector: z.string().max(64),
   auth: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('none') }),
@@ -57,7 +57,7 @@ export const Declaration = z.strictObject({
     }),
   ),
 })
-export type Declaration = z.infer<typeof Declaration>
+type Declaration = z.infer<typeof Declaration>
 
 const headerRule = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const basePathRule = /^\/([A-Za-z0-9._~-]+\/)*$/
@@ -106,7 +106,7 @@ const sortKeys = (v: unknown): unknown =>
         )
       : v
 
-export const declarationDigest = (d: Declaration) =>
+const declarationDigest = (d: Declaration) =>
   createHash('sha256')
     .update(JSON.stringify(sortKeys(d)))
     .digest('hex')

@@ -124,7 +124,7 @@ export type McpSession = {
   observed: ReadonlyMap<string, string | undefined>
 }
 
-export const newSession = (): McpSession => ({
+const newSession = (): McpSession => ({
   sessionId: undefined,
   initialized: false,
   protocol: undefined,
@@ -298,7 +298,7 @@ const header = (reply: Extract<Reply, { kind: 'response' }>, name: string) =>
   reply.headers.find(([k]) => k.toLowerCase() === name)?.[1] ?? null
 
 /** 呼び出しごとの状態を、応答から更新する。読めない応答は、何も覚えない（道具は呼べないまま） */
-export const observeMcp = (session: McpSession, judged: JudgedRequest, reply: Reply) => {
+const observeMcp = (session: McpSession, judged: JudgedRequest, reply: Reply) => {
   if (reply.kind !== 'response' || reply.status < 200 || reply.status >= 300) return
   const method = judged.mcp?.method
   if (method === 'initialize') {

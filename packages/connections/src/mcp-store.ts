@@ -5,7 +5,7 @@ import type { Connection, McpRoute } from './model.ts'
 import { connections } from './schema.ts'
 import { ConnectionStore, NoSuchConnection, StoreError } from './store.ts'
 
-export class NoDestination extends Error {}
+class NoDestination extends Error {}
 
 /**
  * `routes.mcp` を書く。URL の宛先が、Connection がすでに確かめた宛先（付け方つき）であることを、書く行で確かめる。

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-export type TokenCall = {
+type TokenCall = {
   readonly path: string
   readonly grant: string
   readonly form: URLSearchParams

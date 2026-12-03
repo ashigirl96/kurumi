@@ -19,9 +19,7 @@ export type Origin =
   | { readonly kind: 'release'; readonly root: string; readonly commit: string }
   | { readonly kind: 'worktree'; readonly root: string; readonly worktree: string }
 
-export type Owner =
-  | { readonly kind: 'release' }
-  | { readonly kind: 'worktree'; readonly worktree: string }
+type Owner = { readonly kind: 'release' } | { readonly kind: 'worktree'; readonly worktree: string }
 
 export type KurumiHome = { readonly path: string; readonly id: string; readonly owner: Owner }
 
@@ -52,7 +50,7 @@ export const placesOf = (userHome: string): Places => {
   }
 }
 
-export class HomeRefused extends Error {}
+class HomeRefused extends Error {}
 
 // 書き終えた file だけを link で現すので、読む側が途中まで書かれた中身を見ることはない。
 const placeOnce = (file: string, content: string) => {

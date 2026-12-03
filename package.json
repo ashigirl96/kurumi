@@ -20,12 +20,13 @@
     "kurumi": "bun apps/host/src/cli.ts",
     "generate": "bun run --filter './packages/*' generate",
     "check": "bun run check:static && sh scripts/check-test.sh",
-    "check:static": "oxlint --no-error-on-unmatched-pattern --report-unused-disable-directives-severity=error && oxfmt --check && sh scripts/check-image-sdk.sh && sh scripts/check-rebuild-migrations.sh && tsc --noEmit",
+    "check:static": "oxlint --no-error-on-unmatched-pattern --report-unused-disable-directives-severity=error && knip --treat-config-hints-as-errors && oxfmt --check && sh scripts/check-image-sdk.sh && sh scripts/check-rebuild-migrations.sh && tsc --noEmit",
     "check:linux": "sh scripts/check-linux.sh",
     "test": "bun test ./apps ./packages"
   },
   "devDependencies": {
     "@types/bun": "^1.4.3",
+    "knip": "^6.51.0",
     "oxfmt": "^0.71.0",
     "oxlint": "^1.86.0",
     "oxlint-tsgolint": "^7.0.2003",

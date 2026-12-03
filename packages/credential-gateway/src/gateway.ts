@@ -66,7 +66,7 @@ export type GatewayOptions = UpstreamOverrides & {
   log: (entry: GatewayLog) => void
 }
 
-export const entranceHost = 'kurumi.invalid'
+const entranceHost = 'kurumi.invalid'
 
 type Turn = {
   readonly id: number

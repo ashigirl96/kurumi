@@ -20,7 +20,7 @@ export type Attachment =
 /** 利用者が確かめた、Credential を送ってよい宛先。付け方は宛先ごとに持つ */
 export type Destination = HostPort & { readonly attach: Attachment | null }
 
-export const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
+const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
 export type Method = (typeof methods)[number]
 export const isMethod = (m: string): m is Method => (methods as readonly string[]).includes(m)
 

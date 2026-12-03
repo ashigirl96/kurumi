@@ -29,14 +29,4 @@ export const tryLock = (
   }
 }
 
-export const lock = async (path: string, timeoutMs = 5000): Promise<number> => {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const fd = tryLock(path)
-    if (fd !== undefined) return fd
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${path}`)
-    await Bun.sleep(50)
-  }
-}
-
 export const release = (fd: number): void => closeSync(fd)

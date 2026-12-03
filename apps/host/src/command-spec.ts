@@ -1,9 +1,9 @@
-export type Value =
+type Value =
   | { readonly kind: 'connection' }
   | { readonly kind: 'new' }
   | { readonly kind: 'choice'; readonly values: readonly string[] }
   | { readonly kind: 'text' }
-export type Arg = { readonly name: string; readonly value: Value }
+type Arg = { readonly name: string; readonly value: Value }
 export type Option = {
   readonly name: string
   readonly value: Value | 'flag'

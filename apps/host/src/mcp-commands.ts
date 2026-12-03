@@ -85,7 +85,7 @@ type Probed = {
  * サーバーの道具を、Host と同じ書き方で取り込む（initialize、tools/list）。結果は、利用者が確かめる前の申告である。
  * `authorize` は、確かめた付け方で Credential を付ける。
  */
-export const probeMcp = async (
+const probeMcp = async (
   deps: CliDeps,
   url: McpRoute['url'],
   authorize: (headers: Headers) => Headers,

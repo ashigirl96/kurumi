@@ -91,32 +91,6 @@ export const listAssignments: I<readonly AssignmentRow[]> = Effect.gen(function*
   }))
 })
 
-/** Assignment・CLI の Route・Rule の全部。Egress Policy は新しい Agent として絞るので含めない */
-export const exportAssignments = Effect.gen(function* () {
-  const db = yield* SettingsDb
-  return {
-    assignments: yield* db.select().from(assignments),
-    cliRoutes: yield* db.select().from(cliRoutes),
-    rules: yield* db.select().from(rules),
-  }
-})
-
-export type AssignmentCopy = Effect.Success<typeof exportAssignments>
-
-/** 先に `assignments` を入れ、それを指す表を後に入れる。Rule の id は付け直す */
-export const importAssignments = (copied: AssignmentCopy): I<void> =>
-  Effect.gen(function* () {
-    const db = yield* SettingsDb
-    yield* db.transaction((tx) =>
-      Effect.gen(function* () {
-        if (copied.assignments.length > 0) yield* tx.insert(assignments).values(copied.assignments)
-        if (copied.cliRoutes.length > 0) yield* tx.insert(cliRoutes).values(copied.cliRoutes)
-        if (copied.rules.length > 0)
-          yield* tx.insert(rules).values(copied.rules.map((r) => ({ ...r, id: undefined })))
-      }),
-    )
-  })
-
 export type Use = { readonly agent: string; readonly as: 'assignment' | 'channel' }
 
 export const usesOf = (connectionId: string): I<readonly Use[]> =>
