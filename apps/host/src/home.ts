@@ -54,6 +54,21 @@ export const placesOf = (userHome: string): Places => {
 
 export class HomeRefused extends Error {}
 
+// 書き終えた file だけを link で現すので、読む側が途中まで書かれた中身を見ることはない。
+const placeOnce = (file: string, content: string) => {
+  const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`
+  writeFileSync(temp, content)
+  try {
+    linkSync(temp, file)
+    return true
+  } catch (e) {
+    if (e instanceof Error && 'code' in e && e.code === 'EEXIST') return false
+    throw e
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
 const worktreeId = (root: string) => {
   const dotGit = join(root, '.git')
   const gitDir = statSync(dotGit).isDirectory()
@@ -65,10 +80,8 @@ const worktreeId = (root: string) => {
           .trim(),
       )
   const file = join(gitDir, 'kurumi-worktree')
-  if (existsSync(file)) return readFileSync(file, 'utf8').trim()
-  const id = randomUUID()
-  writeFileSync(file, `${id}\n`)
-  return id
+  if (!existsSync(file)) placeOnce(file, `${randomUUID()}\n`)
+  return readFileSync(file, 'utf8').trim()
 }
 
 export const detectOrigin = (root: string): Origin => {
@@ -102,26 +115,18 @@ const describeOwner = (owner: Owner) =>
 
 const canonical = (path: string) => (existsSync(path) ? realpathSync(path) : resolve(path))
 
-// 鍵のファイル名が id なので、空の Kurumi Home に同時に届いた 2 つの命令が別の id を書いてはいけない。
-// 書き終えたものだけを home.json として現し、先に現れたものを勝たせる。
+// placeOnce の一時ファイルは `<file>.` で始まるので、書きかけの home.json を中身に数えない。
 const recordTempPrefix = 'home.json.'
 
+// 鍵のファイル名が id なので、空の Kurumi Home に同時に届いた 2 つの命令が別の id を書いてはいけない。
 const writeRecord = (path: string, owner: Owner): KurumiHome => {
   const id = randomBytes(6).toString('hex')
   const file = homeRecordPath(path)
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const temp = `${file}.${id}.tmp`
-  writeFileSync(temp, `${JSON.stringify({ version: 1, id, owner })}\n`)
-  try {
-    linkSync(temp, file)
-  } catch (e) {
-    const winner = e instanceof Error && 'code' in e && e.code === 'EEXIST' && readRecord(path)
-    if (!winner) throw e
-    return winner
-  } finally {
-    rmSync(temp, { force: true })
-  }
-  return { path, id, owner }
+  if (placeOnce(file, `${JSON.stringify({ version: 1, id, owner })}\n`)) return { path, id, owner }
+  const winner = readRecord(path)
+  if (!winner) throw new Error(`${file} vanished right after another process wrote it`)
+  return winner
 }
 
 const entriesOf = (path: string) =>

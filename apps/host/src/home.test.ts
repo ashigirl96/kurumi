@@ -33,6 +33,32 @@ describe('detectOrigin', () => {
     )
   })
 
+  test('processes started together in a new checkout all get the one id it keeps', async () => {
+    const root = join(h.dir, 'fresh')
+    mkdirSync(join(root, '.git'), { recursive: true })
+    const script = `
+      import { detectOrigin } from ${JSON.stringify(join(import.meta.dir, 'home.ts'))}
+      const [root, at] = process.argv.slice(1)
+      while (Date.now() < Number(at)) {}
+      const origin = detectOrigin(root)
+      console.log(origin.kind === 'worktree' ? origin.worktree : '')
+    `
+    const at = String(Date.now() + 1500)
+    const procs = Array.from({ length: 8 }, () =>
+      Bun.spawn(['bun', '--no-env-file', '-e', script, root, at], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      }),
+    )
+    const ids = await Promise.all(
+      procs.map(async (p) => (await new Response(p.stdout).text()).trim()),
+    )
+    expect(await Promise.all(procs.map((p) => p.exited))).toEqual(procs.map(() => 0))
+    expect(new Set(ids)).toEqual(
+      new Set([readFileSync(join(root, '.git/kurumi-worktree'), 'utf8').trim()]),
+    )
+  })
+
   test('release.json makes a release and a place with neither is an error', () => {
     const root = join(h.dir, 'rel')
     mkdirSync(root)
