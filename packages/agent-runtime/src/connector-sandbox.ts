@@ -104,6 +104,62 @@ export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions
       ]),
 ]
 
+export type FetchOptions = {
+  readonly name: string
+  /** `bun add` に渡す元。レジストリの指定か、`sourceDir` を mount した `/source` */
+  readonly source: string
+  /** 空の置き場。ここだけが書き込める */
+  readonly stage: string
+  /** 手元の path から取るときの、その path（読み取りだけ） */
+  readonly sourceDir?: string
+}
+
+/** 取得の sandbox。ネットワークだけを持ち、Credential・Agent のファイル・Host の環境は持たない。置き場以外は何も書けない */
+export const connectorFetchArgs = (config: ConnectorConfig, o: FetchOptions): string[] => [
+  'run',
+  '--rm',
+  '--init',
+  '--pull=never',
+  '--name',
+  o.name,
+  '--label',
+  `${config.label}.fetch`,
+  '--network',
+  'bridge',
+  '--read-only',
+  '--tmpfs',
+  '/tmp:rw,nosuid,nodev,size=512m',
+  '--cap-drop',
+  'ALL',
+  '--security-opt',
+  'no-new-privileges',
+  '--user',
+  config.user,
+  '--pids-limit',
+  '256',
+  '--memory',
+  '1g',
+  '--memory-swap',
+  '1g',
+  '--cpus',
+  '1',
+  '-e',
+  'HOME=/tmp',
+  ...proxyVariables.flatMap((v) => ['-e', v]),
+  '-v',
+  `${o.stage}:/stage`,
+  ...(o.sourceDir === undefined ? [] : ['-v', `${o.sourceDir}:/source:ro`]),
+  '-w',
+  '/stage',
+  '--entrypoint',
+  'bun',
+  config.image,
+  'add',
+  '--exact',
+  '--ignore-scripts',
+  o.sourceDir === undefined ? o.source : '/source',
+]
+
 export class LineTooLong extends Error {}
 
 /** 改行までを 1 行にする。改行の来ない出力は、溜める前に上限で断つ（子は信頼しない） */
@@ -145,26 +201,38 @@ export type ConnectorProcess = {
 }
 
 export type ConnectorSandbox = {
-  start(o: { readonly connector: ConnectorRef }): ConnectorProcess
-  /** 同梱の Connector の宣言を、Credential にも Agent のファイルにも届かない環境で取り出す。信頼しない入力として返す */
-  declare(connector: ConnectorRef): Promise<unknown>
+  /** `mount` は外から足した Connector の固定の木。Host が pin を確かめた path だけを渡す */
+  start(o: { readonly connector: ConnectorRef; readonly mount?: string }): ConnectorProcess
+  /** Connector の宣言を、Credential にも Agent のファイルにも届かない環境で取り出す。信頼しない入力として返す */
+  declare(connector: ConnectorRef, o?: { readonly mount?: string }): Promise<unknown>
+  /** 外から足す Connector の木を、空の置き場に取る。導入の script は走らせない */
+  fetch(o: {
+    readonly source: string
+    readonly stage: string
+    readonly sourceDir?: string
+  }): Promise<void>
 }
 
 const declareLimits = { bytes: 256 * 1024, ms: 60_000 }
+const fetchLimits = { ms: 300_000 }
 
 export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbox => ({
-  start: ({ connector }) => {
+  start: ({ connector, mount }) => {
     const name = `kurumi-connector-${crypto.randomUUID()}`
-    const child = spawn('docker', connectorRunArgs(config, { name, connector, mode: 'run' }), {
-      // docker の client に渡す環境は、docker を見つけて繋ぐための変数だけ
-      env: Object.fromEntries(
-        ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'].flatMap((k) =>
-          process.env[k] === undefined ? [] : [[k, process.env[k]]],
+    const child = spawn(
+      'docker',
+      connectorRunArgs(config, { name, connector, mode: 'run', ...(mount && { mount }) }),
+      {
+        // docker の client に渡す環境は、docker を見つけて繋ぐための変数だけ
+        env: Object.fromEntries(
+          ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'].flatMap((k) =>
+            process.env[k] === undefined ? [] : [[k, process.env[k]]],
+          ),
         ),
-      ),
-      // 標準エラーは中身を記録せず捨てる（Connector は Agent のファイルや上流の応答を扱う）
-      stdio: ['pipe', 'pipe', 'ignore'],
-    })
+        // 標準エラーは中身を記録せず捨てる（Connector は Agent のファイルや上流の応答を扱う）
+        stdio: ['pipe', 'pipe', 'ignore'],
+      },
+    )
     child.stdin.on('error', () => {})
     const exited = new Promise<void>((resolve) => child.once('close', () => resolve()))
     let killing: Promise<void> | undefined
@@ -181,11 +249,28 @@ export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbo
         })()),
     }
   },
-  declare: async (connector) => {
+  fetch: async (o) => {
+    const name = `kurumi-connector-fetch-${crypto.randomUUID()}`
+    await execFileAsync('docker', connectorFetchArgs(config, { name, ...o }), {
+      timeout: fetchLimits.ms,
+      maxBuffer: 1024 * 1024,
+    }).catch(async (e: unknown) => {
+      await execFileAsync('docker', ['rm', '-f', name]).catch(() => {})
+      throw new Error(
+        `cannot fetch ${o.source}: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`,
+      )
+    })
+  },
+  declare: async (connector, o) => {
     const name = `kurumi-connector-declare-${crypto.randomUUID()}`
     const { stdout } = await execFileAsync(
       'docker',
-      connectorRunArgs(config, { name, connector, mode: 'declare' }),
+      connectorRunArgs(config, {
+        name,
+        connector,
+        mode: 'declare',
+        ...(o?.mount && { mount: o.mount }),
+      }),
       { timeout: declareLimits.ms, maxBuffer: declareLimits.bytes },
     ).catch(async (e: unknown) => {
       await execFileAsync('docker', ['rm', '-f', name]).catch(() => {})

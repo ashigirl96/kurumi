@@ -4,6 +4,7 @@ import {
   type ConnectorConfig,
   LineTooLong,
   boundedLines,
+  connectorFetchArgs,
   connectorImageTag,
   connectorRunArgs,
 } from './connector-sandbox.ts'
@@ -64,6 +65,35 @@ describe('connectorRunArgs', () => {
     })
     expect(valueOf(added, '-v')).toBe('/store/d:/connector:ro')
     expect(added.at(-1)).toBe('/connector')
+  })
+})
+
+describe('connectorFetchArgs', () => {
+  const args = connectorFetchArgs(config, {
+    name: 'f1',
+    source: 'left-pad@1.3.0',
+    stage: '/stage-dir',
+  })
+
+  test('has a network and one writable place, no capability, and installs without running scripts', () => {
+    expect(valueOf(args, '--network')).toBe('bridge')
+    expect(args.flatMap((a, i) => (args[i - 1] === '-v' ? [a] : []))).toEqual(['/stage-dir:/stage'])
+    expect(args).toContain('--read-only')
+    expect(valueOf(args, '--cap-drop')).toBe('ALL')
+    expect(args.slice(-4)).toEqual(['add', '--exact', '--ignore-scripts', 'left-pad@1.3.0'])
+    // docker の client の設定 `proxies` を入れさせない
+    expect(args.filter((a) => a.startsWith('HTTP_PROXY='))).toEqual([])
+  })
+
+  test('a local source is mounted read-only', () => {
+    const local = connectorFetchArgs(config, {
+      name: 'f2',
+      source: '/x',
+      sourceDir: '/x',
+      stage: '/s',
+    })
+    expect(local).toContain('/x:/source:ro')
+    expect(local.at(-1)).toBe('/source')
   })
 })
 

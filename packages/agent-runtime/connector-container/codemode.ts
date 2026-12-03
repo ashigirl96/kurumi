@@ -1,22 +1,40 @@
-import { Codemode, discoverPlugins } from '@shiftlabs/codemode'
+import { readFileSync } from 'node:fs'
+
+import { Codemode, discoverPlugins, loadPluginFromPath } from '@shiftlabs/codemode'
 
 import { type Engine, run } from './runner.ts'
 
 type Reply = Awaited<ReturnType<Parameters<Engine['invoke']>[2]['request']>>
 
-const [mode, name] = process.argv.slice(2)
+const [mode, name, dir] = process.argv.slice(2)
 if ((mode !== 'run' && mode !== 'declare') || !name || !/^[a-z0-9-]+$/.test(name)) {
   console.error('usage: codemode.ts run|declare <connector>')
   process.exit(2)
 }
 
-const plugins = (await discoverPlugins(null, {
-  builtinAllowlist: new Set([name]),
-  userDir: '/nonexistent',
-})) as any[]
+// 外から足した Connector は、固定した木（`dir`）の唯一の依存だけを読み込む。同梱の一覧は見ない
+const loadAdded = async (root: string) => {
+  const manifest = JSON.parse(readFileSync(`${root}/package.json`, 'utf8')) as {
+    dependencies?: Record<string, string>
+  }
+  const [only, ...rest] = Object.keys(manifest.dependencies ?? {})
+  if (only === undefined || rest.length > 0) {
+    console.error('a connector tree holds exactly one dependency')
+    process.exit(2)
+  }
+  return [await loadPluginFromPath(`${root}/node_modules/${only}`)] as any[]
+}
+
+const plugins =
+  dir === undefined
+    ? ((await discoverPlugins(null, {
+        builtinAllowlist: new Set([name]),
+        userDir: '/nonexistent',
+      })) as any[])
+    : await loadAdded(dir)
 const plugin = plugins.find((p) => p.name === name)
 if (!plugin) {
-  console.error(`no bundled connector named ${name}`)
+  console.error(`no connector named ${name}`)
   process.exit(2)
 }
 

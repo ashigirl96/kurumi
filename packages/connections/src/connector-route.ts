@@ -24,6 +24,32 @@ export const compareDestinations = (connection: Connection, candidate: RouteCand
     } as const
   })
 
+/** 外から足した Connector の Route を全部の Connection から外す。宛先・Credential・Assignment には触れない。外した数を返す */
+export const removeConnectorRoute = (
+  connector: string,
+): Effect.Effect<number, StoreError, ConnectionStore> =>
+  Effect.gen(function* () {
+    const { db } = yield* ConnectionStore
+    return yield* Effect.try({
+      try: () =>
+        db.transaction((tx) => {
+          let removed = 0
+          for (const row of tx.select().from(connections).all()) {
+            const route = row.routes.connector
+            if (route?.connector.origin !== 'added' || route.connector.name !== connector) continue
+            const { connector: _gone, ...routes } = row.routes
+            tx.update(connections)
+              .set({ routes, updatedAt: new Date() })
+              .where(eq(connections.id, row.id))
+              .run()
+            removed += 1
+          }
+          return removed
+        }),
+      catch: (cause) => new StoreError({ cause }),
+    })
+  })
+
 /** OAuth の宣言は OAuth の Connection にだけ足せる。足せないなら理由を返す。scope の差は断る理由にしない */
 export const oauthMismatch = (connection: Connection, candidate: RouteCandidate): string | null =>
   candidate.oauthScopes !== undefined && !connection.oauth

@@ -24,6 +24,8 @@ const maxBody = 16 * 1024 * 1024
 export type EntranceDeps = {
   readonly connectors: Connectors
   /** その Agent の Assignment にある Connection だけ。ほかに同名があってもなくても、同じ答えになる */
+  /** 外から足した Connector の木が pin と合わなければ投げる */
+  readonly verifyPin: (ref: ConnectorRef) => void
   readonly assigned: (agent: string, name: string) => Promise<Connection | undefined>
   /** その Agent の Assignment の Connection（名前順） */
   readonly assignedAll: (agent: string) => Promise<readonly Connection[]>
@@ -237,6 +239,12 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     | undefined
   > => {
     const { action, input, files } = spec
+    try {
+      deps.verifyPin(connector)
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      return { done: answer(200, failure('sandbox-failed', message)) }
+    }
     const opened = await Effect.runPromise(
       ctx
         .openCall({ connectionId: connection.id, connector, action, onWaiting })

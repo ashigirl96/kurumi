@@ -70,6 +70,7 @@ describe.skipIf(!realChecksEnabled)(
           entrance: makeEntrance({
             connectors,
             assigned: async (agent, name) => own(agent).find((c) => c.name === name),
+            verifyPin: () => {},
             assignedAll: async (agent) => own(agent),
             preview: (submission) => preview({ ports: stack.ports })(submission),
           }),
