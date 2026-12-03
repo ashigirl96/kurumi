@@ -391,9 +391,9 @@ describe('利用許可を下げたとき', () => {
 describe('利用許可の読み直しと受信が重なったとき', () => {
   test('表を読んでから比べるまでに上げた許可で受信を通しても、下げたとは見なさない', () => {
     const watch = accessWatch()
-    watch.admit('C1', 'user')
+    watch.read()('C1', 'user')
     const settle = watch.begin()
-    watch.admit('C1', 'everyone')
+    watch.read()('C1', 'everyone')
     expect(settle(new Map([['C1', 'user']]))).toEqual([])
     expect(watch.begin()(new Map([['C1', 'everyone']]))).toEqual([])
     expect(watch.begin()(new Map([['C1', 'user']]))).toEqual(['C1'])
@@ -402,8 +402,57 @@ describe('利用許可の読み直しと受信が重なったとき', () => {
   test('表を読んでから比べるまでに足した許可で受信を通しても、次の読みで下げたことを見逃さない', () => {
     const watch = accessWatch()
     const settle = watch.begin()
-    watch.admit('C1', 'user')
+    watch.read()('C1', 'user')
     expect(settle(new Map())).toEqual([])
     expect(watch.begin()(new Map())).toEqual(['C1'])
+  })
+
+  test('全員を読んだ受信が、下げた後の受信より遅れて通るなら、読み直させ、下げた後の受信のターンを止めない', () => {
+    const watch = accessWatch()
+    watch.read()('C1', 'everyone')
+    const admitA = watch.read()
+    const admitB = watch.read()
+    expect(watch.lowered('C1', 'user')).toBe(true)
+    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual(['C1'])
+    expect(admitB('C1', 'user')).toBe(false)
+    expect(watch.read()('C1', 'user')).toBe(true)
+    expect(admitA('C1', 'everyone')).toBe(false)
+    expect(watch.lowered('C1', 'user')).toBe(false)
+    expect(watch.read()('C1', 'user')).toBe(true)
+    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual([])
+  })
+
+  test('初めての会話でも、全員を読んだ受信が、利用者のみを読んだ受信より遅れて通るなら、読み直させる', () => {
+    const watch = accessWatch()
+    const admitA = watch.read()
+    const admitB = watch.read()
+    expect(watch.lowered('C1', 'user')).toBe(false)
+    expect(admitB('C1', 'user')).toBe(true)
+    expect(admitA('C1', 'everyone')).toBe(false)
+    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual([])
+  })
+
+  test('別の会話の許可が変わっても、利用許可が変わらない読み直しがあっても、読み直させない', () => {
+    const watch = accessWatch()
+    watch.read()('C1', 'user')
+    const admitA = watch.read()
+    watch.read()('C2', 'everyone')
+    expect(
+      watch.begin()(
+        new Map([
+          ['C1', 'user'],
+          ['C2', 'everyone'],
+        ]),
+      ),
+    ).toEqual([])
+    expect(admitA('C1', 'user')).toBe(true)
+  })
+
+  test('全員を読んだ受信が、下げる前に通っていれば、下げた後の読み直しでそのターンを止める', () => {
+    const watch = accessWatch()
+    const admitA = watch.read()
+    expect(admitA('C1', 'everyone')).toBe(true)
+    expect(watch.lowered('C1', 'user')).toBe(true)
+    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual(['C1'])
   })
 })
