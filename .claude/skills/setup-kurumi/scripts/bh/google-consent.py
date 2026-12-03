@@ -17,12 +17,14 @@ for step in range(8):
     print("step", step, host, js("(document.querySelector('h1') || {}).innerText"),
           json.dumps(js("[...document.querySelectorAll('button, [role=button]')].filter(b => b.offsetParent !== null).map(b => b.innerText.trim()).filter(t => t && t.length < 30).slice(0, 8)"), ensure_ascii=False))
     pick = f"document.querySelector('[data-email={json.dumps(account)}], [data-identifier={json.dumps(account)}]')"
-    if js(f"!!{pick}"):
+    # The consent page also shows the account under the same attributes, so pick it only where there is no Next.
+    if not js(f"!!{NEXT}") and js(f"!!{pick}"):
         press(pick, "account", wait=1)
         continue
     boxes = js("[...document.querySelectorAll('input[type=checkbox]')].filter(c => !c.checked && c.offsetParent !== null).length")
     if boxes:
-        js("[...document.querySelectorAll('input[type=checkbox]')].filter(c => !c.checked && c.offsetParent !== null).forEach(c => c.click())")
+        # "Select all" ticks the others as well, so read each box's state at the moment it would be clicked.
+        js("[...document.querySelectorAll('input[type=checkbox]')].forEach(c => c.checked || c.offsetParent === null || c.click())")
         print("ticked", boxes)
         time.sleep(1)
     if js(f"!!{NEXT}"):
