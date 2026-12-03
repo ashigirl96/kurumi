@@ -30,7 +30,7 @@ api() {
   printf '%s\n' "$out"
 }
 
-manifest() { # app name
+manifest() {
   (cd "$root" && NAME=$1 bun -e 'import { slackManifest } from "./apps/host/src/slack-app.ts"; console.log(JSON.stringify(slackManifest(process.env.NAME)))')
 }
 
@@ -38,7 +38,6 @@ case $action in
   validate|create)
     api "apps.manifest.$action" --data-urlencode "manifest=$(manifest "$arg")" | jq '{ok, error, errors, app_id, oauth_authorize_url}' ;;
   update)
-    # The app keeps its display name; everything else becomes what slackManifest says.
     name=$(api apps.manifest.export --data-urlencode "app_id=$arg" | jq -er '.manifest.display_information.name') ||
       { echo "export failed for $arg" >&2; exit 1; }
     api apps.manifest.update --data-urlencode "app_id=$arg" --data-urlencode "manifest=$(manifest "$name")" |
