@@ -11,7 +11,7 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   mention <channel> <text> [--user U1]    channel message that mentions the bot
   say <channel> <text> [--user U1]        channel message without a mention
                                           dm, mention and say take [--thread <root ts>] to reply in a thread
-  posts [--since N]                       chat.postMessage bodies, one JSON per line
+  posts [--since N]                       chat.postMessage bodies (with blocks when present), one JSON per line
   ephemerals                              chat.postEphemeral bodies
   statuses                                agents.sessions.setStatus bodies (the Working Indicator)
   stop <channel> <anchor ts> [--user U1]  press stop on the Working Indicator (agent_session_stopped)
@@ -49,7 +49,13 @@ if (command === 'serve') {
   const record = (kind: string, body: unknown) =>
     appendFileSync(evidence, `${JSON.stringify({ time: new Date().toISOString(), kind, body })}\n`)
   const posts = () =>
-    slack.posts.map((p) => ({ channel: p.channel, ts: p.ts, thread_ts: p.thread_ts, text: p.text }))
+    slack.posts.map((p) => ({
+      channel: p.channel,
+      ts: p.ts,
+      thread_ts: p.thread_ts,
+      text: p.text,
+      blocks: p.blocks,
+    }))
   // 偽の Slack は届いたものを配列に積むだけなので、証拠を逃さないよう追いかけて書き出す。
   const statuses = () =>
     slack.statuses.map((s) => ({ channel: s.channel_id, thread_ts: s.thread_ts, status: s.status }))
