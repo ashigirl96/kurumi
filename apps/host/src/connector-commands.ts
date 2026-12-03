@@ -10,6 +10,7 @@ import {
 } from '@kurumi/connections/connector-route'
 import { toRoute } from '@kurumi/connections/declaration'
 import type { ConnectorRef } from '@kurumi/connections/model'
+import { nameRule } from '@kurumi/connections/names'
 import {
   ConnectionStore,
   exclusive,
@@ -31,7 +32,6 @@ import {
 } from './connector-store.ts'
 import { connectorHostImage } from './image.ts'
 import { addMcpRoute } from './mcp-commands.ts'
-import { nameRule } from './names.ts'
 import { UserError } from './user-error.ts'
 
 export const connectorCommands = {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import type { HostPort, McpRoute } from './model.ts'
+import { hostRule } from './names.ts'
 
 /** 仕様では SHOULD の道具名の形。外れた名前は、道具として扱わない */
 export const toolNameRule = /^[A-Za-z0-9_.-]{1,128}$/
@@ -108,7 +109,6 @@ export const hashTools = (pages: readonly ToolPage[]): ReadonlyMap<string, strin
   return found
 }
 
-const hostRule = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/
 const pathRule = /^\/([A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*\/?)?$/
 
 /** https だけ。userinfo・query・fragment は断る。理由を返すか、宛先を返す */

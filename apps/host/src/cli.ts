@@ -17,6 +17,7 @@ import {
   setAccess,
   setStyle,
 } from '@kurumi/agent-runtime/store'
+import { nameRule } from '@kurumi/connections/names'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
 import { ensureAgent, setChannel, setSlackUser, updateAgent } from '@kurumi/settings/store'
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
@@ -46,7 +47,6 @@ import { prepareImage } from './image.ts'
 import { installRelease } from './install.ts'
 import { installLaunchAgent, hostLabel, removeLaunchAgent } from './launch-agent.ts'
 import { lockSupported, release } from './lock.ts'
-import { nameRule } from './names.ts'
 import { oauthHandlers } from './oauth-commands.ts'
 import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
