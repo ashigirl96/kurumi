@@ -239,9 +239,13 @@ export const ensureThread = (
   })
 
 /** 利用許可を外すと、親の会話の行は残り、未許可に戻る */
-export const setAccess = (key: ParentKey, level: Access | undefined) =>
+export const writeAccess = (
+  db: Pick<Transaction, 'insert' | 'update'>,
+  { channel, agent, room }: ParentKey,
+  level: Access | undefined,
+) =>
   Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
+    const key = { channel, agent, room }
     if (level === undefined) {
       yield* db
         .update(conversations)
@@ -263,6 +267,12 @@ export const setAccess = (key: ParentKey, level: Access | undefined) =>
         // DM の利用許可はいつも利用者のみ
         setWhere: eq(conversations.kind, 'channel'),
       })
+  })
+
+export const setAccess = (key: ParentKey, level: Access | undefined) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* writeAccess(db, key, level)
   })
 
 /** 型は親の会話に持つ。変えても会話、Session、会話履歴は消えず、受信のたびに読まれるので次の受信から効く */

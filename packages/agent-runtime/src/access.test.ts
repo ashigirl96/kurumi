@@ -4,9 +4,11 @@ import { mkdirSync } from 'node:fs'
 import { Deferred, Effect, Fiber } from 'effect'
 import { z } from 'zod'
 
+import { answerAccessRequest } from './access-requests.ts'
 import { sessionPaths } from './paths.ts'
+import { accessRequests } from './schema.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
-import { type Access, findParent, insertSession, setAccess } from './store.ts'
+import { type Access, AgentRuntimeDb, findParent, insertSession, setAccess } from './store.ts'
 import {
   type Harness,
   allConversations,
@@ -52,8 +54,21 @@ const cases: readonly Case[] = [
     mentioned: true,
     outcome: 'ignored',
   },
-  { name: 'none-user', kind: 'channel', fromUser: true, mentioned: true, outcome: 'not-allowed' },
-  { name: 'none-other', kind: 'channel', fromUser: false, mentioned: true, outcome: 'ignored' },
+  {
+    name: 'none-user',
+    kind: 'channel',
+    fromUser: true,
+    mentioned: true,
+    outcome: 'access-requested',
+  },
+  {
+    name: 'none-other',
+    kind: 'channel',
+    fromUser: false,
+    mentioned: true,
+    outcome: 'access-requested',
+  },
+  { name: 'none-unmentioned', kind: 'channel', fromUser: true, mentioned: false, outcome: 'ignored' },
   {
     name: 'user-user',
     kind: 'channel',
@@ -625,6 +640,93 @@ describe('利用許可の読み直しと受信が重なったとき', () => {
         expect(yield* outcomesOf).toEqual([
           ['<@UBOT> 作業', 'interrupted'],
           ['<@UBOT> 下げた後', 'answered'],
+        ])
+      }),
+    )
+  })
+})
+
+const allRequests = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db.select().from(accessRequests)
+})
+
+describe('利用許可の依頼', () => {
+  test('未許可の部屋の最初のメンションを残し、待っている間のメンションでは増やさない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(ask('一つ目', 'C1', { platformMessageId: '1.1' }))
+        yield* runtime.receive(ask('二つ目', 'C1', { platformMessageId: '2.1', ...other }))
+        yield* runtime.receive(ask('別の部屋', 'C2', { platformMessageId: '3.1' }))
+        const rows = yield* allRequests
+        expect(rows.map((r) => [r.room, r.mention.body, r.answer])).toEqual([
+          ['C1', '<@UBOT> 一つ目', null],
+          ['C2', '<@UBOT> 別の部屋', null],
+        ])
+        expect(yield* allInbound).toEqual([])
+      }),
+    )
+  })
+
+  test('答えは 1 回だけ書かれ、許すと同じトランザクションで親の会話の利用許可が書かれる', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(ask('頼む', 'C1', { platformMessageId: '1.1' }))
+        const [request] = yield* allRequests
+        expect((yield* findParent(keyOf('C1')))?.access ?? undefined).toBeUndefined()
+
+        const first = yield* answerAccessRequest(request!.id, 'user', 'U1')
+        expect([first?.answer, first?.answeredBy]).toEqual(['user', 'U1'])
+        expect((yield* findParent(keyOf('C1')))?.access).toBe('user')
+
+        const second = yield* answerAccessRequest(request!.id, 'everyone', 'U1')
+        expect(second?.answer).toBe('user')
+        expect((yield* findParent(keyOf('C1')))?.access).toBe('user')
+      }),
+    )
+  })
+
+  test('許した部屋の親の会話は、依頼の id とは別の id で作られ、依頼の列を引き継がない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(ask('一つ目', 'C1', { platformMessageId: '1.1' }))
+        yield* runtime.receive(ask('二つ目', 'C2', { platformMessageId: '2.1' }))
+        const second = (yield* allRequests).find((r) => r.room === 'C2')!
+        yield* answerAccessRequest(second.id, 'everyone', 'U1')
+        const conversations = yield* allConversations
+        expect(second.id).toBe(2)
+        expect(conversations.map((c) => [c.id, c.room, c.access, c.kind, c.threadRoot])).toEqual([
+          [1, 'C2', 'everyone', 'channel', ''],
+        ])
+      }),
+    )
+  })
+
+  test('断ると利用許可は書かれず、その後のメンションは新しい依頼になる', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(ask('頼む', 'C1', { platformMessageId: '1.1' }))
+        const [request] = yield* allRequests
+        yield* answerAccessRequest(request!.id, 'denied', 'U1')
+        expect((yield* findParent(keyOf('C1')))?.access ?? undefined).toBeUndefined()
+        expect(yield* runtime.receive(ask('もう一度', 'C1', { platformMessageId: '2.1' }))).toBe(
+          'access-requested',
+        )
+        expect((yield* allRequests).map((r) => [r.answer, r.mention.body])).toEqual([
+          ['denied', '<@UBOT> 頼む'],
+          [null, '<@UBOT> もう一度'],
         ])
       }),
     )

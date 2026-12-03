@@ -5,6 +5,7 @@
   "exports": {
     "./schema": "./src/schema.ts",
     "./store": "./src/store.ts",
+    "./access-requests": "./src/access-requests.ts",
     "./turn-origin": "./src/turn-origin.ts",
     "./control-store": "./src/control-store.ts",
     "./migrations": "./src/migrations.ts",

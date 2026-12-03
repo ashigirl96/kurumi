@@ -1,5 +1,6 @@
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
+import { holdMention } from './access-requests.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
 import { type Policy } from './gate.ts'
@@ -97,7 +98,7 @@ export type InboundInput = {
 type ConversationKind = (typeof conversationKinds)[number]
 
 /** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
-export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'not-allowed'
+export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'access-requested'
 
 export type RuntimeConfig = {
   readonly agents: Readonly<Record<string, AgentConfig>>
@@ -428,10 +429,11 @@ const makeRuntime = (config: RuntimeConfig) =>
           : message.mentioned
             ? delivery.mention
             : delivery.open
-        if (decision === 'drop')
-          return access === undefined && message.fromUser && message.mentioned
-            ? ('not-allowed' as const)
-            : ('ignored' as const)
+        if (decision === 'drop') {
+          if (access !== undefined || !message.mentioned) return 'ignored' as const
+          yield* holdMention(message)
+          return 'access-requested' as const
+        }
         if (message.channel === '' || message.room === '' || message.agent === '')
           yield* Effect.die(new Error('empty agent conversation'))
         const parent = yield* ensureParent({

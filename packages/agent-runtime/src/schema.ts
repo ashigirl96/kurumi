@@ -31,6 +31,8 @@ export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as c
 export const sessionStatuses = ['active', 'ended'] as const
 /** 親の会話の `access` 列が null なら未許可 */
 export const accessLevels = ['user', 'everyone'] as const
+/** 利用許可の依頼への答え。'denied' は何も許さない */
+export const accessAnswers = [...accessLevels, 'denied'] as const
 export const conversationKinds = ['dm', 'channel'] as const
 export const conversationStyles = ['timeline', 'threads'] as const
 export const threadOrigins = ['user', 'agent', 'mention'] as const
@@ -150,6 +152,45 @@ export const inboundMessages = sqliteTable(
   (t) => [
     unique().on(t.conversationId, t.platformMessageId),
     oneOf('inbound_messages_outcome_check', t.outcome, inboundOutcomes),
+  ],
+)
+
+/** 許したら、この形から受信を作り直す。channel・agent・room は列に持つ */
+export type HeldMention = {
+  readonly threadRoot?: string
+  readonly platformMessageId: string
+  readonly sender: string
+  readonly senderName: string
+  readonly fromUser: boolean
+  readonly conversationKind: (typeof conversationKinds)[number]
+  readonly conversationName: string
+  readonly body: string
+  /** ms */
+  readonly receivedAt: number
+}
+
+/** 未許可の親の会話での最初のメンションを、利用者が DM で答えるまで残す。答えは待っている行に 1 回だけ書く */
+export const accessRequests = sqliteTable(
+  'access_requests',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    channel: text().notNull(),
+    agent: text().notNull(),
+    room: text().notNull(),
+    mention: text({ mode: 'json' }).$type<HeldMention>().notNull(),
+    // null は、待っている行
+    answer: text({ enum: accessAnswers }),
+    answeredBy: text('answered_by'),
+    answeredAt: timestamp('answered_at'),
+    // null は、まだ DM に出せていない行
+    dmTs: text('dm_ts'),
+    createdAt: timestamp('created_at').notNull(),
+  },
+  (t) => [
+    oneOf('access_requests_answer_check', t.answer, accessAnswers),
+    uniqueIndex('access_requests_waiting')
+      .on(t.channel, t.agent, t.room)
+      .where(sql`${t.answer} is null`),
   ],
 )
 
