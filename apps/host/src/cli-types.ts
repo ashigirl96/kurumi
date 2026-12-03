@@ -31,6 +31,7 @@ export type CliDeps = {
 export type Input = {
   args: string[]
   options: Record<string, string | undefined>
+  lists: Record<string, readonly string[]>
   ctx: { deps: CliDeps; home: KurumiHome }
 }
 export type Handler = (input: Input) => Promise<number | void>

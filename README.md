@@ -49,6 +49,8 @@ kurumi oauth-client add acme --client-id <id> \
 kurumi connection connect acme-mail --client acme --destination api.example.com --scope mail.read
 ```
 
+For Google, add `--authorize-param access_type=offline --authorize-param prompt=consent` to `oauth-client add`; without them Google gives no refresh token and the Connection stops working when the access token expires an hour later. `--authorize-param name=value` adds any value to the authorization request except the ones Kurumi sets itself, and `oauth-client update --authorize-param` replaces them.
+
 `connection connect` prints a URL. Open it, consent, and the provider returns to `http://127.0.0.1:<port>/callback` on the machine that runs the command. Register that address at the provider; add `--port <port>` to use a fixed one.
 
 On a machine without a browser, forward the return address over SSH from the machine that has one, then open the URL there:

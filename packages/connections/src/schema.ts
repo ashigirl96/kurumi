@@ -56,6 +56,8 @@ export const oauthClients = sqliteTable('oauth_clients', {
   authorizationEndpoint: text('authorization_endpoint').notNull(),
   tokenEndpoint: text('token_endpoint').notNull(),
   isPublic: integer('is_public', { mode: 'boolean' }).notNull(),
+  // 認可の要求に足す値。URLSearchParams の文字列で、Kurumi が決める値の名前は入らない。
+  authorizeParams: text('authorize_params').notNull().default(''),
   // seal(`oauth-client:${name}`, { secret })。公開クライアントは null。
   secret: blob({ mode: 'buffer' }),
   createdAt: timestamp('created_at').notNull(),

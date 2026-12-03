@@ -58,7 +58,9 @@ const candidatesAfter = (
     } else if (!token.startsWith('--')) positionals += 1
   }
   if (pending) return valuesOf(pending, sources)
-  const flags = spec.options.filter((o) => !used.has(o.name)).map((o) => `--${o.name}`)
+  const flags = spec.options
+    .filter((o) => o.multiple || !used.has(o.name))
+    .map((o) => `--${o.name}`)
   const arg = spec.args[positionals]
   if (partial.startsWith('-') || !arg) return flags
   return valuesOf(arg.value, sources)

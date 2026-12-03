@@ -414,10 +414,13 @@ export const connectMcp = async (
       scope: string,
       port: number,
       resource?: string,
+      authorizeParams?: string,
     ) => Promise<Tokens>
-    readonly clientOf: (
-      name: string,
-    ) => Promise<{ readonly app: OAuthApp; readonly endpoints: Endpoints }>
+    readonly clientOf: (name: string) => Promise<{
+      readonly app: OAuthApp
+      readonly endpoints: Endpoints
+      readonly client: { readonly authorizeParams: string }
+    }>
   },
   { deps, home }: Ctx,
 ) => {
@@ -429,11 +432,16 @@ export const connectMcp = async (
   let app: OAuthApp
   let endpoints: Endpoints
   let port = o.port
+  let authorizeParams = ''
   const run = <A, E>(effect: Effect.Effect<A, E, ConnectionStore>) =>
     withStore(home, deps.places, 'create', effect)
   try {
-    if (clientName !== undefined) ({ app, endpoints } = await o.clientOf(clientName))
-    else {
+    if (clientName !== undefined) {
+      const found = await o.clientOf(clientName)
+      app = found.app
+      endpoints = found.endpoints
+      authorizeParams = found.client.authorizeParams
+    } else {
       const found = await discover(deps, url)
       deps.out(`mcp server: ${mcpUrlOf(url)}`)
       deps.out(`authorization server: ${found.issuer}`)
@@ -486,6 +494,7 @@ export const connectMcp = async (
       o.scope,
       port,
       o.resource ? mcpUrlOf(url) : undefined,
+      authorizeParams,
     )
     const authorize = bearer(tokens.accessToken)
     const probed = await probeMcp(deps, url, authorize)

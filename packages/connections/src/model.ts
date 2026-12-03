@@ -111,4 +111,6 @@ export type OAuthClient = {
   readonly authorizationEndpoint: string
   readonly tokenEndpoint: string
   readonly isPublic: boolean
+  /** 認可の要求に足す値（URLSearchParams の文字列） */
+  readonly authorizeParams: string
 }

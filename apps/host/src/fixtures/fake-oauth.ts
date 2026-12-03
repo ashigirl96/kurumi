@@ -16,7 +16,7 @@ export const fakeOAuth = (options: { delayMs?: number; rotate?: boolean } = {}) 
   const authorizations: URLSearchParams[] = []
   const calls: TokenCall[] = []
   const registrations: Record<string, unknown>[] = []
-  const codes = new Map<string, { challenge: string; scope: string }>()
+  const codes = new Map<string, { challenge: string; scope: string; offline: boolean }>()
   const valid = new Set<string>()
   let issued = 0
   const state = {
@@ -25,15 +25,17 @@ export const fakeOAuth = (options: { delayMs?: number; rotate?: boolean } = {}) 
     expiresIn: 3600,
     issuer: 'https://auth.example.test',
     registration: true,
+    /** Google のように、認可の要求に access_type=offline が無ければ更新用の値を出さない */
+    offlineOnly: false,
   }
 
-  const issue = (scope: string, reuse?: string) => {
+  const issue = (scope: string, reuse?: string, withRefresh = true) => {
     issued += 1
     const refresh = reuse ?? `rt-${issued}`
-    valid.add(refresh)
+    if (withRefresh) valid.add(refresh)
     return Response.json({
       access_token: `at-${issued}`,
-      refresh_token: refresh,
+      ...(withRefresh && { refresh_token: refresh }),
       expires_in: state.expiresIn,
       token_type: 'Bearer',
       scope,
@@ -51,6 +53,7 @@ export const fakeOAuth = (options: { delayMs?: number; rotate?: boolean } = {}) 
         codes.set(code, {
           challenge: url.searchParams.get('code_challenge') ?? '',
           scope: url.searchParams.get('scope') ?? '',
+          offline: url.searchParams.get('access_type') === 'offline',
         })
         const back = new URL(url.searchParams.get('redirect_uri') ?? '')
         back.searchParams.set('code', code)
@@ -84,7 +87,7 @@ export const fakeOAuth = (options: { delayMs?: number; rotate?: boolean } = {}) 
           const challenge = createHash('sha256').update(verifier).digest('base64url')
           if (!code || code.challenge !== challenge) return failure('invalid_grant')
           codes.delete(form.get('code') ?? '')
-          return issue(code.scope)
+          return issue(code.scope, undefined, !state.offlineOnly || code.offline)
         }
         const old = form.get('refresh_token') ?? ''
         if (!valid.has(old)) return failure('invalid_grant')
