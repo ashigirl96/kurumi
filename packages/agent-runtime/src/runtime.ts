@@ -391,14 +391,18 @@ const makeRuntime = (config: RuntimeConfig) =>
     })
 
     const watch = accessWatch<ConversationId>()
-    const enforceAccess = Effect.gen(function* () {
-      const settle = watch.begin()
-      const rows = yield* listAccess
-      // 止めたターンの後に、許されない待ちの受信が回らないよう、止めるより先に取り消す。
-      yield* interruptDisallowedInbound
-      for (const key of settle(new Map(rows.map((row) => [row.id, row.access!]))))
-        yield* stopTurnsUnder(key)
-    })
+    // 受信も読み直すので、古い写しを持った読み直しが、別の読み直しの後に通したターンを止めないよう 1 本ずつ流す。
+    const enforcing = yield* Semaphore.make(1)
+    const enforceAccess = enforcing.withPermit(
+      Effect.gen(function* () {
+        const settle = watch.begin()
+        const rows = yield* listAccess
+        // 止めたターンの後に、許されない待ちの受信が回らないよう、止めるより先に取り消す。
+        yield* interruptDisallowedInbound
+        for (const key of settle(new Map(rows.map((row) => [row.id, row.access!]))))
+          yield* stopTurnsUnder(key)
+      }),
+    )
 
     const receiveOnce = (message: InboundInput) =>
       Effect.gen(function* () {
@@ -424,8 +428,12 @@ const makeRuntime = (config: RuntimeConfig) =>
           return access === undefined && message.fromUser && message.mentioned
             ? ('not-allowed' as const)
             : ('ignored' as const)
-        // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
-        if (known?.access) watch.admit(known.id, known.access)
+        if (known?.access) {
+          // 下げた利用許可は、この受信のターンより先に効かせる。次の読み直しが、下げた後に通したこのターンまで止めないため。
+          if (watch.lowered(known.id, known.access)) yield* enforceAccess
+          // 次の読みまでに行が足されて消えても、この受信のターンを下げた利用許可で止められるようにする。
+          watch.admit(known.id, known.access)
+        }
         if (message.channel === '' || message.room === '' || message.agent === '')
           yield* Effect.die(new Error('empty agent conversation'))
         const parent = yield* ensureParent({
