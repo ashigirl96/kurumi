@@ -7,6 +7,7 @@ import type { Connection } from '@kurumi/connections/model'
 import { Effect, Exit, Scope } from 'effect'
 
 import { ensureCa } from './ca.ts'
+import { maxBody } from './connector-call.ts'
 import { startCredentialGateway } from './gateway.ts'
 import type { Call, CallSpec, EntranceHandler, RefusalKind, Reply, Seen } from './request.ts'
 import { fakeUpstream, memoryPorts } from './testing.ts'
@@ -193,30 +194,98 @@ describe('connector route', () => {
     expect(ports.seen[0]?.result).toMatchObject({ outcome: 'sent', status: 200 })
   })
 
-  const refusals: readonly (readonly [string, unknown, RefusalKind])[] = [
+  const base64OverLimit = 'A'.repeat(Math.ceil((maxBody + 3) / 3) * 4 + 4)
+  const refusals: readonly (readonly [string, unknown, RefusalKind, string?])[] = [
     ['an alias that was not verified', get('x', { target: 'upload' }), 'destination'],
-    ['a field it does not know', get('x', { destination: 'evil.example' }), 'malformed'],
+    [
+      'a field it does not know',
+      get('x', { destination: 'evil.example' }),
+      'malformed',
+      'Connector の要求に書ける欄は target・method・path・headers・body64・retry だけ。欄 destination を消す。',
+    ],
+    [
+      'a target that is not a string',
+      get('x', { target: 1 }),
+      'malformed',
+      'Connector の要求の target には、宛先の別名を文字列で書く。',
+    ],
     [
       'a header it did not allow',
       get('x', { headers: { Authorization: 'Bearer mine' } }),
       'malformed',
+      'Connector の要求に書けるヘッダーは accept・content-type・x-api-version だけ。ヘッダー authorization を消す（Credential は Kurumi が付ける）。',
     ],
-    ['a header in two spellings', get('x', { headers: { accept: 'a', Accept: 'b' } }), 'malformed'],
+    [
+      'a header in two spellings',
+      get('x', { headers: { accept: 'a', Accept: 'b' } }),
+      'malformed',
+      'Connector の要求のヘッダー accept が 2 回ある。1 つにまとめる。',
+    ],
+    [
+      'a header value with a control character',
+      get('x', { headers: { Accept: 'a\nb' } }),
+      'malformed',
+      'Connector の要求のヘッダーは、名前を空白の無い ASCII で、値を制御文字の無い文字列で書く。',
+    ],
+    [
+      'headers that are not a table',
+      get('x', { headers: ['Accept'] }),
+      'malformed',
+      'Connector の要求の headers は、ヘッダーの名前から値への表（JSON のオブジェクト）で書く。',
+    ],
     ['a method the target does not take', get('x', { method: 'DELETE' }), 'destination'],
-    ['a method spelled in lower case', get('x', { method: 'get' }), 'malformed'],
-    ['an absolute path', get('/x'), 'malformed'],
+    [
+      'a method spelled in lower case',
+      get('x', { method: 'get' }),
+      'malformed',
+      'Connector の要求の method は GET や POST のように大文字の標準の綴りで書く。',
+    ],
+    [
+      'an absolute path',
+      get('/x'),
+      'malformed',
+      'Connector の要求の path は、宛先の basePath（/）に続く部分を、先頭の / を外して書く。',
+    ],
     ['a path with ..', get('a/../b'), 'malformed'],
     ['a path with an encoded slash', get('a%2fb'), 'malformed'],
-    ['a body on GET', get('x', { body64: Buffer.from('hi').toString('base64') }), 'malformed'],
-    ['a retry value it does not know', get('x', { retry: 'always' }), 'malformed'],
-    ['a request that is not an object', 'GET /x', 'malformed'],
+    [
+      'a body on GET',
+      get('x', { body64: Buffer.from('hi').toString('base64') }),
+      'malformed',
+      'GET の要求は本文を付けずに送る。body64 を消す。',
+    ],
+    [
+      'a body that is not base64',
+      get('x', { method: 'POST', body64: 'not base64!' }),
+      'malformed',
+      'Connector の要求の body64 には、本文を base64 で書く。',
+    ],
+    [
+      'a body over the limit',
+      get('x', { method: 'POST', body64: base64OverLimit }),
+      'malformed',
+      'Connector の要求の本文は 8 MiB までにする。',
+    ],
+    [
+      'a retry value it does not know',
+      get('x', { retry: 'always' }),
+      'malformed',
+      'Connector の要求の retry は never だけを書くか、欄ごと省く。',
+    ],
+    [
+      'a request that is not an object',
+      'GET /x',
+      'malformed',
+      'Connector の要求は、JSON のオブジェクトで書く。',
+    ],
   ]
-  for (const [name, raw, kind] of refusals)
+  for (const [name, raw, kind, message] of refusals)
     test(`refuses ${name} without sending, and says why`, async () => {
       const token = await register()
       const out = await drive(token, [raw])
       expect(upstream.requests).toHaveLength(0)
       expect(out.replies[0]).toMatchObject({ kind: 'refused', refusal: { kind } })
+      if (message) expect(out.replies[0]).toMatchObject({ refusal: { message } })
       expect(out.seen.refused.map((r) => r.kind)).toEqual([kind])
       expect(ports.seen).toHaveLength(1)
       expect(ports.seen[0]?.result).toMatchObject({ outcome: 'refused', refusal: kind })
