@@ -6,7 +6,7 @@
 
 ## 流し方
 
-必要なもの: Docker（起動済み）、`agent-op`（Claude Code のトークンを読む）。
+必要なもの: Docker（起動済み）、`kurumi-op`（保管庫 `Kurumi` の開発の Claude Code のトークンを読む。`setup-kurumi` を見る）。
 
 ```sh
 bun apps/host/src/real/release-check.ts            # 全部

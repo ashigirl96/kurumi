@@ -51,6 +51,8 @@ Kurumi Home は、作られたときに `home.json` に識別子と所有者を�
 
 モデルの API・GitHub・Slack の app の Credential は、どれも Connection（接続）に入れる。値は保管に封をして置き、台帳の JSON と OS の鍵束は使わない。
 
+提供元での値の作成から、1Password の保管庫への格納、Connection への登録、取り消しまでの手順と script は、Skill の [`setup-kurumi`](../../.claude/skills/setup-kurumi/SKILL.md) にある。
+
 ### モデルの API と GitHub を Connection にする
 
 Kurumi が同梱する候補（`anthropic` と `github`）から Connection を作る。利用者は、見せられた宛先と付け方を確かめるだけでよい。

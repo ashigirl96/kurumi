@@ -23,7 +23,7 @@ const instance = tag
 const adoptInstance = `${tag}-adopt`
 const uid = process.getuid!()
 const gitIdentity = ['-c', 'user.name=Kurumi', '-c', 'user.email=kurumi-check@example.invalid']
-const modelTokenRef = 'op://AgentSecrets/36hp6m5x7tulor3rbvbxaobkve/claude-code-token'
+const modelTokenRef = 'op://Kurumi/dev-claude-code/token'
 const bun = process.execPath
 
 const onlyIndex = process.argv.indexOf('--only')
@@ -277,7 +277,7 @@ const main = async () => {
   log(`fake Slack at ${slack.apiBase}`)
   const docker = await run(['docker', 'info', '--format', '{{.ServerVersion}}'], { expect: 'any' })
   if (docker.code !== 0) throw new Error('docker is not running')
-  const secret = await run(['agent-op', 'read', modelTokenRef])
+  const secret = await run(['kurumi-op', 'read', modelTokenRef])
   const modelToken = secret.stdout.trim()
   secrets.push(modelToken)
   expectThat(modelToken.startsWith('sk-ant-oat'), 'a Claude Code token')
