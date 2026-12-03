@@ -17,6 +17,7 @@ export type Gate = {
 }
 
 export type FakeSandbox = Sandbox & {
+  readonly root: string
   readonly spawns: {
     readonly turn: TurnSandbox
     readonly args: readonly string[]
@@ -61,6 +62,7 @@ export const fakeSandbox = (scriptFor: (n: number) => Script, wire?: FakeWire): 
   }
 
   return {
+    root,
     spawns,
     disposed,
     networks,
@@ -126,7 +128,8 @@ export const fakeSandbox = (scriptFor: (n: number) => Script, wire?: FakeWire): 
       return existsSync(file)
         ? readFileSync(file, 'utf8')
             .split('\n')
-            .filter((line) => line !== '')
+            // CLI が書いている途中の、改行で閉じていない最後の行は読まない。
+            .slice(0, -1)
             .map((line): unknown => JSON.parse(line))
         : []
     },

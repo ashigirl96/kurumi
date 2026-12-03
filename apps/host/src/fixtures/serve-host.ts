@@ -1,3 +1,5 @@
+import { dirname, join } from 'node:path'
+
 import { Step } from '@kurumi/agent-runtime/testing/fake-cli'
 import type { Script as ConnectorScript } from '@kurumi/agent-runtime/testing/fake-connector'
 import { fakeConnectorSandbox } from '@kurumi/agent-runtime/testing/fake-connector-sandbox'
@@ -48,7 +50,12 @@ const program = runHost({
             ],
           },
         }),
-        { proxy: `127.0.0.1:${gatewayPort}`, caBundlePath: ca.bundlePath, ...(root && { root }) },
+        {
+          proxy: `127.0.0.1:${gatewayPort}`,
+          caBundlePath: ca.bundlePath,
+          // 試験はこのプロセスを kill するので、合図の置き場は試験の片付けが消す Kurumi Home の隣に置く。
+          root: root ?? join(dirname(homePath), `fake-sandbox-${crypto.randomUUID()}`),
+        },
       ),
     }),
   ...(upstreams && { upstream: { upstreams } }),

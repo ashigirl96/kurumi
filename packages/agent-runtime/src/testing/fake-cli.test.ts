@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import {
   type HookCallback,
@@ -140,6 +140,8 @@ afterEach(async () => {
     session.q.close()
     await Effect.runPromise(sandbox.dispose(turn))
     expect(sandbox.alive()).toBe(0)
+    rmSync(sandbox.root, { recursive: true, force: true })
+    rmSync(dirname(turn.configDir), { recursive: true, force: true })
   }
 })
 

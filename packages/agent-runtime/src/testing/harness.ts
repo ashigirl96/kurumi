@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -34,11 +34,13 @@ import { testDbLayer } from './db.ts'
 import type { Script } from './fake-cli.ts'
 import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'
 
-const sandboxes: FakeSandbox[] = []
+const sandboxes: { sandbox: FakeSandbox; agentsDir: string }[] = []
 
 export const disposeSandboxes = async () => {
-  for (const sandbox of sandboxes.splice(0)) {
+  for (const { sandbox, agentsDir } of sandboxes.splice(0)) {
     for (const spawned of sandbox.spawns) await Effect.runPromise(sandbox.dispose(spawned.turn))
+    rmSync(sandbox.root, { recursive: true, force: true })
+    rmSync(agentsDir, { recursive: true, force: true })
   }
 }
 
@@ -53,6 +55,16 @@ export const parked = (name = 'hold'): Script => ({
   },
 })
 
+export const doneStep = { kind: 'say', text: 'done' } as const
+
+export const send = (text: string, extra: { id?: string; dropMeta?: boolean } = {}) =>
+  ({
+    kind: 'tool',
+    name: 'mcp__kurumi__send_message',
+    input: { text },
+    ...extra,
+  }) as const
+
 export type Harness = ReturnType<typeof harness>
 
 export const harness = (
@@ -65,10 +77,10 @@ export const harness = (
   } = {},
 ) => {
   const sandbox = fakeSandbox(scriptFor)
-  sandboxes.push(sandbox)
+  const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
+  sandboxes.push({ sandbox, agentsDir })
   const delivered: OutboundToDeliver[] = []
   const { deliver, register, agentName = 'test-agent', agent, ...rest } = overrides
-  const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
   const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => {
     mkdirSync(agentConfigDir(join(agentsDir, name)), { recursive: true })
     return {
@@ -221,6 +233,20 @@ export const allSessions = Effect.gen(function* () {
   }))
 })
 
+export const toolResultErrors = (h: Harness) =>
+  Effect.map(allSessions, ([session]) => {
+    const { configDir } = pathsOf(h, session!)
+    return readdirSync(join(configDir, 'projects'), { recursive: true })
+      .filter((f) => String(f).endsWith('.jsonl'))
+      .flatMap((f) =>
+        readFileSync(join(configDir, 'projects', String(f)), 'utf8')
+          .split('\n')
+          .filter((line) => line !== '')
+          .map((line): unknown => JSON.parse(line)),
+      )
+      .filter((row) => JSON.stringify(row).includes('"is_error":true'))
+  })
+
 /** 起動前の DB に、Runtime が受け取ったときと同じ行を入れる */
 export const seedInbound = (message: InboundInput) =>
   Effect.gen(function* () {
@@ -252,6 +278,15 @@ export const allOutbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   return yield* db.select().from(outboundMessages)
 })
+
+export const deliveredRows = (count: number) =>
+  eventually(
+    'delivered',
+    Effect.map(
+      allOutbound,
+      (rows) => rows.length === count && rows.every((r) => r.state === 'delivered'),
+    ),
+  )
 
 export const allToolCalls = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb

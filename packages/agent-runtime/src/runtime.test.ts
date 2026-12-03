@@ -2,32 +2,30 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, relative as relativePath } from 'node:path'
+import { dirname, join, relative as relativePath } from 'node:path'
 
 import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
 import { addControlRequest, listPendingControlRequests } from './control-store.ts'
-import { Runtime, Undeliverable } from './runtime.ts'
+import { Runtime } from './runtime.ts'
 import type { Step } from './testing/fake-cli.ts'
 import {
   type Harness,
-  allConversations,
   allInbound,
   allOutbound,
-  allOutboundPosts,
   allSessions,
   allToolCalls,
   allTurns,
+  deliveredRows,
   disposeSandboxes,
+  doneStep,
   eventually,
   harness,
   inbound,
@@ -37,8 +35,10 @@ import {
   resetConversation,
   run,
   say,
+  send,
   stopAgent,
   stopConversation,
+  toolResultErrors,
   turnEnded,
   turnsEnded,
 } from './testing/harness.ts'
@@ -47,7 +47,6 @@ const write = (name: string, file: string, input: Record<string, unknown> = {}) 
   ({ kind: 'tool', name, input, writes: { path: file, content: 'x' } }) as const
 const textOf = (text: string) => expect.stringContaining(`"text":${JSON.stringify(text)}`)
 const holdStep = { kind: 'park', name: 'hold' } as const
-const doneStep = { kind: 'say', text: 'done' } as const
 const workspace = (h: Harness) =>
   Effect.map(allSessions, ([session]) => pathsOf(h, session!).workspaceDir)
 const InitializeLine = z.looseObject({
@@ -87,13 +86,6 @@ const pendingRegister = () => {
   }
 }
 
-const send = (text: string, extra: { id?: string; dropMeta?: boolean } = {}) =>
-  ({
-    kind: 'tool',
-    name: 'mcp__kurumi__send_message',
-    input: { text },
-    ...extra,
-  }) as const
 const skip = (reason?: string) =>
   ({ kind: 'tool', name: 'mcp__kurumi__skip_reply', input: { reason } }) as const
 // fold は、その時点で CLI に届いている押し込みだけを読むので、届いてから止めた CLI を進める。
@@ -104,27 +96,6 @@ const pushReachedCli = (h: Harness, body: string) =>
   )
 const pushedAfterHold = (first: Step[], next: Step[]) =>
   harness(() => ({ first: { steps: [holdStep, ...first] }, next: { steps: next } }))
-const deliveredRows = (count: number) =>
-  eventually(
-    'delivered',
-    Effect.map(
-      allOutbound,
-      (rows) => rows.length === count && rows.every((r) => r.state === 'delivered'),
-    ),
-  )
-const toolResultErrors = (h: Harness) =>
-  Effect.map(allSessions, ([session]) => {
-    const { configDir } = pathsOf(h, session!)
-    return readdirSync(join(configDir, 'projects'), { recursive: true })
-      .filter((f) => String(f).endsWith('.jsonl'))
-      .flatMap((f) =>
-        readFileSync(join(configDir, 'projects', String(f)), 'utf8')
-          .split('\n')
-          .filter((line) => line !== '')
-          .map((line): unknown => JSON.parse(line)),
-      )
-      .filter((row) => JSON.stringify(row).includes('"is_error":true'))
-  })
 
 const revokedOnce = (h: Harness) =>
   Effect.gen(function* () {
@@ -410,216 +381,6 @@ describe('Runtime', () => {
       expect(h.sandbox.alive()).toBe(0)
     })
   })
-  test('配達関数が届けられないと答えた行は、送り直さずに failed で終え、Session は続く', async () => {
-    let attempts = 0
-    const h = harness((n) => say(`答え ${n}`), {
-      deliver: (m) =>
-        Effect.suspend(() => {
-          attempts++
-          return m.body === '答え 0'
-            ? Effect.fail(new Undeliverable({ reason: 'not_in_channel' }))
-            : Effect.succeed([])
-        }),
-    })
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        yield* runtime.receive(inbound('外された後'))
-        yield* eventually(
-          'failed',
-          Effect.map(allOutbound, (rows) => rows[0]?.state === 'failed'),
-        )
-        yield* runtime.receive(inbound('招き直した後'))
-        yield* eventually(
-          'delivered',
-          Effect.map(allOutbound, (rows) => rows[1]?.state === 'delivered'),
-        )
-        yield* Effect.sleep('1500 millis')
-        expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
-      }),
-    )
-    expect(attempts).toBe(2)
-    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true])
-  })
-
-  test('配達関数が 1 度失敗しても、後で配達されて delivered になる', async () => {
-    let attempts = 0
-    const succeeded: string[] = []
-    const h = harness(() => say('届け直す'), {
-      deliver: (m) =>
-        Effect.suspend(() => {
-          attempts++
-          if (attempts === 1) return Effect.fail(new Error('チャンネルが落ちている'))
-          succeeded.push(m.body)
-          return Effect.succeed([])
-        }),
-    })
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        yield* runtime.receive(inbound('届けて'))
-        yield* eventually(
-          'delivered',
-          Effect.map(allOutbound, (rows) => rows.length === 1 && rows[0]?.state === 'delivered'),
-        )
-      }),
-    )
-    expect(attempts).toBe(2)
-    expect(succeeded).toEqual(['届け直す'])
-  })
-
-  test('ある会話の配達が失敗し続けても、ほかの会話の行は届き、失敗した会話の中の順は保たれる', async () => {
-    const succeeded: string[] = []
-    const h = harness(
-      (n) =>
-        n === 0
-          ? { first: { steps: [send('途中経過'), { kind: 'say', text: '最後の文' }] } }
-          : say('別の会話の答え'),
-      {
-        deliver: (m) =>
-          Effect.suspend(() => {
-            if (m.room === 'broken' && !succeeded.includes('別の会話の答え'))
-              return Effect.fail(new Error('この会話には届かない'))
-            succeeded.push(m.body)
-            return Effect.succeed([])
-          }),
-      },
-    )
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        yield* runtime.receive(inbound('やって', { room: 'broken' }))
-        yield* eventually(
-          'broken rows written',
-          Effect.map(allOutbound, (rows) => rows.length === 2),
-        )
-        yield* runtime.receive(inbound('こちらも', { room: 'working' }))
-        yield* deliveredRows(3)
-      }),
-    )
-    expect(succeeded).toEqual(['別の会話の答え', '途中経過', '最後の文'])
-  })
-
-  test('配達関数が返らなくても、時間切れで失敗と同じに扱い、ほかの会話の行は届き、後で配達し直される', async () => {
-    let stuck = true
-    const succeeded: string[] = []
-    const h = harness((n) => say(n === 0 ? '止まった会話の答え' : '別の会話の答え'), {
-      deliveryTimeout: '200 millis',
-      deliver: (m) =>
-        Effect.suspend(() => {
-          if (m.room === 'stuck' && stuck) {
-            stuck = false
-            return Effect.never
-          }
-          succeeded.push(m.body)
-          return Effect.succeed([])
-        }),
-    })
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        yield* runtime.receive(inbound('やって', { room: 'stuck' }))
-        yield* eventually(
-          'stuck delivery started',
-          Effect.sync(() => !stuck),
-        )
-        yield* runtime.receive(inbound('こちらも', { room: 'working' }))
-        yield* deliveredRows(2)
-      }),
-    )
-    expect(succeeded).toEqual(['別の会話の答え', '止まった会話の答え'])
-  })
-
-  test('配達関数が返した ts は、送信メッセージの部分ごとに、その会話の行と共に残り、届かなかった配達の分は残らない', async () => {
-    let attempts = 0
-    const h = harness(() => ({ first: { steps: [send('途中経過'), doneStep] } }), {
-      deliver: (m) =>
-        Effect.suspend(() => {
-          attempts++
-          return attempts === 1
-            ? Effect.fail(new Error('チャンネルが落ちている'))
-            : Effect.succeed([`${m.id}a`, `${m.id}b`])
-        }),
-    })
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        yield* runtime.receive(inbound('届けて'))
-        yield* deliveredRows(2)
-        const [conversation] = yield* allConversations
-        expect(
-          (yield* allOutboundPosts).map((r) => [
-            r.outboundId,
-            r.conversationId,
-            r.platformMessageId,
-          ]),
-        ).toEqual([
-          [1, conversation!.id, '1a'],
-          [1, conversation!.id, '1b'],
-          [2, conversation!.id, '2a'],
-          [2, conversation!.id, '2b'],
-        ])
-      }),
-    )
-  })
-
-  test('配達に失敗した後に pending へ戻せなくても、戻せるようになったら配達し直される', async () => {
-    let attempts = 0
-    const succeeded: string[] = []
-    const h = harness(() => say('戻してから届く'), {
-      deliver: (m) =>
-        Effect.suspend(() => {
-          attempts++
-          if (attempts === 1) return Effect.fail(new Error('チャンネルが落ちている'))
-          succeeded.push(m.body)
-          return Effect.succeed([])
-        }),
-    })
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        const sql = yield* SqlClient.SqlClient
-        yield* sql`CREATE TRIGGER reject_release BEFORE UPDATE OF state ON outbound_messages WHEN OLD.state = 'sending' AND NEW.state = 'pending' BEGIN SELECT RAISE(ABORT, 'release failed'); END`
-        yield* runtime.receive(inbound('届けて'))
-        yield* eventually(
-          'first attempt failed',
-          Effect.sync(() => attempts === 1),
-        )
-        yield* Effect.sleep('200 millis')
-        yield* sql`DROP TRIGGER reject_release`
-        yield* deliveredRows(1)
-      }),
-    )
-    expect(succeeded).toEqual(['戻してから届く'])
-  })
-
-  test('配達の後に delivered を書けなくても、配達し直さず、書けるようになったら delivered になる', async () => {
-    const h = harness(() => say('一度だけ届く'))
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        const sql = yield* SqlClient.SqlClient
-        yield* sql`CREATE TRIGGER reject_delivered BEFORE UPDATE OF state ON outbound_messages WHEN NEW.state = 'delivered' BEGIN SELECT RAISE(ABORT, 'delivered write failed'); END`
-        yield* runtime.receive(inbound('届けて'))
-        yield* eventually(
-          'channel received',
-          Effect.sync(() => h.delivered.length === 1),
-        )
-        yield* Effect.sleep('200 millis')
-        yield* sql`DROP TRIGGER reject_delivered`
-        yield* deliveredRows(1)
-      }),
-    )
-    expect(h.delivered.map((m) => m.body)).toEqual(['一度だけ届く'])
-  })
-
   test('同じセッションの 2 つ目のターンは resume で起こされ、作業場所のファイルが残っている', async () => {
     const h = harness((n) =>
       n === 0
@@ -677,7 +438,7 @@ describe('Runtime', () => {
           }
         : say('読んだ'),
     )
-    const moved = join(mkdtempSync(join(tmpdir(), 'kurumi-moved-')), 'agent')
+    const moved = join(dirname(h.agentDir), 'moved')
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
         yield* boot(
@@ -1203,6 +964,7 @@ describe('Runtime', () => {
           )
           expect((yield* allTurns)[0]).toMatchObject({ state: 'completed', endReason: null })
           yield* eventually('pushed answered', turnsEnded(2))
+          yield* deliveredRows(1)
           expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
             ['最初', 'answered'],
             ['追加', 'answered'],
@@ -1551,113 +1313,6 @@ describe('Runtime', () => {
       )
     })
   })
-
-  describe('送るツール', () => {
-    test('progress を 1 回、最後の文は final を 1 回だけ書いて配達する', async () => {
-      const h = harness(() => ({
-        first: { steps: [send('途中経過'), { kind: 'say', text: '最後の文' }] },
-      }))
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('やって'))
-          yield* deliveredRows(2)
-          expect((yield* allOutbound).map((r) => r.kind)).toEqual(['progress', 'final'])
-        }),
-      )
-      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([
-        ['progress', '途中経過'],
-        ['final', '最後の文'],
-      ])
-    })
-
-    test('progress はターンごとに 20 件までで、21 件目からは保存も配達もされず、ツールがエラーを返す', async () => {
-      const h = harness(() => ({
-        first: {
-          steps: [
-            ...Array.from({ length: 22 }, (_, i) => send(`経過${i + 1}`)),
-            { kind: 'say', text: '最後の文' },
-          ],
-        },
-      }))
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('たくさん送る'))
-          yield* deliveredRows(21)
-          yield* Effect.sleep('100 millis')
-          const kinds = (yield* allOutbound).map((r) => r.kind)
-          expect(kinds.filter((k) => k === 'progress')).toHaveLength(20)
-          expect(kinds.filter((k) => k === 'final')).toHaveLength(1)
-          expect(yield* toolResultErrors(h)).toHaveLength(2)
-        }),
-      )
-      expect(h.delivered.filter((m) => m.kind === 'progress').at(-1)?.body).toBe('経過20')
-    })
-
-    test('並んだ send_message でも、progress は 20 件を超えない', async () => {
-      const h = harness(() => ({
-        first: {
-          steps: [
-            { kind: 'parallel', tools: Array.from({ length: 30 }, (_, i) => send(`並び${i}`)) },
-            { kind: 'say', text: '最後の文' },
-          ],
-        },
-      }))
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('並べて送る'))
-          yield* deliveredRows(21)
-          yield* Effect.sleep('100 millis')
-          expect((yield* allOutbound).filter((r) => r.kind === 'progress')).toHaveLength(20)
-          expect(yield* toolResultErrors(h)).toHaveLength(10)
-        }),
-      )
-    })
-
-    test('同じツール呼び出しの id で 2 度呼ばれても、progress は 1 つ', async () => {
-      const h = harness(() => ({
-        first: {
-          steps: [
-            send('途中経過', { id: 'toolu_dup' }),
-            send('途中経過', { id: 'toolu_dup' }),
-            { kind: 'say', text: '最後の文' },
-          ],
-        },
-      }))
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('二度呼ぶ'))
-          yield* deliveredRows(2)
-          yield* Effect.sleep('100 millis')
-          expect((yield* allOutbound).map((r) => r.kind)).toEqual(['progress', 'final'])
-        }),
-      )
-      expect(h.delivered.map((m) => m.kind)).toEqual(['progress', 'final'])
-    })
-
-    test('_meta に id が無ければツールのエラーになり、送信は書かれない', async () => {
-      const h = harness(() => ({
-        first: { steps: [send('届かない', { dropMeta: true }), { kind: 'say', text: '最後の文' }] },
-      }))
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('メタ無し'))
-          yield* deliveredRows(1)
-          expect((yield* allOutbound).map((r) => r.kind)).toEqual(['final'])
-          expect(yield* toolResultErrors(h)).toHaveLength(1)
-        }),
-      )
-    })
-  })
   describe('見送り', () => {
     const reasoning = { kind: 'say', text: '返事は要らないと判断しました' } as const
     const settled = Effect.gen(function* () {
@@ -1695,6 +1350,7 @@ describe('Runtime', () => {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('ありがとう'))
           yield* settled
+          yield* deliveredRows(1)
           expect((yield* allOutbound).map((r) => [r.kind, r.state])).toEqual([
             ['progress', 'delivered'],
           ])
@@ -1771,6 +1427,7 @@ describe('Runtime', () => {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('調べて'))
           yield* eventually('turn completed', turnsEnded(1))
+          yield* deliveredRows(1)
           expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered'])
         }),
       )

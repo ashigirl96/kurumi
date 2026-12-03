@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -37,6 +37,7 @@ test('restoreDatabase puts the backed-up DB back, ignoring files Finder leaves i
   restoreDatabase(home, backup)
 
   expect(readDb(dbPath(home))).toBe('before')
+  rmSync(home, { recursive: true, force: true })
 })
 
 test('restoreDatabase removes a DB created after a backup that had none', () => {
@@ -51,4 +52,5 @@ test('restoreDatabase removes a DB created after a backup that had none', () => 
   restoreDatabase(home, backup)
 
   expect(existsSync(dbPath(home))).toBe(false)
+  rmSync(home, { recursive: true, force: true })
 })
