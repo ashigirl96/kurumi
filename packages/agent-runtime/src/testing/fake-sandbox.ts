@@ -37,8 +37,15 @@ const exited = (child: ChildProcess) =>
     ? Promise.resolve()
     : new Promise<void>((resolve) => child.once('exit', () => resolve()))
 
-export const fakeSandbox = (scriptFor: (n: number) => Script): FakeSandbox => {
-  const root = join(tmpdir(), `kurumi-fake-sandbox-${crypto.randomUUID()}`)
+/** Credential Gateway を通して要求を出す Agent を作るときに渡す。`proxy` は 'host:port'。`root` は合図のファイルの置き場で、別のプロセスの試験が `park` を外から解ける */
+export type FakeWire = {
+  readonly proxy: string
+  readonly caBundlePath: string
+  readonly root?: string
+}
+
+export const fakeSandbox = (scriptFor: (n: number) => Script, wire?: FakeWire): FakeSandbox => {
+  const root = wire?.root ?? join(tmpdir(), `kurumi-fake-sandbox-${crypto.randomUUID()}`)
   const children: { turn: TurnSandbox; child: ChildProcess }[] = []
   const spawns: FakeSandbox['spawns'] = []
   const disposed: TurnSandbox[] = []
@@ -81,6 +88,11 @@ export const fakeSandbox = (scriptFor: (n: number) => Script): FakeSandbox => {
           CLAUDE_CONFIG_DIR: turn.configDir,
           FAKE_CLI_SCRIPT: JSON.stringify(scriptFor(n)),
           FAKE_CLI_SIGNAL_DIR: dirOf(n),
+          ...(wire && {
+            HTTPS_PROXY: `http://kurumi:${turn.token}@${wire.proxy}`,
+            SSL_CERT_FILE: wire.caBundlePath,
+            NODE_EXTRA_CA_CERTS: wire.caBundlePath,
+          }),
         },
         stdio: ['pipe', 'pipe', 'inherit'],
         signal: options.signal,

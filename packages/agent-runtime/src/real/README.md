@@ -22,7 +22,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 
 - 本物の資格情報は、テストのプロセスだけが環境変数から読む。`startRealStack`（`stack.ts`）が Credential Gateway に渡した後で環境から消す。コンテナには、ターンごとの偽の token（プロキシの利用者情報）と、決まったダミーの値だけが渡る。表示も記録もしない。
 - 経路は本番と同じ形である。ゲートウェイはテストのプロセスの中で動き、`127.0.0.1` の空いている port で待つ。中継のコンテナ（`kurumi-real-relay`）が各ターンの `--internal` ネットワークに繋がり、`host.docker.internal` のゲートウェイに流す。CA は一時ディレクトリに作る。
-- ゲートウェイが通した宛先は、1 行ずつ標準エラー出力に `[gateway] {...}` と出る。
+- ゲートウェイが判断した要求は、結果が決まるたびに標準エラー出力へ `[gateway] {...}` と出る（本番の `gateway_requests` の行と同じ項目）。同じものを `stack.ports.seen` からも読める。Turn に結び付かない出来事（407・400・取り消し）も同じ形で出る。
 - GitHub への書き込みは、検証用の非公開リポジトリ `ashigirl96/kurumi-sandbox` だけに限る。使い捨ての branch は `kurumi-check/<uuid>` で、テストの最後に PR を閉じて branch を消す。
 - エージェントのコンテナのラベルは `kurumi.agent=real-checks`。ホストのラベル（置き場所ごとの `kurumi.agent=<印>`）と分けてあるので、`Runtime` の起動時の掃除が、手元の別のコンテナを巻き込まない。各テストの後と全部の後に、このラベルのコンテナと中継、ネットワーク、一時ディレクトリを消す。
 - 途中で落とした後に残ったものは `docker rm -f $(docker ps -aq --filter label=kurumi.agent=real-checks) kurumi-real-relay kurumi-real-kill-relay; docker network rm $(docker network ls -q --filter label=kurumi.agent=real-checks)` で消せる。残った PR と branch は、検証用リポジトリで `kurumi-check/` の branch を探して消す。
@@ -35,13 +35,12 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 ```sh
 CLAUDE_REAL_TOKEN=<Claude Code の OAuth トークン> \
 GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
-  bun packages/agent-runtime/src/real/try.ts [--model haiku] [--ask Bash,Write]
+  bun packages/agent-runtime/src/real/try.ts [--model haiku]
 ```
 
 - `GITHUB_REAL_PAT` は GitHub を使わないなら要らない。
 - イメージがなければ、上の `docker build` を示して終わる。ゲートウェイと中継（`kurumi-try-relay`）は起動時に作り、終了時（Ctrl-C か入力の終わり）に片付ける。入力の終わりのときは、動いているターンが終わり、送信が届くのを待ってから閉じる。
 - 1 行が 1 つの受信になる。停止とやり直しは受信ではなく、管理の CLI が書く要求の行を `Runtime` が読んで行う（ハーネスの `stopConversation` と `resetConversation`）。
-- `--ask` に並べたツールは承認依頼になり、ツール名と入力を表示する。`y` か `n` で答える。ほかのツールは許可する。
 - 状態は `KURUMI_TRY_DIR`（既定は `~/.kurumi/try`）の `try.db` と `data/` に残り、起こし直しても会話が続く。最初からやり直すには、このディレクトリを消す。
 - コンテナのラベルは `kurumi.agent=try`。
 - ゲートウェイは試用のプロセスの中で動く。プロセスが落ちると、エージェントの通信はすべて止まる。
@@ -58,6 +57,8 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | 見送り | Agent の設定の `CLAUDE.md` に従い、DM の締めの言葉に `skip_reply` が呼ばれる。送信は最初の答えの `final` 1 つだけで、受信は `answered` と `skipped` になる。モデルの判断に頼るので、流すたびに通るとは限らない | `skip_reply` の `alwaysLoad`（道具の `_meta`）、`result` の `user_message_uuids` |
 | 硬化フラグ | 動いているコンテナを `docker inspect` で見て、フラグが付いている。そのうえで 1 つのターンが完走する | `dockerRunArgs` のフラグ一式 |
 | 仕込まれた設定 | 作業場所と `CLAUDE_CONFIG_DIR` に置いたフックと MCP の設定が動かない。同じファイルは `settingSources` を開けると動く（対照） | `settingSources: []`、`strictMcpConfig` |
+| 配布物の Skill | `config/skills/` に参照ファイルごと置いた Skill が、次のターンから `Skill` ツールで読まれ、参照ファイルの中身で答えられる。`KURUMI_PUBLIC_SKILL_DIR` に公開されている Skill のディレクトリを渡すと、それも置いて読まれることを確かめる | `agent@inline` の plugin の `skills/` |
+| 配布物のフックと MCP の設定 | `hooks/hooks.json` のフックが動く（Agent の権限の中で、`/agent-config` には書けない）。フックが `allow` と答えても、Tool Gate の `deny` は覆らない。`.mcp.json` のサーバーは起動せず、`mcp_servers` は `kurumi` だけ | plugin の `hooks/hooks.json` の読み込み、`strictMcpConfig` |
 | Agent の設定の置き場所 | 読み取り専用の置き場所の `CLAUDE.md`（合言葉を答える）、スキル、サブエージェント（`init` の `skills`・`agents` に `agent:<名前>`）が読まれる。`CLAUDE.md` の書き換えとスキルの追加が、同じ Session の次のターンから効く | `additionalDirectories` と `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`、`plugins`（local） |
 | 設定の置き場所に書く | コンテナの中から `/agent-config` に書くと `Read-only file system` で失敗し、ホストのファイルが変わらない | `:ro` のマウント |
 | 書ける場所の設定 | 作業場所、HOME、`cfg` に置いた `CLAUDE.md`、スキル、サブエージェントが読まれない（合言葉も名前も出ない） | `settingSources: []` |
@@ -100,4 +101,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | `kill-host.ts` | ホストを強制終了する筋書きで、別のプロセスとして起こすホスト |
 | `stack.ts` | Credential Gateway、中継、私設 CA を起こして片付ける（`startRealStack`）。確認と試用の script が使う |
 | `try.ts` | 手元で使ってみる script（上の「手元で使ってみる」） |
+| `approval-hold.ts` | 承認待ちの Bash が、本物の Claude Code の中で切れずに待てるかと、承認の保留の長さを測る script（コンテナのラベルは `kurumi.agent=approval-hold`）。`--hold <秒>` の後に許可を出す。省くと時間切れ（既定 15 分、`--timeout <秒>`）まで待ち、Agent に「答えが無かった」が返る |
 | `isolation-check.ts` | 隔離の確認の script（`isolation-check.md`） |
+| `connector-hold.test.ts` | 本物の Connector Sandbox が、Host の持つ要求の答えを 70 秒待っても打ち切らない（承認待ちの代わり）。Docker と Connector のイメージだけを使い、`KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/connector-hold.test.ts` で流す |
+| `connector-files.test.ts` | 本物の Connector Sandbox で、外から足した Connector の action が、渡したファイルを path で読み、`ctx.outputDir` に書いたファイルが呼び出しの結果に付く。Docker と Connector のイメージだけを使い、`KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/connector-files.test.ts` で流す |

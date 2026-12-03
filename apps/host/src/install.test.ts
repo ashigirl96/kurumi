@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
+import { connectorContainerDir } from '@kurumi/agent-runtime/connector-sandbox'
 import { agentContainerDir } from '@kurumi/agent-runtime/sandbox'
 import { transitionTurn } from '@kurumi/agent-runtime/store'
 import { Effect } from 'effect'
@@ -101,7 +102,7 @@ const setup = async (names: readonly string[] = ['prod', 'sub'], kind: 'release'
     docker: undefined,
   }
   h = harness(kind, launchd)
-  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
+  await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
   for (const name of names) {
     await h.run(['instance', 'create', name])
     loaded.add(name)
@@ -111,6 +112,10 @@ const setup = async (names: readonly string[] = ['prod', 'sub'], kind: 'release'
   const container = join(newRoot(), 'packages/agent-runtime/container')
   mkdirSync(container, { recursive: true })
   copyFileSync(join(agentContainerDir, 'Dockerfile'), join(container, 'Dockerfile'))
+  const connectors = join(newRoot(), 'packages/agent-runtime/connector-container')
+  mkdirSync(connectors, { recursive: true })
+  for (const name of readdirSync(connectorContainerDir).filter((n) => n !== 'node_modules'))
+    copyFileSync(join(connectorContainerDir, name), join(connectors, name))
   mkdirSync(join(h.places.releases, previous), { recursive: true })
   mkdirSync(join(h.places.current, '..'), { recursive: true })
   Bun.spawnSync(['ln', '-s', join(h.places.releases, previous), h.places.current])
@@ -173,6 +178,7 @@ describe.skipIf(!lockSupported)('__install', () => {
       'launchctl bootout',
       'launchctl bootout',
       'docker',
+      'docker',
       'plutil',
       'launchctl bootstrap',
       'plutil',
@@ -195,9 +201,12 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(backups()).toHaveLength(1)
     const backup = join(h.home, 'backups', backups()[0]!)
     expect(backup).toMatch(new RegExp(`Z-${previous}-to-${commit}$`))
-    expect(existsSync(join(backup, 'credentials.json'))).toBe(true)
     for (const name of ['prod', 'sub'])
       expect(existsSync(join(backup, 'instances', name, 'kurumi.db'))).toBe(true)
+    expect(existsSync(join(backup, 'connections.db'))).toBe(true)
+    expect(readdirSync(backup, { recursive: true }).some((f) => String(f).endsWith('.key'))).toBe(
+      false,
+    )
     expect(await migrationState('prod')).toBe('ok')
     for (const name of ['prod', 'sub']) {
       expect(plist(name)).toContain(`${h.places.current}/bun`)
@@ -368,17 +377,15 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(h.clock.ms).toBeLessThan(2000)
   })
 
-  test('an image failure puts everything back: DBs, ledger, current, LaunchAgents', async () => {
+  test('an image failure puts everything back: DBs, current, LaunchAgents', async () => {
     await setup()
     breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
-    const ledger = readFileSync(join(h.home, 'credentials.json'), 'utf8')
     behavior.imageFails = true
     const r = await install()
     expect(r.code).toBe(1)
     expect(r.err).toContain('docker build failed')
     expect(r.err).toContain('the state before the update is back')
     expect(current()).toBe(join(h.places.releases, previous))
-    expect(readFileSync(join(h.home, 'credentials.json'), 'utf8')).toBe(ledger)
     expect(plist('prod')).toBe('old prod')
     expect(await migrationState('prod')).toContain('pending')
     expect(h.calls.filter((c) => c.cmd[1] === 'bootstrap').map((c) => c.cmd[3])).toEqual([
@@ -390,6 +397,21 @@ describe.skipIf(!lockSupported)('__install', () => {
     const fd = tryLock(join(h.home, 'update.lock'))
     expect(fd).toBeDefined()
     release(fd!)
+  })
+
+  test('a failure after the store was migrated puts the store back, and leaves the key file where it is', async () => {
+    await setup()
+    const [keyName] = readdirSync(h.places.keys)
+    const keyBytes = readFileSync(join(h.places.keys, keyName!), 'utf8')
+    rmSync(join(h.home, 'connections.db'), { force: true })
+    // the wrapper cannot be written when its directory is a file
+    mkdirSync(h.places.userHome + '/.local', { recursive: true })
+    writeFileSync(join(h.places.userHome, '.local/bin'), 'not a directory')
+    const r = await install()
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('the state before the update is back')
+    expect(existsSync(join(h.home, 'connections.db'))).toBe(false)
+    expect(readFileSync(join(h.places.keys, keyName!), 'utf8')).toBe(keyBytes)
   })
 
   test('a migration failure restores the DBs that were already migrated', async () => {
@@ -495,7 +517,9 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(backups()).toHaveLength(3)
     expect(backups().some((b) => b.endsWith(`to-${commit}`))).toBe(true)
     expect(backups()).not.toContain('19600101T000000Z-x')
-    expect(readdirSync(join(h.home, 'images')).toSorted()).toEqual([old[0]!, commit].toSorted())
+    expect(readdirSync(join(h.home, 'images')).toSorted()).toEqual(
+      [old[0]!, commit, `${commit}.connector`].toSorted(),
+    )
   })
 
   test('a rerun after current was switched still names and keeps the release before it', async () => {
@@ -564,20 +588,18 @@ describe.skipIf(!lockSupported)('__install', () => {
   })
 })
 
-const unrecord = () => rmSync(join(h.home, 'home.json'))
+// 記録の無い Kurumi Home は、保管ができる前の状態なので、保管と鍵も無い。
+const unrecord = () => {
+  rmSync(join(h.home, 'home.json'))
+  for (const suffix of ['', '-wal', '-shm'])
+    rmSync(join(h.home, `connections.db${suffix}`), { force: true })
+}
 const dockerResources: Responder = ({ cmd }) => {
   const filter = cmd.at(-1)
   if (cmd[1] === 'ps') return { stdout: filter === 'label=kurumi.agent=prod' ? 'c1\nc2\n' : '' }
   if (cmd[1] === 'network' && cmd[2] === 'ls')
     return { stdout: filter === 'label=kurumi.relay=prod' ? 'n1\n' : '' }
   return undefined
-}
-
-const interimLedger = () => {
-  const file = join(h.home, 'credentials.json')
-  const { credentials } = JSON.parse(readFileSync(file, 'utf8'))
-  writeFileSync(file, JSON.stringify({ credentials }))
-  return readFileSync(file, 'utf8')
 }
 
 describe.skipIf(!lockSupported)('__install on the first install', () => {
@@ -591,17 +613,15 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
     expect(existsSync(join(h.home, 'home.json'))).toBe(false)
   })
 
-  test('--adopt records the home, versions the ledger and removes the old Docker names', async () => {
+  test('--adopt records the home and removes the old Docker names', async () => {
     await setup(['prod'])
     behavior.docker = dockerResources
     unrecord()
-    interimLedger()
     const r = await install('--adopt')
     expect(r.code).toBe(0)
     expect(JSON.parse(readFileSync(join(h.home, 'home.json'), 'utf8')).owner).toEqual({
       kind: 'release',
     })
-    expect(JSON.parse(readFileSync(join(h.home, 'credentials.json'), 'utf8')).version).toBe(1)
     const docker = h.calls.filter((c) => c.cmd[0] === 'docker').map((c) => c.cmd.join(' '))
     expect(docker).toContain('docker rm -f kurumi-relay-prod')
     expect(docker).toContain('docker rm -f c1 c2')
@@ -609,15 +629,13 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
     expect(await migrationState('prod')).toBe('ok')
   })
 
-  test('a failure after adopting puts the record and the old ledger back', async () => {
+  test('a failure after adopting puts the record back', async () => {
     await setup(['prod'])
     unrecord()
-    const ledger = interimLedger()
     breakSchema(instanceDbPath(h.home, 'prod'), 'unknown')
     const r = await install('--adopt')
     expect(r.code).toBe(1)
     expect(existsSync(join(h.home, 'home.json'))).toBe(false)
-    expect(readFileSync(join(h.home, 'credentials.json'), 'utf8')).toBe(ledger)
     expect(h.calls.some((c) => c.cmd[0] === 'docker' && c.cmd[1] === 'rm')).toBe(false)
   })
 
@@ -630,6 +648,6 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
       kind: 'release',
     })
     expect(current()).toBe(newRoot())
-    expect(tags()).toEqual(['bun', 'docker'])
+    expect(tags()).toEqual(['bun', 'docker', 'docker'])
   })
 })

@@ -114,6 +114,7 @@ describe('dockerRunArgs', () => {
   test('names the container variables on the command line without their values', () => {
     const args = run({ CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' })
     expect(envNamesOf(args).toSorted()).toEqual([
+      'BASH_MAX_TIMEOUT_MS',
       'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD',
       'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
       'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS',
@@ -226,6 +227,7 @@ describe('dockerRunArgs', () => {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
+      BASH_MAX_TIMEOUT_MS: '1200000',
     })
   })
 

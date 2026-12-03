@@ -1,29 +1,18 @@
-import type { CredentialKind } from './credentials/ledger.ts'
+import { assignmentCommands } from './assignment-commands.ts'
+import type { CommandSpec, Option } from './command-spec.ts'
+import { connectionCommands } from './connection-commands.ts'
+import { connectorCommands } from './connector-commands.ts'
+import { egressCommands } from './egress-commands.ts'
+import { oauthCommands } from './oauth-commands.ts'
+import { ruleCommands } from './rule-commands.ts'
 
-type Value =
-  | { readonly kind: 'instance' }
-  | { readonly kind: 'credential'; readonly of?: CredentialKind }
-  | { readonly kind: 'new' }
-  | { readonly kind: 'choice'; readonly values: readonly string[] }
-  | { readonly kind: 'text' }
-type Arg = { readonly name: string; readonly value: Value }
-type Option = { readonly name: string; readonly value: Value | 'flag'; readonly required?: true }
+export type { CommandSpec } from './command-spec.ts'
 
-export type CommandSpec = {
-  readonly words: readonly [string, ...string[]]
-  readonly args: readonly Arg[]
-  readonly options: readonly Option[]
-  readonly access: 'write' | 'read' | 'none'
-  readonly hidden?: true
-}
-
-export const credentialKinds = ['model', 'github', 'slack'] as const
 export const accessChoices = ['none', 'user', 'everyone'] as const
 export const styleChoices = ['timeline', 'threads'] as const
 
 const instance = { kind: 'instance' } as const
 const text = { kind: 'text' } as const
-const credentialOf = (of: CredentialKind) => ({ kind: 'credential', of }) as const
 
 const conversationOptions = [
   { name: 'agent', value: text },
@@ -32,32 +21,12 @@ const conversationOptions = [
 ] as const satisfies readonly Option[]
 
 export const commands = {
-  'credential add': {
-    words: ['credential', 'add'],
-    args: [{ name: 'name', value: { kind: 'new' } }],
-    options: [
-      {
-        name: 'kind',
-        value: { kind: 'choice', values: credentialKinds },
-        required: true,
-      },
-      { name: 'expires', value: text },
-    ],
-    access: 'write',
-  },
-  'credential list': { words: ['credential', 'list'], args: [], options: [], access: 'read' },
-  'credential replace': {
-    words: ['credential', 'replace'],
-    args: [{ name: 'name', value: { kind: 'credential' } }],
-    options: [],
-    access: 'write',
-  },
-  'credential remove': {
-    words: ['credential', 'remove'],
-    args: [{ name: 'name', value: { kind: 'credential' } }],
-    options: [],
-    access: 'write',
-  },
+  ...connectionCommands,
+  ...connectorCommands,
+  ...oauthCommands,
+  ...assignmentCommands,
+  ...ruleCommands,
+  ...egressCommands,
   'instance create': {
     words: ['instance', 'create'],
     args: [{ name: 'name', value: { kind: 'new' } }],
@@ -91,9 +60,7 @@ export const commands = {
       { name: 'model', value: text },
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
-      { name: 'model-credential', value: credentialOf('model') },
-      { name: 'github-credential', value: credentialOf('github') },
-      { name: 'slack-credential', value: credentialOf('slack') },
+      { name: 'slack-app', value: { kind: 'connection' } },
     ],
     access: 'write',
   },

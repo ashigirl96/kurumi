@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 
+import { connectorImageTag } from '@kurumi/agent-runtime/connector-sandbox'
 import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
 
 import type { Origin } from './home.ts'
@@ -16,12 +17,23 @@ export const hostImage = (origin: Origin, home: string): string => {
   return id
 }
 
+/** Connector Sandbox のイメージ。release の記録は `images/<commit>` の隣の `images/<commit>.connector` */
+export const connectorHostImage = (origin: Origin, home: string): string => {
+  if (origin.kind === 'worktree') return connectorImageTag()
+  const file = `${imageRecordPath(home, origin.commit)}.connector`
+  const id = existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
+  if (id === '')
+    throw new Error(
+      `no connector image is recorded for release ${origin.commit}; run kurumi update`,
+    )
+  return id
+}
+
 export const prepareImage = async (
   system: System,
   contextDir: string,
-  { rebuild }: { rebuild: boolean },
+  { rebuild, tag = agentImageTag(`${contextDir}/Dockerfile`) }: { rebuild: boolean; tag?: string },
 ): Promise<string> => {
-  const tag = agentImageTag(`${contextDir}/Dockerfile`)
   const inspect = () =>
     system.run({ cmd: ['docker', 'image', 'inspect', '--format', '{{.Id}}', tag] })
 

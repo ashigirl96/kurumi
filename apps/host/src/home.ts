@@ -1,10 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
@@ -32,6 +34,7 @@ export type Places = {
   readonly wrapper: string
   readonly launchAgents: string
   readonly locks: string
+  readonly keys: string
 }
 
 export const placesOf = (userHome: string): Places => {
@@ -45,6 +48,7 @@ export const placesOf = (userHome: string): Places => {
     wrapper: join(userHome, '.local/bin/kurumi'),
     launchAgents: join(userHome, 'Library/LaunchAgents'),
     locks: join(share, 'locks'),
+    keys: join(share, 'keys'),
   }
 }
 
@@ -98,12 +102,30 @@ const describeOwner = (owner: Owner) =>
 
 const canonical = (path: string) => (existsSync(path) ? realpathSync(path) : resolve(path))
 
+// 鍵のファイル名が id なので、空の Kurumi Home に同時に届いた 2 つの命令が別の id を書いてはいけない。
+// 書き終えたものだけを home.json として現し、先に現れたものを勝たせる。
+const recordTempPrefix = 'home.json.'
+
 const writeRecord = (path: string, owner: Owner): KurumiHome => {
   const id = randomBytes(6).toString('hex')
-  mkdirSync(dirname(homeRecordPath(path)), { recursive: true, mode: 0o700 })
-  writeFileSync(homeRecordPath(path), `${JSON.stringify({ version: 1, id, owner })}\n`)
+  const file = homeRecordPath(path)
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  const temp = `${file}.${id}.tmp`
+  writeFileSync(temp, `${JSON.stringify({ version: 1, id, owner })}\n`)
+  try {
+    linkSync(temp, file)
+  } catch (e) {
+    const winner = e instanceof Error && 'code' in e && e.code === 'EEXIST' && readRecord(path)
+    if (!winner) throw e
+    return winner
+  } finally {
+    rmSync(temp, { force: true })
+  }
   return { path, id, owner }
 }
+
+const entriesOf = (path: string) =>
+  readdirSync(path).filter((name) => !name.startsWith(recordTempPrefix))
 
 const readRecord = (path: string): KurumiHome | undefined => {
   if (!existsSync(homeRecordPath(path))) return undefined
@@ -123,7 +145,7 @@ const readRecord = (path: string): KurumiHome | undefined => {
 }
 
 export const isUnrecorded = (path: string) =>
-  existsSync(path) && readdirSync(path).length > 0 && !existsSync(homeRecordPath(path))
+  existsSync(path) && entriesOf(path).length > 0 && !existsSync(homeRecordPath(path))
 
 export const openHome = (
   path: string,
@@ -136,9 +158,12 @@ export const openHome = (
   if (origin.kind === 'worktree' && canonical(dir) === canonical(places.productionHome))
     throw refuse('the production home belongs to a release, not to a worktree')
   const owner = ownerOf(origin)
-  if (!existsSync(dir) || readdirSync(dir).length === 0) {
+  if (!existsSync(dir) || entriesOf(dir).length === 0) {
     if (mode === 'open') throw refuse('it does not exist or is empty')
-    return writeRecord(dir, owner)
+    const created = writeRecord(dir, owner)
+    if (describeOwner(created.owner) !== describeOwner(owner))
+      throw refuse(`it is owned by ${describeOwner(created.owner)}, not by ${describeOwner(owner)}`)
+    return created
   }
   const record = readRecord(dir)
   if (!record) {

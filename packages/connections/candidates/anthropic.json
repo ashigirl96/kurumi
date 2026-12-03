@@ -1,0 +1,22 @@
+{
+  "name": "anthropic",
+  "service": "anthropic",
+  "model": true,
+  "destinations": [
+    {
+      "host": "api.anthropic.com",
+      "port": 443,
+      "attach": {
+        "kind": "header",
+        "header": "authorization",
+        "format": "Bearer {value}",
+        "replaces": ["x-api-key"]
+      }
+    }
+  ],
+  "routes": { "cli": { "destinations": [{ "host": "api.anthropic.com", "port": 443 }] } },
+  "verify": null,
+  "fields": [
+    { "name": "value", "prompt": "Claude Code token (sk-ant-oat...)", "prefix": "sk-ant-oat" }
+  ]
+}

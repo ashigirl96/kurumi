@@ -9,18 +9,14 @@ import { detectOrigin } from './home.ts'
 
 const sources: Sources = {
   instances: ['dev', 'prod'],
-  credentials: [
-    { name: 'claude', kind: 'model' },
-    { name: 'gh', kind: 'github' },
-    { name: 'app', kind: 'slack' },
-  ],
+  connections: ['github', 'internal-api'],
 }
 const at = (line: string) => complete(line.split(' '), sources)
 
 describe('complete', () => {
   test('groups, then sub-words', () => {
     expect(at('')).toEqual(
-      expect.arrayContaining(['credential', 'instance', 'agent', 'slack', 'completion', 'migrate']),
+      expect.arrayContaining(['connection', 'instance', 'agent', 'slack', 'completion', 'migrate']),
     )
     expect(at('in')).toEqual(['instance'])
     expect(at('instance ')).toEqual(['create', 'list', 'show', 'remove', 'set'])
@@ -33,15 +29,15 @@ describe('complete', () => {
   })
 
   test('flags that are not used yet', () => {
-    expect(at('credential add x --')).toEqual(['--kind', '--expires'])
-    expect(at('credential add x --kind model --')).toEqual(['--expires'])
+    expect(at('connection discard-credentials --')).toEqual(['--yes'])
+    expect(at('connection discard-credentials --yes --')).toEqual([])
     expect(at('image prepare --r')).toEqual(['--rebuild'])
     expect(at('image prepare --rebuild --')).toEqual([])
   })
 
-  test('choice values after --kind', () => {
-    expect(at('credential add x --kind ')).toEqual(['model', 'github', 'slack'])
-    expect(at('credential add x --kind s')).toEqual(['slack'])
+  test('choice values after --from', () => {
+    expect(at('connection add x --from ')).toEqual(['anthropic', 'github', 'slack-app'])
+    expect(at('connection add x --from s')).toEqual(['slack-app'])
   })
 
   test('instance names at instance positions', () => {
@@ -51,19 +47,17 @@ describe('complete', () => {
     expect(at('agent set ')).toEqual(['dev', 'prod'])
   })
 
-  test('credentials are filtered by the kind the position wants', () => {
-    expect(at('agent set dev --model-credential ')).toEqual(['claude'])
-    expect(at('agent set dev --github-credential ')).toEqual(['gh'])
-    expect(at('agent set dev --slack-credential ')).toEqual(['app'])
-    expect(at('credential remove ')).toEqual(['claude', 'gh', 'app'])
-    expect(at('credential replace ')).toEqual(['claude', 'gh', 'app'])
+  test('connection names at connection positions', () => {
+    expect(at('agent set dev --slack-app ')).toEqual(['github', 'internal-api'])
+    expect(at('connection remove ')).toEqual(['github', 'internal-api'])
+    expect(at('connection replace i')).toEqual(['internal-api'])
   })
 
   test('nothing where a new name or free text goes', () => {
     expect(at('instance create ')).toEqual([])
-    expect(at('credential add ')).toEqual([])
+    expect(at('connection add ')).toEqual([])
     expect(at('agent set dev --model ')).toEqual([])
-    expect(at('credential add x --expires ')).toEqual([])
+    expect(at('connection add x --destination ')).toEqual([])
   })
 
   test('nothing once the positional is filled', () => {
@@ -88,15 +82,26 @@ describe('real entry', () => {
     return { code, lines: stdout.split('\n').filter(Boolean) }
   }
 
-  test('prints instance and credential names without taking a lock', async () => {
+  test('prints instance and connection names without taking a lock', async () => {
     const over = { origin: detectOrigin(root), homeOverride: h.home }
     await h.run(['instance', 'create', 'dev'], [], over)
-    await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model], over)
-    await h.run(['credential', 'add', 'app', '--kind', 'slack'], [tokens.app, tokens.bot], over)
+    await h.run(
+      ['connection', 'add', 'claude', '--from', 'anthropic', '--yes'],
+      [tokens.model],
+      over,
+    )
+    await h.run(
+      ['connection', 'add', 'app', '--from', 'slack-app', '--yes'],
+      [tokens.app, tokens.bot],
+      over,
+    )
     rmSync(join(h.home, 'update.lock'), { force: true })
     expect(await run('instance', 'show', '')).toEqual({ code: 0, lines: ['dev'] })
-    expect((await run('agent', 'set', 'dev', '--slack-credential', '')).lines).toEqual(['app'])
-    expect((await run('credential', 'remove', '')).lines).toEqual(['claude', 'app'])
+    expect((await run('agent', 'set', 'dev', '--slack-app', '')).lines.toSorted()).toEqual([
+      'app',
+      'claude',
+    ])
+    expect((await run('connection', 'remove', '')).lines.toSorted()).toEqual(['app', 'claude'])
     expect(existsSync(join(h.home, 'update.lock'))).toBe(false)
     expect(existsSync(join(h.home, 'instances/dev/host.lock'))).toBe(false)
   })
@@ -118,7 +123,7 @@ kurumi() { shift; bun --no-env-file ${entry} "$@" }
 compadd() { shift; print -r -- "$*" }
 compdef() { :; }
 source ${script}
-words=(kurumi credential add x --kind s); CURRENT=6; _kurumi
+words=(kurumi connection add x --from s); CURRENT=6; _kurumi
 words=(kurumi instance show ''); CURRENT=4; _kurumi
 words=(kurumi in); CURRENT=2; _kurumi
 `
@@ -126,6 +131,6 @@ words=(kurumi in); CURRENT=2; _kurumi
       env: { ...process.env, KURUMI_HOME: join(dir, 'none'), KURUMI_USER_HOME: dir },
       stdout: 'pipe',
     })
-    expect(await new Response(child.stdout).text()).toBe('slack\ninstance\n')
+    expect(await new Response(child.stdout).text()).toBe('slack-app\ninstance\n')
   })
 })

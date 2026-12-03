@@ -8,7 +8,9 @@ import {
 import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
 
-import { callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
+import type { InteractReply, Interaction, Submission } from './approval.ts'
+import { toInteraction } from './approval.ts'
+import { type Token, callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
 
 export type SlackLog = {
   readonly event:
@@ -19,18 +21,23 @@ export type SlackLog = {
     | 'receive-failed'
     | 'lookup-failed'
     | 'stop-failed'
+    | 'interact-failed'
   readonly detail?: string
 }
 
 export type SocketModeOptions = {
-  readonly appToken: string
-  readonly botToken: string
+  readonly appToken: Token
+  readonly botToken: Token
   readonly botUserId: string
   readonly userId: string
   readonly agent: string
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
   readonly stop: (request: IndicatorStop) => Effect.Effect<StopOutcome, unknown>
+  /** ボタンの押下。無ければ、操作を受け取っても何もしない */
+  readonly interact?: (
+    interaction: Interaction | Submission,
+  ) => Effect.Effect<InteractReply, unknown>
   readonly log: (entry: SlackLog) => void
   readonly reconnectDelay?: Duration.Input
   readonly pingInterval?: Duration.Input
@@ -161,7 +168,9 @@ export const connectSocketMode = (
 
   // 引けなかった名前は id のままにし、受信を止めない。
   const lookup = <T>(method: string, params: Record<string, string>, schema: z.ZodType<T>) =>
-    readSlack(apiBase, method, options.botToken, params, schema).pipe(
+    Effect.flatMap(options.botToken, (token) =>
+      readSlack(apiBase, method, token, params, schema),
+    ).pipe(
       Effect.timeout('5 seconds'),
       Effect.tapError((error) =>
         Effect.sync(() => options.log({ event: 'lookup-failed', detail: `${method}: ${error}` })),
@@ -299,7 +308,36 @@ export const connectSocketMode = (
       ack()
     })
 
-  const openUrl = callSlack(apiBase, 'apps.connections.open', options.appToken, {}).pipe(
+  // events_api と違って再送を頼まない操作なので、先に ack してから処理する。確定（view_submission）だけは、答えでモーダルの閉じ方が決まるので、処理の後に ack する。
+  const handleInteractive = (ws: WebSocket, envelope: Envelope) =>
+    Effect.gen(function* () {
+      const ack = (payload?: object) => {
+        if (ws.readyState === WebSocket.OPEN)
+          ws.send(
+            JSON.stringify({ envelope_id: envelope.envelope_id, ...(payload && { payload }) }),
+          )
+      }
+      const interaction = toInteraction(envelope.payload)
+      if (!interaction || !options.interact) {
+        ack()
+        return
+      }
+      const submitted = 'kind' in interaction
+      if (!submitted) ack()
+      const outcome = yield* options.interact(interaction).pipe(Effect.exit)
+      if (outcome._tag === 'Failure')
+        options.log({ event: 'interact-failed', detail: String(outcome.cause) })
+      if (submitted)
+        ack(
+          outcome._tag === 'Success' && outcome.value
+            ? { response_action: 'errors', errors: outcome.value.errors }
+            : undefined,
+        )
+    })
+
+  const openUrl = Effect.flatMap(options.appToken, (token) =>
+    callSlack(apiBase, 'apps.connections.open', token, {}),
+  ).pipe(
     Effect.map((json) => json.url ?? ''),
     Effect.timeout('10 seconds'),
   )
@@ -322,6 +360,7 @@ export const connectSocketMode = (
           reason = 'disconnect'
           ws.close()
         } else if (type === 'events_api') Effect.runFork(handle(ws, envelope.data))
+        else if (type === 'interactive') Effect.runFork(handleInteractive(ws, envelope.data))
       })
       ws.addEventListener('close', () => resume(Effect.succeed(reason)))
       ws.addEventListener('error', () => ws.close())

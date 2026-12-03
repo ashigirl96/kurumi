@@ -21,6 +21,8 @@ export const hostLockPath = (home: string, instance: string) =>
 
 export const homeRecordPath = (home: string) => join(home, 'home.json')
 
+export const connectionsDbPath = (home: string) => join(home, 'connections.db')
+
 export const updateLockPath = (home: string) => join(home, 'update.lock')
 
 export const instanceDbPath = (home: string, instance: string) =>
@@ -28,8 +30,9 @@ export const instanceDbPath = (home: string, instance: string) =>
 
 export const imageRecordPath = (home: string, commit: string) => join(home, 'images', commit)
 
-export const slackLockPath = (locks: string, teamId: string, botId: string) =>
-  join(locks, `slack-${teamId}-${botId}.lock`)
+/** `account` は Slack が答えた `<team>-<bot>` */
+export const slackLockPath = (locks: string, account: string) =>
+  join(locks, `slack-${account}.lock`)
 
 export const instanceNames = (home: string) => {
   const dir = join(home, 'instances')

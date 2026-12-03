@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -423,6 +423,34 @@ describe('fake CLI over the real SDK', () => {
     await Promise.race([s.done, timeout('iterator')])
     expect(String(s.failure())).toContain('134')
     expect(s.of('result')).toEqual([])
+  })
+
+  // Host が後始末をせずに落ちても、合図を待つ途中のターンを抱えて残り続けない
+  test('exits when its input closes while a turn is parked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'kurumi-fake-cli-'))
+    const child = Bun.spawn(['bun', join(import.meta.dir, 'fake-cli.ts')], {
+      cwd: root,
+      stdin: 'pipe',
+      stdout: 'ignore',
+      stderr: 'ignore',
+      env: {
+        ...process.env,
+        CLAUDE_CONFIG_DIR: root,
+        FAKE_CLI_SIGNAL_DIR: root,
+        FAKE_CLI_SCRIPT: JSON.stringify({ first: { steps: [{ kind: 'park', name: 'hold' }] } }),
+      },
+    })
+    void child.stdin.write(`${JSON.stringify({ type: 'user', message: { content: 'hi' } })}\n`)
+    await child.stdin.flush()
+    while (!existsSync(join(root, 'hold.reached'))) await Bun.sleep(5)
+    await child.stdin.end()
+    const exited = await Promise.race([
+      child.exited.then(() => true),
+      Bun.sleep(3000).then(() => false),
+    ])
+    child.kill('SIGKILL')
+    rmSync(root, { recursive: true, force: true })
+    expect(exited).toBe(true)
   })
 
   test('dispose can be held open, then kills the child', async () => {

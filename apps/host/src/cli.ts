@@ -1,6 +1,12 @@
 import { join } from 'node:path'
+import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 
+import {
+  connectorContainerDir,
+  connectorImageTag,
+  dockerConnectorSandbox,
+} from '@kurumi/agent-runtime/connector-sandbox'
 import { addControlRequest } from '@kurumi/agent-runtime/control-store'
 import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
@@ -11,30 +17,22 @@ import {
   setAccess,
   setStyle,
 } from '@kurumi/agent-runtime/store'
-import { assignCredential, ensureAgent, setSlackUser, updateAgent } from '@kurumi/instance/store'
+import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
+import { ensureAgent, setChannel, setSlackUser, updateAgent } from '@kurumi/instance/store'
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
-import { type CommandId, type CommandSpec, commands, credentialKinds } from './commands.ts'
+import { assignmentHandlers } from './assignment-commands.ts'
+import { routeSlack } from './candidate-input.ts'
+import type { CliDeps, Handler } from './cli-types.ts'
+import { type CommandId, type CommandSpec, commands } from './commands.ts'
 import { completeIn } from './complete.ts'
 import { zshScript } from './completion.ts'
-import { type Keychain, bunKeychain } from './credentials/keychain.ts'
-import { type CredentialKind, locked, readLedger } from './credentials/ledger.ts'
-import {
-  addCredential,
-  listCredentials,
-  removeCredential,
-  replaceCredential,
-} from './credentials/ops.ts'
-import { UserError, prompts } from './credentials/values.ts'
-import {
-  type KurumiHome,
-  type Origin,
-  type Places,
-  detectEntry,
-  homePathOf,
-  openHome,
-} from './home.ts'
+import { connectionHandlers } from './connection-commands.ts'
+import { connectionNames, migrateStore, withStore } from './connection-store.ts'
+import { connectorHandlers } from './connector-commands.ts'
+import { egressHandlers, egressLimits } from './egress-commands.ts'
+import { type KurumiHome, detectEntry, homePathOf, openHome } from './home.ts'
 import { assertSameRelease } from './host-lock.ts'
 import { prepareImage } from './image.ts'
 import { installRelease } from './install.ts'
@@ -52,39 +50,18 @@ import {
 import { installLaunchAgent, labelOf, removeLaunchAgent } from './launch-agent.ts'
 import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
+import { oauthHandlers } from './oauth-commands.ts'
 import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
+import { ruleHandlers } from './rule-commands.ts'
 import { createAppUrl } from './slack-app.ts'
-import { type System, realSystem } from './system.ts'
+import { realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
+import { UserError } from './user-error.ts'
 
-export type CliDeps = {
-  origin: Origin
-  places: Places
-  homeOverride: string | undefined
-  keychain: Keychain
-  system: System
-  slackApiBase: string
-  readValues: (prompts: readonly string[]) => Promise<string[]>
-  out: (line: string) => void
-  err: (line: string) => void
-  openUrl: (url: string) => Promise<void>
-}
+export type { CliDeps } from './cli-types.ts'
 
 class UsageError extends Error {}
-
-type Input = {
-  args: string[]
-  options: Record<string, string | undefined>
-  ctx: { deps: CliDeps; home: KurumiHome }
-}
-type Handler = (input: Input) => Promise<number | void>
-
-const envOf = (deps: CliDeps, home: KurumiHome) => ({
-  home: home.path,
-  keychain: deps.keychain,
-  slackApiBase: deps.slackApiBase,
-})
 
 const placeholder = (o: CommandSpec['options'][number]) =>
   o.value === 'flag'
@@ -114,7 +91,10 @@ const parseCommand = (spec: CommandSpec, rest: readonly string[]) => {
     parsed = parseArgs({
       args: [...rest],
       options: Object.fromEntries(
-        spec.options.map((o) => [o.name, { type: o.value === 'flag' ? 'boolean' : 'string' }]),
+        spec.options.map((o) => [
+          o.name,
+          { type: o.value === 'flag' ? 'boolean' : 'string', multiple: o.multiple === true },
+        ]),
       ),
       allowPositionals: true,
     })
@@ -127,8 +107,13 @@ const parseCommand = (spec: CommandSpec, rest: readonly string[]) => {
       spec.args.length === 0 ? 'unexpected argument' : `expected ${spec.args.length} argument`,
     )
   const options: Record<string, string | undefined> = {}
+  const lists: Record<string, readonly string[]> = {}
   for (const o of spec.options) {
     const raw = parsed.values[o.name]
+    if (Array.isArray(raw)) {
+      lists[o.name] = raw.filter((v): v is string => typeof v === 'string')
+      continue
+    }
     const value = raw === true ? 'true' : typeof raw === 'string' ? raw : undefined
     if (value === undefined && o.required) throw new UsageError(`--${o.name} is required`)
     if (
@@ -140,15 +125,7 @@ const parseCommand = (spec: CommandSpec, rest: readonly string[]) => {
       throw new UsageError(`--${o.name} must be ${o.value.values.join('|')}`)
     options[o.name] = value
   }
-  return { args, options }
-}
-
-const assigned = (home: string, name: string, kind: CredentialKind) => {
-  const record = readLedger(home).find((r) => r.name === name)
-  if (!record) throw new UserError(`no credential named ${name}`)
-  if (record.kind !== kind)
-    throw new UserError(`credential ${name} is a ${record.kind} credential, not ${kind}`)
-  return record.id
+  return { args, options, lists }
 }
 
 const releaseOnly = (deps: CliDeps, home: KurumiHome, name: string) => {
@@ -166,8 +143,6 @@ const flagsOf = (options: Record<string, string | undefined>): InstallFlags => (
   rebuildImage: options['rebuild-image'] === 'true',
   adopt: options.adopt === 'true',
 })
-
-const day = (iso: string) => iso.slice(0, 10)
 
 const existingAgent = async (home: string, instance: string, name: string | undefined) => {
   const agent = name ?? defaultAgent
@@ -200,36 +175,14 @@ const findConversation = async (
 }
 
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
-  'credential add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
-    const kind = credentialKinds.find((k) => k === options.kind)
-    if (!kind) throw new UsageError('--kind is required')
-    const input = await deps.readValues(prompts[kind])
-    await addCredential(envOf(deps, home), {
-      name,
-      kind,
-      expiresAt: options.expires,
-      values: input,
-    })
-    deps.out(`added ${name} (${kind})`)
-  },
-  'credential list': async ({ ctx: { deps, home } }) => {
-    for (const { record: r, status } of await listCredentials(envOf(deps, home)))
-      deps.out(
-        [r.name, r.kind, day(r.createdAt), day(r.updatedAt), r.expiresAt ?? '-', status].join('\t'),
-      )
-  },
-  'credential replace': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    const kind = readLedger(home.path).find((r) => r.name === name)?.kind
-    if (!kind) throw new UserError(`no credential named ${name}`)
-    await replaceCredential(envOf(deps, home), name, await deps.readValues(prompts[kind]))
-    deps.out(`replaced ${name}`)
-  },
-  'credential remove': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    await removeCredential(envOf(deps, home), name)
-    deps.out(`removed ${name}`)
-  },
+  ...connectionHandlers,
+  ...connectorHandlers,
+  ...oauthHandlers,
+  ...assignmentHandlers,
+  ...ruleHandlers,
+  ...egressHandlers,
   'instance create': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
-    await createInstance(home.path, name, options.from)
+    await createInstance(home, deps.places, name, options.from)
     deps.out(`created ${name}`)
   },
   'instance list': async ({ ctx: { deps, home } }) => {
@@ -237,17 +190,33 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       deps.out(`${i.name}\t${i.running ? 'running' : 'stopped'}`)
   },
   'instance show': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    const { agents, assignments, slackUser } = await readInstance(home.path, name)
-    const names = new Map(readLedger(home.path).map((r) => [r.id, r.name]))
-    const label = (id: string) => names.get(id) ?? `${id} (not in the ledger)`
+    const { agents, channels, egressHosts, slackUser, assignments } = await readInstance(
+      home.path,
+      name,
+    )
+    const connections = connectionNames(home.path)
     for (const a of agents) {
       deps.out(`agent ${a.name}`)
       deps.out(`  model: ${a.model ?? '-'}`)
       deps.out(`  git: ${a.gitName ?? '-'} <${a.gitEmail ?? '-'}>`)
-      for (const c of assignments.filter((x) => x.agent === a.name))
-        deps.out(`  ${c.purpose} credential: ${label(c.credentialId)}`)
+      for (const c of channels.filter((x) => x.agent === a.name))
+        deps.out(
+          `  slack app: ${connections.get(c.connectionId) ?? `${c.connectionId} (not in the store)`}`,
+        )
+      for (const p of assignments.filter((x) => x.agent === a.name))
+        deps.out(
+          `  assignment: ${connections.get(p.connectionId) ?? `${p.connectionId} (not in the store)`} default: ${p.defaultDecision} cli: ${p.cli.map((d) => `${d.host}:${d.port}`).join(',') || '-'} rules: ${p.rules}`,
+        )
+      deps.out(
+        a.egress === 'open'
+          ? '  egress: open (traffic that does not use a Connection is not restricted)'
+          : '  egress: restricted',
+      )
+      for (const h of egressHosts.filter((x) => x.agent === a.name))
+        deps.out(`  egress host: ${h.host}`)
     }
     deps.out(`slack user: ${slackUser ?? '-'}`)
+    for (const line of egressLimits) deps.out(`note: ${line}`)
   },
   'instance set': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
     existingInstance(home.path, name)
@@ -262,35 +231,50 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     existingInstance(home.path, instance)
     const agent = options.agent ?? defaultAgent
     if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
-    // credential remove は台帳のロックの中で割り当てを確かめるので、台帳を読んでから割り当てを書くまで同じロックを持つ。
-    await locked(home.path, async () => {
-      const modelId =
-        options['model-credential'] && assigned(home.path, options['model-credential'], 'model')
-      const githubId =
-        options['github-credential'] && assigned(home.path, options['github-credential'], 'github')
-      const slackApp = options['slack-credential']
-      const slackId = slackApp && assigned(home.path, slackApp, 'slack')
-      const owner = (await readInstance(home.path, instance)).assignments.find(
-        (a) => a.purpose === 'slack' && a.credentialId === slackId && a.agent !== agent,
-      )
-      if (owner) throw new UserError(`${slackApp} is already the Slack app of agent ${owner.agent}`)
-      ensureAgentDir(home.path, instance, agent)
-      await withInstanceDb(
-        home.path,
-        instance,
-        Effect.gen(function* () {
-          yield* ensureAgent(agent)
-          yield* updateAgent(agent, {
-            ...(options.model !== undefined && { model: options.model }),
-            ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
-            ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
-          })
-          if (modelId) yield* assignCredential(agent, 'model', modelId)
-          if (githubId) yield* assignCredential(agent, 'github', githubId)
-          if (slackId) yield* assignCredential(agent, 'slack', slackId)
-        }),
-      )
-    })
+    const slackApp = options['slack-app']
+    // 確かめてから書くまで保管の書き込みロックを持つので、確かめた Connection は書く間に消えない。
+    await withStore(
+      home,
+      deps.places,
+      'create',
+      Effect.gen(function* () {
+        const store = yield* ConnectionStore
+        yield* exclusive(async () => {
+          const connection =
+            slackApp === undefined
+              ? undefined
+              : await Effect.runPromise(
+                  findConnection({ name: slackApp }).pipe(
+                    Effect.provideService(ConnectionStore, store),
+                  ),
+                )
+          if (slackApp !== undefined) {
+            if (!connection) throw new UserError(`no connection named ${slackApp}`)
+            if (connection.service !== 'slack')
+              throw new UserError(`connection ${slackApp} is not a Slack app`)
+            const owner = (await readInstance(home.path, instance)).channels.find(
+              (c) => c.connectionId === connection.id && c.agent !== agent,
+            )
+            if (owner)
+              throw new UserError(`${slackApp} is already the Slack app of agent ${owner.agent}`)
+          }
+          ensureAgentDir(home.path, instance, agent)
+          await withInstanceDb(
+            home.path,
+            instance,
+            Effect.gen(function* () {
+              yield* ensureAgent(agent)
+              yield* updateAgent(agent, {
+                ...(options.model !== undefined && { model: options.model }),
+                ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
+                ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
+              })
+              if (connection) yield* setChannel(agent, connection.id)
+            }),
+          )
+        })
+      }),
+    )
     deps.out(`updated agent ${agent} of ${instance}`)
   },
   'agent stop': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
@@ -383,6 +367,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   migrate: async ({ ctx: { deps, home } }) => {
     if (deps.origin.kind === 'release') throw new UserError('use kurumi update in production')
     for (const name of await migrateInstances(home.path)) deps.out(`migrated ${name}`)
+    await migrateStore(home, deps.places)
   },
   'slack create-app': async ({ options, ctx: { deps } }) => {
     const agent = options.agent ?? defaultAgent
@@ -421,6 +406,11 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       rebuild: options.rebuild === 'true',
     })
     deps.out(`${agentImageTag(join(agentContainerDir, 'Dockerfile'))}\t${id}`)
+    const connectorId = await prepareImage(deps.system, connectorContainerDir, {
+      rebuild: options.rebuild === 'true',
+      tag: connectorImageTag(),
+    })
+    deps.out(`${connectorImageTag()}\t${connectorId}`)
   },
 }
 
@@ -438,7 +428,7 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
       return 0
     }
     const spec: CommandSpec = commands[id]
-    const { args, options } = parseCommand(spec, argv.slice(spec.words.length))
+    const { args, options, lists } = parseCommand(spec, argv.slice(spec.words.length))
     const home =
       spec.access === 'none'
         ? undefined
@@ -459,6 +449,7 @@ export const runCli = async (argv: readonly string[], deps: CliDeps): Promise<nu
       const code = await handlers[id]({
         args,
         options,
+        lists,
         ctx: {
           deps,
           get home() {
@@ -506,6 +497,15 @@ const readHidden = (prompt: string) =>
     process.stdin.on('data', onData)
   })
 
+const confirm = async (question: string) => {
+  const rl = createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim())
+  } finally {
+    rl.close()
+  }
+}
+
 const readValues = async (questions: readonly string[]) => {
   if (!process.stdin.isTTY)
     return (await Bun.stdin.text()).split('\n').map((l) => l.replace(/\r$/, ''))
@@ -514,13 +514,20 @@ const readValues = async (questions: readonly string[]) => {
   return values
 }
 
+const connectorSandboxOf = (image: string) =>
+  dockerConnectorSandbox({
+    image,
+    label: 'kurumi.connector-declare',
+    user: `${process.getuid!()}:${process.getgid!()}`,
+  })
+
 if (import.meta.main) {
   process.exit(
     await runCli(process.argv.slice(2), {
       ...detectEntry(),
-      keychain: bunKeychain,
       system: realSystem,
-      slackApiBase: process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase,
+      fetch: routeSlack(process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase, fetch),
+      ...(process.stdin.isTTY && { confirm }),
       readValues,
       out: (line) => console.log(line),
       err: (line) => console.error(line),
@@ -528,6 +535,9 @@ if (import.meta.main) {
         if ((await Bun.spawn(['open', url]).exited) !== 0)
           throw new Error('could not open the browser')
       },
+      declareConnector: (connector, image, mount) =>
+        connectorSandboxOf(image).declare(connector, { ...(mount && { mount }) }),
+      fetchConnector: ({ image, ...o }) => connectorSandboxOf(image).fetch(o),
     }),
   )
 }

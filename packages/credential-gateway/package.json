@@ -4,9 +4,19 @@
   "type": "module",
   "exports": {
     "./gateway": "./src/gateway.ts",
-    "./ca": "./src/ca.ts"
+    "./approvals": "./src/approvals.ts",
+    "./ca": "./src/ca.ts",
+    "./request": "./src/request.ts",
+    "./pipeline": "./src/pipeline.ts",
+    "./connector-call": "./src/connector-call.ts",
+    "./mcp-route": "./src/mcp-route.ts",
+    "./normalize": "./src/normalize.ts",
+    "./testing": "./src/testing.ts",
+    "./candidate-seed": "./src/candidate-seed.ts"
   },
   "dependencies": {
+    "@kurumi/connections": "workspace:*",
+    "@kurumi/instance": "workspace:*",
     "effect": "catalog:"
   }
 }

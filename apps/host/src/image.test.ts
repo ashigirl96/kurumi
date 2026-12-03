@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
+import { connectorImageTag } from '@kurumi/agent-runtime/connector-sandbox'
 import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
 
 import { type Responder, harness } from './cli-harness.ts'
 
 const tag = agentImageTag()
+const connectorTag = connectorImageTag()
 const imageId = 'sha256:0123abcd'
 
 const docker =
@@ -31,19 +33,25 @@ describe('image prepare', () => {
   test('あるイメージは inspect だけで、build しない', async () => {
     h = harness('worktree', docker(true))
     const r = await h.run(['image', 'prepare'])
-    expect(r).toEqual({ code: 0, out: `${tag}\t${imageId}`, err: '' })
+    expect(r).toEqual({
+      code: 0,
+      out: `${tag}\t${imageId}\n${connectorTag}\t${imageId}`,
+      err: '',
+    })
     expect(h.calls.map((c) => c.cmd)).toEqual([
       ['docker', 'image', 'inspect', '--format', '{{.Id}}', tag],
+      ['docker', 'image', 'inspect', '--format', '{{.Id}}', connectorTag],
     ])
   })
 
   test('無ければ build してから ID を読む', async () => {
     h = harness('worktree', missingUntilBuilt())
     const r = await h.run(['image', 'prepare'])
-    expect(r.out).toBe(`${tag}\t${imageId}`)
+    expect(r.out).toBe(`${tag}\t${imageId}\n${connectorTag}\t${imageId}`)
     expect(h.calls.map((c) => c.cmd.slice(0, 3))).toEqual([
       ['docker', 'image', 'inspect'],
       ['docker', 'build', '-t'],
+      ['docker', 'image', 'inspect'],
       ['docker', 'image', 'inspect'],
     ])
     const build = h.calls[1]!

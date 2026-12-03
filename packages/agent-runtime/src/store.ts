@@ -32,6 +32,7 @@ import {
   type TurnState,
   accessLevels,
   conversations,
+  gatewayRequests,
   inboundMessages,
   outboundMessages,
   outboundPosts,
@@ -459,6 +460,69 @@ export const recordToolCall = (call: NewToolCall) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db.insert(toolCalls).values({ ...call, startedAt: new Date() })
+  })
+
+export type NewGatewayRequest = Omit<
+  typeof gatewayRequests.$inferInsert,
+  | 'id'
+  | 'outcome'
+  | 'refusal'
+  | 'status'
+  | 'bodyBytes'
+  | 'bodySha256'
+  | 'approval'
+  | 'answeredBy'
+  | 'answeredAt'
+  | 'sendStartedAt'
+  | 'startedAt'
+  | 'endedAt'
+>
+
+export type GatewayRequestResult = Pick<
+  typeof gatewayRequests.$inferInsert,
+  | 'outcome'
+  | 'refusal'
+  | 'status'
+  | 'bodyBytes'
+  | 'bodySha256'
+  | 'approval'
+  | 'answeredBy'
+  | 'answeredAt'
+>
+
+/** 送る前に 1 行書く（結果は null）。書けなければ、呼び出し側は送らない */
+export const openRequest = (entry: NewGatewayRequest) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .insert(gatewayRequests)
+      .values({ ...entry, startedAt: new Date() })
+      .returning({ id: gatewayRequests.id })
+    return row!.id
+  })
+
+export const closeRequest = (id: number, result: GatewayRequestResult) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(gatewayRequests)
+      .set({ ...result, endedAt: new Date() })
+      .where(eq(gatewayRequests.id, id))
+  })
+
+/** 承認した要求を、送る直前に 1 回の UPDATE で記録する */
+export const markSending = (id: number, approved: { by: string; at: Date }) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(gatewayRequests)
+      .set({
+        approval: 'approved',
+        answeredBy: approved.by,
+        answeredAt: approved.at,
+        sendStartedAt: new Date(),
+      })
+      .where(eq(gatewayRequests.id, id))
   })
 
 export const listUnfinishedTurns = Effect.gen(function* () {

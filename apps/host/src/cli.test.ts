@@ -24,11 +24,17 @@ const pluginName = (name: string) =>
   ).name
 
 const register = async () => {
-  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
-  await h.run(['credential', 'add', 'gh', '--kind', 'github'], [tokens.github])
-  await h.run(['credential', 'add', 'slack-app', '--kind', 'slack'], [tokens.app, tokens.bot])
+  await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
+  await h.run(['connection', 'add', 'gh', '--from', 'github', '--yes'], [tokens.github])
+  await h.run(
+    ['connection', 'add', 'slack-app', '--from', 'slack-app', '--yes'],
+    [tokens.app, tokens.bot],
+  )
   h.slack.identity.botId = 'B2'
-  await h.run(['credential', 'add', 'slack-work', '--kind', 'slack'], [tokens.app, tokens.bot])
+  await h.run(
+    ['connection', 'add', 'slack-work', '--from', 'slack-app', '--yes'],
+    [tokens.app, tokens.bot],
+  )
 }
 
 describe('instance create', () => {
@@ -62,13 +68,11 @@ describe('instance create', () => {
       'Kurumi',
       '--git-email',
       'k@example.com',
-      '--model-credential',
-      'claude',
-      '--github-credential',
-      'gh',
-      '--slack-credential',
+      '--slack-app',
       'slack-app',
     ])
+    await h.run(['assignment', 'add', 'prod', 'claude', '--cli', '--allow'])
+    await h.run(['assignment', 'add', 'prod', 'gh', '--cli'])
     await h.run(['instance', 'set', 'prod', '--slack-user', 'U1'])
     writeFileSync(join(instance('prod'), 'agents/kurumi/config/CLAUDE.md'), 'be nice')
     mkdirSync(join(instance('prod'), 'agents/kurumi/config/skills/greet'), { recursive: true })
@@ -81,9 +85,9 @@ describe('instance create', () => {
     const shown = (await h.run(['instance', 'show', 'dev'])).out
     expect(shown).toContain('model: opus')
     expect(shown).toContain('git: Kurumi <k@example.com>')
-    expect(shown).toContain('model credential: claude')
-    expect(shown).toContain('github credential: gh')
-    expect(shown).not.toContain('slack credential:')
+    expect(shown).toContain('assignment: claude default: allow cli: api.anthropic.com:443')
+    expect(shown).toContain('assignment: gh default: ask cli: api.github.com:443,github.com:443')
+    expect(shown).not.toContain('slack app:')
     expect(shown).toContain('slack user: -')
     expect(readFileSync(join(instance('dev'), 'agents/kurumi/config/CLAUDE.md'), 'utf8')).toBe(
       'be nice',
@@ -107,32 +111,22 @@ describe('agent set and instance set', () => {
   test('changes settings, assignments and the Slack user', async () => {
     await register()
     await create('dev')
-    const set = await h.run([
-      'agent',
-      'set',
-      'dev',
-      '--model',
-      'opus',
-      '--model-credential',
-      'claude',
-    ])
+    const set = await h.run(['agent', 'set', 'dev', '--model', 'opus'])
     expect(set.code).toBe(0)
-    expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])).code).toBe(0)
+    expect((await h.run(['agent', 'set', 'dev', '--slack-app', 'slack-app'])).code).toBe(0)
     expect((await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])).code).toBe(0)
     const shown = (await h.run(['instance', 'show', 'dev'])).out
     expect(shown).toContain('model: opus')
-    expect(shown).toContain('model credential: claude')
-    expect(shown).toContain('slack credential: slack-app')
+    expect(shown).toContain('slack app: slack-app')
     expect(shown).toContain('slack user: U1')
   })
 
   test('rejects unknown credentials and credentials of the wrong kind', async () => {
     await register()
     await create('dev')
-    expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'nope'])).code).toBe(1)
-    expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'gh'])).code).toBe(1)
-    expect((await h.run(['agent', 'set', 'dev', '--github-credential', 'claude'])).code).toBe(1)
-    expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'claude'])).code).toBe(1)
+    expect((await h.run(['agent', 'set', 'dev', '--slack-app', 'nope'])).code).toBe(1)
+    expect((await h.run(['agent', 'set', 'dev', '--slack-app', 'claude'])).code).toBe(1)
+    expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])).code).toBe(2)
     const shown = (await h.run(['instance', 'show', 'dev'])).out
     expect(shown).not.toContain('credential:')
   })
@@ -140,7 +134,7 @@ describe('agent set and instance set', () => {
   test('--agent adds another agent with its own settings and Slack app', async () => {
     await register()
     await create('dev')
-    await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])
+    await h.run(['agent', 'set', 'dev', '--slack-app', 'slack-app'])
     const added = await h.run([
       'agent',
       'set',
@@ -149,17 +143,13 @@ describe('agent set and instance set', () => {
       'work',
       '--model',
       'sonnet',
-      '--slack-credential',
+      '--slack-app',
       'slack-work',
     ])
     expect(added).toMatchObject({ code: 0, out: 'updated agent work of dev' })
     const shown = (await h.run(['instance', 'show', 'dev'])).out
-    expect(shown).toContain(
-      'agent kurumi\n  model: -\n  git: - <->\n  slack credential: slack-app\n',
-    )
-    expect(shown).toContain(
-      'agent work\n  model: sonnet\n  git: - <->\n  slack credential: slack-work\n',
-    )
+    expect(shown).toContain('agent kurumi\n  model: -\n  git: - <->\n  slack app: slack-app\n')
+    expect(shown).toContain('agent work\n  model: sonnet\n  git: - <->\n  slack app: slack-work\n')
     expect(existsSync(join(instance('dev'), 'agents/work/config/CLAUDE.md'))).toBe(true)
     expect((await h.run(['agent', 'set', 'dev', '--agent', 'Work_2'])).code).toBe(1)
   })
@@ -167,34 +157,31 @@ describe('agent set and instance set', () => {
   test('a Slack app belongs to one agent only', async () => {
     await register()
     await create('dev')
-    await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])
+    await h.run(['agent', 'set', 'dev', '--slack-app', 'slack-app'])
     const taken = await h.run([
       'agent',
       'set',
       'dev',
       '--agent',
       'work',
-      '--slack-credential',
+      '--slack-app',
       'slack-app',
     ])
     expect(taken.code).toBe(1)
     expect(taken.err).toContain('slack-app is already the Slack app of agent kurumi')
-    expect((await h.run(['agent', 'set', 'dev', '--slack-credential', 'slack-app'])).code).toBe(0)
+    expect((await h.run(['agent', 'set', 'dev', '--slack-app', 'slack-app'])).code).toBe(0)
     const shown = (await h.run(['instance', 'show', 'dev'])).out
-    expect(shown.match(/slack credential: slack-app/g)).toHaveLength(1)
+    expect(shown.match(/slack app: slack-app/g)).toHaveLength(1)
     expect(shown).not.toContain('agent work')
   })
 })
 
 test('agent set adds the default agent row when a migrated DB has none', async () => {
-  await h.run(['credential', 'add', 'claude', '--kind', 'model'], [tokens.model])
   await create('prod')
   const db = new Database(join(instance('prod'), 'kurumi.db'))
   db.run('delete from agents')
   db.close()
-  expect(
-    (await h.run(['agent', 'set', 'prod', '--model', 'opus', '--model-credential', 'claude'])).code,
-  ).toBe(0)
+  expect((await h.run(['agent', 'set', 'prod', '--model', 'opus'])).code).toBe(0)
   expect((await h.run(['instance', 'show', 'prod'])).out).toContain('model: opus')
 })
 
@@ -238,7 +225,7 @@ describe('instance list and remove', () => {
       expect((await h.run(['instance', 'create', 'copy', '--from', name])).code).toBe(1)
     }
     expect(existsSync(instance('prod'))).toBe(true)
-    expect(existsSync(join(h.home, 'credentials.json'))).toBe(true)
+    expect(existsSync(join(h.home, 'connections.db'))).toBe(true)
     expect(existsSync(join(h.home, 'kurumi.db'))).toBe(false)
   })
 
@@ -310,13 +297,12 @@ describe('command table', () => {
   })
 
   test('a missing required option, a bad choice and an unknown option are usage errors', async () => {
-    const credential = await h.run(['credential', 'add', 'x'], [tokens.model])
-    expect(credential.code).toBe(2)
-    expect(credential.err).toContain('--kind is required')
-    expect((await h.run(['credential', 'add', 'x', '--kind', 'other'])).code).toBe(2)
+    const rule = await h.run(['rule', 'add', 'dev', 'x'])
+    expect(rule.code).toBe(2)
+    expect(rule.err).toContain('--decision is required')
+    expect((await h.run(['connection', 'add', 'x', '--from', 'other'])).code).toBe(2)
     expect((await h.run(['instance', 'set', 'dev'])).code).toBe(2)
     expect((await h.run(['instance', 'list', '--all'])).code).toBe(2)
-    expect(h.keychain.entries.size).toBe(0)
   })
 })
 
@@ -422,7 +408,7 @@ describe.skipIf(!lockSupported)('update lock', () => {
     let answer!: (values: string[]) => void
     const started = new Promise<void>((r) => (reading = r))
     const finish = new Promise<string[]>((r) => (answer = r))
-    const running = h.run(['credential', 'add', 'claude', '--kind', 'model'], [], {
+    const running = h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [], {
       readValues: () => (reading(), finish),
     })
     await started

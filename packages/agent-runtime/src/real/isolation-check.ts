@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { connectorImageTag } from '../connector-sandbox.ts'
 import {
   type DockerConfig,
   type Sandbox,
@@ -17,6 +18,7 @@ import {
   dockerSandbox,
   turnNetwork,
 } from '../sandbox.ts'
+import { connectorSandboxChecks, prepareConnectorCheck } from './connector-isolation.ts'
 import { type RealStack, realAgent, realGit, startRealStack } from './stack.ts'
 import { askDirectly } from './support.ts'
 
@@ -487,11 +489,19 @@ const cleanup = async () => {
   for (const turn of turns) await docker('rm', '-f', turn.name)
 }
 
+const connectorConfig = {
+  image: connectorImageTag(),
+  label,
+  user: `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
+}
+
 const main = async () => {
   const withModel = process.argv.includes('--with-model')
+  const connector = await prepareConnectorCheck(() => connectorConfig)
   stack = await startRealStack({
     agentLabel: label,
     relayName,
+    connector,
     ...(withModel ? {} : { modelOptional: true as const }),
   })
   await Effect.runPromise(stack.gateway.register({ token: turnToken, turnId: 0, agent: realAgent }))
@@ -501,6 +511,31 @@ const main = async () => {
     ['硬化フラグ', hardening],
     ['外向き通信の閉じ込め', egress],
     ['起動時間', startup],
+    [
+      'Connector Sandbox',
+      () =>
+        connectorSandboxChecks({
+          exec,
+          docker,
+          dockerOk,
+          record,
+          expectTrue,
+          config: connectorConfig,
+          gatewayPort: stack.gateway.port,
+          register: (token, turnId) =>
+            Effect.runPromise(stack.gateway.register({ token, turnId, agent: realAgent })),
+          revoke: (token) => Effect.runPromise(stack.gateway.revoke(token)),
+          inAgent: async (command) => {
+            const t = await newTurn()
+            try {
+              return await inTurn(t, command)
+            } finally {
+              await t.release()
+            }
+          },
+          upstream: connector.upstream,
+        }),
+    ],
     ...(withModel
       ? ([['プロセスの数を使い切ったときの CLI', pidExhaustion]] as [string, () => Promise<void>][])
       : []),
@@ -522,6 +557,7 @@ const main = async () => {
   } finally {
     await cleanup()
     await stack.stop()
+    connector.upstream.stop()
     rmSync(dirs.root, { recursive: true, force: true })
   }
   const failed = rows.filter((r) => r.verdict === 'FAIL')

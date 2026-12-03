@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rootCertificates } from 'node:tls'
@@ -11,8 +12,6 @@ import { Data, Effect } from 'effect'
 const execFileAsync = promisify(execFile)
 
 const opensslBin = existsSync('/usr/bin/openssl') ? '/usr/bin/openssl' : 'openssl'
-
-export const mitmHosts = ['api.anthropic.com', 'github.com', 'api.github.com'] as const
 
 export class CaError extends Data.TaggedError('CaError')<{ readonly cause: unknown }> {}
 
@@ -71,7 +70,10 @@ export const ensureCa = (dir: string): Effect.Effect<CaFiles, CaError> =>
     catch: (cause) => new CaError({ cause }),
   })
 
-export const issueLeaf = (ca: Ca): Promise<{ cert: string; key: string }> =>
+export const issueLeaf = (
+  ca: Ca,
+  hosts: readonly string[],
+): Promise<{ cert: string; key: string }> =>
   withTmpDir(async (tmp) => {
     const p = (name: string) => join(tmp, name)
     const key = await ecKey()
@@ -84,7 +86,7 @@ export const issueLeaf = (ca: Ca): Promise<{ cert: string; key: string }> =>
     )
     await writeFile(
       p('leaf.ext'),
-      `subjectAltName=${mitmHosts.map((h) => `DNS:${h}`).join(',')}\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n`,
+      `subjectAltName=${hosts.map((h) => `${isIP(h) ? 'IP' : 'DNS'}:${h}`).join(',')}\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n`,
     )
     await openssl(
       'req',

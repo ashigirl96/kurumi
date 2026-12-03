@@ -5,6 +5,7 @@
   "exports": {
     "./schema": "./src/schema.ts",
     "./store": "./src/store.ts",
+    "./turn-origin": "./src/turn-origin.ts",
     "./control-store": "./src/control-store.ts",
     "./migrations": "./src/migrations.ts",
     "./memory": "./src/memory.ts",
@@ -12,7 +13,17 @@
     "./sandbox": "./src/sandbox.ts",
     "./relay": "./src/relay.ts",
     "./runtime": "./src/runtime.ts",
-    "./testing/fake-sandbox": "./src/testing/fake-sandbox.ts"
+    "./testing/fake-cli": "./src/testing/fake-cli.ts",
+    "./testing/fake-sandbox": "./src/testing/fake-sandbox.ts",
+    "./connectors": "./src/connectors.ts",
+    "./real/stack": "./src/real/stack.ts",
+    "./real/support": "./src/real/support.ts",
+    "./real/connector-isolation": "./src/real/connector-isolation.ts",
+    "./testing/harness": "./src/testing/harness.ts",
+    "./connector-wire": "./src/connector-wire.ts",
+    "./connector-sandbox": "./src/connector-sandbox.ts",
+    "./testing/fake-connector-sandbox": "./src/testing/fake-connector-sandbox.ts",
+    "./testing/fake-connector": "./src/testing/fake-connector.ts"
   },
   "scripts": {
     "generate": "drizzle-kit generate"
@@ -20,6 +31,7 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "catalog:",
     "@effect/sql-sqlite-bun": "catalog:",
+    "@kurumi/connections": "workspace:*",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "zod": "catalog:"

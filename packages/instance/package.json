@@ -5,12 +5,17 @@
   "exports": {
     "./schema": "./src/schema.ts",
     "./store": "./src/store.ts",
+    "./assignment": "./src/assignment.ts",
+    "./judge": "./src/judge.ts",
+    "./propose": "./src/propose.ts",
+    "./egress": "./src/egress.ts",
     "./migrations": "./src/migrations.ts"
   },
   "scripts": {
     "generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@kurumi/connections": "workspace:*",
     "drizzle-orm": "catalog:",
     "effect": "catalog:"
   },

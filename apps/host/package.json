@@ -9,6 +9,7 @@
   "dependencies": {
     "@effect/sql-sqlite-bun": "catalog:",
     "@kurumi/agent-runtime": "workspace:*",
+    "@kurumi/connections": "workspace:*",
     "@kurumi/credential-gateway": "workspace:*",
     "@kurumi/instance": "workspace:*",
     "@kurumi/slack-channel": "workspace:*",

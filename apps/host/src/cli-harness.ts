@@ -3,10 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { VerifyFetch } from '@kurumi/connections/verify'
 import { fakeSlack } from '@kurumi/slack-channel/testing'
 
+import { routeSlack } from './candidate-input.ts'
 import { type CliDeps, runCli } from './cli.ts'
-import { type Keychain, memoryKeychain } from './credentials/keychain.ts'
 import { type Origin, placesOf } from './home.ts'
 import type { Run, System } from './system.ts'
 
@@ -17,17 +18,19 @@ export const tokens = {
   bot: 'xoxb-1-secret',
 }
 
-/** n 回目の呼び出しで throw する鍵束。止まった所からの流し直しを試す。 */
-export const failingOn = (keychain: Keychain, method: keyof Keychain, nth = 1): Keychain => {
-  let calls = 0
-  const gate = (called: keyof Keychain) => {
-    if (called === method && (calls += 1) === nth) throw new Error(`injected ${method} failure`)
+/** GitHub の `GET /user` に答える偽の提供元。登録した値だけが通り、答えるアカウントは値ごとに決める */
+export const fakeProvider = () => {
+  const accounts = new Map([[tokens.github, 'octocat']])
+  const calls: { readonly url: string; readonly authorization: string | null }[] = []
+  const fetch: VerifyFetch = async (url, init) => {
+    const authorization = init.headers.get('authorization')
+    calls.push({ url, authorization })
+    const login = accounts.get(authorization?.replace(/^Bearer /, '') ?? '')
+    return url === 'https://api.github.com/user' && login !== undefined
+      ? Response.json({ login })
+      : new Response('{}', { status: 401 })
   }
-  return {
-    get: async (id) => (gate('get'), keychain.get(id)),
-    set: async (id, value) => (gate('set'), keychain.set(id, value)),
-    delete: async (id) => (gate('delete'), keychain.delete(id)),
-  }
+  return { fetch, calls, accounts }
 }
 
 type Result = { code: number; stdout: string; stderr: string }
@@ -57,7 +60,7 @@ export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) =
   const db = new Database(file)
   if (kind === 'pending')
     db.run(
-      'DROP TABLE agent_credentials; DROP TABLE agents; DROP TABLE slack_connection; DELETE FROM __drizzle_migrations_instance',
+      'DROP TABLE cli_routes; DROP TABLE rules; DROP TABLE assignments; DROP TABLE egress_hosts; DROP TABLE channels; DROP TABLE agents; DROP TABLE slack_connection; DELETE FROM __drizzle_migrations_instance',
     )
   else if (kind === 'unknown')
     db.run(
@@ -81,8 +84,8 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
     kind === 'release'
       ? { kind: 'release', root: join(dir, 'release'), commit: 'a'.repeat(40) }
       : { kind: 'worktree', root: join(dir, 'code'), worktree: fakeWorktree }
-  const keychain = memoryKeychain()
   const slack = fakeSlack()
+  const provider = fakeProvider()
   const opened: string[] = []
   const run = async (
     argv: readonly string[],
@@ -95,13 +98,20 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
       origin,
       places,
       homeOverride: home,
-      keychain,
       system: sys.system,
-      slackApiBase: slack.apiBase,
+      fetch: routeSlack(slack.apiBase, (url, init) =>
+        url.startsWith(slack.apiBase) ? fetch(url, init) : provider.fetch(url, init),
+      ),
       readValues: async () => [...values],
       out: (l) => out.push(l),
       err: (l) => err.push(l),
       openUrl: async (url) => void opened.push(url),
+      declareConnector: async () => {
+        throw new Error('this test did not provide a connector declaration')
+      },
+      fetchConnector: async () => {
+        throw new Error('this test did not provide a connector fetch')
+      },
       ...over,
     })
     return { code, out: out.join('\n'), err: err.join('\n') }
@@ -124,8 +134,8 @@ export const harness = (kind: 'worktree' | 'release' = 'worktree', respond?: Res
     home,
     origin,
     places,
-    keychain,
     slack,
+    provider,
     opened,
     calls: sys.calls,
     clock: sys.clock,

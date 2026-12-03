@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./approval": "./src/approval.ts",
     "./deliver": "./src/deliver.ts",
     "./indicator": "./src/indicator.ts",
     "./socket-mode": "./src/socket-mode.ts",
@@ -10,6 +11,7 @@
   },
   "dependencies": {
     "@kurumi/agent-runtime": "workspace:*",
+    "@kurumi/credential-gateway": "workspace:*",
     "effect": "catalog:",
     "zod": "catalog:"
   }

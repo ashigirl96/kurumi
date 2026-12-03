@@ -106,3 +106,29 @@ describe('choosing and claiming a Kurumi Home', () => {
     expect(existsSync(h.places.productionHome)).toBe(false)
   })
 })
+
+describe('openHome on an empty home reached by many processes at once', () => {
+  test('every process gets the id that home.json ends up with', async () => {
+    const script = `
+      import { openHome } from ${JSON.stringify(join(import.meta.dir, 'home.ts'))}
+      const [path, at] = process.argv.slice(1)
+      const origin = { kind: 'release', root: '/unused', commit: ${JSON.stringify(commit)} }
+      while (Date.now() < Number(at)) {}
+      console.log(openHome(path, origin, { productionHome: '/unused' }, 'create').id)
+    `
+    const home = join(h.dir, 'race-home')
+    mkdirSync(home)
+    const at = String(Date.now() + 1500)
+    const procs = Array.from({ length: 8 }, () =>
+      Bun.spawn(['bun', '--no-env-file', '-e', script, home, at], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      }),
+    )
+    const ids = await Promise.all(
+      procs.map(async (p) => (await new Response(p.stdout).text()).trim()),
+    )
+    expect(await Promise.all(procs.map((p) => p.exited))).toEqual(procs.map(() => 0))
+    expect(new Set(ids)).toEqual(new Set([record(home).id]))
+  })
+})

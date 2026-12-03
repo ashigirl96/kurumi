@@ -1,16 +1,18 @@
 import { describe, expect, test } from 'bun:test'
-import { cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { SqliteClient } from '@effect/sql-sqlite-bun'
+import { listAssignments } from '@kurumi/instance/assignment'
 import { instanceMigrations } from '@kurumi/instance/migrations'
 import {
   InstanceDb,
-  assignCredential,
   ensureAgent,
   getSlackUser,
-  listAgentCredentials,
+  listAgents,
+  listChannels,
+  setChannel,
 } from '@kurumi/instance/store'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { migrate } from 'drizzle-orm/effect-sqlite-bun/migrator'
@@ -22,7 +24,7 @@ const applied = readdirSync(instanceMigrations.migrationsFolder).toSorted()
 const migratedFrom = <A>(
   name: string,
   before: Effect.Effect<void, unknown, SqlClient.SqlClient>,
-  after: Effect.Effect<A, unknown, InstanceDb>,
+  after: Effect.Effect<A, unknown, InstanceDb | SqlClient.SqlClient>,
 ) => {
   const folder = mkdtempSync(join(tmpdir(), 'kurumi-instance-migrations-'))
   for (const earlier of applied.filter((n) => n < name))
@@ -42,9 +44,9 @@ const migratedFrom = <A>(
 
 const agentSlackApps = applied.find((n) => n > '20261129110721_spooky_fabian_cortez')!
 
-describe('Slack の app を Agent の割り当てに移す migration', () => {
-  test('Instance の Slack の接続が既定の Agent の割り当てになり、利用者の id は Instance に残る', async () => {
-    const { assignments, user } = await migratedFrom(
+describe('Slack の app を Channel に移す migration', () => {
+  test('古い Instance の Slack の接続が既定の Agent の Channel になり、モデルは Assignment になり、利用者の id は Instance に残る', async () => {
+    const { channels, assignments, user } = await migratedFrom(
       agentSlackApps,
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
@@ -52,41 +54,97 @@ describe('Slack の app を Agent の割り当てに移す migration', () => {
         yield* sql`INSERT INTO agent_credentials VALUES ('kurumi', 'model', 'cred-model')`
         yield* sql`INSERT INTO slack_connection VALUES (1, 'cred-slack', 'U1')`
       }),
-      Effect.all({ assignments: listAgentCredentials, user: getSlackUser }),
+      Effect.all({ channels: listChannels, assignments: listAssignments, user: getSlackUser }),
     )
-    expect(assignments.map((a) => `${a.agent} ${a.purpose} ${a.credentialId}`).toSorted()).toEqual([
-      'kurumi model cred-model',
-      'kurumi slack cred-slack',
-    ])
+    expect(channels.map((c) => `${c.agent} ${c.connectionId}`)).toEqual(['kurumi cred-slack'])
+    expect(assignments.map((a) => `${a.agent} ${a.connectionId}`)).toEqual(['kurumi cred-model'])
     expect(user).toBe('U1')
   })
 
-  test('Slack に繋いでいない Instance には何も足さない', async () => {
-    const { assignments, user } = await migratedFrom(
+  test('Slack に繋いでいない Instance には Channel を足さず、agent_credentials は無くなる', async () => {
+    const { channels, user, tables } = await migratedFrom(
       agentSlackApps,
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
         yield* sql`INSERT INTO agents (name) VALUES ('kurumi')`
       }),
-      Effect.all({ assignments: listAgentCredentials, user: getSlackUser }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        return {
+          channels: yield* listChannels,
+          user: yield* getSlackUser,
+          tables: yield* sql`SELECT name FROM sqlite_master WHERE name = 'agent_credentials'`,
+        }
+      }),
     )
-    expect(assignments).toEqual([])
+    expect(channels).toEqual([])
     expect(user).toBeUndefined()
+    expect(tables).toEqual([])
   })
 
-  test('1 つの app を 2 つの Agent に割り当てられない', async () => {
+  test('1 つの app を 2 つの Agent の Channel にできない', async () => {
     const failure = await migratedFrom(
       agentSlackApps,
       Effect.void,
       Effect.gen(function* () {
         yield* ensureAgent('a')
         yield* ensureAgent('b')
-        yield* assignCredential('a', 'slack', 'app')
-        yield* assignCredential('a', 'model', 'shared')
-        yield* assignCredential('b', 'model', 'shared')
-        return yield* Effect.flip(assignCredential('b', 'slack', 'app'))
+        yield* setChannel('a', 'app')
+        return yield* Effect.flip(setChannel('b', 'app'))
       }),
     )
     expect(String(failure.cause)).toContain('UNIQUE')
+  })
+})
+
+const egressColumn = applied.find((n) => n.endsWith('_rich_saracen'))!
+
+describe('Agent の外への通信を絞る列を足す migration', () => {
+  test('前からある Agent は開けたままで、そのあとに作る Agent は絞る', async () => {
+    const agents = await migratedFrom(
+      egressColumn,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO agents (name) VALUES ('old')`
+      }),
+      Effect.gen(function* () {
+        yield* ensureAgent('new')
+        return yield* listAgents
+      }),
+    )
+    expect(agents.map((a) => `${a.name} ${a.egress}`).toSorted()).toEqual([
+      'new restricted',
+      'old open',
+    ])
+  })
+
+  test('表を作り直さず、列を足すだけである', () => {
+    const sql = readFileSync(
+      join(instanceMigrations.migrationsFolder, egressColumn, 'migration.sql'),
+      'utf8',
+    )
+    expect(sql).not.toContain('__new_')
+    expect(sql).toContain('ALTER TABLE `agents` ADD `egress`')
+  })
+})
+
+const assignModelAndGithub = applied.find((n) => n.endsWith('_assign_model_and_github'))!
+
+describe('モデルと GitHub の割り当てを Assignment に写す migration', () => {
+  test('古い id をそのまま Connection の id にして、Default Decision を許可にする。Slack は写さない', async () => {
+    const rows = await migratedFrom(
+      assignModelAndGithub,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO agents (name) VALUES ('kurumi')`
+        yield* sql`INSERT INTO agent_credentials VALUES ('kurumi', 'model', 'cred-model')`
+        yield* sql`INSERT INTO agent_credentials VALUES ('kurumi', 'github', 'cred-github')`
+        yield* sql`INSERT INTO agent_credentials VALUES ('kurumi', 'slack', 'cred-slack')`
+      }),
+      listAssignments,
+    )
+    expect(
+      rows.map((r) => `${r.agent} ${r.connectionId} ${r.defaultDecision} ${r.cli.length}`),
+    ).toEqual(['kurumi cred-github allow 0', 'kurumi cred-model allow 0'])
   })
 })

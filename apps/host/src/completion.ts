@@ -1,9 +1,8 @@
 import { type CommandSpec, commands } from './commands.ts'
-import type { CredentialKind } from './credentials/ledger.ts'
 
 export type Sources = {
   readonly instances: readonly string[]
-  readonly credentials: readonly { readonly name: string; readonly kind: CredentialKind }[]
+  readonly connections: readonly string[]
 }
 
 type Value = Exclude<CommandSpec['options'][number]['value'], 'flag'>
@@ -14,8 +13,8 @@ const valuesOf = (value: Value, sources: Sources): readonly string[] => {
   switch (value.kind) {
     case 'instance':
       return sources.instances
-    case 'credential':
-      return sources.credentials.filter((c) => !value.of || c.kind === value.of).map((c) => c.name)
+    case 'connection':
+      return sources.connections
     case 'choice':
       return value.values
     default:
@@ -59,7 +58,9 @@ const candidatesAfter = (
     } else if (!token.startsWith('--')) positionals += 1
   }
   if (pending) return valuesOf(pending, sources)
-  const flags = spec.options.filter((o) => !used.has(o.name)).map((o) => `--${o.name}`)
+  const flags = spec.options
+    .filter((o) => o.multiple || !used.has(o.name))
+    .map((o) => `--${o.name}`)
   const arg = spec.args[positionals]
   if (partial.startsWith('-') || !arg) return flags
   return valuesOf(arg.value, sources)

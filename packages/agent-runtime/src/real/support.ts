@@ -9,6 +9,7 @@ import { type SDKUserMessage, type SpawnedProcess, query } from '@anthropic-ai/c
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import type { Policy } from '../gate.ts'
 import type { Sandbox, TurnSandbox } from '../sandbox.ts'
 import { dockerClientEnv, dockerRunArgs, dockerSandbox } from '../sandbox.ts'
 import { harness } from '../testing/harness.ts'
@@ -114,6 +115,7 @@ export const tappedSandbox = (inner: Sandbox) => {
 export const realHarness = (
   stack: RealStack,
   extraEnv: () => Record<string, string> = () => ({}),
+  policy?: Policy,
 ) => {
   const docker = dockerSandbox(stack.dockerConfig)
   // containerEnv は許可した変数だけを渡すので、確認で足したい変数は docker run の引数に直接足す。
@@ -137,6 +139,7 @@ export const realHarness = (
       agentName: realAgent,
       agent: { model: 'haiku', git: realGit },
       credentialGateway: stack.gateway,
+      ...(policy === undefined ? {} : { policy }),
     }),
     lines,
   }

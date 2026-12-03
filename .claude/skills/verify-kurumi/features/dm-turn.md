@@ -21,15 +21,15 @@ Preconditions:
 
 - **返事を受ける。** 利用者が DM を送る。`bun $S "$RUN" dm "Reply with exactly the single word pong and nothing else."` の後に `bun $S "$RUN" wait pong`。`{"channel":"D1","text":"pong"}` とタブの後に待った秒数が出る。
 - **保存とターンを見る。** `sqlite3 -header "$RUN/home/instances/dev/kurumi.db" "select c.room,i.sender,i.from_user,c.kind,i.outcome,i.turn_id from inbound_messages i join conversations c on c.id=i.conversation_id; select id,state from turns; select kind,state,body from outbound_messages;"`。受信は `D1|U1|1|dm|answered|1`、ターン 1 は `completed`（直後は `closing`）、送信は `final|delivered|pong`。
-- **ゲートウェイを見る。** `grep '"host":"api.anthropic.com"' "$RUN/evidence/host.log" | grep '"status":200'`。`"path":"/v1/messages","status":200` の行がある。
+- **ゲートウェイを見る。** `sqlite3 "$RUN/home/instances/dev/kurumi.db" "select host,method,path,outcome,status from gateway_requests where host = 'api.anthropic.com' and status = 200"`。`/v1/messages` で `sent`、`200` の行がある。
 - **続きを覚えている。** `N=$(bun $S "$RUN" posts | wc -l | tr -d ' ')`、`bun $S "$RUN" dm "What single word did you reply with last time? Answer with that word only."`、`bun $S "$RUN" wait pong --since $N`。`pong` が返り、`sessions` の `D1` は `active` の 1 行のまま。
 - **ほかの人の DM。** `N=...` で数を控え、`bun $S "$RUN" dm "Reply with exactly the word zebra" --user U2`、10 秒待って `bun $S "$RUN" posts --since $N` が空。`inbound_messages` に `U2` の行が無く、`turns` も増えない。
-- **証明。** `slack.jsonl` の `sent`→`ack`→`post` の組と、上の DB と `host.log` の出力を `$RUN/evidence/dm-turn.txt` に書く。
+- **証明。** `slack.jsonl` の `sent`→`ack`→`post` の組と、上の DB の出力を `$RUN/evidence/dm-turn.txt` に書く。
 
 ## Gotchas
 
 - `wait` は過去の投稿も見るので、2 つ目からは必ず `--since` を付ける。
 - `turns.state` はターンの片付けの間 `closing` で、数百ミリ秒後に `completed` になる。`inbound_messages.outcome` も返事の直後は空で、少し後に `answered` になる。返事が届いてから 1 秒ほど待って DB を見る。
-- `host.log` に `tunnel` で出る Anthropic でも GitHub でもない宛先は、トークンの属する組織が配る OpenTelemetry の送り先で、異常ではない。ターンの後の同じ宛先の `"kind":"deny","status":407` は、取り消した token で来た遠隔計測を拒んだ跡である。
+- `gateway_requests` に `route = 'egress'` で出る Anthropic でも GitHub でもない宛先は、トークンの属する組織が配る OpenTelemetry の送り先で、異常ではない。ターンの後の同じ宛先の `"kind":"deny","status":407` は、取り消した token で来た遠隔計測を拒んだ跡である。
 - 利用者でない人の DM も Host は ack するので、`slack.jsonl` に `ack` があることは動いた証明にならない。
 - 2026-12-01 に 4 つとも通した（haiku で 1 ターン 2 秒）。

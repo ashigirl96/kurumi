@@ -13,8 +13,9 @@ const docker = (check: 'docker' | 'image', args: string[]) =>
     catch: (e) => failure(check, e),
   }).pipe(Effect.asVoid)
 
-export const preflight = (image: string) =>
+export const preflight = (image: string, connectorImage: string) =>
   Effect.gen(function* () {
     yield* docker('docker', ['version'])
     yield* docker('image', ['image', 'inspect', image])
+    yield* docker('image', ['image', 'inspect', connectorImage])
   })

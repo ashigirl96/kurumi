@@ -2,8 +2,16 @@ import { Database } from 'bun:sqlite'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { ledgerPath } from './credentials/ledger.ts'
-import { instanceDbPath, instanceNames } from './paths.ts'
+import { connectionsDbPath, instanceDbPath, instanceNames } from './paths.ts'
+
+const vacuumInto = (source: string, target: string) => {
+  const db = new Database(source)
+  try {
+    db.run('VACUUM INTO ?', [target])
+  } finally {
+    db.close()
+  }
+}
 
 const backupsOf = (home: string) => join(home, 'backups')
 
@@ -22,17 +30,14 @@ export const createBackup = (
   for (let n = 2; existsSync(dir); n++) dir = `${base}-${n}`
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   try {
-    if (existsSync(ledgerPath(home))) copyFileSync(ledgerPath(home), join(dir, 'credentials.json'))
+    // 保管の封は鍵がなければ開けない。鍵は Kurumi Home の外にあり、backup には入れない。
+    if (existsSync(connectionsDbPath(home)))
+      vacuumInto(connectionsDbPath(home), join(dir, 'connections.db'))
     for (const name of instanceNames(home)) {
       const source = instanceDbPath(home, name)
       if (!existsSync(source)) continue
       mkdirSync(join(dir, 'instances', name), { recursive: true })
-      const db = new Database(source)
-      try {
-        db.run('VACUUM INTO ?', [join(dir, 'instances', name, 'kurumi.db')])
-      } finally {
-        db.close()
-      }
+      vacuumInto(source, join(dir, 'instances', name, 'kurumi.db'))
     }
   } catch (e) {
     rmSync(dir, { recursive: true, force: true })
@@ -41,9 +46,13 @@ export const createBackup = (
   return dir
 }
 
-export const restoreLedger = (home: string, backup: string) => {
-  if (existsSync(join(backup, 'credentials.json')))
-    copyFileSync(join(backup, 'credentials.json'), ledgerPath(home))
+/** backup が保管を持たないなら、その後に作られた保管を消す。鍵は触らない */
+export const restoreStore = (home: string, backup: string) => {
+  const target = connectionsDbPath(home)
+  for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
+  if (existsSync(join(backup, 'connections.db')))
+    copyFileSync(join(backup, 'connections.db'), target)
+  else rmSync(target, { force: true })
 }
 
 export const restoreDatabases = (home: string, backup: string) => {

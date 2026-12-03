@@ -3,37 +3,38 @@
 ```mermaid
 flowchart LR
     Slack["Slack<br/>DM, channels"]
-    Keychain["Keychain<br/>real credentials"]
+    Store["Connection store<br/>sealed Credentials, Routes"]
+    InstanceDb["Instance DB<br/>Assignments, Rules,<br/>a record per judged request"]
 
     subgraph Host["Host Application"]
-        Channel["Slack Channel<br/>receive, send, sender check"]
-        Secrets["Instance settings and credentials"]
+        Channel["Slack Channel<br/>receive, send, sender check,<br/>Approval Requests in the user's DM"]
         Runtime["Agent Runtime<br/>Claude Agent SDK, turns, persistence, recovery"]
-        Gateway["Credential Gateway<br/>credential injection"]
+        Gateway["Credential Gateway<br/>judge, approve, attach, send"]
     end
 
     subgraph Docker["Docker Desktop"]
         subgraph Net["Per-turn network"]
-            CLI["Claude Code CLI<br/>Bash, git, gh, npm, pip<br/>removed when the turn ends"]
+            CLI["Agent Sandbox: Claude Code CLI<br/>Bash, git, gh, kurumi-action<br/>removed when the turn ends"]
         end
         Relay["TCP relay<br/>holds no secrets"]
+        Connector["Connector Sandbox<br/>Codemode or MCP client<br/>no network, no Credential"]
     end
 
     subgraph External["External services"]
-        Anthropic["Anthropic API<br/>model token injected"]
-        GitHub["GitHub<br/>dedicated PAT injected"]
-        Web["Web, npm, PyPI<br/>no injection, not decrypted"]
+        Services["Anthropic, GitHub, OAuth and MCP services<br/>the Connection's Credential attached"]
+        Web["Web, npm, PyPI<br/>Egress Policy, no Credential, not decrypted"]
     end
 
     Slack <--> Channel
-    Keychain --> Secrets
-    Secrets -->|"real credentials"| Gateway
     Channel <--> Runtime
     Runtime -.->|"register and revoke turn token"| Gateway
     Runtime <-->|"stdio"| CLI
-    CLI -->|"HTTPS_PROXY, fake token"| Relay
+    CLI -->|"HTTPS_PROXY, fake token;<br/>Actions at kurumi.invalid"| Relay
     Relay --> Gateway
-    Gateway --> Anthropic
-    Gateway --> GitHub
+    Gateway <-->|"stdio: Action calls<br/>and the requests they make"| Connector
+    Gateway -->|"ask"| Channel
+    Store --> Gateway
+    InstanceDb <--> Gateway
+    Gateway --> Services
     Gateway --> Web
 ```
