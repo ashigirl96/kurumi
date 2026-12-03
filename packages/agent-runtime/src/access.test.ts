@@ -268,6 +268,7 @@ describe('利用許可を下げたとき', () => {
         )
         yield* Effect.sleep('300 millis')
         expect((yield* allTurns).map((t) => t.state)).toEqual(['interrupted', 'running', 'running'])
+        yield* deliveredRows(1)
         expect(h.delivered.map((m) => [m.room, m.agent, m.body])).toEqual([
           ['C1', 'test-agent', '作業を中断しました。'],
         ])
