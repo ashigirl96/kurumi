@@ -14,7 +14,7 @@ import {
   replaceCredential,
   setStopped,
 } from '@kurumi/connections/store'
-import { usesOf } from '@kurumi/settings/assignment'
+import { type Use, usesOf } from '@kurumi/settings/assignment'
 import { Effect } from 'effect'
 
 import {
@@ -132,6 +132,13 @@ const fieldsOf = (connection: Connection) => {
 }
 
 const noSuchConnection = (name: string) => new UserError(`no connection named ${name}`)
+
+const freeing =
+  (name: string) =>
+  ({ agent, as }: Use) =>
+    as === 'assignment'
+      ? `  agent ${agent} has it assigned: kurumi assignment remove ${name} --agent ${agent}`
+      : `  agent ${agent} uses it as its Slack app: kurumi agent set --agent ${agent} --no-slack-app (or --slack-app <another app>)`
 
 const changeState =
   (stopped: boolean): Handler =>
@@ -321,7 +328,9 @@ export const connectionHandlers = {
               })
           if (uses.length > 0)
             throw new UserError(
-              `connection ${name} is used by ${uses.join(', ')}; remove the assignment first`,
+              [`connection ${name} is still used; free it first:`, ...uses.map(freeing(name))].join(
+                '\n',
+              ),
             )
           await Effect.runPromise(
             removeConnection(name).pipe(

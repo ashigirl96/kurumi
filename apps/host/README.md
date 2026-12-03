@@ -84,6 +84,7 @@ kurumi agent set --slack-app slack-prod
 - 登録と置き換えのとき、bot のトークンが `auth.test` を通ること、app-level のトークンで `apps.connections.open` が通る（受信の接続を開ける）ことを確かめ、答えた team と bot の組（`<team_id>-<bot_id>`）を Connection のアカウントとして残す。返された接続の URL には繋がない。どちらかが拒まれたら何も書かずに断る。
 - 同じアカウントの 2 つ目の登録は断る。`connection replace` は、別のアカウントの値への置き換えを断る。
 - `agent set --slack-app` は、Connection が `slack` の候補から作られたものであることを確かめる。1 つの app は 1 つの Agent にだけ割り当てられる。
+- `agent set --no-slack-app` は、Agent から Slack の app を外す。外した Agent は Slack で動かなくなり、app の Connection は `connection remove` で消せる。`--slack-app` と一緒には渡せない。Host は起動のときに Agent の app を読むので、付け替えと外すことは Host を起こし直すと効く。動いている Host は前の app の値を使うたびに保管から読むので、前の app の Connection は Host を起こし直してから消す。無い Agent の名前を渡すと断る。
 - 同じ app を 2 つの Host が同時に使わない決まりは、Connection のアカウントから作るロック（`~/.local/share/kurumi/locks/slack-<team_id>-<bot_id>.lock`）で保つ。
 - 値の置き換えと停止がいつ効くかは、Host を起こし直さずに、使う場面ごとに決まる。bot のトークンは、次の Slack API の呼び出し（返事、表示、名前の引き直し）から効く。app-level のトークンは、次の Socket Mode の繋ぎ直しから効く。動いている接続は、Slack が切るか途切れて繋ぎ直すまで、古い値のまま続く。すぐ効かせたいときは Host を起こし直す。`connection stop` も同じで、止めた後の API の呼び出しは失敗し、繋ぎ直しは `open-failed` で待ち続ける。
 
@@ -104,7 +105,7 @@ kurumi connection remove inbox
 - 状態は、`usable`（使える）、`reconnect`（値を入れ直す必要がある）、`stopped`（利用者が止めた）の 3 つ。
 - `connection replace <name>` は、付け方が名指す欄の値を、`connection add` と同じ入力（端末は画面に出ない入力、端末でなければ標準入力の行）で受け、置き換える。空の値は断る。`reconnect` は `usable` に戻り、`stopped` は止めたままになる。付け方の無い Connection は値を持たないので断る。
 - `connection stop <name>` は、止めた Connection への要求を、次の要求から `connection-stopped` で断る。`connection resume <name>` で戻す。
-- `connection remove <name>` は、保管の書き込みロックを持ったまま、DB で Assignment を引き、使われていれば使い道を名指して断る。DB を開けなければ、消さない。
+- `connection remove <name>` は、保管の書き込みロックを持ったまま、DB で Assignment と Slack の app の割り当てを引き、使われていれば、使っている Agent ごとに外す命令（`assignment remove` か `agent set --no-slack-app`）を名指して断る。DB を開けなければ、消さない。
 - 置き換え・停止・再開は、Host を起こし直さなくても、次の要求から効く。Credential Gateway は Connection を写して持たず、要求ごとに保管から読む。Slack の app の Connection が効く時は「Slack の app を Connection にする」に書いた。
 - どの操作も、1 つの SQLite のトランザクションで終わる。途中で落ちても、流し直すと同じ結果になる。同時に流しても、どちらの書き込みも残る。
 

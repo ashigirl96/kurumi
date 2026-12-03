@@ -46,6 +46,12 @@ export const setChannel = (agent: string, connectionId: string) =>
       .onConflictDoUpdate({ target: channels.agent, set: { connectionId } })
   })
 
+export const removeChannel = (agent: string) =>
+  Effect.gen(function* () {
+    const db = yield* SettingsDb
+    yield* db.delete(channels).where(eq(channels.agent, agent))
+  })
+
 export const listChannels = Effect.gen(function* () {
   const db = yield* SettingsDb
   return yield* db.select().from(channels)
