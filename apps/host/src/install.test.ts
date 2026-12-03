@@ -594,49 +594,15 @@ const unrecord = () => {
   for (const suffix of ['', '-wal', '-shm'])
     rmSync(join(h.home, `connections.db${suffix}`), { force: true })
 }
-const dockerResources: Responder = ({ cmd }) => {
-  const filter = cmd.at(-1)
-  if (cmd[1] === 'ps') return { stdout: filter === 'label=kurumi.agent=prod' ? 'c1\nc2\n' : '' }
-  if (cmd[1] === 'network' && cmd[2] === 'ls')
-    return { stdout: filter === 'label=kurumi.relay=prod' ? 'n1\n' : '' }
-  return undefined
-}
-
 describe.skipIf(!lockSupported)('__install on the first install', () => {
-  test('a home without an owner record is refused without --adopt, before anything runs', async () => {
+  test('a home without an owner record is refused before anything runs', async () => {
     await setup(['prod'])
     unrecord()
     const r = await install()
     expect(r.code).toBe(1)
-    expect(r.err).toContain('--adopt')
+    expect(r.err).toContain('no owner record')
     expect(h.calls).toEqual([])
     expect(existsSync(join(h.home, 'home.json'))).toBe(false)
-  })
-
-  test('--adopt records the home and removes the old Docker names', async () => {
-    await setup(['prod'])
-    behavior.docker = dockerResources
-    unrecord()
-    const r = await install('--adopt')
-    expect(r.code).toBe(0)
-    expect(JSON.parse(readFileSync(join(h.home, 'home.json'), 'utf8')).owner).toEqual({
-      kind: 'release',
-    })
-    const docker = h.calls.filter((c) => c.cmd[0] === 'docker').map((c) => c.cmd.join(' '))
-    expect(docker).toContain('docker rm -f kurumi-relay-prod')
-    expect(docker).toContain('docker rm -f c1 c2')
-    expect(docker).toContain('docker network rm n1')
-    expect(await migrationState('prod')).toBe('ok')
-  })
-
-  test('a failure after adopting puts the record back', async () => {
-    await setup(['prod'])
-    unrecord()
-    breakSchema(instanceDbPath(h.home, 'prod'), 'unknown')
-    const r = await install('--adopt')
-    expect(r.code).toBe(1)
-    expect(existsSync(join(h.home, 'home.json'))).toBe(false)
-    expect(h.calls.some((c) => c.cmd[0] === 'docker' && c.cmd[1] === 'rm')).toBe(false)
   })
 
   test('on a machine without a production home the release creates it with a release owner', async () => {

@@ -141,7 +141,6 @@ const releaseOnly = (deps: CliDeps, home: KurumiHome, name: string) => {
 const flagsOf = (options: Record<string, string | undefined>): InstallFlags => ({
   now: options.now === 'true',
   rebuildImage: options['rebuild-image'] === 'true',
-  adopt: options.adopt === 'true',
 })
 
 const existingAgent = async (home: string, instance: string, name: string | undefined) => {

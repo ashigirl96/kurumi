@@ -77,7 +77,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       Effect.mapError((e) => failure('credential', e)),
     )
     return yield* Effect.gen(function* () {
-      yield* checkAgentConnections(home.path, instance, settings)
+      yield* checkAgentConnections(instance, settings)
       yield* lockSlackApps(entry.places, settings)
       const basePorts = yield* gatewayPorts
       const runtimeDb = yield* AgentRuntimeDb

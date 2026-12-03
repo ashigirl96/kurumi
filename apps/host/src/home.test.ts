@@ -92,7 +92,7 @@ describe('choosing and claiming a Kurumi Home', () => {
   test('a non-empty directory without a record is refused and left alone', async () => {
     const home = join(h.dir, 'stray')
     mkdirSync(home)
-    writeFileSync(join(home, 'credentials.json'), '{}')
+    writeFileSync(join(home, 'note.txt'), '{}')
     const refused = await h.run(['instance', 'list'], [], { homeOverride: home })
     expect(refused.code).toBe(1)
     expect(refused.err).toContain('no owner record')

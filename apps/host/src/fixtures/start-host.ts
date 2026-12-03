@@ -27,7 +27,7 @@ const program = Effect.gen(function* () {
     Effect.mapError((e) => failure('credential', e)),
   )
   yield* Effect.gen(function* () {
-    yield* checkAgentConnections(home.path, instance, settings)
+    yield* checkAgentConnections(instance, settings)
     yield* lockSlackApps(places, settings)
     console.log(`ready ${image}`)
     yield* Effect.never

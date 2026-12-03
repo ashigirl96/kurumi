@@ -151,7 +151,7 @@ export const openHome = (
   path: string,
   origin: Origin,
   places: Places,
-  mode: 'create' | 'open' | 'adopt',
+  mode: 'create' | 'open',
 ): KurumiHome => {
   const dir = resolve(path)
   const refuse = (why: string) => new HomeRefused(`cannot use ${dir}: ${why}`)
@@ -166,11 +166,7 @@ export const openHome = (
     return created
   }
   const record = readRecord(dir)
-  if (!record) {
-    if (mode !== 'adopt' || origin.kind !== 'release')
-      throw refuse('it is not empty and has no owner record')
-    return writeRecord(dir, owner)
-  }
+  if (!record) throw refuse('it is not empty and has no owner record')
   if (describeOwner(record.owner) !== describeOwner(owner))
     throw refuse(`it is owned by ${describeOwner(record.owner)}, not by ${describeOwner(owner)}`)
   return { ...record, path: dir }

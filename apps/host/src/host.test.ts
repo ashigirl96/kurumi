@@ -135,7 +135,7 @@ describe.skipIf(!lockSupported)('host startup', () => {
   test('a home the host may not open exits with the config code and is never created', async () => {
     const stray = join(h.dir, 'stray')
     mkdirSync(stray)
-    writeFileSync(join(stray, 'credentials.json'), '{}')
+    writeFileSync(join(stray, 'note.txt'), '{}')
     await h.run(['instance', 'create', 'dev'])
     const config = (origin: object, homePath: string) => ({ origin, places: h.places, homePath })
     const cases = [
@@ -211,35 +211,6 @@ describe.skipIf(!lockSupported)('host startup', () => {
     const child = start('dev')
     expect(await child.exited).toBe(exitCodes.credential)
     expect(await stderrOf(child)).toContain('agent kurumi')
-  })
-
-  test('a Slack app of the old ledger that was not imported stops the host and points to the import; after the import the host starts', async () => {
-    await setupBase()
-    await createInstance('dev')
-    const id = crypto.randomUUID()
-    writeFileSync(
-      join(h.home, 'credentials.json'),
-      JSON.stringify({
-        version: 1,
-        credentials: [{ id, name: 'old-app', kind: 'slack', teamId: 'T1', botId: 'B1' }],
-      }),
-    )
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'))
-    db.run('UPDATE channels SET connection_id = ?', [id])
-    db.close()
-    // 取り込む前のストアには、同じ app の Connection（app-a）がまだ無い状態にする
-    expect((await h.run(['connection', 'remove', 'app-a'])).code).toBe(0)
-    const child = start('dev')
-    expect(await child.exited).toBe(exitCodes.credential)
-    const message = await stderrOf(child)
-    expect(message).toContain('agent kurumi')
-    expect(message).toContain('old-app')
-    expect(message).toContain('kurumi connection import')
-    h.slack.identity.botId = 'B1'
-    const imported = await h.run(['connection', 'import'], [tokens.app, tokens.bot])
-    expect(imported.err).toBe('')
-    expect(imported.code).toBe(0)
-    await ready(start('dev'))
   })
 
   test('a host does not start while an update holds the lock, and writes its release when it runs', async () => {

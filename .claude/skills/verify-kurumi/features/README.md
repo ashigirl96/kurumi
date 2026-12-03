@@ -55,4 +55,4 @@ H1 の題と、利用者から見た振る舞いの 1 段落で始め、次の 4
 
 - **OAuth の Connection**（`oauth-client`、`connection connect|reconnect`）。同意にブラウザと OAuth の提供元が要る。
 - **リモートの MCP**（`connection route add --mcp`）。ゲートウェイは loopback と LAN を断るので、手元の偽の MCP サーバーには Agent から届かない。
-- **`connection discard-credentials`・`connection import`・`slack create-app`**。鍵を退避して Host を起こし直す手順、#124 より前の Kurumi Home、manifest を開くブラウザがそれぞれ要る。
+- **`connection discard-credentials`・`slack create-app`**。鍵を退避して Host を起こし直す手順、manifest を開くブラウザがそれぞれ要る。
