@@ -12,10 +12,12 @@ FROM oven/bun:$version-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*
 EOF
 
-exec docker run --rm --init -v "$PWD:/src:ro" "$image" sh -c '
+# 写すのは git が見るファイルだけにする。.git/info/exclude の手元の無視は、.git を写さないコンテナの中では効かない。
+git ls-files -z --cached --others --exclude-standard |
+	docker run -i --rm --init -v "$PWD:/src:ro" "$image" sh -c '
 set -eu
 mkdir /work
-tar -C /src --exclude=node_modules --exclude=.git --exclude=.claude/worktrees -cf - . | tar -C /work -xf -
+tar -C /src --null -T - --ignore-failed-read -cf - | tar -C /work -xf -
 cd /work
 git init -q && git add -A
 bun install --frozen-lockfile
