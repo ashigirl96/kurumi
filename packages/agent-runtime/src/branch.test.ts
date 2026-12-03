@@ -91,10 +91,10 @@ describe('エージェントが決める分岐', () => {
 
   test('親の返事がまだ届いていなくても、子の最初の入力に、分岐を決めたターンの返事が入る', async () => {
     const delivered: string[] = []
-    const parentDelivery = Effect.runSync(Deferred.make<void>())
+    const parentReply = Effect.runSync(Deferred.make<void>())
     const h = harness(turnScripts({ 0: branching() }), {
       deliver: (m) =>
-        (m.threadRoot === undefined ? Deferred.await(parentDelivery) : Effect.void).pipe(
+        (m.threadRoot === undefined ? Deferred.await(parentReply) : Effect.void).pipe(
           Effect.andThen(Effect.sync(() => void delivered.push(m.body))),
           Effect.as([`${m.id}.000100`]),
         ),
@@ -109,7 +109,11 @@ describe('エージェントが決める分岐', () => {
           '長い作業をお願い',
           'スレッドで続けます',
         ])
-        yield* Deferred.succeed(parentDelivery, undefined)
+        yield* Deferred.succeed(parentReply, undefined)
+        yield* eventually(
+          'parent reply',
+          Effect.sync(() => delivered.includes('スレッドで続けます')),
+        )
       }),
     )
   })

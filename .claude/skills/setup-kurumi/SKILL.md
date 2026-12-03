@@ -1,6 +1,6 @@
 ---
 name: setup-kurumi
-description: Kurumi の資格情報を作る・作り直す・消す。Slack の app、Slack の公式 MCP の Client、GitHub の PAT、Google の OAuth Client、Claude Code のトークンを提供元で作り、1Password の保管庫 Kurumi に入れ、Kurumi Home の Connection にする。新しい環境や workspace を用意するとき、値を作り直すとき、取り消すときに使う（手元専用）。
+description: Kurumi の資格情報を作る・作り直す・消す。Slack の app、GitHub の PAT、Google の OAuth Client、Claude Code のトークンを提供元で作り、1Password の保管庫 Kurumi に入れ、Kurumi Home の Connection にする。新しい環境や workspace を用意するとき、値を作り直すとき、取り消すときに使う（手元専用）。
 disable-model-invocation: true
 ---
 
@@ -47,7 +47,7 @@ disable-model-invocation: true
 
 ### 4. Slack の app（Kurumi の bot）
 
-1. `scripts/slack-manifest.sh <設定の項目> validate <表示名>`、通れば `create <表示名>`。manifest は `apps/host/src/slack-app.ts` の `slackManifest`。出た `app_id` を控える。表示名は本番 `kurumi`、開発 `kurumi-dev`。
+1. `scripts/slack-manifest.sh <設定の項目> validate <表示名>`、通れば `create <表示名>`。manifest は `apps/host/src/slack-app.ts` の `slackManifest` で、Slack の公式 MCP の利用者の scope と戻り先 `http://127.0.0.1:53682/callback` も載せる。出た `app_id` を控える。表示名は本番 `kurumi`、開発 `kurumi-dev`。
 2. `bh/slack-install.py`（`APP=<app id> WORKSPACE=<名前> OUT=<0700 の dir>/bot`）が導入の「Allow」を押し、bot のトークンを受け取る。
 3. `bh/slack-app-token.py`（`APP=<app id> OUT=<dir>/app`）が `connections:write` の app-level のトークンを作って受け取る。API は無い。
 4. `scripts/slack-store.sh <env>-slack-app-<workspace> env/<env> <app id> <dir>`。
@@ -67,13 +67,16 @@ Personal mode の Client は、作ったアカウントだけが認可でき、�
 
 秘密を失ったときも 3 と 4 で取り直す。
 
-### 6. Slack の公式 MCP の Client（使うときだけ）
+### 6. Slack の公式 MCP を bot の app に足す（使うときだけ）
 
-1. `MANIFEST=assets/slack-mcp-manifest.json CREDS_OUT=<0700 の dir> scripts/slack-manifest.sh <設定の項目> create kurumi-<env>-mcp`。Client の値は `CREDS_OUT` に入る。戻り先は manifest の `http://127.0.0.1:53682/callback`。
+Kurumi の bot の app が、Slack の公式 MCP の OAuth Client を兼ねる。別の app は作らない。
+
+1. 利用者の scope の無い古い app だけ、`scripts/slack-manifest.sh <設定の項目> update <app id>` で manifest を当て直す（表示名は今のまま、MCP の利用者の scope と戻り先が入る）。bot のトークンは導入し直さずに使える。
 2. `bh/slack-mcp-enable.py`（`APP=<app id>`）が「Enable Slack MCP Server」を On にする（manifest に鍵が無い）。
-3. `scripts/slack-mcp-store.sh <env>-slack-mcp-client-<workspace> env/<env> <app id> <dir>`。
+3. `bh/slack-client.py`（`APP=<app id> OUT=<0700 の dir>`）が Basic Information から Client の値を読み、`<dir>/client-id` と `<dir>/client-secret` に書く。
+4. `cat <dir>/client-id <dir>/client-secret | sh scripts/vault-set.sh <env>-slack-app-<workspace> client-id:text client-secret` で bot の app の項目に足し、2 つの file を `rm` する。
 
-app は Kurumi Home ごとに作る。同じ app を 2 つの Host が使うと、1 本の利用者のトークンを共にする。
+`update` で manifest を当て直すと、「Enable Slack MCP Server」は Off に戻り、MCP への呼び出しは 400 になる。当て直したら毎回 2 を流す。On に戻せば、繋いだ Connection は繋ぎ直さずにまた使える。
 
 ### 7. Kurumi Home に入れる
 
@@ -97,7 +100,7 @@ kurumi launch-agent install
 
 Google と Slack の MCP（開発は `KURUMI_CLI`・`KURUMI_HOME`・`KURUMI_USER_HOME` を付ける。使い方は script の頭）:
 
-1. `scripts/oauth-connect.sh start google <env>-google-oauth-client google gmail https://www.googleapis.com/auth/gmail.readonly 53682 <dir> gmail.googleapis.com`、または `start slack-mcp <env>-slack-mcp-client-<workspace> slack-mcp slack '<scope>' 53682 <dir>`。
+1. `scripts/oauth-connect.sh start google <env>-google-oauth-client google gmail https://www.googleapis.com/auth/gmail.readonly 53682 <dir> gmail.googleapis.com`、または `start slack-mcp <env>-slack-app-<workspace> slack-mcp slack '<scope>' 53682 <dir>`。
 2. `bh/google-consent.py`（`URL_FILE=<dir>/url ACCOUNT=<アカウント>`）か `bh/slack-consent.py`（`URL_FILE=<dir>/url WORKSPACE=<名前>`）が許可を押す。
 3. `scripts/oauth-connect.sh wait <dir>`。
 
@@ -109,7 +112,7 @@ Google と Slack の MCP（開発は `KURUMI_CLI`・`KURUMI_HOME`・`KURUMI_USER
 
 | 対象 | 取り消し | 確かめ |
 | --- | --- | --- |
-| Slack の app | `scripts/slack-manifest.sh <設定の項目> delete <app id>`。bot・app-level・利用者のトークンが全部効かなくなる | `auth.test` が `account_inactive`、`apps.connections.open` が `invalid_auth` |
+| Slack の app | `scripts/slack-manifest.sh <設定の項目> delete <app id>`。bot・app-level・MCP の利用者のトークンが全部効かなくなる | `auth.test` が `account_inactive`、`apps.connections.open` が `invalid_auth` |
 | GitHub の PAT | 値を `POST https://api.github.com/credentials/revoke`（認証なし、本文 `{"credentials":[...]}`）に送る。画面の削除はパスワードの再確認が要る | `GET /user` が 401 |
 | Google の Client | `gcloud projects delete <project id>`（Client ごと消え、30 日は `undelete` で戻せる） | `gcloud projects describe` が `DELETE_REQUESTED` |
 | Claude Code のトークン | 利用者が claude.ai の Settings → Claude Code で取り消す | — |
