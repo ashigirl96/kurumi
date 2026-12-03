@@ -387,7 +387,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
         }),
       )
       if (stage.refusal) return answer(200, denied(stage.refusal))
-      return answer(200, { decision: stage.verdict.decision })
+      return answer(200, { decision: stage.judgment.decision })
     }
     if (b.method === undefined || b.path === undefined)
       return answer(200, {
@@ -400,7 +400,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
       deps.preview(askSubmission(ctx, connection, { ...b, method: b.method, path: b.path })),
     )
     if (stage.refusal) return answer(200, denied(stage.refusal))
-    return answer(200, { decision: stage.verdict.decision })
+    return answer(200, { decision: stage.judgment.decision })
   }
 
   /** undefined は、答えるクライアントがもういないこと */

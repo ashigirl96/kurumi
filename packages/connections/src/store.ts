@@ -203,7 +203,7 @@ export const discardSealed = (db: SQLiteBunDatabase): number => {
   return changes
 }
 
-export const setStopped =(name: string, stopped: boolean): S<Connection, NoSuchConnection> =>
+export const setStopped = (name: string, stopped: boolean): S<Connection, NoSuchConnection> =>
   Effect.gen(function* () {
     const { db } = yield* ConnectionStore
     const row = yield* sync(() => {

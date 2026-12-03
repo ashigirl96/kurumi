@@ -1,8 +1,8 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 
-import { type Engine, run } from '../../connector-container/runner.ts'
+import { type Engine, run } from '../../connector-container/wire.ts'
 
-/** 台帳どおりに動く Connector。口の手順は本物の `runner.ts` で、差し替えるのは Engine だけ */
+/** 台帳どおりに動く Connector。口の手順は本物の `wire.ts` で、差し替えるのは Engine だけ */
 export type Step =
   /** Host に要求を頼み、結果を `replies` に覚える。断られたら（`refused`）その理由で失敗する */
   | { readonly kind: 'request'; readonly request: unknown }

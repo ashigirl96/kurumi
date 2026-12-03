@@ -1,4 +1,4 @@
-import { type Engine, run } from './runner.ts'
+import { type Engine, run } from './wire.ts'
 
 // MCP のクライアント。Engine の 1 つで、Codemode に依らない。取り替えるときは、この Engine だけを替える。
 // 持つのはネットワークも Credential も無い口だけで、要求は Host が検査して組み直し、Authorization も Host が付ける。

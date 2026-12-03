@@ -9,7 +9,7 @@ import type {
   HostPort,
 } from '@kurumi/connections/model'
 import type { ConnectionUnavailable } from '@kurumi/connections/store'
-import type { Decision, RequestShape, Verdict } from '@kurumi/instance/judge'
+import type { Decision, RequestShape, Judgment } from '@kurumi/instance/judge'
 import type { Scope } from 'effect'
 import { Data, type Effect } from 'effect'
 
@@ -145,7 +145,7 @@ export type GatewayPorts = {
   }
   readonly assignments: {
     readonly cliRoute: (agent: string, to: HostPort) => Port<string | undefined>
-    readonly judge: (agent: string, connectionId: string, shape: RequestShape) => Port<Verdict>
+    readonly judge: (agent: string, connectionId: string, shape: RequestShape) => Port<Judgment>
     readonly egress: (agent: string, to: HostPort) => Port<'allow' | 'deny'>
   }
   readonly records: {

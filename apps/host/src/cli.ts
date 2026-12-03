@@ -182,7 +182,10 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       deps.out(`${i.name}\t${i.running ? 'running' : 'stopped'}`)
   },
   'instance show': async ({ args: [name = ''], ctx: { deps, home } }) => {
-    const { agents, channels, egressHosts, slackUser, policy } = await readInstance(home.path, name)
+    const { agents, channels, egressHosts, slackUser, assignments } = await readInstance(
+      home.path,
+      name,
+    )
     const connections = connectionNames(home.path)
     for (const a of agents) {
       deps.out(`agent ${a.name}`)
@@ -192,7 +195,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
         deps.out(
           `  slack app: ${connections.get(c.connectionId) ?? `${c.connectionId} (not in the store)`}`,
         )
-      for (const p of policy.filter((x) => x.agent === a.name))
+      for (const p of assignments.filter((x) => x.agent === a.name))
         deps.out(
           `  assignment: ${connections.get(p.connectionId) ?? `${p.connectionId} (not in the store)`} default: ${p.defaultDecision} cli: ${p.cli.map((d) => `${d.host}:${d.port}`).join(',') || '-'} rules: ${p.rules}`,
         )
