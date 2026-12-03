@@ -90,6 +90,7 @@ describe('egress の命令', () => {
     expect((await h.run(['egress', 'disallow', 'dev', ...host])).code).toBe(0)
     expect((await h.run(['egress', 'disallow', 'dev', ...host])).code).toBe(1)
     expect((await h.run(['egress', 'allow', 'dev', '--host', 'a.test:443'])).code).toBe(1)
+    expect((await h.run(['egress', 'allow', 'dev', '--host', 'a..test'])).code).toBe(1)
     expect(
       (await h.run(['egress', 'allow', 'dev', '--agent', 'nope', '--host', 'a.test'])).code,
     ).toBe(1)

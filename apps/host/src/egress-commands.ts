@@ -4,6 +4,7 @@ import { egressPolicies } from '@kurumi/instance/schema'
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { defaultAgent, readInstance, withInstanceDb } from './instances.ts'
+import { hostRule } from './names.ts'
 import { UserError } from './user-error.ts'
 
 const agentOption = { name: 'agent', value: { kind: 'text' } } as const
@@ -43,8 +44,6 @@ export const egressLimits = [
   'Features that run on the model provider side (web fetch, MCP connections) are outside this guarantee.',
   'Web search is not restricted.',
 ]
-
-const hostRule = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/
 
 const existingAgent = async (home: string, instance: string, name: string | undefined) => {
   const agent = name ?? defaultAgent
