@@ -34,3 +34,4 @@ CI の `test` のジョブは、root の `test-timings.json`（ファイルご�
 | 名前とホスト名の正規表現は `apps/host/src/names.ts` の `nameRule`・`hostRule` を読む。同じ規則を写して書かない | 判断。写しを見つけたら消して `names.ts` を読む |
 | 承認を待つ呼び出しの内側の時間切れ（Bash の上限など）は、`approvalTimeout` より長くする | `sandbox.test.ts` の `lets a Bash call outlive the approval it waits for` |
 | テストは、確かめる状態（DB の行など）が書かれるのを `until` で待ってから読む。偽の Slack の数や `Bun.sleep` を待っても、Host の書き込みは終わっていない | 判断 |
+| PR は、head の commit で `macos` のジョブが通ってから merge する。必須のチェックは `ts` だけなので、`gh pr merge` は macOS でしか流れない試験（`install.test.ts` など）を待たない | 判断。merge の直前に `gh pr checks` で `macos` が `pass` であることを読む |
