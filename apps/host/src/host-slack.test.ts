@@ -193,6 +193,32 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     host.kill()
   })
 
+  test('allowing a mention inside a thread answers in that thread and keeps the thread messages before it', async () => {
+    await setupBase()
+    await createHome()
+    h.slack.threads.set('C1:1.0', [
+      { ts: '1.0', user: 'UOTHER', text: '根の発言' },
+      { ts: '1.1', user: 'U1', text: `<@${h.slack.identity.botUserId}> 手伝って` },
+    ])
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1.1', 'U1', '1.0'))
+    await until('requested', () => requestPost() !== undefined)
+    pressAccess('access:user')
+    await until('replied', () => repliesInChannel().length === 1)
+    expect(repliesInChannel()[0]).toMatchObject({ channel: 'C1', thread_ts: '1.0' })
+    expect(
+      query(
+        "select i.platform_message_id as id, i.wakes from inbound_messages i join conversations c on c.id = i.conversation_id where c.thread_root = '1.0' order by i.id",
+      ),
+    ).toEqual([
+      { id: '1.0', wakes: 0 },
+      { id: '1.1', wakes: 1 },
+    ])
+    host.kill()
+  })
+
   test('a request survives a restart of the host, and a refused room opens a new request on the next mention', async () => {
     await setupBase()
     await createHome()
