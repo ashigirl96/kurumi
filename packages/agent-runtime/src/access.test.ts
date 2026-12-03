@@ -17,6 +17,7 @@ import {
   disposeSandboxes,
   eventually,
   harness,
+  timelineDm,
   inbound,
   onSharedDb,
   parked,
@@ -214,6 +215,7 @@ describe('Agent への入力', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('ありがとう'))
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))

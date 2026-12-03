@@ -28,6 +28,7 @@ import {
   doneStep,
   eventually,
   harness,
+  timelineDm,
   inbound,
   onSharedDb,
   pathsOf,
@@ -240,6 +241,8 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm('c1', 'a')
+          yield* timelineDm('c1', 'b')
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('a への 1 つ目', { agent: 'a' }))
           yield* eventually('a turn', turnsEnded(1))
@@ -267,6 +270,8 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm('c1', 'a')
+          yield* timelineDm('c1', 'b')
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('a への依頼', { agent: 'a' }))
           yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
@@ -298,6 +303,8 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm('c1', 'a')
+          yield* timelineDm('c1', 'b')
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('a への依頼', { agent: 'a' }))
           yield* runtime.receive(inbound('b への依頼', { agent: 'b' }))
@@ -341,6 +348,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('1 つ目'))
           yield* Effect.promise(() => hold.entered)
@@ -401,6 +409,7 @@ describe('Runtime', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('書いて'))
         yield* eventually('first turn completed', turnsEnded(1))
@@ -441,6 +450,7 @@ describe('Runtime', () => {
     const moved = join(dirname(h.agentDir), 'moved')
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
+        yield* boot(timelineDm())
         yield* boot(
           Effect.gen(function* () {
             const runtime = yield* Runtime
@@ -832,6 +842,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('最初'))
           yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
@@ -873,6 +884,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('/help'))
           yield* atHold(h)
@@ -906,6 +918,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('最初'))
           yield* Effect.promise(() => hold.entered)
@@ -983,6 +996,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('最初'))
           yield* atHold(h)
@@ -1018,6 +1032,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('長い作業'))
           const [session] = yield* allSessions
@@ -1061,6 +1076,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('最初'))
           yield* Effect.promise(() => hold.entered)
@@ -1136,6 +1152,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('最初'))
           yield* eventually('first completed', turnsEnded(1))
@@ -1200,6 +1217,7 @@ describe('Runtime', () => {
             await run(
               h,
               Effect.gen(function* () {
+                yield* timelineDm()
                 const runtime = yield* Runtime
                 yield* runtime.receive(inbound('作業'))
                 yield* Effect.promise(() => entered.promise)
@@ -1439,6 +1457,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('ありがとう'))
           yield* atHold(h)
@@ -1457,6 +1476,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('調べて'))
           yield* atHold(h)
@@ -1479,6 +1499,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('ありがとう'))
           yield* atHold(h)
@@ -1498,6 +1519,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('ありがとう'))
           yield* atHold(h)
@@ -1532,6 +1554,7 @@ describe('Runtime', () => {
       await run(
         h,
         Effect.gen(function* () {
+          yield* timelineDm()
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('作業'))
           yield* atHold(h)
@@ -1593,6 +1616,7 @@ describe('Runtime', () => {
         await run(
           h,
           Effect.gen(function* () {
+            yield* timelineDm()
             const runtime = yield* Runtime
             yield* runtime.receive(inbound('作業'))
             yield* Effect.promise(() => entered.promise)

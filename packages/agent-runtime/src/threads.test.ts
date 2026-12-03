@@ -17,6 +17,7 @@ import {
   eventually,
   firstPrompt,
   harness,
+  timelineDm,
   inbound,
   inherited,
   parked,
@@ -396,12 +397,58 @@ describe('threads 型のメンションのスレッドの引き継ぎ', () => {
   })
 })
 
+describe('型を選ばない DM', () => {
+  test('本流の発言は、その発言を根とするスレッドの新しい Session で答え、そのスレッドへの返信は同じ Session で続く', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('本流の話', { room: 'D2', platformMessageId: '2.1' }))
+        yield* eventually('first', turnsEnded(1))
+        yield* runtime.receive(
+          inbound('枝の続き', { room: 'D2', platformMessageId: '2.2', threadRoot: '2.1' }),
+        )
+        yield* eventually('second', turnsEnded(2))
+        yield* deliveredRows(2)
+
+        const [parent, thread] = yield* allConversations
+        expect(parent).toMatchObject({ kind: 'dm', style: 'threads', access: 'user' })
+        expect(thread).toMatchObject({ threadRoot: '2.1', parentId: parent!.id, joined: true })
+        const sessions = yield* allSessions
+        expect(sessions.map((s) => s.conversationId)).toEqual([thread!.id])
+        expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true])
+      }),
+    )
+    expect(h.delivered.map((m) => [m.room, m.threadRoot])).toEqual([
+      ['D2', '2.1'],
+      ['D2', '2.1'],
+    ])
+  })
+
+  test('流れの型にすると、本流の発言に本流で答える', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* timelineDm('D2')
+        yield* runtime.receive(inbound('本流の話', { room: 'D2', platformMessageId: '2.1' }))
+        yield* eventually('turn', turnsEnded(1))
+        yield* deliveredRows(1)
+      }),
+    )
+    expect(h.delivered.map((m) => [m.room, m.threadRoot])).toEqual([['D2', undefined]])
+  })
+})
+
 describe('DM のスレッド', () => {
   test('本流とスレッドは別の Session を持ち、スレッドへの返信は同じスレッドへ答える', async () => {
     const h = harness(() => say('はい'))
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm('D1')
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('本流の話', { room: 'D1', platformMessageId: '1.1' }))
         yield* eventually('main', turnsEnded(1))
@@ -476,7 +523,7 @@ const timeline = (body: string, overrides: Partial<InboundInput> = {}) =>
 const rootNote = '[Kurumi からの知らせ] 利用者は'
 
 describe.each([
-  ['DM', dm, Effect.void],
+  ['timeline 型の DM', dm, timelineDm('D1')],
   [
     'timeline 型のチャンネル',
     timeline,
@@ -582,6 +629,7 @@ describe('DM の親の Reset とスレッド', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm('D1')
         const runtime = yield* Runtime
         yield* runtime.receive(dm('やり直す前の話', { platformMessageId: '1.1' }))
         yield* eventually('first', turnsEnded(1))
@@ -606,6 +654,7 @@ describe('DM の親の Reset とスレッド', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm('D1')
         const runtime = yield* Runtime
         yield* runtime.receive(dm('やり直す前の話', { platformMessageId: '1.1' }))
         yield* eventually('first', turnsEnded(1))

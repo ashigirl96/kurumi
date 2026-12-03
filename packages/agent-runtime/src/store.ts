@@ -127,9 +127,7 @@ export const findThread = (key: ParentKey, threadRoot: string) =>
     return row
   })
 
-/** 親の会話の型の初期値。DM はいつも流れで、チャンネルは、利用者が選ぶまでスレッドである */
-export const defaultStyle = (kind: ConversationRow['kind']) =>
-  kind === 'dm' ? 'timeline' : 'threads'
+export const defaultStyle = 'threads'
 
 /** 部屋の名前は、Host が動く間は覚えた値が、再起動の後は引き直した値が渡るので、既にある行でも更新する */
 export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | 'name'>) =>
@@ -141,7 +139,7 @@ export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | '
       .values({
         ...input,
         threadRoot: '',
-        style: defaultStyle(input.kind),
+        style: defaultStyle,
         access: dm ? 'user' : null,
       })
       .onConflictDoUpdate({
@@ -267,13 +265,17 @@ export const setAccess = (key: ParentKey, level: Access | undefined) =>
       })
   })
 
-/** 型は親の会話に持つ。変えても会話、Session、会話履歴は消えず、受信のたびに読まれるので次の受信から効く。DM の型はいつも流れで、変えない */
-export const setStyle = (key: ParentKey, style: ConversationStyle) =>
+/** 型は親の会話に持つ。変えても会話、Session、会話履歴は消えず、受信のたびに読まれるので次の受信から効く */
+export const setStyle = (
+  key: ParentKey,
+  style: ConversationStyle,
+  kind: ConversationRow['kind'] = 'channel',
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
       .insert(conversations)
-      .values({ ...key, threadRoot: '', kind: 'channel', style })
+      .values({ ...key, threadRoot: '', kind, style, access: kind === 'dm' ? 'user' : null })
       .onConflictDoUpdate({
         target: [
           conversations.channel,
@@ -282,7 +284,6 @@ export const setStyle = (key: ParentKey, style: ConversationStyle) =>
           conversations.threadRoot,
         ],
         set: { style },
-        setWhere: eq(conversations.kind, 'channel'),
       })
   })
 

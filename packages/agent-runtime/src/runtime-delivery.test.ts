@@ -14,6 +14,7 @@ import {
   doneStep,
   eventually,
   harness,
+  timelineDm,
   inbound,
   run,
   say,
@@ -38,6 +39,7 @@ describe('Runtime', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('外された後'))
         yield* eventually(
@@ -162,6 +164,7 @@ describe('Runtime', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm()
         const runtime = yield* Runtime
         yield* runtime.receive(inbound('届けて'))
         yield* deliveredRows(2)
