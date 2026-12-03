@@ -172,7 +172,9 @@ describe('threads 型のチャンネルのメンション', () => {
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
-        expect(yield* runtime.receive(mention('調べて', { threadRoot: '1.1' }))).toBe('access-requested')
+        expect(yield* runtime.receive(mention('調べて', { threadRoot: '1.1' }))).toBe(
+          'access-requested',
+        )
         expect(yield* allConversations).toEqual([])
       }),
     )

@@ -6,8 +6,8 @@ import { z } from 'zod'
 
 import { answerAccessRequest } from './access-requests.ts'
 import { sessionPaths } from './paths.ts'
-import { accessRequests } from './schema.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
+import { accessRequests } from './schema.ts'
 import { type Access, AgentRuntimeDb, findParent, insertSession, setAccess } from './store.ts'
 import {
   type Harness,
@@ -68,7 +68,13 @@ const cases: readonly Case[] = [
     mentioned: true,
     outcome: 'access-requested',
   },
-  { name: 'none-unmentioned', kind: 'channel', fromUser: true, mentioned: false, outcome: 'ignored' },
+  {
+    name: 'none-unmentioned',
+    kind: 'channel',
+    fromUser: true,
+    mentioned: false,
+    outcome: 'ignored',
+  },
   {
     name: 'user-user',
     kind: 'channel',
@@ -704,9 +710,9 @@ describe('利用許可の依頼', () => {
         yield* answerAccessRequest(second.id, 'everyone', 'U1')
         const conversations = yield* allConversations
         expect(second.id).toBe(2)
-        expect(conversations.map((c) => [c.id, c.room, c.access, c.kind, c.threadRoot])).toEqual([
-          [1, 'C2', 'everyone', 'channel', ''],
-        ])
+        expect(
+          conversations.map((c) => [Number(c.id), c.room, c.access, c.kind, c.threadRoot]),
+        ).toEqual([[1, 'C2', 'everyone', 'channel', '']])
       }),
     )
   })

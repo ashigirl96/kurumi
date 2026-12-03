@@ -149,8 +149,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     const post = requestPost()!
     expect(post).toMatchObject({ channel: 'D1', token: tokens.bot })
     expect(
-      (post.blocks!.find((b) => b.type === 'actions') as { elements: { action_id: string }[] })
-        .elements.map((e) => e.action_id),
+      JSON.stringify(post.blocks!.find((b) => b.type === 'actions')).match(/access:\w+/g),
     ).toEqual(['access:deny', 'access:everyone', 'access:user'])
     expect(JSON.stringify(post.blocks)).toContain('<#C1>')
     expect(JSON.stringify(post.blocks)).toContain('<@U1>')

@@ -1,7 +1,6 @@
 import { and, asc, eq, isNull } from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import type { InboundInput } from './runtime.ts'
 import { type HeldMention, accessRequests } from './schema.ts'
 import { type Access, AgentRuntimeDb, writeAccess } from './store.ts'
 
@@ -9,7 +8,15 @@ export type AccessRequestRow = typeof accessRequests.$inferSelect
 
 export type AccessAnswer = Access | 'denied'
 
-const heldOf = (message: InboundInput): HeldMention => ({
+/** 受信のうち、残して流し直すのに要る部分。`InboundInput` はこれを含む */
+export type HeldInput = Omit<HeldMention, 'receivedAt'> & {
+  readonly channel: string
+  readonly room: string
+  readonly agent: string
+  readonly receivedAt: Date
+}
+
+const heldOf = (message: HeldInput): HeldMention => ({
   threadRoot: message.threadRoot,
   platformMessageId: message.platformMessageId,
   sender: message.sender,
@@ -22,7 +29,7 @@ const heldOf = (message: InboundInput): HeldMention => ({
 })
 
 /** 待っている依頼がある部屋では、最初のメンションだけを残す */
-export const holdMention = (message: InboundInput) =>
+export const holdMention = (message: HeldInput) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     yield* db
@@ -78,7 +85,7 @@ export const answerAccessRequest = (id: number, answer: AccessAnswer, by: string
     return row
   })
 
-export const heldInput = (row: AccessRequestRow): InboundInput => ({
+export const heldInput = (row: AccessRequestRow): HeldInput & { readonly mentioned: true } => ({
   channel: row.channel,
   room: row.room,
   agent: row.agent,

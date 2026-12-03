@@ -89,7 +89,7 @@ const resultText = (row: AccessRequestRow) => {
     : `:white_check_mark: ${by} が「${level}」で許しました。${where} のメッセージに返事します。`
 }
 
-export type AccessRequestStore = {
+type AccessRequestStore = {
   readonly unannounced: (agent: string) => Effect.Effect<readonly AccessRequestRow[], unknown>
   readonly announced: (id: number, dmTs: string) => Effect.Effect<void, unknown>
   readonly answer: (
@@ -189,7 +189,13 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
         const answer = answerOf[i.actionId]
         const id = /^\d+$/.test(i.value) ? Number(i.value) : undefined
         const token = options.botToken(agent)
-        if (user._tag !== 'Some' || user.value !== i.user || !answer || id === undefined || !token) {
+        if (
+          user._tag !== 'Some' ||
+          user.value !== i.user ||
+          !answer ||
+          id === undefined ||
+          !token
+        ) {
           options.log({ event: 'access-request-rejected', detail: `${i.actionId} by ${i.user}` })
           return
         }
