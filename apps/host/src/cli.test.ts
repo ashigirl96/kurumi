@@ -1,11 +1,11 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { backupMemory } from '@kurumi/agent-runtime/memory'
 
-import { breakSchema, harness, moveIntoInstance, schemaBreaks, tokens } from './cli-harness.ts'
+import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { type CommandSpec, commands } from './commands.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 
@@ -266,48 +266,6 @@ describe('schema check and kurumi migrate', () => {
       expect((await h.run(['show'])).code).toBe(0)
     },
   )
-})
-
-describe('migrate on a home that still has an Instance', () => {
-  test('moves everything into the home, keeps the DB rows, removes instances/, and a second run changes nothing', async () => {
-    await create()
-    await h.run(['set', '--slack-user', 'U9'])
-    moveIntoInstance(h.home, 'dev')
-    expect(existsSync(join(h.home, 'kurumi.db'))).toBe(false)
-
-    const moved = await h.run(['migrate'])
-    expect(moved.code).toBe(0)
-    expect(moved.out).toContain('moved instance dev')
-    expect(existsSync(join(h.home, 'instances'))).toBe(false)
-    for (const e of ['kurumi.db', 'agents/kurumi/config/CLAUDE.md', 'ca', 'logs'])
-      expect(existsSync(join(h.home, e))).toBe(true)
-    const shown = (await h.run(['show'])).out
-    expect(shown).toContain('slack user: U9')
-    expect(shown).toContain('agent kurumi')
-
-    const again = await h.run(['migrate'])
-    expect([again.code, again.out]).toEqual([0, 'migrated'])
-    expect((await h.run(['show'])).out).toContain('slack user: U9')
-  })
-
-  test('two Instances are refused by name and nothing moves', async () => {
-    await create()
-    moveIntoInstance(h.home, 'dev')
-    mkdirSync(join(h.home, 'instances/prod'))
-    const before = readdirSync(h.home, { recursive: true, encoding: 'utf8' }).toSorted((a, b) =>
-      a.localeCompare(b),
-    )
-
-    const refused = await h.run(['migrate'])
-    expect(refused.code).toBe(1)
-    expect(refused.err).toContain('dev')
-    expect(refused.err).toContain('prod')
-    expect(
-      readdirSync(h.home, { recursive: true, encoding: 'utf8' }).toSorted((a, b) =>
-        a.localeCompare(b),
-      ),
-    ).toEqual(before)
-  })
 })
 
 const updateLock = () => join(h.home, 'update.lock')

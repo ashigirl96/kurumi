@@ -26,7 +26,7 @@ const readDb = (path: string) => {
 test('restoreDatabase puts the backed-up DB back, ignoring files Finder leaves in the backup', () => {
   const home = mkdtempSync(join(tmpdir(), 'kurumi-backup-'))
   writeDb(dbPath(home), 'before')
-  const backup = createBackup(home, dbPath(home), {
+  const backup = createBackup(home, {
     now: 0,
     previous: undefined,
     commit: 'a'.repeat(40),
@@ -41,7 +41,7 @@ test('restoreDatabase puts the backed-up DB back, ignoring files Finder leaves i
 
 test('restoreDatabase removes a DB created after a backup that had none', () => {
   const home = mkdtempSync(join(tmpdir(), 'kurumi-backup-'))
-  const backup = createBackup(home, dbPath(home), {
+  const backup = createBackup(home, {
     now: 0,
     previous: undefined,
     commit: 'a'.repeat(40),

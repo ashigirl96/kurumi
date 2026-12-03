@@ -19,12 +19,11 @@ import { agentContainerDir } from '@kurumi/agent-runtime/sandbox'
 import { transitionTurn } from '@kurumi/agent-runtime/store'
 import { Effect } from 'effect'
 
-import { breakSchema, harness, moveIntoInstance, tokens } from './cli-harness.ts'
+import { breakSchema, harness, tokens } from './cli-harness.ts'
 import type { Responder } from './cli-harness.ts'
 import { dbLayer } from './db.ts'
 import { migrateHome } from './home-db.ts'
 import { hostLabel } from './launch-agent.ts'
-import { legacyLabel } from './legacy-instance.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 import { dbPath, hostLockPath } from './paths.ts'
 import { newTurn } from './test-support.ts'
@@ -47,7 +46,6 @@ const loaded = new Set<string>()
 const holders = new Map<string, number>()
 const label = () => hostLabel(JSON.parse(readFileSync(join(h.home, 'home.json'), 'utf8')).id)
 const hostLog = () => join(h.home, 'logs/host.log')
-const legacyPlist = () => join(h.places.launchAgents, `${legacyLabel('prod')}.plist`)
 
 const reset = () => {
   Bun.spawnSync(['chmod', '-R', 'u+w', h.dir])
@@ -98,7 +96,7 @@ const launchd: Responder = ({ cmd }) => {
 
 const newRoot = () => join(h.places.releases, commit)
 
-const setup = async (mode: 'current' | 'legacy' | 'none' = 'current') => {
+const setup = async (mode: 'current' | 'none' = 'current') => {
   behavior = {
     verifyCode: 11,
     imageFails: false,
@@ -115,12 +113,6 @@ const setup = async (mode: 'current' | 'legacy' | 'none' = 'current') => {
   if (mode === 'current') {
     loaded.add(label())
     writeFileSync(join(h.places.launchAgents, `${label()}.plist`), 'old host')
-  }
-  if (mode === 'legacy') {
-    await h.run(['set', '--slack-user', 'U9'])
-    moveIntoInstance(h.home, 'prod')
-    loaded.add(legacyLabel('prod'))
-    writeFileSync(legacyPlist(), 'old prod')
   }
   const container = join(newRoot(), 'packages/agent-runtime/container')
   mkdirSync(container, { recursive: true })
@@ -619,70 +611,5 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
     })
     expect(current()).toBe(newRoot())
     expect(tags()).toEqual(['bun', 'launchctl print', 'docker', 'docker'])
-  })
-})
-
-const legacyDb = () => join(h.home, 'instances/prod/kurumi.db')
-const tablesOf = (file: string) => {
-  const db = new Database(file, { readonly: true })
-  try {
-    return db
-      .query<{ name: string }, []>("select name from sqlite_master where type = 'table'")
-      .all()
-      .map((r) => r.name)
-  } finally {
-    db.close()
-  }
-}
-const breakWrapper = () => {
-  mkdirSync(join(h.places.userHome, '.local'), { recursive: true })
-  writeFileSync(join(h.places.userHome, '.local/bin'), 'not a directory')
-}
-const bootstrapped = () => h.calls.filter((c) => c.cmd[1] === 'bootstrap').map((c) => c.cmd[3])
-
-describe.skipIf(!lockSupported)('__install over a home that still has an Instance', () => {
-  test('moves the Instance into the home, replaces its plist with the home one, and the host connects', async () => {
-    await setup('legacy')
-    const r = await install()
-    expect(r.err).toBe('')
-    expect(r.code).toBe(0)
-    expect(existsSync(join(h.home, 'instances'))).toBe(false)
-    expect(existsSync(join(h.home, 'agents/kurumi'))).toBe(true)
-    expect(existsSync(legacyPlist())).toBe(false)
-    expect(plist()).toContain(`${h.places.current}/bun`)
-    expect(loaded.has(label())).toBe(true)
-    expect(loaded.has(legacyLabel('prod'))).toBe(false)
-    expect(r.out).toContain('connected')
-    expect((await h.run(['show'])).out).toContain('slack user: U9')
-  })
-
-  test('a failure after the move puts the Instance back as it was and starts its old host again', async () => {
-    await setup('legacy')
-    breakSchema(legacyDb(), 'pending')
-    breakWrapper()
-    const r = await install()
-    expect(r.code).toBe(1)
-    expect(r.err).toContain('the state before the update is back')
-    expect(existsSync(dbPath(h.home))).toBe(false)
-    expect(existsSync(join(h.home, 'agents'))).toBe(false)
-    expect(tablesOf(legacyDb())).not.toContain('agents')
-    expect(existsSync(join(h.home, 'instances/prod/agents/kurumi'))).toBe(true)
-    expect(bootstrapped()).toEqual([legacyPlist()])
-    expect(loaded.has(legacyLabel('prod'))).toBe(true)
-    expect(existsSync(join(h.places.launchAgents, `${label()}.plist`))).toBe(false)
-  })
-
-  test('a home root that already holds a DB stops the move, and the rollback leaves the Instance DB alone', async () => {
-    await setup('legacy')
-    const stray = new Database(dbPath(h.home))
-    stray.run('create table stray (v text)')
-    stray.close()
-    const r = await install()
-    expect(r.code).toBe(1)
-    expect(r.err).toContain('already exist')
-    expect(tablesOf(legacyDb())).toContain('agents')
-    expect(tablesOf(legacyDb())).not.toContain('stray')
-    expect(tablesOf(dbPath(h.home))).toEqual(['stray'])
-    expect(loaded.has(legacyLabel('prod'))).toBe(true)
   })
 })

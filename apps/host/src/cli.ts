@@ -41,11 +41,10 @@ import {
   withDb,
 } from './home-db.ts'
 import { type KurumiHome, detectEntry, homePathOf, openHome } from './home.ts'
-import { assertSameRelease, isLocked, isRunning } from './host-lock.ts'
+import { assertSameRelease, isRunning } from './host-lock.ts'
 import { prepareImage } from './image.ts'
 import { installRelease } from './install.ts'
 import { installLaunchAgent, hostLabel, removeLaunchAgent } from './launch-agent.ts'
-import { flattenInstance, legacyInstance, legacyLockPath } from './legacy-instance.ts'
 import { lockSupported, release } from './lock.ts'
 import { nameRule } from './names.ts'
 import { oauthHandlers } from './oauth-commands.ts'
@@ -337,13 +336,6 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   },
   migrate: async ({ ctx: { deps, home } }) => {
     if (deps.origin.kind === 'release') throw new UserError('use kurumi update in production')
-    const legacy = legacyInstance(home.path)
-    if (legacy !== undefined) {
-      if (lockSupported && isLocked(legacyLockPath(home.path, legacy)))
-        throw new UserError(`stop the host of instance ${legacy} before migrating`)
-      flattenInstance(home.path, legacy)
-      deps.out(`moved instance ${legacy} into ${home.path}`)
-    }
     if (lockSupported && isRunning(home.path)) throw new UserError('stop the host before migrating')
     await migrateHome(home.path)
     deps.out('migrated')

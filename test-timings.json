@@ -61,7 +61,6 @@
     "packages/connections/src/candidates.test.ts": 1,
     "packages/settings/src/judge.test.ts": 1,
     "packages/settings/src/propose.test.ts": 1,
-    "apps/host/src/legacy-instance.test.ts": 0,
     "apps/host/src/lock.test.ts": 0,
     "apps/host/src/undo-plan.test.ts": 0,
     "packages/agent-runtime/src/real/connector-files.test.ts": 0,
