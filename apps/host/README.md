@@ -399,59 +399,35 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 
 1. 新しい Release の Host を空の Kurumi Home で起動し、終了コード 11 で止まることを確かめる。
 2. `~/.kurumi/update.lock` を排他で取る。状態を変える CLI の操作が動いていれば、何も変えずに止まる。
-3. 古い置き場所を移せないとき（「古い置き場所から移す」）、launchd の外で前面に動いている Host があるとき、plist の無いまま launchd で動いている Host があるときは、何も変えずに止まる。最後の場合は、`kurumi launch-agent install` で plist を置くか、`launchctl bootout` で launchd から外してから流し直す。
+3. launchd の外で前面に動いている Host があるとき、plist の無いまま launchd で動いている Host があるときは、何も変えずに止まる。最後の場合は、`kurumi launch-agent install` で plist を置くか、`launchctl bootout` で launchd から外してから流し直す。
 4. Host が動いていれば、実行中のターンが無くなるまで待つ。2 秒ごとに見て、15 分で打ち切る。`--now` では待たない。
 5. LaunchAgent で動いている Host を `launchctl bootout` で止める。`host.lock` が離れるまで、最大 30 秒待つ。
 6. 保管と DB を backup する。
 7. Agent Sandbox と Connector Sandbox のイメージを用意し、ID を `~/.kurumi/images/<commit>` と `~/.kurumi/images/<commit>.connector` に記録する。タグは Dockerfile かコンテキストの hash から作り、そのタグのイメージがあれば build しない。
-8. 古い置き場所があれば、中身を Kurumi Home の直下へ移す（「古い置き場所から移す」）。
-9. 新しい Release のコードで DB にマイグレーションを当て、設定の置き場所の無い Agent に作る。前の版の `instructions.md` があれば、その中身を `config/CLAUDE.md` にする。`instructions.md` は、戻したときに前の Release が読めるよう消さずに残す。
-10. wrapper を書き、`current` を新しい Release に切り替える。切り替える前の行き先は `previous` に残す。
-11. `update.lock` を手放す。
-12. 5 で plist があったら、古い置き場所の plist を消し、`dev.kurumi.host.<Kurumi Home の識別子>` の plist を書き直して Host を登録する。`~/.kurumi/logs/host.log` に `"event":"connected"` が出るまで、最大 30 秒待つ。
-13. 古い Release と古い backup を消す。
+8. 新しい Release のコードで DB にマイグレーションを当て、設定の置き場所の無い Agent に作る。前の版の `instructions.md` があれば、その中身を `config/CLAUDE.md` にする。`instructions.md` は、戻したときに前の Release が読めるよう消さずに残す。
+9. wrapper を書き、`current` を新しい Release に切り替える。切り替える前の行き先は `previous` に残す。
+10. `update.lock` を手放す。
+11. 5 で plist があったら、`dev.kurumi.host.<Kurumi Home の識別子>` の plist を書き直して Host を登録する。`~/.kurumi/logs/host.log` に `"event":"connected"` が出るまで、最大 30 秒待つ。
+12. 古い Release と古い backup を消す。
 
-更新が起動し直す Host は、plist のある Host（`launch-agent install` を流したもの）である。戻すときも plist から登録し直すので、plist の無いまま launchd で動いている Host があれば、3 で止まる。5 で止まっていた Host も 12 で起動するので、前の実行が 5 の後で落ちても、流し直せば起動する。plist が無くても、DB にはマイグレーションが当たる。
+更新が起動し直す Host は、plist のある Host（`launch-agent install` を流したもの）である。戻すときも plist から登録し直すので、plist の無いまま launchd で動いている Host があれば、3 で止まる。5 で止まっていた Host も 11 で起動するので、前の実行が 5 の後で落ちても、流し直せば起動する。plist が無くても、DB にはマイグレーションが当たる。
 
 ### 失敗したとき
 
 - 1 から 4 で止まると、何も変わらない。Ctrl-C で止めたときも同じである。ターンが 15 分で終わらなかったときは、後で流し直すか、`--now` を付ける。
-- 5 から 10 で失敗すると、自動で前の状態に戻す。backup から DB と保管を書き戻し、8 で移した中身を古い置き場所に戻し、止めた Host を plist から登録し直す。`current` は前の Release のままである。出力の `the state before the update is back` が戻ったことを示し、戻せなかったものは `could not undo:` の行に出る。
-- 12 で Host が接続しないと、自動では戻さない。Host を `launchctl bootout` で止め、理由・ログの場所・直前の Release・backup の場所・手で戻す手順を出して、終了コード 1 で終わる。古い Release と backup は消さない。
+- 5 から 9 で失敗すると、自動で前の状態に戻す。backup から DB と保管を書き戻し、止めた Host を plist から登録し直す。`current` は前の Release のままである。出力の `the state before the update is back` が戻ったことを示し、戻せなかったものは `could not undo:` の行に出る。
+- 11 で Host が接続しないと、自動では戻さない。Host を `launchctl bootout` で止め、理由・ログの場所・直前の Release・backup の場所・手で戻す手順を出して、終了コード 1 で終わる。古い Release と backup は消さない。
 
 手で前の Release に戻すときは、出力の値を使って次を流す。
 
 > [!WARNING]
-> 11 の後に CLI で書いた変更は、backup を書き戻すと失われる。
+> 10 の後に CLI で書いた変更は、backup を書き戻すと失われる。
 
 1. `launchctl bootout gui/$(id -u)/dev.kurumi.host.<Kurumi Home の識別子>` を流す。
 2. backup に `connections.db` があれば、`~/.kurumi/connections.db-wal` と `-shm` を消して `~/.kurumi/connections.db` に写す（無ければ、更新が作った `~/.kurumi/connections.db` を消す）。鍵のファイルは Kurumi Home の外にあり、そのまま使える。
 3. `~/.kurumi/kurumi.db-wal` と `kurumi.db-shm` を消し、backup の `kurumi.db` を `~/.kurumi/kurumi.db` に写す。
 4. `ln -sfh "$(readlink ~/.local/share/kurumi/previous)" ~/.local/share/kurumi/current` を流す。
 5. `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.kurumi.host.<Kurumi Home の識別子>.plist` を流す。
-
-この更新が 8 で古い置き場所から移していたら、この手順の代わりに「古い置き場所から移す」の手順で戻す。
-
-### 古い置き場所から移す
-
-前の版の Kurumi Home は、DB・`host.lock`・私設 CA・ログ・Agent の置き場所を、Instance ごとの `instances/<name>/` に置いていた。LaunchAgent は `dev.kurumi.host.<name>` だった。`kurumi update`（本番）と `kurumi migrate`（開発）は、この置き場所を 1 回だけ Kurumi Home の直下へ移す。
-
-- `instances/` に Instance の置き場所が 2 つ以上あれば、何も変えずに止まる。1 つを残してほかを `instances/` の外へ移し、流し直す。
-- `kurumi update` は、古い `host.lock` と古い LaunchAgent で動いている Host を見つけて止める。保管と DB を backup してから、`instances/<name>/` の中身を 1 つずつ `rename` で移す。
-- 移した後の手順が失敗すると、backup から DB と保管を書き戻し、中身を `instances/<name>/` に戻し、`dev.kurumi.host.<name>` を登録し直す。
-- 最後まで通ると、古い plist を消し、`dev.kurumi.host.<Kurumi Home の識別子>` を登録する。
-- `kurumi migrate` は、古い `host.lock` を Host が持っていれば拒む。LaunchAgent には触らない。
-- 前の Release は新しい置き場所を読めない。前の Release の Host は `no instance named <name>` を出し、終了コード 11 で止まる。置き場所を書き換えずに止まるので、データは壊れない。
-
-移し終えた後で前の Release に手で戻すときは、更新の出力の値を使って次を流す。
-
-1. `launchctl bootout gui/$(id -u)/dev.kurumi.host.<Kurumi Home の識別子>` を流す。
-2. `~/Library/LaunchAgents/dev.kurumi.host.<Kurumi Home の識別子>.plist` を消す。
-3. 出力に並んだ中身を、`~/.kurumi/` から `~/.kurumi/instances/<name>/` へ戻す。
-4. backup に `connections.db` があれば、`~/.kurumi/connections.db-wal` と `-shm` を消して `~/.kurumi/connections.db` に写す。
-5. `~/.kurumi/instances/<name>/kurumi.db-wal` と `kurumi.db-shm` を消し、backup の `kurumi.db` を `~/.kurumi/instances/<name>/kurumi.db` に写す。
-6. `ln -sfh "$(readlink ~/.local/share/kurumi/previous)" ~/.local/share/kurumi/current` を流す。
-7. 前の Release の CLI で `kurumi launch-agent install <name>` を流す。
 
 ### backup と消すもの
 
@@ -491,7 +467,7 @@ backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` �
   bun run kurumi migrate
   ```
 
-  `migrate` は、動いている Host があれば拒む。本番では拒み、`kurumi update` を示す。DB が無ければ、既定の Agent と一緒に作る。DB と一緒に、設定の置き場所の無い Agent に作る（更新の 9 と同じ）。古い置き場所があれば、先に Kurumi Home の直下へ移す（「古い置き場所から移す」）。
+  `migrate` は、動いている Host があれば拒む。本番では拒み、`kurumi update` を示す。DB が無ければ、既定の Agent と一緒に作る。DB と一緒に、設定の置き場所の無い Agent に作る（更新の 8 と同じ）。
 
 ## 起動の順序
 

@@ -28,7 +28,6 @@ import { connectionNames, withStore } from './connection-store.ts'
 import { type KurumiHome, placesOf } from './home.ts'
 import { tryHostLock } from './host-lock.ts'
 import { lockSupported, release } from './lock.ts'
-import { dbPath } from './paths.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))
@@ -690,7 +689,7 @@ describe('backup', () => {
 
   test('keeps the store but not the key, and a store restored from it opens with the same key', async () => {
     await addConnection('internal')
-    const backup = createBackup(h.home, dbPath(h.home), stamp)
+    const backup = createBackup(h.home, stamp)
     expect(readdirSync(backup)).toEqual(['connections.db'])
     expect(readFileSync(join(backup, 'connections.db')).includes(secret)).toBe(false)
 
@@ -707,7 +706,7 @@ describe('backup', () => {
 
   test('restoring a backup taken before the store existed removes the store, and keeps the key', async () => {
     await h.run(['connection', 'list'])
-    const backup = createBackup(h.home, dbPath(h.home), stamp)
+    const backup = createBackup(h.home, stamp)
     await addConnection('internal')
     restoreStore(h.home, backup)
     expect(existsSync(storeFile())).toBe(false)

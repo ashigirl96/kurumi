@@ -60,7 +60,6 @@
     "packages/credential-gateway/src/normalize.test.ts": 1,
     "packages/settings/src/judge.test.ts": 1,
     "packages/settings/src/propose.test.ts": 1,
-    "apps/host/src/legacy-instance.test.ts": 0,
     "apps/host/src/lock.test.ts": 0,
     "packages/agent-runtime/src/real/connector-hold.test.ts": 0
   }
