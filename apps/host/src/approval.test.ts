@@ -396,6 +396,8 @@ describe.skipIf(!lockSupported)('an Approval Request in the user DM', () => {
     await until('connected', () => h.slack.openConnections() === 1)
     turn(mention)
     await until('approval shown', () => approvalPosts().length === 1)
+    // DM と チャンネルの投稿は並んで出るので、順は決まっていない
+    await until('wait shown', () => h.slack.posts.some((p) => p.channel === 'C1'))
     const notice = h.slack.posts.find((p) => p.channel === 'C1')
     expect(notice?.text).toContain('承認を待っています')
     expect(notice?.thread_ts).toBe('1.1')
