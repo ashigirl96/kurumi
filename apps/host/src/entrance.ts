@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import type { Connectors } from '@kurumi/agent-runtime/connectors'
-import type { Connection } from '@kurumi/connections/model'
+import type { Connection, ConnectorRef } from '@kurumi/connections/model'
 import type { EntranceContext, EntranceHandler, Seen } from '@kurumi/credential-gateway/request'
 import { Effect } from 'effect'
 import { z } from 'zod'
@@ -11,6 +11,8 @@ const maxBody = 16 * 1024 * 1024
 export type EntranceDeps = {
   readonly connectors: Connectors
   /** その Agent の Assignment にある Connection だけ。ほかに同名があってもなくても、同じ答えになる */
+  /** 外から足した Connector の木が pin と合わなければ投げる */
+  readonly verifyPin: (ref: ConnectorRef) => void
   readonly assigned: (agent: string, name: string) => Promise<Connection | undefined>
 }
 
@@ -115,6 +117,11 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
           `Connection ${name} に Connector の Route が無い。利用者が \`kurumi connection route add ${name} --connector <名前>\` で足す。`,
         ),
       )
+    try {
+      deps.verifyPin(route.connector)
+    } catch (e) {
+      return answer(200, failure('sandbox-failed', e instanceof Error ? e.message : String(e)))
+    }
     const opened = await Effect.runPromise(
       ctx
         .openCall({ connectionId: connection.id, connector: route.connector, action })

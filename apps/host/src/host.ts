@@ -9,6 +9,7 @@ import { InstanceDb } from '@kurumi/instance/store'
 import { Effect, Layer, type Scope } from 'effect'
 
 import { storeLayer } from './connection-store.ts'
+import { pinnedTree } from './connector-store.ts'
 import type { Keychain } from './credentials/keychain.ts'
 import { dbLayer } from './db.ts'
 import { makeEntrance } from './entrance.ts'
@@ -18,6 +19,8 @@ import type { KurumiHome, Origin, Places } from './home.ts'
 import { caDir, instanceDbPath } from './paths.ts'
 import { serve } from './serve.ts'
 import { checkAgentConnections, startupHead } from './startup.ts'
+
+const mountOf = (mount: string | undefined) => (mount === undefined ? {} : { mount })
 
 export type HostOptions = {
   readonly entry: { readonly origin: Origin; readonly places: Places; readonly homePath: string }
@@ -72,8 +75,11 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       let connectorSandbox: ConnectorSandbox | undefined
       const connectors = makeConnectors(
         {
-          start: (o) => connectorSandbox!.start(o),
-          declare: (c) => connectorSandbox!.declare(c),
+          // 動かす木は pin から引き、要約値が合わなければここで投げる
+          start: (o) =>
+            connectorSandbox!.start({ ...o, ...mountOf(pinnedTree(home.path, o.connector)) }),
+          declare: (c, o) => connectorSandbox!.declare(c, o),
+          fetch: (o) => connectorSandbox!.fetch(o),
         },
         options.connectorLimits,
       )
@@ -96,7 +102,11 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         port: 0,
         ca,
         ports,
-        entrance: makeEntrance({ connectors, assigned }),
+        entrance: makeEntrance({
+          connectors,
+          assigned,
+          verifyPin: (ref) => void pinnedTree(home.path, ref),
+        }),
         ...(options.callTimeoutMs !== undefined && { callTimeoutMs: options.callTimeoutMs }),
         ...options.upstream,
         log,

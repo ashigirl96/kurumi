@@ -534,6 +534,13 @@ const readValues = async (questions: readonly string[]) => {
   return values
 }
 
+const connectorSandboxOf = (image: string) =>
+  dockerConnectorSandbox({
+    image,
+    label: 'kurumi.connector-declare',
+    user: `${process.getuid!()}:${process.getgid!()}`,
+  })
+
 if (import.meta.main) {
   process.exit(
     await runCli(process.argv.slice(2), {
@@ -550,12 +557,9 @@ if (import.meta.main) {
         if ((await Bun.spawn(['open', url]).exited) !== 0)
           throw new Error('could not open the browser')
       },
-      declareConnector: (connector, image) =>
-        dockerConnectorSandbox({
-          image,
-          label: 'kurumi.connector-declare',
-          user: `${process.getuid!()}:${process.getgid!()}`,
-        }).declare(connector),
+      declareConnector: (connector, image, mount) =>
+        connectorSandboxOf(image).declare(connector, { ...(mount && { mount }) }),
+      fetchConnector: ({ image, ...o }) => connectorSandboxOf(image).fetch(o),
     }),
   )
 }

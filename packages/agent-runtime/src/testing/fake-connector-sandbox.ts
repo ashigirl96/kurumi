@@ -26,6 +26,15 @@ export const fakeConnectorSandbox = (
     started,
     alive: () => alive,
     declare: async (connector) => declarations[connector.name],
+    // Docker と registry の代わりに、手元の bun が手元の path から取る
+    fetch: async ({ source, stage, sourceDir }) => {
+      const add = Bun.spawn(['bun', 'add', '--exact', '--ignore-scripts', sourceDir ?? source], {
+        cwd: stage,
+        stdout: 'ignore',
+        stderr: 'pipe',
+      })
+      if ((await add.exited) !== 0) throw new Error(await new Response(add.stderr).text())
+    },
     start: ({ connector }): ConnectorProcess => {
       started.push(connector)
       alive += 1

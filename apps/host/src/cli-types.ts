@@ -20,8 +20,15 @@ export type CliDeps = {
   out: (line: string) => void
   err: (line: string) => void
   openUrl: (url: string) => Promise<void>
-  /** 同梱の Connector の宣言を、Connector Sandbox から取り出す。信頼しない入力として返す */
-  declareConnector: (connector: ConnectorRef, image: string) => Promise<unknown>
+  /** Connector の宣言を、Connector Sandbox から取り出す。信頼しない入力として返す。`mount` は固定した木 */
+  declareConnector: (connector: ConnectorRef, image: string, mount?: string) => Promise<unknown>
+  /** 外から足す Connector の木を、取得の sandbox で空の置き場に取る */
+  fetchConnector: (o: {
+    source: string
+    stage: string
+    sourceDir?: string
+    image: string
+  }) => Promise<void>
 }
 
 export type Input = {
