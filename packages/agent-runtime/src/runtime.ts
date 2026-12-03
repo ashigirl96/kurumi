@@ -27,6 +27,7 @@ import {
   type NewInboundMessage,
   type SessionRow,
   type StoreError,
+  type ThreadOrigin,
   defaultStyle,
   ensureParent,
   ensureThread,
@@ -138,7 +139,14 @@ const maintenanceSlotPoll = '50 millis'
 /** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
 export type Delivery = 'wake' | 'keep' | 'drop'
 
-type Place = 'closed' | 'dm' | 'timeline' | 'threads-main' | 'threads-joined' | 'threads-unjoined'
+type Place =
+  | 'closed'
+  | 'dm-timeline'
+  | 'dm-threads'
+  | 'timeline'
+  | 'threads-main'
+  | 'threads-joined'
+  | 'threads-unjoined'
 
 type Situation = {
   readonly dm: boolean
@@ -147,15 +155,15 @@ type Situation = {
   readonly joined: boolean
   /** 親の会話の利用許可。未許可なら undefined */
   readonly access: Access | undefined
-  readonly mentioned: boolean
-  readonly allowed: boolean
 }
 
 const placeOf = (s: Situation): Place =>
   s.access === undefined
     ? 'closed'
     : s.dm
-      ? 'dm'
+      ? s.style === 'timeline'
+        ? 'dm-timeline'
+        : 'dm-threads'
       : s.style === 'timeline'
         ? 'timeline'
         : !s.thread
@@ -168,31 +176,31 @@ const placeOf = (s: Situation): Place =>
 const deliveries: Record<Place, { open: Delivery; mention: Delivery; outsider: Delivery }> = {
   closed: { open: 'drop', mention: 'drop', outsider: 'drop' },
   // DM は利用者だけの場で、ほかの人の発言は参考にも残さない。
-  dm: { open: 'wake', mention: 'wake', outsider: 'drop' },
+  'dm-timeline': { open: 'wake', mention: 'wake', outsider: 'drop' },
+  'dm-threads': { open: 'wake', mention: 'wake', outsider: 'drop' },
   timeline: { open: 'wake', mention: 'wake', outsider: 'keep' },
   'threads-main': { open: 'keep', mention: 'wake', outsider: 'keep' },
   'threads-joined': { open: 'wake', mention: 'wake', outsider: 'keep' },
   'threads-unjoined': { open: 'drop', mention: 'wake', outsider: 'drop' },
 }
 
-const admit = (s: Situation): Delivery => {
-  const row = deliveries[placeOf(s)]
-  return !s.allowed ? row.outsider : s.mentioned ? row.mention : row.open
+const threading: Record<
+  Place,
+  { wakeOpensThread: boolean; readsEarlier: boolean; threadOrigin: ThreadOrigin }
+> = {
+  closed: { wakeOpensThread: false, readsEarlier: false, threadOrigin: 'user' },
+  'dm-timeline': { wakeOpensThread: false, readsEarlier: false, threadOrigin: 'user' },
+  'dm-threads': { wakeOpensThread: true, readsEarlier: false, threadOrigin: 'mention' },
+  timeline: { wakeOpensThread: false, readsEarlier: false, threadOrigin: 'user' },
+  'threads-main': { wakeOpensThread: true, readsEarlier: false, threadOrigin: 'mention' },
+  'threads-joined': { wakeOpensThread: false, readsEarlier: false, threadOrigin: 'mention' },
+  'threads-unjoined': { wakeOpensThread: false, readsEarlier: true, threadOrigin: 'mention' },
 }
 
 const isAllowed = (access: Access | undefined, fromUser: boolean) =>
   access === 'everyone' || (access === 'user' && fromUser)
 
 type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
-
-const threadRootOf = (
-  message: InboundInput,
-  style: ConversationStyle,
-  decision: Delivery,
-  addressed: boolean,
-) =>
-  message.threadRoot ??
-  (style === 'threads' && addressed && decision === 'wake' ? message.platformMessageId : undefined)
 
 const toNewInbound = (message: InboundInput, conversationId: ConversationId) => ({
   conversationId,
@@ -414,20 +422,23 @@ const makeRuntime = (config: RuntimeConfig) =>
         const dm = message.conversationKind === 'dm'
         const access = dm ? 'user' : (known?.access ?? undefined)
         const style = known?.style ?? defaultStyle
-        const addressed = dm || message.mentioned
         const existingThread =
           message.threadRoot === undefined
             ? undefined
             : yield* findThread(message, message.threadRoot)
-        const decision = admit({
+        const place = placeOf({
           dm,
           style,
           thread: message.threadRoot !== undefined,
           joined: existingThread?.joined === true,
           access,
-          mentioned: message.mentioned,
-          allowed: isAllowed(access, message.fromUser),
         })
+        const delivery = deliveries[place]
+        const decision = !isAllowed(access, message.fromUser)
+          ? delivery.outsider
+          : message.mentioned
+            ? delivery.mention
+            : delivery.open
         if (decision === 'drop')
           return access === undefined && message.fromUser && message.mentioned
             ? ('not-allowed' as const)
@@ -450,24 +461,14 @@ const makeRuntime = (config: RuntimeConfig) =>
           kind: message.conversationKind,
           name: message.conversationName,
         })
-        const root = threadRootOf(message, style, decision, addressed)
+        const { wakeOpensThread, readsEarlier, threadOrigin } = threading[place]
+        const root =
+          message.threadRoot ??
+          (wakeOpensThread && decision === 'wake' ? message.platformMessageId : undefined)
         // 加わる前の発言は、threads 型のチャンネルのスレッドに初めて加わるときだけ読む。DM は利用者の発言をすべて会話履歴に残し、timeline 型は本流を残している前提で読まないので、型や利用許可を後から変えた部屋では、スレッドの根が履歴に無いことがある。
-        const earlier =
-          message.threadRoot !== undefined &&
-          existingThread === undefined &&
-          style === 'threads' &&
-          !dm
-            ? yield* message.earlierInThread ?? Effect.succeed([])
-            : []
+        const earlier = readsEarlier ? yield* message.earlierInThread ?? Effect.succeed([]) : []
         const conversation =
-          root === undefined
-            ? parent
-            : yield* ensureThread(
-                parent,
-                root,
-                addressed && style === 'threads' ? 'mention' : 'user',
-                earlier,
-              )
+          root === undefined ? parent : yield* ensureThread(parent, root, threadOrigin, earlier)
         if (decision === 'keep') {
           const kept = yield* storeInbound({
             ...toNewInbound(message, conversation.id),
