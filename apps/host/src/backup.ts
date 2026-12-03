@@ -61,15 +61,15 @@ const libSystem =
       }).symbols
     : undefined
 
-const durableSync = (fd: number, path: string) => {
-  if (libSystem === undefined) return fsyncSync(fd)
-  if (libSystem.fcntl(fd, F_FULLFSYNC) !== 0) throw new Error(`F_FULLFSYNC failed: ${path}`)
+// F_FULLFSYNC を受けない置き場所（ネットワークのボリュームなど）では、SQLite と同じく fsync に落とす。
+const durableSync = (fd: number) => {
+  if (libSystem?.fcntl(fd, F_FULLFSYNC) !== 0) fsyncSync(fd)
 }
 
 const syncPath = (path: string) => {
   const fd = openSync(path, constants.O_RDONLY)
   try {
-    durableSync(fd, path)
+    durableSync(fd)
   } finally {
     closeSync(fd)
   }
@@ -77,11 +77,12 @@ const syncPath = (path: string) => {
 
 const restoreFile = (target: string, source: string) => {
   for (const suffix of ['-wal', '-shm']) rmSync(`${target}${suffix}`, { force: true })
+  // 消した -wal が電源断で戻ると、次に開いたときに戻した本体へ古いページを重ねるので、写す前に消去を確定する。
+  syncPath(dirname(target))
   if (existsSync(source)) {
     copyFileSync(source, target)
     syncPath(target)
   } else rmSync(target, { force: true })
-  // 消した -wal が電源断で戻ると、次に開いたときに戻した本体へ古いページを重ねるので、ディレクトリも同期する。
   syncPath(dirname(target))
 }
 
