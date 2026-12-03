@@ -1,4 +1,5 @@
 import {
+  type SQL,
   and,
   asc,
   count,
@@ -19,7 +20,7 @@ import {
   sql,
 } from 'drizzle-orm'
 import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
-import { alias } from 'drizzle-orm/sqlite-core'
+import { type AnySQLiteColumn, alias } from 'drizzle-orm/sqlite-core'
 import { Context, Data, Effect, Layer } from 'effect'
 
 import * as schema from './schema.ts'
@@ -92,6 +93,15 @@ export type ParentKey = {
 }
 
 export type Access = (typeof accessLevels)[number]
+
+export const isAllowed = (access: Access | null | undefined, fromUser: boolean) =>
+  access === 'everyone' || (access === 'user' && fromUser)
+
+export const allowedUnder = (parentAccess: AnySQLiteColumn) =>
+  or(
+    eq(parentAccess, 'everyone'),
+    and(eq(parentAccess, 'user'), eq(inboundMessages.fromUser, true)),
+  )
 
 const conversationOf = (key: ParentKey, threadRoot: string) =>
   and(
@@ -326,7 +336,7 @@ export const assignInboundToRunningTurn = (
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) => {
-      const assign = (ids: readonly InboundMessageId[]) =>
+      const assign = (ids: readonly InboundMessageId[], ...guards: SQL[]) =>
         tx
           .update(inboundMessages)
           .set({ turnId })
@@ -341,11 +351,13 @@ export const assignInboundToRunningTurn = (
                   .from(turns)
                   .where(and(eq(turns.id, turnId), eq(turns.state, 'running'))),
               ),
+              ...guards,
             ),
           )
           .returning({ id: inboundMessages.id })
       return Effect.gen(function* () {
-        const pushed = yield* assign([pushedId])
+        // 受信を読んだ後に下げた利用許可が許さない人の受信は、走っているターンに入れない。
+        const pushed = yield* assign([pushedId], exists(allowedSender(db)))
         if (pushed.length === 0) return []
         const kept = keptIds.length === 0 ? [] : yield* assign(keptIds)
         return [...kept, ...pushed].map((row) => row.id)
@@ -353,23 +365,23 @@ export const assignInboundToRunningTurn = (
     })
   })
 
+const allowedSender = (db: Effect.Success<typeof AgentRuntimeDb>) => {
+  const parent = alias(conversations, 'parent')
+  return (
+    db
+      .select({ id: conversations.id })
+      .from(conversations)
+      // スレッドの利用許可は親の会話に従う
+      .innerJoin(
+        parent,
+        eq(parent.id, sql`coalesce(${conversations.parentId}, ${conversations.id})`),
+      )
+      .where(and(eq(conversations.id, inboundMessages.conversationId), allowedUnder(parent.access)))
+  )
+}
+
 export const interruptDisallowedInbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
-  const parent = alias(conversations, 'parent')
-  const allowed = db
-    .select({ id: conversations.id })
-    .from(conversations)
-    // スレッドの利用許可は親の会話に従う
-    .innerJoin(parent, eq(parent.id, sql`coalesce(${conversations.parentId}, ${conversations.id})`))
-    .where(
-      and(
-        eq(conversations.id, inboundMessages.conversationId),
-        or(
-          eq(parent.access, 'everyone'),
-          and(eq(parent.access, 'user'), eq(inboundMessages.fromUser, true)),
-        ),
-      ),
-    )
   yield* db
     .update(inboundMessages)
     .set({ outcome: 'interrupted' })
@@ -379,7 +391,7 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
         eq(inboundMessages.wakes, true),
         isNull(inboundMessages.turnId),
         isNull(inboundMessages.outcome),
-        notExists(allowed),
+        notExists(allowedSender(db)),
       ),
     )
 })
@@ -412,6 +424,8 @@ export const createTurn = (input: {
                     inArray(inboundMessages.id, [...input.inboundIds]),
                     isNull(inboundMessages.turnId),
                     isNull(inboundMessages.outcome),
+                    // 受信を読んだ後に下げた利用許可が許さない人の起こす受信では、ターンを始めない。
+                    or(eq(inboundMessages.wakes, false), exists(allowedSender(db))),
                   ),
                 )
                 .returning({ id: inboundMessages.id })
@@ -873,8 +887,8 @@ const unassigned = (conversationId: ConversationId) =>
     isNull(inboundMessages.outcome),
   )
 
-/** ターンを始める束。起こす受信が無ければ空で、残しただけの発言は、起こす受信と一緒にだけ入る */
-export const listUnassignedInbound = (conversationId: ConversationId) =>
+/** `access` で始めるターンの束。起こす受信が無ければ空で、残しただけの発言は、起こす受信と一緒にだけ入る。`access` が許さない人の起こす受信は入れない */
+export const listUnassignedInbound = (conversationId: ConversationId, access: Access | undefined) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const rows = yield* db
@@ -882,7 +896,8 @@ export const listUnassignedInbound = (conversationId: ConversationId) =>
       .from(inboundMessages)
       .where(unassigned(conversationId))
       .orderBy(asc(inboundMessages.id))
-    return rows.some((row) => row.wakes) ? rows : []
+    const taken = rows.filter((row) => !row.wakes || isAllowed(access, row.fromUser))
+    return taken.some((row) => row.wakes) ? taken : []
   })
 
 /** 走っているターンに押し込む受信と一緒に渡す、それより前に残しただけの発言 */

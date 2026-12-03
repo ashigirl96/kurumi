@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 
-import { Effect } from 'effect'
+import { Deferred, Effect, Fiber } from 'effect'
 import { z } from 'zod'
 
-import { accessWatch } from './access-watch.ts'
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
 import { type Access, findParent, insertSession, setAccess } from './store.ts'
@@ -22,6 +21,7 @@ import {
   inbound,
   onSharedDb,
   parked,
+  pauseStatement,
   run,
   say,
   seedInbound,
@@ -243,6 +243,27 @@ const rootOf = (target: { room: string; agent: string }) => `root-${target.room}
 const ask = (body: string, room: string, overrides: Partial<InboundInput> = {}) =>
   fromChannel(`<@UBOT> ${body}`, { room, ...overrides })
 
+const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
+
+const probeBody = '<@UBOT> 見回り'
+
+const accessChecked = Effect.gen(function* () {
+  yield* setAccess(keyOf('probe'), 'user')
+  for (let n = 0; n < 3; n++) {
+    const row = yield* seedInbound(fromChannel(probeBody, { room: 'probe', ...other }))
+    yield* eventually(
+      'access checked',
+      Effect.map(allInbound, (rows) =>
+        rows.some((m) => m.id === row!.id && m.outcome === 'interrupted'),
+      ),
+    )
+  }
+})
+
+const outcomesOf = Effect.map(allInbound, (rows) =>
+  rows.filter((m) => m.body !== probeBody).map((m) => [m.body, m.outcome]),
+)
+
 describe('利用許可を下げたとき', () => {
   test('未許可に下げると、その会話のその Agent のターンだけが止まって知らされ、戻すと同じ Session の文脈で答える', async () => {
     const h = harness((n) => (n === 3 ? say('続きです') : parked()))
@@ -268,7 +289,7 @@ describe('利用許可を下げたとき', () => {
           'stopped',
           Effect.map(allTurns, (rows) => rows.some((t) => t.state === 'interrupted')),
         )
-        yield* Effect.sleep('300 millis')
+        yield* accessChecked
         expect((yield* allTurns).map((t) => t.state)).toEqual(['interrupted', 'running', 'running'])
         yield* deliveredRows(1)
         expect(h.delivered.map((m) => [m.room, m.agent, m.body])).toEqual([
@@ -296,7 +317,6 @@ describe('利用許可を下げたとき', () => {
   test('全員から利用者のみに下げると、ほかの人の待ちの受信は取り消され、利用者の待ちの受信は答えられる', async () => {
     const h = harness(() => say('答え'))
     const hold = h.sandbox.holdDispose()
-    const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
     await run(
       h,
       Effect.gen(function* () {
@@ -335,7 +355,7 @@ describe('利用許可を下げたとき', () => {
         yield* setAccess(keyOf('C1'), 'user')
         yield* runtime.receive(ask('下げた後', 'C1'))
         yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
-        yield* Effect.sleep('1500 millis')
+        yield* accessChecked
         expect((yield* allTurns).map((t) => t.state)).toEqual(['completed', 'running'])
         h.sandbox.gate(1).release('hold')
         yield* eventually('second completed', turnsEnded(2))
@@ -353,7 +373,7 @@ describe('利用許可を下げたとき', () => {
         yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
         yield* setAccess(keyOf('D1'), undefined)
         yield* setAccess(keyOf('D1'), 'everyone')
-        yield* Effect.sleep('1500 millis')
+        yield* accessChecked
         expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
         h.sandbox.gate(0).release('hold')
         yield* eventually('turn completed', turnsEnded(1))
@@ -363,7 +383,6 @@ describe('利用許可を下げたとき', () => {
 
   test('Host が止まっている間に下げた利用許可でも、起動時に、動かない待ちの受信を取り消す', async () => {
     const h = harness(() => say('答え'))
-    const other = { fromUser: false, sender: 'U2', senderName: 'Alice' }
     const seed = Effect.gen(function* () {
       const dirs = sessionPaths(h.agentDir, { id: 's1' })
       for (const dir of [dirs.configDir, dirs.workspaceDir, dirs.homeDir])
@@ -392,70 +411,222 @@ describe('利用許可を下げたとき', () => {
 })
 
 describe('利用許可の読み直しと受信が重なったとき', () => {
-  test('表を読んでから比べるまでに上げた許可で受信を通しても、下げたとは見なさない', () => {
-    const watch = accessWatch()
-    watch.read()('C1', 'user')
-    const settle = watch.begin()
-    watch.read()('C1', 'everyone')
-    expect(settle(new Map([['C1', 'user']]))).toEqual([])
-    expect(watch.begin()(new Map([['C1', 'everyone']]))).toEqual([])
-    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual(['C1'])
+  test('全員と読んだ受信は、スレッドの前の発言を読む間に下げられたら、下げた許可で判定し直し、そのスレッドには加わらず、下げた後のターンも止めない', async () => {
+    const h = harness((n) => (n === 0 ? parked() : say('答え')))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        const reading = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const late = yield* runtime
+          .receive(
+            ask('ほかの人の依頼', 'C1', {
+              ...other,
+              threadRoot: 'r1',
+              earlierInThread: Deferred.succeed(reading, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as([]),
+              ),
+            }),
+          )
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(reading)
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* runtime.receive(ask('下げた後', 'C1'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* Deferred.succeed(release, undefined)
+        expect(yield* Fiber.join(late)).toBe('ignored')
+        expect((yield* allConversations).some((c) => c.threadRoot === 'r1')).toBe(false)
+        yield* accessChecked
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+        expect(yield* outcomesOf).toEqual([['<@UBOT> 下げた後', 'answered']])
+      }),
+    )
   })
 
-  test('表を読んでから比べるまでに足した許可で受信を通しても、次の読みで下げたことを見逃さない', () => {
-    const watch = accessWatch()
-    const settle = watch.begin()
-    watch.read()('C1', 'user')
-    expect(settle(new Map())).toEqual([])
-    expect(watch.begin()(new Map())).toEqual(['C1'])
+  test('枠を待つ間に下げられても、始めたターンは、そのときの利用許可が許さない人の受信を取らない', async () => {
+    const h = harness((n) => (n === 0 ? parked() : say('答え')), {
+      maxConcurrentTurns: 1,
+      requestInterval: '1 hour',
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* setAccess(keyOf('C2'), 'everyone')
+        yield* runtime.receive(ask('作業', 'C1'))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* runtime.receive(ask('ほかの人の依頼', 'C2', other))
+        yield* runtime.receive(ask('利用者の依頼', 'C2'))
+        yield* setAccess(keyOf('C2'), 'user')
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('owner answered', turnsEnded(2))
+        expect(h.sandbox.spawns).toHaveLength(2)
+        expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+          ['<@UBOT> 作業', 'answered'],
+          ['<@UBOT> ほかの人の依頼', null],
+          ['<@UBOT> 利用者の依頼', 'answered'],
+        ])
+      }),
+    )
   })
 
-  test('全員を読んだ受信が、下げた後の受信より遅れて通るなら、読み直させ、下げた後の受信のターンを止めない', () => {
-    const watch = accessWatch()
-    watch.read()('C1', 'everyone')
-    const admitA = watch.read()
-    const admitB = watch.read()
-    expect(watch.lowered('C1', 'user')).toBe(true)
-    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual(['C1'])
-    expect(admitB('C1', 'user')).toBe(false)
-    expect(watch.read()('C1', 'user')).toBe(true)
-    expect(admitA('C1', 'everyone')).toBe(false)
-    expect(watch.lowered('C1', 'user')).toBe(false)
-    expect(watch.read()('C1', 'user')).toBe(true)
-    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual([])
+  test('上げた後に許された人の受信は、動いているターンに押し込み、下げ戻すとそのターンを止める', async () => {
+    const h = harness(() => parked())
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* runtime.receive(ask('作業', 'C1', { platformMessageId: 'r1' }))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* setAccess(keyOf('C1'), 'everyone')
+        yield* runtime.receive(ask('ほかの人の依頼', 'C1', { ...other, threadRoot: 'r1' }))
+        expect(h.sandbox.spawns).toHaveLength(1)
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* eventually(
+          'stopped',
+          Effect.map(allTurns, (rows) => rows.map((t) => t.state).join() === 'interrupted'),
+        )
+        expect(yield* outcomesOf).toEqual([
+          ['<@UBOT> 作業', 'interrupted'],
+          ['<@UBOT> ほかの人の依頼', 'interrupted'],
+        ])
+      }),
+    )
   })
 
-  test('初めての会話でも、全員を読んだ受信が、利用者のみを読んだ受信より遅れて通るなら、読み直させる', () => {
-    const watch = accessWatch()
-    const admitA = watch.read()
-    const admitB = watch.read()
-    expect(watch.lowered('C1', 'user')).toBe(false)
-    expect(admitB('C1', 'user')).toBe(true)
-    expect(admitA('C1', 'everyone')).toBe(false)
-    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual([])
+  test('読み直しが表を読んだ後に、許された人の受信を押し込んで上げたターンは、上げただけなら止めない', async () => {
+    const h = harness(() => parked())
+    const pause = pauseStatement(
+      (sql) => sql.startsWith('update "inbound_messages"') && sql.includes('not exists'),
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* runtime.receive(ask('作業', 'C1', { platformMessageId: 'r1' }))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        pause.arm()
+        yield* Effect.promise(() => pause.reached)
+        yield* setAccess(keyOf('C1'), 'everyone')
+        yield* runtime.receive(ask('許された人の依頼', 'C1', { ...other, threadRoot: 'r1' }))
+        pause.resume()
+        yield* accessChecked
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+      }),
+      pause.transformer,
+    )
   })
 
-  test('別の会話の許可が変わっても、利用許可が変わらない読み直しがあっても、読み直させない', () => {
-    const watch = accessWatch()
-    watch.read()('C1', 'user')
-    const admitA = watch.read()
-    watch.read()('C2', 'everyone')
-    expect(
-      watch.begin()(
-        new Map([
-          ['C1', 'user'],
-          ['C2', 'everyone'],
-        ]),
-      ),
-    ).toEqual([])
-    expect(admitA('C1', 'user')).toBe(true)
+  test('上げた許可で読んだ受信は、押し込む前に下げられたら、動いているターンに押し込まず、そのターンも止めない', async () => {
+    const h = harness(() => parked())
+    const pause = pauseStatement((sql) => sql.startsWith('insert into "inbound_messages"'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* runtime.receive(ask('作業', 'C1', { platformMessageId: 'r1' }))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* setAccess(keyOf('C1'), 'everyone')
+        pause.arm()
+        const late = yield* runtime
+          .receive(ask('ほかの人の依頼', 'C1', { ...other, threadRoot: 'r1' }))
+          .pipe(Effect.forkChild)
+        yield* Effect.promise(() => pause.reached)
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* accessChecked
+        pause.resume()
+        expect(yield* Fiber.join(late)).toBe('stored')
+        const rows = (yield* allInbound).filter((m) => m.body !== probeBody)
+        expect(rows.map((m) => [m.body, m.turnId !== null])).toEqual([
+          ['<@UBOT> 作業', true],
+          ['<@UBOT> ほかの人の依頼', false],
+        ])
+        yield* accessChecked
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('turn completed', turnsEnded(1))
+        expect(h.sandbox.spawns).toHaveLength(1)
+        expect(yield* outcomesOf).toEqual([
+          ['<@UBOT> 作業', 'answered'],
+          ['<@UBOT> ほかの人の依頼', 'interrupted'],
+        ])
+      }),
+      pause.transformer,
+    )
   })
 
-  test('全員を読んだ受信が、下げる前に通っていれば、下げた後の読み直しでそのターンを止める', () => {
-    const watch = accessWatch()
-    const admitA = watch.read()
-    expect(admitA('C1', 'everyone')).toBe(true)
-    expect(watch.lowered('C1', 'user')).toBe(true)
-    expect(watch.begin()(new Map([['C1', 'user']]))).toEqual(['C1'])
+  test('上げた許可で起こす受信を読んだ後、ターンに割り当てる前に下げられたら、許されない人の受信でターンを始めない', async () => {
+    const h = harness(() => say('答え'), { requestInterval: '1 hour' })
+    const pause = pauseStatement(
+      (sql) =>
+        sql.startsWith('select') &&
+        sql.includes('from "inbound_messages" where') &&
+        sql.includes('"turn_id" is null'),
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        pause.arm()
+        yield* runtime.receive(ask('ほかの人の依頼', 'C1', { ...other, platformMessageId: 's1' }))
+        yield* Effect.promise(() => pause.reached)
+        yield* setAccess(keyOf('C1'), 'user')
+        pause.resume()
+        yield* runtime.receive(ask('利用者の依頼', 'C1', { threadRoot: 's1' }))
+        yield* eventually(
+          'owner answered',
+          Effect.map(outcomesOf, (rows) =>
+            rows.some(
+              ([body, outcome]) => body === '<@UBOT> 利用者の依頼' && outcome === 'answered',
+            ),
+          ),
+        )
+        expect(yield* outcomesOf).toEqual([
+          ['<@UBOT> ほかの人の依頼', null],
+          ['<@UBOT> 利用者の依頼', 'answered'],
+        ])
+        expect(h.sandbox.spawns).toHaveLength(1)
+      }),
+      pause.transformer,
+    )
+  })
+
+  test('下げる前の利用許可で動くターンには、下げた後の受信を押し込まず、止めた後の新しいターンで答える', async () => {
+    const h = harness((n) => (n === 0 ? parked() : say('答え')), { requestInterval: '1 second' })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(keyOf('C1'), 'everyone')
+        yield* runtime.receive(ask('作業', 'C1', { platformMessageId: 'r1' }))
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* setAccess(keyOf('C1'), 'user')
+        yield* runtime.receive(ask('下げた後', 'C1', { threadRoot: 'r1' }))
+        yield* eventually(
+          'two turns ended',
+          Effect.map(
+            allTurns,
+            (rows) => rows.length === 2 && rows.every((t) => t.endedAt !== null),
+          ),
+        )
+        expect((yield* allTurns).map((t) => t.state)).toEqual(['interrupted', 'completed'])
+        expect(yield* outcomesOf).toEqual([
+          ['<@UBOT> 作業', 'interrupted'],
+          ['<@UBOT> 下げた後', 'answered'],
+        ])
+      }),
+    )
   })
 })
