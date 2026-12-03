@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import { findConnection, listConnections } from '@kurumi/connections/store'
 import { listAssignments } from '@kurumi/settings/assignment'
-import { getSlackUser, listAgents, listChannels } from '@kurumi/settings/store'
+import { SettingsDb, getSlackUser, listAgents, listChannels } from '@kurumi/settings/store'
 import { Effect } from 'effect'
 
 import { dbLayer } from './db.ts'
@@ -28,8 +28,19 @@ export type AgentSettings = {
 /** app の無い Agent は会話を持たないので、動かすのは Slack の app を割り当てた Agent だけ */
 export type HostSettings = {
   readonly agents: readonly AgentSettings[]
-  readonly slackUserId: string
 }
+
+const noSlackUser = 'no Slack user is set; set it with kurumi set --slack-user'
+
+/** `kurumi set --slack-user` は動いている Host にも効くので、利用者は持ち続けず、使うたびに読む */
+export const slackUserOf = (db: SettingsDb['Service']): Effect.Effect<string, Error> =>
+  getSlackUser.pipe(
+    Effect.provideService(SettingsDb, db),
+    Effect.mapError((e) => new Error(`cannot read the Slack user: ${e.message}`)),
+    Effect.flatMap((user) =>
+      user === undefined ? Effect.fail(new Error(noSlackUser)) : Effect.succeed(user),
+    ),
+  )
 
 type SettingsRows = Effect.Success<ReturnType<typeof readRows>>
 
@@ -45,8 +56,7 @@ const settingsOf = (rows: SettingsRows, hasConfig: (agent: string) => boolean): 
   const running = rows.agents.filter((a) => slackAppOf(a.name) !== undefined)
   if (running.length === 0)
     throw new Error('no agent has a Slack app; assign one with kurumi agent set --slack-app')
-  if (rows.slackUser === undefined)
-    throw new Error('no Slack user is set; set it with kurumi set --slack-user')
+  if (rows.slackUser === undefined) throw new Error(noSlackUser)
   const agents = running.map(({ name, model, gitName, gitEmail }) => {
     if (!gitName || !gitEmail)
       throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
@@ -61,7 +71,7 @@ const settingsOf = (rows: SettingsRows, hasConfig: (agent: string) => boolean): 
       slackApp: slackAppOf(name)!,
     }
   })
-  return { agents, slackUserId: rows.slackUser }
+  return { agents }
 }
 
 export type StartupOptions = {

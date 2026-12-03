@@ -29,7 +29,8 @@ export type SocketModeOptions = {
   readonly appToken: Token
   readonly botToken: Token
   readonly botUserId: string
-  readonly userId: string
+  /** Instance の利用者。設定は動いている間に変わるので、受信ごとに読む */
+  readonly userId: Effect.Effect<string, unknown>
   readonly agent: string
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
@@ -77,7 +78,7 @@ const StopPayload = z.object({
 /** 表示を付けた発言の ts は、イベントの `thread_ts` に戻る */
 export const toStop = (
   envelope: Envelope,
-  { userId, agent }: Pick<SocketModeOptions, 'userId' | 'agent'>,
+  { userId, agent }: { readonly userId: string; readonly agent: string },
 ): IndicatorStop | undefined => {
   const parsed = StopPayload.safeParse(envelope.payload)
   if (!parsed.success) return undefined
@@ -128,7 +129,11 @@ const earlierPageSize = '200'
 /** 捨てるかの判断と名前の引き直しは後でするので、ここでは変換だけをする */
 export const toInbound = (
   envelope: Envelope,
-  { userId, agent, botUserId }: Pick<SocketModeOptions, 'userId' | 'agent' | 'botUserId'>,
+  {
+    userId,
+    agent,
+    botUserId,
+  }: { readonly userId: string; readonly agent: string; readonly botUserId: string },
   now = new Date(),
 ): Handled => {
   const parsed = MessagePayload.safeParse(envelope.payload)
@@ -225,7 +230,10 @@ export const connectSocketMode = (
     })
 
   /** 読めなかったときは、加わる前の発言なしで答える。加わる受信は止めない */
-  const earlierIn = (input: InboundInput): Effect.Effect<readonly EarlierMessage[]> =>
+  const earlierIn = (
+    input: InboundInput,
+    userId: string,
+  ): Effect.Effect<readonly EarlierMessage[]> =>
     Effect.gen(function* () {
       const replies = yield* lookup(
         'conversations.replies',
@@ -259,7 +267,7 @@ export const connectSocketMode = (
         platformMessageId: m.ts,
         sender: m.user,
         senderName: Option.getOrElse(nameOf.get(m.user)!, () => m.user),
-        fromUser: m.user === options.userId,
+        fromUser: m.user === userId,
         mentioned: m.text.includes(`<@${options.botUserId}>`),
         body: unescapeEntities(m.text),
         receivedAt: new Date(Number(m.ts.split('.')[0]) * 1000),
@@ -282,13 +290,19 @@ export const connectSocketMode = (
         if (ws.readyState === WebSocket.OPEN)
           ws.send(JSON.stringify({ envelope_id: envelope.envelope_id, payload }))
       }
-      const stop = toStop(envelope, options)
+      const userId = yield* options.userId.pipe(Effect.exit)
+      if (userId._tag === 'Failure') {
+        options.log({ event: 'receive-failed', detail: String(userId.cause) })
+        return
+      }
+      const known = { ...options, userId: userId.value }
+      const stop = toStop(envelope, known)
       if (stop) {
         yield* handleStop(stop)
         ack()
         return
       }
-      const handled = toInbound(envelope, options)
+      const handled = toInbound(envelope, known)
       if (handled.kind === 'ignore') {
         options.log({ event: 'ignored', detail: handled.reason })
         ack()
@@ -298,7 +312,7 @@ export const connectSocketMode = (
       // 加わるかは runtime が決めるので、読み込みは、呼ばれたときにだけ走る形で渡す。
       const input =
         named.threadRoot !== undefined && named.mentioned && named.conversationKind === 'channel'
-          ? { ...named, earlierInThread: earlierIn(named) }
+          ? { ...named, earlierInThread: earlierIn(named, known.userId) }
           : named
       const outcome = yield* options.receive(input).pipe(Effect.exit)
       if (outcome._tag === 'Failure') {

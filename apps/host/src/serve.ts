@@ -26,6 +26,7 @@ const memoryNightHour = 3
 export type ServeOptions = {
   readonly home: string
   readonly settings: HostSettings
+  readonly slackUser: Effect.Effect<string, Error>
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
   /** ボタンの押下。承認依頼の答えを受ける */
@@ -139,7 +140,7 @@ export const serve = (options: ServeOptions) =>
           botToken: app.slack.botToken,
           botUserId: app.botUserId,
           apiBase,
-          userId: settings.slackUserId,
+          userId: options.slackUser,
           agent: app.agent,
           receive: (input) =>
             runtime

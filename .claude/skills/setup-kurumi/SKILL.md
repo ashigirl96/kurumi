@@ -96,7 +96,7 @@ kurumi set --slack-user <その workspace の利用者の Slack の user id>
 kurumi launch-agent install
 ```
 
-古い Slack の Connection が残っていれば、付け替えた後に `kurumi connection remove <古い名前>` で消す。Slack の利用者（`set --slack-user`）は workspace ごとに違い、DM の許可はその利用者にだけ効く。Host は起動時に読んだ利用者を持ち続けるので、動いている Host の利用者を替えたら `launchctl kickstart -k gui/$(id -u)/dev.kurumi.host.<Kurumi Home の識別子>` で起こし直す。識別子は `~/.kurumi/home.json` の `id` である。利用者の id は、DM に 1 度送ってから、bot のトークンで `conversations.history` を引くと分かる。
+古い Slack の Connection が残っていれば、付け替えた後に `kurumi connection remove <古い名前>` で消す。Slack の利用者（`set --slack-user`）は workspace ごとに違い、DM の許可はその利用者にだけ効く。動いている Host にも、次の受信から効く。利用者の id は、DM に 1 度送ってから、bot のトークンで `conversations.history` を引くと分かる。
 
 Google と Slack の MCP（開発は `KURUMI_CLI`・`KURUMI_HOME`・`KURUMI_USER_HOME` を付ける。使い方は script の頭）:
 
