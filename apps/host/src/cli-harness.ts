@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -69,20 +69,6 @@ export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) =
     )
   else db.run("UPDATE __drizzle_migrations_instance SET hash = 'edited'")
   db.close()
-}
-
-export const moveIntoInstance = (home: string, name: string) => {
-  mkdirSync(join(home, 'instances', name), { recursive: true })
-  for (const e of [
-    'kurumi.db',
-    'kurumi.db-wal',
-    'kurumi.db-shm',
-    'agents',
-    'ca',
-    'logs',
-    'host.lock',
-  ])
-    if (existsSync(join(home, e))) renameSync(join(home, e), join(home, 'instances', name, e))
 }
 
 export const fakeWorktree = '00000000-0000-4000-8000-000000000001'

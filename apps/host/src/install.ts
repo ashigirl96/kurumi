@@ -33,17 +33,6 @@ import {
   plistPathOf,
   writePlist,
 } from './launch-agent.ts'
-import {
-  flattenInstance,
-  legacyDbPath,
-  legacyDir,
-  legacyEntries,
-  legacyInstance,
-  legacyLabel,
-  legacyLabels,
-  legacyLockPath,
-  unflattenInstance,
-} from './legacy-instance.ts'
 import { release } from './lock.ts'
 import { dbPath, hostLockPath, hostLogPath, imageRecordPath } from './paths.ts'
 import {
@@ -76,21 +65,16 @@ const stopWaitMs = 30_000
 const connectWaitMs = 30_000
 
 export type Step =
-  | { readonly kind: 'stopped'; readonly plistLabels: readonly string[] }
+  | { readonly kind: 'stopped'; readonly label: string; readonly managed: boolean }
   | { readonly kind: 'backedUp'; readonly backup: string }
-  | { readonly kind: 'flattened'; readonly instance: string; readonly entries: readonly string[] }
   | { readonly kind: 'migrationStarted'; readonly backup: string }
 
 export type Undo =
-  | { readonly kind: 'restart'; readonly plistLabels: readonly string[] }
-  | { readonly kind: 'unflatten'; readonly instance: string; readonly entries: readonly string[] }
+  | { readonly kind: 'restart'; readonly label: string }
   | { readonly kind: 'restoreDatabases'; readonly backup: string }
 
 const undoOf = (step: Step): Undo[] => {
-  if (step.kind === 'stopped')
-    return step.plistLabels.length > 0 ? [{ kind: 'restart', plistLabels: step.plistLabels }] : []
-  if (step.kind === 'flattened')
-    return [{ kind: 'unflatten', instance: step.instance, entries: step.entries }]
+  if (step.kind === 'stopped') return step.managed ? [{ kind: 'restart', label: step.label }] : []
   if (step.kind === 'migrationStarted') return [{ kind: 'restoreDatabases', backup: step.backup }]
   return []
 }
@@ -136,17 +120,8 @@ const rollback = async (deps: InstallDeps, progress: readonly Step[]) => {
           restoreDatabase(deps.homePath, undo.backup)
           restoreStore(deps.homePath, undo.backup)
           break
-        case 'unflatten':
-          unflattenInstance(deps.homePath, undo.instance, undo.entries)
-          break
         case 'restart':
-          for (const label of undo.plistLabels) {
-            try {
-              await bootstrapAgent(deps.system, deps.places, label)
-            } catch (e) {
-              problems.push(e instanceof Error ? e.message : String(e))
-            }
-          }
+          await bootstrapAgent(deps.system, deps.places, undo.label)
           break
       }
     } catch (e) {
@@ -161,44 +136,32 @@ const connected = (log: string, offset: number) =>
 
 const logSize = (log: string) => (existsSync(log) ? statSync(log).size : 0)
 
-type Flattened = Extract<Step, { kind: 'flattened' }>
-
 const manualRestore = (
   deps: InstallDeps,
-  { label, flattened }: Applied,
+  label: string,
   backup: string,
   previous: string | undefined,
 ) => {
   const home = deps.homePath
-  const db = flattened ? legacyDbPath(home, flattened.instance) : dbPath(home)
   return [
     `previous release: ${previous === undefined ? 'none' : join(deps.places.releases, previous)}`,
     `backup: ${backup}`,
     'to go back by hand:',
     `  launchctl bootout gui/${process.getuid!()}/${label}`,
-    ...(flattened
-      ? [
-          `  remove ${plistPathOf(deps.places, label)}`,
-          `  move ${flattened.entries.join(', ')} from ${home} back into ${legacyDir(home, flattened.instance)}`,
-        ]
-      : []),
-    `  copy ${backup}/connections.db (if it exists) over ${home}/connections.db and ${backup}/kurumi.db over ${db} (remove the -wal and -shm files next to each DB; the key file is outside the home and stays)`,
+    `  copy ${backup}/connections.db (if it exists) over ${home}/connections.db and ${backup}/kurumi.db over ${dbPath(home)} (remove the -wal and -shm files next to each DB; the key file is outside the home and stays)`,
     `  point ${deps.places.current} at the previous release`,
-    flattened
-      ? `  kurumi launch-agent install ${flattened.instance}`
-      : `  launchctl bootstrap gui/${process.getuid!()} ${plistPathOf(deps.places, label)}`,
+    `  launchctl bootstrap gui/${process.getuid!()} ${plistPathOf(deps.places, label)}`,
     'writes made after the update released its lock are lost when the backup is copied back',
   ].join('\n')
 }
 
 const restartHost = async (
   deps: InstallDeps,
-  applied: Applied,
+  label: string,
   backup: string,
   previous: string | undefined,
 ) => {
   const { system, places, homePath } = deps
-  for (const label of applied.oldLabels) rmSync(plistPathOf(places, label), { force: true })
   const log = hostLogPath(homePath)
   const offset = logSize(log)
   let failed: string | undefined
@@ -206,28 +169,25 @@ const restartHost = async (
     await writePlist(system, {
       places,
       home: homePath,
-      label: applied.label,
+      label,
       slackApiBase: process.env.KURUMI_SLACK_API_BASE,
     })
-    await bootstrapAgent(system, places, applied.label)
+    await bootstrapAgent(system, places, label)
     if (!(await waitUntil(system, connectWaitMs, 500, () => connected(log, offset))))
       failed = `no connection in ${connectWaitMs / 1000} s`
   } catch (e) {
     failed = e instanceof Error ? e.message : String(e)
   }
   if (failed === undefined) return true
-  await bootoutAgent(system, applied.label)
+  await bootoutAgent(system, label)
   deps.err(`host: ${failed}\nlog: ${log}`)
-  deps.err(manualRestore(deps, applied, backup, previous))
+  deps.err(manualRestore(deps, label, backup, previous))
   return false
 }
 
 type Applied = {
-  readonly label: string
   readonly backup: string
   readonly managed: boolean
-  readonly oldLabels: readonly string[]
-  readonly flattened: Flattened | undefined
 }
 
 const applyUnderLock = async (
@@ -240,29 +200,19 @@ const applyUnderLock = async (
   label: string,
 ): Promise<Applied> => {
   const { system, origin, places, homePath, out } = deps
-  const legacy = legacyInstance(homePath)
-  const db = legacy === undefined ? dbPath(homePath) : legacyDbPath(homePath, legacy)
-  const lock = legacy === undefined ? hostLockPath(homePath) : legacyLockPath(homePath, legacy)
-  const labels = [
-    ...new Set([
-      label,
-      ...legacyLabels(places.launchAgents),
-      ...(legacy === undefined ? [] : [legacyLabel(legacy)]),
-    ]),
-  ]
-  const loaded: string[] = []
-  for (const l of labels) if (await isLoaded(system, l)) loaded.push(l)
-  if (loaded.length === 0 && isLocked(lock))
+  const db = dbPath(homePath)
+  const lock = hostLockPath(homePath)
+  const loaded = await isLoaded(system, label)
+  if (!loaded && isLocked(lock))
     throw new UserError(
       'the host runs in the foreground, outside launchd; stop it and run the update again',
     )
-  const plistLabels = labels.filter((l) => existsSync(plistPathOf(places, l)))
-  const stray = loaded.filter((l) => !plistLabels.includes(l))
-  if (stray.length > 0)
+  const managed = existsSync(plistPathOf(places, label))
+  if (loaded && !managed)
     throw new UserError(
       [
-        `${stray.join(', ')} runs under launchd without a plist, which the update needs to start it again; run this for each and run the update again:`,
-        ...stray.map((l) => `  launchctl bootout gui/${process.getuid!()}/${l}`),
+        `${label} runs under launchd without a plist, which the update needs to start it again; run this and run the update again:`,
+        `  launchctl bootout gui/${process.getuid!()}/${label}`,
       ].join('\n'),
     )
 
@@ -276,13 +226,13 @@ const applyUnderLock = async (
   }
 
   hold()
-  progress.push({ kind: 'stopped', plistLabels })
-  for (const l of loaded) await bootoutAgent(system, l)
+  progress.push({ kind: 'stopped', label, managed })
+  if (loaded) await bootoutAgent(system, label)
   if (!(await waitUntil(system, stopWaitMs, 200, () => !isLocked(lock))))
     throw new Error('the host kept its lock for 30 s after launchctl bootout')
-  if (loaded.length > 0) out(`stopped ${loaded.join(', ')}`)
+  if (loaded) out(`stopped ${label}`)
 
-  const backup = createBackup(homePath, db, { now: system.now(), previous, commit })
+  const backup = createBackup(homePath, { now: system.now(), previous, commit })
   progress.push({ kind: 'backedUp', backup })
   out(`backup: ${backup}`)
 
@@ -303,14 +253,6 @@ const applyUnderLock = async (
   writeFileSync(`${imageRecordPath(homePath, commit)}.connector`, `${connectorId}\n`)
   out(`connector image: ${connectorId}`)
 
-  let flattened: Flattened | undefined
-  if (legacy !== undefined) {
-    flattened = { kind: 'flattened', instance: legacy, entries: legacyEntries(homePath, legacy) }
-    progress.push(flattened)
-    flattenInstance(homePath, legacy)
-    out(`moved instance ${legacy} into ${homePath}`)
-  }
-
   progress.push({ kind: 'migrationStarted', backup })
   await migrateHome(homePath)
   out('migrated')
@@ -320,11 +262,8 @@ const applyUnderLock = async (
   switchCurrent(places, origin.root)
   out(`current: ${origin.root}`)
   return {
-    label,
     backup,
-    managed: plistLabels.length > 0,
-    oldLabels: plistLabels.filter((l) => l !== label),
-    flattened,
+    managed,
   }
 }
 
@@ -362,7 +301,7 @@ const installLocked = async (
   const restoreFrom =
     before === commit ? (firstBackupTo(homePath, commit) ?? applied.backup) : applied.backup
   if (applied.managed) {
-    if (!(await restartHost(deps, applied, restoreFrom, previous))) return 1
+    if (!(await restartHost(deps, label, restoreFrom, previous))) return 1
     out('connected')
   }
 

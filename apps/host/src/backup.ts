@@ -23,7 +23,6 @@ const stampOf = (ms: number) =>
 
 export const createBackup = (
   home: string,
-  sourceDb: string,
   { now, previous, commit }: { now: number; previous: string | undefined; commit: string },
 ) => {
   const base = join(backupsOf(home), `${stampOf(now)}-${previous ?? 'none'}-to-${commit}`)
@@ -34,7 +33,7 @@ export const createBackup = (
     // 保管の封は鍵がなければ開けない。鍵は Kurumi Home の外にあり、backup には入れない。
     if (existsSync(connectionsDbPath(home)))
       vacuumInto(connectionsDbPath(home), connectionsDbPath(dir))
-    if (existsSync(sourceDb)) vacuumInto(sourceDb, dbPath(dir))
+    if (existsSync(dbPath(home))) vacuumInto(dbPath(home), dbPath(dir))
   } catch (e) {
     rmSync(dir, { recursive: true, force: true })
     throw e
