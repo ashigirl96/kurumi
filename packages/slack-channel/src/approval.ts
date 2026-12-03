@@ -5,6 +5,7 @@ import { Deferred, Effect, Option } from 'effect'
 import { z } from 'zod'
 
 import { type Token, callSlack, defaultApiBase } from './deliver.ts'
+import { decodedFields } from './encoded-text.ts'
 
 export const approvalActions = {
   view: 'approval:view',
@@ -339,6 +340,14 @@ const codeBlocks = (text: string) => {
   }))
 }
 
+// 欄ごとに見出しの部品が増える。Slack のモーダルの 100 個の部品に収める
+const maxDecodedFields = 4
+
+const contextNote = (text: string) => ({
+  type: 'context',
+  elements: [{ type: 'mrkdwn', text }],
+})
+
 /** `views.open` のモーダル。履歴に投稿されないので、path・クエリ・本文をそのまま見せる */
 export const detailView = (p: PendingApproval) => {
   const { request } = p
@@ -356,6 +365,43 @@ export const detailView = (p: PendingApproval) => {
     }
   }
   const shown = preview?.slice(0, bodyPreviewChars)
+  const fields = decodedFields(preview ?? '')
+  let budget = bodyPreviewChars
+  let omitted = Math.max(0, fields.length - maxDecodedFields)
+  const decoded = fields.slice(0, maxDecodedFields).flatMap(({ field, text }) => {
+    const part = text.slice(0, budget)
+    budget -= part.length
+    if (part === '') {
+      omitted += 1
+      return []
+    }
+    return [
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: '*本文の欄を復号したもの（Agent が決めた値）*',
+        },
+      },
+      // 欄の名前は削らずに見せる。書式の記号を除くと、別の名前の欄が同じに見える
+      {
+        type: 'section',
+        text: plainText(`欄 ${JSON.stringify(field).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD')}`),
+      },
+      ...codeBlocks(part),
+      ...(part.length < text.length
+        ? [
+            contextNote(
+              '復号したものは、ここで切りました。続きは下の本文に符号のまま入っています。',
+            ),
+          ]
+        : []),
+    ]
+  })
+  if (omitted > 0)
+    decoded.push(
+      contextNote(`復号できる欄はほかに ${omitted} 個あります。下の本文に符号のまま入っています。`),
+    )
   const hidden = bytes > 0 && (shown === undefined || shown.length < (preview?.length ?? 0))
   return {
     type: 'modal',
@@ -375,6 +421,7 @@ export const detailView = (p: PendingApproval) => {
         text: { type: 'mrkdwn', text: '*ヘッダー（名前だけ。Agent が決めた値）*' },
       },
       { type: 'section', text: plainText(plain(headerNames(request), 256)) },
+      ...decoded,
       ...(shown === undefined || shown === ''
         ? []
         : [{ type: 'section', text: { type: 'mrkdwn', text: '*本文*' } }, ...codeBlocks(shown)]),
