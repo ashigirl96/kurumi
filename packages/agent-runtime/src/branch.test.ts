@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import { Effect } from 'effect'
+import { Deferred, Effect } from 'effect'
 
 import { type InboundInput, Runtime } from './runtime.ts'
 import { createTurn, ensureThread, insertSession, setAccess, setStyle } from './store.ts'
@@ -90,9 +90,10 @@ describe('エージェントが決める分岐', () => {
 
   test('親の返事がまだ届いていなくても、子の最初の入力に、分岐を決めたターンの返事が入る', async () => {
     const delivered: string[] = []
+    const parentDelivery = Effect.runSync(Deferred.make<void>())
     const h = harness(turnScripts({ 0: branching() }), {
       deliver: (m) =>
-        Effect.sleep(m.threadRoot === undefined ? '500 millis' : '0 millis').pipe(
+        (m.threadRoot === undefined ? Deferred.await(parentDelivery) : Effect.void).pipe(
           Effect.andThen(Effect.sync(() => void delivered.push(m.body))),
           Effect.as([`${m.id}.000100`]),
         ),
@@ -107,6 +108,7 @@ describe('エージェントが決める分岐', () => {
           '長い作業をお願い',
           'スレッドで続けます',
         ])
+        yield* Deferred.succeed(parentDelivery, undefined)
       }),
     )
   })
