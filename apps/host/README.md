@@ -177,10 +177,10 @@ kurumi slack create-app --agent kurumi --name "Kurumi"
 
 Slack の作成の画面が、その Agent の設定を埋めた状態でブラウザに開く。開く URL は標準出力にも出る。`--agent` を省くと既定の Agent の `kurumi`、`--name`（app の表示名）を省くと Agent の名前になる。設定の中身は `src/slack-app.ts` の `slackManifest` にある。
 
-- Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。
+- Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。適用すると MCP サーバーの設定は無効に戻るので、MCP を使っていれば有効にし直す（繋いだ Connection は繋ぎ直さずにまた使える）。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
 - Slack にスラッシュコマンドは無い。停止とやり直しは管理の CLI で行う。`kurumi conversation stop --conversation <部屋> [--thread <ts>]` は、その会話 1 つのターンと待ちの受信を止める。`kurumi agent stop` は Agent のすべての会話のターンを止める。`kurumi conversation reset --conversation <部屋> [--thread <ts>]` は、その会話の Session だけを新しくし、スレッドの Session には触れない（`--agent` を省くと `kurumi`）。CLI は要求の行を DB に書き、動いている Host が 1 秒以内に読んで実行する。Host が止まっていれば、次の起動で実行する。
-- Slack の公式 MCP（「リモートの MCP サーバー」）を使うために、app には利用者の scope `search:read.public`・`channels:history`・`chat:write` と、戻り先 `http://127.0.0.1:53682/callback` も入る。PKCE は無効にしてある。MCP を使うときは、app の設定で MCP サーバーを有効にし、`Basic Information` の Client ID と Client Secret を控える。`connection connect ... --port 53682` は戻り先に合わせる。この app で利用者が許可したトークンは、同じ app を使う Kurumi Home の間で 1 本を共にする。
+- app は Slack の公式 MCP の OAuth Client も兼ねるので、利用者の scope と戻り先も入る（「リモートの MCP サーバー」）。
 - bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`commands` だけである。`*:read` の 3 つは、Agent に伝える会話と送り手の名前を引くために使う。名前を引けないと、名前の代わりに id を伝える。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
 
 1. 画面の内容を確かめて app を作り、`Install to Workspace` で導入する。

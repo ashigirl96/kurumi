@@ -71,12 +71,12 @@ Personal mode の Client は、作ったアカウントだけが認可でき、�
 
 Kurumi の bot の app が、Slack の公式 MCP の OAuth Client を兼ねる。別の app は作らない。
 
-1. この変更より前に作った app だけ、`scripts/slack-manifest.sh <設定の項目> update <app id>` で manifest を当て直す（表示名は今のまま、MCP の利用者の scope と戻り先が入る）。
+1. 利用者の scope の無い古い app だけ、`scripts/slack-manifest.sh <設定の項目> update <app id>` で manifest を当て直す（表示名は今のまま、MCP の利用者の scope と戻り先が入る）。bot のトークンは導入し直さずに使える。
 2. `bh/slack-mcp-enable.py`（`APP=<app id>`）が「Enable Slack MCP Server」を On にする（manifest に鍵が無い）。
 3. `bh/slack-client.py`（`APP=<app id> OUT=<0700 の dir>`）が Basic Information から Client の値を読み、`<dir>/client-id` と `<dir>/client-secret` に書く。
 4. `cat <dir>/client-id <dir>/client-secret | sh scripts/vault-set.sh <env>-slack-app-<workspace> client-id:text client-secret` で bot の app の項目に足し、2 つの file を `rm` する。
 
-`update` で manifest を当て直した後の MCP の設定: <!-- TODO: update の後の MCP の設定 -->
+`update` で manifest を当て直すと、「Enable Slack MCP Server」は Off に戻り、MCP への呼び出しは 400 になる。当て直したら毎回 2 を流す。On に戻せば、繋いだ Connection は繋ぎ直さずにまた使える。
 
 ### 7. Kurumi Home に入れる
 
