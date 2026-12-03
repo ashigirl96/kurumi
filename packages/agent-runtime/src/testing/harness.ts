@@ -28,7 +28,14 @@ import {
   toolCalls,
   turns,
 } from '../schema.ts'
-import { AgentRuntimeDb, ensureParent, findSession, findThread, storeInbound } from '../store.ts'
+import {
+  AgentRuntimeDb,
+  ensureParent,
+  findSession,
+  findThread,
+  setStyle,
+  storeInbound,
+} from '../store.ts'
 import { inheritedHeading } from '../turn.ts'
 import { testDbLayer } from './db.ts'
 import type { Script } from './fake-cli.ts'
@@ -128,6 +135,9 @@ export const harness = (
   }
   return { sandbox, delivered, gateway, config, agentDir: config.agents[agentName]!.dir }
 }
+
+export const timelineDm = (room = 'c1', agent = 'test-agent') =>
+  setStyle({ channel: 'chat', agent, room }, 'timeline', 'dm')
 
 export const run = <A, E>(
   h: Harness,

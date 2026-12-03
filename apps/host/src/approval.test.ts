@@ -443,7 +443,9 @@ describe.skipIf(!lockSupported)('an Approval Request in the user DM', () => {
     })
     turn()
     await until('approval shown', () => approvalPosts().length === 1)
-    expect((await h.run(['conversation', 'stop', '--conversation', 'D1'])).code).toBe(0)
+    expect(
+      (await h.run(['conversation', 'stop', '--conversation', 'D1', '--thread', '1.1'])).code,
+    ).toBe(0)
     await until('display closed', () => h.slack.updates.length === 1)
     expect(h.slack.updates[0]?.text).toContain('Turn が終わった')
     press('approval:approve')
