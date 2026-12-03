@@ -75,7 +75,7 @@ bun $S "$RUN" dm "Reply with exactly the single word pong and nothing else."
 bun $S "$RUN" wait pong --timeout 240          # 一致した投稿の JSON とタブと秒数を出す。時間切れは 1 で終わり、それまでの投稿を出す
 bun $S "$RUN" mention C1 "<文>" [--user U2]    # 本文の頭に <@UBOT1> を付けて送る
 bun $S "$RUN" say C1 "<文>"                    # メンションなしのチャンネルの発言
-bun $S "$RUN" posts [--since N]                # chat.postMessage を 1 行 1 JSON で
+bun $S "$RUN" posts [--since N]                # chat.postMessage を 1 行 1 JSON で（blocks があれば付く）
 bun $S "$RUN" ephemerals                       # chat.postEphemeral（利用者にだけ見える文）
 bun $S "$RUN" statuses                         # agents.sessions.setStatus（作業中の表示。processing で出て active で消える）
 bun $S "$RUN" stop D1 <表示を付けた ts> [--user U2]  # 作業中の表示の止めるボタンを押す。ts は turns.indicator_anchor
