@@ -56,7 +56,7 @@ export const createBackup = (
 const F_FULLFSYNC = 51
 const libSystem =
   process.platform === 'darwin'
-    ? dlopen('libSystem.B.dylib', {
+    ? dlopen('/usr/lib/libSystem.B.dylib', {
         fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
       }).symbols
     : undefined
