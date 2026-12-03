@@ -48,10 +48,11 @@ jobs:
       - run: bun run test --timings=test-timings.json --shard=${{ matrix.shard }}/4
 
   # 必須のチェックは ts の 1 つなので、分けたジョブの結果をここで 1 つにまとめる。
+  # skipped の必須チェックは通ったとみなされるので、取り消された run でも走って落ちるよう always() にする。
   ts:
     name: ts
     needs: [static, test]
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
