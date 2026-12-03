@@ -581,6 +581,8 @@ const main = async () => {
   })
   process.stdin.on('end', () => {
     state.inputClosed = true
+    // 入力が閉じたら、park や hang を解く相手も答えを返す相手ももういない
+    state.running?.abort()
     state.wake?.()
   })
   for (;;) {
