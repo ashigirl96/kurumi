@@ -22,6 +22,7 @@ import {
   allInbound,
   allSessions,
   allTurns,
+  deliveredRows,
   disposeSandboxes,
   eventually,
   harness,
@@ -149,6 +150,7 @@ describe('流れの型（timeline）のチャンネル', () => {
         yield* open('user', 'timeline')
         yield* runtime.receive(said('枝の話', { platformMessageId: '2.2', threadRoot: '2.1' }))
         yield* eventually('turn completed', turnsEnded(1))
+        yield* deliveredRows(1)
         yield* runtime.receive(
           said('枝の話の横から', { ...colleague, platformMessageId: '2.3', threadRoot: '2.1' }),
         )
@@ -193,6 +195,7 @@ describe('スレッド（threads）型のチャンネル', () => {
           'stored',
         )
         yield* eventually('answered', turnsEnded(1))
+        yield* deliveredRows(1)
         const thread = (yield* allConversations).find((c) => c.threadRoot === '1.4')
         expect(thread).toMatchObject({ parentId: parent!.id, createdBy: 'mention' })
         expect((yield* allSessions).map((s) => s.conversationId)).toEqual([thread!.id])
@@ -223,6 +226,7 @@ describe('スレッド（threads）型のチャンネル', () => {
           yield* runtime.receive(said('続きです', { ...inThread, platformMessageId: '1.4' })),
         ).toBe('stored')
         yield* eventually('answered without mention', turnsEnded(2))
+        yield* deliveredRows(2)
         expect((yield* allSessions).map((s) => s.status)).toEqual(['active'])
       }),
     )

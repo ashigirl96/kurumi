@@ -964,6 +964,7 @@ describe('Runtime', () => {
           )
           expect((yield* allTurns)[0]).toMatchObject({ state: 'completed', endReason: null })
           yield* eventually('pushed answered', turnsEnded(2))
+          yield* deliveredRows(1)
           expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
             ['最初', 'answered'],
             ['追加', 'answered'],
@@ -1349,6 +1350,7 @@ describe('Runtime', () => {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('ありがとう'))
           yield* settled
+          yield* deliveredRows(1)
           expect((yield* allOutbound).map((r) => [r.kind, r.state])).toEqual([
             ['progress', 'delivered'],
           ])
@@ -1425,6 +1427,7 @@ describe('Runtime', () => {
           const runtime = yield* Runtime
           yield* runtime.receive(inbound('調べて'))
           yield* eventually('turn completed', turnsEnded(1))
+          yield* deliveredRows(1)
           expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered'])
         }),
       )

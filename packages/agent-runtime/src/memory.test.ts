@@ -41,6 +41,7 @@ import {
   allSessions,
   allToolCalls,
   allTurns,
+  deliveredRows,
   disposeSandboxes,
   eventually,
   firstPrompt,
@@ -566,6 +567,7 @@ describe('整理のターン', () => {
         yield* resetConversation()
         yield* runtime.receive(inbound('やり直した後の話'))
         yield* eventually('answered after reset', turnsEnded(2))
+        yield* deliveredRows(2)
         expect(yield* maintenanceTurns).toEqual([])
         const active = (yield* allSessions).find((s) => s.status === 'active')!
         expect((yield* allTurns).at(-1)?.sessionId).toBe(active.id)
