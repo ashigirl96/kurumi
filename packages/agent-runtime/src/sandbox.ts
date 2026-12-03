@@ -106,6 +106,8 @@ const containerEnv = (
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1',
     // 承認待ちの Bash が最大 15 分待てるように、Bash の timeout の上限を 20 分にする（既定の timeout は変えない）。
     BASH_MAX_TIMEOUT_MS: '1200000',
+    // CLI は system prompt の今日の日付をプロセスの時刻帯で作るので、利用者の Mac で動く Host の時刻帯に揃える。
+    TZ: Intl.DateTimeFormat().resolvedOptions().timeZone,
   }
 }
 
