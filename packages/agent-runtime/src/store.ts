@@ -423,6 +423,8 @@ export const createTurn = (input: {
                     inArray(inboundMessages.id, [...input.inboundIds]),
                     isNull(inboundMessages.turnId),
                     isNull(inboundMessages.outcome),
+                    // 受信を読んだ後に下げた利用許可が許さない人の起こす受信では、ターンを始めない。
+                    or(eq(inboundMessages.wakes, false), exists(allowedSender(db))),
                   ),
                 )
                 .returning({ id: inboundMessages.id })
