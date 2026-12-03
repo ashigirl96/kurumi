@@ -21,7 +21,7 @@ export const makeApprovals = (o: {
   const timeout = o.timeout ?? approvalTimeout
   const waiting = new Map<string, Deferred.Deferred<ApprovalResult>>()
   const port: ApprovalPort = {
-    request: (request, shown) =>
+    request: (request, shown, ended) =>
       Effect.gen(function* () {
         const pending: PendingApproval = {
           ...request,
@@ -45,7 +45,7 @@ export const makeApprovals = (o: {
               if (exit._tag === 'Success') return o.view.settle(pending, exit.value)
               // 表示できなかったときは何も出ていないので、書き換えない
               return Exit.hasInterrupts(exit)
-                ? o.view.settle(pending, { answer: 'unanswered', why: 'turn-ended' })
+                ? o.view.settle(pending, { answer: 'unanswered', why: ended?.() ?? 'turn-ended' })
                 : Effect.void
             }),
           ),

@@ -217,6 +217,13 @@ describe('approval request', () => {
     expect(upstream.requests).toHaveLength(0)
   })
 
+  test('a call that ended while the Turn goes on settles the display with that reason', async () => {
+    const fiber = h.fork({ ended: () => 'call-ended' })
+    await until('shown', () => h.shown.length === 1)
+    await Effect.runPromise(Fiber.interrupt(fiber))
+    expect(h.settled[0]?.result).toEqual({ answer: 'unanswered', why: 'call-ended' })
+  })
+
   test('a display that failed is not a permission', async () => {
     h.failShow.value = true
     expect(refusalOf(await h.run())).toBe('approval-required')

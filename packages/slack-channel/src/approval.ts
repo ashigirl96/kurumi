@@ -263,8 +263,9 @@ const resultText = (p: PendingApproval, r: ApprovalResult) => {
   const what = `\`${p.request.method}\` \`${p.request.destination.host}\`（Connection \`${inline(p.connection.name)}\`）`
   if (r.answer === 'approved') return `:white_check_mark: <@${r.by}> が今回だけ許しました。${what}`
   if (r.answer === 'denied') return `:no_entry: <@${r.by}> が断りました。${what}`
-  return r.why === 'timeout'
-    ? `:hourglass: 答えが無いまま期限が切れたので、断りました。${what}`
+  if (r.why === 'timeout') return `:hourglass: 答えが無いまま期限が切れたので、断りました。${what}`
+  return r.why === 'call-ended'
+    ? `:stop_button: Connector の呼び出しが先に終わったので、断りました。${what}`
     : `:stop_button: Turn が終わったので、断りました。${what}`
 }
 

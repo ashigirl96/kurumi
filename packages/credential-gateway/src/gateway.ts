@@ -282,6 +282,7 @@ const open = async (o: GatewayOptions) => {
               turn: ref,
               spec,
               timeoutMs: o.callTimeoutMs,
+              ended: () => (turn.revoked ? 'turn-ended' : 'call-ended'),
               ...(spec.connector.origin === 'mcp' && { entry: mcpEntry() }),
             })
             turn.calls.add(call)

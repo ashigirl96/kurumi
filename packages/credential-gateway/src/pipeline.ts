@@ -255,16 +255,18 @@ export const handle =
           bodySha256: sha256(judged.body),
           ...(submission.labels && { labels: submission.labels }),
         }
-        const result = yield* approvals.request(pending, submission.waiting ?? Effect.void).pipe(
-          Effect.onInterrupt(() =>
-            close(id, {
-              outcome: 'refused',
-              refusal: 'approval-unanswered',
-              approval: 'unanswered',
-            }),
-          ),
-          Effect.catch(() => Effect.succeed(undefined)),
-        )
+        const result = yield* approvals
+          .request(pending, submission.waiting ?? Effect.void, submission.ended)
+          .pipe(
+            Effect.onInterrupt(() =>
+              close(id, {
+                outcome: 'refused',
+                refusal: 'approval-unanswered',
+                approval: 'unanswered',
+              }),
+            ),
+            Effect.catch(() => Effect.succeed(undefined)),
+          )
         if (result === undefined)
           return yield* settle(approvalRequired(connection, route, true, judged.mcp))
         if (result.answer !== 'approved') {

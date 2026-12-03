@@ -76,6 +76,8 @@ export type Submission = {
   readonly labels?: Labels
   /** 承認を待つ間に、利用者へ表示を出し終えたときに呼ぶ */
   readonly waiting?: Effect.Effect<void>
+  /** 承認を待つ要求が中断されたときに、その理由を答える。無ければ Turn の終わり */
+  readonly ended?: () => CallEnd
   /** 送信から応答のヘッダーまでの上限。承認を待つ時間は数えない */
   readonly sendTimeoutMs?: number
 }
@@ -180,16 +182,20 @@ export type PendingApproval = {
   readonly expiresAt: Date
 }
 
+/** 答えの前に要求が終わった理由。`call-ended` は、Turn は続くのに呼び出しが先に終わった（Connector Sandbox を捨てた、Agent が待つのをやめた） */
+export type CallEnd = 'turn-ended' | 'call-ended'
+
 export type ApprovalResult =
   | { readonly answer: 'approved'; readonly by: string; readonly at: Date }
   | { readonly answer: 'denied'; readonly by: string; readonly at: Date }
-  | { readonly answer: 'unanswered'; readonly why: 'timeout' | 'turn-ended' }
+  | { readonly answer: 'unanswered'; readonly why: 'timeout' | CallEnd }
 
-/** `shown` は、利用者への表示を出し終えたときに走る。表示できなければ失敗し、許可にはしない */
+/** `shown` は、利用者への表示を出し終えたときに走る。表示できなければ失敗し、許可にはしない。`ended` は、中断の理由を答える */
 export type ApprovalPort = {
   readonly request: (
     pending: Omit<PendingApproval, 'expiresAt'>,
     shown: Effect.Effect<void>,
+    ended?: () => CallEnd,
   ) => Effect.Effect<ApprovalResult, Error>
 }
 

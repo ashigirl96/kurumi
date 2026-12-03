@@ -6,6 +6,7 @@ import { Effect, Exit, Fiber } from 'effect'
 import { normalizeTarget } from './normalize.ts'
 import type {
   Call,
+  CallEnd,
   CallSpec,
   JudgedRequest,
   Outcome,
@@ -137,6 +138,8 @@ export const makeCall = (o: {
   readonly spec: CallSpec
   /** 送信から応答を読み切るまで。承認を待つ時間は数えない */
   readonly timeoutMs?: number
+  /** 閉じた理由。承認を待つ要求の表示に出す */
+  readonly ended?: () => CallEnd
   /** Connector の Route の入口の代わりに使う入口（MCP） */
   readonly entry?: {
     readonly route: 'mcp'
@@ -169,6 +172,7 @@ export const makeCall = (o: {
         parse,
         sendTimeoutMs: timeoutMs,
         ...(onWaiting && { waiting: Effect.sync(onWaiting) }),
+        ...(o.ended && { ended: o.ended }),
       })
       .pipe(
         Effect.tap((outcome) =>
