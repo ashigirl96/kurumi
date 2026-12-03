@@ -61,8 +61,10 @@ jobs:
           STATIC: ${{ needs.static.result }}
           TEST: ${{ needs.test.result }}
 
+  # macOS のランナーは待たされるので PR では流さない。PR の前の macOS の手元の bun run test が代わりになる。
   macos:
     name: macos
+    if: ${{ github.event_name == 'push' }}
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
