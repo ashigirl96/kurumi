@@ -30,5 +30,5 @@ Preconditions:
 - `kcli` を使わずに `bun run kurumi` を流すと、worktree の `.kurumi` を開く。run の Kurumi Home ではない。
 - Slack の app の登録と置き換えは `auth.test` と `apps.connections.open` を呼ぶので、`KURUMI_SLACK_API_BASE` に偽の Slack を指させないと本物の Slack に届いて拒まれる。`up.sh` の中では指させてある。手で足すときは `KURUMI_SLACK_API_BASE=$(cat "$RUN/slack.api")` を付ける。
 - 1 つの Slack の app は 1 つの Agent にしか割り当てられない。
-- `connection remove` は Agent に割り当てた Connection（Slack の app は `channel of agent <name>`）を拒む。
+- `connection remove` は Agent に割り当てた Connection を拒み、使っている Agent ごとに外す命令を出す（Assignment は `kurumi assignment remove <connection> --agent <name>`、Slack の app は `kurumi agent set --agent <name> --no-slack-app`）。
 - 2026-12-03 に 4 つとも通した。

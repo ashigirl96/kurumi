@@ -42,6 +42,7 @@ export const commands = {
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
       { name: 'slack-app', value: { kind: 'connection' } },
+      { name: 'no-slack-app', value: 'flag' },
     ],
     access: 'write',
   },

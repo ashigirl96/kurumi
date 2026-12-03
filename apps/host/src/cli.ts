@@ -19,7 +19,13 @@ import {
 } from '@kurumi/agent-runtime/store'
 import { nameRule } from '@kurumi/connections/names'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
-import { ensureAgent, setChannel, setSlackUser, updateAgent } from '@kurumi/settings/store'
+import {
+  ensureAgent,
+  removeChannel,
+  setChannel,
+  setSlackUser,
+  updateAgent,
+} from '@kurumi/settings/store'
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
@@ -210,6 +216,9 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     const agent = options.agent ?? defaultAgent
     if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
     const slackApp = options['slack-app']
+    const noSlackApp = options['no-slack-app'] !== undefined
+    if (slackApp !== undefined && noSlackApp)
+      throw new UserError('pass --slack-app or --no-slack-app, not both')
     // 確かめてから書くまで保管の書き込みロックを持つので、確かめた Connection は書く間に消えない。
     await withStore(
       home,
@@ -236,6 +245,8 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
             if (owner)
               throw new UserError(`${slackApp} is already the Slack app of agent ${owner.agent}`)
           }
+          if (noSlackApp && !(await readSettings(home.path)).agents.some((a) => a.name === agent))
+            throw new UserError(`no agent named ${agent}`)
           ensureAgentDir(home.path, agent)
           await withDb(
             home.path,
@@ -247,6 +258,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
                 ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
               })
               if (connection) yield* setChannel(agent, connection.id)
+              if (noSlackApp) yield* removeChannel(agent)
             }),
           )
         })

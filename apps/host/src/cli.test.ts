@@ -106,6 +106,48 @@ describe('agent set and set', () => {
   })
 })
 
+describe('taking a Slack app off an agent', () => {
+  test('connection remove names the command that frees the app, and --no-slack-app frees it', async () => {
+    await register()
+    await create()
+    await h.run(['agent', 'set', '--agent', 'work', '--slack-app', 'slack-work'])
+    const refused = await h.run(['connection', 'remove', 'slack-work'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('kurumi agent set --agent work --no-slack-app')
+    const freed = await h.run(['agent', 'set', '--agent', 'work', '--no-slack-app'])
+    expect(freed).toMatchObject({ code: 0, out: 'updated agent work' })
+    expect((await h.run(['show'])).out).toContain('agent work\n  model: -\n  git: - <->\n  egress')
+    expect((await h.run(['connection', 'remove', 'slack-work'])).code).toBe(0)
+  })
+
+  test('connection remove names the command that frees an assignment', async () => {
+    await register()
+    await create()
+    await h.run(['assignment', 'add', 'gh'])
+    expect((await h.run(['connection', 'remove', 'gh'])).err).toContain(
+      'kurumi assignment remove gh --agent kurumi',
+    )
+  })
+
+  test('refuses --slack-app with --no-slack-app and changes nothing', async () => {
+    await register()
+    await create()
+    await h.run(['agent', 'set', '--slack-app', 'slack-app'])
+    const both = await h.run(['agent', 'set', '--slack-app', 'slack-work', '--no-slack-app'])
+    expect(both.code).toBe(1)
+    expect(both.err).toContain('not both')
+    expect((await h.run(['show'])).out).toContain('slack app: slack-app\n')
+  })
+
+  test('--no-slack-app refuses an agent that does not exist instead of making it', async () => {
+    await create()
+    const typo = await h.run(['agent', 'set', '--agent', 'wrok', '--no-slack-app'])
+    expect(typo.code).toBe(1)
+    expect(typo.err).toContain('no agent named wrok')
+    expect((await h.run(['show'])).out).not.toContain('agent wrok')
+  })
+})
+
 test('agent set adds the default agent row when a migrated DB has none', async () => {
   await create()
   const db = new Database(join(h.home, 'kurumi.db'))

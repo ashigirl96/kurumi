@@ -117,8 +117,9 @@ export const importAssignments = (copied: AssignmentCopy): I<void> =>
     )
   })
 
-/** この Connection を使っている所。'agent kurumi' の形 */
-export const usesOf = (connectionId: string): I<readonly string[]> =>
+export type Use = { readonly agent: string; readonly as: 'assignment' | 'channel' }
+
+export const usesOf = (connectionId: string): I<readonly Use[]> =>
   Effect.gen(function* () {
     const db = yield* SettingsDb
     const rows = yield* db
@@ -130,8 +131,8 @@ export const usesOf = (connectionId: string): I<readonly string[]> =>
       .from(channels)
       .where(eq(channels.connectionId, connectionId))
     return [
-      ...rows.map((r) => `agent ${r.agent}`),
-      ...channelRows.map((r) => `channel of agent ${r.agent}`),
+      ...rows.map((r) => ({ agent: r.agent, as: 'assignment' as const })),
+      ...channelRows.map((r) => ({ agent: r.agent, as: 'channel' as const })),
     ]
   })
 
