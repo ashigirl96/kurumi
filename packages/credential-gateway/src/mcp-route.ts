@@ -7,7 +7,7 @@ import {
 } from '@kurumi/connections/mcp'
 import type { Connection } from '@kurumi/connections/model'
 
-import { type makeCall, maxBody } from './connector-route.ts'
+import { type makeCall, maxBody } from './connector-call.ts'
 import { normalizeTarget } from './normalize.ts'
 import type { JudgedRequest, Refusal, Reply } from './request.ts'
 
@@ -308,7 +308,7 @@ export const observeMcp = (session: McpSession, judged: JudgedRequest, reply: Re
   }
 }
 
-/** 道具を呼ばずに、判断だけを尋ねる入口（`ask`）が使う。道具の定義は確かめた写しのままとみなす */
+/** 道具を呼ばずに判断だけを尋ねるときの状態。道具の定義は確かめた写しのままとみなす */
 export const askSession = (connection: Connection, tool: string): McpSession => ({
   ...newSession(),
   observed: new Map([[tool, connection.routes.mcp?.tools[tool] ?? 'unpinned']]),

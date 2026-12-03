@@ -1,6 +1,14 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -158,6 +166,43 @@ describe('connector add, update and remove', () => {
 
     const again = await h.run(['connector', 'update', 'myconn'], [], offline)
     expect(again.out).toContain('is up to date')
+  })
+
+  test('a relative path is pinned as an absolute path, so update reads it from any directory', async () => {
+    writePackage(join(scratch, 'src'), { api: destination })
+    const cwd = process.cwd()
+    try {
+      process.chdir(scratch)
+      expect((await add('src')).code).toBe(0)
+      expect(readPin(h.home, 'myconn')).toMatchObject({
+        kind: 'path',
+        source: join(realpathSync(scratch), 'src'),
+      })
+      const first = readPin(h.home, 'myconn')!.digest
+      process.chdir(tmpdir())
+      writePackage(join(scratch, 'src'), { api: destination, extra: other })
+      const updated = await h.run(['connector', 'update', 'myconn'], [], offline)
+      expect(updated.err).toBe('')
+      expect(readPin(h.home, 'myconn')!.digest).not.toBe(first)
+    } finally {
+      process.chdir(cwd)
+    }
+  })
+
+  test('update refuses a pinned path that is gone, without looking it up elsewhere, and keeps the pin', async () => {
+    writePackage(join(scratch, 'src'), { api: destination })
+    await add(join(scratch, 'src'))
+    const pin = readPin(h.home, 'myconn')
+    rmSync(join(scratch, 'src'), { recursive: true })
+    let fetched = 0
+    const updated = await h.run(['connector', 'update', 'myconn'], [], {
+      ...offline,
+      fetchConnector: async () => void (fetched += 1),
+    })
+    expect(updated.code).toBe(1)
+    expect(updated.err).toContain('no longer exists')
+    expect(fetched).toBe(0)
+    expect(readPin(h.home, 'myconn')).toEqual(pin)
   })
 
   test('remove drops only the routes: the connection, its destinations and its credential stay', async () => {

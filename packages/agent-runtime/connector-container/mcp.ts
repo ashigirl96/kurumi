@@ -1,4 +1,4 @@
-import { type Engine, run } from './runner.ts'
+import { type Engine, run } from './wire.ts'
 
 // MCP のクライアント。Engine の 1 つで、Codemode に依らない。取り替えるときは、この Engine だけを替える。
 // 持つのはネットワークも Credential も無い口だけで、要求は Host が検査して組み直し、Authorization も Host が付ける。
@@ -68,7 +68,7 @@ const open = async (io: Io) => {
     clientInfo: { name: 'kurumi', version: '1' },
   })
   if (!isObject(init) || init['protocolVersion'] !== protocolVersion)
-    throw new Error('the server does not speak the protocol version 2025-11-25')
+    throw new Error(`the server does not speak the protocol version ${protocolVersion}`)
   await post(io, { jsonrpc: '2.0', method: 'notifications/initialized' })
   const tools = async (): Promise<Record<string, unknown>[]> => {
     const all: Record<string, unknown>[] = []

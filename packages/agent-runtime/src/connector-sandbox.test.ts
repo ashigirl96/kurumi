@@ -1,9 +1,15 @@
 import { describe, expect, test } from 'bun:test'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { mcpProtocol } from '@kurumi/connections/model'
 
 import {
   type ConnectorConfig,
   LineTooLong,
   boundedLines,
+  connectorContainerDir,
   connectorFetchArgs,
   connectorImageTag,
   connectorRunArgs,
@@ -97,8 +103,28 @@ describe('connectorFetchArgs', () => {
   })
 })
 
-test('the image tag comes from the files of the build context', () => {
+test('the image tag comes from every file of the build context but the ignored ones', () => {
   expect(connectorImageTag()).toMatch(/^kurumi-connector:[0-9a-f]{12}$/)
+  const dir = mkdtempSync(join(tmpdir(), 'kurumi-context-'))
+  try {
+    cpSync(connectorContainerDir, dir, {
+      recursive: true,
+      filter: (src) => !src.includes('node_modules'),
+    })
+    expect(connectorImageTag(dir)).toBe(connectorImageTag())
+    mkdirSync(join(dir, 'node_modules'))
+    expect(connectorImageTag(dir)).toBe(connectorImageTag())
+    writeFileSync(join(dir, 'extra.ts'), '')
+    expect(connectorImageTag(dir)).not.toBe(connectorImageTag())
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// コンテナの中は Host の package を読めないので、版を写しで持つ
+test('the MCP client in the image speaks the same protocol version as the Host', () => {
+  const client = readFileSync(join(connectorContainerDir, 'mcp.ts'), 'utf8')
+  expect(client).toContain(`const protocolVersion = '${mcpProtocol}'`)
 })
 
 const linesOf = async (chunks: readonly string[], max: number) => {

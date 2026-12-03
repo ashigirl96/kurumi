@@ -1226,8 +1226,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   test(
     'Egress Policy を絞っても、ターンは完走し、Web 検索が動く',
     async () => {
-      // 口の判断を差し替える。CLI の Route も足したホストも無い絞った Agent は、モデルの API の
-      // 枝（#112 までは古い枝が先に受ける）を除く全部の宛先を断られる。
+      // 口の判断を差し替える。CLI の Route も足したホストも無い絞った Agent は、モデルの API を除く全部の宛先を断られる。
       const before = stack.ports.state.egress
       stack.ports.state.egress = () => 'deny'
       stack.ports.seen.length = 0

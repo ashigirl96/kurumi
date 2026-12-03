@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { exclusive } from '@kurumi/connections/store'
-import { exportPolicy, importPolicy, listAssignments } from '@kurumi/instance/assignment'
+import { exportAssignments, importAssignments, listAssignments } from '@kurumi/instance/assignment'
 import { listEgressHosts } from '@kurumi/instance/egress'
 import {
   InstanceDb,
@@ -121,14 +121,14 @@ export const createInstance = (home: KurumiHome, places: Places, name: string, f
                   egress: 'restricted' as const,
                 },
               ],
-              policy: undefined,
+              assignments: undefined,
             }
           : await withInstanceDb(
               home.path,
               from,
               Effect.all({
                 agents: listAgents,
-                policy: exportPolicy,
+                assignments: exportAssignments,
               }),
             )
       try {
@@ -155,7 +155,7 @@ export const createInstance = (home: KurumiHome, places: Places, name: string, f
               })
             }
             // Slack の app は動いている Instance の 1 つの Agent にだけ届くので写さない。
-            if (source.policy) yield* importPolicy(source.policy)
+            if (source.assignments) yield* importAssignments(source.assignments)
           }),
         )
       } catch (e) {
@@ -198,7 +198,7 @@ export const readInstance = (home: string, name: string) => {
       channels: listChannels,
       egressHosts: listEgressHosts,
       slackUser: getSlackUser,
-      policy: listAssignments,
+      assignments: listAssignments,
     }),
   )
 }

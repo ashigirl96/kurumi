@@ -12,7 +12,7 @@ import { pipeline, Readable } from 'node:stream'
 import { Data, Effect, Exit, Scope } from 'effect'
 
 import type { Ca } from './ca.ts'
-import { makeCall } from './connector-route.ts'
+import { makeCall } from './connector-call.ts'
 import { mcpEntry } from './mcp-route.ts'
 import { methodOverride, normalizeTarget } from './normalize.ts'
 import { handle } from './pipeline.ts'

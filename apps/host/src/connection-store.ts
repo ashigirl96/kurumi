@@ -16,7 +16,12 @@ import { KeyFileMalformed, createKey, readKey } from '@kurumi/connections/key'
 import { connectionsMigrations } from '@kurumi/connections/migrations'
 import { storeMeta } from '@kurumi/connections/schema'
 import { seal, unseal } from '@kurumi/connections/seal'
-import { ConnectionStore, StoreError, migrationProblems } from '@kurumi/connections/store'
+import {
+  ConnectionStore,
+  StoreError,
+  discardSealed,
+  migrationProblems,
+} from '@kurumi/connections/store'
 import { drizzle } from 'drizzle-orm/bun-sqlite'
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
 import { Data, Effect, Layer } from 'effect'
@@ -185,7 +190,7 @@ export const withStore = async <A, E>(
   }
 }
 
-/** 保管が無ければ鍵とともに作り、migration を当てる。`kurumi migrate` と `kurumi update` が呼ぶ */
+/** 保管が無ければ鍵とともに作り、migration を当てる */
 export const migrateStore = (home: KurumiHome, places: Places) =>
   withStore(home, places, 'migrate', Effect.void)
 
@@ -226,16 +231,13 @@ export const discardCredentials = (home: KurumiHome, places: Places): number => 
     const key = randomBytes(32)
     sqlite.run('BEGIN IMMEDIATE')
     try {
-      const now = Date.now()
-      const { changes } = sqlite.run(
-        `UPDATE connections SET state = 'reconnect', updated_at = ? WHERE credential IS NOT NULL`,
-        [now],
-      )
-      sqlite.run('UPDATE connections SET credential = NULL')
-      sqlite.run('UPDATE oauth_clients SET secret = NULL WHERE is_public = 0')
-      sqlite.run('INSERT OR REPLACE INTO store_meta (id, key_check) VALUES (1, ?)', [
-        seal(key, keyCheckAad, home.id),
-      ])
+      const db = drizzle({ client: sqlite })
+      const changes = discardSealed(db)
+      const keyCheck = seal(key, keyCheckAad, home.id)
+      db.insert(storeMeta)
+        .values({ id: 1, keyCheck })
+        .onConflictDoUpdate({ target: storeMeta.id, set: { keyCheck } })
+        .run()
       mkdirSync(dirname(keyFile), { recursive: true, mode: 0o700 })
       const temp = `${keyFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
       try {

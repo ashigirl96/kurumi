@@ -91,8 +91,8 @@ export const listAssignments: I<readonly AssignmentRow[]> = Effect.gen(function*
   }))
 })
 
-/** Assignment・CLI の Route・Rule の全部。Egress Policy は新しい Agent として絞るので写さない。`instance create --from` が写すもの */
-export const exportPolicy = Effect.gen(function* () {
+/** Assignment・CLI の Route・Rule の全部。Egress Policy は新しい Agent として絞るので含めない */
+export const exportAssignments = Effect.gen(function* () {
   const db = yield* InstanceDb
   return {
     assignments: yield* db.select().from(assignments),
@@ -101,29 +101,18 @@ export const exportPolicy = Effect.gen(function* () {
   }
 })
 
-export type Policy = Effect.Success<typeof exportPolicy>
+export type AssignmentCopy = Effect.Success<typeof exportAssignments>
 
 /** 先に `assignments` を入れ、それを指す表を後に入れる。Rule の id は付け直す */
-export const importPolicy = (policy: Policy): I<void> =>
+export const importAssignments = (copied: AssignmentCopy): I<void> =>
   Effect.gen(function* () {
     const db = yield* InstanceDb
     yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        if (policy.assignments.length > 0) yield* tx.insert(assignments).values(policy.assignments)
-        if (policy.cliRoutes.length > 0) yield* tx.insert(cliRoutes).values(policy.cliRoutes)
-        if (policy.rules.length > 0)
-          yield* tx.insert(rules).values(
-            policy.rules.map((r) => ({
-              agent: r.agent,
-              connectionId: r.connectionId,
-              host: r.host,
-              method: r.method,
-              path: r.path,
-              decision: r.decision,
-              source: r.source,
-              createdAt: r.createdAt,
-            })),
-          )
+        if (copied.assignments.length > 0) yield* tx.insert(assignments).values(copied.assignments)
+        if (copied.cliRoutes.length > 0) yield* tx.insert(cliRoutes).values(copied.cliRoutes)
+        if (copied.rules.length > 0)
+          yield* tx.insert(rules).values(copied.rules.map((r) => ({ ...r, id: undefined })))
       }),
     )
   })

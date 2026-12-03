@@ -4,7 +4,7 @@ import { WireFile } from '@kurumi/agent-runtime/connector-wire'
 import type { CallOutcome, Connectors } from '@kurumi/agent-runtime/connectors'
 import { toolNameRule } from '@kurumi/connections/mcp'
 import { type Connection, type ConnectorRef, mcpRef } from '@kurumi/connections/model'
-import { parseConnector } from '@kurumi/credential-gateway/connector-route'
+import { parseConnector } from '@kurumi/credential-gateway/connector-call'
 import { askSession, parseMcp } from '@kurumi/credential-gateway/mcp-route'
 import { normalizeTarget } from '@kurumi/credential-gateway/normalize'
 import type { Stage } from '@kurumi/credential-gateway/pipeline'
@@ -387,7 +387,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
         }),
       )
       if (stage.refusal) return answer(200, denied(stage.refusal))
-      return answer(200, { decision: stage.verdict.decision })
+      return answer(200, { decision: stage.judgment.decision })
     }
     if (b.method === undefined || b.path === undefined)
       return answer(200, {
@@ -400,7 +400,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
       deps.preview(askSubmission(ctx, connection, { ...b, method: b.method, path: b.path })),
     )
     if (stage.refusal) return answer(200, denied(stage.refusal))
-    return answer(200, { decision: stage.verdict.decision })
+    return answer(200, { decision: stage.judgment.decision })
   }
 
   /** undefined は、答えるクライアントがもういないこと */

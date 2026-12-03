@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -12,30 +12,30 @@ const execFileAsync = promisify(execFile)
 
 export const connectorContainerDir = join(import.meta.dir, '..', 'connector-container')
 
-// build に使う全部のファイル。名前順に `名前\0中身\0` を hash して、タグにする。
-const contextFiles = [
-  '.dockerignore',
-  'Dockerfile',
-  'bun.lock',
-  'codemode.ts',
-  'mcp.ts',
-  'package.json',
-  'runner.ts',
-]
-
+/** build のコンテキストの、`.dockerignore` が外さない全部のファイル。名前順に `名前\0中身\0` を hash して、タグにする */
 export const connectorImageTag = (contextDir = connectorContainerDir) => {
+  const ignored = new Set(
+    readFileSync(join(contextDir, '.dockerignore'), 'utf8')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l !== ''),
+  )
   const hash = createHash('sha256')
-  for (const name of contextFiles)
+  for (const name of readdirSync(contextDir).toSorted()) {
+    if (ignored.has(name)) continue
+    if (!statSync(join(contextDir, name)).isFile())
+      throw new Error(`${name} in the connector image context is not a file`)
     hash
       .update(`${name}\0`)
       .update(readFileSync(join(contextDir, name)))
       .update('\0')
+  }
   return `kurumi-connector:${hash.digest('hex').slice(0, 12)}`
 }
 
 export type ConnectorConfig = {
   readonly image: string
-  /** Agent Sandbox と同じ名札。起動時の掃除（`sweep`）が拾う */
+  /** 取り残しを Agent Sandbox と一緒に掃除できるよう、同じ名札にする */
   readonly label: string
   /** `uid:gid` */
   readonly user: string
@@ -45,7 +45,7 @@ export type ConnectorRunOptions = {
   readonly name: string
   readonly connector: ConnectorRef
   readonly mode: 'run' | 'declare'
-  /** 外から足した Connector の固定の置き場（#118）。同梱は mount 0 個 */
+  /** 外から足した Connector の固定の置き場。同梱の Connector には無い */
   readonly mount?: string
 }
 
@@ -55,23 +55,30 @@ const proxyVariables = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'FTP_PROXY', 'A
   (v) => [v, v.toLowerCase()],
 )
 
-/** Turn の sandbox、宣言の取り出し、（#118）取得が使う、引数を作る 1 か所。ネットワークも Credential も Agent のファイルも持たない */
-export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions): string[] => [
-  'run',
-  '-i',
+/** Connector Sandbox のどれにも付ける守り。root は読むだけ、権限は無し、Host の環境は HOME のほか渡さない */
+const confined = (
+  config: ConnectorConfig,
+  o: {
+    readonly name: string
+    readonly label: string
+    readonly network: 'none' | 'bridge'
+    readonly tmp: string
+    readonly pids: number
+    readonly memory: string
+  },
+): string[] => [
   '--rm',
   '--init',
   '--pull=never',
   '--name',
   o.name,
   '--label',
-  // 宣言の取り出しは CLI の子なので、動いている Host の掃除に巻き込まれない別の名札にする
-  o.mode === 'run' ? config.label : `${config.label}.declare`,
+  o.label,
   '--network',
-  'none',
+  o.network,
   '--read-only',
   '--tmpfs',
-  '/tmp:rw,nosuid,nodev,size=64m',
+  `/tmp:rw,nosuid,nodev,size=${o.tmp}`,
   '--cap-drop',
   'ALL',
   '--security-opt',
@@ -79,16 +86,39 @@ export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions
   '--user',
   config.user,
   '--pids-limit',
-  '128',
+  String(o.pids),
   '--memory',
-  '512m',
+  o.memory,
   '--memory-swap',
-  '512m',
+  o.memory,
   '--cpus',
   '1',
   '-e',
   'HOME=/tmp',
   ...proxyVariables.flatMap((v) => ['-e', v]),
+]
+
+/** docker の client に渡す環境は、docker を見つけて繋ぐための変数だけ */
+const dockerClientEnv = () =>
+  Object.fromEntries(
+    ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'].flatMap((k) =>
+      process.env[k] === undefined ? [] : [[k, process.env[k]]],
+    ),
+  )
+
+/** Turn の sandbox と宣言の取り出しの引数。ネットワークも Credential も Agent のファイルも持たない */
+export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions): string[] => [
+  'run',
+  '-i',
+  ...confined(config, {
+    name: o.name,
+    // 宣言の取り出しは CLI の子なので、動いている Host の掃除に巻き込まれない別の名札にする
+    label: o.mode === 'run' ? config.label : `${config.label}.declare`,
+    network: 'none',
+    tmp: '64m',
+    pids: 128,
+    memory: '512m',
+  }),
   '-w',
   '/opt/connector',
   ...(o.mount === undefined ? [] : ['-v', `${o.mount}:/connector:ro`]),
@@ -117,35 +147,14 @@ export type FetchOptions = {
 /** 取得の sandbox。ネットワークだけを持ち、Credential・Agent のファイル・Host の環境は持たない。置き場以外は何も書けない */
 export const connectorFetchArgs = (config: ConnectorConfig, o: FetchOptions): string[] => [
   'run',
-  '--rm',
-  '--init',
-  '--pull=never',
-  '--name',
-  o.name,
-  '--label',
-  `${config.label}.fetch`,
-  '--network',
-  'bridge',
-  '--read-only',
-  '--tmpfs',
-  '/tmp:rw,nosuid,nodev,size=512m',
-  '--cap-drop',
-  'ALL',
-  '--security-opt',
-  'no-new-privileges',
-  '--user',
-  config.user,
-  '--pids-limit',
-  '256',
-  '--memory',
-  '1g',
-  '--memory-swap',
-  '1g',
-  '--cpus',
-  '1',
-  '-e',
-  'HOME=/tmp',
-  ...proxyVariables.flatMap((v) => ['-e', v]),
+  ...confined(config, {
+    name: o.name,
+    label: `${config.label}.fetch`,
+    network: 'bridge',
+    tmp: '512m',
+    pids: 256,
+    memory: '1g',
+  }),
   '-v',
   `${o.stage}:/stage`,
   ...(o.sourceDir === undefined ? [] : ['-v', `${o.sourceDir}:/source:ro`]),
@@ -223,12 +232,7 @@ export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbo
       'docker',
       connectorRunArgs(config, { name, connector, mode: 'run', ...(mount && { mount }) }),
       {
-        // docker の client に渡す環境は、docker を見つけて繋ぐための変数だけ
-        env: Object.fromEntries(
-          ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'].flatMap((k) =>
-            process.env[k] === undefined ? [] : [[k, process.env[k]]],
-          ),
-        ),
+        env: dockerClientEnv(),
         // 標準エラーは中身を記録せず捨てる（Connector は Agent のファイルや上流の応答を扱う）
         stdio: ['pipe', 'pipe', 'ignore'],
       },
@@ -252,6 +256,7 @@ export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbo
   fetch: async (o) => {
     const name = `kurumi-connector-fetch-${crypto.randomUUID()}`
     await execFileAsync('docker', connectorFetchArgs(config, { name, ...o }), {
+      env: dockerClientEnv(),
       timeout: fetchLimits.ms,
       maxBuffer: 1024 * 1024,
     }).catch(async (e: unknown) => {
@@ -271,7 +276,7 @@ export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbo
         mode: 'declare',
         ...(o?.mount && { mount: o.mount }),
       }),
-      { timeout: declareLimits.ms, maxBuffer: declareLimits.bytes },
+      { env: dockerClientEnv(), timeout: declareLimits.ms, maxBuffer: declareLimits.bytes },
     ).catch(async (e: unknown) => {
       await execFileAsync('docker', ['rm', '-f', name]).catch(() => {})
       throw new Error(

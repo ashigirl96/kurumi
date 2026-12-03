@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { Codemode, discoverPlugins, loadPluginFromPath } from '@shiftlabs/codemode'
 
-import { type Engine, run } from './runner.ts'
+import { type Engine, run } from './wire.ts'
 
 type Reply = Awaited<ReturnType<Parameters<Engine['invoke']>[2]['request']>>
 

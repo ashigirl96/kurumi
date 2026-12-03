@@ -9,6 +9,7 @@ import {
   type ConnectorTarget,
   type Destination,
   isMethod,
+  overrideHeaders,
 } from './model.ts'
 
 /**
@@ -77,15 +78,7 @@ const forbiddenHeaders = new Set([
   'content-length',
   'accept-encoding',
   'user-agent',
-  'x-http-method-override',
-  'x-http-method',
-  'x-method-override',
-  'x-original-url',
-  'x-original-uri',
-  'x-rewrite-url',
-  'x-forwarded-path',
-  'x-forwarded-prefix',
-  'x-forwarded-uri',
+  ...overrideHeaders,
 ])
 const isForbidden = (h: string) => forbiddenHeaders.has(h) || h.startsWith('proxy-')
 const isForbiddenInTarget = (h: string) => isForbidden(h) || credentialHeaders.includes(h)

@@ -30,7 +30,7 @@ export type RequestShape = HostPort & {
 }
 
 /** rule が undefined なら、決め手は Default Decision */
-export type Verdict =
+export type Judgment =
   | { readonly kind: 'unassigned' }
   | { readonly kind: 'decided'; readonly decision: Decision; readonly rule: RuleRow | undefined }
 
@@ -119,7 +119,7 @@ export const decide = (
 }
 
 /** 判断の入口はこれ 1 つ */
-export const judge = (agent: string, connectionId: string, shape: RequestShape): I<Verdict> =>
+export const judge = (agent: string, connectionId: string, shape: RequestShape): I<Judgment> =>
   Effect.gen(function* () {
     const db = yield* InstanceDb
     const [row] = yield* db

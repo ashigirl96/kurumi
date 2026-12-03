@@ -1,5 +1,7 @@
 import type { IncomingHttpHeaders } from 'node:http'
 
+import { overrideHeaders } from '@kurumi/connections/model'
+
 import type { Refusal } from './request.ts'
 
 const malformed = (message: string): Refusal => ({ kind: 'malformed', message })
@@ -35,19 +37,6 @@ export const normalizeTarget = (
   if (problem !== undefined) return malformed(problem)
   return { path, query }
 }
-
-// 上流が method や path を、判断した値とは別のものに読み替えうるヘッダー。
-const overrides = [
-  'x-http-method-override',
-  'x-http-method',
-  'x-method-override',
-  'x-original-url',
-  'x-original-uri',
-  'x-rewrite-url',
-  'x-forwarded-path',
-  'x-forwarded-prefix',
-  'x-forwarded-uri',
-]
 
 // クエリで method を読み替えるフレームワークの名前（Rails、Laravel など）。`method` は正当な引数に使われるので入れない。
 const methodQueryNames = ['_method', 'x_http_method_override']
@@ -85,7 +74,7 @@ const queryProblem = (query: string): string | undefined => {
 
 /** 判断した method・path と、上流が実行するものが食い違いうるヘッダー */
 export const methodOverride = (headers: IncomingHttpHeaders): Refusal | undefined => {
-  const found = overrides.find((h) => headers[h] !== undefined)
+  const found = overrideHeaders.find((h) => headers[h] !== undefined)
   return found === undefined
     ? undefined
     : malformed(`method や path を上書きするヘッダー ${found} は、通さない。`)

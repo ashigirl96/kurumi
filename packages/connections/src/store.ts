@@ -1,15 +1,15 @@
 import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import type { SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { Context, Data, Effect } from 'effect'
 
 import { connectionsMigrations } from './migrations.ts'
 import type { Connection, Credential } from './model.ts'
-import { readOAuth } from './oauth-refresh.ts'
-import { connections } from './schema.ts'
+import { connectionAad, readOAuth } from './oauth-refresh.ts'
+import { connections, oauthClients } from './schema.ts'
 import { seal, unseal } from './seal.ts'
 
 export type StoreDb = SQLiteBunDatabase & { readonly $client: Database }
@@ -60,8 +60,6 @@ export const publicOf = (row: Row): Connection => ({
   }),
 })
 
-export const sealAad = (name: string) => `connection:${name}`
-
 export const listConnections: S<readonly Connection[]> = sync(({ db }) =>
   db.select().from(connections).orderBy(connections.name).all().map(publicOf),
 )
@@ -103,7 +101,7 @@ export const readCredential = (id: string): S<Credential | null, ConnectionUnava
     if (sealed === null) return null
     return yield* Effect.try({
       try: () => {
-        const value = unseal(key, sealAad(row.name), sealed)
+        const value = unseal(key, connectionAad(row.name), sealed)
         if (!isCredential(value))
           throw new Error('the sealed credential is not a record of strings')
         return value
@@ -141,7 +139,7 @@ export const addConnection = (
             destinations: input.destinations,
             routes: input.routes,
             verify: input.verify ?? null,
-            credential: credential && seal(key, sealAad(input.name), credential),
+            credential: credential && seal(key, connectionAad(input.name), credential),
             createdAt: now,
             updatedAt: now,
           })
@@ -171,7 +169,7 @@ export const replaceCredential = (
         db
           .update(connections)
           .set({
-            credential: seal(key, sealAad(name), credential),
+            credential: seal(key, connectionAad(name), credential),
             state: sql`CASE WHEN ${connections.state} = 'stopped' THEN 'stopped' ELSE 'usable' END`,
             account: sql`coalesce(${account}, ${connections.account})`,
             updatedAt: new Date(),
@@ -193,6 +191,18 @@ export const replaceCredential = (
   })
 
 /** 止めるのは、どの状態からでも。再開は、止めた Connection だけを使える状態に戻す。何度流しても同じ */
+/** 鍵を失ったときに、封じた Credential を全部捨てる。値を持っていた Connection は再接続が要る。その数を返す */
+export const discardSealed = (db: SQLiteBunDatabase): number => {
+  const { changes } = db
+    .update(connections)
+    .set({ state: 'reconnect', updatedAt: new Date() })
+    .where(isNotNull(connections.credential))
+    .run()
+  db.update(connections).set({ credential: null }).run()
+  db.update(oauthClients).set({ secret: null }).where(eq(oauthClients.isPublic, false)).run()
+  return changes
+}
+
 export const setStopped = (name: string, stopped: boolean): S<Connection, NoSuchConnection> =>
   Effect.gen(function* () {
     const { db } = yield* ConnectionStore

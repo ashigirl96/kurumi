@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 
 import type { Connection, Credential, HostPort } from '@kurumi/connections/model'
 import { ConnectionUnavailable } from '@kurumi/connections/store'
-import { type Decision, type RuleRow, type Verdict, decide } from '@kurumi/instance/judge'
+import { type Decision, type RuleRow, type Judgment, decide } from '@kurumi/instance/judge'
 import { Effect } from 'effect'
 
 import {
@@ -270,7 +270,7 @@ export const memoryPorts = (seed: MemorySeed = {}): MemoryPorts => {
             )?.connectionId,
         ),
       judge: (agent, connectionId, shape) =>
-        Effect.sync((): Verdict => {
+        Effect.sync((): Judgment => {
           const a = assignmentOf(agent, connectionId)
           if (!a) return { kind: 'unassigned' }
           const rules = (a.rules ?? []).map((r, i): RuleRow => ({

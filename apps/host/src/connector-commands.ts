@@ -1,4 +1,5 @@
-import { rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 import {
   compareDestinations,
@@ -24,6 +25,7 @@ import {
   fetchTree,
   pinnedTree,
   readPin,
+  type Source,
   removeConnectorFiles,
   writePin,
 } from './connector-store.ts'
@@ -156,7 +158,10 @@ export const connectorHandlers = {
     deps.out(`added the ${connectorId} route to ${name}`)
   },
   'connector add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
-    const source = options.from ?? ''
+    const from = options.from ?? ''
+    const source: Source = existsSync(from)
+      ? { kind: 'path', source: resolve(from) }
+      : { kind: 'registry', source: from }
     if (!addedName.test(name))
       throw new UserError(`invalid connector name ${name}: lower case letters and digits only`)
     if (readPin(home.path, name)) throw new UserError(`connector ${name} is already added`)
@@ -171,15 +176,17 @@ export const connectorHandlers = {
       removeConnectorFiles(home.path, name)
       throw new UserError(`connector ${name} cannot be used: ${candidate.reason}`)
     }
-    writePin(home.path, name, { source, digest })
+    writePin(home.path, name, { ...source, digest })
     deps.out(`pinned ${name}\t${digest}`)
     deps.out(`route it with: kurumi connection route add <connection> --connector ${name}`)
   },
   'connector update': async ({ args: [name = ''], ctx: { deps, home } }) => {
     const pin = readPin(home.path, name)
     if (!pin) throw new UserError(`no connector named ${name} was added`)
+    if (pin.kind === 'path' && !existsSync(pin.source))
+      throw new UserError(`${pin.source} no longer exists, so the pin stays`)
     const image = connectorHostImage(deps.origin, home.path)
-    const { digest, dir } = await fetchTree(home.path, name, pin.source, (o) =>
+    const { digest, dir } = await fetchTree(home.path, name, pin, (o) =>
       deps.fetchConnector({ ...o, image }),
     )
     if (digest === pin.digest) {
@@ -221,7 +228,7 @@ export const connectorHandlers = {
           deps.out(`${c.name}\tdestination ${d.host}:${d.port} ${status}`)
         }
     }
-    writePin(home.path, name, { source: pin.source, digest })
+    writePin(home.path, name, { ...pin, digest })
     deps.out(`pinned ${name}\t${pin.digest.slice(0, 12)} -> ${digest.slice(0, 12)}`)
     deps.out(
       changed

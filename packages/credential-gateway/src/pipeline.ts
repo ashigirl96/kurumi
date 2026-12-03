@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Readable, Transform } from 'node:stream'
 
 import type { Connection } from '@kurumi/connections/model'
-import type { Verdict } from '@kurumi/instance/judge'
+import type { Judgment } from '@kurumi/instance/judge'
 import { Effect } from 'effect'
 
 import {
@@ -18,6 +18,7 @@ import {
   type Route,
   type Submission,
   refusalOfState,
+  shapeOf,
 } from './request.ts'
 import { AddressDenied, InvalidTarget, type Send, attach } from './send.ts'
 
@@ -80,10 +81,10 @@ const sameRequest = (a: JudgedRequest, b: JudgedRequest) =>
   a.path === b.path &&
   a.query === b.query
 
-const ruleLabel = (verdict: Extract<Verdict, { kind: 'decided' }>) =>
-  verdict.rule === undefined
+const ruleLabel = (judgment: Extract<Judgment, { kind: 'decided' }>) =>
+  judgment.rule === undefined
     ? 'default'
-    : `${verdict.rule.id}: ${verdict.rule.decision} ${verdict.rule.method} ${verdict.rule.path}`
+    : `${judgment.rule.id}: ${judgment.rule.decision} ${judgment.rule.method} ${judgment.rule.path}`
 
 export const queryNames = (query: string) => [...new Set(new URLSearchParams(query).keys())]
 
@@ -112,26 +113,26 @@ const counting = (body: JudgedRequest['body']) => {
   }
 }
 
-type Decided = Extract<Verdict, { kind: 'decided' }>
+type Decided = Extract<Judgment, { kind: 'decided' }>
 
 type Refused = {
   readonly connection?: Connection
   readonly judged?: JudgedRequest
-  readonly verdict?: Verdict
+  readonly judgment?: Judgment
   readonly refusal: Refusal
 }
 
 type Cleared = {
   readonly connection: Connection
   readonly judged: JudgedRequest
-  readonly verdict: Decided
+  readonly judgment: Decided
   readonly refusal?: undefined
 }
 
 export type Stage = Refused | Cleared
 
 /**
- * 段 1〜4。記録を書かず、送らない。尋ねるだけの入口（#115）と `handle` が同じ判断を通る。
+ * 段 1〜4。記録を書かず、送らない。尋ねるだけの判断が、送るときと食い違わないよう 1 つにする。
  * 段ごとに、断るならその理由で止まる。
  */
 export const preview =
@@ -171,31 +172,25 @@ export const preview =
             `Connection ${connection.name} は ${destination.host}:${destination.port} をこの Route で確かめていない。`,
           ),
         }
-      const verdict = yield* ports.assignments.judge(turn.agent, connectionId, {
-        host: destination.host,
-        port: destination.port,
-        method: judged.method,
-        path: judged.path,
-        ...(judged.mcp && { mcp: judged.mcp }),
-      })
-      if (verdict.kind === 'unassigned')
+      const judgment = yield* ports.assignments.judge(turn.agent, connectionId, shapeOf(judged))
+      if (judgment.kind === 'unassigned')
         return {
           connection,
           judged,
-          verdict,
+          judgment,
           refusal: refusal(
             'unassigned',
             `この Agent に Connection ${connection.name} は割り当てられていない。利用者が \`kurumi assignment add <instance> ${connection.name} --agent ${turn.agent}${route === 'cli' ? ' --cli' : ''}\` で割り当てる。`,
           ),
         }
-      if (verdict.decision === 'deny')
+      if (judgment.decision === 'deny')
         return {
           connection,
           judged,
-          verdict,
+          judgment,
           refusal: refusal('denied', `この要求は拒否されている（Connection ${connection.name}）。`),
         }
-      return { connection, judged, verdict }
+      return { connection, judged, judgment }
     }).pipe(Effect.catch(() => Effect.succeed({ refusal: internal })))
   }
 
@@ -209,7 +204,7 @@ export const handle =
     const { ports, send } = deps
     const { turn, route, connectionId } = submission
 
-    const entryOf = ({ connection, judged, verdict }: Stage): RequestEntry => ({
+    const entryOf = ({ connection, judged, judgment }: Stage): RequestEntry => ({
       turnId: turn.turnId,
       agent: turn.agent,
       route,
@@ -223,8 +218,8 @@ export const handle =
       rpcMethod: judged?.mcp?.method ?? null,
       tool: judged?.mcp?.tool ?? null,
       toolChanged: judged?.mcp?.tool === undefined ? null : (judged.mcp.changed ?? false),
-      decision: verdict?.kind === 'decided' ? verdict.decision : null,
-      rule: verdict?.kind === 'decided' ? ruleLabel(verdict) : null,
+      decision: judgment?.kind === 'decided' ? judgment.decision : null,
+      rule: judgment?.kind === 'decided' ? ruleLabel(judgment) : null,
       ...(submission.labels && { labels: submission.labels }),
     })
 
@@ -243,11 +238,11 @@ export const handle =
       const settle = (r: Refusal) =>
         close(id, { outcome: 'refused', refusal: r.kind }).pipe(Effect.as(refusedOutcome(r)))
       if (stage.refusal) return yield* settle(stage.refusal)
-      const { connection, judged, verdict } = stage
+      const { connection, judged, judgment } = stage
       let current = connection
       const { destination } = judged
       const before = attachmentOf(connection, destination)
-      if (verdict.decision === 'ask') {
+      if (judgment.decision === 'ask') {
         const approvals = ports.approvals
         if (route === 'cli' || !turn.interactive || approvals === undefined)
           return yield* settle(approvalRequired(connection, route, turn.interactive, judged.mcp))
@@ -301,7 +296,7 @@ export const handle =
         if (!recorded) return yield* settle(internal)
       }
 
-      if (verdict.decision === 'allow' && judged.mcp?.changed && judged.mcp.tool !== undefined)
+      if (judgment.decision === 'allow' && judged.mcp?.changed && judged.mcp.tool !== undefined)
         yield* (
           ports.notices?.toolChanged({
             agent: turn.agent,

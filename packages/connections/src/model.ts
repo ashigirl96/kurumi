@@ -24,6 +24,19 @@ export const methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as cons
 export type Method = (typeof methods)[number]
 export const isMethod = (m: string): m is Method => (methods as readonly string[]).includes(m)
 
+/** 上流が method や path を、判断した値とは別のものに読み替えうるヘッダー */
+export const overrideHeaders = [
+  'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
+  'x-original-url',
+  'x-original-uri',
+  'x-rewrite-url',
+  'x-forwarded-path',
+  'x-forwarded-prefix',
+  'x-forwarded-uri',
+] as const
+
 /** 同梱の Connector は名前だけ。外から足した Connector は、固定した木の digest も持つ。'mcp' は MCP のクライアント（`ConnectorRoute` には入らない） */
 export type ConnectorRef =
   | { readonly name: string; readonly origin: 'shipped' }

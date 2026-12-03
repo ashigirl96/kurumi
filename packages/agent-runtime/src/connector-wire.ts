@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-/** Host と Connector Sandbox の間の口。標準入出力、1 行 1 JSON。`connector-container/runner.ts` も同じ形を書く */
+/** Host と Connector Sandbox の間の口。標準入出力、1 行 1 JSON。`connector-container/wire.ts` も同じ形を書く */
 export const WireFile = z.strictObject({
   name: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
   mediaType: z.string().max(200),
