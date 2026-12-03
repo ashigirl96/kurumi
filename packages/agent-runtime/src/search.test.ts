@@ -17,6 +17,7 @@ import {
   disposeSandboxes,
   eventually,
   harness,
+  timelineDm,
   inbound,
   pathsOf,
   resetConversation,
@@ -240,6 +241,7 @@ describe('会話をまたぐ参照', () => {
     await run(
       h,
       Effect.gen(function* () {
+        yield* timelineDm('dm')
         const runtime = yield* Runtime
         for (const r of ['E1', 'E2']) {
           yield* setAccess(keyOf(r), 'everyone')

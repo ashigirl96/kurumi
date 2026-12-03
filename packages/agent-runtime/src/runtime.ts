@@ -180,12 +180,14 @@ const isAllowed = (access: Access | undefined, fromUser: boolean) =>
 
 type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
 
-/** `threads` 型の本流で起こすメンションは、その発言を根とするスレッドで答える。残すだけの発言は本流に置く */
-const threadRootOf = (message: InboundInput, style: ConversationStyle, decision: Delivery) =>
+const threadRootOf = (
+  message: InboundInput,
+  style: ConversationStyle,
+  decision: Delivery,
+  addressed: boolean,
+) =>
   message.threadRoot ??
-  (style === 'threads' && message.mentioned && decision === 'wake'
-    ? message.platformMessageId
-    : undefined)
+  (style === 'threads' && addressed && decision === 'wake' ? message.platformMessageId : undefined)
 
 const toNewInbound = (message: InboundInput, conversationId: ConversationId) => ({
   conversationId,
@@ -406,7 +408,8 @@ const makeRuntime = (config: RuntimeConfig) =>
         const known = yield* findParent(message)
         const dm = message.conversationKind === 'dm'
         const access = dm ? 'user' : (known?.access ?? undefined)
-        const style = known?.style ?? defaultStyle(message.conversationKind)
+        const style = known?.style ?? defaultStyle
+        const addressed = dm || message.mentioned
         const existingThread =
           message.threadRoot === undefined
             ? undefined
@@ -442,10 +445,13 @@ const makeRuntime = (config: RuntimeConfig) =>
           kind: message.conversationKind,
           name: message.conversationName,
         })
-        const root = threadRootOf(message, style, decision)
-        // 加わる前の発言は、threads 型のスレッドに初めて加わるときだけ読む。DM と timeline 型は、本流を会話履歴に残している前提で読まないので、型や利用許可を後から変えた部屋では、スレッドの根が履歴に無いことがある。
+        const root = threadRootOf(message, style, decision, addressed)
+        // 加わる前の発言は、threads 型のチャンネルのスレッドに初めて加わるときだけ読む。DM は利用者の発言をすべて会話履歴に残し、timeline 型は本流を残している前提で読まないので、型や利用許可を後から変えた部屋では、スレッドの根が履歴に無いことがある。
         const earlier =
-          message.threadRoot !== undefined && existingThread === undefined && style === 'threads'
+          message.threadRoot !== undefined &&
+          existingThread === undefined &&
+          style === 'threads' &&
+          !dm
             ? yield* message.earlierInThread ?? Effect.succeed([])
             : []
         const conversation =
@@ -454,7 +460,7 @@ const makeRuntime = (config: RuntimeConfig) =>
             : yield* ensureThread(
                 parent,
                 root,
-                message.mentioned && style === 'threads' ? 'mention' : 'user',
+                addressed && style === 'threads' ? 'mention' : 'user',
                 earlier,
               )
         if (decision === 'keep') {
