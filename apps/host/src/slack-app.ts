@@ -38,6 +38,8 @@ export const slackManifest = (appName: string) => ({
     interactivity: { is_enabled: true },
     org_deploy_enabled: false,
     socket_mode_enabled: true,
+    // 鍵を省いた manifest を当て直すと、Slack は MCP サーバーを Off に戻す。
+    is_mcp_enabled: true,
     token_rotation_enabled: false,
     // Host は app-level token の更新を持たず、有効にすると後から外せないため。
     app_level_token_rotation_enabled: false,

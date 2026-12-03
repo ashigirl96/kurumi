@@ -193,6 +193,7 @@ describe('slack create-app', () => {
     expect(manifest.settings.socket_mode_enabled).toBe(true)
     expect(manifest.settings.token_rotation_enabled).toBe(false)
     expect(manifest.settings.app_level_token_rotation_enabled).toBe(false)
+    expect(manifest.settings.is_mcp_enabled).toBe(true)
     expect(manifest.settings.event_subscriptions.bot_events).toEqual([
       'message.im',
       'message.channels',
