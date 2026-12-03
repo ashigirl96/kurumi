@@ -168,3 +168,30 @@ describe('boundedLines', () => {
   test('上限ちょうどの行は通す', async () =>
     expect(await linesOf(['x'.repeat(8), '\n'], 8)).toEqual(['x'.repeat(8)]))
 })
+
+describe('the wire loop inside a Connector Sandbox', () => {
+  // Host が落ちて標準入力が閉じても、途中の呼び出しを待って残り続けない（Bun は待つ間 CPU を回し続ける）
+  test('exits when its input closes while a call is still running', async () => {
+    const child = Bun.spawn(['bun', join(import.meta.dir, 'testing', 'fake-connector.ts')], {
+      stdin: 'pipe',
+      stdout: 'ignore',
+      stderr: 'ignore',
+      env: {
+        ...process.env,
+        FAKE_CONNECTOR_SCRIPT: JSON.stringify({ actions: { wait: [{ kind: 'hang' }] } }),
+      },
+    })
+    void child.stdin.write(
+      `${JSON.stringify({ t: 'call', call: 'c1', action: 'wait', input: {} })}\n`,
+    )
+    await child.stdin.flush()
+    await Bun.sleep(300)
+    await child.stdin.end()
+    const exited = await Promise.race([
+      child.exited.then(() => true),
+      Bun.sleep(3000).then(() => false),
+    ])
+    child.kill('SIGKILL')
+    expect(exited).toBe(true)
+  })
+})

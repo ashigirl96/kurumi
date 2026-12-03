@@ -142,5 +142,6 @@ export const run = async (engine: Engine): Promise<void> => {
       })
     } else process.exit(2)
   }
-  await queue
+  // 入力が閉じたら Host はもういないので、途中の呼び出しの結果は届かない。待つと Bun は CPU を回し続ける
+  process.exit(0)
 }
