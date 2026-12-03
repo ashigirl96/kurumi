@@ -12,6 +12,7 @@ Kurumi の利用者から見える振る舞いを確かめるための、保守�
 | `cli-setup` | [cli-setup.md](cli-setup.md) | `connection`・`instance`・`agent` の CLI | 2026-12-01 |
 | `agent-config` | [agent-config.md](agent-config.md) | Agent の設定の置き場所 `config/` | 2026-12-01 |
 | `github-work` | [github-work.md](github-work.md) | DM で頼む clone・push・PR（`up.sh --github real`） | 2026-12-01 |
+| `connector-actions` | [connector-actions.md](connector-actions.md) | `connector add`、DM で頼む Action、DM の Approval Request、`--file`・`--out` | 2026-12-03 |
 
 どの機能も、Sub-features をすべて通した。通したら日付を書き換え、違っていた手順は直す。
 
