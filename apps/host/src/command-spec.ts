@@ -1,5 +1,4 @@
 export type Value =
-  | { readonly kind: 'instance' }
   | { readonly kind: 'connection' }
   | { readonly kind: 'new' }
   | { readonly kind: 'choice'; readonly values: readonly string[] }

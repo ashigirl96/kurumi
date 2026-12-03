@@ -9,7 +9,7 @@ Kurumi の利用者から見える振る舞いを確かめるための、保守�
 | `dm-turn` | [dm-turn.md](dm-turn.md) | Slack の DM と作業中の表示 | 2026-12-03 |
 | `channel-access` | [channel-access.md](channel-access.md) | チャンネルのメンションとスレッド、`access set`、`style set` | 2026-12-03 |
 | `session-commands` | [session-commands.md](session-commands.md) | `kcli conversation reset`、`kcli conversation stop`、`kcli agent stop`、作業中の表示の止めるボタン | 2026-12-03 |
-| `cli-setup` | [cli-setup.md](cli-setup.md) | `connection`・`instance`・`agent` の CLI | 2026-12-03 |
+| `cli-setup` | [cli-setup.md](cli-setup.md) | `connection`・`migrate`・`set`・`agent` の CLI | 2026-12-03 |
 | `agent-config` | [agent-config.md](agent-config.md) | Agent の設定の置き場所 `config/` | 2026-12-03 |
 | `memory` | [memory.md](memory.md) | 夜の整理、`kcli memory backups`・`restore` | 2026-12-03 |
 | `egress-rules` | [egress-rules.md](egress-rules.md) | `kcli egress`・`rule`・`connection stop`・`resume` と、DM で頼む通信 | 2026-12-03 |
@@ -25,7 +25,7 @@ Kurumi の利用者から見える振る舞いを確かめるための、保守�
 - `sh .claude/skills/verify-kurumi/scripts/up.sh` で起こした run の上で動かす。`RUN` にその run-dir を入れる。
 - `sh .claude/skills/verify-kurumi/scripts/doctor.sh "$RUN"` がすべて `ok` である。
 - `S=.claude/skills/verify-kurumi/scripts/slack.ts`、CLI は `kcli`（SKILL.md の「起動」にある関数）で流す。`kcli` はシェルの関数なので、新しいシェルでは `RUN` と一緒に定義し直す。
-- この run が起こした Host でないものを操作しない。本番の `dev.kurumi.host.prod` には触れない。
+- この run が起こした Host でないものを操作しない。本番の LaunchAgent（`dev.kurumi.host.<本番の Kurumi Home の識別子>`）には触れない。
 
 ## 動かし方の決まり
 

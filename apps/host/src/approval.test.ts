@@ -52,13 +52,13 @@ const setup = async (cli = false) => {
     ['connection', 'add', 'app-a', '--from', 'slack-app', '--yes'],
     [tokens.app, tokens.bot],
   )
-  await h.run(['instance', 'create', 'dev'])
-  await h.run(['agent', 'set', 'dev', '--agent', 'kurumi', '--model', 'opus'])
-  await h.run(['agent', 'set', 'dev', '--git-name', 'Kurumi', '--git-email', 'k@example.com'])
-  await h.run(['agent', 'set', 'dev', '--slack-app', 'app-a'])
+  await h.run(['migrate'])
+  await h.run(['agent', 'set', '--agent', 'kurumi', '--model', 'opus'])
+  await h.run(['agent', 'set', '--git-name', 'Kurumi', '--git-email', 'k@example.com'])
+  await h.run(['agent', 'set', '--slack-app', 'app-a'])
   for (const name of ['claude', 'gh'])
-    await h.run(['assignment', 'add', 'dev', name, '--agent', 'kurumi', '--cli', '--allow'])
-  await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
+    await h.run(['assignment', 'add', name, '--agent', 'kurumi', '--cli', '--allow'])
+  await h.run(['set', '--slack-user', 'U1'])
   await h.run(
     ['connection', 'add', 'inbox', '--destination', destination, '--header', 'authorization'],
     [secret],
@@ -70,9 +70,7 @@ const setup = async (cli = false) => {
   )
   expect(added.code).toBe(0)
   // --allow を付けないので、Default Decision は ask
-  expect((await h.run(['assignment', 'add', 'dev', 'inbox', ...(cli ? ['--cli'] : [])])).code).toBe(
-    0,
-  )
+  expect((await h.run(['assignment', 'add', 'inbox', ...(cli ? ['--cli'] : [])])).code).toBe(0)
 }
 
 const serveHost = (extra: object) => {
@@ -81,7 +79,6 @@ const serveHost = (extra: object) => {
       'bun',
       serveFixture,
       JSON.stringify({ origin: h.origin, places: h.places, homePath: h.home }),
-      'dev',
       h.slack.apiBase,
       'reply',
       JSON.stringify(extra),
@@ -179,7 +176,7 @@ const press = (
 }
 
 const gatewayRows = () => {
-  const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+  const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
   try {
     return db.query<Record<string, unknown>, []>('select * from gateway_requests order by id').all()
   } finally {
@@ -387,7 +384,7 @@ describe.skipIf(!lockSupported)('an Approval Request in the user DM', () => {
   test('in a channel, only the wait is shown there, and the result replaces it after the answer', async () => {
     const upstream = fakeUpstream()
     await setup()
-    await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])
+    await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])
     const host = serveHost({
       steps: [[callStep]],
       upstreams: { [`${destination}:443`]: upstream.origin },
@@ -446,7 +443,7 @@ describe.skipIf(!lockSupported)('an Approval Request in the user DM', () => {
     })
     turn()
     await until('approval shown', () => approvalPosts().length === 1)
-    expect((await h.run(['conversation', 'stop', 'dev', '--conversation', 'D1'])).code).toBe(0)
+    expect((await h.run(['conversation', 'stop', '--conversation', 'D1'])).code).toBe(0)
     await until('display closed', () => h.slack.updates.length === 1)
     expect(h.slack.updates[0]?.text).toContain('Turn が終わった')
     press('approval:approve')
@@ -493,7 +490,7 @@ describe.skipIf(!lockSupported)('an Approval Request in the user DM', () => {
     })
     turn()
     await until('approval shown', () => approvalPosts().length === 1)
-    await h.run('rule add dev inbox --decision deny --method POST --path /repos/**'.split(' '))
+    await h.run('rule add inbox --decision deny --method POST --path /repos/**'.split(' '))
     press('approval:approve')
     await until('replied', () => replies().length === 1)
     expect(finalReply().error.kind).toBe('denied')
@@ -507,7 +504,7 @@ const always = (p = approvalPosts()[0]!) => JSON.stringify(p.blocks).includes('a
 const submit = (selected: string, user = 'U1') =>
   h.slack.sendSubmit({ user, view: h.slack.views.at(-1)!.view, selected })
 const stores = async () =>
-  [(await h.run(['connection', 'list'])).out, (await h.run(['assignment', 'list', 'dev'])).out]
+  [(await h.run(['connection', 'list'])).out, (await h.run(['assignment', 'list'])).out]
     .join('\n')
     .replace(/\d+ rules/g, '')
 
@@ -544,7 +541,7 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
       modal.indexOf('POST api.example.test /**'),
     )
     expect(modal).toContain('CLI の Route から送る同じ形の要求にも効きます')
-    expect((await h.run(['rule', 'list', 'dev'])).out).toBe('')
+    expect((await h.run(['rule', 'list'])).out).toBe('')
     expect(upstream.requests).toHaveLength(0)
 
     submit('1')
@@ -555,7 +552,7 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
     expect(confirmed).not.toContain('/repos/o/r')
     expect(confirmed).not.toContain('今回だけ')
     expect(confirmed).toContain('kurumi rule list')
-    const listed = (await h.run(['rule', 'list', 'dev'])).out
+    const listed = (await h.run(['rule', 'list'])).out
     expect(listed).toContain('allow')
     expect(listed).toContain('/repos/o/r/issues/*')
     expect(listed).toContain('approval')
@@ -571,7 +568,7 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
     expect(upstream.requests[2]).toMatchObject({ method: 'POST', path: '/repos/o/r/issues/43' })
 
     const id = /^(\d+)/.exec(listed.trim())![1]!
-    expect((await h.run(['rule', 'remove', 'dev', id])).code).toBe(0)
+    expect((await h.run(['rule', 'remove', id])).code).toBe(0)
     host.kill()
     upstream.stop()
   })
@@ -589,8 +586,8 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
     await until('modal opened', () => h.slack.views.length === 1)
     submit('0')
     await until('replied', () => replies().length === 1)
-    const id = /^(\d+)/.exec((await h.run(['rule', 'list', 'dev'])).out.trim())![1]!
-    expect((await h.run(['rule', 'remove', 'dev', id])).code).toBe(0)
+    const id = /^(\d+)/.exec((await h.run(['rule', 'list'])).out.trim())![1]!
+    expect((await h.run(['rule', 'remove', id])).code).toBe(0)
     turn()
     await until('approval again', () => approvalPosts().length === 2)
     expect(upstream.requests).toHaveLength(1)
@@ -601,7 +598,7 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
   test('a stricter Rule is shown instead of the offer, and nothing can be confirmed', async () => {
     const upstream = fakeUpstream()
     await setup()
-    await h.run('rule add dev inbox --decision ask --method POST --path /repos/**'.split(' '))
+    await h.run('rule add inbox --decision ask --method POST --path /repos/**'.split(' '))
     const host = serveHost({
       steps: [[callStep]],
       upstreams: { [`${destination}:443`]: upstream.origin },
@@ -642,7 +639,7 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
     await until('three answers', () => acked().length === 5)
     for (const a of acked().slice(2))
       expect(JSON.stringify(a.payload ?? null)).toContain('response_action')
-    expect((await h.run(['rule', 'list', 'dev'])).out).toBe('')
+    expect((await h.run(['rule', 'list'])).out).toBe('')
     expect(upstream.requests).toHaveLength(0)
     expect(replies()).toHaveLength(0)
     submit('2')
@@ -663,12 +660,12 @@ describe.skipIf(!lockSupported)('confirming a Rule from an Approval Request', ()
     await until('approval shown', () => approvalPosts().length === 1)
     press('approval:always')
     await until('modal opened', () => h.slack.views.length === 1)
-    await h.run('rule add dev inbox --decision deny --method POST --path /repos/**'.split(' '))
+    await h.run('rule add inbox --decision deny --method POST --path /repos/**'.split(' '))
     submit('0')
     await until('acked', () =>
       h.slack.acks.some((a) => JSON.stringify(a.payload ?? null).includes('errors')),
     )
-    expect((await h.run(['rule', 'list', 'dev'])).out.split('\n')).toHaveLength(1)
+    expect((await h.run(['rule', 'list'])).out.split('\n')).toHaveLength(1)
     expect(upstream.requests).toHaveLength(0)
     host.kill()
     upstream.stop()

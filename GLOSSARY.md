@@ -6,7 +6,7 @@
 
 **Agent（エージェント）**:
 指示と権限をひと組にした、依頼を処理する主体で、情報と権限を共有し隔離する単位。
-1 つの Instance に属し、自分の作業場所、記憶、使ってよい Connection を決める Assignment、Egress Policy を持つ。
+1 つの Kurumi Home に属し、自分の作業場所、記憶、使ってよい Connection を決める Assignment、Egress Policy を持つ。
 _Avoid_: agent group、bot
 
 **Channel（チャンネル）**:
@@ -114,7 +114,7 @@ _Avoid_: messages_out、reply、output
 ## 境界
 
 **Connection（接続）**:
-1 つの外部サービスとの繋がり。利用者が確かめた宛先を持ち、Credential が要るサービスでは、1 つのアカウントの Credential とその付け方も持つ。状態は、使える、再接続が要る、利用者が止めた、のいずれか。Kurumi Home ごとに保管し、同じ Kurumi Home のどの Instance からも使える。
+1 つの外部サービスとの繋がり。利用者が確かめた宛先を持ち、Credential が要るサービスでは、1 つのアカウントの Credential とその付け方も持つ。状態は、使える、再接続が要る、利用者が止めた、のいずれか。Kurumi Home ごとに保管する。
 _Avoid_: integration、account、link
 
 **Credential（資格情報）**:
@@ -176,13 +176,9 @@ _Avoid_: runner、plugin container
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Connection と OAuth Client の保管と、そこに属する Instance 群を持つ置き場所。本番の Release か 1 つの worktree の、どちらか 1 つのコードの系統だけが扱う。
-_Avoid_: data dir、environment、profile
+1 つの Host として動く置き場所。Connection と OAuth Client の保管、DB、Agent を持ち、Agent を通して Channel と会話の記録を持つ。本番の Release か 1 つの worktree の、どちらか 1 つのコードの系統だけが扱う。1 つの Kurumi Home で同時に動く Host は 1 つだけである。
+_Avoid_: data dir、environment、profile、instance
 
 **Release（リリース）**:
 main の 1 つの commit から作った、書き換えないコード・依存・Bun のひと組。本番の CLI と Host は、いつも同じ Release で動く。
 _Avoid_: deploy、build、version、app worktree
-
-**Instance（インスタンス）**:
-1 つの Kurumi Home に属し、自分の置き場所を持ち、1 つの Kurumi のホストとして動くもの。本番も開発も同じ扱いで、別々の Instance なら同時にいくつも動かせる。同じ Instance は同時に 1 つしか動かない。Channel と会話の記録を持ち、その中で Agent が依頼を処理する。
-_Avoid_: environment、home、deployment

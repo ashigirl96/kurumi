@@ -19,7 +19,7 @@ if [ -f "$run/host.pid" ] && kill -0 "$(cat "$run/host.pid")" 2>/dev/null; then
   note "host pid $pid"
 fi
 
-db="$run/home/instances/dev/kurumi.db"
+db="$run/home/kurumi.db"
 [ -f "$db" ] && sqlite3 "$db" ".backup '$run/evidence/kurumi.db'" && note "copied DB to evidence/kurumi.db"
 
 if [ -f "$run/slack.pid" ] && kill -0 "$(cat "$run/slack.pid")" 2>/dev/null; then
@@ -27,9 +27,9 @@ if [ -f "$run/slack.pid" ] && kill -0 "$(cat "$run/slack.pid")" 2>/dev/null; the
 fi
 
 if [ -n "$home_id" ]; then
-  relay=$(docker ps -aq --filter "name=^kurumi-relay-$home_id-dev\$")
-  [ -n "$relay" ] && docker rm -f "$relay" >/dev/null && note "relay kurumi-relay-$home_id-dev"
-  for label in "kurumi.agent=$home_id.dev" "kurumi.relay=$home_id.dev"; do
+  relay=$(docker ps -aq --filter "name=^kurumi-relay-$home_id\$")
+  [ -n "$relay" ] && docker rm -f "$relay" >/dev/null && note "relay kurumi-relay-$home_id"
+  for label in "kurumi.agent=$home_id" "kurumi.relay=$home_id"; do
     ids=$(docker ps -aq --filter "label=$label")
     [ -n "$ids" ] && docker rm -f $ids >/dev/null && note "containers $label"
     nets=$(docker network ls -q --filter "label=$label")

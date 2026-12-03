@@ -52,7 +52,7 @@ export class SchemaMismatch extends Data.TaggedError('SchemaMismatch')<{
 }> {
   override get message() {
     return [
-      'the instance DB does not match this code',
+      'the DB does not match this code',
       ...this.problems.map(
         (p) =>
           `\n${p.table}${list('pending', p.pending)}${list('unknown to this code', p.unknown)}${list('changed since applied', p.changed)}`,

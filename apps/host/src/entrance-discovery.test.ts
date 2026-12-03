@@ -38,12 +38,11 @@ const setup = async () => {
     ['connection', 'add', 'app-a', '--from', 'slack-app', '--yes'],
     [tokens.app, tokens.bot],
   )
-  await h.run(['instance', 'create', 'dev'])
+  await h.run(['migrate'])
   for (const agent of ['kurumi', 'other'])
     await h.run([
       'agent',
       'set',
-      'dev',
       '--agent',
       agent,
       '--model',
@@ -55,8 +54,8 @@ const setup = async () => {
       '--slack-app',
       'app-a',
     ])
-  await h.run(['assignment', 'add', 'dev', 'claude', '--agent', 'kurumi', '--cli', '--allow'])
-  await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
+  await h.run(['assignment', 'add', 'claude', '--agent', 'kurumi', '--cli', '--allow'])
+  await h.run(['set', '--slack-user', 'U1'])
 }
 
 const connection = async (name: string, value: string) => {
@@ -78,7 +77,6 @@ const serveHost = (extra: object) => {
       'bun',
       serveFixture,
       JSON.stringify({ origin: h.origin, places: h.places, homePath: h.home }),
-      'dev',
       h.slack.apiBase,
       'reply',
       JSON.stringify(extra),
@@ -133,7 +131,7 @@ const script = (request?: unknown): Script => ({
 })
 
 const gatewayRows = () => {
-  const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+  const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
   try {
     return db.query<Record<string, unknown>, []>('select * from gateway_requests order by id').all()
   } finally {
@@ -175,8 +173,8 @@ const ready = async (steps: object[][], request?: unknown, assign = ['--allow'])
   await setup()
   await connection('inbox', secret)
   await connection('private', 'made-up-private-credential')
-  await h.run(['assignment', 'add', 'dev', 'inbox', '--agent', 'kurumi', ...assign])
-  await h.run(['assignment', 'add', 'dev', 'private', '--agent', 'other', '--allow'])
+  await h.run(['assignment', 'add', 'inbox', '--agent', 'kurumi', ...assign])
+  await h.run(['assignment', 'add', 'private', '--agent', 'other', '--allow'])
   const upstream = fakeUpstream()
   const host = serveHost({
     steps,
@@ -282,7 +280,6 @@ describe.skipIf(!lockSupported)('an Agent finds Actions and asks before it sends
         await h.run([
           'rule',
           'add',
-          'dev',
           'inbox',
           '--agent',
           'kurumi',

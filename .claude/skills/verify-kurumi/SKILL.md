@@ -8,7 +8,7 @@ description: Kurumi の Host Application を、利用者と同じ道筋で動か
 Kurumi は Slack の発言をエージェントに渡す常駐の Host である。利用者が触る面は 2 つある。
 
 - **Slack**（主）: DM、チャンネルでのメンション、ターンの間に出る作業中の表示（Working Indicator）の停止。やり直しと、Slack を通さない停止は管理の CLI（`kcli conversation stop|reset`、`kcli agent stop`）で行う。ここでは偽の Slack（`packages/slack-channel/src/testing.ts` の `fakeSlack`）を `KURUMI_SLACK_API_BASE` で Host に繋ぐ。Host から見た Slack の API の境目はここで切れているので、境目より内側（Socket Mode の受信、利用許可、ターン、送信、ゲートウェイ、コンテナ）はすべて本物が動く。
-- **CLI**（`bun apps/host/src/cli.ts`、本番では `kurumi`）: Connection・Assignment・Rule・Egress Policy・Instance・Agent・利用許可・Memory の控えの設定。
+- **CLI**（`bun apps/host/src/cli.ts`、本番では `kurumi`）: Connection・Assignment・Rule・Egress Policy・Slack の利用者・Agent・利用許可・Memory の控えの設定。
 
 機能ごとの手順は [`features/README.md`](features/README.md) にある。確かめる機能の file を読んでから動かす。
 
@@ -37,12 +37,12 @@ SLACK_REAL_APP_TOKEN=<xapp-> SLACK_REAL_BOT_TOKEN=<xoxb-> SLACK_REAL_USER=<利�
 
 - app は、ほかの Host が使っていないものにする。同じ app に 2 つの Host が繋ぐと、Socket Mode はイベントごとに片方にだけ届けるので、本番の Host と受信を取り合う。
 - `scripts/slack.ts` は偽の Slack だけを動かす。本物の Slack では、利用者の Slack から送り、bot をチャンネルに招き、`kcli access set` と `kcli style set` で許可と会話の型を決める。
-- 証拠は、Slack の画面に加えて `host.log`、DB、`$RUN/home/instances/dev/agents/kurumi/sessions/<session>/cfg/projects/` の会話記録（エージェントが受け取った入力）から取る。`slack.jsonl` は作られない。
+- 証拠は、Slack の画面に加えて `host.log`、DB、`$RUN/home/agents/kurumi/sessions/<session>/cfg/projects/` の会話記録（エージェントが受け取った入力）から取る。`slack.jsonl` は作られない。
 - `doctor.sh` は、偽の Slack の process と接続の数を飛ばす。
 
 - 最後の行が `RUN=<run-dir>` である。以降はこの値を `RUN` に入れて使う。最初に出る `RUN=... (creating)` の行は、途中で落ちたときに場所を知るためのもので、`grep RUN=` では両方が当たるので `tail -1` で取る。run-dir は `$TMPDIR/kurumi-verify/kv-<6 桁の 16 進>/`。
 - 準備ができた印は、出力の `ready: host pid ...` と、`$RUN/evidence/host.log` の `"event":"connected"`。初回はイメージの build で数分かかる。2 回目からは 20 秒ほど。
-- `up.sh` がすること: イメージの用意（`image prepare`）、偽の Slack と操作用の server の起動、空の Kurumi Home（`$RUN/home`、所有者はこの worktree）に Connection を登録（model の `verify-model` は本物、Slack の app の `verify-slack` は偽の値、`--github real` なら本物の `verify-github`）、Instance `dev` の作成、既定の Agent `kurumi` に `--model haiku`・git の名前・`--slack-app verify-slack` を設定、model と GitHub の Connection を `assignment add --cli --allow` で割り当て、Slack の利用者を `U1` にする、Host を前面の入口 `apps/host/src/main.ts --instance dev` で裏に起動。
+- `up.sh` がすること: イメージの用意（`image prepare`）、偽の Slack と操作用の server の起動、空の Kurumi Home（`$RUN/home`、所有者はこの worktree）に Connection を登録（model の `verify-model` は本物、Slack の app の `verify-slack` は偽の値、`--github real` なら本物の `verify-github`）、`migrate` で DB と既定の Agent の作成、既定の Agent `kurumi` に `--model haiku`・git の名前・`--slack-app verify-slack` を設定、model と GitHub の Connection を `assignment add --cli --allow` で割り当て、Slack の利用者を `U1` にする、Host を前面の入口 `apps/host/src/main.ts` で裏に起動。
 - 隔て方: `KURUMI_HOME=$RUN/home` と `KURUMI_USER_HOME=$RUN/user` を Host と CLI の両方に渡す。Slack の app のロック（`locks/`）も `$RUN/user` の下に移るので、本番の `~/.kurumi`、`~/.local/share/kurumi`、LaunchAgent には触らない。Docker の資源は名前と名札に Kurumi Home の id が入るので、本番と別の run を巻き込まない。run はいくつ並べてもよい。
 - 本番の Host（`launchctl list | grep dev.kurumi.host`）は動かさない、止めない、操作しない。
 
@@ -50,7 +50,7 @@ CLI を手で流すときは、同じ隔て方で流す。
 
 ```sh
 kcli() { KURUMI_HOME="$RUN/home" KURUMI_USER_HOME="$RUN/user" bun --no-env-file apps/host/src/cli.ts "$@"; }
-kcli instance show dev
+kcli show
 ```
 
 ## 診断（Doctor）
@@ -61,7 +61,7 @@ kcli instance show dev
 sh .claude/skills/verify-kurumi/scripts/doctor.sh "$RUN"
 ```
 
-1 行ずつ `ok` か `FAIL` を出し、どれかが落ちれば 1 で終わる。見るもの: 偽の Slack と Host の process、`connected` のログ、`startup check failed` が無いこと、Socket Mode の接続が 1 つ、`instance list` が `dev running`、この run の中継のコンテナ、`host.lock` が `worktree`（このコードの Host）であること。
+1 行ずつ `ok` か `FAIL` を出し、どれかが落ちれば 1 で終わる。見るもの: 偽の Slack と Host の process、`connected` のログ、`startup check failed` が無いこと、Socket Mode の接続が 1 つ、`show` が `host: running`、この run の中継のコンテナ、`host.lock` が `worktree`（このコードの Host）であること。
 
 Host が起動で止まったら、`$RUN/evidence/host.log` の `startup check failed: <確認の名前>: <理由>` と終了コードを、`apps/host/README.md` の「起動の順序」「終了コード」と突き合わせる。
 
@@ -91,10 +91,10 @@ bun $S "$RUN" status                           # 接続の数と、投稿・ack 
 - 送った時点で接続が無ければ `no open Socket Mode connection` で落ちる。そのときは doctor を流す。
 - 返事を確かめやすいよう、モデルには決まった 1 語を答えさせる。haiku で 1 ターンは 2〜10 秒ほど。
 
-状態は Instance の DB で見る。Host が動いている間も読める。
+状態は Kurumi Home の DB（`$RUN/home/kurumi.db`）で見る。Host が動いている間も読める。
 
 ```sh
-sqlite3 -header "$RUN/home/instances/dev/kurumi.db" \
+sqlite3 -header "$RUN/home/kurumi.db" \
   "select i.id,c.room,i.sender,i.from_user,i.body,i.outcome,i.turn_id from inbound_messages i join conversations c on c.id=i.conversation_id;
    select id,state,end_reason from turns;
    select c.room,c.agent,s.status from sessions s join conversations c on c.id=s.conversation_id;
@@ -109,14 +109,14 @@ sqlite3 -header "$RUN/home/instances/dev/kurumi.db" \
 | --- | --- | --- |
 | `host.log` | Host の JSON の行。`connected`、ゲートウェイの `deny`（407・400）と `revoke`、起動の失敗。判断した要求の記録は、ここではなく DB の `gateway_requests` にある | Host |
 | `slack.jsonl` | 送ったもの（`sent`）、押したボタン（`press`）と確定（`submit`）、Host の ack（`ack`）、投稿（`post`）、`ephemeral`、作業中の表示（`status`）、モーダル（`view`）、書き換え（`update`）を時刻つきで | `slack.ts serve` |
-| `kurumi.db` | 片付けの時点の Instance の DB の写し | `down.sh` |
+| `kurumi.db` | 片付けの時点の DB の写し | `down.sh` |
 | `image.txt` | 使ったイメージのタグと ID | `up.sh` |
 
 証明の決まり:
 
 - 利用者の道筋を通す。偽の Slack に発言を送り、Host が Slack の API に投稿したものを見る。`Runtime` を直接呼ぶ、DB に行を書く、といった近道は証明にならない。
 - 操作と結果の両方を残す。`slack.jsonl` の `sent` と `post` の組がそれにあたる。
-- 見えるものと一緒に副作用を確かめる。返事の文だけでなく、`inbound_messages` の `turn_id`・`outcome`、`turns` の `state`、`outbound_messages` の `delivered`、`gateway_requests` の `api.anthropic.com` への `status = 200` の行を見る（`sqlite3 "$RUN/home/instances/dev/kurumi.db" "select host,method,path,decision,rule,outcome,refusal,status from gateway_requests"`）。
+- 見えるものと一緒に副作用を確かめる。返事の文だけでなく、`inbound_messages` の `turn_id`・`outcome`、`turns` の `state`、`outbound_messages` の `delivered`、`gateway_requests` の `api.anthropic.com` への `status = 200` の行を見る（`sqlite3 "$RUN/home/kurumi.db" "select host,method,path,decision,rule,outcome,refusal,status from gateway_requests"`）。
 - 偽物は Slack だけである。モデル（本物の Claude Code のトークン）、Docker、ゲートウェイ、中継、Connection の保管は本物が動く。GitHub は `--github real` のときだけ本物で、既定では GitHub の Connection が無いので、GitHub への通信はゲートウェイが Egress Policy で断る（403、`gateway_requests` の `refusal = 'egress'`）。
 - 証拠に資格情報の値を書かない。`CLAUDE_REAL_TOKEN` と `GITHUB_REAL_PAT` の値は環境変数で `up.sh` に渡すだけにし、表示も記録もしない。`slack.jsonl` の `token` は偽の値（`xoxb-verify`）である。
 

@@ -227,7 +227,6 @@ const serveHost = (extra: object) => {
       'bun',
       serveFixture,
       JSON.stringify({ origin: h.origin, places: h.places, homePath: h.home }),
-      'dev',
       h.slack.apiBase,
       'reply',
       JSON.stringify(extra),
@@ -297,18 +296,18 @@ const prepare = async () => {
     ['connection', 'add', 'app-a', '--from', 'slack-app', '--yes'],
     [tokens.app, tokens.bot],
   )
-  await h.run(['instance', 'create', 'dev'])
+  await h.run(['migrate'])
   await h.run([
-    ...'agent set dev --agent kurumi --model opus'.split(' '),
+    ...'agent set --agent kurumi --model opus'.split(' '),
     ...'--git-name K --git-email k@example.com --slack-app app-a'.split(' '),
   ])
-  await h.run(['assignment', 'add', 'dev', 'claude', '--agent', 'kurumi', '--cli', '--allow'])
-  await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
+  await h.run(['assignment', 'add', 'claude', '--agent', 'kurumi', '--cli', '--allow'])
+  await h.run(['set', '--slack-user', 'U1'])
   writePackage(join(scratch, 'src'), { api: destination })
   await connectionOf('inbox')
   await add(join(scratch, 'src'))
   await routeAdd('inbox')
-  await h.run(['assignment', 'add', 'dev', 'inbox', '--allow'])
+  await h.run(['assignment', 'add', 'inbox', '--allow'])
 }
 
 describe.skipIf(!lockSupported)('an Agent calls an added Connector', () => {

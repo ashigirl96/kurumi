@@ -21,12 +21,16 @@ afterEach(() => {
 
 const fixture = join(import.meta.dir, 'fixtures/start-host.ts')
 
-const register = async (slackApp: string, identity: { teamId: string; botId: string }) => {
+const register = async (
+  slackApp: string,
+  identity: { teamId: string; botId: string },
+  run: typeof h.run = h.run,
+) => {
   h.slack.identity.teamId = identity.teamId
   h.slack.identity.botId = identity.botId
   expect(
     (
-      await h.run(
+      await run(
         ['connection', 'add', slackApp, '--from', 'slack-app', '--yes'],
         [tokens.app, tokens.bot],
       )
@@ -39,10 +43,10 @@ const addConnections = async (run: typeof h.run = h.run) => {
   await run(['connection', 'add', 'gh', '--from', 'github', '--yes'], [tokens.github])
 }
 
-const assignConnections = async (instance: string, agent: string, run: typeof h.run = h.run) => {
+const assignConnections = async (agent: string, run: typeof h.run = h.run) => {
   for (const name of ['claude', 'gh'])
     expect(
-      (await run(['assignment', 'add', instance, name, '--agent', agent, '--cli', '--allow'])).code,
+      (await run(['assignment', 'add', name, '--agent', agent, '--cli', '--allow'])).code,
     ).toBe(0)
 }
 
@@ -52,16 +56,16 @@ const setupBase = async () => {
   await register('app-b', { teamId: 'T1', botId: 'B2' })
 }
 
-const createInstance = async (name: string, app = 'app-a') => {
-  await h.run(['instance', 'create', name])
-  await configureInstance(name, app)
+const createHome = async (app = 'app-a') => {
+  if (h.origin.kind === 'release') await h.createDb()
+  else await h.run(['migrate'])
+  await configureHome(app)
 }
 
-const configureAgent = async (instance: string, agent: string, app?: string) => {
-  const result = await h.run([
+const configureAgent = async (agent: string, app?: string, run: typeof h.run = h.run) => {
+  const result = await run([
     'agent',
     'set',
-    instance,
     '--agent',
     agent,
     '--model',
@@ -72,25 +76,32 @@ const configureAgent = async (instance: string, agent: string, app?: string) => 
     'k@example.com',
     ...(app ? ['--slack-app', app] : []),
   ])
-  await assignConnections(instance, agent)
+  await assignConnections(agent, run)
   return result
 }
 
-const configureInstance = async (name: string, app: string) => {
-  await configureAgent(name, 'kurumi', app)
-  await h.run(['instance', 'set', name, '--slack-user', 'U1'])
+const configureHome = async (app: string, run: typeof h.run = h.run) => {
+  await configureAgent('kurumi', app, run)
+  await run(['set', '--slack-user', 'U1'])
+}
+
+const secondHome = async (app: string, botId: string) => {
+  const over = { origin: h.otherWorktree(), homeOverride: join(h.dir, 'home2') }
+  const run: typeof h.run = (argv, values) => h.run(argv, values, over)
+  await addConnections(run)
+  await register(app, { teamId: 'T1', botId }, run)
+  await run(['migrate'])
+  await configureHome(app, run)
+  return { origin: over.origin, places: h.places, homePath: over.homeOverride }
 }
 
 const hostConfig = () => ({ origin: h.origin, places: h.places, homePath: h.home })
 
-const start = (instance: string, options: { config?: object } = {}) => {
-  const child = Bun.spawn(
-    ['bun', fixture, JSON.stringify(options.config ?? hostConfig()), instance],
-    {
-      stdout: 'pipe',
-      stderr: 'pipe',
-    },
-  )
+const start = (options: { config?: object } = {}) => {
+  const child = Bun.spawn(['bun', fixture, JSON.stringify(options.config ?? hostConfig())], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
   children.push(child)
   return child
 }
@@ -103,31 +114,30 @@ const ready = async (child: (typeof children)[number]) => {
 const stderrOf = (child: (typeof children)[number]) => new Response(child.stderr).text()
 
 describe.skipIf(!lockSupported)('host startup', () => {
-  test('a missing instance, an instance with no Slack app and a Slack app with no Slack user exit with the config code', async () => {
+  test('a home with no DB, an agent with no Slack app and a Slack app with no Slack user exit with the config code', async () => {
     await setupBase()
-    expect(await start('nope').exited).toBe(exitCodes.config)
+    expect(await start().exited).toBe(exitCodes.config)
 
-    await h.run(['instance', 'create', 'bare'])
-    expect(await start('bare').exited).toBe(exitCodes.config)
+    await h.run(['migrate'])
+    expect(await start().exited).toBe(exitCodes.config)
 
-    await h.run(['instance', 'create', 'nouser'])
-    await configureAgent('nouser', 'kurumi', 'app-a')
-    expect(await start('nouser').exited).toBe(exitCodes.config)
+    await configureAgent('kurumi', 'app-a')
+    expect(await start().exited).toBe(exitCodes.config)
   })
 
-  test('an instance with two agents starts, even when one has no Slack app and no settings', async () => {
+  test('a home with two agents starts, even when one has no Slack app and no settings', async () => {
     await setupBase()
-    await createInstance('dev', 'app-a')
-    await configureAgent('dev', 'work', 'app-b')
-    await h.run(['agent', 'set', 'dev', '--agent', 'idle'])
-    await ready(start('dev'))
+    await createHome('app-a')
+    await configureAgent('work', 'app-b')
+    await h.run(['agent', 'set', '--agent', 'idle'])
+    await ready(start())
   })
 
   test('an agent with a Slack app but no git name exits with the config code and names the agent', async () => {
     await setupBase()
-    await createInstance('dev', 'app-a')
-    await h.run(['agent', 'set', 'dev', '--agent', 'work', '--slack-app', 'app-b'])
-    const child = start('dev')
+    await createHome('app-a')
+    await h.run(['agent', 'set', '--agent', 'work', '--slack-app', 'app-b'])
+    const child = start()
     expect(await child.exited).toBe(exitCodes.config)
     expect(await stderrOf(child)).toContain('agent work')
   })
@@ -136,7 +146,7 @@ describe.skipIf(!lockSupported)('host startup', () => {
     const stray = join(h.dir, 'stray')
     mkdirSync(stray)
     writeFileSync(join(stray, 'note.txt'), '{}')
-    await h.run(['instance', 'create', 'dev'])
+    await h.run(['migrate'])
     const config = (origin: object, homePath: string) => ({ origin, places: h.places, homePath })
     const cases = [
       config(h.origin, join(h.dir, 'missing')),
@@ -148,7 +158,7 @@ describe.skipIf(!lockSupported)('host startup', () => {
     ]
     mkdirSync(join(h.dir, 'empty-dir'))
     for (const c of cases) {
-      const child = start('dev', { config: c })
+      const child = start({ config: c })
       expect(await child.exited).toBe(exitCodes.config)
     }
     for (const path of ['missing', 'empty-dir', 'stray'])
@@ -159,208 +169,159 @@ describe.skipIf(!lockSupported)('host startup', () => {
   for (const kind of schemaBreaks)
     test(`a ${kind} migration exits with the config code until kurumi migrate fixes it`, async () => {
       await setupBase()
-      await createInstance('dev')
-      breakSchema(join(h.home, 'instances/dev/kurumi.db'), kind)
-      const child = start('dev')
+      await createHome()
+      breakSchema(join(h.home, 'kurumi.db'), kind)
+      const child = start()
       expect(await child.exited).toBe(exitCodes.config)
       expect(await stderrOf(child)).toContain('does not match this code')
       if (kind !== 'pending') return
       expect((await h.run(['migrate'])).code).toBe(0)
-      await configureInstance('dev', 'app-a')
-      await ready(start('dev'))
+      await configureHome('app-a')
+      await ready(start())
     })
 
   test('an agent without its config directory exits with the config code until kurumi migrate makes it', async () => {
     await setupBase()
-    await createInstance('dev')
-    rmSync(join(h.home, 'instances/dev/agents/kurumi/config'), { recursive: true })
-    const child = start('dev')
+    await createHome()
+    rmSync(join(h.home, 'agents/kurumi/config'), { recursive: true })
+    const child = start()
     expect(await child.exited).toBe(exitCodes.config)
     expect(await stderrOf(child)).toContain('kurumi migrate')
     expect((await h.run(['migrate'])).code).toBe(0)
-    await ready(start('dev'))
-  })
-
-  test('a name that breaks the rule exits with the config code', async () => {
-    expect(await start('../x').exited).toBe(exitCodes.config)
+    await ready(start())
   })
 
   test('an agent with no model Connection, or one that is off the CLI route, exits with the config code and names the agent', async () => {
     await setupBase()
-    await createInstance('dev')
-    expect((await h.run(['assignment', 'remove', 'dev', 'claude', '--cli'])).code).toBe(0)
-    const offRoute = start('dev')
+    await createHome()
+    expect((await h.run(['assignment', 'remove', 'claude', '--cli'])).code).toBe(0)
+    const offRoute = start()
     expect(await offRoute.exited).toBe(exitCodes.config)
     expect(await stderrOf(offRoute)).toContain('agent kurumi')
-    expect((await h.run(['assignment', 'remove', 'dev', 'claude'])).code).toBe(0)
-    const none = start('dev')
+    expect((await h.run(['assignment', 'remove', 'claude'])).code).toBe(0)
+    const none = start()
     expect(await none.exited).toBe(exitCodes.config)
     const message = await stderrOf(none)
     expect(message).toContain('agent kurumi')
     expect(message).toContain('--from anthropic')
-    expect((await h.run(['assignment', 'add', 'dev', 'claude', '--cli', '--allow'])).code).toBe(0)
-    await ready(start('dev'))
+    expect((await h.run(['assignment', 'add', 'claude', '--cli', '--allow'])).code).toBe(0)
+    await ready(start())
   })
 
   test('an assignment or a Slack app that is not in the store exits with the credential code', async () => {
     await setupBase()
-    await createInstance('dev')
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'))
+    await createHome()
+    const db = new Database(join(h.home, 'kurumi.db'))
     db.run("INSERT INTO assignments VALUES ('kurumi', 'gone', 'allow')")
     db.close()
-    const child = start('dev')
+    const child = start()
     expect(await child.exited).toBe(exitCodes.credential)
     expect(await stderrOf(child)).toContain('agent kurumi')
   })
 
   test('a host does not start while an update holds the lock, and writes its release when it runs', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const fd = tryLock(join(h.home, 'update.lock'))!
-    expect(await start('dev').exited).toBe(exitCodes.lock)
+    expect(await start().exited).toBe(exitCodes.lock)
     release(fd)
-    await ready(start('dev'))
-    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe('worktree')
+    await ready(start())
+    expect(readFileSync(join(h.home, 'host.lock'), 'utf8')).toBe('worktree')
   })
 
   test('a host refused for a running update has taken its host lock before it looked', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const fd = tryLock(join(h.home, 'update.lock'))!
-    expect(await start('dev').exited).toBe(exitCodes.lock)
+    expect(await start().exited).toBe(exitCodes.lock)
     release(fd)
-    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe('worktree')
+    expect(readFileSync(join(h.home, 'host.lock'), 'utf8')).toBe('worktree')
   })
 
   test('a development host runs the image of its own Dockerfile hash', async () => {
     await setupBase()
-    await createInstance('dev')
-    const child = start('dev')
+    await createHome()
+    const child = start()
     const { value } = await child.stdout.getReader().read()
     expect(new TextDecoder().decode(value).trim()).toBe(`ready ${agentImageTag()}`)
   })
 
-  test('a second host on the same instance exits with the lock code and the first keeps running', async () => {
+  test('a second host on the same Kurumi Home exits with the lock code and the first keeps running', async () => {
     await setupBase()
-    await createInstance('dev')
-    const first = start('dev')
+    await createHome()
+    const first = start()
     await ready(first)
-    expect(await start('dev').exited).toBe(exitCodes.lock)
+    expect(await start().exited).toBe(exitCodes.lock)
     expect(first.killed).toBe(false)
     await Bun.sleep(500)
-    expect(await start('dev').exited).toBe(exitCodes.lock)
+    expect(await start().exited).toBe(exitCodes.lock)
   })
 
-  test('instances with different Slack apps run side by side', async () => {
+  test('Kurumi Homes with different Slack apps run side by side', async () => {
     await setupBase()
-    await createInstance('prod', 'app-a')
-    await createInstance('dev', 'app-b')
-    await ready(start('prod'))
-    await ready(start('dev'))
-  })
-
-  test('a second instance on the same Slack app exits with the Slack app code and the first keeps running', async () => {
-    await setupBase()
-    await createInstance('prod')
-    await createInstance('dev')
-    const first = start('prod')
-    await ready(first)
-    const second = start('dev')
-    expect(await second.exited).toBe(exitCodes.slackApp)
-    expect(await stderrOf(second)).toContain('app-a')
-    expect(first.killed).toBe(false)
+    await createHome('app-a')
+    const second = await secondHome('app-b', 'B2')
+    await ready(start())
+    await ready(start({ config: second }))
   })
 
   test('two Kurumi Homes of one user cannot run the same Slack app at once', async () => {
     await setupBase()
-    await createInstance('prod')
-    const other = { origin: h.otherWorktree(), homeOverride: join(h.dir, 'home2') }
-    const run = (argv: readonly string[], values: readonly string[] = []) =>
-      h.run(argv, values, other)
-    await addConnections(run)
-    h.slack.identity.botId = 'B1'
-    await run(
-      ['connection', 'add', 'app-a', '--from', 'slack-app', '--yes'],
-      [tokens.app, tokens.bot],
-    )
-    await run(['instance', 'create', 'dev'])
-    await run([
-      'agent',
-      'set',
-      'dev',
-      '--git-name',
-      'K',
-      '--git-email',
-      'k@example.com',
-      '--slack-app',
-      'app-a',
-    ])
-    await assignConnections('dev', 'kurumi', run)
-    await run(['instance', 'set', 'dev', '--slack-user', 'U1'])
-    const first = start('prod')
+    await createHome()
+    const second = await secondHome('app-a', 'B1')
+    const first = start()
     await ready(first)
-    const second = start('dev', {
-      config: { origin: other.origin, places: h.places, homePath: other.homeOverride },
-    })
-    expect(await second.exited).toBe(exitCodes.slackApp)
-    expect(await stderrOf(second)).toContain('app-a')
+    const refused = start({ config: second })
+    expect(await refused.exited).toBe(exitCodes.slackApp)
+    expect(await stderrOf(refused)).toContain('app-a')
     expect(first.killed).toBe(false)
   })
 
-  test('an instance can be started again right after kill -9', async () => {
+  test('a host can be started again right after kill -9', async () => {
     await setupBase()
-    await createInstance('prod')
-    const first = start('prod')
+    await createHome()
+    const first = start()
     await ready(first)
     first.kill('SIGKILL')
     await first.exited
-    await ready(start('prod'))
+    await ready(start())
   })
 
-  test('the Slack app can be taken by another instance right after kill -9', async () => {
+  test('the Slack app can be taken by another Kurumi Home right after kill -9', async () => {
     await setupBase()
-    await createInstance('prod')
-    await createInstance('dev')
-    const first = start('prod')
+    await createHome()
+    const second = await secondHome('app-a', 'B1')
+    const first = start()
     await ready(first)
     first.kill('SIGKILL')
     await first.exited
-    await ready(start('dev'))
+    await ready(start({ config: second }))
   })
 
-  test('another process can read and write the instance DB while the host holds it', async () => {
+  test('another process can read and write the DB while the host holds it', async () => {
     await setupBase()
-    await createInstance('dev')
-    await ready(start('dev'))
-    const reader = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    await createHome()
+    await ready(start())
+    const reader = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(
       reader.query("select count(*) as n from sqlite_master where name = 'sessions'").get(),
     ).toEqual({ n: 1 })
     reader.close()
-    expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'])).code).toBe(0)
-    expect((await h.run(['instance', 'show', 'dev'])).out).toContain('model: sonnet')
-    expect((await h.run(['instance', 'list'])).out).toBe('dev\trunning')
+    expect((await h.run(['agent', 'set', '--model', 'sonnet'])).code).toBe(0)
+    expect((await h.run(['show'])).out).toContain('model: sonnet')
+    expect((await h.run(['show'])).out).toStartWith('host: running')
   })
 })
 
 const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
 
 const serveHost = (
-  instance: string,
   script: 'reply' | 'parked' = 'reply',
   extra: { steps?: unknown[][]; upstreams?: Record<string, string> } = {},
   config: object = hostConfig(),
 ) => {
   const child = Bun.spawn(
-    [
-      'bun',
-      serveFixture,
-      JSON.stringify(config),
-      instance,
-      h.slack.apiBase,
-      script,
-      JSON.stringify(extra),
-    ],
+    ['bun', serveFixture, JSON.stringify(config), h.slack.apiBase, script, JSON.stringify(extra)],
     { stdout: 'pipe', stderr: 'pipe' },
   )
   children.push(child)
@@ -422,12 +383,12 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
         [`xapp-${agent}`, `xoxb-${agent}`],
       )
     }
-    await h.run(['instance', 'create', 'dev'])
-    await configureAgent('dev', 'kurumi', 'app-personal')
-    await configureAgent('dev', 'work', 'app-work')
-    await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
+    await h.run(['migrate'])
+    await configureAgent('kurumi', 'app-personal')
+    await configureAgent('work', 'app-work')
+    await h.run(['set', '--slack-user', 'U1'])
 
-    const host = serveHost('dev')
+    const host = serveHost()
     await until('both apps connected', () => h.slack.openConnections() === 2)
     h.slack.send(dm('e1', 'D-PERSONAL', '1.1'), 'xapp-personal')
     h.slack.send(dm('e2', 'D-WORK', '1.1'), 'xapp-work')
@@ -437,7 +398,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       'xoxb-personal D-PERSONAL 返事',
       'xoxb-work D-WORK 返事',
     ])
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(
       db
         .query(
@@ -462,8 +423,8 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('access set takes effect from the next message without a restart, and an unallowed mention is answered to the user only', async () => {
     await setupBase()
-    await createInstance('dev')
-    const host = serveHost('dev')
+    await createHome()
+    const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(mention('1.1', 'U1'))
@@ -481,13 +442,12 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       user: 'U1',
     })
     expect(h.slack.ephemerals[0]?.text).toContain(
-      'kurumi access set dev --agent kurumi --conversation C1 --access user',
+      'kurumi access set --agent kurumi --conversation C1 --access user',
     )
 
     const set = await h.run([
       'access',
       'set',
-      'dev',
       '--agent',
       'kurumi',
       '--conversation',
@@ -496,7 +456,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       'everyone',
     ])
     expect(set.code).toBe(0)
-    expect((await h.run(['access', 'list', 'dev'])).out).toBe('kurumi\tC1\teveryone')
+    expect((await h.run(['access', 'list'])).out).toBe('kurumi\tC1\teveryone')
 
     h.slack.send(mention('1.3', 'UOTHER'))
     await until('replied', () => h.slack.posts.length === 1)
@@ -507,11 +467,11 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('a mention in a channel is answered in the thread under that message, the thread continues it, and the posted ts are recorded', async () => {
     await setupBase()
-    await createInstance('dev')
-    expect(
-      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
-    ).toBe(0)
-    const host = serveHost('dev')
+    await createHome()
+    expect((await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])).code).toBe(
+      0,
+    )
+    const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(mention('1700.1', 'U1'))
@@ -523,7 +483,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       ['C1', '1700.1', '返事'],
       ['C1', '1700.1', '返事'],
     ])
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(
       db
         .query('select thread_root, parent_id is null as parent from conversations order by id')
@@ -550,11 +510,11 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('style set takes effect from the next message without a restart: a message without a mention starts a turn in a timeline channel, and a message from someone not allowed is only kept', async () => {
     await setupBase()
-    await createInstance('dev')
-    expect(
-      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
-    ).toBe(0)
-    const host = serveHost('dev')
+    await createHome()
+    expect((await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])).code).toBe(
+      0,
+    )
+    const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(inChannel('1.1', 'U1', '雑談'))
@@ -562,7 +522,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     await Bun.sleep(100)
     expect(h.slack.posts).toEqual([])
 
-    const set = await h.run(['style', 'set', 'dev', '--conversation', 'C1', '--style', 'timeline'])
+    const set = await h.run(['style', 'set', '--conversation', 'C1', '--style', 'timeline'])
     expect(set.code).toBe(0)
     h.slack.send(inChannel('1.2', 'U1', '雑談'))
     await until('replied in the main stream', () => h.slack.posts.length === 1)
@@ -573,7 +533,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     await until('acked', () => h.slack.acks.length === 3)
     await Bun.sleep(100)
     expect(h.slack.posts).toHaveLength(1)
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(
       db
         .query(
@@ -591,10 +551,10 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('a mention inside a thread reads the earlier thread messages once, keeps them in the history, and from then on messages without a mention are answered', async () => {
     await setupBase()
-    await createInstance('dev')
-    expect(
-      (await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])).code,
-    ).toBe(0)
+    await createHome()
+    expect((await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])).code).toBe(
+      0,
+    )
     h.slack.users.set('UOTHER', 'Alice')
     h.slack.threads.set('C1:1.0', [
       { ts: '1.0', user: 'UOTHER', text: '根の発言' },
@@ -602,7 +562,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
       { ts: '1.2', user: 'U1', text: `<@${h.slack.identity.botUserId}> 手伝って` },
       { ts: '1.3', user: 'U1', text: '加わった後の発言' },
     ])
-    const host = serveHost('dev')
+    const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(inChannel('1.1', 'U1', '加わる前の発言', '1.0'))
@@ -622,7 +582,7 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     expect(h.slack.lookups.filter((l) => l.startsWith('conversations.replies'))).toEqual([
       'conversations.replies C1 1.0',
     ])
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     // 返事が届いてから、ターンを閉じて受信に結果を書くまでに間がある。
     await until(
       'turn closed',
@@ -651,15 +611,15 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
 
   test('access lowered with the CLI while a turn runs stops that turn and tells the conversation', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const access = (level: string) =>
-      h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', level])
+      h.run(['access', 'set', '--conversation', 'C1', '--access', level])
     expect((await access('everyone')).code).toBe(0)
-    const host = serveHost('dev', 'parked')
+    const host = serveHost('parked')
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(mention('1.1', 'UOTHER'))
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     const turnStates = () => db.query('select state from turns').all()
     await until('turn running', () => turnStates().length === 1)
 
@@ -680,10 +640,10 @@ const turnStates = (db: Database) => db.query('select state from turns').all()
 describe.skipIf(!lockSupported)('host Working Indicator', () => {
   test('shows processing while a turn runs, clears it when the turn ends, and a stop from the user interrupts the turn', async () => {
     await setupBase()
-    await createInstance('dev')
-    const host = serveHost('dev', 'parked')
+    await createHome()
+    const host = serveHost('parked')
     await until('connected', () => h.slack.openConnections() === 1)
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
 
     h.slack.send(dm('e1', 'D1', '1.1'))
     await until('processing', () => h.slack.statuses.length === 1)
@@ -706,10 +666,10 @@ describe.skipIf(!lockSupported)('host Working Indicator', () => {
 
   test('a stop from someone the conversation does not allow is dropped, and the turn keeps its indicator', async () => {
     await setupBase()
-    await createInstance('dev')
-    const host = serveHost('dev', 'parked')
+    await createHome()
+    const host = serveHost('parked')
     await until('connected', () => h.slack.openConnections() === 1)
-    const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
 
     h.slack.send(dm('e1', 'D1', '1.1'))
     await until('processing', () => h.slack.statuses.length === 1)
@@ -725,15 +685,15 @@ describe.skipIf(!lockSupported)('host Working Indicator', () => {
 
   test('an indicator left by a host that was killed is cleared when the next host starts', async () => {
     await setupBase()
-    await createInstance('dev')
-    const first = serveHost('dev', 'parked')
+    await createHome()
+    const first = serveHost('parked')
     await until('connected', () => h.slack.openConnections() === 1)
     h.slack.send(dm('e1', 'D1', '1.1'))
     await until('processing', () => h.slack.statuses.length === 1)
     first.kill(9)
     await first.exited
 
-    serveHost('dev', 'parked')
+    serveHost('parked')
     await until('cleared by the next host', () =>
       h.slack.statuses.some((s) => s.status === 'active' && s.thread_ts === '1.1'),
     )
@@ -755,44 +715,44 @@ describe.skipIf(!lockSupported)('host release', () => {
 
   test('a release host runs the recorded image ID, and without a record exits with the image code', async () => {
     await setupBase()
-    await createInstance('prod')
-    const child = start('prod')
+    await createHome()
+    const child = start()
     expect(await child.exited).toBe(exitCodes.image)
     expect(await stderrOf(child)).toContain('kurumi update')
 
     recordImage('sha256:0123abcd')
-    const running = start('prod')
+    const running = start()
     const { value } = await running.stdout.getReader().read()
     expect(new TextDecoder().decode(value).trim()).toBe('ready sha256:0123abcd')
   })
 
   test('write commands of another release are refused while the host runs, and pass once it is killed', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     recordImage('sha256:0123abcd')
-    const host = start('dev')
+    const host = start()
     await ready(host)
     const commit = 'a'.repeat(40)
-    expect(readFileSync(join(h.home, 'instances/dev/host.lock'), 'utf8')).toBe(commit)
+    expect(readFileSync(join(h.home, 'host.lock'), 'utf8')).toBe(commit)
 
     const elsewhere = {
       origin: { kind: 'release', root: h.origin.root, commit: 'b'.repeat(40) },
     } as const
-    const refused = await h.run(['agent', 'set', 'dev', '--model', 'opus'], [], elsewhere)
+    const refused = await h.run(['agent', 'set', '--model', 'opus'], [], elsewhere)
     expect(refused.code).toBe(1)
     expect(refused.err).toContain(commit)
     expect(refused.err).toContain('b'.repeat(40))
-    expect((await h.run(['instance', 'list'], [], elsewhere)).code).toBe(0)
-    expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
+    expect((await h.run(['show'], [], elsewhere)).code).toBe(0)
+    expect((await h.run(['agent', 'set', '--model', 'opus'])).code).toBe(0)
 
     host.kill('SIGKILL')
     await host.exited
-    expect((await h.run(['agent', 'set', 'dev', '--model', 'sonnet'], [], elsewhere)).code).toBe(0)
+    expect((await h.run(['agent', 'set', '--model', 'sonnet'], [], elsewhere)).code).toBe(0)
   })
 })
 
 const gatewayRows = () => {
-  const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+  const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
   try {
     return db.query<Record<string, unknown>, []>('select * from gateway_requests order by id').all()
   } finally {
@@ -807,9 +767,9 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('a Connection assigned while the host runs puts its value on the Agent request from the next one, and an unassigned Agent gets nothing', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: [
         [
           {
@@ -836,7 +796,7 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
         )
       ).code,
     ).toBe(0)
-    expect((await h.run(['assignment', 'add', 'dev', 'inbox', '--cli', '--allow'])).code).toBe(0)
+    expect((await h.run(['assignment', 'add', 'inbox', '--cli', '--allow'])).code).toBe(0)
     h.slack.send(dm('e2', 'D1', '2.1'))
     await until('the second reply', () => h.slack.posts.length === 2)
     expect(upstream.requests).toHaveLength(1)
@@ -847,7 +807,7 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
     })
     expect(h.slack.posts[1]?.text).toStartWith('200 ')
 
-    expect((await h.run(['assignment', 'remove', 'dev', 'inbox'])).code).toBe(0)
+    expect((await h.run(['assignment', 'remove', 'inbox'])).code).toBe(0)
     h.slack.send(dm('e3', 'D1', '3.1'))
     await until('the third reply', () => h.slack.posts.length === 3)
     expect(upstream.requests).toHaveLength(1)
@@ -882,9 +842,9 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('the model API and GitHub go the way of a Connection, a replaced value is on the next request without a restart, and no real value leaves the host', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: [
         [
           {
@@ -948,7 +908,7 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('a Rule added or removed while the host runs takes effect from the next request, and an Assignment without --allow asks, which the CLI route refuses with a reason', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
     expect(
       (
@@ -958,9 +918,9 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
         )
       ).code,
     ).toBe(0)
-    expect((await h.run(['assignment', 'add', 'dev', 'inbox', '--cli'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('ask')
-    const host = serveHost('dev', 'reply', {
+    expect((await h.run(['assignment', 'add', 'inbox', '--cli'])).code).toBe(0)
+    expect((await h.run(['assignment', 'list'])).out).toContain('ask')
+    const host = serveHost('reply', {
       steps: [[refusedHttp('/repos/o/r/issues/1')]],
       upstreams: { [`${destination}:443`]: upstream.origin },
     })
@@ -977,7 +937,6 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
     const added = await h.run([
       'rule',
       'add',
-      'dev',
       'inbox',
       '--decision',
       'allow',
@@ -988,20 +947,19 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
     ])
     expect(added.code).toBe(0)
     const id = /added rule (\d+)/.exec(added.out)?.[1] ?? ''
-    expect((await h.run(['rule', 'list', 'dev', '--connection', 'inbox'])).out).toContain(
+    expect((await h.run(['rule', 'list', '--connection', 'inbox'])).out).toContain(
       `${id}\tkurumi\tinbox\tallow\tGET\t*\t/repos/*/*/issues/**\tcli`,
     )
     expect(await turn(2)).toStartWith('200 ')
     expect(upstream.requests.map((q) => q.path)).toEqual(['/repos/o/r/issues/1'])
 
-    expect((await h.run(['rule', 'remove', 'dev', id])).code).toBe(0)
+    expect((await h.run(['rule', 'remove', id])).code).toBe(0)
     expect(await turn(3)).toContain('approval-required')
     expect(
       (
         await h.run([
           'rule',
           'add',
-          'dev',
           'inbox',
           '--decision',
           'deny',
@@ -1031,15 +989,15 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('--allow assigns with allow as the Default Decision, so a request no Rule matches goes through', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
     await h.run(
       ['connection', 'add', 'inbox', '--destination', destination, '--header', 'authorization'],
       [secret],
     )
-    expect((await h.run(['assignment', 'add', 'dev', 'inbox', '--cli', '--allow'])).code).toBe(0)
-    expect((await h.run(['assignment', 'list', 'dev'])).out).toContain('allow')
-    const host = serveHost('dev', 'reply', {
+    expect((await h.run(['assignment', 'add', 'inbox', '--cli', '--allow'])).code).toBe(0)
+    expect((await h.run(['assignment', 'list'])).out).toContain('allow')
+    const host = serveHost('reply', {
       steps: [[refusedHttp('/anything')]],
       upstreams: { [`${destination}:443`]: upstream.origin },
     })
@@ -1053,38 +1011,27 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('a second Connection with the same destination cannot be assigned to the CLI route of one Agent, and a Rule needs an assigned Connection and a valid pattern', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     for (const name of ['first', 'second'])
       await h.run(['connection', 'add', name, '--destination', destination], [])
-    expect((await h.run(['assignment', 'add', 'dev', 'first', '--cli'])).code).toBe(0)
-    const taken = await h.run(['assignment', 'add', 'dev', 'second', '--cli'])
+    expect((await h.run(['assignment', 'add', 'first', '--cli'])).code).toBe(0)
+    const taken = await h.run(['assignment', 'add', 'second', '--cli'])
     expect(taken.code).not.toBe(0)
     expect(taken.err).toContain('first')
-    expect((await h.run(['assignment', 'list', 'dev'])).out).not.toContain('second')
-    expect((await h.run(['instance', 'show', 'dev'])).out).toContain(
+    expect((await h.run(['assignment', 'list'])).out).not.toContain('second')
+    expect((await h.run(['show'])).out).toContain(
       `assignment: first default: ask cli: ${destination}:443 rules: 0`,
     )
 
     const rule = (connection: string, path: string) =>
-      h.run([
-        'rule',
-        'add',
-        'dev',
-        connection,
-        '--decision',
-        'allow',
-        '--method',
-        'GET',
-        '--path',
-        path,
-      ])
+      h.run(['rule', 'add', connection, '--decision', 'allow', '--method', 'GET', '--path', path])
     const unassigned = await rule('second', '/x')
     expect(unassigned.code).not.toBe(0)
     expect(unassigned.err).toContain('not assigned')
     for (const path of ['x', '/a/**/b', '/a/b*', '/a/%41'])
       expect((await rule('first', path)).code).not.toBe(0)
-    expect((await h.run(['rule', 'list', 'dev'])).out).toBe('')
-    expect((await h.run(['rule', 'remove', 'dev', '99'])).code).not.toBe(0)
+    expect((await h.run(['rule', 'list'])).out).toBe('')
+    expect((await h.run(['rule', 'remove', '99'])).code).not.toBe(0)
   })
 
   const stepsTo = (path: string) => [
@@ -1100,9 +1047,9 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
 
   test('replace, stop and resume take effect from the next request, without restarting the host', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const upstream = fakeUpstream()
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: stepsTo('/v1/x'),
       upstreams: { [`${destination}:443`]: upstream.origin },
     })
@@ -1111,7 +1058,7 @@ describe.skipIf(!lockSupported)('host with a Connection', () => {
       ['connection', 'add', 'inbox', '--destination', destination, '--header', 'authorization'],
       [secret],
     )
-    await h.run(['assignment', 'add', 'dev', 'inbox', '--cli', '--allow'])
+    await h.run(['assignment', 'add', 'inbox', '--cli', '--allow'])
 
     let n = 0
     const turn = async () => {
@@ -1159,7 +1106,7 @@ const keyFile = () => {
 }
 const setup = async () => {
   await setupBase()
-  await createInstance('dev')
+  await createHome()
   await h.run(
     [
       'connection',
@@ -1174,7 +1121,7 @@ const setup = async () => {
   )
 }
 const refusal = async (config?: object) => {
-  const child = serveHost('dev', 'reply', {}, config)
+  const child = serveHost('reply', {}, config)
   const code = await child.exited
   return { code, err: await stderrOf(child) }
 }
@@ -1194,7 +1141,7 @@ describe.skipIf(!lockSupported)('host and the key of the connection store', () =
       expect(existsSync(file) ? readFileSync(file, 'utf8') : undefined).toBe(before)
     }
     writeFileSync(file, original)
-    serveHost('dev')
+    serveHost()
     await until('the right key starts it', () => h.slack.openConnections() === 1)
   })
 
@@ -1231,10 +1178,10 @@ const turns = () => {
 describe.skipIf(!lockSupported)('host with an Egress Policy', () => {
   test('a restricted Agent reaches only its CLI route and added hosts, and a change takes effect from the next request', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const blocked = 'http://blocked.example.test/x'
     const upstream = fakeUpstream()
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: [
         [{ kind: 'http', url: blocked, say: true }],
         [{ kind: 'http', url: blocked, say: true }],
@@ -1249,18 +1196,18 @@ describe.skipIf(!lockSupported)('host with an Egress Policy', () => {
     const run = (...args: string[]) => h.run(args).then((r) => expect(r.code).toBe(0))
 
     const replies = [await next()]
-    await run('egress', 'allow', 'dev', '--host', 'blocked.example.test')
+    await run('egress', 'allow', '--host', 'blocked.example.test')
     replies.push(await next())
-    await run('egress', 'disallow', 'dev', '--host', 'blocked.example.test')
+    await run('egress', 'disallow', '--host', 'blocked.example.test')
     replies.push(await next())
-    await run('egress', 'set', 'dev', '--policy', 'open')
+    await run('egress', 'set', '--policy', 'open')
     replies.push(await next())
     expect(kinds(replies)).toEqual(['egress', 'address', 'egress', 'address'])
 
-    await run('egress', 'set', 'dev', '--policy', 'restricted')
+    await run('egress', 'set', '--policy', 'restricted')
     const add = ['connection', 'add', 'api', '--destination', 'api.example.test']
     expect((await h.run([...add, '--header', 'x-key'], ['made-up-value'])).code).toBe(0)
-    await run('assignment', 'add', 'dev', 'api', '--cli', '--allow')
+    await run('assignment', 'add', 'api', '--cli', '--allow')
     replies.push(await next())
     expect(replies[4]).toStartWith('200 ')
     expect(upstream.requests).toHaveLength(1)
@@ -1270,13 +1217,13 @@ describe.skipIf(!lockSupported)('host with an Egress Policy', () => {
 
   test('an open Agent still cannot reach the host, a LAN or an internal address', async () => {
     await setupBase()
-    await createInstance('dev')
+    await createHome()
     const targets = ['127.0.0.1:9', '169.254.169.254', '[::1]:9']
-    const host = serveHost('dev', 'reply', {
+    const host = serveHost('reply', {
       steps: targets.map((t) => [{ kind: 'http', url: `http://${t}/x`, say: true }]),
     })
     await until('connected', () => h.slack.openConnections() === 1)
-    expect((await h.run(['egress', 'set', 'dev', '--policy', 'open'])).code).toBe(0)
+    expect((await h.run(['egress', 'set', '--policy', 'open'])).code).toBe(0)
     const next = turns()
     const replies: (string | undefined)[] = []
     for (const _ of targets) replies.push(await next())

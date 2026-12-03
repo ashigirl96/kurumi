@@ -173,11 +173,11 @@ describe('wrapper and current', () => {
       (
         await new Response(Bun.spawn([weird.wrapper, ...args], { stdout: 'pipe' }).stdout).text()
       ).trim()
-    expect(await run('instance', 'list')).toBe(
-      `${weird.userHome}|--no-env-file ${weird.current}/apps/host/src/cli.ts instance list`,
+    expect(await run('connection', 'list')).toBe(
+      `${weird.userHome}|--no-env-file ${weird.current}/apps/host/src/cli.ts connection list`,
     )
-    expect(await run('__complete', 'instance', 'show', '')).toBe(
-      `${weird.userHome}|--no-env-file ${weird.current}/apps/host/src/complete.ts instance show`,
+    expect(await run('__complete', 'connection', 'remove', '')).toBe(
+      `${weird.userHome}|--no-env-file ${weird.current}/apps/host/src/complete.ts connection remove`,
     )
   })
 

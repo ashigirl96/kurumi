@@ -3,7 +3,7 @@ import { BadPattern, NotAssigned, addRule, listRules, removeRule } from '@kurumi
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { connectionNames } from './connection-store.ts'
-import { defaultAgent, readInstance, withInstanceDb } from './instances.ts'
+import { defaultAgent, readSettings, withDb } from './home-db.ts'
 import { UserError } from './user-error.ts'
 
 const decisionChoices = ['allow', 'ask', 'deny'] as const
@@ -11,10 +11,7 @@ const decisionChoices = ['allow', 'ask', 'deny'] as const
 export const ruleCommands = {
   'rule add': {
     words: ['rule', 'add'],
-    args: [
-      { name: 'instance', value: { kind: 'instance' } },
-      { name: 'connection', value: { kind: 'connection' } },
-    ],
+    args: [{ name: 'connection', value: { kind: 'connection' } }],
     options: [
       { name: 'agent', value: { kind: 'text' } },
       { name: 'decision', value: { kind: 'choice', values: decisionChoices }, required: true },
@@ -29,7 +26,7 @@ export const ruleCommands = {
   },
   'rule list': {
     words: ['rule', 'list'],
-    args: [{ name: 'instance', value: { kind: 'instance' } }],
+    args: [],
     options: [
       { name: 'agent', value: { kind: 'text' } },
       { name: 'connection', value: { kind: 'connection' } },
@@ -38,10 +35,7 @@ export const ruleCommands = {
   },
   'rule remove': {
     words: ['rule', 'remove'],
-    args: [
-      { name: 'instance', value: { kind: 'instance' } },
-      { name: 'id', value: { kind: 'text' } },
-    ],
+    args: [{ name: 'id', value: { kind: 'text' } }],
     options: [],
     access: 'write',
   },
@@ -54,8 +48,8 @@ const idOf = (home: string, name: string) => {
 }
 
 export const ruleHandlers = {
-  'rule add': async ({ args: [instance = '', name = ''], options, ctx: { deps, home } }) => {
-    await readInstance(home.path, instance)
+  'rule add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+    await readSettings(home.path)
     const agent = options.agent ?? defaultAgent
     const decision = decisionChoices.find((d) => d === options.decision)
     if (!decision) throw new UserError('--decision must be allow, ask or deny')
@@ -64,9 +58,8 @@ export const ruleHandlers = {
     const path = options.path ?? (mcp ? '/**' : undefined)
     if (method === undefined || path === undefined)
       throw new UserError('--method and --path are required unless --rpc or --tool is given')
-    const rule = await withInstanceDb(
+    const rule = await withDb(
       home.path,
-      instance,
       addRule({
         agent,
         connectionId: idOf(home.path, name),
@@ -79,21 +72,19 @@ export const ruleHandlers = {
         source: 'cli',
       }),
     ).catch((e: unknown) => {
-      if (e instanceof NotAssigned)
-        throw new UserError(`${name} is not assigned to agent ${agent} of ${instance}`)
+      if (e instanceof NotAssigned) throw new UserError(`${name} is not assigned to agent ${agent}`)
       if (e instanceof BadPattern) throw new UserError(e.reason)
       throw e
     })
     deps.out(`added rule ${rule.id}`)
   },
-  'rule list': async ({ args: [instance = ''], options, ctx: { deps, home } }) => {
-    await readInstance(home.path, instance)
+  'rule list': async ({ options, ctx: { deps, home } }) => {
+    await readSettings(home.path)
     const names = connectionNames(home.path)
     const connectionId =
       options.connection === undefined ? undefined : idOf(home.path, options.connection)
-    const rows = await withInstanceDb(
+    const rows = await withDb(
       home.path,
-      instance,
       listRules({
         ...(options.agent !== undefined && { agent: options.agent }),
         ...(connectionId !== undefined && { connectionId }),
@@ -115,11 +106,10 @@ export const ruleHandlers = {
         ].join('\t'),
       )
   },
-  'rule remove': async ({ args: [instance = '', id = ''], ctx: { deps, home } }) => {
-    await readInstance(home.path, instance)
+  'rule remove': async ({ args: [id = ''], ctx: { deps, home } }) => {
+    await readSettings(home.path)
     if (!/^[1-9][0-9]*$/.test(id)) throw new UserError(`${id} is not a rule id`)
-    if (!(await withInstanceDb(home.path, instance, removeRule(Number(id)))))
-      throw new UserError(`no rule ${id} in ${instance}`)
+    if (!(await withDb(home.path, removeRule(Number(id))))) throw new UserError(`no rule ${id}`)
     deps.out(`removed rule ${id}`)
   },
 } satisfies Record<string, Handler>

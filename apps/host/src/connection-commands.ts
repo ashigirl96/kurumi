@@ -26,12 +26,12 @@ import {
 import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { assertKeyOutsideHome, discardCredentials, withStore } from './connection-store.ts'
+import { withDb } from './home-db.ts'
 import type { KurumiHome } from './home.ts'
 import { tryHostLock } from './host-lock.ts'
-import { withInstanceDb } from './instances.ts'
 import { lockSupported, release } from './lock.ts'
 import { hostRule, nameRule } from './names.ts'
-import { instanceDbPath, instanceNames, connectionsDbPath } from './paths.ts'
+import { connectionsDbPath, dbPath } from './paths.ts'
 import { UserError } from './user-error.ts'
 
 export const connectionCommands = {
@@ -312,18 +312,13 @@ export const connectionHandlers = {
         yield* exclusive(async () => {
           const connection = await find()
           if (!connection) throw noSuchConnection(name)
-          const uses: string[] = []
-          for (const instance of instanceNames(home.path)) {
-            if (!existsSync(instanceDbPath(home.path, instance))) continue
-            const found = await withInstanceDb(home.path, instance, usesOf(connection.id)).catch(
-              (e: unknown) => {
+          const uses = !existsSync(dbPath(home.path))
+            ? []
+            : await withDb(home.path, usesOf(connection.id)).catch((e: unknown) => {
                 throw new UserError(
-                  `cannot read instance ${instance}, so ${name} was not removed: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`,
+                  `cannot read the DB, so ${name} was not removed: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`,
                 )
-              },
-            )
-            uses.push(...found.map((u) => `${u} of ${instance}`))
-          }
+              })
           if (uses.length > 0)
             throw new UserError(
               `connection ${name} is used by ${uses.join(', ')}; remove the assignment first`,
@@ -341,23 +336,15 @@ export const connectionHandlers = {
   },
   'connection discard-credentials': async ({ ctx: { deps, home } }) => {
     // Host は起動時に読んだ鍵を持ち続けるので、動いている Host があるうちは鍵を替えない。確かめた後に Host が起動する隙間も、錠を持って塞ぐ。
-    const held: number[] = []
+    const held = lockSupported ? tryHostLock(home.path) : undefined
     try {
-      if (lockSupported) {
-        const running: string[] = []
-        for (const instance of instanceNames(home.path)) {
-          const fd = tryHostLock(home.path, instance)
-          if (fd === undefined) running.push(instance)
-          else held.push(fd)
-        }
-        if (running.length > 0)
-          throw new UserError(
-            `instance ${running.join(', ')} is running and holds the current key; stop it, run this command again, then start it`,
-          )
-      }
+      if (lockSupported && held === undefined)
+        throw new UserError(
+          'the host is running and holds the current key; stop it, run this command again, then start it',
+        )
       await discard(home, deps)
     } finally {
-      for (const fd of held) release(fd)
+      if (held !== undefined) release(held)
     }
   },
 } satisfies Record<string, Handler>

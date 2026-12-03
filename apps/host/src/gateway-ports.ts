@@ -23,7 +23,6 @@ const fieldsOf = (attach: Attachment | null | undefined): readonly string[] =>
 
 /**
  * 口の中身は、持ち主の package の関数をそのまま渡す。要求ごとに読むので、写しは持たない。
- * 記録は Instance の DB の `gateway_requests` に書く。値・Turn のトークン・クエリの値・本文は、`RequestEntry` に入らない。
  */
 const port = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, PortFailure> =>
   effect.pipe(Effect.mapError((cause) => new PortFailure({ cause })))

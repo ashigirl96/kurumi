@@ -11,7 +11,6 @@ export type { CommandSpec } from './command-spec.ts'
 export const accessChoices = ['none', 'user', 'everyone'] as const
 export const styleChoices = ['timeline', 'threads'] as const
 
-const instance = { kind: 'instance' } as const
 const text = { kind: 'text' } as const
 
 const conversationOptions = [
@@ -27,34 +26,16 @@ export const commands = {
   ...assignmentCommands,
   ...ruleCommands,
   ...egressCommands,
-  'instance create': {
-    words: ['instance', 'create'],
-    args: [{ name: 'name', value: { kind: 'new' } }],
-    options: [{ name: 'from', value: instance }],
-    access: 'write',
-  },
-  'instance list': { words: ['instance', 'list'], args: [], options: [], access: 'read' },
-  'instance show': {
-    words: ['instance', 'show'],
-    args: [{ name: 'name', value: instance }],
-    options: [],
-    access: 'read',
-  },
-  'instance remove': {
-    words: ['instance', 'remove'],
-    args: [{ name: 'name', value: instance }],
-    options: [],
-    access: 'write',
-  },
-  'instance set': {
-    words: ['instance', 'set'],
-    args: [{ name: 'name', value: instance }],
+  show: { words: ['show'], args: [], options: [], access: 'read' },
+  set: {
+    words: ['set'],
+    args: [],
     options: [{ name: 'slack-user', value: text, required: true }],
     access: 'write',
   },
   'agent set': {
     words: ['agent', 'set'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [
       { name: 'agent', value: text },
       { name: 'model', value: text },
@@ -66,31 +47,31 @@ export const commands = {
   },
   'agent stop': {
     words: ['agent', 'stop'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [{ name: 'agent', value: text }],
     access: 'write',
   },
   'conversation stop': {
     words: ['conversation', 'stop'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: conversationOptions,
     access: 'write',
   },
   'conversation reset': {
     words: ['conversation', 'reset'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: conversationOptions,
     access: 'write',
   },
   'memory backups': {
     words: ['memory', 'backups'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [{ name: 'agent', value: text }],
     access: 'read',
   },
   'memory restore': {
     words: ['memory', 'restore'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [
       { name: 'agent', value: text },
       { name: 'backup', value: text, required: true },
@@ -99,7 +80,7 @@ export const commands = {
   },
   'access set': {
     words: ['access', 'set'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [
       { name: 'agent', value: text },
       { name: 'conversation', value: text, required: true },
@@ -109,7 +90,7 @@ export const commands = {
   },
   'style set': {
     words: ['style', 'set'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [
       { name: 'agent', value: text },
       { name: 'conversation', value: text, required: true },
@@ -119,7 +100,7 @@ export const commands = {
   },
   'access list': {
     words: ['access', 'list'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [],
     access: 'read',
   },
@@ -135,13 +116,13 @@ export const commands = {
   },
   'launch-agent install': {
     words: ['launch-agent', 'install'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [],
     access: 'write',
   },
   'launch-agent remove': {
     words: ['launch-agent', 'remove'],
-    args: [{ name: 'instance', value: instance }],
+    args: [],
     options: [],
     access: 'write',
   },

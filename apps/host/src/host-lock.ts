@@ -2,33 +2,33 @@ import { ftruncateSync, readFileSync, writeSync } from 'node:fs'
 
 import type { Origin } from './home.ts'
 import { release, tryLock } from './lock.ts'
-import { hostLockPath, instanceNames } from './paths.ts'
+import { hostLockPath } from './paths.ts'
 import { UserError } from './user-error.ts'
 
-export const tryHostLock = (home: string, instance: string) => tryLock(hostLockPath(home, instance))
+export const tryHostLock = (home: string) => tryLock(hostLockPath(home))
 
-export const lockAndRecordRelease = (home: string, instance: string, origin: Origin) => {
-  const fd = tryHostLock(home, instance)
+export const lockAndRecordRelease = (home: string, origin: Origin) => {
+  const fd = tryHostLock(home)
   if (fd === undefined) return fd
   ftruncateSync(fd, 0)
   writeSync(fd, origin.kind === 'release' ? origin.commit : 'worktree', 0)
   return fd
 }
 
-export const isRunning = (home: string, instance: string) => {
-  const fd = tryHostLock(home, instance)
+export const isLocked = (path: string) => {
+  const fd = tryLock(path)
   if (fd === undefined) return true
   release(fd)
   return false
 }
 
+export const isRunning = (home: string) => isLocked(hostLockPath(home))
+
 export const assertSameRelease = (home: string, commit: string) => {
-  for (const name of instanceNames(home)) {
-    if (!isRunning(home, name)) continue
-    const running = readFileSync(hostLockPath(home, name), 'utf8').trim() || 'not recorded yet'
-    if (running !== commit)
-      throw new UserError(
-        `instance ${name} runs release ${running}, but this is release ${commit}; run kurumi update or stop the instance`,
-      )
-  }
+  if (!isRunning(home)) return
+  const running = readFileSync(hostLockPath(home), 'utf8').trim() || 'not recorded yet'
+  if (running !== commit)
+    throw new UserError(
+      `the host runs release ${running}, but this is release ${commit}; run kurumi update or stop the host`,
+    )
 }

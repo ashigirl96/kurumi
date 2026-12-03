@@ -1,11 +1,11 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { backupMemory } from '@kurumi/agent-runtime/memory'
 
-import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
+import { breakSchema, harness, moveIntoInstance, schemaBreaks, tokens } from './cli-harness.ts'
 import { type CommandSpec, commands } from './commands.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
 
@@ -15,13 +15,11 @@ afterEach(() => {
   h.cleanup()
 })
 
-const instance = (name: string) => join(h.home, 'instances', name)
-const create = (name: string, ...rest: string[]) => h.run(['instance', 'create', name, ...rest])
+const create = () => h.run(['migrate'])
 
-const pluginName = (name: string) =>
-  JSON.parse(
-    readFileSync(join(instance(name), 'agents/kurumi/config/.claude-plugin/plugin.json'), 'utf8'),
-  ).name
+const pluginName = () =>
+  JSON.parse(readFileSync(join(h.home, 'agents/kurumi/config/.claude-plugin/plugin.json'), 'utf8'))
+    .name
 
 const register = async () => {
   await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
@@ -37,85 +35,26 @@ const register = async () => {
   )
 }
 
-describe('instance create', () => {
-  test('makes the directory, the DB and the default agent', async () => {
-    expect((await create('dev')).code).toBe(0)
-    expect(existsSync(join(instance('dev'), 'kurumi.db'))).toBe(true)
-    expect(readFileSync(join(instance('dev'), 'agents/kurumi/config/CLAUDE.md'), 'utf8')).toBe('')
-    expect(pluginName('dev')).toBe('agent')
-    expect(existsSync(join(instance('dev'), 'agents/kurumi/instructions.md'))).toBe(false)
-    expect((await h.run(['instance', 'show', 'dev'])).out).toContain('agent kurumi')
-  })
-
-  test('rejects names that break the rule and names already taken', async () => {
-    for (const name of ['Dev', 'a_b', 'a-', 'a--b', '../x'])
-      expect((await create(name)).code).toBe(1)
-    expect(existsSync(join(h.home, 'instances'))).toBe(false)
-    await create('dev')
-    expect((await create('dev')).code).toBe(1)
-  })
-
-  test('--from copies agents, settings, the agent config and assignments but not Slack, workspaces or sessions', async () => {
-    await register()
-    await create('prod')
-    await h.run([
-      'agent',
-      'set',
-      'prod',
-      '--model',
-      'opus',
-      '--git-name',
-      'Kurumi',
-      '--git-email',
-      'k@example.com',
-      '--slack-app',
-      'slack-app',
-    ])
-    await h.run(['assignment', 'add', 'prod', 'claude', '--cli', '--allow'])
-    await h.run(['assignment', 'add', 'prod', 'gh', '--cli'])
-    await h.run(['instance', 'set', 'prod', '--slack-user', 'U1'])
-    writeFileSync(join(instance('prod'), 'agents/kurumi/config/CLAUDE.md'), 'be nice')
-    mkdirSync(join(instance('prod'), 'agents/kurumi/config/skills/greet'), { recursive: true })
-    writeFileSync(join(instance('prod'), 'agents/kurumi/config/skills/greet/SKILL.md'), 'hello')
-    mkdirSync(join(instance('prod'), 'agents/kurumi/work/repo'), { recursive: true })
-    mkdirSync(join(instance('prod'), 'agents/kurumi/home'), { recursive: true })
-    mkdirSync(join(instance('prod'), 'agents/kurumi/sessions/s1'), { recursive: true })
-
-    expect((await create('dev', '--from', 'prod')).code).toBe(0)
-    const shown = (await h.run(['instance', 'show', 'dev'])).out
-    expect(shown).toContain('model: opus')
-    expect(shown).toContain('git: Kurumi <k@example.com>')
-    expect(shown).toContain('assignment: claude default: allow cli: api.anthropic.com:443')
-    expect(shown).toContain('assignment: gh default: ask cli: api.github.com:443,github.com:443')
-    expect(shown).not.toContain('slack app:')
-    expect(shown).toContain('slack user: -')
-    expect(readFileSync(join(instance('dev'), 'agents/kurumi/config/CLAUDE.md'), 'utf8')).toBe(
-      'be nice',
-    )
-    expect(
-      readFileSync(join(instance('dev'), 'agents/kurumi/config/skills/greet/SKILL.md'), 'utf8'),
-    ).toBe('hello')
-    expect(pluginName('dev')).toBe('agent')
-    expect(existsSync(join(instance('dev'), 'agents/kurumi/work'))).toBe(false)
-    expect(existsSync(join(instance('dev'), 'agents/kurumi/home'))).toBe(false)
-    expect(existsSync(join(instance('dev'), 'agents/kurumi/sessions'))).toBe(false)
-  })
-
-  test('--from an instance that does not exist creates nothing', async () => {
-    expect((await create('dev', '--from', 'nope')).code).toBe(1)
-    expect(existsSync(instance('dev'))).toBe(false)
+describe('migrate on a new home', () => {
+  test('makes the DB and the default agent', async () => {
+    expect((await create()).code).toBe(0)
+    expect(existsSync(join(h.home, 'kurumi.db'))).toBe(true)
+    expect(readFileSync(join(h.home, 'agents/kurumi/config/CLAUDE.md'), 'utf8')).toBe('')
+    expect(pluginName()).toBe('agent')
+    expect(existsSync(join(h.home, 'agents/kurumi/instructions.md'))).toBe(false)
+    expect((await h.run(['show'])).out).toContain('agent kurumi')
   })
 })
 
-describe('agent set and instance set', () => {
+describe('agent set and set', () => {
   test('changes settings, assignments and the Slack user', async () => {
     await register()
-    await create('dev')
-    const set = await h.run(['agent', 'set', 'dev', '--model', 'opus'])
+    await create()
+    const set = await h.run(['agent', 'set', '--model', 'opus'])
     expect(set.code).toBe(0)
-    expect((await h.run(['agent', 'set', 'dev', '--slack-app', 'slack-app'])).code).toBe(0)
-    expect((await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])).code).toBe(0)
-    const shown = (await h.run(['instance', 'show', 'dev'])).out
+    expect((await h.run(['agent', 'set', '--slack-app', 'slack-app'])).code).toBe(0)
+    expect((await h.run(['set', '--slack-user', 'U1'])).code).toBe(0)
+    const shown = (await h.run(['show'])).out
     expect(shown).toContain('model: opus')
     expect(shown).toContain('slack app: slack-app')
     expect(shown).toContain('slack user: U1')
@@ -123,22 +62,21 @@ describe('agent set and instance set', () => {
 
   test('rejects unknown credentials and credentials of the wrong kind', async () => {
     await register()
-    await create('dev')
-    expect((await h.run(['agent', 'set', 'dev', '--slack-app', 'nope'])).code).toBe(1)
-    expect((await h.run(['agent', 'set', 'dev', '--slack-app', 'claude'])).code).toBe(1)
-    expect((await h.run(['agent', 'set', 'dev', '--model-credential', 'claude'])).code).toBe(2)
-    const shown = (await h.run(['instance', 'show', 'dev'])).out
+    await create()
+    expect((await h.run(['agent', 'set', '--slack-app', 'nope'])).code).toBe(1)
+    expect((await h.run(['agent', 'set', '--slack-app', 'claude'])).code).toBe(1)
+    expect((await h.run(['agent', 'set', '--model-credential', 'claude'])).code).toBe(2)
+    const shown = (await h.run(['show'])).out
     expect(shown).not.toContain('credential:')
   })
 
   test('--agent adds another agent with its own settings and Slack app', async () => {
     await register()
-    await create('dev')
-    await h.run(['agent', 'set', 'dev', '--slack-app', 'slack-app'])
+    await create()
+    await h.run(['agent', 'set', '--slack-app', 'slack-app'])
     const added = await h.run([
       'agent',
       'set',
-      'dev',
       '--agent',
       'work',
       '--model',
@@ -146,87 +84,44 @@ describe('agent set and instance set', () => {
       '--slack-app',
       'slack-work',
     ])
-    expect(added).toMatchObject({ code: 0, out: 'updated agent work of dev' })
-    const shown = (await h.run(['instance', 'show', 'dev'])).out
+    expect(added).toMatchObject({ code: 0, out: 'updated agent work' })
+    const shown = (await h.run(['show'])).out
     expect(shown).toContain('agent kurumi\n  model: -\n  git: - <->\n  slack app: slack-app\n')
     expect(shown).toContain('agent work\n  model: sonnet\n  git: - <->\n  slack app: slack-work\n')
-    expect(existsSync(join(instance('dev'), 'agents/work/config/CLAUDE.md'))).toBe(true)
-    expect((await h.run(['agent', 'set', 'dev', '--agent', 'Work_2'])).code).toBe(1)
+    expect(existsSync(join(h.home, 'agents/work/config/CLAUDE.md'))).toBe(true)
+    expect((await h.run(['agent', 'set', '--agent', 'Work_2'])).code).toBe(1)
   })
 
   test('a Slack app belongs to one agent only', async () => {
     await register()
-    await create('dev')
-    await h.run(['agent', 'set', 'dev', '--slack-app', 'slack-app'])
-    const taken = await h.run([
-      'agent',
-      'set',
-      'dev',
-      '--agent',
-      'work',
-      '--slack-app',
-      'slack-app',
-    ])
+    await create()
+    await h.run(['agent', 'set', '--slack-app', 'slack-app'])
+    const taken = await h.run(['agent', 'set', '--agent', 'work', '--slack-app', 'slack-app'])
     expect(taken.code).toBe(1)
     expect(taken.err).toContain('slack-app is already the Slack app of agent kurumi')
-    expect((await h.run(['agent', 'set', 'dev', '--slack-app', 'slack-app'])).code).toBe(0)
-    const shown = (await h.run(['instance', 'show', 'dev'])).out
+    expect((await h.run(['agent', 'set', '--slack-app', 'slack-app'])).code).toBe(0)
+    const shown = (await h.run(['show'])).out
     expect(shown.match(/slack app: slack-app/g)).toHaveLength(1)
     expect(shown).not.toContain('agent work')
   })
 })
 
 test('agent set adds the default agent row when a migrated DB has none', async () => {
-  await create('prod')
-  const db = new Database(join(instance('prod'), 'kurumi.db'))
+  await create()
+  const db = new Database(join(h.home, 'kurumi.db'))
   db.run('delete from agents')
   db.close()
-  expect((await h.run(['agent', 'set', 'prod', '--model', 'opus'])).code).toBe(0)
-  expect((await h.run(['instance', 'show', 'prod'])).out).toContain('model: opus')
+  expect((await h.run(['agent', 'set', '--model', 'opus'])).code).toBe(0)
+  expect((await h.run(['show'])).out).toContain('model: opus')
 })
 
-describe('instance list and remove', () => {
-  test.skipIf(!lockSupported)('list shows running or stopped by the host lock', async () => {
-    await create('dev')
-    await create('prod')
-    const fd = tryLock(join(instance('prod'), 'host.lock'))!
-    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped\nprod\trunning')
+describe('show', () => {
+  test.skipIf(!lockSupported)('shows running or stopped by the host lock', async () => {
+    await create()
+    const fd = tryLock(join(h.home, 'host.lock'))!
+    expect((await h.run(['show'])).out).toStartWith('host: running')
     release(fd)
-    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped\nprod\tstopped')
-  })
-
-  test.skipIf(!lockSupported)(
-    'refuses to remove a running instance and removes a stopped one',
-    async () => {
-      await create('dev')
-      const fd = tryLock(join(instance('dev'), 'host.lock'))!
-      expect((await h.run(['instance', 'remove', 'dev'])).code).toBe(1)
-      expect(existsSync(instance('dev'))).toBe(true)
-      release(fd)
-      expect((await h.run(['instance', 'remove', 'dev'])).code).toBe(0)
-      expect(existsSync(instance('dev'))).toBe(false)
-    },
-  )
-
-  test('list ignores files and directories that are not instances and creates no lock in them', async () => {
-    await create('dev')
-    writeFileSync(join(h.home, 'instances', '.DS_Store'), '')
-    mkdirSync(join(h.home, 'instances', 'Not_An_Instance'))
-    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped')
-    expect(existsSync(join(h.home, 'instances', 'Not_An_Instance', 'host.lock'))).toBe(false)
-  })
-
-  test('names that break the rule touch nothing outside an instance', async () => {
-    await register()
-    await create('prod')
-    for (const name of ['.', '..', '../..', 'prod/..']) {
-      expect((await h.run(['instance', 'remove', name])).code).toBe(1)
-      expect((await h.run(['agent', 'set', name, '--model', 'x'])).code).toBe(1)
-      expect((await h.run(['instance', 'create', 'copy', '--from', name])).code).toBe(1)
-    }
-    expect(existsSync(instance('prod'))).toBe(true)
-    expect(existsSync(join(h.home, 'connections.db'))).toBe(true)
-    expect(existsSync(join(h.home, 'kurumi.db'))).toBe(false)
+    expect((await h.run(['show'])).out).toStartWith('host: stopped')
   })
 
   test('an unknown command is a usage error', async () => {
@@ -297,52 +192,52 @@ describe('command table', () => {
   })
 
   test('a missing required option, a bad choice and an unknown option are usage errors', async () => {
-    const rule = await h.run(['rule', 'add', 'dev', 'x'])
+    const rule = await h.run(['rule', 'add', 'x'])
     expect(rule.code).toBe(2)
     expect(rule.err).toContain('--decision is required')
     expect((await h.run(['connection', 'add', 'x', '--from', 'other'])).code).toBe(2)
-    expect((await h.run(['instance', 'set', 'dev'])).code).toBe(2)
-    expect((await h.run(['instance', 'list', '--all'])).code).toBe(2)
+    expect((await h.run(['set'])).code).toBe(2)
+    expect((await h.run(['show', '--all'])).code).toBe(2)
   })
 })
 
 describe('schema check and kurumi migrate', () => {
-  test('a DB made by instance create passes the check', async () => {
-    await create('dev')
-    expect((await h.run(['instance', 'show', 'dev'])).code).toBe(0)
-    expect((await h.run(['migrate'])).out).toBe('migrated dev')
+  test('a DB made by migrate passes the check', async () => {
+    await create()
+    expect((await h.run(['show'])).code).toBe(0)
+    expect((await h.run(['migrate'])).out).toBe('migrated')
   })
 
   for (const kind of schemaBreaks)
     test(`a ${kind} migration stops a read command and a write command`, async () => {
-      await create('dev')
-      breakSchema(join(instance('dev'), 'kurumi.db'), kind)
-      const read = await h.run(['instance', 'show', 'dev'])
+      await create()
+      breakSchema(join(h.home, 'kurumi.db'), kind)
+      const read = await h.run(['show'])
       expect(read.code).toBe(1)
       expect(read.err).toContain('does not match this code')
       expect(read.err).toContain('kurumi migrate')
-      expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(1)
+      expect((await h.run(['agent', 'set', '--model', 'opus'])).code).toBe(1)
 
       const migrated = await h.run(['migrate'])
       if (kind === 'pending') {
         expect(migrated.code).toBe(0)
-        expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
-        expect((await h.run(['instance', 'show', 'dev'])).out).toContain('model: opus')
+        expect((await h.run(['agent', 'set', '--model', 'opus'])).code).toBe(0)
+        expect((await h.run(['show'])).out).toContain('model: opus')
       } else {
         expect(migrated.code).toBe(1)
-        expect((await h.run(['instance', 'show', 'dev'])).code).toBe(1)
+        expect((await h.run(['show'])).code).toBe(1)
       }
     })
 
-  test('migrate turns the instructions of an instance made before the agent config into its CLAUDE.md', async () => {
-    await create('dev')
-    const agent = join(instance('dev'), 'agents/kurumi')
+  test('migrate turns the instructions of a home made before the agent config into its CLAUDE.md', async () => {
+    await create()
+    const agent = join(h.home, 'agents/kurumi')
     rmSync(join(agent, 'config'), { recursive: true })
     writeFileSync(join(agent, 'instructions.md'), 'be nice')
 
     expect((await h.run(['migrate'])).code).toBe(0)
     expect(readFileSync(join(agent, 'config/CLAUDE.md'), 'utf8')).toBe('be nice')
-    expect(pluginName('dev')).toBe('agent')
+    expect(pluginName()).toBe('agent')
 
     writeFileSync(join(agent, 'config/CLAUDE.md'), 'edited')
     expect((await h.run(['migrate'])).code).toBe(0)
@@ -357,53 +252,94 @@ describe('schema check and kurumi migrate', () => {
   })
 
   test.skipIf(!lockSupported)(
-    'migrate is refused while a host runs and touches no instance',
+    'migrate is refused while the host runs and touches nothing',
     async () => {
-      await create('dev')
-      await create('prod')
-      breakSchema(join(instance('dev'), 'kurumi.db'), 'pending')
-      const fd = tryLock(join(instance('prod'), 'host.lock'))!
+      await create()
+      breakSchema(join(h.home, 'kurumi.db'), 'pending')
+      const fd = tryLock(join(h.home, 'host.lock'))!
       const refused = await h.run(['migrate'])
       expect(refused.code).toBe(1)
-      expect(refused.err).toContain('prod')
-      expect((await h.run(['instance', 'show', 'dev'])).code).toBe(1)
+      expect(refused.err).toContain('stop the host')
+      expect((await h.run(['show'])).code).toBe(1)
       release(fd)
       expect((await h.run(['migrate'])).code).toBe(0)
-      expect((await h.run(['instance', 'show', 'dev'])).code).toBe(0)
+      expect((await h.run(['show'])).code).toBe(0)
     },
   )
+})
+
+describe('migrate on a home that still has an Instance', () => {
+  test('moves everything into the home, keeps the DB rows, removes instances/, and a second run changes nothing', async () => {
+    await create()
+    await h.run(['set', '--slack-user', 'U9'])
+    moveIntoInstance(h.home, 'dev')
+    expect(existsSync(join(h.home, 'kurumi.db'))).toBe(false)
+
+    const moved = await h.run(['migrate'])
+    expect(moved.code).toBe(0)
+    expect(moved.out).toContain('moved instance dev')
+    expect(existsSync(join(h.home, 'instances'))).toBe(false)
+    for (const e of ['kurumi.db', 'agents/kurumi/config/CLAUDE.md', 'ca', 'logs'])
+      expect(existsSync(join(h.home, e))).toBe(true)
+    const shown = (await h.run(['show'])).out
+    expect(shown).toContain('slack user: U9')
+    expect(shown).toContain('agent kurumi')
+
+    const again = await h.run(['migrate'])
+    expect([again.code, again.out]).toEqual([0, 'migrated'])
+    expect((await h.run(['show'])).out).toContain('slack user: U9')
+  })
+
+  test('two Instances are refused by name and nothing moves', async () => {
+    await create()
+    moveIntoInstance(h.home, 'dev')
+    mkdirSync(join(h.home, 'instances/prod'))
+    const before = readdirSync(h.home, { recursive: true, encoding: 'utf8' }).toSorted((a, b) =>
+      a.localeCompare(b),
+    )
+
+    const refused = await h.run(['migrate'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('dev')
+    expect(refused.err).toContain('prod')
+    expect(
+      readdirSync(h.home, { recursive: true, encoding: 'utf8' }).toSorted((a, b) =>
+        a.localeCompare(b),
+      ),
+    ).toEqual(before)
+  })
 })
 
 const updateLock = () => join(h.home, 'update.lock')
 
 describe.skipIf(!lockSupported)('update lock', () => {
   test('a write command is refused while an update holds the lock, and read commands pass', async () => {
-    await create('dev')
+    await create()
     const fd = tryLock(updateLock())!
-    const refused = await h.run(['agent', 'set', 'dev', '--model', 'opus'])
+    const refused = await h.run(['agent', 'set', '--model', 'opus'])
     expect(refused.code).toBe(1)
     expect(refused.err).toContain('an update is running')
-    expect((await h.run(['instance', 'list'])).out).toBe('dev\tstopped')
-    expect((await h.run(['instance', 'show', 'dev'])).code).toBe(0)
+    expect((await h.run(['show'])).out).toStartWith('host: stopped')
+    expect((await h.run(['show'])).code).toBe(0)
     release(fd)
-    expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'])).code).toBe(0)
+    expect((await h.run(['agent', 'set', '--model', 'opus'])).code).toBe(0)
   })
 
   test('a host lock held before its release is written refuses write commands of a release', async () => {
     h.cleanup()
     h = harness('release')
-    await create('dev')
-    const fd = tryLock(join(instance('dev'), 'host.lock'))!
+    await h.createDb()
+    const fd = tryLock(join(h.home, 'host.lock'))!
     const elsewhere = { origin: { ...h.origin, commit: 'b'.repeat(40) } }
-    const refused = await h.run(['agent', 'set', 'dev', '--model', 'opus'], [], elsewhere)
+    const refused = await h.run(['agent', 'set', '--model', 'opus'], [], elsewhere)
     expect(refused.code).toBe(1)
     expect(refused.err).toContain('runs release not recorded yet')
     release(fd)
-    expect((await h.run(['agent', 'set', 'dev', '--model', 'opus'], [], elsewhere)).code).toBe(0)
+    expect((await h.run(['agent', 'set', '--model', 'opus'], [], elsewhere)).code).toBe(0)
   })
 
   test('the lock cannot be taken exclusively while a write command runs, and can afterwards', async () => {
-    await create('dev')
+    await create()
     let reading!: () => void
     let answer!: (values: string[]) => void
     const started = new Promise<void>((r) => (reading = r))
@@ -422,27 +358,27 @@ describe.skipIf(!lockSupported)('update lock', () => {
 })
 
 const setAccessOfC1 = (level: string) =>
-  h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', level])
-const listedAccess = async () => (await h.run(['access', 'list', 'dev'])).out
+  h.run(['access', 'set', '--conversation', 'C1', '--access', level])
+const listedAccess = async () => (await h.run(['access', 'list'])).out
 
 describe('access set', () => {
   test('rejects a DM conversation, whose access is always the user only', async () => {
-    await create('dev')
-    const dm = await h.run(['access', 'set', 'dev', '--conversation', 'D1', '--access', 'everyone'])
+    await create()
+    const dm = await h.run(['access', 'set', '--conversation', 'D1', '--access', 'everyone'])
     expect(dm.code).toBe(1)
     expect(dm.err).toContain('DM')
-    expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
+    expect((await h.run(['access', 'list'])).out).toBe('')
   })
 
   test('sets, changes and clears the access of a channel on its conversation, and a cleared channel keeps its row but drops off the list', async () => {
-    await create('dev')
+    await create()
     expect((await setAccessOfC1('user')).code).toBe(0)
     expect(await listedAccess()).toBe('kurumi\tC1\tuser')
     expect((await setAccessOfC1('everyone')).code).toBe(0)
     expect(await listedAccess()).toBe('kurumi\tC1\teveryone')
     expect((await setAccessOfC1('none')).code).toBe(0)
     expect(await listedAccess()).toBe('')
-    const db = new Database(join(instance('dev'), 'kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(db.query('select room, kind, style, access from conversations').all()).toEqual([
       { room: 'C1', kind: 'channel', style: 'threads', access: null },
     ])
@@ -450,14 +386,14 @@ describe('access set', () => {
   })
 
   test('lists only the channels, and a DM conversation row is left as it is', async () => {
-    await create('dev')
-    const db = new Database(join(instance('dev'), 'kurumi.db'))
+    await create()
+    const db = new Database(join(h.home, 'kurumi.db'))
     db.run(
       "INSERT INTO conversations (channel, agent, room, thread_root, kind, style, access) VALUES ('slack', 'kurumi', 'D1', '', 'dm', 'timeline', 'user')",
     )
-    expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
-    await h.run(['access', 'set', 'dev', '--conversation', 'C2', '--access', 'user'])
-    expect((await h.run(['access', 'list', 'dev'])).out).toBe('kurumi\tC2\tuser')
+    expect((await h.run(['access', 'list'])).out).toBe('')
+    await h.run(['access', 'set', '--conversation', 'C2', '--access', 'user'])
+    expect((await h.run(['access', 'list'])).out).toBe('kurumi\tC2\tuser')
     expect(db.query('select access from conversations where room = ?').get('D1')).toEqual({
       access: 'user',
     })
@@ -466,10 +402,10 @@ describe('access set', () => {
 })
 
 const setStyleOfC1 = (style: string) =>
-  h.run(['style', 'set', 'dev', '--conversation', 'C1', '--style', style])
+  h.run(['style', 'set', '--conversation', 'C1', '--style', style])
 
-const seed = (name: string) => {
-  const db = new Database(join(instance(name), 'kurumi.db'))
+const seed = () => {
+  const db = new Database(join(h.home, 'kurumi.db'))
   const conversation = (room: string, threadRoot: string, parent: number | null) =>
     db
       .query<{ id: number }, [string, string, number | null, string | null, string | null]>(
@@ -501,14 +437,13 @@ const seed = (name: string) => {
 
 describe('conversation stop, conversation reset and agent stop', () => {
   test('stop and reset name the conversation, or the thread of it, and reset names the session it ends', async () => {
-    await create('dev')
-    const { db, requests, parent, thread } = seed('dev')
-    expect((await h.run(['conversation', 'stop', 'dev', '--conversation', 'C1'])).code).toBe(0)
+    await create()
+    const { db, requests, parent, thread } = seed()
+    expect((await h.run(['conversation', 'stop', '--conversation', 'C1'])).code).toBe(0)
     expect(
-      (await h.run(['conversation', 'stop', 'dev', '--conversation', 'C1', '--thread', '1.1']))
-        .code,
+      (await h.run(['conversation', 'stop', '--conversation', 'C1', '--thread', '1.1'])).code,
     ).toBe(0)
-    expect((await h.run(['conversation', 'reset', 'dev', '--conversation', 'C1'])).code).toBe(0)
+    expect((await h.run(['conversation', 'reset', '--conversation', 'C1'])).code).toBe(0)
     expect(requests()).toEqual([
       { kind: 'stop', agent: 'kurumi', conversationId: parent, sessionId: null, handledAt: null },
       { kind: 'stop', agent: 'kurumi', conversationId: thread, sessionId: null, handledAt: null },
@@ -524,26 +459,26 @@ describe('conversation stop, conversation reset and agent stop', () => {
   })
 
   test('agent stop names the agent only', async () => {
-    await create('dev')
-    const { db, requests } = seed('dev')
-    expect((await h.run(['agent', 'stop', 'dev'])).code).toBe(0)
+    await create()
+    const { db, requests } = seed()
+    expect((await h.run(['agent', 'stop'])).code).toBe(0)
     expect(requests()).toEqual([
       { kind: 'stop', agent: 'kurumi', conversationId: null, sessionId: null, handledAt: null },
     ])
-    expect((await h.run(['agent', 'stop', 'dev', '--agent', 'nobody'])).code).toBe(1)
+    expect((await h.run(['agent', 'stop', '--agent', 'nobody'])).code).toBe(1)
     expect(requests()).toHaveLength(1)
     db.close()
   })
 
   test('an unknown conversation or thread, an unknown agent, and a conversation without a session are refused', async () => {
-    await create('dev')
-    const { db, requests } = seed('dev')
+    await create()
+    const { db, requests } = seed()
     db.run('update sessions set status = ?', ['ended'])
     for (const argv of [
-      ['conversation', 'stop', 'dev', '--conversation', 'C9'],
-      ['conversation', 'stop', 'dev', '--conversation', 'C1', '--thread', '9.9'],
-      ['conversation', 'stop', 'dev', '--conversation', 'C1', '--agent', 'nobody'],
-      ['conversation', 'reset', 'dev', '--conversation', 'C1'],
+      ['conversation', 'stop', '--conversation', 'C9'],
+      ['conversation', 'stop', '--conversation', 'C1', '--thread', '9.9'],
+      ['conversation', 'stop', '--conversation', 'C1', '--agent', 'nobody'],
+      ['conversation', 'reset', '--conversation', 'C1'],
     ])
       expect((await h.run(argv)).code).toBe(1)
     expect(requests()).toEqual([])
@@ -553,22 +488,21 @@ describe('conversation stop, conversation reset and agent stop', () => {
 
 describe('style set', () => {
   test('rejects a DM conversation, whose style is always timeline', async () => {
-    await create('dev')
-    const dm = await h.run(['style', 'set', 'dev', '--conversation', 'D1', '--style', 'threads'])
+    await create()
+    const dm = await h.run(['style', 'set', '--conversation', 'D1', '--style', 'threads'])
     expect(dm.code).toBe(1)
     expect(dm.err).toContain('DM')
-    const db = new Database(join(instance('dev'), 'kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(db.query('select count(*) as n from conversations').get()).toEqual({ n: 0 })
     db.close()
   })
 
   test('rejects an unknown style and an unknown agent', async () => {
-    await create('dev')
+    await create()
     expect((await setStyleOfC1('stream')).code).toBe(2)
     const unknown = await h.run([
       'style',
       'set',
-      'dev',
       '--agent',
       'nobody',
       '--conversation',
@@ -581,9 +515,9 @@ describe('style set', () => {
   })
 
   test('changes the style of a channel on its conversation and leaves its access, its threads and the DM rows as they are', async () => {
-    await create('dev')
-    await h.run(['access', 'set', 'dev', '--conversation', 'C1', '--access', 'user'])
-    const db = new Database(join(instance('dev'), 'kurumi.db'))
+    await create()
+    await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])
+    const db = new Database(join(h.home, 'kurumi.db'))
     db.run(
       "INSERT INTO conversations (channel, agent, room, thread_root, parent_id, kind, style, access, joined, created_by) VALUES ('slack', 'kurumi', 'C1', '1.1', 1, 'channel', NULL, NULL, 1, 'mention')",
     )
@@ -613,42 +547,40 @@ describe('style set', () => {
   })
 
   test('sets the style of a channel that has no row yet, without allowing anyone in it', async () => {
-    await create('dev')
+    await create()
     expect((await setStyleOfC1('timeline')).code).toBe(0)
-    const db = new Database(join(instance('dev'), 'kurumi.db'), { readonly: true })
+    const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
     expect(db.query('select room, kind, style, access from conversations').all()).toEqual([
       { room: 'C1', kind: 'channel', style: 'timeline', access: null },
     ])
-    expect((await h.run(['access', 'list', 'dev'])).out).toBe('')
+    expect((await h.run(['access', 'list'])).out).toBe('')
     db.close()
   })
 })
 
-const agent = () => join(instance('dev'), 'agents/kurumi')
+const agent = () => join(h.home, 'agents/kurumi')
 
 describe('memory backups and memory restore', () => {
   test('restore puts a backup back, keeps the memory before it, and refuses an unknown backup or agent', async () => {
-    await create('dev')
+    await create()
     const memory = join(agent(), 'work/memory')
     mkdirSync(memory, { recursive: true })
     writeFileSync(join(memory, 'a.md'), 'old\n')
-    expect((await h.run(['memory', 'backups', 'dev'])).out.trim()).toBe('')
+    expect((await h.run(['memory', 'backups'])).out.trim()).toBe('')
     const name = await backupMemory(agent(), 1_000)
-    expect((await h.run(['memory', 'backups', 'dev'])).out.trim()).toBe(name)
+    expect((await h.run(['memory', 'backups'])).out.trim()).toBe(name)
     writeFileSync(join(memory, 'a.md'), 'new\n')
 
-    expect((await h.run(['memory', 'restore', 'dev', '--backup', name])).code).toBe(0)
+    expect((await h.run(['memory', 'restore', '--backup', name])).code).toBe(0)
     expect(readFileSync(join(memory, 'a.md'), 'utf8')).toBe('old\n')
-    const names = (await h.run(['memory', 'backups', 'dev'])).out.trim().split('\n')
+    const names = (await h.run(['memory', 'backups'])).out.trim().split('\n')
     expect(names).toHaveLength(2)
     // 戻す前の Memory も控えられ、そこからまた戻せる。
     const before = names.find((n) => n !== name)!
-    expect((await h.run(['memory', 'restore', 'dev', '--backup', before])).code).toBe(0)
+    expect((await h.run(['memory', 'restore', '--backup', before])).code).toBe(0)
     expect(readFileSync(join(memory, 'a.md'), 'utf8')).toBe('new\n')
 
-    expect((await h.run(['memory', 'restore', 'dev', '--backup', 'nope'])).code).toBe(1)
-    expect(
-      (await h.run(['memory', 'restore', 'dev', '--backup', name, '--agent', 'nobody'])).code,
-    ).toBe(1)
+    expect((await h.run(['memory', 'restore', '--backup', 'nope'])).code).toBe(1)
+    expect((await h.run(['memory', 'restore', '--backup', name, '--agent', 'nobody'])).code).toBe(1)
   })
 })

@@ -19,22 +19,24 @@ import { agentContainerDir } from '@kurumi/agent-runtime/sandbox'
 import { transitionTurn } from '@kurumi/agent-runtime/store'
 import { Effect } from 'effect'
 
-import { breakSchema, harness, tokens } from './cli-harness.ts'
+import { breakSchema, harness, moveIntoInstance, tokens } from './cli-harness.ts'
 import type { Responder } from './cli-harness.ts'
 import { dbLayer } from './db.ts'
+import { migrateHome } from './home-db.ts'
+import { hostLabel } from './launch-agent.ts'
+import { legacyLabel } from './legacy-instance.ts'
 import { lockSupported, release, tryLock } from './lock.ts'
-import { hostLockPath, instanceDbPath } from './paths.ts'
+import { dbPath, hostLockPath } from './paths.ts'
 import { newTurn } from './test-support.ts'
 
 const commit = 'a'.repeat(40)
 const previous = 'b'.repeat(40)
 const uid = process.getuid!()
-const label = (name: string) => `dev.kurumi.host.${name}`
 
 type Behavior = {
   verifyCode: number
   imageFails: boolean
-  connects: (instance: string) => boolean
+  connects: (label: string) => boolean
   stubborn: boolean
   docker: Responder | undefined
 }
@@ -43,6 +45,9 @@ let h: ReturnType<typeof harness>
 let behavior: Behavior
 const loaded = new Set<string>()
 const holders = new Map<string, number>()
+const label = () => hostLabel(JSON.parse(readFileSync(join(h.home, 'home.json'), 'utf8')).id)
+const hostLog = () => join(h.home, 'logs/host.log')
+const legacyPlist = () => join(h.places.launchAgents, `${legacyLabel('prod')}.plist`)
 
 const reset = () => {
   Bun.spawnSync(['chmod', '-R', 'u+w', h.dir])
@@ -53,12 +58,14 @@ const reset = () => {
 }
 afterEach(reset)
 
+const labelOf = (path: string) => (path.split('/').at(-1) ?? '').replace(/\.plist$/, '')
+
 const launchd: Responder = ({ cmd }) => {
   const [program, sub = '', target = ''] = cmd
   if (cmd.some((c) => c.endsWith('apps/host/src/main.ts')))
     return { code: behavior.verifyCode, stderr: behavior.verifyCode === 11 ? '' : 'boom' }
   if (program === 'launchctl') {
-    const name = (target.split('/').at(-1) ?? '').replace(/^dev\.kurumi\.host\.|\.plist$/g, '')
+    const name = labelOf(target)
     if (sub === 'print') return { code: loaded.has(name) ? 0 : 113 }
     if (sub === 'bootout') {
       loaded.delete(name)
@@ -72,13 +79,11 @@ const launchd: Responder = ({ cmd }) => {
     if (sub === 'bootstrap') {
       if (!existsSync(cmd[3] ?? ''))
         return { code: 5, stderr: 'Bootstrap failed: 5: Input/output error' }
-      const plistName = (cmd[3] ?? '').split('/').at(-1) ?? ''
-      const instance = plistName.replace(/^dev\.kurumi\.host\.|\.plist$/g, '')
-      loaded.add(instance)
-      if (behavior.connects(instance)) {
-        const log = join(h.home, 'instances', instance, 'logs/host.log')
-        mkdirSync(join(log, '..'), { recursive: true })
-        writeFileSync(log, '{"event":"connected"}\n', { flag: 'a' })
+      const started = labelOf(cmd[3] ?? '')
+      loaded.add(started)
+      if (started === label() && behavior.connects(started)) {
+        mkdirSync(join(hostLog(), '..'), { recursive: true })
+        writeFileSync(hostLog(), '{"event":"connected"}\n', { flag: 'a' })
       }
       return { code: 0 }
     }
@@ -93,7 +98,7 @@ const launchd: Responder = ({ cmd }) => {
 
 const newRoot = () => join(h.places.releases, commit)
 
-const setup = async (names: readonly string[] = ['prod', 'sub'], kind: 'release' = 'release') => {
+const setup = async (mode: 'current' | 'legacy' | 'none' = 'current') => {
   behavior = {
     verifyCode: 11,
     imageFails: false,
@@ -101,13 +106,21 @@ const setup = async (names: readonly string[] = ['prod', 'sub'], kind: 'release'
     stubborn: false,
     docker: undefined,
   }
-  h = harness(kind, launchd)
+  h = harness('release', launchd)
   await h.run(['connection', 'add', 'claude', '--from', 'anthropic', '--yes'], [tokens.model])
-  for (const name of names) {
-    await h.run(['instance', 'create', name])
-    loaded.add(name)
+  if (mode !== 'none') {
+    await migrateHome(h.home)
     mkdirSync(h.places.launchAgents, { recursive: true })
-    writeFileSync(join(h.places.launchAgents, `${label(name)}.plist`), `old ${name}`)
+  }
+  if (mode === 'current') {
+    loaded.add(label())
+    writeFileSync(join(h.places.launchAgents, `${label()}.plist`), 'old host')
+  }
+  if (mode === 'legacy') {
+    await h.run(['set', '--slack-user', 'U9'])
+    moveIntoInstance(h.home, 'prod')
+    loaded.add(legacyLabel('prod'))
+    writeFileSync(legacyPlist(), 'old prod')
   }
   const container = join(newRoot(), 'packages/agent-runtime/container')
   mkdirSync(container, { recursive: true })
@@ -127,8 +140,7 @@ const install = (...flags: string[]) =>
     origin: { kind: 'release', root: newRoot(), commit },
   })
 
-const plist = (name: string) =>
-  readFileSync(join(h.places.launchAgents, `${label(name)}.plist`), 'utf8')
+const plist = () => readFileSync(join(h.places.launchAgents, `${label()}.plist`), 'utf8')
 const current = () => (existsSync(h.places.current) ? readlinkSync(h.places.current) : undefined)
 const backups = () => readdirSync(join(h.home, 'backups'))
 const tag = (cmd: readonly string[]) =>
@@ -136,30 +148,34 @@ const tag = (cmd: readonly string[]) =>
 const tags = () => h.calls.map((c) => tag(c.cmd))
 const endState = () => ({
   current: current(),
-  plists: [plist('prod'), plist('sub')],
+  plist: plist(),
   image: readFileSync(join(h.home, 'images', commit), 'utf8'),
   loaded: [...loaded].toSorted(),
 })
 const normalized = (state: ReturnType<typeof endState>) =>
-  JSON.parse(JSON.stringify(state).replaceAll(h.dir, '<dir>'))
-const migrationState = async (name: string) => {
-  const r = await h.run(['instance', 'show', name])
+  JSON.parse(
+    JSON.stringify(state)
+      .replaceAll(h.dir, '<dir>')
+      .replaceAll(/dev\.kurumi\.host\.[0-9a-f]{12}/g, '<label>'),
+  )
+const migrationState = async () => {
+  const r = await h.run(['show'])
   return r.code === 0 ? 'ok' : r.err
 }
 
-const startTurn = (instance: string) =>
+const startTurn = () =>
   Effect.runPromise(
     newTurn('m1').pipe(
       Effect.tap((id) => transitionTurn(id, 'queued', 'running')),
-      Effect.provide(dbLayer(instanceDbPath(h.home, instance), 'check')),
+      Effect.provide(dbLayer(dbPath(h.home), 'check')),
     ),
   )
 
 const signals = ['SIGINT', 'SIGHUP', 'SIGTERM'] as const
 const listeners = () => signals.map((s) => process.listenerCount(s))
 
-const endTurns = (instance: string) => {
-  const db = new Database(instanceDbPath(h.home, instance))
+const endTurns = () => {
+  const db = new Database(dbPath(h.home))
   db.run("UPDATE turns SET state = 'completed'")
   db.close()
 }
@@ -167,20 +183,16 @@ const endTurns = (instance: string) => {
 describe.skipIf(!lockSupported)('__install', () => {
   test('happy path: runs the steps in order and leaves the new release running', async () => {
     await setup()
-    breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
+    breakSchema(dbPath(h.home), 'pending')
     const r = await install()
     expect(r.code).toBe(0)
 
     expect(tags()).toEqual([
       'bun',
       'launchctl print',
-      'launchctl print',
-      'launchctl bootout',
       'launchctl bootout',
       'docker',
       'docker',
-      'plutil',
-      'launchctl bootstrap',
       'plutil',
       'launchctl bootstrap',
     ])
@@ -188,11 +200,9 @@ describe.skipIf(!lockSupported)('__install', () => {
       join(newRoot(), 'bun'),
       '--no-env-file',
       join(newRoot(), 'apps/host/src/main.ts'),
-      '--instance',
-      'kurumi-update-check',
     ])
     expect(h.calls[0]!.env?.KURUMI_HOME).toBeDefined()
-    expect(h.calls[3]!.cmd[2]).toBe(`gui/${uid}/${label('prod')}`)
+    expect(h.calls[2]!.cmd[2]).toBe(`gui/${uid}/${label()}`)
 
     expect(current()).toBe(newRoot())
     expect(readFileSync(h.places.wrapper, 'utf8')).toContain('__complete')
@@ -201,23 +211,21 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(backups()).toHaveLength(1)
     const backup = join(h.home, 'backups', backups()[0]!)
     expect(backup).toMatch(new RegExp(`Z-${previous}-to-${commit}$`))
-    for (const name of ['prod', 'sub'])
-      expect(existsSync(join(backup, 'instances', name, 'kurumi.db'))).toBe(true)
+    expect(existsSync(join(backup, 'kurumi.db'))).toBe(true)
     expect(existsSync(join(backup, 'connections.db'))).toBe(true)
     expect(readdirSync(backup, { recursive: true }).some((f) => String(f).endsWith('.key'))).toBe(
       false,
     )
-    expect(await migrationState('prod')).toBe('ok')
-    for (const name of ['prod', 'sub']) {
-      expect(plist(name)).toContain(`${h.places.current}/bun`)
-      expect(loaded.has(name)).toBe(true)
-    }
-    expect(r.out).toContain('connected prod')
+    expect(await migrationState()).toBe('ok')
+    expect(plist()).toContain(`${h.places.current}/bun`)
+    expect(loaded.has(label())).toBe(true)
+    expect(r.out).toContain('migrated')
+    expect(r.out).toContain('connected')
   })
 
   test('the update turns the instructions of an earlier release into the agent CLAUDE.md and keeps them for a rollback', async () => {
     await setup()
-    const agent = join(h.home, 'instances/prod/agents/kurumi')
+    const agent = join(h.home, 'agents/kurumi')
     rmSync(join(agent, 'config'), { recursive: true })
     writeFileSync(join(agent, 'instructions.md'), 'be nice')
     expect((await install()).code).toBe(0)
@@ -234,16 +242,14 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(backups()).toHaveLength(2)
   })
 
-  test('a rerun after a run that died with the hosts booted out rewrites the plists and restarts them', async () => {
+  test('a rerun after a run that died with the host booted out rewrites the plist and restarts it', async () => {
     await setup()
     loaded.clear()
     const r = await install()
     expect(r.code).toBe(0)
-    for (const name of ['prod', 'sub']) {
-      expect(plist(name)).toContain(`${h.places.current}/bun`)
-      expect(loaded.has(name)).toBe(true)
-      expect(r.out).toContain(`connected ${name}`)
-    }
+    expect(plist()).toContain(`${h.places.current}/bun`)
+    expect(loaded.has(label())).toBe(true)
+    expect(r.out).toContain('connected')
   })
 
   test('a run that fails, then dies after bootout, then runs again ends like a clean run', async () => {
@@ -253,7 +259,7 @@ describe.skipIf(!lockSupported)('__install', () => {
     reset()
 
     await setup()
-    behavior.connects = (instance) => instance === 'prod'
+    behavior.connects = () => false
     expect((await install()).code).toBe(1)
     loaded.clear()
     behavior.connects = () => true
@@ -277,12 +283,12 @@ describe.skipIf(!lockSupported)('__install', () => {
   test('signals during the turn wait are not held, so Ctrl-C still ends the run before anything changes', async () => {
     await setup()
     const before = listeners()
-    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
-    await startTurn('prod')
+    holders.set(label(), tryLock(hostLockPath(h.home))!)
+    await startTurn()
     const during: number[][] = []
     h.clock.onSleep = () => {
       during.push(listeners())
-      endTurns('prod')
+      endTurns()
     }
     expect((await install()).code).toBe(0)
     expect(during[0]).toEqual(before)
@@ -297,7 +303,7 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(tags()).toEqual(['bun'])
     expect(current()).toBe(join(h.places.releases, previous))
     expect(existsSync(join(h.home, 'backups'))).toBe(false)
-    expect(loaded.size).toBe(2)
+    expect(loaded.size).toBe(1)
   })
 
   test('a CLI write holding the shared lock is refused before anything is stopped', async () => {
@@ -308,16 +314,15 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(r.code).toBe(1)
     expect(r.err).toContain('a CLI command')
     expect(tags()).toEqual(['bun'])
-    expect(loaded.size).toBe(2)
+    expect(loaded.size).toBe(1)
   })
 
   test('a foreground host (host lock held, label not loaded) is refused and named', async () => {
     await setup()
-    loaded.delete('sub')
-    holders.set('sub', tryLock(hostLockPath(h.home, 'sub'))!)
+    loaded.delete(label())
+    holders.set(label(), tryLock(hostLockPath(h.home))!)
     const r = await install()
     expect(r.code).toBe(1)
-    expect(r.err).toContain('sub')
     expect(r.err).toContain('foreground')
     expect(tags()).not.toContain('launchctl bootout')
     expect(current()).toBe(join(h.places.releases, previous))
@@ -326,36 +331,36 @@ describe.skipIf(!lockSupported)('__install', () => {
 
   test('a host that launchd runs without a plist is refused and named, before anything is stopped', async () => {
     await setup()
-    rmSync(join(h.places.launchAgents, `${label('sub')}.plist`))
+    rmSync(join(h.places.launchAgents, `${label()}.plist`))
     const r = await install()
     expect(r.code).toBe(1)
-    expect(r.err).toContain('kurumi launch-agent install sub')
+    expect(r.err).toContain(`launchctl bootout gui/${uid}/${label()}`)
     expect(tags()).not.toContain('launchctl bootout')
-    expect(loaded.size).toBe(2)
+    expect(loaded.size).toBe(1)
     expect(current()).toBe(join(h.places.releases, previous))
     expect(existsSync(join(h.home, 'backups'))).toBe(false)
   })
 
   test('running turns are waited for; past the limit the update gives up without changes', async () => {
     await setup()
-    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
-    await startTurn('prod')
+    holders.set(label(), tryLock(hostLockPath(h.home))!)
+    await startTurn()
     const r = await install()
     expect(r.code).toBe(1)
     expect(r.err).toContain('--now')
     expect(h.clock.ms).toBeGreaterThanOrEqual(15 * 60_000)
     expect(tags()).not.toContain('launchctl bootout')
-    expect(loaded.size).toBe(2)
+    expect(loaded.size).toBe(1)
     expect(current()).toBe(join(h.places.releases, previous))
   })
 
   test('the update goes on once the turns have ended', async () => {
     await setup()
-    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
-    await startTurn('prod')
+    holders.set(label(), tryLock(hostLockPath(h.home))!)
+    await startTurn()
     let sleeps = 0
     h.clock.onSleep = () => {
-      if (++sleeps === 3) endTurns('prod')
+      if (++sleeps === 3) endTurns()
     }
     expect((await install()).code).toBe(0)
     expect(h.clock.ms).toBe(3 * 2000)
@@ -363,44 +368,44 @@ describe.skipIf(!lockSupported)('__install', () => {
 
   test('--now does not wait for turns', async () => {
     await setup()
-    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
-    await startTurn('prod')
+    holders.set(label(), tryLock(hostLockPath(h.home))!)
+    await startTurn()
     expect((await install('--now')).code).toBe(0)
     expect(h.clock.ms).toBeLessThan(2000)
   })
 
   test('a turn left running by a stopped host does not hold the update', async () => {
     await setup()
-    loaded.delete('sub')
-    await startTurn('sub')
+    loaded.delete(label())
+    await startTurn()
     expect((await install()).code).toBe(0)
     expect(h.clock.ms).toBeLessThan(2000)
   })
 
   test('an image failure puts everything back: DBs, current, LaunchAgents', async () => {
     await setup()
-    breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
+    breakSchema(dbPath(h.home), 'pending')
     behavior.imageFails = true
     const r = await install()
     expect(r.code).toBe(1)
     expect(r.err).toContain('docker build failed')
     expect(r.err).toContain('the state before the update is back')
     expect(current()).toBe(join(h.places.releases, previous))
-    expect(plist('prod')).toBe('old prod')
-    expect(await migrationState('prod')).toContain('pending')
+    expect(plist()).toBe('old host')
+    expect(await migrationState()).toContain('pending')
     expect(h.calls.filter((c) => c.cmd[1] === 'bootstrap').map((c) => c.cmd[3])).toEqual([
-      join(h.places.launchAgents, `${label('prod')}.plist`),
-      join(h.places.launchAgents, `${label('sub')}.plist`),
+      join(h.places.launchAgents, `${label()}.plist`),
     ])
-    expect(loaded.size).toBe(2)
+    expect(loaded.size).toBe(1)
     expect(existsSync(join(h.home, 'images', commit))).toBe(false)
     const fd = tryLock(join(h.home, 'update.lock'))
     expect(fd).toBeDefined()
     release(fd!)
   })
 
-  test('a failure after the store was migrated puts the store back, and leaves the key file where it is', async () => {
+  test('a failure after the DB and the store were migrated puts both back, and leaves the key file where it is', async () => {
     await setup()
+    breakSchema(dbPath(h.home), 'pending')
     const [keyName] = readdirSync(h.places.keys)
     const keyBytes = readFileSync(join(h.places.keys, keyName!), 'utf8')
     rmSync(join(h.home, 'connections.db'), { force: true })
@@ -411,55 +416,54 @@ describe.skipIf(!lockSupported)('__install', () => {
     expect(r.code).toBe(1)
     expect(r.err).toContain('the state before the update is back')
     expect(existsSync(join(h.home, 'connections.db'))).toBe(false)
+    expect(await migrationState()).toContain('pending')
     expect(readFileSync(join(h.places.keys, keyName!), 'utf8')).toBe(keyBytes)
   })
 
-  test('a migration failure restores the DBs that were already migrated', async () => {
+  test('a migration failure puts everything back', async () => {
     await setup()
-    breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
-    breakSchema(instanceDbPath(h.home, 'sub'), 'unknown')
+    breakSchema(dbPath(h.home), 'unknown')
     const r = await install()
     expect(r.code).toBe(1)
     expect(r.err).toContain('the state before the update is back')
-    expect(await migrationState('prod')).toContain('pending')
+    expect(await migrationState()).toContain('does not match this code')
     expect(current()).toBe(join(h.places.releases, previous))
-    expect(loaded.size).toBe(2)
-    expect(h.calls.filter((c) => c.cmd[1] === 'bootstrap')).toHaveLength(2)
+    expect(loaded.size).toBe(1)
+    expect(h.calls.filter((c) => c.cmd[1] === 'bootstrap')).toHaveLength(1)
   })
 
   test('a host that keeps its lock after bootout is rolled back', async () => {
     await setup()
     behavior.stubborn = true
-    holders.set('prod', tryLock(hostLockPath(h.home, 'prod'))!)
+    holders.set(label(), tryLock(hostLockPath(h.home))!)
     const r = await install()
     expect(r.code).toBe(1)
     expect(r.err).toContain('kept its lock')
     expect(h.clock.ms).toBeGreaterThanOrEqual(30_000)
     expect(current()).toBe(join(h.places.releases, previous))
-    expect(loaded.size).toBe(2)
+    expect(loaded.size).toBe(1)
   })
 
   test('a host that does not connect is booted out and reported; DB and current stay new', async () => {
     await setup()
-    breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
-    behavior.connects = (instance) => instance === 'prod'
+    breakSchema(dbPath(h.home), 'pending')
+    behavior.connects = () => false
     const r = await install()
     expect(r.code).toBe(1)
-    expect(loaded.has('prod')).toBe(true)
-    expect(loaded.has('sub')).toBe(false)
-    expect(r.err).toContain(join(h.home, 'instances/sub/logs/host.log'))
+    expect(loaded.has(label())).toBe(false)
+    expect(r.err).toContain(hostLog())
     expect(r.err).toContain(join(h.places.releases, previous))
     expect(r.err).toContain(join(h.home, 'backups', backups()[0]!))
     expect(r.err).toContain('are lost')
     expect(current()).toBe(newRoot())
-    expect(await migrationState('prod')).toBe('ok')
+    expect(await migrationState()).toBe('ok')
     expect(h.calls.at(-1)!.cmd.slice(0, 2)).toEqual(['launchctl', 'bootout'])
   })
 
   test('after a rerun, the hand-restore text names the backup taken before the migrations', async () => {
     await setup()
-    breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
-    behavior.connects = (instance) => instance === 'prod'
+    breakSchema(dbPath(h.home), 'pending')
+    behavior.connects = () => false
     expect((await install()).code).toBe(1)
     const [beforeMigration] = backups()
     h.clock.ms += 1000
@@ -478,7 +482,7 @@ describe.skipIf(!lockSupported)('__install', () => {
     const [rolledBack] = backups()
     h.clock.ms += 1000
     behavior.imageFails = false
-    behavior.connects = (instance) => instance === 'prod'
+    behavior.connects = () => false
     const r = await install()
     expect(r.code).toBe(1)
     const own = backups().find((b) => b !== rolledBack)!
@@ -487,8 +491,8 @@ describe.skipIf(!lockSupported)('__install', () => {
   })
 
   test('only the old connection line does not count: the log is read after its earlier size', async () => {
-    await setup(['prod'])
-    const log = join(h.home, 'instances/prod/logs/host.log')
+    await setup()
+    const log = hostLog()
     mkdirSync(join(log, '..'), { recursive: true })
     writeFileSync(log, '{"event":"connected"}\n')
     behavior.connects = () => false
@@ -529,7 +533,7 @@ describe.skipIf(!lockSupported)('__install', () => {
       mkdirSync(join(h.places.releases, name))
       utimesSync(join(h.places.releases, name), 2000 + i, 2000 + i)
     }
-    behavior.connects = (instance) => instance === 'prod'
+    behavior.connects = () => false
     expect((await install()).code).toBe(1)
     behavior.connects = () => true
     expect((await install()).code).toBe(0)
@@ -564,7 +568,7 @@ describe.skipIf(!lockSupported)('__install', () => {
 
   test('KURUMI_HOME is ignored: the production home is updated and the other home is not touched', async () => {
     await setup()
-    breakSchema(instanceDbPath(h.home, 'prod'), 'pending')
+    breakSchema(dbPath(h.home), 'pending')
     const other = join(h.dir, 'other-home')
     const r = await h.run(['__install', commit], [], {
       origin: { kind: 'release', root: newRoot(), commit },
@@ -572,7 +576,7 @@ describe.skipIf(!lockSupported)('__install', () => {
     })
     expect(r.code).toBe(0)
     expect(existsSync(other)).toBe(false)
-    expect(await migrationState('prod')).toBe('ok')
+    expect(await migrationState()).toBe('ok')
     expect(backups()).toHaveLength(1)
   })
 
@@ -596,7 +600,7 @@ const unrecord = () => {
 }
 describe.skipIf(!lockSupported)('__install on the first install', () => {
   test('a home without an owner record is refused before anything runs', async () => {
-    await setup(['prod'])
+    await setup()
     unrecord()
     const r = await install()
     expect(r.code).toBe(1)
@@ -606,7 +610,7 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
   })
 
   test('on a machine without a production home the release creates it with a release owner', async () => {
-    await setup([])
+    await setup('none')
     rmSync(h.home, { recursive: true })
     const r = await install()
     expect(r.code).toBe(0)
@@ -614,6 +618,71 @@ describe.skipIf(!lockSupported)('__install on the first install', () => {
       kind: 'release',
     })
     expect(current()).toBe(newRoot())
-    expect(tags()).toEqual(['bun', 'docker', 'docker'])
+    expect(tags()).toEqual(['bun', 'launchctl print', 'docker', 'docker'])
+  })
+})
+
+const legacyDb = () => join(h.home, 'instances/prod/kurumi.db')
+const tablesOf = (file: string) => {
+  const db = new Database(file, { readonly: true })
+  try {
+    return db
+      .query<{ name: string }, []>("select name from sqlite_master where type = 'table'")
+      .all()
+      .map((r) => r.name)
+  } finally {
+    db.close()
+  }
+}
+const breakWrapper = () => {
+  mkdirSync(join(h.places.userHome, '.local'), { recursive: true })
+  writeFileSync(join(h.places.userHome, '.local/bin'), 'not a directory')
+}
+const bootstrapped = () => h.calls.filter((c) => c.cmd[1] === 'bootstrap').map((c) => c.cmd[3])
+
+describe.skipIf(!lockSupported)('__install over a home that still has an Instance', () => {
+  test('moves the Instance into the home, replaces its plist with the home one, and the host connects', async () => {
+    await setup('legacy')
+    const r = await install()
+    expect(r.err).toBe('')
+    expect(r.code).toBe(0)
+    expect(existsSync(join(h.home, 'instances'))).toBe(false)
+    expect(existsSync(join(h.home, 'agents/kurumi'))).toBe(true)
+    expect(existsSync(legacyPlist())).toBe(false)
+    expect(plist()).toContain(`${h.places.current}/bun`)
+    expect(loaded.has(label())).toBe(true)
+    expect(loaded.has(legacyLabel('prod'))).toBe(false)
+    expect(r.out).toContain('connected')
+    expect((await h.run(['show'])).out).toContain('slack user: U9')
+  })
+
+  test('a failure after the move puts the Instance back as it was and starts its old host again', async () => {
+    await setup('legacy')
+    breakSchema(legacyDb(), 'pending')
+    breakWrapper()
+    const r = await install()
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('the state before the update is back')
+    expect(existsSync(dbPath(h.home))).toBe(false)
+    expect(existsSync(join(h.home, 'agents'))).toBe(false)
+    expect(tablesOf(legacyDb())).not.toContain('agents')
+    expect(existsSync(join(h.home, 'instances/prod/agents/kurumi'))).toBe(true)
+    expect(bootstrapped()).toEqual([legacyPlist()])
+    expect(loaded.has(legacyLabel('prod'))).toBe(true)
+    expect(existsSync(join(h.places.launchAgents, `${label()}.plist`))).toBe(false)
+  })
+
+  test('a home root that already holds a DB stops the move, and the rollback leaves the Instance DB alone', async () => {
+    await setup('legacy')
+    const stray = new Database(dbPath(h.home))
+    stray.run('create table stray (v text)')
+    stray.close()
+    const r = await install()
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('already exist')
+    expect(tablesOf(legacyDb())).toContain('agents')
+    expect(tablesOf(legacyDb())).not.toContain('stray')
+    expect(tablesOf(dbPath(h.home))).toEqual(['stray'])
+    expect(loaded.has(legacyLabel('prod'))).toBe(true)
   })
 })

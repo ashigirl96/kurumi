@@ -10,16 +10,13 @@ import { Effect } from 'effect'
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { connectionNames, withStore } from './connection-store.ts'
-import { defaultAgent, readInstance, withInstanceDb } from './instances.ts'
+import { defaultAgent, readSettings, withDb } from './home-db.ts'
 import { UserError } from './user-error.ts'
 
 export const assignmentCommands = {
   'assignment add': {
     words: ['assignment', 'add'],
-    args: [
-      { name: 'instance', value: { kind: 'instance' } },
-      { name: 'connection', value: { kind: 'connection' } },
-    ],
+    args: [{ name: 'connection', value: { kind: 'connection' } }],
     options: [
       { name: 'agent', value: { kind: 'text' } },
       { name: 'cli', value: 'flag' },
@@ -29,16 +26,13 @@ export const assignmentCommands = {
   },
   'assignment list': {
     words: ['assignment', 'list'],
-    args: [{ name: 'instance', value: { kind: 'instance' } }],
+    args: [],
     options: [],
     access: 'read',
   },
   'assignment remove': {
     words: ['assignment', 'remove'],
-    args: [
-      { name: 'instance', value: { kind: 'instance' } },
-      { name: 'connection', value: { kind: 'connection' } },
-    ],
+    args: [{ name: 'connection', value: { kind: 'connection' } }],
     options: [
       { name: 'agent', value: { kind: 'text' } },
       { name: 'cli', value: 'flag' },
@@ -47,16 +41,16 @@ export const assignmentCommands = {
   },
 } as const satisfies Record<string, CommandSpec>
 
-const existingAgent = async (home: string, instance: string, name: string | undefined) => {
+const existingAgent = async (home: string, name: string | undefined) => {
   const agent = name ?? defaultAgent
-  if (!(await readInstance(home, instance)).agents.some((a) => a.name === agent))
-    throw new UserError(`no agent named ${agent} in ${instance}`)
+  if (!(await readSettings(home)).agents.some((a) => a.name === agent))
+    throw new UserError(`no agent named ${agent}`)
   return agent
 }
 
 export const assignmentHandlers = {
-  'assignment add': async ({ args: [instance = '', name = ''], options, ctx: { deps, home } }) => {
-    const agent = await existingAgent(home.path, instance, options.agent)
+  'assignment add': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+    const agent = await existingAgent(home.path, options.agent)
     await withStore(
       home,
       deps.places,
@@ -72,9 +66,8 @@ export const assignmentHandlers = {
           const cli = options.cli === 'true' ? (connection.routes.cli?.destinations ?? []) : []
           if (options.cli === 'true' && cli.length === 0)
             throw new UserError(`connection ${name} has no CLI destination`)
-          await withInstanceDb(
+          await withDb(
             home.path,
-            instance,
             addAssignment({
               agent,
               connectionId: connection.id,
@@ -91,12 +84,12 @@ export const assignmentHandlers = {
         })
       }),
     )
-    deps.out(`assigned ${name} to agent ${agent} of ${instance}`)
+    deps.out(`assigned ${name} to agent ${agent}`)
   },
-  'assignment list': async ({ args: [instance = ''], ctx: { deps, home } }) => {
-    await readInstance(home.path, instance)
+  'assignment list': async ({ ctx: { deps, home } }) => {
+    await readSettings(home.path)
     const names = connectionNames(home.path)
-    for (const a of await withInstanceDb(home.path, instance, listAssignments))
+    for (const a of await withDb(home.path, listAssignments))
       deps.out(
         [
           a.agent,
@@ -107,22 +100,15 @@ export const assignmentHandlers = {
         ].join('\t'),
       )
   },
-  'assignment remove': async ({
-    args: [instance = '', name = ''],
-    options,
-    ctx: { deps, home },
-  }) => {
-    const agent = await existingAgent(home.path, instance, options.agent)
-    const mine = (await withInstanceDb(home.path, instance, listAssignments)).filter(
-      (a) => a.agent === agent,
-    )
+  'assignment remove': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
+    const agent = await existingAgent(home.path, options.agent)
+    const mine = (await withDb(home.path, listAssignments)).filter((a) => a.agent === agent)
     // 保管から消えた Connection への Assignment も、id を渡せば外せる。
     const target = [...connectionNames(home.path)].find(([, n]) => n === name)?.[0] ?? name
     if (!mine.some((a) => a.connectionId === target))
-      throw new UserError(`${name} is not assigned to agent ${agent} of ${instance}`)
-    await withInstanceDb(
+      throw new UserError(`${name} is not assigned to agent ${agent}`)
+    await withDb(
       home.path,
-      instance,
       removeAssignment(agent, target, options.cli === 'true' ? 'cli' : undefined),
     )
     deps.out(

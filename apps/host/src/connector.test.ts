@@ -50,11 +50,10 @@ const setupBase = async () => {
     ['connection', 'add', 'app-a', '--from', 'slack-app', '--yes'],
     [tokens.app, tokens.bot],
   )
-  await h.run(['instance', 'create', 'dev'])
+  await h.run(['migrate'])
   await h.run([
     'agent',
     'set',
-    'dev',
     '--agent',
     'kurumi',
     '--model',
@@ -67,8 +66,8 @@ const setupBase = async () => {
     'app-a',
   ])
   for (const name of ['claude', 'gh'])
-    await h.run(['assignment', 'add', 'dev', name, '--agent', 'kurumi', '--cli', '--allow'])
-  await h.run(['instance', 'set', 'dev', '--slack-user', 'U1'])
+    await h.run(['assignment', 'add', name, '--agent', 'kurumi', '--cli', '--allow'])
+  await h.run(['set', '--slack-user', 'U1'])
 }
 
 const connectionWithRoute = async (name: string, value: string, over: object = declares()) => {
@@ -95,7 +94,6 @@ const serveHost = (extra: object) => {
       'bun',
       serveFixture,
       JSON.stringify({ origin: h.origin, places: h.places, homePath: h.home }),
-      'dev',
       h.slack.apiBase,
       'reply',
       JSON.stringify(extra),
@@ -159,7 +157,7 @@ const script = (...request: unknown[]): Script => ({
 })
 
 const gatewayRows = () => {
-  const db = new Database(join(h.home, 'instances/dev/kurumi.db'), { readonly: true })
+  const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
   try {
     return db.query<Record<string, unknown>, []>('select * from gateway_requests order by id').all()
   } finally {
@@ -292,7 +290,7 @@ describe('connection route add', () => {
 const ready = async (extra: object, assign = ['--allow']) => {
   await setupBase()
   await connectionWithRoute('inbox', secret)
-  expect((await h.run(['assignment', 'add', 'dev', 'inbox', ...assign])).code).toBe(0)
+  expect((await h.run(['assignment', 'add', 'inbox', ...assign])).code).toBe(0)
   const host = serveHost(extra)
   await until('connected', () => h.slack.openConnections() === 1)
   return host
@@ -389,7 +387,6 @@ describe.skipIf(!lockSupported)('an Agent calls a Connector action', () => {
     await h.run([
       'rule',
       'add',
-      'dev',
       'inbox',
       '--decision',
       'deny',
@@ -430,8 +427,8 @@ describe.skipIf(!lockSupported)('an Agent calls a Connector action', () => {
     await setupBase()
     await connectionWithRoute('inbox', secret)
     await connectionWithRoute('other', other)
-    await h.run(['assignment', 'add', 'dev', 'inbox', '--allow'])
-    await h.run(['assignment', 'add', 'dev', 'other', '--allow'])
+    await h.run(['assignment', 'add', 'inbox', '--allow'])
+    await h.run(['assignment', 'add', 'other', '--allow'])
     const host = serveHost({
       steps: [[callStep('inbox')], [callStep('other')]],
       upstreams: { [`${destination}:443`]: upstream.origin },
@@ -658,7 +655,7 @@ describe.skipIf(!lockSupported)(
       await setupBase()
       await oauthConnection('mail', 'https://www.googleapis.com/auth/gmail.readonly')
       expect((await addGmail('mail')).code).toBe(0)
-      expect((await h.run(['assignment', 'add', 'dev', 'mail', '--allow'])).code).toBe(0)
+      expect((await h.run(['assignment', 'add', 'mail', '--allow'])).code).toBe(0)
       const upstream = fakeUpstream()
       const list = callStep('mail', 'gmail.messages.list', {})
       const host = serveHost({
