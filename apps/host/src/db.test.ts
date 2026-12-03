@@ -30,7 +30,7 @@ const run = <A, E>(
 const names = (rows: readonly { name: string }[]) => rows.map((r) => r.name)
 
 describe('dbLayer startup', () => {
-  test('a fresh in-memory DB has every table, foreign keys on and synchronous FULL', async () => {
+  test('a fresh in-memory DB has every table, foreign keys on, synchronous FULL and fullfsync on', async () => {
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
@@ -39,7 +39,13 @@ describe('dbLayer startup', () => {
         }>`SELECT name FROM sqlite_master WHERE type = 'table'`
         const fk = yield* sql<{ foreign_keys: number }>`PRAGMA foreign_keys`
         const sync = yield* sql<{ synchronous: number }>`PRAGMA synchronous`
-        return { tables: names(tables), fk: fk[0]?.foreign_keys, sync: sync[0]?.synchronous }
+        const fullfsync = yield* sql<{ fullfsync: number }>`PRAGMA fullfsync`
+        return {
+          tables: names(tables),
+          fk: fk[0]?.foreign_keys,
+          sync: sync[0]?.synchronous,
+          fullfsync: fullfsync[0]?.fullfsync,
+        }
       }),
       dbLayer(':memory:', 'migrate'),
     )
@@ -55,6 +61,7 @@ describe('dbLayer startup', () => {
     )
     expect(result.fk).toBe(1)
     expect(result.sync).toBe(2)
+    expect(result.fullfsync).toBe(1)
   })
 
   test('a file DB is in WAL mode', async () => {

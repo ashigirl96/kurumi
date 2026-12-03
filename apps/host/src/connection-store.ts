@@ -96,11 +96,12 @@ const createStoreFile = (file: string, key: Buffer, homeId: string) => {
   }
 }
 
-// macOS の SQLite は、WAL では既定を NORMAL にし、OS が落ちると確定した書き込みを失うので、明示する。
+// macOS の SQLite は、WAL では既定を NORMAL にし、fsync も記録面まで書かせないので、電源断で確定した書き込みを失わないよう明示する。
 const openForWrite = (file: string) => {
   const sqlite = new Database(file)
   sqlite.run('PRAGMA busy_timeout = 5000')
   sqlite.run('PRAGMA synchronous = FULL')
+  sqlite.run('PRAGMA fullfsync = ON')
   return sqlite
 }
 

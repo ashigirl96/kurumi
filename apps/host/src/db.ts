@@ -95,8 +95,9 @@ export type DbMode = 'check' | 'migrate'
 const startup = (mode: DbMode, migrations: readonly PackageMigrations[]) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    // 関所が先に書くツール呼び出しの記録を、電源断で失わないため。
+    // 関所が先に書くツール呼び出しの記録を電源断で失わないよう、記録面まで書かせない macOS の fsync に代えて fullfsync を使う。
     yield* sql`PRAGMA synchronous = FULL`
+    yield* sql`PRAGMA fullfsync = ON`
     if (mode === 'migrate') {
       // 表の作り直しは、参照される行があると外部キーが有効なままでは失敗するので、有効にする前に流す。
       const db = yield* Drizzle.makeWithDefaults()
