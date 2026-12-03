@@ -18,5 +18,10 @@
     "resolveJsonModule": true,
     "types": ["bun"]
   },
-  "include": ["apps/*/src", "packages/*/src", "packages/*/drizzle.config.ts"]
+  "include": [
+    "apps/*/src",
+    "packages/*/src",
+    "packages/*/drizzle.config.ts",
+    ".claude/skills/*/scripts"
+  ]
 }
