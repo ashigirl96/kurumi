@@ -135,6 +135,48 @@ kurumi connection remove inbox
 - 鍵を含むホーム全体の backup。鍵と保管を一緒に持ち出すと、封は開く。Kurumi は backup に鍵を入れないが、利用者が `~/.local/share/kurumi/` ごと写すなら、その写しは守られない。
 - 管理者権限を持つ相手。
 
+### OAuth の Connection
+
+提供元で作った OAuth Client を一度登録し、そこから Connection をいくつでも作る。渡す 2 つの窓口（認可とトークン）だけが Credential の送り先になるので、利用者が自分で打つ。`oauth-client update` で窓口を変えると、`connection reconnect` で確かめ直すまで、その Client の Connection は送らない。
+
+```sh
+kurumi oauth-client add acme --client-id <id> \
+  --authorization-endpoint https://auth.example.com/authorize \
+  --token-endpoint https://auth.example.com/token      # Client の秘密を尋ねる。秘密の無い Client は --public
+kurumi connection connect acme-mail --client acme --destination api.example.com --scope mail.read
+```
+
+- Google には `oauth-client add` に `--authorize-param access_type=offline --authorize-param prompt=consent` を付ける。付けないと Google は更新用の値を返さず、Connection は access token が切れる 1 時間後に使えなくなる。`--authorize-param name=value` は、Kurumi が決める値を除いて、認可の要求に値を足す。`oauth-client update --authorize-param` は足す値を置き換える。
+- `connection connect` は URL を出す。開いて同意すると、提供元は命令を流した機械の `http://127.0.0.1:<port>/callback` に戻る。提供元にはこの戻り先を登録する。`--port <port>` で port を決められる。ブラウザの無い機械では、ブラウザのある機械から `ssh -L <port>:127.0.0.1:<port> <host>` で戻り先を転送し、そこで URL を開く。
+- 提供元が許可を取り消すと、Connection は `reconnect` になり、要求は Host で止まり、Agent が会話で `kurumi connection reconnect <name>` を案内する。再接続しても、名前・Assignment・Rule は残る。
+- `connection connect` と `reconnect` は、提供元が更新用の値を返さず、access token に期限があるときに知らせる。
+- 許可の長さは提供元で決まる。
+  - Google: OAuth の app の公開ステータスが「テスト中」の間、更新用の値は 7 日で切れる。週に 1 回再接続するか、app を公開する。
+  - Slack の公式 MCP（PKCE も token rotation も有効にしていない app）: 利用者のトークンに期限は無く、更新用の値も無い。利用者か workspace の管理者が app の許可を外したときだけ再接続する。
+
+### リモートの MCP サーバー
+
+リモートの MCP サーバーは、Connection の Route の 1 つである。MCP のクライアントはネットワークも Credential も持たない Connector Sandbox で動く。Host は要求を 1 つの JSON-RPC のメッセージとして読み、知っている鍵から組み立て直し、ヘッダーとトークンを自分で付けて送る。2 つの読み方で食い違いうる本文（大小違いや重複のキー、バッチ）、知らない method、method の無い本文（サーバーからの問いへの答え）、2 つ目の要求は、送らずに断る。サーバーからの問いには答えない。MCP の版は 2025-11-25 を求め、サーバーが 2025-06-18 を選べばそれでも続ける。ほかの版は断る。POST だけを使う。
+
+```sh
+kurumi connection connect mail --mcp https://mcp.example.com/mcp                 # 動的な登録を受けるサーバー。確かめるのは認可サーバーだけ
+kurumi connection connect mail --mcp https://mcp.example.com/mcp --client acme   # 自分で登録した Client
+kurumi connection route add mail --mcp https://mcp.example.com/mcp              # 別の方法で作った Connection に。道具の定義が変わったら流し直して確かめる
+kurumi rule add dev mail --decision allow --rpc tools/call --tool read_channel
+```
+
+- 認可とトークンの要求に `resource=<MCP の URL>`（RFC 8707）を付け、別の resource を名乗るメタデータのサーバーは断る。この値を断るサーバーには、`--client` と一緒に `--no-resource` を付ける。
+- 確かめた道具の定義は sha256 で固定する。後で定義が変わった道具は、Rule が許していても、確かめ直すまで承認に回る。広く許した Connection（Default Decision が `allow`）では通し、変わったことを記録して DM を 1 回送る。`initialize` と `tools/list` は、Rule か Default Decision の `deny` が止めない限り通る。Agent は道具を Action として `describe` で見つけ（出力の定義を含む）、ほかの Action と同じく呼ぶ。
+- Slack の公式 MCP は動的な登録を受けない。workspace の内部に Slack の app を作り、道具が要る利用者の scope（例 `search:read.public`・`channels:history`・`chat:write`）を付け、MCP サーバーの設定を有効にし、戻り先 `http://127.0.0.1:<port>/callback` を足し、PKCE は無効のままにする（有効にすると app は公開クライアントになり、戻せない）。app は Kurumi Home ごとに作る。Slack は同じ利用者と同じ app に同じトークンを渡すので、開発と本番の Host が 1 つの app を共にすると 1 本のトークンを共にし、片方で取り消すともう片方も止まる。
+
+```sh
+kurumi oauth-client add slack-mcp --client-id <id> \
+  --authorization-endpoint https://slack.com/oauth/v2_user/authorize \
+  --token-endpoint https://slack.com/api/oauth.v2.user.access          # Client の秘密を尋ねる
+kurumi connection connect slack --mcp https://mcp.slack.com/mcp --client slack-mcp \
+  --scope 'search:read.public channels:history chat:write' --port <port>
+```
+
 ## 3. Slack の app を作る
 
 Slack の app は Agent ごとに作る。1 つの app は 1 つの Agent にだけ属し、app を持たない Agent は Slack の会話を持たない。
