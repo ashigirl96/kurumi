@@ -30,7 +30,7 @@ stale() { case $(printf %s "$1" | jq -r '.error // ""') in token_expired|invalid
 api() {
   out=$(call "$@")
   if stale "$out"; then
-    lockf -k "${TMPDIR:-/tmp}/slack-manifest-$item.lock" sh "$0" "$item" refresh-if-stale -
+    lockf -k "/tmp/slack-manifest-$item.lock" sh "$0" "$item" refresh-if-stale -
     out=$(call "$@")
   fi
   printf '%s\n' "$out"
@@ -50,8 +50,9 @@ case $action in
       jq '{ok, error, errors, permissions_updated}' ;;
   install)
     [ -n "$extra" ] || { echo "install needs <dir>" >&2; exit 2; }
-    scopes=$(api apps.manifest.export --data-urlencode "app_id=$arg" | jq -ce '.manifest.oauth_config.scopes.bot // []') ||
-      { echo "export failed for $arg" >&2; exit 1; }
+    exported=$(api apps.manifest.export --data-urlencode "app_id=$arg")
+    scopes=$(printf %s "$exported" | jq -ce '.manifest.oauth_config.scopes.bot | select(length > 0)') ||
+      { echo "export failed for $arg: $(printf %s "$exported" | jq -r '.error // "no bot scopes in manifest"')" >&2; exit 1; }
     out=$(api apps.developerInstall -H 'Content-Type: application/json; charset=utf-8' \
       --data "$(jq -cn --arg app "$arg" --argjson scopes "$scopes" '{app_id: $app, bot_scopes: $scopes}')")
     printf %s "$out" | jq -e '.ok == true and .api_access_tokens.bot != null and .api_access_tokens.app_level != null' >/dev/null ||
