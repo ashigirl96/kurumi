@@ -101,8 +101,13 @@ describe('agent set and set', () => {
     ])
     expect(added).toMatchObject({ code: 0, out: 'updated agent work' })
     const shown = (await h.run(['show'])).out
-    expect(shown).toContain('agent kurumi\n  model: -\n  git: - <->\n  slack app: slack-app\n')
-    expect(shown).toContain('agent work\n  model: sonnet\n  git: - <->\n  slack app: slack-work\n')
+    const others = '  schedules by others: 3 each, 30 days\n'
+    expect(shown).toContain(
+      `agent kurumi\n  model: -\n  git: - <->\n${others}  slack app: slack-app\n`,
+    )
+    expect(shown).toContain(
+      `agent work\n  model: sonnet\n  git: - <->\n${others}  slack app: slack-work\n`,
+    )
     expect(existsSync(join(h.home, 'agents/work/config/CLAUDE.md'))).toBe(true)
     expect((await h.run(['agent', 'set', '--agent', 'Work_2'])).code).toBe(1)
   })
@@ -131,7 +136,9 @@ describe('taking a Slack app off an agent', () => {
     expect(refused.err).toContain('kurumi agent set --agent work --no-slack-app')
     const freed = await h.run(['agent', 'set', '--agent', 'work', '--no-slack-app'])
     expect(freed).toMatchObject({ code: 0, out: 'updated agent work' })
-    expect((await h.run(['show'])).out).toContain('agent work\n  model: -\n  git: - <->\n  egress')
+    expect((await h.run(['show'])).out).toContain(
+      'agent work\n  model: -\n  git: - <->\n  schedules by others: 3 each, 30 days\n  egress',
+    )
     expect((await h.run(['connection', 'remove', 'slack-work'])).code).toBe(0)
   })
 
