@@ -7,7 +7,13 @@ import { makeSlackAccessRequests } from './access-request.ts'
 import type { InteractReply, Interaction, Submission } from './approval.ts'
 import { makeSlackFetchAttachment } from './attachment.ts'
 import { type CreateAgentOpen, type CreateAgentSubmit, createAgentId } from './create-agent.ts'
-import { type SlackApiOptions, type Token, makeSlackDeliver } from './deliver.ts'
+import {
+  type SlackApiOptions,
+  type Token,
+  callSlack,
+  defaultApiBase,
+  makeSlackDeliver,
+} from './deliver.ts'
 import { makeSlackIndicator } from './indicator.ts'
 import { scheduleActions } from './schedule-card.ts'
 import { makeSlackScheduleNotices, stopAction } from './schedule-notice.ts'
@@ -44,7 +50,7 @@ export const makeSlackChannel = (app: SlackApp, env: SlackApiOptions): ChannelPo
   }
 }
 
-type SlackChannelEnv = SlackApiOptions & {
+export type SlackChannelEnv = SlackApiOptions & {
   /** Instance の利用者。設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly log: (entry: object) => void
@@ -125,6 +131,20 @@ export const runSlackChannel = (
     yield* Effect.forkScoped(accessRequests.announce(agent))
     yield* Effect.forkScoped(scheduleNotices.announce(agent))
   })
+
+/** Agent の app から、利用者の DM に 1 通送る */
+export const notifyUser = (app: SlackApp, env: SlackChannelEnv, text: string) =>
+  Effect.all([app.botToken, env.userId]).pipe(
+    Effect.flatMap(([token, channel]) =>
+      callSlack(env.apiBase ?? defaultApiBase, 'chat.postMessage', token, {
+        channel,
+        text,
+        unfurl_links: false,
+        unfurl_media: false,
+      }),
+    ),
+    Effect.asVoid,
+  )
 
 /** 名前は 24 字、説明は 150 字まで */
 const commandsScope = 'commands'
