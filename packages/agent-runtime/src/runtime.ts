@@ -118,7 +118,7 @@ export type RuntimeConfig = {
   readonly channels: Readonly<Record<string, Deliver>>
   readonly policy?: Policy
   readonly credentialGateway: CredentialGatewayPort
-  /** 既定は 3 */
+  /** 既定は defaultTurnSlots */
   readonly maxConcurrentTurns?: number
   /** 既定は 30 分 */
   readonly turnTimeout?: Duration.Input
@@ -126,7 +126,7 @@ export type RuntimeConfig = {
   readonly deliveryTimeout?: Duration.Input
   /** 管理の CLI が DB に書いた要求と利用許可を読み直す間隔。既定は 1 秒 */
   readonly requestInterval?: Duration.Input
-  /** 予定の回のターンが同時に動ける数。使うたびに読む。既定は 2 */
+  /** 予定の回のターンが同時に動ける数。使うたびに読み、全体のターンの枠より 1 つ少ない数で止める。既定は 2 */
   readonly occurrenceSlots?: Effect.Effect<number>
   readonly maintenance?: MaintenanceConfig
   readonly schedule?: ScheduleConfig
@@ -151,6 +151,8 @@ const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
 const defaultOccurrenceSlots = 2
+
+export const defaultTurnSlots = 3
 
 const defaultScheduleLimits = { active: 3, days: 30 } satisfies ScheduleLimits
 
@@ -230,15 +232,8 @@ const toNewInbound = (message: InboundInput, conversationId: ConversationId) => 
   receivedAt: message.receivedAt,
 })
 
-const waitsForOccurrence = (target: SessionTarget) =>
-  Effect.gen(function* () {
-    const session = yield* getSession(target.id)
-    if (session?.status !== 'active') return false
-    const access = (yield* findParent(session.conversation))?.access ?? undefined
-    return (yield* listUnassignedInbound(session.conversationId, access)).some(
-      (r) => r.occurrenceId !== null,
-    )
-  })
+const accessOf = (conversation: ConversationRow) =>
+  Effect.map(findParent(conversation), (parent) => parent?.access ?? undefined)
 
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
@@ -251,7 +246,8 @@ const makeRuntime = (config: RuntimeConfig) =>
       (target) => kick(target),
     )
 
-    const turnSlots = yield* Semaphore.make(config.maxConcurrentTurns ?? 3)
+    const totalTurnSlots = config.maxConcurrentTurns ?? defaultTurnSlots
+    const turnSlots = yield* Semaphore.make(totalTurnSlots)
     const conversationLocks = new Map<ConversationId, Semaphore.Semaphore>()
     const lockOf = (key: ConversationId) => {
       const existing = conversationLocks.get(key)
@@ -313,34 +309,20 @@ const makeRuntime = (config: RuntimeConfig) =>
         }
       })
 
-    const occurrenceSlots = config.occurrenceSlots ?? Effect.succeed(defaultOccurrenceSlots)
+    // 生の受信のために、全体のターンの枠を 1 つ残す。
+    const occurrenceSlots = (config.occurrenceSlots ?? Effect.succeed(defaultOccurrenceSlots)).pipe(
+      Effect.map((slots) => Math.max(1, Math.min(slots, totalTurnSlots - 1))),
+    )
     let runningOccurrences = 0
+    const releaseOccurrence = Effect.suspend(() => {
+      runningOccurrences--
+      return kickUnassigned
+    })
 
     const processSessionOnce = (
       target: SessionTarget,
-    ): Effect.Effect<SessionTarget | undefined, StoreError, AgentRuntimeDb> => {
-      const key = target.conversationId
-      // 予定の回の枠が空かずに待つとき、会話のロックも全体の枠も握らずに戻る。行は未割り当てのまま残り、枠が空くか見回りが来たときに拾われる。
-      return lockOf(key).withPermit(
-        Effect.gen(function* () {
-          const occurrence = yield* waitsForOccurrence(target)
-          if (occurrence) {
-            if (runningOccurrences >= (yield* occurrenceSlots)) return undefined
-            runningOccurrences++
-          }
-          return yield* turnInSlot(target).pipe(
-            Effect.ensuring(
-              occurrence
-                ? Effect.suspend(() => {
-                    runningOccurrences--
-                    return kickUnassigned
-                  })
-                : Effect.void,
-            ),
-          )
-        }),
-      )
-    }
+    ): Effect.Effect<SessionTarget | undefined, StoreError, AgentRuntimeDb> =>
+      lockOf(target.conversationId).withPermit(turnInSlot(target))
 
     const turnInSlot = (target: SessionTarget) => {
       const key = target.conversationId
@@ -361,7 +343,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
             function* () {
               if (control.isHeldForReset(session.conversationId)) return
-              const access = (yield* findParent(session.conversation))?.access ?? undefined
+              const access = yield* accessOf(session.conversation)
               const turnControl: ActiveTurn = {
                 stop: yield* Deferred.make<'stopped' | 'timeout'>(),
                 accept: undefined,
@@ -383,13 +365,22 @@ const makeRuntime = (config: RuntimeConfig) =>
                 return
               }
               if ((yield* getSession(session.id))?.status !== 'active') return
-              // 見回りは Session の行だけを作るので、置き場所はここで作る。ある置き場所には触れない。生の受信の道に fs の待ちを挟むと、押し込みが間に合わなくなる。
+              // 枠が埋まっていれば待たずに戻り、行は枠が空いたときか次の見回りで拾われる。
+              const occurrence = waiting.some((row) => row.occurrenceId !== null)
+              if (occurrence) {
+                const slots = yield* occurrenceSlots
+                if (runningOccurrences >= slots) return
+                runningOccurrences++
+              }
+              // 見回りが作った Session には置き場所が無く、生の受信の道に fs の待ちを挟むと押し込みが間に合わなくなるので、無いときだけ作る。
               if (!existsSync(sessionPaths(agent.dir, session).workspaceDir))
                 yield* makeSessionDirs(agent, session)
-              yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl)
+              yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl).pipe(
+                Effect.ensuring(occurrence ? releaseOccurrence : Effect.void),
+              )
               for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
-              // 復旧は会話ごとに 1 回しか起こさないので、ターンの間に残った起こす行はここで読み直す。ロックと枠を返してから選び直すため、kick に回す。
-              const after = (yield* findParent(session.conversation))?.access ?? undefined
+              // 復旧は会話ごとに 1 回しか起こさないので、ターンの間に残った起こす行は kick で選び直す。
+              const after = yield* accessOf(session.conversation)
               if ((yield* listUnassignedInbound(session.conversationId, after)).length > 0)
                 yield* kick(session)
               // CLI が会話を見つけられなかったターンは何も実行しておらず、受信は戻されている。次のターンは必ず組み直すので、1 回で終わる。
@@ -601,8 +592,8 @@ const makeRuntime = (config: RuntimeConfig) =>
       for (const target of swept.targets) yield* kick(target)
       if (swept.outbound) yield* outbox.notify
       for (const agent of swept.noticeAgents) yield* turnDeps.scheduleNotice(agent)
-      // 見回りの commit の後で落ちた分も、ここで拾う。
-      for (const target of yield* listSessionsWithUnassignedInbound) yield* kick(target)
+      // 見回りの commit の後で落ちた分と、予定の回の枠を待っていた分を拾う。
+      yield* kickUnassigned
     }).pipe(
       Effect.catchCause((cause) => Effect.logError('schedule sweep failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),

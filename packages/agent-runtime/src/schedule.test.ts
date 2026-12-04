@@ -484,23 +484,33 @@ describe('予定の回の枠', () => {
     )
   })
 
-  test('設定で枠の数を変えると、次の見回りで待っていた回が始まる（見回りは試験では 20ms ごと）', async () => {
+  test('設定で枠の数を変えると、次の見回りで待っていた回が始まり、枠は全体のターンの枠より 1 つ少ない数で止まる（見回りは試験では 20ms ごと）', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
-    const slots = { value: 2 }
-    const h = harness((n) => (n < 3 ? parked() : say('はい')), {
+    const slots = { value: 1 }
+    const h = harness((n) => (n < 4 ? parked() : say('はい')), {
       schedule,
       occurrenceSlots: Effect.sync(() => slots.value),
     })
     await run(
       h,
       Effect.gen(function* () {
-        yield* startThree(h, clock)
-        expect(h.sandbox.spawns).toHaveLength(2)
+        for (const room of rooms) yield* register(clock.ms, '* * * * *', '依頼', room)
+        clock.ms = at('00:01:00')
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        yield* Effect.sleep('200 millis')
+        expect(h.sandbox.spawns).toHaveLength(1)
         slots.value = 3
+        yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+        yield* Effect.sleep('200 millis')
+        expect(h.sandbox.spawns).toHaveLength(2)
+
+        yield* (yield* Runtime).receive(inbound('生の受信', { room: 'live' }))
         yield* Effect.promise(() => h.sandbox.gate(2).reached('hold'))
-        expect(h.sandbox.spawns).toHaveLength(3)
+        expect(JSON.stringify(h.sandbox.received(2))).toContain('生の受信')
         for (const n of [0, 1, 2]) h.sandbox.gate(n).release('hold')
-        yield* eventually('turns done', turnsEnded(3))
+        yield* Effect.promise(() => h.sandbox.gate(3).reached('hold'))
+        h.sandbox.gate(3).release('hold')
+        yield* eventually('turns done', turnsEnded(4))
       }),
     )
   })

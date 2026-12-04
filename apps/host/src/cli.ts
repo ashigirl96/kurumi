@@ -9,6 +9,7 @@ import {
 } from '@kurumi/agent-runtime/connector-sandbox'
 import { addControlRequest } from '@kurumi/agent-runtime/control-store'
 import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
+import { defaultTurnSlots } from '@kurumi/agent-runtime/runtime'
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
 import { findSession, listAccess, setAccess, setStyle } from '@kurumi/agent-runtime/store'
 import { nameRule } from '@kurumi/connections/names'
@@ -57,7 +58,11 @@ import { scheduleHandlers } from './schedule-commands.ts'
 import { createAppUrl } from './slack-app.ts'
 import { realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
-import { UserError } from './user-error.ts'
+import { UserError, positiveInt } from './user-error.ts'
+
+// 生の受信のために、全体のターンの枠を 1 つ残す。
+const maxOccurrenceSlots = defaultTurnSlots - 1
+const occurrenceSlotsRefusal = `--occurrence-slots is a whole number from 1 to ${maxOccurrenceSlots}`
 
 export type { CliDeps } from './cli-types.ts'
 
@@ -185,15 +190,16 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     const slots = options['occurrence-slots']
     if (user === undefined && slots === undefined)
       throw new UserError('give --slack-user or --occurrence-slots')
-    if (slots !== undefined && !/^[1-9][0-9]*$/.test(slots))
-      throw new UserError('--occurrence-slots is a whole number of 1 or more')
+    const slotCount = slots === undefined ? undefined : positiveInt(slots, occurrenceSlotsRefusal)
+    if (slotCount !== undefined && slotCount > maxOccurrenceSlots)
+      throw new UserError(occurrenceSlotsRefusal)
     if (user !== undefined) {
       await withDb(home.path, setSlackUser(user))
       deps.out(`slack user: ${user}`)
     }
-    if (slots !== undefined) {
-      await withDb(home.path, setOccurrenceSlots(Number(slots)))
-      deps.out(`occurrence slots: ${slots}`)
+    if (slotCount !== undefined) {
+      await withDb(home.path, setOccurrenceSlots(slotCount))
+      deps.out(`occurrence slots: ${slotCount}`)
     }
   },
   'agent set': async ({ options, ctx: { deps, home } }) => {
@@ -203,8 +209,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     const wholeNumbers = ['schedule-limit', 'schedule-days'] as const
     for (const name of wholeNumbers) {
       const value = options[name]
-      if (value !== undefined && !/^[1-9][0-9]*$/.test(value))
-        throw new UserError(`--${name} is a whole number of 1 or more`)
+      if (value !== undefined) positiveInt(value, `--${name} is a whole number of 1 or more`)
     }
     const slackApp = options['slack-app']
     const noSlackApp = options['no-slack-app'] !== undefined
