@@ -357,13 +357,13 @@ kurumi style set --agent work --conversation <チャンネルか DM の id> --st
 Schedule（予定）は、決めた時刻に、届け先の会話でエージェントを起こす。会話の中でエージェントに頼むか、CLI で登録し、登録した時点から有効になる。時刻が来るたびに Kurumi は Occurrence（予定の回）を記録し、登録した人の依頼として届け先の会話に入れ、同じ Session の続きとして答えさせる。
 
 ```sh
-kurumi schedule add --conversation <id> [--thread <ts>] --request '<依頼の文>' --cron '0 9 * * 1-5'
-kurumi schedule add --conversation <id> --request '<依頼の文>' --at 2026-12-31T09:00:00+09:00
-kurumi schedule add --conversation <id> --request '<依頼の文>' --every-weeks 2 --at 09:00 --anchor 2026-12-07 --weekdays mon
+kurumi schedule add --conversation <id> [--thread <ts>] --request '<依頼の文>' --summary '<利用者に見せる一行>' --cron '0 9 * * 1-5'
+kurumi schedule add --conversation <id> --request '<依頼の文>' --summary '<利用者に見せる一行>' --at 2026-12-31T09:00:00+09:00
+kurumi schedule add --conversation <id> --request '<依頼の文>' --summary '<利用者に見せる一行>' --every-weeks 2 --at 09:00 --anchor 2026-12-07 --weekdays mon
 kurumi schedule list
 kurumi schedule runs <id>                       # 回ごとの結果（起こした・遅れ・前の回が動いていた・利用許可・確認の結果）
 kurumi schedule show <id>                       # 予定の Wake Check（Connection と本文）と、回ごとの結果・確認の失敗の種類
-kurumi schedule set <id> [--delivery here|new-post] [--request ...] [--cron ... | --at ... | --every-days N ...] [--late-limit 分]
+kurumi schedule set <id> [--delivery here|new-post] [--request ...] [--summary ...] [--cron ... | --at ... | --every-days N ...] [--late-limit 分]
 kurumi schedule pause|resume|remove <id>
 kurumi schedule extend <id> [--days N]          # 利用者以外が登録した予定の期限を延ばす
 ```
@@ -371,7 +371,8 @@ kurumi schedule extend <id> [--days N]          # 利用者以外が登録した
 - 時刻の規則は 3 種類ある。1 回限り（`--at` に時差付きの日時）、cron の 5 欄（`--cron`。月末の `L`、最終金曜の `5#L`、第 2 火曜の `2#2` を読む）、起点からの N 日・N 週（`--every-days`・`--every-weeks` に `--at HH:MM` と `--anchor YYYY-MM-DD`、週なら `--weekdays`）。祝日を除く営業日と隔月は表せないので断る。最短の間隔は 1 分である。
 - 時刻帯は、登録したときの Host の時刻帯を予定に写す。後で Host の時刻帯を変えても、今ある予定はずれない。
 - Host を止めても予定は残る。止まっていた間に過ぎた回は、遅れの上限（繰り返しは 1 時間、1 回限りは 24 時間。`--late-limit` で変える）の中の最新の 1 回だけを流し、残りは遅れとして記録する。前の回がまだ答えていなければ、その回は流さずに記録する。
-- 登録すると、届け先の会話に Registration Message（登録メッセージ）が出る。依頼の文、時刻の規則、次の 3 回の時刻と、届け方を変えるボタンが付く。ボタンと `set` で届け方を変えると、同じ投稿を書き直す。ボタンを押せるのは利用者だけである。
+- 予定の要約（`--summary`、会話ではエージェントが `schedule_create` の `summary` に書く）は、登録で必須である。利用者に見せる一行で、予定のカードに依頼の文の代わりに出る。要約の無かった旧い予定には、移行で依頼の最初の行を縮めて入れた。
+- 予定に触れたターンでは、エージェントの最後の返事に Schedule Card（予定のカード）が付いて 1 つの投稿になる。返事をしなかったターンと CLI の登録は、カードだけの投稿になる。カードは、要約、状態、時刻の規則の言葉（1 回きりは絶対の日時）を持ち、予定の番号と cron の式は出さない。予定の届け先の会話に出たカードは、今の届け方と、それを変えるボタンも持つ（DM と threads 型の部屋の本流、ほかの会話に出たカードには出ない）。返事の後に予定が変わると、書き直したカードに「この返事の後に変更されました」と添える。状態が変わる（変更・止める・再開・取り消し・動き終わる・期限切れ）たびに、その予定のカードを持つ投稿を全部書き直す。ボタンと `set` で届け方を変えても同じである。ボタンを押せるのは利用者だけである。
 - 届け方は 2 つある。`here` は届け先の会話に続けて答える。`new-post` は依頼の文も途中経過も投稿せず、回ごとにエージェントの答えだけを親の会話の本流へ新しく投稿する。その投稿のスレッドへの返信は、同じ Session が受ける。`threads` 型のチャンネルの本流が届け先なら、いつも `new-post` で届ける。
 - 予定の回のターンは承認依頼を出さない。承認が要る要求は断り、`allow` の Rule の要求だけを通す。Egress Policy は普通のターンと同じく効く。利用者の生の発言とは別のターンで答え、途中で届いた発言は次のターンで答える。スレッドでは作業中の表示から止められ、流れの型の本流では `kurumi conversation stop` で止める。`new-post` の回は、最初の投稿が出るまで表示を付ける発言が無いので、`kurumi agent stop` で止める。
 - 予定の回のターンが同時に使える枠は、ターンの枠 3 つのうち既定で 2 つで、`kurumi set --occurrence-slots 1|2` で変える。1 つは利用者の生の発言のために残る。
@@ -386,7 +387,7 @@ kurumi schedule extend <id> [--days N]          # 利用者以外が登録した
 - 本文の中で `input.now`（その回の時刻）と `input.since`（確認が成功した直前の回の時刻。無ければ予定を登録した時刻）が読める。状態は回をまたいで持てない。
 - 確認の要求は、予定の回のターンと同じく、予定の Agent の Assignment と Rule で判断され、承認は尋ねずに断られる。Rule が許せば書き込みも送る。確認は、1 つの回で多くても 1 回だけ流す。Host が確認の途中で落ちたら、始めていた回は流し直さず `interrupted` で失敗にする。
 - 結果は、Host が見た事実を先に使う。Credential Gateway が断った・結果が分からない・上流が 5xx か 429 を返した場合は、本文が捕まえて `{ wake: false }` を返しても失敗にする。時間は全体で 30 秒、同時に流す確認は 2 つである。
-- 失敗した回は起こさない。成功の後の最初の失敗に限り、届け先の会話に失敗の種類だけの知らせが出る。理由は `kurumi schedule show <id>` の回の一覧で見る。
+- 失敗した回は起こさない。成功の後の最初の失敗に限り、届け先の会話に、何を起こせなかったか・理由・次に確かめる時刻の知らせが出る。詳しくは `kurumi schedule show <id>` の回の一覧で見る。
 - 登録の前に、エージェントの道具が本文を 1 度試しに流す。試しは GET と HEAD だけを送り、最初の書き込みの手前で止めて「そこまで確かめた」として登録を通す。ほかの失敗は、種類（`threw` なら本文の投げた文の頭）を返して登録を断る。
 - 登録した後に確認を変えられるのは、予定を消して作り直すときだけである。予定を変える・止める・消すと、走っている確認の回は `stopped` になり、起こさない。
 

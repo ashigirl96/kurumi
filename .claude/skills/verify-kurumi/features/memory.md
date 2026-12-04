@@ -32,7 +32,7 @@ Preconditions:
 - 記憶は `$AG/work/memory` にあり、整理の前は dir が無い。
 - 保守のターンは投稿しない。`posts` ではなく `turns` と `memory_consolidations` で見る。
 - 控えは 14 回分を残す。`memory-backups/` はコンテナに mount されず、エージェントは届かない。
-- 整理に渡す会話履歴は、親の会話の利用許可の中の受信と、エージェントの返事と途中経過（`outbound_messages.kind` が `final` か `progress`）だけである。登録メッセージや中断の知らせ（`notice`・`schedule`）は入らない。DM の利用許可はいつも利用者のみなので、`dm-turn` の DM で履歴ができる。
+- 整理に渡す会話履歴は、親の会話の利用許可の中の受信と、エージェントの返事と途中経過（`outbound_messages.kind` が `final` か `progress`）だけである。カードや中断の知らせ（`notice`・`schedule`・`schedule-refresh`）は入らない。DM の利用許可はいつも利用者のみなので、`dm-turn` の DM で履歴ができる。
 - `memory_consolidations.outcome` は `merged` のほかに、整理の結果と元の記憶がぶつかった `conflicted` と、整理のターンが失敗した `failed` がある。この手順で見るのは `merged` である。
 - 見回りは毎分の頭に動くので、整理が始まるのは DM の後 0〜60 秒とターンの時間の後になる。
 - 2026-12-04 に 3 つとも通した（DM の 30 秒後に整理が始まり、5 秒で終わった）。

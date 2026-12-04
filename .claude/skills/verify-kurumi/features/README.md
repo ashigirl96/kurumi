@@ -15,7 +15,7 @@ Kurumi の利用者から見える振る舞いを確かめるための、保守�
 | `egress-rules` | [egress-rules.md](egress-rules.md) | `kcli egress`・`rule`・`connection stop`・`resume` と、DM で頼む通信 | 2026-12-04 |
 | `connector-actions` | [connector-actions.md](connector-actions.md) | `connector add`、DM で頼む Action、DM の Approval Request のボタンとモーダル、`--file`・`--out` | 2026-12-04 |
 | `github-work` | [github-work.md](github-work.md) | DM で頼む clone・push・PR（`up.sh --github real`） | 2026-12-04 |
-| `schedule` | [schedule.md](schedule.md) | `kcli schedule`、登録メッセージのボタン、会話で頼む予定、利用者の DM の予定の知らせ | 2026-12-04 |
+| `schedule` | [schedule.md](schedule.md) | `kcli schedule`、予定のカードのボタン、会話で頼む予定、利用者の DM の予定の知らせ | 2026-12-04 |
 | `attachments` | [attachments.md](attachments.md) | Slack の発言に付けたファイル、`attach_file`・`send_message` の `files` | 2026-12-04 |
 
 どの機能も、Sub-features をすべて通した。通したら日付を書き換え、違っていた手順は直す。
