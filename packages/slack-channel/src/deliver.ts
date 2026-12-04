@@ -24,7 +24,7 @@ export type SlackApiOptions = { readonly apiBase?: string }
 /** 使うたびに読む。置き換えた値が次の呼び出しから効く */
 export type Token = Effect.Effect<string, Error>
 
-class SlackApiError extends Error {
+export class SlackApiError extends Error {
   readonly code: string
   constructor(method: string, code: string) {
     super(`slack ${method}: ${code}`)

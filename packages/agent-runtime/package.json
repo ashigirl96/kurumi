@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./schema": "./src/schema.ts",
+    "./attachments": "./src/attachments.ts",
     "./schedule-rule": "./src/schedule-rule.ts",
     "./schedule-store": "./src/schedule-store.ts",
     "./store": "./src/store.ts",

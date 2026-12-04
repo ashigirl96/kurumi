@@ -1,3 +1,7 @@
+import { createWriteStream } from 'node:fs'
+import { rm } from 'node:fs/promises'
+
+import { Data, type Effect } from 'effect'
 import { z } from 'zod'
 
 export const AttachmentRef = z.object({
@@ -22,6 +26,47 @@ export const OutboundAttachment = z.object({
   staged: z.string(),
 })
 export type OutboundAttachment = z.infer<typeof OutboundAttachment>
+
+/** FetchAttachment が、中身を取れないと分かったときに失敗させる。`reason` はそのままエージェントに見える */
+export class AttachmentUnavailable extends Data.TaggedError('AttachmentUnavailable')<{
+  readonly reason: string
+}> {}
+
+/**
+ * チャンネルの添付ファイルの取り込み口。`dest`（親のディレクトリは作ってある）へ、`maxBytes` を超えない中身を書く。
+ * 取れないと分かったら AttachmentUnavailable で、それ以外の失敗は「取り込みに失敗した」と見せる。
+ */
+export type FetchAttachment = (
+  ref: AttachmentRef,
+  dest: string,
+  maxBytes: number,
+) => Effect.Effect<void, unknown>
+
+export class TooLarge extends Error {}
+
+/** `maxBytes` を超えた時点で読むのを止め、書きかけのファイルを消して TooLarge で失敗する */
+export const writeCapped = async (
+  chunks: AsyncIterable<Uint8Array>,
+  dest: string,
+  maxBytes: number,
+) => {
+  const out = createWriteStream(dest)
+  let total = 0
+  try {
+    for await (const chunk of chunks) {
+      total += chunk.byteLength
+      if (total > maxBytes) throw new TooLarge(`over ${maxBytes} bytes`)
+      if (!out.write(chunk)) await new Promise((resolve) => out.once('drain', resolve))
+    }
+    await new Promise<void>((resolve, reject) =>
+      out.end((e?: Error | null) => (e ? reject(e) : resolve())),
+    )
+  } catch (error) {
+    out.destroy()
+    await rm(dest, { force: true })
+    throw error
+  }
+}
 
 /** DB の JSON を読む唯一の入口。列の型変換と、生の SQL の結果が通る */
 export const parseAttachments = <T extends AttachmentRef | OutboundAttachment>(

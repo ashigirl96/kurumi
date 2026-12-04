@@ -300,6 +300,77 @@ describe('Socket Mode の受信', () => {
     ])
   })
 
+  test('添付ファイルは参照として受信に入り、読めないと分かるものには理由が付く。自分のアップロードのメッセージは受信にならない', async () => {
+    const { slack, received } = await start()
+    slack.send(
+      message('e1', {
+        subtype: 'file_share',
+        text: '',
+        files: [
+          { id: 'F1', name: 'a.png', mimetype: 'image/png', size: 5, mode: 'hosted' },
+          { id: 'F2', name: 'doc', mimetype: 'application/octet-stream', mode: 'external' },
+          { id: 'F3', name: 'old.pdf', mimetype: 'application/pdf', is_hidden_by_limit: true },
+          { id: 'F4', name: 'gone.txt', mimetype: 'text/plain', mode: 'tombstone' },
+        ],
+      }),
+    )
+    slack.send(
+      message('e2', {
+        user: slack.identity.botUserId,
+        subtype: 'file_share',
+        ts: '9.9',
+        files: [{ id: 'F5', name: 'mine.txt', mimetype: 'text/plain' }],
+      }),
+    )
+    await until(() => slack.acks.length === 2)
+    expect(received).toHaveLength(1)
+    expect(received[0]?.attachments).toEqual([
+      { name: 'a.png', type: 'image/png', ref: 'F1', size: 5 },
+      {
+        name: 'doc',
+        type: 'application/octet-stream',
+        ref: 'F2',
+        unavailable: '外部サービスのファイルで、Slack からは取り込めません',
+      },
+      {
+        name: 'old.pdf',
+        type: 'application/pdf',
+        ref: 'F3',
+        unavailable: 'Slack の無料プランの上限で隠されています',
+      },
+      { name: 'gone.txt', type: 'text/plain', ref: 'F4', unavailable: '削除されたファイルです' },
+    ])
+  })
+
+  test('加わる前の発言の添付ファイルも参照として返り、自分の発言は返らない', async () => {
+    const { slack, received } = await start()
+    const bot = slack.identity.botUserId
+    slack.threads.set('C1:1.1', [
+      {
+        ts: '1.1',
+        user: 'UOTHER',
+        text: '資料です',
+        files: [{ id: 'F7', name: 'doc.pdf', mimetype: 'application/pdf' }],
+      },
+      { ts: '1.15', user: bot, subtype: 'file_share', text: '', files: [{ id: 'F8', name: 'x' }] },
+      { ts: '1.2', user: me, text: `<@${bot}> 見て` },
+    ])
+    slack.send(
+      message('e1', {
+        channel: 'C1',
+        channel_type: 'channel',
+        ts: '1.2',
+        thread_ts: '1.1',
+        text: `<@${bot}> 見て`,
+      }),
+    )
+    await until(() => received.length === 1)
+    const earlier = await Effect.runPromise(received[0]!.earlierInThread!)
+    expect(earlier.map((m) => [m.platformMessageId, m.attachments])).toEqual([
+      ['1.1', [{ name: 'doc.pdf', type: 'application/pdf', ref: 'F7' }]],
+    ])
+  })
+
   test('チャンネルのスレッドの中でのメンションにだけ、加わる前の発言を読む手段が付き、呼ばれるまで Slack を読まない', async () => {
     const { slack, received } = await start()
     const channel = { channel: 'C1', channel_type: 'channel' }
