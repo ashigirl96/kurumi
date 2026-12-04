@@ -9,7 +9,7 @@ import { Effect } from 'effect'
 
 import { isSlackFileUrl, makeSlackFetchAttachment } from './attachment.ts'
 import { makeSlackDeliver } from './deliver.ts'
-import { type FakeSlack, fakeSlack } from './testing.ts'
+import { fakeSlack } from './testing.ts'
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -23,14 +23,8 @@ const setup = () => {
     slack.stop()
     rmSync(dir, { recursive: true, force: true })
   })
-  const fetchFile = (
-    allow: (slack: FakeSlack) => (url: URL) => boolean = (s) => (url) => url.origin === s.origin,
-  ) =>
-    makeSlackFetchAttachment({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: slack.apiBase,
-      allowUrl: allow(slack),
-    })
+  const fetchFile = () =>
+    makeSlackFetchAttachment({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })
   const dest = join(dir, 'out')
   const fetchWith = (ref: string, maxBytes = 1000, fetcher = fetchFile(), type = 'text/plain') =>
     Effect.runPromise(

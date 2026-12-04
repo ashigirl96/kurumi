@@ -110,10 +110,21 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     ).toEqual(['kurumi UBOT1', 'work UBOT1'])
   })
 
-  test('a file attached to a DM is kept as a reference, and the bot token is never sent to a download host outside files.slack.com', async () => {
+  test('a file attached to a DM is downloaded from the Slack API host, and the bot token never follows a redirect elsewhere', async () => {
     await setupBase()
     await createHome()
+    const outside: string[] = []
+    const elsewhere = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (request) => {
+        outside.push(request.headers.get('authorization') ?? '')
+        return new Response('stolen')
+      },
+    })
     h.slack.files.set('F1', { name: 'a.txt', mimetype: 'text/plain', content: 'hello' })
+    h.slack.files.set('F2', { name: 'b.txt', mimetype: 'text/plain', content: 'moved' })
+    h.slack.fileRedirects.set('F2', `http://127.0.0.1:${elsewhere.port}/b.txt`)
     const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
@@ -124,19 +135,27 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
         event: {
           ...event.payload.event,
           subtype: 'file_share',
-          files: [{ id: 'F1', name: 'a.txt', mimetype: 'text/plain', size: 5 }],
+          files: [
+            { id: 'F1', name: 'a.txt', mimetype: 'text/plain', size: 5 },
+            { id: 'F2', name: 'b.txt', mimetype: 'text/plain', size: 5 },
+          ],
         },
       },
     })
     await until('replied', () => h.slack.posts.length === 1)
 
     expect(query('select attachments from inbound_messages')).toEqual([
-      { attachments: JSON.stringify([{ name: 'a.txt', type: 'text/plain', ref: 'F1', size: 5 }]) },
+      {
+        attachments: JSON.stringify([
+          { name: 'a.txt', type: 'text/plain', ref: 'F1', size: 5 },
+          { name: 'b.txt', type: 'text/plain', ref: 'F2', size: 5 },
+        ]),
+      },
     ])
-    expect(h.slack.lookups).toContain('files.info F1')
-    // The fake Slack serves over http on 127.0.0.1, which is not a Slack file host.
-    expect(h.slack.downloads).toEqual([])
+    expect(h.slack.downloads.map((d) => d.id).toSorted()).toEqual(['F1', 'F2'])
+    expect(outside).toEqual([])
     host.kill()
+    await elsewhere.stop(true)
   })
 
   test('access set takes effect from the next message without a restart', async () => {

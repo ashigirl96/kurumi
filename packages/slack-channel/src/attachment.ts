@@ -43,12 +43,16 @@ const tooLarge = (maxBytes: number) =>
 /**
  * `files.info` で取り直した URL から、ボットのトークンで中身を取る。
  * 転送は自分で追い、トークンは、行き先が https の files.slack.com のときだけ付ける。外れたら止める。
- * `allowUrl` は、https で待てない偽の Slack の試験のために差し替える。
+ * API の宛先を既定から差し替えたとき（開発の偽の Slack）は、その宛先にもトークンを付ける。
  */
 export const makeSlackFetchAttachment = (
-  options: { botToken: Token; allowUrl?: (url: URL) => boolean } & SlackApiOptions,
+  options: { botToken: Token } & SlackApiOptions,
 ): ((ref: AttachmentRef, dest: string, maxBytes: number) => Effect.Effect<void, unknown>) => {
-  const allowUrl = options.allowUrl ?? isSlackFileUrl
+  const fakeOrigin =
+    options.apiBase === undefined || options.apiBase === defaultApiBase
+      ? undefined
+      : new URL(options.apiBase).origin
+  const allowUrl = (url: URL) => isSlackFileUrl(url) || url.origin === fakeOrigin
   return (ref, dest, maxBytes) =>
     Effect.gen(function* () {
       const token = yield* options.botToken
