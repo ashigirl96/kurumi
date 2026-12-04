@@ -34,7 +34,17 @@ export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as c
 export const scheduleDeliveries = ['here', 'new-post'] as const
 export const scheduleStates = ['active', 'paused', 'ended'] as const
 export const scheduleEndReasons = ['done', 'removed', 'expired'] as const
-export const occurrenceOutcomes = ['woke', 'late', 'overlap', 'access'] as const
+export const occurrenceOutcomes = [
+  'woke',
+  'late',
+  'overlap',
+  'access',
+  'checking',
+  'quiet',
+  'check-failed',
+  'stopped',
+] as const
+export const checkResults = ['wake', 'quiet', 'failed'] as const
 export const sessionStatuses = ['active', 'ended'] as const
 /** 親の会話の `access` 列が null なら未許可 */
 export const accessLevels = ['user', 'everyone'] as const
@@ -72,6 +82,13 @@ export type BranchPoint = {
 export type BranchSpec = BranchPoint & {
   /** エージェントが決めた分岐だけ。利用者の受信ではなく、子の最初のターンの入力になる */
   readonly handoff?: string
+}
+
+/** 予定の回でエージェントを起こす前に、Connector Sandbox で流す確認。Connection は流すたびに Assignment で引き直す */
+export type WakeCheck = {
+  readonly connection: string
+  /** Code Mode の本文。16 KiB まで */
+  readonly script: string
 }
 
 export const turns = sqliteTable(
@@ -195,6 +212,8 @@ export const schedules = sqliteTable(
     revision: integer().notNull().default(0),
     // 利用者以外が登録した予定だけに持つ。
     expiresAt: timestamp('expires_at'),
+    // 確認の無い予定は null。
+    check: text({ mode: 'json' }).$type<WakeCheck>(),
   },
   (t) => [
     oneOf('schedules_delivery_check', t.delivery, scheduleDeliveries),
@@ -237,10 +256,17 @@ export const occurrences = sqliteTable(
     scheduledAt: timestamp('scheduled_at').notNull(),
     recordedAt: timestamp('recorded_at').notNull(),
     outcome: text({ enum: occurrenceOutcomes }).notNull(),
+    // 確認の無い予定は、ここから下がすべて null。確認の結果は outcome と分けて持つ（late と access は確認を流さない回にも付くので、outcome からは確認が成功した回を引けず、次の回の since を決められない）。
+    checkStartedAt: timestamp('check_started_at'),
+    checkResult: text('check_result', { enum: checkResults }),
+    checkNote: text('check_note'),
+    // `kind` か `kind:detail`。例は refused:denied、upstream:503。
+    checkFailure: text('check_failure'),
   },
   (t) => [
     unique().on(t.scheduleId, t.scheduledAt),
     oneOf('occurrences_outcome_check', t.outcome, occurrenceOutcomes),
+    oneOf('occurrences_check_result_check', t.checkResult, checkResults),
   ],
 )
 
@@ -320,10 +346,11 @@ export const gatewayRequests = sqliteTable(
   'gateway_requests',
   {
     id: integer().primaryKey({ autoIncrement: true }),
+    // Turn の要求は turn_id、予定の回の確認の要求は occurrence_id のどちらか一方だけを持つ。登録の前の試しは、登録しているターンの turn_id に付く。
     turnId: integer('turn_id')
       .$type<TurnId>()
-      .notNull()
       .references(() => turns.id),
+    occurrenceId: integer('occurrence_id').references((): AnySQLiteColumn => occurrences.id),
     agent: text().notNull(),
     route: text({ enum: requestRoutes }).notNull(),
     // 'egress' は Connection を使わないので null。
@@ -369,6 +396,10 @@ export const gatewayRequests = sqliteTable(
     oneOf('gateway_requests_route_check', t.route, requestRoutes),
     oneOf('gateway_requests_outcome_check', t.outcome, requestOutcomes),
     oneOf('gateway_requests_approval_check', t.approval, approvalAnswers),
+    check(
+      'gateway_requests_owner_check',
+      sql`(${t.turnId} is not null and ${t.occurrenceId} is null) or (${t.turnId} is null and ${t.occurrenceId} is not null)`,
+    ),
   ],
 )
 
