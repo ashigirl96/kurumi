@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
 import { type Rule, defaultLateLimitMs, next, preview } from './schedule-rule.ts'
@@ -11,7 +11,13 @@ import {
   sessions,
 } from './schema.ts'
 import { newSessionRow } from './session-setup.ts'
-import { AgentRuntimeDb, type Transaction, isAllowed, resetsOf } from './store.ts'
+import {
+  AgentRuntimeDb,
+  type ConversationRow,
+  type Transaction,
+  isAllowed,
+  resetsOf,
+} from './store.ts'
 
 export type ScheduleRow = typeof schedules.$inferSelect
 
@@ -53,6 +59,15 @@ export const parentAccessOf = (tx: Transaction, conversationId: ConversationId) 
     return row?.access ?? undefined
   })
 
+const isThreadsMainStream = (conversation: ConversationRow) =>
+  conversation.threadRoot === '' &&
+  conversation.kind === 'channel' &&
+  conversation.style === 'threads'
+
+/** 本流のメンションの無い発言は読まれないので、threads 型の部屋の本流では、here でも本流に根を出して続きをスレッドで答える */
+export const effectiveDelivery = (schedule: ScheduleRow, destination: ConversationRow) =>
+  isThreadsMainStream(destination) ? 'new-post' : schedule.delivery
+
 const may = (op: 'change' | 'remove', actor: Actor, schedule: ScheduleRow) =>
   actor.isUser || (op === 'remove' && actor.id === schedule.registrant)
 
@@ -83,15 +98,6 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
         const access = yield* parentAccessOf(tx, input.conversationId)
         if (!isAllowed(access, input.registrant.isUser))
           return yield* new ScheduleRefused({ reason: '届け先の会話は許可されていない' })
-        // 本流のメンションの無い発言は読まれないので、予定の回を本流の会話では続けられない。
-        if (
-          conversation.threadRoot === '' &&
-          conversation.kind === 'channel' &&
-          conversation.style === 'threads'
-        )
-          return yield* new ScheduleRefused({
-            reason: 'threads 型の部屋の本流には届けられない。スレッドを指す',
-          })
         const first = next(input.rule, now)
         if (first === undefined) return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
         const [schedule] = yield* tx
@@ -167,6 +173,38 @@ export const resumeSchedule = (id: number, actor: Actor, now: number) =>
   changeSchedule('resume', id, actor, now)
 export const removeSchedule = (id: number, actor: Actor, now: number) =>
   changeSchedule('remove', id, actor, now)
+
+export type SchedulePatch = {
+  readonly delivery?: ScheduleRow['delivery']
+  readonly request?: string
+  readonly lateLimitMs?: number
+}
+
+/** 次の回から効く。値が変わったときだけ true。二度押しや終わった予定は何も変えない */
+export const setSchedule = (id: number, actor: Actor, patch: SchedulePatch) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const [schedule] = yield* tx.select().from(schedules).where(eq(schedules.id, id))
+        if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
+        if (!may('change', actor, schedule))
+          return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
+        const differs = [
+          patch.delivery !== undefined && sql`${schedules.delivery} <> ${patch.delivery}`,
+          patch.request !== undefined && sql`${schedules.request} <> ${patch.request}`,
+          patch.lateLimitMs !== undefined && sql`${schedules.lateLimitMs} <> ${patch.lateLimitMs}`,
+        ].filter((c) => c !== false)
+        if (differs.length === 0) return false
+        const changed = yield* tx
+          .update(schedules)
+          .set(patch)
+          .where(and(eq(schedules.id, id), sql`${schedules.state} <> 'ended'`, or(...differs)))
+          .returning({ id: schedules.id })
+        return changed.length > 0
+      }),
+    )
+  })
 
 /** 届け先の部屋とスレッドの根を添える。親の会話の根は '' */
 export const listSchedules = (filter: { readonly agent?: string } = {}) =>

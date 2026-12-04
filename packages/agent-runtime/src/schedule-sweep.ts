@@ -1,31 +1,44 @@
-import { and, eq, isNotNull, isNull, lte } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { next } from './schedule-rule.ts'
 import {
   type ScheduleRow,
   type SessionTarget,
+  effectiveDelivery,
   ensureActiveSession,
   parentAccessOf,
 } from './schedule-store.ts'
-import { inboundMessages, occurrences, schedules } from './schema.ts'
+import {
+  conversations,
+  inboundMessages,
+  occurrences,
+  outboundMessages,
+  schedules,
+} from './schema.ts'
 import { AgentRuntimeDb, type Transaction, isAllowed, resetsOf } from './store.ts'
 
 type Outcome = (typeof occurrences.$inferInsert)['outcome']
 
 const batch = 500
 
-/** 前の回の起こす行がまだ答えられていない */
+const rootLength = 1000
+
+/** 前の回の起こす行がまだ答えられていないか、根の送信がまだ配達の途中である。根が failed で終われば終わったとみなす */
 const previousIsRunning = (tx: Transaction, scheduleId: number) =>
   tx
-    .select({ id: inboundMessages.id })
-    .from(inboundMessages)
-    .innerJoin(occurrences, eq(occurrences.id, inboundMessages.occurrenceId))
+    .select({ id: occurrences.id })
+    .from(occurrences)
+    .leftJoin(inboundMessages, eq(inboundMessages.occurrenceId, occurrences.id))
+    .leftJoin(outboundMessages, eq(outboundMessages.id, occurrences.rootOutboundId))
     .where(
       and(
         eq(occurrences.scheduleId, scheduleId),
         eq(occurrences.outcome, 'woke'),
-        isNull(inboundMessages.outcome),
+        or(
+          and(isNotNull(inboundMessages.id), isNull(inboundMessages.outcome)),
+          inArray(outboundMessages.state, ['pending', 'sending']),
+        ),
       ),
     )
     .limit(1)
@@ -78,21 +91,49 @@ const sweepOne = (id: number, now: number) =>
         const outcome = yield* decide(tx, schedule, last, now)
         const [occurrence] = yield* record(last, outcome)
         let target: SessionTarget | undefined
+        let outbound = false
         if (occurrence && outcome === 'woke') {
-          target = yield* ensureActiveSession(tx, schedule.conversationId)
-          yield* tx.insert(inboundMessages).values({
-            conversationId: schedule.conversationId,
-            platformMessageId: `occurrence:${occurrence.id}`,
-            sender: schedule.registrant,
-            senderName: schedule.registrantName,
-            fromUser: schedule.registrantIsUser,
-            mentioned: true,
-            wakes: true,
-            body: schedule.request,
-            receivedAt: new Date(now),
-            occurrenceId: occurrence.id,
-            afterReset: resetsOf(schedule.conversationId),
-          })
+          const [destination] = yield* tx
+            .select()
+            .from(conversations)
+            .where(eq(conversations.id, schedule.conversationId))
+          if (effectiveDelivery(schedule, destination!) === 'new-post') {
+            const root = yield* ensureActiveSession(tx, destination!.parentId ?? destination!.id)
+            const [sent] = yield* tx
+              .insert(outboundMessages)
+              .values({
+                sessionId: root.id,
+                turnId: null,
+                kind: 'notice',
+                body:
+                  schedule.request.length > rootLength
+                    ? `${schedule.request.slice(0, rootLength)}…`
+                    : schedule.request,
+                idempotencyKey: `occurrence-root:${occurrence.id}`,
+                state: 'pending',
+              })
+              .returning({ id: outboundMessages.id })
+            yield* tx
+              .update(occurrences)
+              .set({ rootOutboundId: sent!.id })
+              .where(eq(occurrences.id, occurrence.id))
+            outbound = true
+          } else {
+            target = yield* ensureActiveSession(tx, schedule.conversationId)
+            yield* tx.insert(inboundMessages).values({
+              conversationId: schedule.conversationId,
+              platformMessageId: `occurrence:${occurrence.id}`,
+              sender: schedule.registrant,
+              senderName: schedule.registrantName,
+              fromUser: schedule.registrantIsUser,
+              mentioned: true,
+              wakes: true,
+              body: schedule.request,
+              receivedAt: new Date(now),
+              occurrenceId: occurrence.id,
+              afterReset: resetsOf(schedule.conversationId),
+            })
+          }
         }
         yield* tx
           .update(schedules)
@@ -102,7 +143,7 @@ const sweepOne = (id: number, now: number) =>
               : { nextAt: new Date(at) },
           )
           .where(eq(schedules.id, id))
-        return target
+        return { target, outbound }
       }),
     )
   })
@@ -116,7 +157,7 @@ const decide = (tx: Transaction, schedule: ScheduleRow, last: number, now: numbe
     return 'woke' satisfies Outcome
   })
 
-/** 期限の来た予定を 1 件ずつ別の transaction で処理する。起こす行を書いた Session を返す */
+/** 期限の来た予定を 1 件ずつ別の transaction で処理する。起こす行を書いた Session と、送信の行を積んだかを返す */
 export const sweepSchedules = (now: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -132,13 +173,16 @@ export const sweepSchedules = (now: number) =>
       )
       .orderBy(schedules.nextAt, schedules.id)
     const targets: SessionTarget[] = []
+    let outbound = false
     for (const { id } of due) {
-      const target = yield* sweepOne(id, now).pipe(
+      const swept = yield* sweepOne(id, now).pipe(
         Effect.catchCause((cause) =>
           Effect.logError(`schedule ${id} sweep failed`, cause).pipe(Effect.as(undefined)),
         ),
       )
+      const target = swept?.target
       if (target && !targets.some((t) => t.id === target.id)) targets.push(target)
+      outbound ||= swept?.outbound ?? false
     }
-    return targets
+    return { targets, outbound }
   })

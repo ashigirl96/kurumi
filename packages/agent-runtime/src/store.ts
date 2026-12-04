@@ -35,8 +35,10 @@ import {
   conversations,
   gatewayRequests,
   inboundMessages,
+  occurrences,
   outboundMessages,
   outboundPosts,
+  schedules,
   sessions,
   threadOrigins,
   toolCalls,
@@ -1211,32 +1213,95 @@ const moveOutbound = (id: number, from: 'sending', to: 'pending' | 'failed') =>
       .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, from)))
   })
 
-/** 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す */
+/**
+ * 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す。
+ * new-post の根の配達なら、配達の記録と同じ transaction で、根の下のスレッド・Session・予定の回の起こす行を書き、起こす Session を返す
+ */
 export const markDelivered = (
   message: { readonly id: number; readonly conversationId: ConversationId },
   posts: readonly string[],
 ) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    yield* db.transaction((tx) =>
+    return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* tx
           .update(outboundMessages)
           .set({ state: 'delivered' })
           .where(and(eq(outboundMessages.id, message.id), eq(outboundMessages.state, 'sending')))
-        if (posts.length > 0)
-          yield* tx
-            .insert(outboundPosts)
-            .values(
-              posts.map((platformMessageId) => ({
-                outboundId: message.id,
-                conversationId: message.conversationId,
-                platformMessageId,
-              })),
-            )
-            .onConflictDoNothing()
+        if (posts.length === 0) return undefined
+        yield* tx
+          .insert(outboundPosts)
+          .values(
+            posts.map((platformMessageId) => ({
+              outboundId: message.id,
+              conversationId: message.conversationId,
+              platformMessageId,
+            })),
+          )
+          .onConflictDoNothing()
+        return yield* continueOccurrence(tx, message.id, posts[0]!)
       }),
     )
+  })
+
+const continueOccurrence = (tx: Transaction, rootOutboundId: number, rootTs: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* tx
+      .select({
+        occurrence: occurrences,
+        schedule: schedules,
+        followed: sql<number>`exists (select 1 from inbound_messages where occurrence_id = ${occurrences.id})`,
+      })
+      .from(occurrences)
+      .innerJoin(schedules, eq(schedules.id, occurrences.scheduleId))
+      .where(and(eq(occurrences.rootOutboundId, rootOutboundId), eq(occurrences.outcome, 'woke')))
+    if (!row || row.followed) return undefined
+    const { occurrence, schedule } = row
+    const [destination] = yield* tx
+      .select()
+      .from(conversations)
+      .where(eq(conversations.id, schedule.conversationId))
+    const [parent] = yield* tx
+      .select()
+      .from(conversations)
+      .where(eq(conversations.id, destination!.parentId ?? destination!.id))
+    const access = parent!.access
+    if (!isAllowed(access, schedule.registrantIsUser)) {
+      yield* tx
+        .update(occurrences)
+        .set({ outcome: 'access' })
+        .where(eq(occurrences.id, occurrence.id))
+      return undefined
+    }
+    const thread = yield* upsertThread(tx, parent!, rootTs, 'agent')
+    yield* tx
+      .insert(sessions)
+      .values({
+        id: crypto.randomUUID(),
+        conversationId: thread.id,
+        status: 'active',
+        afterReset: resetsOf(thread.id),
+      })
+      .onConflictDoNothing()
+    yield* tx.insert(inboundMessages).values({
+      conversationId: thread.id,
+      platformMessageId: `occurrence:${occurrence.id}`,
+      sender: schedule.registrant,
+      senderName: schedule.registrantName,
+      fromUser: schedule.registrantIsUser,
+      mentioned: true,
+      wakes: true,
+      body: schedule.request,
+      receivedAt: new Date(),
+      occurrenceId: occurrence.id,
+      afterReset: resetsOf(thread.id),
+    })
+    const [session] = yield* tx
+      .select({ id: sessions.id, conversationId: sessions.conversationId })
+      .from(sessions)
+      .where(and(eq(sessions.conversationId, thread.id), eq(sessions.status, 'active')))
+    return session
   })
 
 export const releaseOutbound = (id: number) => moveOutbound(id, 'sending', 'pending')

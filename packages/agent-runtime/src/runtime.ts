@@ -223,7 +223,12 @@ const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const scope = yield* Effect.scope
-    const outbox = yield* makeOutbox(config.channels, deliveryRetryDelay, config.deliveryTimeout)
+    const outbox = yield* makeOutbox(
+      config.channels,
+      deliveryRetryDelay,
+      config.deliveryTimeout,
+      (target) => kick(target),
+    )
 
     const turnSlots = yield* Semaphore.make(config.maxConcurrentTurns ?? 3)
     const conversationLocks = new Map<ConversationId, Semaphore.Semaphore>()
@@ -537,7 +542,9 @@ const makeRuntime = (config: RuntimeConfig) =>
     )
     const scheduleNow = config.schedule?.now ?? Date.now
     const checkSchedules = Effect.gen(function* () {
-      for (const target of yield* sweepSchedules(scheduleNow())) yield* kick(target)
+      const swept = yield* sweepSchedules(scheduleNow())
+      for (const target of swept.targets) yield* kick(target)
+      if (swept.outbound) yield* outbox.notify
       // 見回りの commit の後で落ちた分も、ここで拾う。
       for (const target of yield* listSessionsWithUnassignedInbound) yield* kick(target)
     }).pipe(
