@@ -84,7 +84,7 @@ kurumi agent set --slack-app slack-prod
 - 登録と置き換えのとき、bot のトークンが `auth.test` を通ること、app-level のトークンで `apps.connections.open` が通る（受信の接続を開ける）ことを確かめ、答えた team と bot の組（`<team_id>-<bot_id>`）を Connection のアカウントとして残す。返された接続の URL には繋がない。どちらかが拒まれたら何も書かずに断る。
 - 同じアカウントの 2 つ目の登録は断る。`connection replace` は、別のアカウントの値への置き換えを断る。
 - `agent set --slack-app` は、Connection が `slack` の候補から作られたものであることを確かめる。1 つの app は 1 つの Agent にだけ割り当てられる。
-- `agent set --no-slack-app` は、Agent から Slack の app を外す。外した Agent は Slack で動かなくなり、app の Connection は `connection remove` で消せる。`--slack-app` と一緒には渡せない。Host は起動のときに Agent の app を読むので、付け替えと外すことは Host を起こし直すと効く。動いている Host は前の app の値を使うたびに保管から読むので、前の app の Connection は Host を起こし直してから消す。無い Agent の名前を渡すと断る。
+- `agent set --no-slack-app` は、Agent から Slack の app を外す。外した Agent は Slack で動かなくなり、app の Connection は `connection remove` で消せる。`--slack-app` と一緒には渡せない。動いている Host は付け替えも外すことも数秒で反映するので、Host を起こし直す必要はない（「動いている Host の Agent の足し引き」に書いた）。前の app の Connection は、外した Agent の Socket Mode が閉じてから消す。無い Agent の名前を渡すと断る。
 - 同じ app を 2 つの Host が同時に使わない決まりは、Connection のアカウントから作るロック（`~/.local/share/kurumi/locks/slack-<team_id>-<bot_id>.lock`）で保つ。
 - 値の置き換えと停止がいつ効くかは、Host を起こし直さずに、使う場面ごとに決まる。bot のトークンは、次の Slack API の呼び出し（返事、表示、名前の引き直し）から効く。app-level のトークンは、次の Socket Mode の繋ぎ直しから効く。動いている接続は、Slack が切るか途切れて繋ぎ直すまで、古い値のまま続く。すぐ効かせたいときは Host を起こし直す。`connection stop` も同じで、止めた後の API の呼び出しは失敗し、繋ぎ直しは `open-failed` で待ち続ける。
 
@@ -195,7 +195,7 @@ kurumi slack create-app --agent work [--name <表示名>] [--icon <png>]
 - refresh token を渡さないと、作り直さない。切れたら `slack config set` で新しい値を入れるよう案内して止まる。
 - `slack create-app` の手順は、1. `apps.manifest.create`（app の id・workspace の id・結ぶ Connection の名前と id を、作った直後に `slack_apps` へ記録）、2. `apps.developerInstall` で bot と app-level のトークンを受ける、3. その 2 つで Slack の Connection `slack-<agent>` を作る（`slack-app` の候補と同じ確かめ）、4. Agent に結ぶ（`agent set --slack-app` と同じ書き込み）、5. `--icon` があれば `apps.icon.set`（失敗は警告にとどめる）。どの手順の後で失敗しても、同じコマンドを流し直すと、記録の app の id から続き、app は 2 つできない。Agent にすでに Slack の app があるときは断る。記録のある app には、app がある workspace の設定トークンだけを使い、別の workspace のトークンでは、作ることも消すことも断って、要る workspace を出す。
 - `apps.developerInstall` と `apps.icon.set` は Slack の文書に無い API で、予告なく変わりうる。`apps.developerInstall` が `unknown_method`・`not_allowed` などで断られたら、その名前と、手で続ける手順（app は作って記録してある）を出して止まる。ブラウザで作るには、`kurumi slack config remove` で設定トークンを外すと、`slack create-app` が URL を出す。
-- Host を起こし直すと、作った app が効く。
+- 動いている Host は、作った app を数秒で効かせる（「動いている Host の Agent の足し引き」）。止まっている Host は、起動時に効かせる。
 
 - Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
@@ -241,7 +241,7 @@ kurumi agent remove work --yes
 - `agent create` は、`--from`（既定は `kurumi`）の Agent から、モデル・git の名前とメール・モデルの Assignment を写す。ほかの Assignment、Rule、Egress の許可は写さない。Agent の行と写した値は 1 つのトランザクションで書くので、モデルの Assignment の無い作りかけの Agent は残らない。設定トークンがあり、`--no-slack-app` が無ければ、続けて `slack create-app` の手順を流す。設定トークンが無ければ、Slack の app を作らずに案内を出す。
 - 失敗したら、同じコマンドを流し直す。Agent の行があって Slack の app が結ばれていなければ、Slack の部分だけを続ける。
 - `agent remove --yes` は、走っているターンを止める要求を書き、Kurumi が作った app（`slack_apps` に記録のある app）を `apps.manifest.delete` で消し、記録が持つ id の Connection だけを消し（同じ名前で利用者が作った Connection は消さない）、記録を消し、最後に DB の Agent の行とそれに属する行（会話・Session・ターン・送受信・予定・制御の要求・記録）を消す。`apps.manifest.delete` が `no_permission` を返したときは、Connection の bot のトークンが `auth.test` に通れば、app は生きているとして何も消さずに止まる。利用者が `--slack-app` で自分で結んだ app と Connection は消さない。作業場所と記憶のファイルは消さず、置き場所を出す。既定の Agent の `kurumi` は消せない。記録のある app を消すには設定トークンが要る。途中で失敗したら、流し直すと残りを進める。
-- 作った Agent と消した Agent を動いている Host に反映するには、Host を起こし直す。
+- 作った Agent と消した Agent は、動いている Host が数秒で反映し、止まっている Host は起動時に反映する。消した Agent が書いた Agent 全体の停止の要求を Host がまだ処理していなくても、同じ名前で作り直した Agent は、作り直した後の受信とターンを止められない。
 
 Agent の名前は、小文字・数字・単一のハイフンで書く（例 `work`）。名前は Slack のコマンドの名前（`/<name>`）にもなる。手で足すときは、`--agent <name>` を付けて同じように設定する。
 
@@ -258,6 +258,11 @@ kurumi assignment add gh --agent work --cli --allow
 - `kurumi update` と `kurumi migrate` は、DB が無ければ、`~/.kurumi/kurumi.db`（開発は `<worktree>/.kurumi/kurumi.db`）・私設 CA の置き場所・ログの置き場所と、既定の Agent の `kurumi` の置き場所を作り、DB にマイグレーションを当てる。DB の無い Kurumi Home では、DB を使う命令と Host が、この 2 つのコマンドを案内して止まる。
 - `agent set` は、`--agent` を省くと既定の Agent の `kurumi` を変える。無い Agent の名前を渡すと、その Agent と、空の設定の置き場所を作る。
 - 1 つの Slack の app は、1 つの Agent にだけ割り当てられる。ほかの Agent が持つ app を割り当てようとすると拒む。
+- 動いている Host の Agent の足し引き: Host は 1 秒ごとに DB を読み直し、動かす Agent の一覧との差を当てるので、`agent set` の変更は Host を起こし直さなくても数秒で効く。
+  - Slack の app を持つ Agent が、起動時と同じ検査（git の名前とメール、設定の置き場所、保管にある Connection、CLI の Route に載ったモデルの Connection がちょうど 1 つ、ほかの Host が同じ app を使っていないこと）を通ると、Host は app の lock を取り、`auth.test` で bot の user を引き、Socket Mode を繋ぎ、未告知の利用許可の依頼と予定の知らせを出す。
+  - 通らない Agent は、Host を止めずに動かさない。理由を `agent-rejected` としてログに 1 回出し（理由が変わるとまた出す）、通るようになったら動かす。動いている Agent が検査を通らなくなっただけでは止めない。`assignment remove` と `assignment add` でモデルの Connection を付け替える途中で、走っているターンを巻き込まないためで、このときは `agent-rejected` が `running: true` で出る。
+  - Agent から app を外すと（`--no-slack-app`）、Host は Socket Mode を閉じ、待ちの受信を取り消して走っているターンを止め（`kurumi stop --agent` と同じ）、中断の知らせを送り終えてから app の lock を放す。別の app に付け替えた Agent も、外すときと同じく、待ちの受信を取り消して走っているターンを止め（中断の知らせを送り終えてから）、古い接続を閉じてから新しい接続を開く。会話、Session、記録は消さない。
+  - モデルと git の名前とメールの変更は、次のターンから効く。起動時の検査と、失敗の終了コードは変わらない。
 - Slack の利用者の id（`set --slack-user`）は Kurumi Home に 1 つで、すべての Agent に共通である。替えると、Host を起こし直さなくても、次の受信と次の承認依頼から効く。どの会話で誰の発言に応答するかは、次の利用許可で決める。
 - Agent の指示・スキル・サブエージェントは、設定の置き場所 `~/.kurumi/agents/<agent>/config/` に Claude Code の標準の形で置く。
 

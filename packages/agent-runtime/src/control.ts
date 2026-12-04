@@ -24,6 +24,7 @@ export const makeControl = (deps: {
   readonly scope: Scope.Scope
   readonly stopTurnOf: (conversationId: ConversationId) => Effect.Effect<unknown>
   readonly stopTurnsOfAgent: (agent: string) => Effect.Effect<unknown>
+  readonly agentAddedSince: (agent: string, at: Date) => boolean
   readonly ensureSession: (
     conversation: ConversationRow,
   ) => Effect.Effect<SessionRow, DbError, AgentRuntimeDb>
@@ -51,13 +52,20 @@ export const makeControl = (deps: {
     })
 
   // 止めたターンの後に、待ちの受信が回らないよう、止めるより先に受信を取り消す。
+  const stopAgent = (agent: string) =>
+    Effect.gen(function* () {
+      yield* interruptUnassignedInbound({ agent })
+      yield* consumeHandoff({ agent })
+      yield* deps.stopTurnsOfAgent(agent)
+    })
+
   const handleRequest = (request: ControlRequest) =>
     Effect.gen(function* () {
       if (request.kind === 'reset') yield* resetSession(request.sessionId)
+      // 消された Agent の名前で足し直した Agent には、足す前に書かれた停止は効かせない。
       else if (request.conversationId === null) {
-        yield* interruptUnassignedInbound({ agent: request.agent })
-        yield* consumeHandoff({ agent: request.agent })
-        yield* deps.stopTurnsOfAgent(request.agent)
+        if (!deps.agentAddedSince(request.agent, request.requestedAt))
+          yield* stopAgent(request.agent)
       } else {
         yield* interruptUnassignedInbound({ conversationId: request.conversationId })
         yield* consumeHandoff({ conversationId: request.conversationId })
@@ -93,6 +101,7 @@ export const makeControl = (deps: {
 
   return {
     handleRequests,
+    stopAgent,
     isHeldForReset: (key: ConversationId) => heldForReset.has(key),
   }
 }

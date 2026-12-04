@@ -3,8 +3,9 @@ import { dirname } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule-store'
+import type { Connection } from '@kurumi/connections/model'
 import { findConnection, listConnections } from '@kurumi/connections/store'
-import { listAssignments } from '@kurumi/settings/assignment'
+import { type AssignmentRow, listAssignments } from '@kurumi/settings/assignment'
 import {
   defaultOccurrenceSlots,
   defaultScheduleDays,
@@ -30,7 +31,7 @@ import { lockSupported, tryLock } from './lock.ts'
 import { agentDir, dbPath, slackLockPath } from './paths.ts'
 import { isUpdating } from './update-lock.ts'
 
-type AgentSettings = {
+export type AgentSettings = {
   readonly name: string
   readonly model: string | undefined
   readonly git: { readonly name: string; readonly email: string }
@@ -80,27 +81,33 @@ const readRows = (path: string) =>
     slackUser: getSlackUser,
   }).pipe(Effect.provide(dbLayer(path, 'check')))
 
+const hasConfigIn = (home: string) => (agent: string) =>
+  existsSync(agentConfigDir(agentDir(home, agent)))
+
+type AgentRow = SettingsRows['agents'][number]
+
+/** 動かす条件のうち、Agent の行と置き場所だけで決まるもの。満たさなければ投げる */
+const agentSettingsOf = (
+  { name, model, gitName, gitEmail }: AgentRow,
+  slackApp: string,
+  hasConfig: (agent: string) => boolean,
+): AgentSettings => {
+  if (!gitName || !gitEmail)
+    throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
+  if (!hasConfig(name))
+    throw new Error(
+      `agent ${name} has no config directory; apply the migrations with kurumi migrate in development, or kurumi update in production`,
+    )
+  return { name, model: model ?? undefined, git: { name: gitName, email: gitEmail }, slackApp }
+}
+
 const settingsOf = (rows: SettingsRows, hasConfig: (agent: string) => boolean): HostSettings => {
   const slackAppOf = (agent: string) => rows.channels.find((c) => c.agent === agent)?.connectionId
   const running = rows.agents.filter((a) => slackAppOf(a.name) !== undefined)
   if (running.length === 0)
     throw new Error('no agent has a Slack app; assign one with kurumi agent set --slack-app')
   if (rows.slackUser === undefined) throw new Error(noSlackUser)
-  const agents = running.map(({ name, model, gitName, gitEmail }) => {
-    if (!gitName || !gitEmail)
-      throw new Error(`agent ${name} has no git name or email; set them with kurumi agent set`)
-    if (!hasConfig(name))
-      throw new Error(
-        `agent ${name} has no config directory; apply the migrations with kurumi migrate in development, or kurumi update in production`,
-      )
-    return {
-      name,
-      model: model ?? undefined,
-      git: { name: gitName, email: gitEmail },
-      slackApp: slackAppOf(name)!,
-    }
-  })
-  return { agents }
+  return { agents: running.map((a) => agentSettingsOf(a, slackAppOf(a.name)!, hasConfig)) }
 }
 
 export type StartupOptions = {
@@ -141,65 +148,119 @@ export const startupHead = ({ origin, places, homePath }: StartupOptions) =>
 
     const rows = yield* readRows(dbPath(home)).pipe(Effect.mapError((e) => failure('config', e)))
     const settings = yield* Effect.try({
-      try: () => settingsOf(rows, (agent) => existsSync(agentConfigDir(agentDir(home, agent)))),
+      try: () => settingsOf(rows, hasConfigIn(home)),
       catch: (e) => failure('config', e),
     })
 
     return { settings, home: kurumiHome, image, connectorImage }
   })
 
-/** 動かす Agent ごとに、Assignment の指す Connection が保管にあり、モデルの Connection が 1 つ CLI の Route に載っていること */
-export const checkAgentConnections = (settings: HostSettings) =>
+/** Assignment の指す Connection が保管にあり、モデルの Connection が 1 つ CLI の Route に載っていること */
+const checkAgentConnection = (
+  stored: ReadonlyMap<string, Connection>,
+  assignments: readonly AssignmentRow[],
+  { name: agent, slackApp }: AgentSettings,
+) =>
   Effect.gen(function* () {
-    const stored = new Map((yield* listConnections).map((c) => [c.id, c]))
-    const assignments = yield* listAssignments
-    for (const { name: agent, slackApp } of settings.agents) {
-      const mine = assignments.filter((a) => a.agent === agent)
-      for (const id of [slackApp, ...mine.map((a) => a.connectionId)])
-        if (!stored.has(id))
-          yield* failure(
-            'credential',
-            `agent ${agent} uses a connection (${id}) that is not in the store`,
-          )
-      const models = mine.filter((a) => stored.get(a.connectionId)?.model)
-      const [model] = models
-      if (models.length !== 1 || !model)
+    const mine = assignments.filter((a) => a.agent === agent)
+    for (const id of [slackApp, ...mine.map((a) => a.connectionId)])
+      if (!stored.has(id))
+        yield* failure(
+          'credential',
+          `agent ${agent} uses a connection (${id}) that is not in the store`,
+        )
+    const models = mine.filter((a) => stored.get(a.connectionId)?.model)
+    const [model] = models
+    if (models.length !== 1 || !model)
+      yield* failure(
+        'config',
+        `agent ${agent} needs exactly one model connection assigned, but has ${models.length}; run kurumi connection add <name> --from anthropic, then kurumi assignment add <name> --agent ${agent} --cli`,
+      )
+    else {
+      const connection = stored.get(model.connectionId)!
+      const wanted = connection.routes.cli?.destinations ?? []
+      if (
+        wanted.length === 0 ||
+        wanted.some((d) => !model.cli.some((c) => c.host === d.host && c.port === d.port))
+      )
         yield* failure(
           'config',
-          `agent ${agent} needs exactly one model connection assigned, but has ${models.length}; run kurumi connection add <name> --from anthropic, then kurumi assignment add <name> --agent ${agent} --cli`,
+          `the model connection ${connection.name} of agent ${agent} is not on the CLI route; run kurumi assignment add ${connection.name} --agent ${agent} --cli`,
         )
-      else {
-        const connection = stored.get(model.connectionId)!
-        const wanted = connection.routes.cli?.destinations ?? []
-        if (
-          wanted.length === 0 ||
-          wanted.some((d) => !model.cli.some((c) => c.host === d.host && c.port === d.port))
-        )
-          yield* failure(
-            'config',
-            `the model connection ${connection.name} of agent ${agent} is not on the CLI route; run kurumi assignment add ${connection.name} --agent ${agent} --cli`,
-          )
-      }
     }
+  })
+
+const readStored = Effect.gen(function* () {
+  const stored = new Map((yield* listConnections).map((c) => [c.id, c]))
+  return { stored, assignments: yield* listAssignments }
+})
+
+/** 動かす Agent ごとの、Assignment と CLI の Route の検査 */
+export const checkAgentConnections = (settings: HostSettings) =>
+  Effect.gen(function* () {
+    const { stored, assignments } = yield* readStored
+    for (const agent of settings.agents) yield* checkAgentConnection(stored, assignments, agent)
   }).pipe(Effect.mapError((e) => (e instanceof StartupFailure ? e : failure('config', e))))
 
-/** Channel の app ごとに、同じ app を使う別の Host が動いていないことを確かめる。目印は Connection の account から作り、Slack には問い合わせない */
-export const lockSlackApps = (places: Places, settings: HostSettings) =>
+/**
+ * Host が動いている間に DB から読み直す、動かす Agent の望み。
+ * `apps` は Slack の app を持つ Agent の全部で、動いている Agent を外すかは、これだけで決める。
+ * `runnable` は、そのうち起動時と同じ検査を通ったもの。`rejected` は通らなかったものと、その理由。
+ */
+export type WantedAgents = {
+  readonly apps: ReadonlyMap<string, string>
+  readonly runnable: readonly AgentSettings[]
+  readonly rejected: ReadonlyMap<string, string>
+}
+
+export const wantedAgents = (home: string) =>
   Effect.gen(function* () {
-    for (const { name: agent, slackApp } of settings.agents) {
-      const app = yield* findConnection({ id: slackApp })
-      const account = yield* app?.account
-        ? Effect.succeed(app.account)
-        : failure('credential', `the Slack app of agent ${agent} has no account`)
-      const slackLock = slackLockPath(places.locks, account)
-      const fd = yield* Effect.try({
-        try: () => {
-          mkdirSync(dirname(slackLock), { recursive: true })
-          return tryLock(slackLock)
-        },
-        catch: (e) => failure('slackApp', e),
-      })
-      if (fd === undefined)
-        yield* failure('slackApp', `Slack app ${app?.name} is already used by another running host`)
+    const { agents, channels } = yield* Effect.all({ agents: listAgents, channels: listChannels })
+    const { stored, assignments } = yield* readStored
+    const apps = new Map(channels.map((c) => [c.agent, c.connectionId]))
+    const runnable: AgentSettings[] = []
+    const rejected = new Map<string, string>()
+    for (const row of agents) {
+      const slackApp = apps.get(row.name)
+      if (slackApp === undefined) continue
+      const checked = yield* Effect.try({
+        try: () => agentSettingsOf(row, slackApp, hasConfigIn(home)),
+        catch: (e) => failure('config', e),
+      }).pipe(
+        Effect.tap((a) => checkAgentConnection(stored, assignments, a)),
+        Effect.result,
+      )
+      if (checked._tag === 'Success') runnable.push(checked.success)
+      else rejected.set(row.name, checked.failure.detail)
     }
+    return { apps, runnable, rejected } satisfies WantedAgents
+  })
+
+/** Channel の app の目印の lock を取り、fd を返す。同じ app を使う別の Host が動いていないことを確かめる。目印は Connection の account から作り、Slack には問い合わせない */
+export const lockSlackApp = (places: Places, { name: agent, slackApp }: AgentSettings) =>
+  Effect.gen(function* () {
+    const app = yield* findConnection({ id: slackApp })
+    const account = yield* app?.account
+      ? Effect.succeed(app.account)
+      : failure('credential', `the Slack app of agent ${agent} has no account`)
+    const slackLock = slackLockPath(places.locks, account)
+    const fd = yield* Effect.try({
+      try: () => {
+        mkdirSync(dirname(slackLock), { recursive: true })
+        return tryLock(slackLock)
+      },
+      catch: (e) => failure('slackApp', e),
+    })
+    if (fd === undefined)
+      return yield* failure(
+        'slackApp',
+        `Slack app ${app?.name} is already used by another running host`,
+      )
+    return fd
   }).pipe(Effect.mapError((e) => (e instanceof StartupFailure ? e : failure('credential', e))))
+
+/** Channel の app ごとに lock を取る。fd は Agent の名前で返し、Host が止まるまで持つか、Agent を外すときに放す */
+export const lockSlackApps = (places: Places, settings: HostSettings) =>
+  Effect.forEach(settings.agents, (agent) =>
+    lockSlackApp(places, agent).pipe(Effect.map((fd) => [agent.name, fd] as const)),
+  ).pipe(Effect.map((locks) => new Map(locks)))

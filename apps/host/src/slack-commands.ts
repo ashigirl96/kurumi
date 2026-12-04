@@ -125,6 +125,8 @@ export const slackHandlers = {
     await withStoreRun(home, deps.places, 'create', (run) =>
       createSlackApp({ deps, home, run, agent, appName, icon }, deps.out),
     )
-    deps.out('restart the Host to use it')
+    deps.out(
+      'a running Host picks this up within a few seconds; a stopped Host picks it up when it starts',
+    )
   },
 } satisfies Record<string, Handler>

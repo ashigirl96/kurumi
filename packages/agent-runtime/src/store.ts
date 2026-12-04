@@ -1213,6 +1213,24 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
       : undefined
   })
 
+export const hasUnsentOutbound = (agent: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select({ id: outboundMessages.id })
+      .from(outboundMessages)
+      .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
+      .innerJoin(conversations, eq(conversations.id, sessions.conversationId))
+      .where(
+        and(
+          eq(conversations.agent, agent),
+          inArray(outboundMessages.state, ['pending', 'sending']),
+        ),
+      )
+      .limit(1)
+    return row !== undefined
+  })
+
 export const releaseAllSendingOutbound = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   yield* db

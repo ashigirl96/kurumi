@@ -1,6 +1,6 @@
 import { existsSync, rmSync } from 'node:fs'
 
-import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
+import { Context, Deferred, Duration, Effect, Layer, Option, Schedule, Semaphore } from 'effect'
 
 import { holdFirstMention } from './access-requests.ts'
 import type { AttachmentRef, FetchAttachment } from './attachments.ts'
@@ -44,6 +44,7 @@ import {
   findSession,
   findThread,
   getSession,
+  hasUnsentOutbound,
   insertSession,
   interruptDisallowedInbound,
   isAllowed,
@@ -127,6 +128,7 @@ export type ScheduleConfig = {
 }
 
 export type RuntimeConfig = {
+  /** 起動の時点で動かす Agent。動いている間の足し引きは `setAgent` と `removeAgent` で行う */
   readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
   readonly channels: Readonly<Record<string, Deliver>>
@@ -162,6 +164,13 @@ export type RuntimeConfig = {
 export type RuntimeApi = {
   readonly receive: (message: InboundInput) => Effect.Effect<ReceiveOutcome, DbError>
   readonly stopFromIndicator: (request: IndicatorStop) => Effect.Effect<StopOutcome, DbError>
+  /** 動かす Agent に足す。同じ名前があれば設定を置き換え、走っているターンには次のターンから効く */
+  readonly setAgent: (name: string, agent: AgentConfig) => Effect.Effect<void>
+  /**
+   * 動かす Agent から外す。新しいターンは始まらなくなり、`kurumi stop --agent` と同じに待ちの受信を取り消して走っているターンを止める。
+   * 止めたターンが表示を消し、中断の知らせを含む送信を出し終えるまで待つので、呼び出し元は、戻るまで Agent の配達の道を残す。
+   */
+  readonly removeAgent: (name: string) => Effect.Effect<void, DbError>
 }
 
 const deliveryRetryDelay = '1 second'
@@ -170,6 +179,7 @@ const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
+const removedAgentWait: Duration.Input = '10 seconds'
 const defaultOccurrenceSlots = 2
 const unrunCheck: CheckVerdict = { kind: 'failed', failure: { kind: 'sandbox-failed' } }
 
@@ -268,11 +278,12 @@ const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const scope = yield* Effect.scope
+    const agents = new Map(Object.entries(config.agents))
     const outbox = yield* makeOutbox(
       config.channels,
       deliveryRetryDelay,
       config.deliveryTimeout,
-      (agent) => config.agents[agent]?.dir,
+      (agent) => agents.get(agent)?.dir,
     )
 
     const totalTurnSlots = config.maxConcurrentTurns ?? defaultTurnSlots
@@ -372,7 +383,7 @@ const makeRuntime = (config: RuntimeConfig) =>
             return current?.status === 'active' ? current : undefined
           }
           if (session?.status !== 'active') return undefined
-          const agent = config.agents[session.conversation.agent]
+          const agent = agents.get(session.conversation.agent)
           if (!agent) {
             yield* Effect.logWarning(`no agent named ${session.conversation.agent}; its turns wait`)
             return undefined
@@ -459,7 +470,7 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const ensureSession = (conversation: ConversationRow, opening?: NewInboundMessage) =>
       Effect.gen(function* () {
-        const agent = config.agents[conversation.agent]
+        const agent = agents.get(conversation.agent)
         if (!agent) return yield* Effect.die(new Error(`no agent named ${conversation.agent}`))
         let session: SessionRow | undefined = yield* findSession(conversation.id)
         if (!session) {
@@ -484,17 +495,19 @@ const makeRuntime = (config: RuntimeConfig) =>
       ).pipe(Effect.andThen(maintenance.stopRunsOfAgent(agent)))
 
     const maintenance = makeMaintenance({
-      agents: config.agents,
+      agents,
       config: config.maintenance,
       scope,
       turnDeps,
       whenSlotIsSpare,
     })
 
+    const addedAt = new Map<string, number>()
     const control = makeControl({
       scope,
       stopTurnOf,
       stopTurnsOfAgent,
+      agentAddedSince: (agent, at) => (addedAt.get(agent) ?? 0) >= at.getTime(),
       ensureSession,
       kick,
     })
@@ -616,7 +629,7 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
     // 起動時に走っているターンは無いので、前の Host が残した受信の添付ファイルは誰のものでもない。
-    for (const agent of Object.values(config.agents)) {
+    for (const agent of agents.values()) {
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
       rmSync(attachmentsRoot(agent.dir), { recursive: true, force: true })
     }
@@ -695,7 +708,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.provideService(AgentRuntimeDb, db),
       Effect.orDie,
     )
-    for (const agent of Object.values(config.agents))
+    for (const agent of agents.values())
       yield* Effect.promise(() => sweepOutbox(agent.dir, stagedInUse))
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
     yield* checkAccess.pipe(
@@ -725,7 +738,37 @@ const makeRuntime = (config: RuntimeConfig) =>
     ).pipe(Effect.andThen(checkSchedules), Effect.forever, Effect.forkIn(scope))
     for (const session of wakeSessions) yield* kick(session)
 
-    return { receive, stopFromIndicator } satisfies RuntimeApi
+    const setAgent = (name: string, agent: AgentConfig) =>
+      Effect.promise(() => moveConversationDirs(agent.dir)).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (!agents.has(name)) addedAt.set(name, Date.now())
+            agents.set(name, agent)
+          }),
+        ),
+      )
+
+    // 外してから止めるので、止める間に予定の回や整理が、この Agent のターンを新しく始めない。
+    const removeAgent = (name: string) =>
+      Effect.sync(() => agents.delete(name)).pipe(
+        Effect.andThen(control.stopAgent(name)),
+        Effect.andThen(
+          Effect.gen(function* () {
+            if (
+              [...activeTurns.values()].some((turn) => turn.agent === name) ||
+              (yield* hasUnsentOutbound(name))
+            )
+              yield* Effect.fail('not finished')
+          }).pipe(
+            Effect.retry(Schedule.spaced(maintenanceSlotPoll)),
+            Effect.timeout(removedAgentWait),
+            Effect.ignore,
+          ),
+        ),
+        Effect.provideService(AgentRuntimeDb, db),
+      )
+
+    return { receive, stopFromIndicator, setAgent, removeAgent } satisfies RuntimeApi
   })
 
 export class Runtime extends Context.Service<Runtime, RuntimeApi>()(

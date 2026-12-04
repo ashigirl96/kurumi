@@ -37,7 +37,8 @@ export const agentCommands = {
   },
 } as const satisfies Record<string, CommandSpec>
 
-const restart = 'restart the Host to apply it'
+const applied =
+  'a running Host picks this up within a few seconds; a stopped Host picks it up when it starts'
 
 export const agentHandlers = {
   'agent create': async ({ args: [name = ''], options, ctx: { deps, home } }) => {
@@ -99,7 +100,7 @@ export const agentHandlers = {
         deps.out(
           `no Slack app was made, because there is no Slack App Configuration Token; run kurumi slack config set, then kurumi slack create-app --agent ${name}`,
         )
-      deps.out(restart)
+      deps.out(applied)
     })
   },
   'agent remove': async ({ args: [name = ''], ctx: { deps, home } }) => {
@@ -111,6 +112,6 @@ export const agentHandlers = {
     )
     if (existsSync(agentDir(home.path, name)))
       deps.out(`kept the workspace and memory of agent ${name} at ${agentDir(home.path, name)}`)
-    deps.out(restart)
+    deps.out(applied)
   },
 } satisfies Record<string, Handler>
