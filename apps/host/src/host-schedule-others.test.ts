@@ -104,7 +104,7 @@ describe.skipIf(!lockSupported)('a schedule a person other than the user registe
       )
       const notice = dmNotice('schedule:stop')!
       const text = JSON.stringify(notice.blocks)
-      for (const part of ['U2', 'C1', '毎分の要約', 'cron', 'この予定を止める'])
+      for (const part of ['U2', 'C1', '毎分の要約', '`cron * * * * *', 'この予定を止める'])
         expect(text).toContain(part)
 
       press()

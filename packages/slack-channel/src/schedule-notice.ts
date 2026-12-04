@@ -12,6 +12,10 @@ const noticeValue = (id: number) => `schedule:notice:${id}`
 // Slack の 1 つの文は 3000 字まで
 const preview = 2_900
 
+// cron の * を書式として読ませないため、規則はコードの範囲に入れる。
+const codeSpan = (value: string) =>
+  `\`${plain(value).replace(/`/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}\``
+
 const plainText = (text: string) => ({ type: 'plain_text', text, emoji: false })
 
 const untrustedText = (body: string) => {
@@ -26,7 +30,7 @@ const detailBlocks = (row: ScheduleNoticeRow) => [
     type: 'section',
     text: {
       type: 'mrkdwn',
-      text: `*登録した人* <@${row.registrant}>　*会話* ${whereOf(row)}　*予定の番号* ${row.scheduleId}\n*時刻の規則* ${inline(row.rule)}${row.expires === null ? '' : `　*期限* ${inline(row.expires)}`}`,
+      text: `*登録した人* <@${row.registrant}>　*会話* ${whereOf(row)}　*予定の番号* ${row.scheduleId}\n*時刻の規則* ${codeSpan(row.rule)}${row.expires === null ? '' : `　*期限* ${inline(row.expires)}`}`,
     },
   },
   { type: 'section', text: untrustedText(row.request) },
