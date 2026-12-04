@@ -2,6 +2,8 @@ import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
+import { readableTime } from '@kurumi/agent-runtime/schedule-rule'
+
 import { harness } from './cli-harness.ts'
 
 let h: ReturnType<typeof harness>
@@ -180,10 +182,12 @@ describe('kurumi schedule', () => {
     db.run(
       "insert into inbound_messages (conversation_id, platform_message_id, sender, mentioned, body, received_at, outcome, occurrence_id) select conversation_id, 'occurrence:3', 'U1', 1, 'x', 0, 'answered', 3 from schedules",
     )
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const shown = (minute: string) => readableTime(Date.parse(`2026-12-04T00:${minute}:00Z`), zone)
     expect((await h.run(['schedule', 'runs', '1'])).out.split('\n')).toEqual([
-      '2026-12-04T00:03:00.000Z\twoke\tanswered',
-      '2026-12-04T00:02:00.000Z\tskipped\tprevious run still going',
-      '2026-12-04T00:01:00.000Z\tskipped\tlate',
+      `${shown('03')}\twoke\tanswered`,
+      `${shown('02')}\tskipped\tprevious run still going`,
+      `${shown('01')}\tskipped\tlate`,
     ])
     db.close()
   })
@@ -322,6 +326,39 @@ describe('kurumi schedule', () => {
       'schedule 1 is unchanged',
     )
     expect((await h.run(['schedule', 'set', '1', '--cron', '* * * * * *'])).code).toBe(1)
+    db.close()
+  })
+
+  test('a new rule without --late-limit takes the late limit of the new rule', async () => {
+    const db = await setup()
+    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '0 9 * * *'])
+    await h.run(['schedule', 'set', '1', '--late-limit', '5'])
+    const lateLimit = () =>
+      db.query<{ ms: number }, []>('select late_limit_ms as ms from schedules').get()!.ms
+    expect(lateLimit()).toBe(5 * 60_000)
+    await h.run(['schedule', 'set', '1', '--at', '2099-01-01T00:00:00Z'])
+    expect(lateLimit()).toBe(24 * 3_600_000)
+    await h.run(['schedule', 'set', '1', '--cron', '0 10 * * *', '--late-limit', '7'])
+    expect(lateLimit()).toBe(7 * 60_000)
+    await h.run(['schedule', 'set', '1', '--cron', '0 11 * * *'])
+    expect(lateLimit()).toBe(3_600_000)
+    db.close()
+  })
+
+  test('resume of a schedule of someone else counts the limit again', async () => {
+    const db = await setup()
+    for (let i = 0; i < 2; i += 1)
+      await h.run(['schedule', 'add', ...thread, '--request', '依頼', '--cron', '0 9 * * *'])
+    db.run("update schedules set registrant = 'U2', registrant_is_user = 0, expires_at = ?", [
+      Date.now() + 86_400_000,
+    ])
+    await h.run(['agent', 'set', '--schedule-limit', '1'])
+    await h.run(['schedule', 'pause', '1'])
+    const refused = await h.run(['schedule', 'resume', '1'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('1 件')
+    await h.run(['schedule', 'pause', '2'])
+    expect((await h.run(['schedule', 'resume', '1'])).out).toBe('resumed schedule 1')
     db.close()
   })
 

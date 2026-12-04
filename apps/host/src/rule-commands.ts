@@ -4,7 +4,7 @@ import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { connectionNames } from './connection-store.ts'
 import { defaultAgent, readSettings, withDb } from './home-db.ts'
-import { UserError } from './user-error.ts'
+import { UserError, positiveInt } from './user-error.ts'
 
 const decisionChoices = ['allow', 'ask', 'deny'] as const
 
@@ -108,8 +108,8 @@ export const ruleHandlers = {
   },
   'rule remove': async ({ args: [id = ''], ctx: { deps, home } }) => {
     await readSettings(home.path)
-    if (!/^[1-9][0-9]*$/.test(id)) throw new UserError(`${id} is not a rule id`)
-    if (!(await withDb(home.path, removeRule(Number(id))))) throw new UserError(`no rule ${id}`)
+    const ruleId = positiveInt(id, `${id} is not a rule id`)
+    if (!(await withDb(home.path, removeRule(ruleId)))) throw new UserError(`no rule ${id}`)
     deps.out(`removed rule ${id}`)
   },
 } satisfies Record<string, Handler>

@@ -6,8 +6,10 @@ import {
   zoneOf,
 } from '@kurumi/agent-runtime/schedule-rule'
 import {
+  type Actor,
   ScheduleRefused,
   extendSchedule,
+  getSchedule,
   listOccurrences,
   listSchedules,
   pauseSchedule,
@@ -15,18 +17,20 @@ import {
   removeSchedule,
   resumeSchedule,
   setSchedule,
+  userActor,
 } from '@kurumi/agent-runtime/schedule-store'
-import { getAgentScheduleLimits, getSlackUser } from '@kurumi/settings/store'
+import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
+import { type SettingsDb, getAgentScheduleLimits, getSlackUser } from '@kurumi/settings/store'
 import { Effect } from 'effect'
 
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { findConversation } from './conversation-lookup.ts'
 import { withDb } from './home-db.ts'
-import { UserError } from './user-error.ts'
+import { UserError, positiveInt } from './user-error.ts'
 
 const text = { kind: 'text' } as const
-const runsShown = 20
+const occurrencesShown = 20
 
 export const scheduleCommands = {
   'schedule add': {
@@ -109,10 +113,12 @@ export const scheduleCommands = {
   },
 } as const satisfies Record<string, CommandSpec>
 
-const idOf = (id: string) => {
-  if (!/^[1-9][0-9]*$/.test(id)) throw new UserError(`${id} is not a schedule id`)
-  return Number(id)
-}
+const idOf = (id: string) => positiveInt(id, `${id} is not a schedule id`)
+
+const lateLimitMsOf = (minutes: string | undefined) =>
+  minutes === undefined
+    ? undefined
+    : positiveInt(minutes, '--late-limit is a number of minutes') * 60_000
 
 const refusal = (e: unknown): never => {
   if (e instanceof ScheduleRefused) throw new UserError(e.reason)
@@ -123,7 +129,7 @@ const userOf = (home: string) =>
   withDb(home, getSlackUser).then((id) => {
     if (id === undefined)
       throw new UserError('the user is not set; run `kurumi set --slack-user` first')
-    return { id, name: null, isUser: true } as const
+    return userActor(id)
   })
 
 const weekdayNames = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
@@ -176,12 +182,10 @@ export const scheduleHandlers = {
   'schedule add': async ({ options, ctx: { deps, home } }) => {
     const registrant = await userOf(home.path)
     const { agent, conversation } = await findConversation(home.path, options)
-    const { 'late-limit': lateLimit } = options
     const now = Date.now()
     const checked = validate(ruleInputOf(options), now, hostTimeZone())
     if (!checked.ok) throw new UserError(checked.reason)
-    if (lateLimit !== undefined && !/^[1-9][0-9]*$/.test(lateLimit))
-      throw new UserError('--late-limit is a number of minutes')
+    const lateLimitMs = lateLimitMsOf(options['late-limit'])
     const { schedule, preview } = await withDb(
       home.path,
       registerSchedule(
@@ -190,7 +194,7 @@ export const scheduleHandlers = {
           conversationId: conversation.id,
           request: options.request ?? '',
           rule: checked.rule,
-          ...(lateLimit !== undefined && { lateLimitMs: Number(lateLimit) * 60_000 }),
+          ...(lateLimitMs !== undefined && { lateLimitMs }),
           registrant,
         },
         now,
@@ -230,8 +234,7 @@ export const scheduleHandlers = {
         'give at least one of --delivery, --request, --late-limit and a time rule (--at, --cron, --every-days, --every-weeks)',
       )
     if (request === '') throw new UserError('--request is empty')
-    if (lateLimit !== undefined && !/^[1-9][0-9]*$/.test(lateLimit))
-      throw new UserError('--late-limit is a number of minutes')
+    const lateLimitMs = lateLimitMsOf(lateLimit)
     const now = Date.now()
     const checked = ruleGiven ? validate(ruleInputOf(options), now, hostTimeZone()) : undefined
     if (checked && !checked.ok) throw new UserError(checked.reason)
@@ -242,7 +245,7 @@ export const scheduleHandlers = {
         {
           ...((delivery === 'here' || delivery === 'new-post') && { delivery }),
           ...(request !== undefined && { request }),
-          ...(lateLimit !== undefined && { lateLimitMs: Number(lateLimit) * 60_000 }),
+          ...(lateLimitMs !== undefined && { lateLimitMs }),
           ...(checked?.ok && { rule: checked.rule }),
         },
         now,
@@ -255,7 +258,14 @@ export const scheduleHandlers = {
     deps.out(changed ? `paused schedule ${id}` : `schedule ${id} is not active`)
   },
   'schedule resume': async ({ args: [id = ''], ctx: { deps, home } }) => {
-    const changed = await changeOf(home.path, (user) => resumeSchedule(idOf(id), user, Date.now()))
+    const scheduleId = idOf(id)
+    const changed = await changeOf(home.path, (user) =>
+      Effect.gen(function* () {
+        const { agent } = yield* getSchedule(scheduleId)
+        const limits = yield* getAgentScheduleLimits(agent)
+        return yield* resumeSchedule(scheduleId, user, Date.now(), limits)
+      }),
+    )
     deps.out(changed ? `resumed schedule ${id}` : `schedule ${id} is not paused`)
   },
   'schedule remove': async ({ args: [id = ''], ctx: { deps, home } }) => {
@@ -263,41 +273,45 @@ export const scheduleHandlers = {
     deps.out(changed ? `removed schedule ${id}` : `schedule ${id} is already removed`)
   },
   'schedule extend': async ({ args: [id = ''], options, ctx: { deps, home } }) => {
-    if (options.days !== undefined && !/^[1-9][0-9]*$/.test(options.days))
-      throw new UserError('--days is a number of days')
+    const days =
+      options.days === undefined
+        ? undefined
+        : positiveInt(options.days, '--days is a number of days')
     const scheduleId = idOf(id)
-    const user = await userOf(home.path)
-    const extended = await withDb(
-      home.path,
+    const extended = await changeOf(home.path, (user) =>
       Effect.gen(function* () {
-        const [schedule] = yield* listSchedules().pipe(
-          Effect.map((rows) => rows.filter((r) => r.id === scheduleId)),
-        )
-        if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
-        const limits = yield* getAgentScheduleLimits(schedule.agent)
+        const { agent } = yield* getSchedule(scheduleId)
+        const limits = yield* getAgentScheduleLimits(agent)
         return yield* extendSchedule(
           scheduleId,
           user,
-          {
-            days: options.days === undefined ? limits.days : Number(options.days),
-            limit: limits.active,
-          },
+          { days: days ?? limits.days, limit: limits.active },
           Date.now(),
         )
       }),
-    ).catch(refusal)
+    )
     deps.out(extended ? `extended schedule ${id}` : `schedule ${id} is unchanged`)
   },
   'schedule runs': async ({ args: [id = ''], ctx: { deps, home } }) => {
-    const rows = await withDb(home.path, listOccurrences(idOf(id), runsShown))
+    const scheduleId = idOf(id)
+    const { schedule, rows } = await withDb(
+      home.path,
+      Effect.all({
+        schedule: getSchedule(scheduleId),
+        rows: listOccurrences(scheduleId, occurrencesShown),
+      }),
+    ).catch(refusal)
+    const zone = zoneOf(schedule.rule)
     for (const r of rows)
-      deps.out(`${r.scheduledAt.toISOString()}\t${rowOf(r.outcome, r.inboundOutcome)}`)
+      deps.out(
+        `${readableTime(r.scheduledAt.getTime(), zone)}\t${rowOf(r.outcome, r.inboundOutcome)}`,
+      )
   },
 } satisfies Record<string, Handler>
 
-const changeOf = async (
+const changeOf = async <E>(
   home: string,
-  change: (user: Awaited<ReturnType<typeof userOf>>) => ReturnType<typeof pauseSchedule>,
+  change: (user: Actor) => Effect.Effect<boolean, E, SettingsDb | AgentRuntimeDb>,
 ) => {
   const user = await userOf(home)
   return withDb(home, change(user)).catch(refusal)
