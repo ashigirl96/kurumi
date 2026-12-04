@@ -1,8 +1,8 @@
 // コンテナの隔離が効いているかを、動かしているホストの Docker で確かめる。手順は isolation-check.md。
 // 使い方: bun isolation-check.ts [--with-model]
 // --with-model は CLAUDE_REAL_TOKEN と haiku を使い、プロセスの数を使い切ったときの CLI の終了コードも見る。
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { homedir, networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Effect } from 'effect'
@@ -128,13 +128,29 @@ const inHardened = async (command: string[], overrides: Partial<DockerConfig> = 
 const sh = (script: string, overrides: Partial<DockerConfig> = {}) =>
   inHardened(['sh', '-c', script], overrides)
 
+// docker info はどちらの VMM でも同じ値を返すので、Docker Desktop の設定から読む。
+const dockerDesktopVmm = () => {
+  const path = join(homedir(), 'Library/Group Containers/group.com.docker/settings-store.json')
+  if (!existsSync(path)) return 'unknown'
+  const parsed = z
+    .object({ EngineTypeMac: z.string().optional() })
+    .safeParse(JSON.parse(readFileSync(path, 'utf8')))
+  return parsed.success ? (parsed.data.EngineTypeMac ?? 'default') : 'unknown'
+}
+
 const dnsAndEnvironment = async () => {
   const info = await dockerOk(
     'info',
     '--format',
     'docker={{.ServerVersion}} os={{.OperatingSystem}} kernel={{.KernelVersion}} arch={{.Architecture}} cgroup={{.CgroupVersion}} driver={{.Driver}} security={{.SecurityOptions}}',
   )
-  record('INFO', 'E0', '環境', `${process.platform}/${process.arch}  ${info}`)
+  const desktop = await dockerOk('version', '--format', '{{.Server.Platform.Name}}')
+  record(
+    'INFO',
+    'E0',
+    '環境',
+    `${process.platform}/${process.arch}  desktop=${desktop} vmm=${dockerDesktopVmm()}  ${info}`,
+  )
 
   const external = await sh('getent hosts example.com')
   expectTrue(

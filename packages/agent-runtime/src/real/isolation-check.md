@@ -28,7 +28,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 - script は、イメージ（`agentImageTag()` のタグ）、ゲートウェイ、中継 `kurumi-iso-relay`、ターンごとの `--internal` ネットワークを自分で作り、終わると消す（`startRealStack`）。ラベルは `kurumi.agent=isolation-check`。
 - コンテナの起動の引数は、本番の `dockerRunArgs`（`packages/agent-runtime/src/sandbox.ts`）が作る引数のイメージの手前までを使う。ネットワークは本番の `Sandbox.createNetwork` が作る。フラグが本番と食い違わない。
 - 各行は `PASS`（期待どおり）、`FAIL`（期待と違う）、`INFO`（観測した値。期待は下の表）。`FAIL` が 1 つでもあれば終了コードは 1。
-- 先頭の `E0` の行に、Docker の版、カーネル、cgroup の版が出る。結果と一緒に記録する。
+- 先頭の `E0` の行に、Docker Desktop の版、VMM（`vmm=`、Docker Desktop の設定の `EngineTypeMac`。設定に無ければ `default`）、Docker の版、カーネル、cgroup の版が出る。結果と一緒に記録する。
 - `FAIL` と、期待と違った `INFO` は、違いの理由が分かるまで先に進まない。
 
 ## 確かめる項目
@@ -91,7 +91,7 @@ Docker Desktop for Mac は持ち主を変換する（ホストの利用者に見
 ### 6. 本物での確認の流し直し
 
 `real.test.ts`（`packages/agent-runtime/src/real/README.md`）を流す。ターンの制御（`next`、`cancelQueued`、`/stop`）、`resume`、送るツール、仕込まれた設定、ホストの強制終了、Claude Code との往復、Web 検索と取得、パッケージのインストール、応答に資格情報が無いこと、GitHub の clone と push と PR、ワークフローの push の拒否を含む。
-期待は、`18 pass`。落ちたテストの名前が、食い違った依存を指す。
+期待は、`35 pass`、`1 skip`、`0 fail`。落ちたテストの名前が、食い違った依存を指す。
 
 ## 結果
 
@@ -126,3 +126,18 @@ Docker Desktop for Mac は持ち主を変換する（ホストの利用者に見
 2026-11-28 の確認で FAIL だった L4e（同じネットワークの別のエージェントのコンテナに届く）は、ターンごとのネットワークにして解消した。
 
 ホストの強制終了の後、コンテナは API の再試行（10 回）を使い切るまで 3 分ほど残る。その間、中継の先のゲートウェイは死んでいるので、外には何も出ない（ユーザーストーリー 32）。
+
+### Docker VMM
+
+2026-12-04、Docker Desktop 4.101.0 の Docker VMM（`vmm=docker-vmm`、Docker 29.10.1、VM のカーネル 7.0.14-linuxkit、cgroup v2、ストレージは overlayfs）。コマンドは `isolation-check.ts --with-model` と `real.test.ts`。イメージは `kurumi-agent:fe8b98cdb0c5`。比べた結果と、選んだ理由は #216 にある。
+
+| id | 結果 | 観測 |
+|---|---|---|
+| 1 から 5、C1a から C5c | PASS 34、FAIL 0 | 合否は、同じ版の Apple Virtualization framework と 1 行も違わない |
+| L2a、L2b | PASS、INFO | ホストから見た持ち主は、どちらも `501:20` |
+| L3i | INFO | 3 回とも `docker run` の終了コード 0（結果は `success`） |
+| L4c | PASS | ターンのネットワークのゲートウェイ、`docker0` のゲートウェイ、LAN の IP、Tailscale の IP、`host.docker.internal` のすべてに届かない |
+| L5 | INFO | 175、230、214、211、225 ミリ秒。中央値 214 |
+| 6 | PASS | `real.test.ts` は 35 pass、1 skip、0 fail、377.6 秒 |
+
+`real.test.ts` の 1 回目は 1 件が落ちた。`afterEach` の `docker rm -f` が、`--rm` で Docker が消している最中のコンテナに重なり、`removal ... is already in progress` で断られたもので、試験の本体は通っていた。この競り合いは #222 で直した。
