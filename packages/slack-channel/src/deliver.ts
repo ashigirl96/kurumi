@@ -202,6 +202,22 @@ const goneCodes = new Set([
 // Slack の ts は 1 つの会話の中でだけ一意なので、会話と並べて書き直し終えた投稿を数える。
 const postKey = (post: Rewrite) => `${post.room}:${post.posts.join()}`
 
+// bot が外された会話や、送る権限の無い app には、直すまで何度送っても届かないので、諦めて、覚えていた分を捨てる。
+const giveUpUnreachable =
+  (forget: () => void) =>
+  <A, R>(effect: Effect.Effect<A, unknown, R>): Effect.Effect<A, unknown, R> =>
+    effect.pipe(
+      Effect.mapError((error) =>
+        error instanceof SlackApiError &&
+        (error.code === 'not_in_channel' || error.code === 'missing_scope')
+          ? new Undeliverable({ reason: error.code })
+          : error,
+      ),
+      Effect.tapError((error) =>
+        error instanceof Undeliverable ? Effect.sync(forget) : Effect.void,
+      ),
+    )
+
 export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {
   const apiBase = options.apiBase ?? defaultApiBase
   // 書き直し終えた投稿の ts は、送信メッセージごとにメモリへ覚える。書き直しは何度やっても同じ結果なので、Host が落ちたらやり直す。
@@ -238,7 +254,10 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
           ),
         { discard: true },
       ),
-    ).pipe(Effect.tap(() => Effect.sync(() => void rewrittenPosts.delete(id))))
+    ).pipe(
+      Effect.tap(() => Effect.sync(() => void rewrittenPosts.delete(id))),
+      giveUpUnreachable(() => rewrittenPosts.delete(id)),
+    )
   }
 
   return (message, progress, record) => {
@@ -298,13 +317,7 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
           { discard: true },
         ),
       ),
-      // bot が外された会話や、送る権限の無い app には、直すまで何度送っても届かない。
-      Effect.mapError((error) =>
-        error instanceof SlackApiError &&
-        (error.code === 'not_in_channel' || error.code === 'missing_scope')
-          ? new Undeliverable({ reason: error.code })
-          : error,
-      ),
+      giveUpUnreachable(() => {}),
     )
   }
 }

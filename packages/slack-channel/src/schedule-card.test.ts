@@ -361,6 +361,47 @@ describe('配達の送り直し', () => {
   })
 })
 
+describe('書き直しの諦め', () => {
+  test('権限が無くて諦めた書き直しは、後で同じ id が来たら、書き直し終えた投稿も含めて最初から書く', async () => {
+    const { slack } = start()
+    let failFrom: number | undefined = 1
+    let updates = 0
+    const proxy = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (request) => {
+        const method = new URL(request.url).pathname.split('/').at(-1)
+        if (method !== 'chat.update') return fetch(`${slack.apiBase}/${method}`, request)
+        return failFrom !== undefined && updates++ >= failFrom
+          ? Response.json({ ok: false, error: 'missing_scope' })
+          : fetch(`${slack.apiBase}/${method}`, request)
+      },
+    })
+    closers.push(() => void proxy.stop(true))
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: `http://127.0.0.1:${proxy.port}/api`,
+      }),
+    )
+    const refresh = message({
+      id: 2,
+      kind: 'schedule-refresh',
+      rewrites: ['C1', 'D1'].map((room) => ({
+        kind: 'final' as const,
+        room,
+        body: '返事',
+        posts: ['1796342430.000010'],
+        cards: [card({ status: 'paused' })],
+      })),
+    })
+    expect(await Effect.runPromise(Effect.flip(deliver(refresh)))).toBeInstanceOf(Undeliverable)
+    failFrom = undefined
+    await Effect.runPromise(deliver(refresh))
+    expect(slack.updates.map((u) => u.channel)).toEqual(['C1', 'C1', 'D1'])
+  })
+})
+
 describe('配達の送り直し（会話と添付）', () => {
   test('書き直しの途中で落ちた送り直しは、別の会話の同じ ts の投稿を、書き直し終えたものと見なさない', async () => {
     const { slack, deliver } = start()
