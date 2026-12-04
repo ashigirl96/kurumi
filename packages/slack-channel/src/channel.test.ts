@@ -10,6 +10,7 @@ import {
 import { Effect, Exit, Scope } from 'effect'
 
 import { makeSlackDeliver } from './deliver.ts'
+import { makeSlackDraftPad } from './draft.ts'
 import { makeSlackIndicator } from './indicator.ts'
 import { type SlackLog, connectSocketMode } from './socket-mode.ts'
 import { type FakeSlack, fakeSlack } from './testing.ts'
@@ -594,6 +595,106 @@ describe('makeSlackDeliver', () => {
       )
     expect(await to('C-LEFT')).toBeInstanceOf(Undeliverable)
     expect(await to(dm)).not.toBeInstanceOf(Undeliverable)
+  })
+})
+
+const deliverTo = (slack: FakeSlack) =>
+  makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })
+
+const padOn = (slack: FakeSlack) =>
+  makeSlackDraftPad({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })
+
+describe('Draft Reply の配達', () => {
+  const outbound = {
+    id: 1,
+    channel: 'slack',
+    room: 'C1',
+    threadRoot: '1700.1',
+    agent: 'personal',
+    sessionId: 's',
+    turnId: null,
+    kind: 'final' as const,
+  }
+  test('Draft Reply のある final は、新しく投稿せず、その発言を最後の文に書き換える', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const ts = await Effect.runPromise(
+      deliverTo(slack)({ ...outbound, body: '**最後の文**', draftMessageId: '1700.9' }),
+    )
+    expect(ts).toEqual(['1700.9'])
+    expect(slack.posts).toEqual([])
+    expect(slack.updates).toEqual([
+      { token: 'xoxb-test', channel: 'C1', ts: '1700.9', text: '*最後の文*' },
+    ])
+  })
+
+  test('長い文は、最初の部分だけが Draft Reply を書き換え、残りは同じスレッドへ投稿する', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const ts = await Effect.runPromise(
+      deliverTo(slack)({ ...outbound, body: longBody, draftMessageId: '1700.9' }),
+    )
+    expect(slack.updates.map((u) => u.ts)).toEqual(['1700.9'])
+    expect(slack.posts.length).toBeGreaterThan(0)
+    expect(slack.posts.every((p) => p.thread_ts === '1700.1')).toBe(true)
+    expect(ts).toEqual(['1700.9', ...slack.posts.map((p) => p.ts)])
+  })
+
+  test('Draft Reply の発言が消えていたら、新しく投稿して送る', async () => {
+    for (const code of ['message_not_found', 'cant_update_message']) {
+      const slack = fakeSlack()
+      closers.push(() => slack.stop())
+      slack.updateError.value = code
+      const ts = await Effect.runPromise(
+        deliverTo(slack)({ ...outbound, body: '最後の文', draftMessageId: '1700.9' }),
+      )
+      expect(slack.posts.map((p) => [p.text, p.thread_ts])).toEqual([['最後の文', '1700.1']])
+      expect(ts).toEqual(slack.posts.map((p) => p.ts))
+    }
+  })
+
+  test('それ以外の Slack の失敗は、投稿に切り替えず失敗で返す', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    slack.updateError.value = 'ratelimited'
+    const exit = await Effect.runPromiseExit(
+      deliverTo(slack)({ ...outbound, body: '最後の文', draftMessageId: '1700.9' }),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    expect(slack.posts).toEqual([])
+  })
+})
+
+describe('makeSlackDraftPad', () => {
+  const target = { channel: 'slack', agent: 'personal', room: 'C1', threadRoot: '1700.1' }
+  test('出す・書き換える・消すを、部屋と発言の ts を指して送り、文面は final と同じ整形にする', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const pad = padOn(slack)
+    const id = await Effect.runPromise(pad.post(target, '**途中**'))
+    await Effect.runPromise(pad.edit(target, id, '**途中** の続き'))
+    await Effect.runPromise(pad.remove(target, id))
+    expect(slack.posts).toMatchObject([
+      {
+        channel: 'C1',
+        thread_ts: '1700.1',
+        text: '*途中*',
+        unfurl_links: false,
+        unfurl_media: false,
+      },
+    ])
+    expect(slack.posts[0]?.ts).toBe(id)
+    expect(slack.updates).toEqual([
+      { token: 'xoxb-test', channel: 'C1', ts: id, text: '*途中* の続き' },
+    ])
+    expect(slack.deletes).toEqual([{ token: 'xoxb-test', channel: 'C1', ts: id }])
+  })
+
+  test('スレッドでない会話には thread_ts を付けない', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    await Effect.runPromise(padOn(slack).post({ ...target, threadRoot: undefined }, '途中'))
+    expect(slack.posts[0]?.thread_ts).toBeUndefined()
   })
 })
 

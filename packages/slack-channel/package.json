@@ -6,6 +6,7 @@
     "./access-request": "./src/access-request.ts",
     "./approval": "./src/approval.ts",
     "./deliver": "./src/deliver.ts",
+    "./draft": "./src/draft.ts",
     "./indicator": "./src/indicator.ts",
     "./registration-message": "./src/registration-message.ts",
     "./schedule-notice": "./src/schedule-notice.ts",

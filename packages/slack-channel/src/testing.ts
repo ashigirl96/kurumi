@@ -21,6 +21,7 @@ const Update = z.object({
   text: z.string(),
   blocks: z.array(z.looseObject({ type: z.string() })).optional(),
 })
+const Delete = z.object({ channel: z.string(), ts: z.string() })
 const ViewOpen = z.object({ trigger_id: z.string(), view: z.looseObject({ type: z.string() }) })
 const SessionStatus = z.object({
   channel_id: z.string(),
@@ -46,6 +47,10 @@ export type FakeSlack = {
   readonly acks: z.infer<typeof Ack>[]
   /** `chat.update` の呼び出し */
   readonly updates: (z.infer<typeof Update> & { readonly token: string })[]
+  /** `chat.delete` の呼び出し */
+  readonly deletes: (z.infer<typeof Delete> & { readonly token: string })[]
+  /** 入れた値で `chat.update` を断る（`message_not_found` など）。`undefined` なら受ける */
+  readonly updateError: { value: string | undefined }
   /** `views.open` の呼び出し（履歴には投稿されない） */
   readonly views: (z.infer<typeof ViewOpen> & { readonly token: string })[]
   readonly ephemerals: (z.infer<typeof Ephemeral> & { readonly token: string })[]
@@ -120,6 +125,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const posts: FakeSlack['posts'] = []
   const acks: FakeSlack['acks'] = []
   const updates: FakeSlack['updates'] = []
+  const deletes: FakeSlack['deletes'] = []
+  const updateError: FakeSlack['updateError'] = { value: undefined }
   const views: FakeSlack['views'] = []
   let actions = 0
   const ephemerals: FakeSlack['ephemerals'] = []
@@ -200,6 +207,12 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       }
       if (url.pathname === '/api/chat.update') {
         updates.push({ ...Update.parse(await request.json()), token })
+        return Response.json(
+          updateError.value === undefined ? { ok: true } : { ok: false, error: updateError.value },
+        )
+      }
+      if (url.pathname === '/api/chat.delete') {
+        deletes.push({ ...Delete.parse(await request.json()), token })
         return Response.json({ ok: true })
       }
       if (url.pathname === '/api/views.open') {
@@ -241,6 +254,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     posts,
     acks,
     updates,
+    deletes,
+    updateError,
     views,
     ephemerals,
     statuses,

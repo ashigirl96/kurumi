@@ -28,6 +28,7 @@ import {
   makeSlackDeliver,
   slackChannelName,
 } from '@kurumi/slack-channel/deliver'
+import { makeSlackDraftPad } from '@kurumi/slack-channel/draft'
 import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
 import { scheduleActions } from '@kurumi/slack-channel/registration-message'
 import { makeSlackScheduleNotices, stopAction } from '@kurumi/slack-channel/schedule-notice'
@@ -41,6 +42,8 @@ import type { HostSettings } from './startup.ts'
 
 // Agent の Memory を統合する夜の始まり（ホストのローカル時間）。
 const memoryNightHour = 3
+
+const noSlackApp = (agent: string) => Effect.fail(new Error(`agent ${agent} has no Slack app`))
 
 export type ServeOptions = {
   readonly home: string
@@ -119,6 +122,9 @@ export const serve = (options: ServeOptions) =>
       },
       log: (entry) => options.log(entry),
     })
+    const draftPads = new Map(
+      apps.map((app) => [app.agent, makeSlackDraftPad({ botToken: app.slack.botToken, apiBase })]),
+    )
     const runtimeLayer = Runtime.layer({
       agents: Object.fromEntries(
         settings.agents.map((agent) => [
@@ -144,6 +150,16 @@ export const serve = (options: ServeOptions) =>
           clear: (target) =>
             indicators.get(target.agent)?.clear(target) ??
             Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
+        },
+      },
+      drafts: {
+        [slackChannelName]: {
+          post: (target, text) =>
+            draftPads.get(target.agent)?.post(target, text) ?? noSlackApp(target.agent),
+          edit: (target, id, text) =>
+            draftPads.get(target.agent)?.edit(target, id, text) ?? noSlackApp(target.agent),
+          remove: (target, id) =>
+            draftPads.get(target.agent)?.remove(target, id) ?? noSlackApp(target.agent),
         },
       },
       credentialGateway: options.credentialGateway,

@@ -1,4 +1,4 @@
-import { type Deliver, Undeliverable } from '@kurumi/agent-runtime/runtime'
+import { type Deliver, type OutboundToDeliver, Undeliverable } from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
@@ -100,8 +100,42 @@ const undeliverableCodes = new Set([
   'cant_update_message',
   'edit_window_closed',
 ])
+// Draft Reply の発言が消えている・書き換えられないなら、新しく投稿して送る。
+const draftGone = new Set(['message_not_found', 'cant_update_message'])
 
 export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {
+  const call = (method: string, body: Record<string, unknown>) =>
+    Effect.flatMap(options.botToken, (token) =>
+      callSlack(options.apiBase ?? defaultApiBase, method, token, body),
+    )
+  const postPart = (message: OutboundToDeliver, text: string, index: number) =>
+    call('chat.postMessage', {
+      channel: message.room,
+      ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
+      text,
+      ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
+      unfurl_links: false,
+      unfurl_media: false,
+    }).pipe(
+      Effect.flatMap(({ ts }) =>
+        ts === undefined
+          ? Effect.fail(new Error('slack chat.postMessage: no ts'))
+          : Effect.succeed(ts),
+      ),
+    )
+  const sendPart = (message: OutboundToDeliver, text: string, index: number) => {
+    const draftId = message.draftMessageId
+    return index === 0 && draftId !== undefined
+      ? call('chat.update', { channel: message.room, ts: draftId, text }).pipe(
+          Effect.as(draftId),
+          Effect.catch((error) =>
+            error instanceof SlackApiError && draftGone.has(error.code)
+              ? postPart(message, text, index)
+              : Effect.fail(error),
+          ),
+        )
+      : postPart(message, text, index)
+  }
   // 送り直しで続きから出すために、投稿し終えた部分の ts を送信メッセージごとに覚える。
   const postedParts = new Map<number, string[]>()
   return (message) => {
@@ -147,21 +181,8 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
       (text, index) =>
         index < posted.length
           ? Effect.void
-          : Effect.flatMap(options.botToken, (token) =>
-              callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', token, {
-                channel: message.room,
-                ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
-                text,
-                ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
-                unfurl_links: false,
-                unfurl_media: false,
-              }),
-            ).pipe(
-              Effect.flatMap(({ ts }) =>
-                ts === undefined
-                  ? Effect.fail(new Error('slack chat.postMessage: no ts'))
-                  : Effect.sync(() => void posted.push(ts)),
-              ),
+          : sendPart(message, text, index).pipe(
+              Effect.flatMap((ts) => Effect.sync(() => void posted.push(ts))),
             ),
       { discard: true },
     ).pipe(
