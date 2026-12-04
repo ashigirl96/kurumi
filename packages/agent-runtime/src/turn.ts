@@ -7,11 +7,16 @@ import { eq } from 'drizzle-orm'
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
-import type { FetchAttachment } from './attachments.ts'
+import {
+  type FetchAttachment,
+  type OutboundAttachment,
+  maxAttachmentsPerMessage,
+} from './attachments.ts'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
+import { removeStaged, stageOutbound } from './outbound-files.ts'
 import { agentConfigDir, attachmentsRoot, sessionPaths } from './paths.ts'
 import {
   type GitIdentity,
@@ -682,6 +687,11 @@ const executeTurn = (
       Effect.promise(() => rm(attachmentsDir, { recursive: true, force: true })),
     )
     const staging: AttachmentStaging = { dir: attachmentsDir, fetchers: deps.attachments }
+    // 答えに付ける添付。答えの行ができるまでは、このターンが持ち主で、答えが出ないまま終わるなら消す。
+    const answerFiles: OutboundAttachment[] = []
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(() => removeStaged(deps.agent.dir, answerFiles.splice(0))),
+    )
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,
       attachmentsDir,
@@ -875,15 +885,22 @@ const executeTurn = (
           if (read !== null && consumed?.every((uuid) => read.has(uuid)))
             consumed.forEach((uuid) => skippedCommands.add(uuid))
           // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
-          else if (!silent && m.result !== undefined && m.result !== '') {
-            yield* insertOutbound({
-              sessionId: session.id,
-              turnId,
-              kind: 'final',
-              body: m.result,
-              idempotencyKey: `final:${turnId}:${next.cliTurns}`,
-            })
-            yield* deps.notifyOutbound
+          else if (!silent) {
+            // 溜めた添付は、答えの行が持ち主になる。本文が空でも、添付があれば答えを作る。
+            const files = answerFiles.splice(0)
+            const text = m.result ?? ''
+            if (text !== '' || files.length > 0) {
+              const stored = yield* insertOutbound({
+                sessionId: session.id,
+                turnId,
+                kind: 'final',
+                body: text,
+                idempotencyKey: `final:${turnId}:${next.cliTurns}`,
+                ...(files.length > 0 && { attachments: files }),
+              })
+              if (!stored) yield* Effect.promise(() => removeStaged(deps.agent.dir, files))
+              yield* deps.notifyOutbound
+            }
           }
         }
         if (next.phase === 'closing') {
@@ -952,6 +969,21 @@ const executeTurn = (
                         runCheck: deps.runCheck,
                         run,
                         markBranch,
+                        stage: (path) =>
+                          run(
+                            stageOutbound(deps.sandbox, sandboxTurn, deps.agent.dir, path).pipe(
+                              Effect.match({
+                                onFailure: (error) => ({ error: error.reason }),
+                                onSuccess: (file) => ({ file }),
+                              }),
+                            ),
+                          ),
+                        unstage: (files) => removeStaged(deps.agent.dir, files),
+                        attachToAnswer: (file) => {
+                          if (answerFiles.length >= maxAttachmentsPerMessage) return false
+                          answerFiles.push(file)
+                          return true
+                        },
                         markSkip: () =>
                           void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
                       }),

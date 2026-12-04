@@ -45,6 +45,9 @@ export type FetchAttachment = (
 /** 受信・送信とも 1 ファイルの上限。設定にしない */
 export const maxAttachmentBytes = 25 * 1024 * 1024
 
+/** 送信メッセージ 1 つに付けられるファイルの数 */
+export const maxAttachmentsPerMessage = 10
+
 /** コンテナの中のパスにそのまま使える名前にする。区切りと先頭の点を落とし、長さを切る */
 export const safeFileName = (name: string) => {
   const base = name.split(/[\\/]/).pop() ?? ''

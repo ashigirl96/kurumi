@@ -1,12 +1,20 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
 import { Effect } from 'effect'
 
-import { DockerCommandFailed, type Sandbox, type TurnSandbox } from '../sandbox.ts'
+import { TooLarge, writeCapped } from '../attachments.ts'
+import { CopyOutFailed, DockerCommandFailed, type Sandbox, type TurnSandbox } from '../sandbox.ts'
 import type { Script } from './fake-cli.ts'
 
 const fakeCliPath = join(import.meta.dir, 'fake-cli.ts')
@@ -112,6 +120,29 @@ export const fakeSandbox = (scriptFor: (n: number) => Script, wire?: FakeWire): 
         const mine = children.filter((c) => c.turn.name === turn.name).map((c) => c.child)
         for (const child of mine) child.kill('SIGKILL')
         await Promise.all(mine.map(exited))
+      }),
+    // コンテナの /work と /attachments だけを、Host の置き場に写して読む。
+    copyOut: (turn, containerPath, dest, maxBytes) =>
+      Effect.tryPromise({
+        try: async () => {
+          const roots = [
+            ['/work/', turn.workspaceDir],
+            ['/attachments/', turn.attachmentsDir],
+          ] as const
+          const mount = roots.find(([prefix]) => containerPath.startsWith(prefix))
+          const host = mount && join(mount[1], containerPath.slice(mount[0].length))
+          if (host === undefined || !existsSync(host))
+            throw new Error(`cat: ${containerPath}: No such file or directory`)
+          if (statSync(host).isDirectory()) throw new Error(`cat: ${containerPath}: Is a directory`)
+          await writeCapped(createReadStream(host), dest, maxBytes)
+        },
+        catch: (cause) =>
+          new CopyOutFailed({
+            reason:
+              cause instanceof TooLarge
+                ? `${maxBytes / 1024 / 1024} MiB の上限を超えています`
+                : String(cause instanceof Error ? cause.message : cause),
+          }),
       }),
     sweep: Effect.sync(() => {
       sweeps++

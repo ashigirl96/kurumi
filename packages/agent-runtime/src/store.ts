@@ -1,3 +1,5 @@
+import { dirname } from 'node:path'
+
 import {
   type SQL,
   and,
@@ -980,7 +982,7 @@ export const listKeptInboundBefore = (conversationId: ConversationId, beforeId: 
 
 export type NewOutbound = Pick<
   typeof outboundMessages.$inferInsert,
-  'sessionId' | 'turnId' | 'kind' | 'body' | 'idempotencyKey'
+  'sessionId' | 'turnId' | 'kind' | 'body' | 'idempotencyKey' | 'attachments'
 >
 
 export const insertOutbound = (message: NewOutbound) =>
@@ -1187,6 +1189,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
         kind: outboundMessages.kind,
         body: outboundMessages.body,
         scheduleId: outboundMessages.scheduleId,
+        attachments: outboundMessages.attachments,
       })
       .from(outboundMessages)
       .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
@@ -1281,6 +1284,21 @@ export const markDelivered = (
       }),
     )
   })
+
+/** 届けるのを待つ（pending か sending の）行が参照する、Host の送信の置き場のフォルダ */
+export const listLiveStagedFolders = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  const rows = yield* db
+    .select({ attachments: outboundMessages.attachments })
+    .from(outboundMessages)
+    .where(
+      and(
+        inArray(outboundMessages.state, ['pending', 'sending']),
+        isNotNull(outboundMessages.attachments),
+      ),
+    )
+  return new Set(rows.flatMap((r) => (r.attachments ?? []).map((a) => dirname(a.staged))))
+})
 
 export const releaseOutbound = (id: number) => moveOutbound(id, 'sending', 'pending')
 

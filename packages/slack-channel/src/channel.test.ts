@@ -533,6 +533,7 @@ const post = async (kind: 'final' | 'progress' | 'notice', body: string) => {
       agent: 'personal',
       sessionId: 's',
       turnId: null,
+      attachments: [],
       kind,
       body,
     }),
@@ -582,6 +583,7 @@ describe('makeSlackDeliver', () => {
       agent: 'personal',
       sessionId: 's',
       turnId: null,
+      attachments: [],
       kind: 'final' as const,
     }
     await Effect.runPromise(deliver({ ...outbound, id: 1, threadRoot: '1700.1', body: longBody }))
@@ -610,6 +612,7 @@ describe('makeSlackDeliver', () => {
         agent: 'personal',
         sessionId: 's',
         turnId: null,
+        attachments: [],
         kind: 'final' as const,
         body: longBody,
       }
@@ -632,6 +635,7 @@ describe('makeSlackDeliver', () => {
         agent: 'personal',
         sessionId: 's',
         turnId: null,
+        attachments: [],
         kind: 'final',
         body: longBody,
       }),
@@ -659,6 +663,7 @@ describe('makeSlackDeliver', () => {
           agent: 'personal',
           sessionId: 's',
           turnId: null,
+          attachments: [],
           kind: 'final',
           body: 'x',
         }).pipe(Effect.flip),

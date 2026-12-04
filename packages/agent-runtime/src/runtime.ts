@@ -16,6 +16,7 @@ import {
 } from './indicator.ts'
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
+import { sweepOutbox } from './outbound-files.ts'
 import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
 import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
@@ -47,6 +48,7 @@ import {
   interruptDisallowedInbound,
   isAllowed,
   listAccess,
+  listLiveStagedFolders,
   listSessionsAwaitingHandoff,
   listSessionsWithUnassignedInbound,
   listUnassignedInbound,
@@ -267,7 +269,12 @@ const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const scope = yield* Effect.scope
-    const outbox = yield* makeOutbox(config.channels, deliveryRetryDelay, config.deliveryTimeout)
+    const outbox = yield* makeOutbox(
+      config.channels,
+      deliveryRetryDelay,
+      config.deliveryTimeout,
+      (agent) => config.agents[agent]?.dir,
+    )
 
     const totalTurnSlots = config.maxConcurrentTurns ?? defaultTurnSlots
     const turnSlots = yield* Semaphore.make(totalTurnSlots)
@@ -684,6 +691,13 @@ const makeRuntime = (config: RuntimeConfig) =>
       maintenance.discardSession,
       config.indicators,
     ).pipe(Effect.provideService(AgentRuntimeDb, db), Effect.orDie)
+    // 届けるのを待つ行が参照しない送信の置き場は、前の Host が残したもの。
+    const stagedInUse = yield* listLiveStagedFolders.pipe(
+      Effect.provideService(AgentRuntimeDb, db),
+      Effect.orDie,
+    )
+    for (const agent of Object.values(config.agents))
+      yield* Effect.promise(() => sweepOutbox(agent.dir, stagedInUse))
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
     yield* checkAccess.pipe(
       Effect.delay(config.requestInterval ?? requestCheckInterval),

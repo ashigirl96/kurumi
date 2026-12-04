@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { AttachmentUnavailable } from '@kurumi/agent-runtime/attachments'
+import type { OutboundToDeliver } from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 
 import { isSlackFileUrl, makeSlackFetchAttachment } from './attachment.ts'
+import { makeSlackDeliver } from './deliver.ts'
 import { type FakeSlack, fakeSlack } from './testing.ts'
 
 const cleanups: (() => void)[] = []
@@ -95,5 +97,82 @@ describe('Slack の添付ファイルの取り込み', () => {
       _tag: 'AttachmentUnavailable',
       reason: expect.stringContaining('見つかりません'),
     })
+  })
+})
+
+const files = (dir: string, names: string[]) =>
+  names.map((name) => {
+    const path = join(dir, name)
+    writeFileSync(path, `中身 ${name}`)
+    return { name, type: 'text/plain', path }
+  })
+
+const message = (
+  attachments: ReturnType<typeof files>,
+  overrides: Partial<OutboundToDeliver> = {},
+): OutboundToDeliver => ({
+  id: 1,
+  channel: 'slack',
+  room: 'C1',
+  agent: 'personal',
+  sessionId: 's',
+  turnId: null,
+  kind: 'final',
+  body: '',
+  attachments,
+  ...overrides,
+})
+
+describe('Slack へのファイルのアップロード', () => {
+  test('本文を投稿してから、3 段のアップロードで、会話（スレッドなら根）へ出す。ファイルだけの答えは本文を投稿しない', async () => {
+    const { slack, dir } = setup()
+    const deliver = makeSlackDeliver({
+      botToken: Effect.succeed('xoxb-test'),
+      apiBase: slack.apiBase,
+    })
+    await Effect.runPromise(
+      deliver(message(files(dir, ['a.txt']), { body: 'できました', threadRoot: '1.1' })),
+    )
+    await Effect.runPromise(deliver(message(files(dir, ['b.txt']), { id: 2 })))
+    expect(slack.posts.map((p) => p.text)).toEqual(['できました'])
+    expect(
+      slack.uploads.map((u) => [
+        u.name,
+        u.title,
+        new TextDecoder().decode(u.content),
+        u.channel,
+        u.threadTs,
+        u.token,
+      ]),
+    ).toEqual([
+      ['a.txt', 'a.txt', '中身 a.txt', 'C1', '1.1', 'xoxb-test'],
+      ['b.txt', 'b.txt', '中身 b.txt', 'C1', undefined, 'xoxb-test'],
+    ])
+  })
+
+  test('確定が 1 度失敗しても、送り直しは上げ終えたファイルを重ねずに続きから上げる', async () => {
+    const { slack, dir } = setup()
+    slack.failUploadAttempts.add(2)
+    const deliver = makeSlackDeliver({
+      botToken: Effect.succeed('xoxb-test'),
+      apiBase: slack.apiBase,
+    })
+    const attachments = files(dir, ['one.txt', 'two.txt'])
+    const first = await Effect.runPromise(Effect.exit(deliver(message(attachments))))
+    expect(first._tag).toBe('Failure')
+    await Effect.runPromise(deliver(message(attachments)))
+    expect(slack.uploads.map((u) => u.name)).toEqual(['one.txt', 'two.txt'])
+  })
+
+  test('bot が外された会話へのアップロードは Undeliverable で失敗する', async () => {
+    const { slack, dir } = setup()
+    slack.notInChannel.add('C1')
+    const deliver = makeSlackDeliver({
+      botToken: Effect.succeed('xoxb-test'),
+      apiBase: slack.apiBase,
+    })
+    const exit = await Effect.runPromise(Effect.exit(deliver(message(files(dir, ['a.txt'])))))
+    expect(exit._tag).toBe('Failure')
+    expect(JSON.stringify(exit)).toContain('Undeliverable')
   })
 })
