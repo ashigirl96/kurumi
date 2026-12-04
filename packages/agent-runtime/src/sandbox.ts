@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
-import { Data, Effect, Semaphore } from 'effect'
+import { Data, Effect, Schedule, Semaphore } from 'effect'
 
 const execFileAsync = promisify(execFile)
 
@@ -201,6 +201,15 @@ export const dockerOutput = (...args: string[]) =>
 const missing = (error: DockerCommandFailed) =>
   /No such (container|network)|network \S+ not found/i.test(String(error.cause))
 
+const removalInProgress = (error: DockerCommandFailed) =>
+  /removal of container \S+ is already in progress/i.test(String(error.cause))
+
+// --rm の削除の最中は、コンテナがまだネットワークに繋がっている。消し終えたコンテナへの rm -f は成功で返るので、それまで送り直す。
+export const removeContainers = (...names: string[]) =>
+  dockerOutput('rm', '-f', ...names).pipe(
+    Effect.retry({ while: removalInProgress, schedule: Schedule.spaced('200 millis'), times: 50 }),
+  )
+
 const removeNetwork = (name: string, relay: string) =>
   dockerOutput('network', 'disconnect', '--force', name, relay).pipe(
     Effect.ignore,
@@ -241,13 +250,13 @@ export const dockerSandbox = (config: DockerConfig): Sandbox => {
         signal: options.signal,
       }),
     dispose: (turn) =>
-      dockerOutput('rm', '-f', turn.name).pipe(
+      removeContainers(turn.name).pipe(
         Effect.andThen(removeNetwork(turnNetwork(turn), config.relay.name)),
       ),
     sweep: Effect.gen(function* () {
       const label = `label=${config.label}`
       const ids = (yield* dockerOutput('ps', '-aq', '--filter', label)).split('\n').filter(Boolean)
-      if (ids.length > 0) yield* dockerOutput('rm', '-f', ...ids)
+      if (ids.length > 0) yield* removeContainers(...ids)
       const networks = (yield* dockerOutput('network', 'ls', '-q', '--filter', label))
         .split('\n')
         .filter(Boolean)

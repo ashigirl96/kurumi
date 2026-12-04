@@ -1,8 +1,7 @@
 import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'effect'
 
 import { type RegistrationMessage, scheduleCardOf } from './schedule-store.ts'
-import { continueOccurrence } from './schedule-sweep.ts'
-import type { ConversationId, TurnId } from './schema.ts'
+import type { TurnId } from './schema.ts'
 import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
 
 export type OutboundToDeliver = {
@@ -33,10 +32,6 @@ export const makeOutbox = (
   channels: Readonly<Record<string, Deliver>>,
   retryDelay: Duration.Input,
   deliverTimeout: Duration.Input = '60 seconds',
-  woke: (target: {
-    readonly id: string
-    readonly conversationId: ConversationId
-  }) => Effect.Effect<void> = () => Effect.void,
 ) =>
   Effect.gen(function* () {
     const wake = yield* Queue.sliding<void>(1)
@@ -70,9 +65,7 @@ export const makeOutbox = (
       // 配達し直しも取りこぼしもしないよう、記録だけをやり直す。
       const gaveUp = undeliverable(exit)
       const record = Exit.isSuccess(exit)
-        ? markDelivered(next, exit.value, (tx, ts) => continueOccurrence(tx, next.id, ts)).pipe(
-            Effect.flatMap((target) => (target ? woke(target) : Effect.void)),
-          )
+        ? markDelivered(next, exit.value)
         : gaveUp
           ? markUndeliverable(next.id)
           : releaseOutbound(next.id)

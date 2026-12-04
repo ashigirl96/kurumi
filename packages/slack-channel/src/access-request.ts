@@ -19,20 +19,30 @@ const answerOf: Record<string, AccessAnswer> = {
   [accessActions.user]: 'user',
 }
 
-// Slack の 1 つの文は 3000 字まで
 const preview = 2_900
 
 const plainText = (text: string) => ({ type: 'plain_text', text, emoji: false })
 
-const untrustedText = (body: string) => {
+const unescaped = (text: string) =>
+  text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+
+// 本文は Slack の書式で届く。rich_text の文字の部品は書式を作らないので、人へのメンションだけを部品にして名前で見せる
+const bodyBlock = (body: string) => {
   const shown = plain(body, preview + 1)
-  return plainText(shown.length > preview ? `${shown.slice(0, preview)}…` : shown)
+  const clipped = shown.length > preview ? `${shown.slice(0, preview)}…` : shown
+  const elements = clipped
+    .split(/<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/)
+    .map((part, i) =>
+      i % 2 === 1 ? { type: 'user', user_id: part } : { type: 'text', text: unescaped(part) },
+    )
+    .filter((e) => e.type === 'user' || e.text !== '')
+  return { type: 'rich_text', elements: [{ type: 'rich_text_section', elements }] }
 }
 
 const whereOf = (row: AccessRequestRow) =>
   `<#${row.room}>${row.mention.threadRoot ? ' のスレッド' : ''}`
 
-const requestBlocks = (row: AccessRequestRow) => [
+const summaryBlocks = (row: AccessRequestRow) => [
   {
     type: 'section',
     text: {
@@ -47,7 +57,11 @@ const requestBlocks = (row: AccessRequestRow) => [
       text: `*会話* ${whereOf(row)}　*投稿した人* <@${row.mention.sender}>${row.mention.fromUser ? '（あなた）' : ''}`,
     },
   },
-  { type: 'section', text: untrustedText(row.mention.body) },
+  bodyBlock(row.mention.body),
+]
+
+const requestBlocks = (row: AccessRequestRow) => [
+  ...summaryBlocks(row),
   {
     type: 'actions',
     elements: [
@@ -84,16 +98,45 @@ const requestBlocks = (row: AccessRequestRow) => [
   },
 ]
 
-const resultText = (row: AccessRequestRow) => {
+const decidedText = (row: AccessRequestRow) => {
   const by = `<@${row.answeredBy}>`
+  if (row.answer === 'denied') return `${by} が断りました`
+  return `${by} が「${row.answer === 'everyone' ? '全員' : '利用者のみ'}」で許しました`
+}
+
+const resultText = (row: AccessRequestRow) => {
   const where = whereOf(row)
   if (row.answer === 'denied')
-    return `:no_entry: ${by} が断りました。${where} では Agent \`${inline(row.agent)}\` を使えません。`
-  const level = row.answer === 'everyone' ? '全員' : '利用者のみ'
+    return `:no_entry: ${decidedText(row)}。${where} では Agent \`${inline(row.agent)}\` を使えません。`
   return row.answer === 'user' && !row.mention.fromUser
-    ? `:white_check_mark: ${by} が「${level}」で許しました。投稿した人 <@${row.mention.sender}> は利用許可の外なので、${where} では返事をしません。`
-    : `:white_check_mark: ${by} が「${level}」で許しました。${where} のメッセージに返事します。`
+    ? `:white_check_mark: ${decidedText(row)}。投稿した人 <@${row.mention.sender}> は利用許可の外なので、${where} では返事をしません。`
+    : `:white_check_mark: ${decidedText(row)}。${where} のメッセージに返事します。`
 }
+
+type Answered = AccessRequestRow & { readonly answer: AccessAnswer }
+
+// 答えはもう決まっているので、押し直せるのはその答えだけにする
+const retryBlocks = (row: Answered) => [
+  ...summaryBlocks(row),
+  {
+    type: 'section',
+    text: {
+      type: 'mrkdwn',
+      text: `:warning: ${decidedText(row)}が、その後の処理に失敗しました。もう一度押すと、この答えで続けます。`,
+    },
+  },
+  {
+    type: 'actions',
+    elements: [
+      {
+        type: 'button',
+        action_id: accessActions[row.answer === 'denied' ? 'deny' : row.answer],
+        text: plainText('もう一度'),
+        value: String(row.id),
+      },
+    ],
+  },
+]
 
 type AccessRequestStore = {
   readonly unannounced: (agent: string) => Effect.Effect<readonly AccessRequestRow[], unknown>
@@ -150,7 +193,7 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
   const settle = (
     token: Token,
     i: Interaction,
-    row: AccessRequestRow,
+    row: Answered,
     redeliver: Redeliver,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
@@ -169,16 +212,8 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
             call(token, 'chat.update', {
               channel: i.channel,
               ts: i.messageTs,
-              text: '失敗しました。もう一度押してください。',
-              blocks: [
-                ...requestBlocks(row),
-                {
-                  type: 'context',
-                  elements: [
-                    { type: 'mrkdwn', text: ':warning: 失敗しました。もう一度押してください。' },
-                  ],
-                },
-              ],
+              text: `${decidedText(row)}が、その後の処理に失敗しました。`,
+              blocks: retryBlocks(row),
             }),
           ),
           Effect.catch(() => Effect.void),
@@ -205,7 +240,7 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
         }
         const row = yield* options.store.answer(agent, id, answer, i.user)
         if (!row?.answer) return
-        yield* settle(token, i, row, redeliver)
+        yield* settle(token, i, { ...row, answer: row.answer }, redeliver)
       }).pipe(Effect.catch((error) => note('access-request-failed', agent, error))),
     )
 

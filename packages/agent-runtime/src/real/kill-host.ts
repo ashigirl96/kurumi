@@ -6,13 +6,13 @@ import { Runtime } from '../runtime.ts'
 import { dockerSandbox } from '../sandbox.ts'
 import { testDbLayer } from '../testing/db.ts'
 import { realAgent, realGit, startRealStack } from './stack.ts'
-import { killRelayName, realLabel } from './support.ts'
+import { killLabel, killRelayName } from './support.ts'
 
 const dataDir = process.argv[2]
 if (dataDir === undefined) throw new Error('usage: bun kill-host.ts <dataDir>')
 
 const stack = await startRealStack({
-  agentLabel: realLabel,
+  agentLabel: killLabel,
   relayName: killRelayName,
   pkiDir: join(dataDir, 'pki'),
 })

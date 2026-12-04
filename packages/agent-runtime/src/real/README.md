@@ -18,14 +18,14 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
   KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/real.test.ts
 ```
 
-全部で 6 分半ほどかかり、その半分はホストを強制終了する試験の待ちである（#219）。テストは自分でゲートウェイと中継を起こして片付けるので、手で起こす必要はない。
+全部で 3 分半ほどかかる。テストは自分でゲートウェイと中継を起こして片付けるので、手で起こす必要はない。
 
 - 本物の資格情報は、テストのプロセスだけが環境変数から読む。`startRealStack`（`stack.ts`）が Credential Gateway に渡した後で環境から消す。コンテナには、ターンごとの偽の token（プロキシの利用者情報）と、決まったダミーの値だけが渡る。表示も記録もしない。
 - 経路は本番と同じ形である。ゲートウェイはテストのプロセスの中で動き、`127.0.0.1` の空いている port で待つ。中継のコンテナ（`kurumi-real-relay`）が各ターンの `--internal` ネットワークに繋がり、`host.docker.internal` のゲートウェイに流す。CA は一時ディレクトリに作る。
 - ゲートウェイが判断した要求は、結果が決まるたびに標準エラー出力へ `[gateway] {...}` と出る（本番の `gateway_requests` の行と同じ項目）。同じものを `stack.ports.seen` からも読める。Turn に結び付かない出来事（407・400・取り消し）も同じ形で出る。
 - GitHub への書き込みは、検証用の非公開リポジトリ `ashigirl96/kurumi-sandbox` だけに限る。使い捨ての branch は `kurumi-check/<uuid>` で、テストの最後に PR を閉じて branch を消す。
 - エージェントのコンテナのラベルは `kurumi.agent=real-checks`。ホストのラベル（置き場所ごとの `kurumi.agent=<印>`）と分けてあるので、`Runtime` の起動時の掃除が、手元の別のコンテナを巻き込まない。各テストの後と全部の後に、このラベルのコンテナと中継、ネットワーク、一時ディレクトリを消す。
-- 途中で落とした後に残ったものは `docker rm -f $(docker ps -aq --filter label=kurumi.agent=real-checks) kurumi-real-relay kurumi-real-kill-relay; docker network rm $(docker network ls -q --filter label=kurumi.agent=real-checks)` で消せる。残った PR と branch は、検証用リポジトリで `kurumi-check/` の branch を探して消す。
+- 途中で落とした後に残ったものは `docker rm -f $(docker ps -aq --filter label=kurumi.agent=real-checks) $(docker ps -aq --filter label=kurumi.agent=real-checks-kill) kurumi-real-relay kurumi-real-kill-relay; docker network rm $(docker network ls -q --filter label=kurumi.agent=real-checks) $(docker network ls -q --filter label=kurumi.agent=real-checks-kill)` で消せる。残った PR と branch は、検証用リポジトリで `kurumi-check/` の branch を探して消す。
 - ホストを強制終了するテストの後、`write /dev/stdout: broken pipe` という docker の行が出ることがある。ホストと一緒に死んだ docker の client が、読み手のいない pipe に書いた跡で、失敗ではない。
 
 ## 手元で使ってみる
@@ -50,7 +50,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | テスト | 確かめること | 偽の CLI との対応・型定義に載っていない依存 |
 |---|---|---|
 | 遅れて押し込んだ `next` | ツール結果の後に押し込んだ受信が、別の `result` で答えられる。1 つのターン、2 つの `final`、受信は両方 `answered` | `priority: 'next'` と `command_lifecycle` の順序 |
-| ホストを関所の中で強制終了する | 別のプロセスでゲートウェイ、中継、`Runtime` を起こし、関所（`policy`）の中で SIGKILL する（`kill-host.ts`）。ツールが動かない。コンテナも止まる（ユーザーストーリー 32）。残ったターンのネットワークは、次の起動の掃除（`sweep`）で消える | `onFailure: 'block'` のフック |
+| ホストを関所の中で強制終了する | 別のプロセスでゲートウェイ、中継、`Runtime` を起こし、関所（`policy`）の中で SIGKILL する（`kill-host.ts`）。ツールが動かない。コンテナも止まる（ユーザーストーリー 32）。残ったターンのネットワークは、次の起動の掃除（`sweep`）で消える。コンテナが止まるまでの約 3 分を、ほかの試験と同時に待つ（ラベルは `kurumi.agent=real-checks-kill`） | `onFailure: 'block'` のフック |
 | `result` の直後にコンテナを捨てても `resume` できる | ターンの後にコンテナが残らず、次のターンが前の内容を覚えている。`claude_session_id` が変わらない | `resume` と会話記録の照合 |
 | `cancelQueued` | 停止で、待っていた押し込みが `cancelled` になり、実行されない（`started` は 1 つ、`result` は 1 つ） | `interrupt({ cancelQueued: true })`（型定義に無い） |
 | `_meta` | 送るツールの `progress` の冪等キーが、CLI の `tool_use` の id と `tool_calls` の行に一致する | `extra._meta["claudecode/toolUseId"]`（型定義に無い） |
