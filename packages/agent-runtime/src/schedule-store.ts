@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, isNull, ne, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
 import {
-  type Rule,
+  type ScheduleRule,
   defaultLateLimitMs,
   describeRule,
   next,
@@ -185,7 +185,7 @@ export type NewSchedule = {
   readonly conversationId: ConversationId
   readonly registeredIn?: ConversationId
   readonly request: string
-  readonly rule: Rule
+  readonly rule: ScheduleRule
   readonly delivery?: ScheduleRow['delivery']
   readonly lateLimitMs?: number
   readonly registrant: Actor | TurnActor
@@ -394,7 +394,7 @@ export type SchedulePatch = {
   readonly delivery?: ScheduleRow['delivery']
   readonly request?: string
   readonly lateLimitMs?: number
-  readonly rule?: Rule
+  readonly rule?: ScheduleRule
 }
 
 /** 次の回から効く。値が変わったときだけ true。二度押しや終わった予定は何も変えない。規則を変えると、次の時刻と次の 3 回を now より後から求め直し、遅れの上限を渡されなければ新しい規則の既定にする */

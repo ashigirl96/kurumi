@@ -5,7 +5,7 @@ import { Effect } from 'effect'
 import { Statement } from 'effect/sql'
 
 import { Runtime } from './runtime.ts'
-import { type Rule, validate } from './schedule-rule.ts'
+import { type ScheduleRule, validate } from './schedule-rule.ts'
 import {
   ScheduleRefused,
   listOccurrences,
@@ -47,7 +47,7 @@ const clockOf = (start: number) => {
   return { clock, schedule: { now: () => clock.ms, interval: '20 millis' } as const }
 }
 
-const cronRule = (expression: string, now: number): Rule => {
+const cronRule = (expression: string, now: number): ScheduleRule => {
   const result = validate({ kind: 'cron', expression }, now, 'Asia/Tokyo')
   if (!result.ok) throw new Error(result.reason)
   return result.rule
@@ -62,7 +62,7 @@ const register = (
 ) => registerRule(cronRule(expression, now), now, request, room, delivery)
 
 const registerRule = (
-  rule: Rule,
+  rule: ScheduleRule,
   now: number,
   request = '今日の予定をまとめて',
   room = 'c1',
@@ -377,7 +377,7 @@ describe('落ちても同じ回は 1 度だけ流れ、欠けない', () => {
   })
 })
 
-const everyRule = (input: object, now: number): Rule => {
+const everyRule = (input: object, now: number): ScheduleRule => {
   const result = validate({ kind: 'every', ...input }, now, 'Asia/Tokyo')
   if (!result.ok) throw new Error(result.reason)
   return result.rule

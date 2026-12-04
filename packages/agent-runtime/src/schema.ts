@@ -11,7 +11,7 @@ import {
 } from 'drizzle-orm/sqlite-core'
 import { Brand } from 'effect'
 
-import type { Rule } from './schedule-rule.ts'
+import type { ScheduleRule } from './schedule-rule.ts'
 
 export type TurnId = number & Brand.Brand<'TurnId'>
 export const TurnId = Brand.nominal<TurnId>()
@@ -180,7 +180,7 @@ export const schedules = sqliteTable(
       .references(() => conversations.id),
     delivery: text({ enum: scheduleDeliveries }).notNull().default('here'),
     request: text().notNull(),
-    rule: text({ mode: 'json' }).$type<Rule>().notNull(),
+    rule: text({ mode: 'json' }).$type<ScheduleRule>().notNull(),
     registrant: text().notNull(),
     registrantName: text('registrant_name'),
     registrantIsUser: integer('registrant_is_user', { mode: 'boolean' }).notNull(),

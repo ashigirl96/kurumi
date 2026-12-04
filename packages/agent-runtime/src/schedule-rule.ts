@@ -1,6 +1,6 @@
 import { Cron } from 'croner'
 
-export type Rule =
+export type ScheduleRule =
   | { readonly kind: 'once'; readonly at: string }
   | { readonly kind: 'cron'; readonly expression: string; readonly timeZone: string }
   | {
@@ -13,7 +13,7 @@ export type Rule =
     }
 
 export type Validation =
-  | { readonly ok: true; readonly rule: Rule }
+  | { readonly ok: true; readonly rule: ScheduleRule }
   | { readonly ok: false; readonly reason: string }
 
 export const hostTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -21,7 +21,8 @@ export const hostTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZo
 const hour = 3_600_000
 const minute = 60_000
 
-export const zoneOf = (rule: Rule) => (rule.kind === 'once' ? hostTimeZone() : rule.timeZone)
+export const zoneOf = (rule: ScheduleRule) =>
+  rule.kind === 'once' ? hostTimeZone() : rule.timeZone
 
 /** 時差付きの ISO の日時。エージェントが「今日」を取り違えないように、予定の時刻帯の壁時計で渡す */
 export const formatInZone = (ms: number, timeZone: string) => {
@@ -63,14 +64,14 @@ export const readableTime = (ms: number, timeZone: string) => {
   return `${parts.year}-${parts.month}-${parts.day} (${parts.weekday}) ${parts.hour}:${parts.minute} ${timeZone}`
 }
 
-export const defaultLateLimitMs = (rule: Rule) => (rule.kind === 'once' ? 24 * hour : hour)
+export const defaultLateLimitMs = (rule: ScheduleRule) => (rule.kind === 'once' ? 24 * hour : hour)
 
 const refuse = (reason: string): Validation => ({ ok: false, reason })
 
-const cronOf = (rule: Extract<Rule, { kind: 'cron' }>) =>
+const cronOf = (rule: Extract<ScheduleRule, { kind: 'cron' }>) =>
   new Cron(rule.expression, { timezone: rule.timeZone })
 
-type Every = Extract<Rule, { kind: 'every' }>
+type Every = Extract<ScheduleRule, { kind: 'every' }>
 
 const day = 24 * hour
 
@@ -122,7 +123,7 @@ const nextEvery = (rule: Every, after: number): number | undefined => {
   return undefined
 }
 
-export const next = (rule: Rule, after: number): number | undefined => {
+export const next = (rule: ScheduleRule, after: number): number | undefined => {
   if (rule.kind === 'once') {
     const at = Date.parse(rule.at)
     return at > after ? at : undefined
@@ -131,7 +132,7 @@ export const next = (rule: Rule, after: number): number | undefined => {
   return nextEvery(rule, after)
 }
 
-export const preview = (rule: Rule, after: number): number[] => {
+export const preview = (rule: ScheduleRule, after: number): number[] => {
   const times: number[] = []
   let at = after
   for (let i = 0; i < (rule.kind === 'once' ? 1 : 3); i++) {
@@ -143,7 +144,7 @@ export const preview = (rule: Rule, after: number): number[] => {
   return times
 }
 
-export const describeRule = (rule: Rule): string => {
+export const describeRule = (rule: ScheduleRule): string => {
   if (rule.kind === 'once') return `${readableTime(Date.parse(rule.at), zoneOf(rule))} に 1 回`
   if (rule.kind === 'cron') return `cron ${rule.expression}（${rule.timeZone}）`
   const names = ['日', '月', '火', '水', '木', '金', '土']
@@ -171,7 +172,7 @@ const validateCron = (expression: string, timeZone: string, now: number): Valida
   if (dayField.includes('/')) return refuse('日の欄に /n は使えない')
   if (!stepsDivide(minuteField, 60)) return refuse('分の /n は 60 の約数にする')
   if (!stepsDivide(hourField, 24)) return refuse('時の /n は 24 の約数にする')
-  const rule: Rule = { kind: 'cron', expression: expression.trim(), timeZone }
+  const rule: ScheduleRule = { kind: 'cron', expression: expression.trim(), timeZone }
   try {
     const times = preview(rule, now)
     if (times.length === 0) return refuse('この式は二度と起きない')

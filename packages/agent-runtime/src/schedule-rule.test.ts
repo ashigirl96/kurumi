@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { type Rule, describeRule, next, preview, validate } from './schedule-rule.ts'
+import { type ScheduleRule, describeRule, next, preview, validate } from './schedule-rule.ts'
 
 const tokyo = 'Asia/Tokyo'
 const now = Date.parse('2026-12-04T00:00:00Z')
@@ -81,7 +81,7 @@ const everyRule = (input: object, zone = tokyo) => {
   return result.rule
 }
 
-const series = (rule: Rule, after: string, count: number) => {
+const series = (rule: ScheduleRule, after: string, count: number) => {
   const found: string[] = []
   let at = Date.parse(after)
   for (let i = 0; i < count; i++) {

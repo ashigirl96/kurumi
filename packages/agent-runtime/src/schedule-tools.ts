@@ -3,7 +3,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import {
-  type Rule,
+  type ScheduleRule,
   describeRule,
   hostTimeZone,
   readableTime,
@@ -51,7 +51,7 @@ const reply = (message: string, isError = false) => ({
   content: [{ type: 'text' as const, text: message }],
 })
 
-const timesOf = (rule: Rule, times: readonly number[]) =>
+const timesOf = (rule: ScheduleRule, times: readonly number[]) =>
   times.map((t) => readableTime(t, zoneOf(rule))).join(', ')
 
 type ScheduleTurn = {
