@@ -10,13 +10,26 @@ note() { removed="$removed
 
 home_id=$(sed -E 's/.*"id":"([^"]+)".*/\1/' "$run/home/home.json" 2>/dev/null || true)
 
-if [ -f "$run/host.pid" ] && kill -0 "$(cat "$run/host.pid")" 2>/dev/null; then
-  pid=$(cat "$run/host.pid")
-  kill -TERM "$pid"
+alive() { for p in "$@"; do kill -0 "$p" 2>/dev/null && echo "$p"; done; }
+# PATH に /usr/sbin が無くても、lsof が見つからないことを「鍵を持つ Host がいない」と取り違えない。
+hosts() { [ -d "$run/home" ] && find "$run/home" -name host.lock -exec /usr/sbin/lsof -t {} + 2>/dev/null | sort -u; }
+wait_gone() {
   i=0
-  while kill -0 "$pid" 2>/dev/null && [ $i -lt 120 ]; do sleep 0.25; i=$((i + 1)); done
-  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid"
-  note "host pid $pid"
+  while [ -n "$(alive "$@")" ] && [ $i -lt 120 ]; do sleep 0.25; i=$((i + 1)); done
+}
+
+pids=$(hosts)
+if [ -n "$pids" ]; then
+  kill -TERM $pids 2>/dev/null
+  wait_gone $pids
+  left=$(alive $pids)
+  [ -n "$left" ] && kill -KILL $left 2>/dev/null && wait_gone $left
+  note "host pid $(echo $pids)"
+fi
+left=$(hosts)
+if [ -n "$left" ]; then
+  echo "refusing: host pid $(echo $left) still holds $run/home, kept it" >&2
+  exit 1
 fi
 
 db="$run/home/kurumi.db"
