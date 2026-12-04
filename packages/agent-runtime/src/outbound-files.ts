@@ -9,10 +9,6 @@ import { CopyOutFailed, type Sandbox, type TurnSandbox } from './sandbox.ts'
 /** 送るファイルの Host の置き場。`<uuid>/<名前>` を送信メッセージの行が参照し、届くか諦めるまで持つ */
 export const outboxRoot = (agentDir: string) => join(agentDir, 'outbox')
 
-/**
- * エージェントが名指したコンテナの中のパスの中身を、Host の置き場へ写す。
- * 失敗したら置き場を残さない。
- */
 export const stageOutbound = (
   sandbox: Sandbox,
   turn: TurnSandbox,
@@ -51,7 +47,7 @@ export const stageOutbound = (
     }
   })
 
-/** 置き場のフォルダごと消す。`staged` は Host が作った `<uuid>/<名前>` の形だけを扱う */
+/** `staged` は Host が作った `<uuid>/<名前>` の形だけを扱う */
 export const removeStaged = (agentDir: string, files: readonly OutboundAttachment[]) =>
   Promise.all(
     files.map(async (file) => {
@@ -61,7 +57,6 @@ export const removeStaged = (agentDir: string, files: readonly OutboundAttachmen
     }),
   )
 
-/** 届けるのを待つ行が参照しない置き場を消す。起動時に、前の Host が残した分を片付ける */
 export const sweepOutbox = async (agentDir: string, live: ReadonlySet<string>) => {
   const root = outboxRoot(agentDir)
   const folders = await readdir(root).catch(() => [])

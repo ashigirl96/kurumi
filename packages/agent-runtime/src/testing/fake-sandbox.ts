@@ -121,7 +121,6 @@ export const fakeSandbox = (scriptFor: (n: number) => Script, wire?: FakeWire): 
         for (const child of mine) child.kill('SIGKILL')
         await Promise.all(mine.map(exited))
       }),
-    // コンテナの /work と /attachments だけを、Host の置き場に写して読む。
     copyOut: (turn, containerPath, dest, maxBytes) =>
       Effect.tryPromise({
         try: async () => {

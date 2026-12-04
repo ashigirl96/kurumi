@@ -40,7 +40,6 @@ const Prompt = z.object({
     .optional(),
 })
 
-/** CLI に届いた発言ごとの、本文と添付 */
 const promptsOf = (h: Harness, n = 0) =>
   h.sandbox
     .received(n)

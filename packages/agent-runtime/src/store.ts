@@ -1285,7 +1285,6 @@ export const markDelivered = (
     )
   })
 
-/** 届けるのを待つ（pending か sending の）行が参照する、Host の送信の置き場のフォルダ */
 export const listLiveStagedFolders = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
   const rows = yield* db

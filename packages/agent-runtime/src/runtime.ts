@@ -254,7 +254,6 @@ const toNewInbound = (message: InboundInput, conversationId: ConversationId) => 
   attachments: message.attachments?.length ? message.attachments : null,
 })
 
-// 加わる前の発言の添付は、許された人のものでも取り込まない。
 const asEarlier = (message: EarlierMessage) => ({
   ...message,
   attachments: message.attachments?.length

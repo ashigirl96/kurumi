@@ -73,7 +73,6 @@ const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[])
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' })
 
-// JSON は読むときに zod で検査する（attachments.ts の parseAttachments）。
 const attachmentsColumn = <T extends AttachmentRef | OutboundAttachment>(schema: z.ZodType<T>) =>
   customType<{ data: readonly T[]; driverData: string }>({
     dataType: () => 'text',

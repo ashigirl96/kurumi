@@ -34,7 +34,6 @@ export const kurumiServer = (turn: {
   readonly markSkip: () => void
   /** 分岐できないときは、モデルへ返す理由 */
   readonly markBranch: (handoff: string) => string | undefined
-  /** コンテナの中のパスのファイルを、Host の送信の置き場へ写す。失敗は理由 */
   readonly stage: (
     path: string,
   ) => Promise<{ readonly file: OutboundAttachment } | { readonly error: string }>

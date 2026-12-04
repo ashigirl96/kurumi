@@ -44,13 +44,10 @@ export type FetchAttachment = (
   agent: string,
 ) => Effect.Effect<void, unknown>
 
-/** 受信・送信とも 1 ファイルの上限。設定にしない */
 export const maxAttachmentBytes = 25 * 1024 * 1024
 
-/** 送信メッセージ 1 つに付けられるファイルの数 */
 export const maxAttachmentsPerMessage = 10
 
-/** コンテナの中のパスにそのまま使える名前にする。区切りと先頭の点を落とし、長さを切る */
 export const safeFileName = (name: string) => {
   const base = name.split(/[\\/]/).pop() ?? ''
   const cleaned = base
@@ -87,7 +84,6 @@ export const writeCapped = async (
   }
 }
 
-/** DB の JSON を読む唯一の入口。列の型変換と、生の SQL の結果が通る */
 export const parseAttachments = <T extends AttachmentRef | OutboundAttachment>(
   schema: z.ZodType<T>,
   json: string | null,

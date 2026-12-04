@@ -40,11 +40,7 @@ const infoFailure = (code: string) =>
 const tooLarge = (maxBytes: number) =>
   new AttachmentUnavailable({ reason: `${maxBytes / 1024 / 1024} MiB の上限を超えています` })
 
-/**
- * `files.info` で取り直した URL から、ボットのトークンで中身を取る。
- * 転送は自分で追い、トークンは、行き先が https の files.slack.com のときだけ付ける。外れたら止める。
- * API の宛先を既定から差し替えたとき（開発の偽の Slack）は、その宛先にもトークンを付ける。
- */
+/** API の宛先を既定から差し替えたとき（開発の偽の Slack）は、その宛先にもトークンを付ける */
 export const makeSlackFetchAttachment = (
   options: { botToken: Token } & SlackApiOptions,
 ): ((ref: AttachmentRef, dest: string, maxBytes: number) => Effect.Effect<void, unknown>) => {

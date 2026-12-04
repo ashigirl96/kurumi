@@ -115,7 +115,6 @@ const undeliverableCodes = new Set([
 
 type FileToUpload = OutboundToDeliver['attachments'][number]
 
-/** 3 段（URL を取る、中身を送る、確定する）のアップロード。確定で、会話（スレッドなら根）にメッセージとして出る */
 const uploadFile = (
   apiBase: string,
   token: string,
@@ -150,7 +149,6 @@ const uploadFile = (
   })
 
 export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {
-  // 上げ終えたファイルの数を、投稿し終えた部分と同じく送信メッセージごとに覚える。
   const uploadedFiles = new Map<number, number>()
   // 送り直しで続きから出すために、投稿し終えた部分の ts を送信メッセージごとに覚える。
   const postedParts = new Map<number, string[]>()
@@ -193,7 +191,6 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
     const posted = postedParts.get(message.id) ?? []
     postedParts.set(message.id, posted)
     return Effect.forEach(
-      // ファイルだけの答えには、空の本文を投稿しない。
       message.body === '' && message.attachments.length > 0 ? [] : renderOutbound(message),
       (text, index) =>
         index < posted.length

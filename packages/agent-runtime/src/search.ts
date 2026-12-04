@@ -41,7 +41,6 @@ export type Hit = {
   readonly afterReset: number
   readonly at: string
   readonly text: string
-  /** 名前・種類・参照だけ。中身は無い */
   readonly attachments?: ReturnType<typeof attachmentViews>
 }
 

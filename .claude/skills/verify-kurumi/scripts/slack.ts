@@ -240,7 +240,6 @@ if (command === 'serve') {
   }
   const app = flag('app', '') || undefined
   const send = (envelope: unknown) => post(`/send${app ? `?app=${app}` : ''}`, envelope)
-  // 偽の Slack にファイルを置き、その id を `file_share` の発言の `files` に入れる。
   const attach = async (path: string) => {
     const content = Bun.file(path)
     const id = `FV${Date.now()}`

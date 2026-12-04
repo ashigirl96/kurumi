@@ -678,7 +678,7 @@ const executeTurn = (
       Effect.forkScoped,
     )
 
-    // 置き場はコンテナの mount 元なので、先に作る。ターンが受け取った受信の添付は、ここにだけあり、ターンの終わりに消える。
+    // 置き場はコンテナの mount 元なので、先に作る。
     const attachmentsDir = join(attachmentsRoot(deps.agent.dir), String(turnId))
     // 作るのも消すのも同期にする。ターンの始まりと終わりに fs の待ちを挟むと、押し込みと配達の記録との順序がずれる。
     mkdirSync(attachmentsDir, { recursive: true })
@@ -887,7 +887,7 @@ const executeTurn = (
             consumed.forEach((uuid) => skippedCommands.add(uuid))
           // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
           else if (!silent) {
-            // 溜めた添付は、答えの行が持ち主になる。本文が空でも、添付があれば答えを作る。
+            // 溜めた添付は、答えの行が持ち主になる。
             const files = answerFiles.splice(0)
             const text = m.result ?? ''
             if (text !== '' || files.length > 0) {
