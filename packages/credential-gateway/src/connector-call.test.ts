@@ -8,8 +8,16 @@ import { Effect, Exit, Scope } from 'effect'
 
 import { ensureCa } from './ca.ts'
 import { maxBody } from './connector-call.ts'
-import { startCredentialGateway } from './gateway.ts'
-import type { Call, CallSpec, EntranceHandler, RefusalKind, Reply, Seen } from './request.ts'
+import { type CredentialGateway, startCredentialGateway } from './gateway.ts'
+import type {
+  Call,
+  CallSpec,
+  CheckOwner,
+  EntranceHandler,
+  RefusalKind,
+  Reply,
+  Seen,
+} from './request.ts'
 import { fakeUpstream, memoryPorts } from './testing.ts'
 
 const secret = 'SECRET-VALUE-FOR-TESTS'
@@ -96,6 +104,7 @@ const pristine = structuredClone({ ...ports.state, egress: undefined })
 
 let gatewayPort = 0
 let counter = 0
+let credentialGateway: CredentialGateway
 let register: (agent?: string) => Promise<string>
 let revoke: (token: string) => Promise<void>
 let finalized: string[] = []
@@ -123,6 +132,7 @@ beforeAll(async () => {
       log: () => {},
     }).pipe(Scope.provide(scope)),
   )
+  credentialGateway = gateway
   gatewayPort = gateway.port
   register = async (agent = 'a') => {
     const token = `tok-${(counter += 1)}`
@@ -397,5 +407,100 @@ describe('connector route', () => {
     const token = await register()
     await drive(token, [get('repos/o/r')])
     expect(JSON.stringify(ports.seen)).not.toContain(secret)
+  })
+})
+
+const opened = async (owner: CheckOwner) => {
+  const token = `tok-${(counter += 1)}`
+  const context = await Effect.runPromise(
+    credentialGateway.registerCheck({ token, agent: 'a', owner }),
+  )
+  return { token, call: await Effect.runPromise(context.openCall(spec)) }
+}
+const submit = (call: Call, request: unknown) => Effect.runPromise(call.submit(request))
+describe('a registration without a turn', () => {
+  const post = {
+    target: 'api',
+    method: 'POST',
+    path: 'issues',
+    headers: { 'content-type': 'application/json' },
+    body64: Buffer.from('{"title":"x"}').toString('base64'),
+  }
+  const allowPost = [
+    {
+      agent: 'a',
+      connectionId: 'c1',
+      defaultDecision: 'deny',
+      rules: [
+        { decision: 'allow', method: 'GET', path: '/**' },
+        { decision: 'allow', method: 'POST', path: '/issues' },
+      ],
+    },
+  ] as const
+
+  test('an occurrence records its requests under occurrenceId and no turnId', async () => {
+    const { call } = await opened({ kind: 'occurrence', occurrenceId: 7 })
+    expect(await submit(call, get('repos/o/r'))).toMatchObject({ kind: 'response', status: 200 })
+    expect(upstream.requests).toHaveLength(1)
+    expect(ports.seen[0]?.entry.occurrenceId).toBe(7)
+    expect(ports.seen[0]?.entry.turnId).toBeUndefined()
+    expect(ports.seen[0]?.result).toMatchObject({ outcome: 'sent', status: 200 })
+  })
+
+  test('revoking the token closes the calls that were opened without HTTP', async () => {
+    const { token, call } = await opened({ kind: 'occurrence', occurrenceId: 8 })
+    await revoke(token)
+    expect(await submit(call, get('repos/o/r'))).toMatchObject({
+      kind: 'refused',
+      refusal: { kind: 'malformed' },
+    })
+    expect(upstream.requests).toHaveLength(0)
+  })
+
+  describe('a trial', () => {
+    beforeEach(() => ports.state.assignments.splice(0, 1, ...allowPost))
+
+    test('sends a GET, and refuses a POST that the rule allows without sending it', async () => {
+      const { call } = await opened({ kind: 'trial', turnId: 5 })
+      expect(await submit(call, get('repos/o/r'))).toMatchObject({ kind: 'response', status: 200 })
+      expect(await submit(call, post)).toMatchObject({
+        kind: 'refused',
+        refusal: { kind: 'trial-write' },
+      })
+      expect(upstream.requests.map((r) => r.method)).toEqual(['GET'])
+      expect(ports.seen.map((r) => [r.entry.turnId, r.entry.method, r.entry.decision])).toEqual([
+        [5, 'GET', 'allow'],
+        [5, 'POST', 'allow'],
+      ])
+      expect(ports.seen[1]?.result).toEqual({ outcome: 'refused', refusal: 'trial-write' })
+      expect(await Effect.runPromise(call.seen)).toMatchObject({ sent: 1, unknown: 0 })
+    })
+
+    test('refuses by the rule first when the rule does not allow the write', async () => {
+      const { call } = await opened({ kind: 'trial', turnId: 5 })
+      expect(await submit(call, { ...post, path: 'other' })).toMatchObject({
+        kind: 'refused',
+        refusal: { kind: 'denied' },
+      })
+    })
+
+    test('still asks for approval before it refuses the write, so a non-interactive trial says approval-required', async () => {
+      ports.state.assignments.splice(0, 1, {
+        agent: 'a',
+        connectionId: 'c1',
+        defaultDecision: 'ask',
+      })
+      const { call } = await opened({ kind: 'trial', turnId: 5 })
+      expect(await submit(call, post)).toMatchObject({
+        kind: 'refused',
+        refusal: { kind: 'approval-required' },
+      })
+    })
+
+    test('an occurrence sends the same POST that a trial refuses', async () => {
+      const { call } = await opened({ kind: 'occurrence', occurrenceId: 9 })
+      expect(await submit(call, post)).toMatchObject({ kind: 'response', status: 200 })
+      expect(upstream.requests.map((r) => r.method)).toEqual(['POST'])
+    })
   })
 })

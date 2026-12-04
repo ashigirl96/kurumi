@@ -308,7 +308,8 @@ kurumi schedule add --conversation <id> [--thread <ts>] --request '<依頼の文
 kurumi schedule add --conversation <id> --request '<依頼の文>' --at 2026-12-31T09:00:00+09:00
 kurumi schedule add --conversation <id> --request '<依頼の文>' --every-weeks 2 --at 09:00 --anchor 2026-12-07 --weekdays mon
 kurumi schedule list
-kurumi schedule runs <id>                       # 回ごとの結果（起こした・遅れ・前の回が動いていた・利用許可）
+kurumi schedule runs <id>                       # 回ごとの結果（起こした・遅れ・前の回が動いていた・利用許可・確認の結果）
+kurumi schedule show <id>                       # 予定の Wake Check（Connection と本文）と、回ごとの結果・確認の失敗の種類
 kurumi schedule set <id> [--delivery here|new-post] [--request ...] [--cron ... | --at ... | --every-days N ...] [--late-limit 分]
 kurumi schedule pause|resume|remove <id>
 kurumi schedule extend <id> [--days N]          # 利用者以外が登録した予定の期限を延ばす
@@ -323,6 +324,18 @@ kurumi schedule extend <id> [--days N]          # 利用者以外が登録した
 - 予定の回のターンが同時に使える枠は、ターンの枠 3 つのうち既定で 2 つで、`kurumi set --occurrence-slots 1|2` で変える。1 つは利用者の生の発言のために残る。
 - 会話で頼まれた予定の登録した人は、エージェントの申告ではなく、そのターンの発言の送り手から Host が決める。送り手が複数の人に混ざったターンと、予定の回のターンでは、予定を作れない。
 - 全員に許した部屋では、利用者以外の人も予定を作れる。その予定には件数と期限の上限があり（既定は 1 人あたり有効な予定 3 件、期限 30 日。`kurumi agent set --schedule-limit N --schedule-days N` で Agent ごとに変える）、登録されると利用者の DM に知らせと止めるボタンが出る。回ごとにその時点の利用許可で判断するので、部屋を `user` に下げると次の回から流れない。期限が来ると予定を終え、利用者の DM に知らせる。予定を変える・止める・延ばすのは利用者だけで、登録した人は自分の予定を消すことだけができる。
+
+#### 起こす前の確認（Wake Check）
+
+エージェントは、会話で予定を登録するとき（`schedule_create` の `check`）、1 つの Connection に対する Wake Check（起こす前の確認）を添えられる。Wake Check は、予定の回ごとに、LLM を介さずに、その Connection の Connector Sandbox で Code Mode の本文として流れる。本文は `{ wake: false }` か `{ wake: true, note }` だけを返し、それ以外（`return` の書き忘れを含む）は失敗になる。
+
+- 使える Connection は、Connector の Route があるものだけである。MCP の Route と CLI の Route の Connection は、`no-connector` で失敗になる。本文の中の Action は 1 つずつ `await` する。並べて呼ぶと Connector Sandbox が捨てられ、`sandbox-failed` になる。
+- 本文の中で `input.now`（その回の時刻）と `input.since`（確認が成功した直前の回の時刻。無ければ予定を登録した時刻）が読める。状態は回をまたいで持てない。
+- 確認の要求は、予定の回のターンと同じく、予定の Agent の Assignment と Rule で判断され、承認は尋ねずに断られる。Rule が許せば書き込みも送る。確認は、1 つの回で多くても 1 回だけ流す。Host が確認の途中で落ちたら、始めていた回は流し直さず `interrupted` で失敗にする。
+- 結果は、Host が見た事実を先に使う。Credential Gateway が断った・結果が分からない・上流が 5xx か 429 を返した場合は、本文が捕まえて `{ wake: false }` を返しても失敗にする。時間は全体で 30 秒、同時に流す確認は 2 つである。
+- 失敗した回は起こさない。成功の後の最初の失敗に限り、届け先の会話に失敗の種類だけの知らせが出る。理由は `kurumi schedule show <id>` の回の一覧で見る。
+- 登録の前に、エージェントの道具が本文を 1 度試しに流す。試しは GET と HEAD だけを送り、最初の書き込みの手前で止めて「そこまで確かめた」として登録を通す。ほかの失敗は、種類（`threw` なら本文の投げた文の頭）を返して登録を断る。
+- 登録した後に確認を変えられるのは、予定を消して作り直すときだけである。予定を変える・止める・消すと、走っている確認の回は `stopped` になり、起こさない。
 
 ### Egress Policy（外向き通信の絞り込み）
 

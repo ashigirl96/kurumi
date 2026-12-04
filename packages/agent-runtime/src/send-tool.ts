@@ -2,6 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import type { ScheduleLimits } from './schedule-store.ts'
 import { scheduleTools } from './schedule-tools.ts'
 import type { ConversationId, TurnId } from './schema.ts'
@@ -26,6 +27,7 @@ export const kurumiServer = (turn: {
   readonly limits: Effect.Effect<ScheduleLimits>
   /** 利用者以外の登録で積んだ、利用者の DM への知らせを出させる */
   readonly notifyNotice: Effect.Effect<void>
+  readonly runCheck: ((job: CheckJob) => Promise<CheckVerdict>) | undefined
   readonly run: <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) => Promise<A>
   /** 呼ばれた回数によらず、今のやり取りに見送りの印を立てるだけ */
   readonly markSkip: () => void

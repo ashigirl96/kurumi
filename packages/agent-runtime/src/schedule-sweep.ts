@@ -1,4 +1,4 @@
-import { and, eq, isNull, lte, ne, or } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, lte, ne, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { next } from './schedule-rule.ts'
@@ -8,6 +8,7 @@ import {
   effectiveDelivery,
   ensureActiveSession,
   parentAccessOf,
+  stopChecks,
 } from './schedule-store.ts'
 import {
   type ConversationId,
@@ -34,12 +35,18 @@ const previousIsRunning = (tx: Transaction, scheduleId: number) =>
   tx
     .select({ id: occurrences.id })
     .from(occurrences)
-    .innerJoin(inboundMessages, eq(inboundMessages.occurrenceId, occurrences.id))
+    .leftJoin(inboundMessages, eq(inboundMessages.occurrenceId, occurrences.id))
     .where(
       and(
         eq(occurrences.scheduleId, scheduleId),
-        eq(occurrences.outcome, 'woke'),
-        isNull(inboundMessages.outcome),
+        or(
+          eq(occurrences.outcome, 'checking'),
+          and(
+            eq(occurrences.outcome, 'woke'),
+            isNotNull(inboundMessages.id),
+            isNull(inboundMessages.outcome),
+          ),
+        ),
       ),
     )
     .limit(1)
@@ -62,7 +69,8 @@ const sweepOne = (id: number, now: number) =>
             .insert(scheduleNotices)
             .values({ scheduleId: id, kind: 'expired', eventAt: expiresAt })
             .onConflictDoNothing()
-          return { target: undefined, noticeAgent: schedule.agent }
+          yield* stopChecks(tx, id)
+          return { target: undefined, noticeAgent: schedule.agent, checks: [] }
         }
         if (
           schedule.state !== 'active' ||
@@ -101,41 +109,56 @@ const sweepOne = (id: number, now: number) =>
               })),
             )
             .onConflictDoNothing()
-        const outcome = yield* decide(tx, schedule, last, now)
+        const decided = yield* decide(tx, schedule, last, now)
+        // 確認は外への要求を待つので、この transaction の中では流さず checking として残す
+        const outcome = decided === 'woke' && schedule.check !== null ? 'checking' : decided
         const [occurrence] = yield* record(last, outcome)
-        let target: SessionTarget | undefined
-        if (occurrence && outcome === 'woke') {
-          const [destination] = yield* tx
-            .select()
-            .from(conversations)
-            .where(eq(conversations.id, schedule.conversationId))
-          let conversationId = schedule.conversationId
-          if (effectiveDelivery(schedule, destination!) === 'new-post') {
-            const [parent] = yield* tx
-              .select()
-              .from(conversations)
-              .where(eq(conversations.id, destination!.parentId ?? destination!.id))
-            const thread = yield* upsertThread(
-              tx,
-              parent!,
-              unrootedThreadRoot(occurrence.id),
-              'agent',
-            )
-            conversationId = thread.id
-          }
-          target = yield* wakeOccurrence(tx, schedule, occurrence.id, conversationId, now)
-        }
+        const checking = occurrence !== undefined && outcome === 'checking'
+        const target =
+          occurrence && outcome === 'woke'
+            ? yield* deliverWake(tx, schedule, occurrence.id, now)
+            : undefined
+        // once の予定を確認の間も止めたり消したりできるよう、確認が終わるまで予定を終えない
         yield* tx
           .update(schedules)
           .set(
-            at === undefined
-              ? { state: 'ended', endReason: 'done', nextAt: null }
-              : { nextAt: new Date(at) },
+            at !== undefined
+              ? { nextAt: new Date(at) }
+              : checking
+                ? { nextAt: null }
+                : { state: 'ended', endReason: 'done', nextAt: null },
           )
           .where(eq(schedules.id, id))
-        return { target, noticeAgent: undefined }
+        return {
+          target,
+          noticeAgent: undefined,
+          checks: occurrence && checking ? [occurrence.id] : [],
+        }
       }),
     )
+  })
+
+export const deliverWake = (
+  tx: Transaction,
+  schedule: ScheduleRow,
+  occurrenceId: number,
+  now: number,
+) =>
+  Effect.gen(function* () {
+    const [destination] = yield* tx
+      .select()
+      .from(conversations)
+      .where(eq(conversations.id, schedule.conversationId))
+    let conversationId = schedule.conversationId
+    if (effectiveDelivery(schedule, destination!) === 'new-post') {
+      const [parent] = yield* tx
+        .select()
+        .from(conversations)
+        .where(eq(conversations.id, destination!.parentId ?? destination!.id))
+      const thread = yield* upsertThread(tx, parent!, unrootedThreadRoot(occurrenceId), 'agent')
+      conversationId = thread.id
+    }
+    return yield* wakeOccurrence(tx, schedule, occurrenceId, conversationId, now)
   })
 
 const wakeOccurrence = (
@@ -163,10 +186,18 @@ const wakeOccurrence = (
     return session
   })
 
-const decide = (tx: Transaction, schedule: ScheduleRow, last: number, now: number) =>
+/** checking の回の結果を決めるときは、その回自身を重なりに数えないよう overlapRule を外す */
+export const decide = (
+  tx: Transaction,
+  schedule: ScheduleRow,
+  last: number,
+  now: number,
+  overlapRule = true,
+) =>
   Effect.gen(function* () {
     if (now - last > schedule.lateLimitMs) return 'late' satisfies Outcome
-    if (yield* previousIsRunning(tx, schedule.id)) return 'overlap' satisfies Outcome
+    if (overlapRule && (yield* previousIsRunning(tx, schedule.id)))
+      return 'overlap' satisfies Outcome
     const access = yield* parentAccessOf(tx, schedule.conversationId)
     if (!isAllowed(access, schedule.registrantIsUser)) return 'access' satisfies Outcome
     return 'woke' satisfies Outcome
@@ -188,6 +219,7 @@ export const sweepSchedules = (now: number) =>
       .orderBy(schedules.nextAt, schedules.id)
     const targets: SessionTarget[] = []
     const noticeAgents = new Set<string>()
+    const checks: number[] = []
     for (const { id } of due) {
       const swept = yield* sweepOne(id, now).pipe(
         Effect.catchCause((cause) =>
@@ -197,6 +229,7 @@ export const sweepSchedules = (now: number) =>
       const target = swept?.target
       if (target && !targets.some((t) => t.id === target.id)) targets.push(target)
       if (swept?.noticeAgent) noticeAgents.add(swept.noticeAgent)
+      checks.push(...(swept?.checks ?? []))
     }
-    return { targets, noticeAgents: [...noticeAgents] }
+    return { targets, noticeAgents: [...noticeAgents], checks }
   })

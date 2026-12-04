@@ -23,7 +23,7 @@ describe.skipIf(!realChecksEnabled)('本物の Connector Sandbox が要求の答
     const started = Date.now()
     try {
       const outcome = await connectors.call(
-        { turnId: 1, connectionId: 'c-hold', connector: github },
+        { owner: 'turn:1', connectionId: 'c-hold', connector: github },
         scope,
         { id: 'hold-1', action: 'github.repository.get', input: { owner: 'o', repo: 'r' } },
         async (): Promise<HostReply> => {

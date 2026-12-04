@@ -437,9 +437,7 @@ export type SlackApprovalOptions = {
   /** Instance の利用者。承認の依頼は、この人と app の DM に出す。設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly botToken: (agent: string) => Token | undefined
-  readonly origin: (
-    turnId: PendingApproval['turn']['turnId'],
-  ) => Effect.Effect<TurnOrigin | undefined, unknown>
+  readonly origin: (turnId: number) => Effect.Effect<TurnOrigin | undefined, unknown>
   readonly answer: (id: string, answer: 'approved' | 'denied', by: string) => Effect.Effect<boolean>
   /** 今後も許す。`offer` は今の Rule で候補を作り直し、`add` は、候補がまだ通ることを確かめてから Rule を足す（足せたら true） */
   readonly rules?: {
@@ -484,9 +482,12 @@ export const makeSlackApprovals = (options: SlackApprovalOptions) => {
           options.botToken(p.turn.agent),
           `no Slack app for ${p.turn.agent}`,
         )
-        const origin = yield* options
-          .origin(p.turn.turnId)
-          .pipe(Effect.catch(() => Effect.succeed(undefined)))
+        const origin =
+          p.turn.turnId === undefined
+            ? undefined
+            : yield* options
+                .origin(p.turn.turnId)
+                .pipe(Effect.catch(() => Effect.succeed(undefined)))
         const offer = options.rules
           ? yield* options.rules
               .offer(p)

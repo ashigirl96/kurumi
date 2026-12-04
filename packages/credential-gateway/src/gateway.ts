@@ -18,11 +18,13 @@ import { methodOverride, normalizeTarget } from './normalize.ts'
 import { handle } from './pipeline.ts'
 import type {
   Call,
+  CheckOwner,
   EntranceContext,
   EntranceHandler,
   GatewayPorts,
   JudgedRequest,
   Outcome,
+  Owner,
   Refusal,
   RefusalKind,
   RequestEntry,
@@ -30,6 +32,7 @@ import type {
   Route,
   TurnRef,
 } from './request.ts'
+import { ownerOf } from './request.ts'
 import { type HostPort, makeSend, type UpstreamOverrides } from './send.ts'
 import { makeTerminators } from './terminators.ts'
 
@@ -38,7 +41,7 @@ export type { UpstreamOverrides }
 /** Turn に結び付かない出来事だけ。判断した要求は `ports.records` へ行く */
 export type GatewayLog =
   | { kind: 'deny'; status: 407 | 502 | 400; host?: string; port?: number }
-  | { kind: 'revoke'; turnId: number; sockets: number }
+  | ({ kind: 'revoke'; sockets: number } & Owner)
 
 export class GatewayError extends Data.TaggedError('GatewayError')<{ readonly cause: unknown }> {}
 
@@ -51,6 +54,12 @@ export type CredentialGateway = {
     /** 会話のある Turn。省けば false（承認を尋ねない） */
     interactive?: boolean
   }): Effect.Effect<void>
+  /** token はプロキシの認証に通らず、返した文脈だけが呼び出しを開ける。承認は尋ねず、`revoke` が文脈の `scope` まで閉じる */
+  registerCheck(grant: {
+    token: string
+    agent: string
+    owner: CheckOwner
+  }): Effect.Effect<EntranceContext>
   revoke(token: string): Effect.Effect<void>
 }
 
@@ -69,10 +78,7 @@ export type GatewayOptions = UpstreamOverrides & {
 const entranceHost = 'kurumi.invalid'
 
 type Turn = {
-  readonly id: number
-  readonly token: string
-  readonly agent: string
-  readonly interactive: boolean
+  readonly ref: TurnRef
   readonly sockets: Set<Socket>
   readonly aborts: Set<AbortController>
   readonly calls: Set<Call>
@@ -211,18 +217,30 @@ const listen = (server: ReturnType<typeof createServer>, port: number) =>
     })
   })
 
+const newTurn = (ref: TurnRef): Turn => ({
+  ref,
+  sockets: new Set(),
+  aborts: new Set(),
+  calls: new Set(),
+  scope: Scope.makeUnsafe(),
+  revoked: false,
+})
+
 const open = async (o: GatewayOptions) => {
   const tokens = new Map<string, Turn>()
+  // プロキシの認証（`turnOf`）は `tokens` だけを引くので、確認の登録はこの表にいる限りプロキシからは使えない
+  const checks = new Map<string, Turn>()
 
   const revokeTurn = (token: string): Effect.Effect<void> => {
-    const turn = tokens.get(token)
+    const turn = tokens.get(token) ?? checks.get(token)
     if (!turn) return Effect.void
     tokens.delete(token)
+    checks.delete(token)
     turn.revoked = true
     const sockets = turn.sockets.size
     for (const a of turn.aborts) a.abort()
     for (const s of turn.sockets) s.destroy()
-    o.log({ kind: 'revoke', turnId: turn.id, sockets })
+    o.log({ kind: 'revoke', sockets, ...ownerOf(turn.ref) })
     return Effect.forEach([...turn.calls], (c) => c.close, { discard: true }).pipe(
       Effect.andThen(Scope.close(turn.scope, Exit.void)),
     )
@@ -250,51 +268,46 @@ const open = async (o: GatewayOptions) => {
   const send = makeSend({ ...o, resolve: (to) => resolveDest(o, to) })
   const { ports } = o
 
+  const contextOf = (turn: Turn, signal: AbortSignal): EntranceContext => ({
+    turn: turn.ref,
+    scope: turn.scope,
+    signal,
+    openCall: (spec) =>
+      ports.connections.get(spec.connectionId).pipe(
+        Effect.catch(() => Effect.succeed('failed' as const)),
+        Effect.flatMap((connection) => {
+          if (turn.revoked || connection === 'failed')
+            return Effect.fail<Refusal>({
+              kind: 'internal',
+              message: 'Kurumi の内部の失敗で、呼び出しを始められなかった。',
+            })
+          if (connection === undefined)
+            return Effect.fail<Refusal>({
+              kind: 'connection-missing',
+              message: 'この Connection は無い。',
+            })
+          const call = makeCall({
+            handle: handle({ ports, send }),
+            turn: turn.ref,
+            spec,
+            timeoutMs: o.callTimeoutMs,
+            ended: () => (turn.revoked ? 'turn-ended' : 'call-ended'),
+            ...(spec.connector.origin === 'mcp' && { entry: mcpEntry() }),
+          })
+          turn.calls.add(call)
+          return Effect.succeed<Call>({
+            ...call,
+            close: call.close.pipe(Effect.ensuring(Effect.sync(() => turn.calls.delete(call)))),
+          })
+        }),
+      ),
+  })
+
   const runEntrance = async (turn: Turn, req: IncomingMessage, res: ServerResponse) => {
     const abort = new AbortController()
     turn.aborts.add(abort)
-    const ref: TurnRef = {
-      token: turn.token,
-      turnId: turn.id,
-      agent: turn.agent,
-      interactive: turn.interactive,
-    }
-    const context: EntranceContext = {
-      turn: ref,
-      scope: turn.scope,
-      signal: abort.signal,
-      openCall: (spec) =>
-        ports.connections.get(spec.connectionId).pipe(
-          Effect.catch(() => Effect.succeed('failed' as const)),
-          Effect.flatMap((connection) => {
-            if (turn.revoked || connection === 'failed')
-              return Effect.fail<Refusal>({
-                kind: 'internal',
-                message: 'Kurumi の内部の失敗で、呼び出しを始められなかった。',
-              })
-            if (connection === undefined)
-              return Effect.fail<Refusal>({
-                kind: 'connection-missing',
-                message: 'この Connection は無い。',
-              })
-            const call = makeCall({
-              handle: handle({ ports, send }),
-              turn: ref,
-              spec,
-              timeoutMs: o.callTimeoutMs,
-              ended: () => (turn.revoked ? 'turn-ended' : 'call-ended'),
-              ...(spec.connector.origin === 'mcp' && { entry: mcpEntry() }),
-            })
-            turn.calls.add(call)
-            return Effect.succeed<Call>({
-              ...call,
-              close: call.close.pipe(Effect.ensuring(Effect.sync(() => turn.calls.delete(call)))),
-            })
-          }),
-        ),
-    }
     try {
-      await o.entrance!(context, req, res)
+      await o.entrance!(contextOf(turn, abort.signal), req, res)
     } catch {
       if (res.headersSent) res.destroy()
       else res.writeHead(500, { connection: 'close' }).end()
@@ -307,10 +320,10 @@ const open = async (o: GatewayOptions) => {
     turn: Turn,
     route: RequestEntry['route'],
     to: HostPort,
-    extra: Partial<RequestEntry> = {},
+    extra: Partial<Omit<RequestEntry, keyof Owner>> = {},
   ): RequestEntry => ({
-    turnId: turn.id,
-    agent: turn.agent,
+    ...ownerOf(turn.ref),
+    agent: turn.ref.agent,
     route,
     connectionId: null,
     connectionName: null,
@@ -379,7 +392,7 @@ const open = async (o: GatewayOptions) => {
     const route: Route = 'cli'
     try {
       const connectionId = await Effect.runPromise(
-        ports.assignments.cliRoute(turn.agent, to),
+        ports.assignments.cliRoute(turn.ref.agent, to),
       ).catch(() => 'failed' as const)
       if (connectionId === 'failed') {
         turn.aborts.delete(abort)
@@ -404,12 +417,7 @@ const open = async (o: GatewayOptions) => {
       }
       const outcome = await Effect.runPromise(
         handle({ ports, send })({
-          turn: {
-            token: turn.token,
-            turnId: turn.id,
-            agent: turn.agent,
-            interactive: turn.interactive,
-          },
+          turn: turn.ref,
           route,
           connectionId,
           at: to,
@@ -464,7 +472,7 @@ const open = async (o: GatewayOptions) => {
       await runEntrance(turn, req, res)
       return
     }
-    const decision = await Effect.runPromise(ports.assignments.egress(turn.agent, to)).catch(
+    const decision = await Effect.runPromise(ports.assignments.egress(turn.ref.agent, to)).catch(
       () => undefined,
     )
     if (turn.revoked || req.socket.destroyed) return
@@ -540,7 +548,7 @@ const open = async (o: GatewayOptions) => {
     target: HostPort,
   ): Promise<Plan | undefined> => {
     const connectionId = await Effect.runPromise(
-      ports.assignments.cliRoute(turn.agent, target),
+      ports.assignments.cliRoute(turn.ref.agent, target),
     ).catch(() => 'failed' as const)
     if (turn.revoked || client.destroyed) return undefined
     if (connectionId === 'failed') {
@@ -564,9 +572,9 @@ const open = async (o: GatewayOptions) => {
       }
     }
     const entry = entryFor(turn, 'egress', target)
-    const decision = await Effect.runPromise(ports.assignments.egress(turn.agent, target)).catch(
-      () => undefined,
-    )
+    const decision = await Effect.runPromise(
+      ports.assignments.egress(turn.ref.agent, target),
+    ).catch(() => undefined)
     if (turn.revoked || client.destroyed) return undefined
     if (decision === undefined) {
       o.log({ kind: 'deny', status: 502, ...target })
@@ -652,7 +660,7 @@ const open = async (o: GatewayOptions) => {
   const port = await listen(server, o.port)
 
   const stop = () => {
-    for (const token of tokens.keys()) Effect.runFork(revokeTurn(token))
+    for (const token of [...tokens.keys(), ...checks.keys()]) Effect.runFork(revokeTurn(token))
     server.close()
     server.closeAllConnections()
     terminators.stop()
@@ -660,21 +668,37 @@ const open = async (o: GatewayOptions) => {
 
   const gateway: CredentialGateway = {
     port,
-    register: ({ token, turnId, agent, interactive = false }) =>
+    register: ({ interactive = false, ...grant }) =>
+      Effect.suspend(() => {
+        const closing = revokeTurn(grant.token)
+        tokens.set(
+          grant.token,
+          newTurn({
+            token: grant.token,
+            turnId: grant.turnId,
+            agent: grant.agent,
+            interactive,
+            trial: false,
+          }),
+        )
+        return closing
+      }),
+    registerCheck: ({ token, agent, owner }) =>
       Effect.suspend(() => {
         const closing = revokeTurn(token)
-        tokens.set(token, {
-          id: turnId,
+        const turn = newTurn({
           token,
           agent,
-          interactive,
-          sockets: new Set(),
-          aborts: new Set(),
-          calls: new Set(),
-          scope: Scope.makeUnsafe(),
-          revoked: false,
+          interactive: false,
+          trial: owner.kind === 'trial',
+          ...(owner.kind === 'trial'
+            ? { turnId: owner.turnId }
+            : { occurrenceId: owner.occurrenceId }),
         })
-        return closing
+        checks.set(token, turn)
+        const abort = new AbortController()
+        turn.aborts.add(abort)
+        return closing.pipe(Effect.as(contextOf(turn, abort.signal)))
       }),
     revoke: (token) => Effect.suspend(() => revokeTurn(token)),
   }

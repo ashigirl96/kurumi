@@ -15,14 +15,30 @@ import { Data, type Effect } from 'effect'
 
 export type Route = 'cli' | 'connector' | 'mcp'
 
-/** `register` で受けた Turn の許可から作る。token は記録に出さない */
-export type TurnRef = {
+export type Owner =
+  | { readonly turnId: number; readonly occurrenceId?: undefined }
+  | { readonly occurrenceId: number; readonly turnId?: undefined }
+
+/** `register` で受けた許可から作る。token は記録に出さない */
+export type TurnRef = Owner & {
   readonly token: string
-  readonly turnId: number
   readonly agent: string
   /** 会話のある Turn。承認を利用者に尋ねられるのは、この Turn だけ */
   readonly interactive: boolean
+  /** 登録の前の試しで、判断と承認は本物と同じにし、送る直前に GET と HEAD のほかを断る */
+  readonly trial?: boolean
 }
+
+export type CheckOwner =
+  | { readonly kind: 'occurrence'; readonly occurrenceId: number }
+  | { readonly kind: 'trial'; readonly turnId: number }
+
+export const ownerOf = (o: Owner): Owner =>
+  o.turnId === undefined ? { occurrenceId: o.occurrenceId } : { turnId: o.turnId }
+
+/** Turn と予定の回の番号が重ならないよう、種類を頭に付ける */
+export const ownerKey = (o: Owner) =>
+  o.turnId === undefined ? `occurrence:${o.occurrenceId}` : `turn:${o.turnId}`
 
 /** Route の入口が作る、判断と送信に使う 1 つの形。作った後は誰も書き換えない */
 export type JudgedRequest = {
@@ -51,6 +67,7 @@ export type RefusalKind =
   | 'destination'
   | 'malformed'
   | 'denied'
+  | 'trial-write'
   | 'approval-required'
   | 'approval-denied'
   | 'approval-unanswered'
@@ -96,8 +113,7 @@ type Port<A, E = never> = Effect.Effect<A, E | PortFailure>
 type RecordId = number
 
 /** 秘密も本文もクエリの値も入らない */
-export type RequestEntry = {
-  readonly turnId: number
+export type RequestEntry = Owner & {
   readonly agent: string
   /** 'egress' は Connection を使わない通信 */
   readonly route: Route | 'egress'

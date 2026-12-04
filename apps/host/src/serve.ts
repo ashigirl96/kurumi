@@ -3,6 +3,7 @@ import {
   listUnannounced,
   markAnnounced,
 } from '@kurumi/agent-runtime/access-requests'
+import type { CheckJob, CheckVerdict } from '@kurumi/agent-runtime/check-verdict'
 import {
   type CredentialGatewayPort,
   Runtime,
@@ -33,7 +34,7 @@ import { scheduleActions } from '@kurumi/slack-channel/registration-message'
 import { makeSlackScheduleNotices, stopAction } from '@kurumi/slack-channel/schedule-notice'
 import { makeSlackSchedulePress } from '@kurumi/slack-channel/schedule-press'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
-import { Effect } from 'effect'
+import { Effect, type Semaphore } from 'effect'
 
 import { failure } from './exit-codes.ts'
 import { agentDir } from './paths.ts'
@@ -48,6 +49,8 @@ export type ServeOptions = {
   readonly slackUser: Effect.Effect<string, Error>
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
+  readonly runCheck: (job: CheckJob) => Promise<CheckVerdict>
+  readonly checkSlots: Semaphore.Semaphore
   /** ボタンの押下。承認依頼の答えを受ける */
   readonly interact?: (interaction: Interaction | Submission) => Effect.Effect<InteractReply>
   /** 予定の回のターンが同時に動ける数。設定を使うたびに読む */
@@ -147,6 +150,8 @@ export const serve = (options: ServeOptions) =>
         },
       },
       credentialGateway: options.credentialGateway,
+      runCheck: options.runCheck,
+      checkSlots: options.checkSlots,
       occurrenceSlots: options.occurrenceSlots,
       scheduleLimits: options.scheduleLimits,
       onScheduleNotice: (agent) =>

@@ -24,10 +24,29 @@ export type Script = {
 
 const script: Script = JSON.parse(process.env['FAKE_CONNECTOR_SCRIPT'] ?? '{"actions":{}}')
 
+type AsyncFunctionConstructor = new (
+  ...args: string[]
+) => (...values: unknown[]) => Promise<unknown>
+
+const isConstructor = (f: unknown): f is AsyncFunctionConstructor => typeof f === 'function'
+
+const asyncFunction: unknown = (async () => {}).constructor
+
 const engine: Engine = {
   list: async () => Object.keys(script.actions).map((action) => ({ action, description: action })),
   describe: async (action) =>
     action in script.actions ? { action, description: action, input: {}, output: null } : undefined,
+  // 本物の Codemode の Action と同じく、断られた要求は投げる
+  run: async (body, input, io) => {
+    if (!isConstructor(asyncFunction)) throw new Error('no async function constructor')
+    return await new asyncFunction('input', 'request', body)(input, async (request: unknown) => {
+      const reply = await io.request(request)
+      if (reply.kind === 'refused')
+        throw new Error(`refused: ${reply.refusal.kind}: ${reply.refusal.message}`)
+      if (reply.kind === 'unknown') throw new Error('the result of the request is unknown')
+      return { status: reply.status, body: Buffer.from(reply.body64, 'base64').toString() }
+    })
+  },
   invoke: async (action, _input, io) => {
     const steps = script.actions[action]
     if (!steps) throw new Error(`unknown action ${action}`)

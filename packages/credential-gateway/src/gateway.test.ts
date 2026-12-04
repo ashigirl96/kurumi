@@ -9,6 +9,7 @@ import { Effect, Exit, Scope } from 'effect'
 import { ensureCa, issueLeaf } from './ca.ts'
 import { candidateSeed } from './candidate-seed.ts'
 import { type GatewayLog, isDeniedAddress, startCredentialGateway } from './gateway.ts'
+import type { CheckOwner } from './request.ts'
 import { memoryPorts } from './testing.ts'
 
 const anthropic = 'ANTHROPIC_OAUTH_CANARY'
@@ -73,6 +74,7 @@ const slowPort = () => {
 let gatewayPort = 0
 let bundlePath = ''
 let register: (token: string, turnId: number, agent?: string) => Promise<void>
+let registerCheck: (token: string, owner: CheckOwner) => Promise<unknown>
 let revoke: (token: string) => Promise<void>
 
 beforeAll(async () => {
@@ -97,6 +99,8 @@ beforeAll(async () => {
   gatewayPort = gateway.port
   register = (token, turnId, agent = 'personal') =>
     Effect.runPromise(gateway.register({ token, turnId, agent }))
+  registerCheck = (token, owner) =>
+    Effect.runPromise(gateway.registerCheck({ token, agent: 'personal', owner }))
   revoke = (token) => Effect.runPromise(gateway.revoke(token))
 })
 
@@ -152,6 +156,29 @@ describe('Credential Gateway', () => {
     const plain = await rawRequest('GET http://plain.test/x HTTP/1.1\r\nHost: plain.test\r\n\r\n')
     expect(plain).toStartWith('HTTP/1.1 407')
     expect(logs.filter((e) => e.kind === 'deny').length).toBe(3)
+  })
+
+  test('Wake Check の登録の token は、プロキシの認証に通らず、知らない token と同じに 407 になる', async () => {
+    const owners: readonly CheckOwner[] = [
+      { kind: 'occurrence', occurrenceId: 1 },
+      { kind: 'trial', turnId: 2 },
+    ]
+    for (const owner of owners) {
+      const token = `t-check-${owner.kind}`
+      await registerCheck(token, owner)
+      const tunnel = await rawRequest(connectHead('api.anthropic.com:443', token))
+      expect(tunnel).toStartWith('HTTP/1.1 407')
+      const plain = await rawRequest(
+        `GET http://plain.test/x HTTP/1.1\r\nHost: plain.test\r\nProxy-Authorization: Basic ${btoa(`turn:${token}`)}\r\n\r\n`,
+      )
+      expect(plain).toStartWith('HTTP/1.1 407')
+      const entrance = await rawRequest(
+        `POST http://kurumi.invalid/v1/call HTTP/1.1\r\nHost: kurumi.invalid\r\nProxy-Authorization: Basic ${btoa(`turn:${token}`)}\r\nContent-Length: 2\r\n\r\n{}`,
+      )
+      expect(entrance).toStartWith('HTTP/1.1 407')
+      await revoke(token)
+    }
+    expect(mainPorts.seen.filter((r) => r.entry.occurrenceId !== undefined)).toEqual([])
   })
 
   test('3 つの宛先に本物の資格情報を差し込み、client の Authorization は上流に届かない', async () => {
@@ -336,8 +363,8 @@ describe('Credential Gateway', () => {
     const ok = await curl(['https://api.anthropic.com/again'], 't-other')
     expect(ok.code).toBe(0)
     const ids = new Set([
-      ...logs.flatMap((e) => ('turnId' in e ? [e.turnId] : [])),
-      ...mainPorts.seen.map((r) => r.entry.turnId),
+      ...logs.flatMap((e) => ('turnId' in e && e.turnId !== undefined ? [e.turnId] : [])),
+      ...mainPorts.seen.flatMap((r) => (r.entry.turnId === undefined ? [] : [r.entry.turnId])),
     ])
     expect([...ids].toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7])
   })

@@ -4,7 +4,8 @@ import { Codemode, discoverPlugins, loadPluginFromPath } from '@shiftlabs/codemo
 
 import { type Engine, run } from './wire.ts'
 
-type Reply = Awaited<ReturnType<Parameters<Engine['invoke']>[2]['request']>>
+type Io = Parameters<Engine['invoke']>[2]
+type Reply = Awaited<ReturnType<Io['request']>>
 
 const [mode, name, dir] = process.argv.slice(2)
 if ((mode !== 'run' && mode !== 'declare') || !name || !/^[a-z0-9-]+$/.test(name)) {
@@ -126,6 +127,22 @@ const codemode = Codemode.create({
 const actions = () => codemode.actions() as any[]
 const literal = (v: unknown) => `JSON.parse(${JSON.stringify(JSON.stringify(v ?? {}))})`
 
+const execute = async (code: string, io: Io) => {
+  live.set(io.call, io.request as never)
+  try {
+    // 時間は Host の computeMs だけが測る。Codemode の時計は、Host が要求を持つ間（承認待ち）も進んでしまう
+    const r = await codemode.execute(code, {
+      context: { callId: io.call },
+      timeoutMs: 0,
+      outputDir: io.outDir,
+    })
+    if (r.error) throw new Error(String(r.error).split('\n')[0])
+    return r.result
+  } finally {
+    live.delete(io.call)
+  }
+}
+
 const engine: Engine = {
   list: async () =>
     actions().map((a) => ({
@@ -147,20 +164,9 @@ const engine: Engine = {
     // 名前は actions() にあるものだけを式に入れる。入力はデータとして符号化する
     if (!actions().some((a) => `${a.plugin}.${a.action}` === action))
       throw new Error(`unknown action ${action}`)
-    live.set(io.call, io.request as never)
-    try {
-      // 時間は Host の computeMs だけが測る。Codemode の時計は、Host が要求を持つ間（承認待ち）も進んでしまう
-      const r = await codemode.execute(`return await ${action}(${literal(input)})`, {
-        context: { callId: io.call },
-        timeoutMs: 0,
-        outputDir: io.outDir,
-      })
-      if (r.error) throw new Error(String(r.error).split('\n')[0])
-      return r.result
-    } finally {
-      live.delete(io.call)
-    }
+    return await execute(`return await ${action}(${literal(input)})`, io)
   },
+  run: (script, input, io) => execute(`const input = ${literal(input)};\n${script}`, io),
 }
 
 await run(engine)

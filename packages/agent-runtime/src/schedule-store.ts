@@ -22,6 +22,7 @@ import {
   sessions,
   turns,
   type TurnId,
+  type WakeCheck,
 } from './schema.ts'
 import { visibleTo } from './search.ts'
 import { newSessionRow } from './session-setup.ts'
@@ -43,6 +44,7 @@ export type RegistrationMessage = {
   readonly delivery: 'here' | 'new-post'
   readonly switchable: boolean
   readonly state: 'active' | 'paused' | 'ended'
+  readonly checkConnection: string | undefined
   /** 書き直しのとき、最初の登録メッセージの ts。無ければ新しく投稿する */
   readonly updateTs: string | undefined
 }
@@ -193,6 +195,7 @@ export type NewSchedule = {
   readonly registrant: Actor | TurnActor
   /** 利用者以外が登録するときに必要。利用者の登録には掛けない */
   readonly limits?: ScheduleLimits
+  readonly check?: WakeCheck
 }
 
 export const registerSchedule = (input: NewSchedule, now: number) =>
@@ -234,6 +237,7 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
             nextAt: new Date(first),
             lateLimitMs: input.lateLimitMs ?? defaultLateLimitMs(input.rule),
             createdAt: new Date(now),
+            check: input.check ?? null,
             preview: shown,
             ...(limits && { expiresAt: new Date(now + limits.days * dayMs) }),
           })
@@ -263,9 +267,29 @@ const enqueueCard = (tx: Transaction, scheduleId: number, sessionId: string, rev
     })
     .onConflictDoNothing()
 
+export const endIfFinished = (tx: Transaction, scheduleId: number) =>
+  tx
+    .update(schedules)
+    .set({ state: 'ended', endReason: 'done' })
+    .where(
+      and(eq(schedules.id, scheduleId), eq(schedules.state, 'active'), isNull(schedules.nextAt)),
+    )
+
+/** 走っている確認が、止められた・消された・変えられた予定の回を起こさないよう、予定の変更と同じ transaction で呼ぶ */
+export const stopChecks = (tx: Transaction, scheduleId: number) =>
+  Effect.gen(function* () {
+    yield* tx
+      .update(occurrences)
+      .set({ outcome: 'stopped' })
+      .where(and(eq(occurrences.scheduleId, scheduleId), eq(occurrences.outcome, 'checking')))
+    // 止めた回の確認はもう終わりの書き込みができないので、最後の回だった予定はここで終える
+    yield* endIfFinished(tx, scheduleId)
+  })
+
 /** 変更と同じ transaction で呼ぶ。最初の登録メッセージと同じ Session に積むので、書き直しが最初の投稿を追い越さない */
 const rewriteCard = (tx: Transaction, schedule: ScheduleRow) =>
   Effect.gen(function* () {
+    yield* stopChecks(tx, schedule.id)
     const [bumped] = yield* tx
       .update(schedules)
       .set({ revision: sql`${schedules.revision} + 1` })
@@ -497,6 +521,7 @@ export const listOccurrences = (scheduleId: number, limit: number) =>
         outcome: occurrences.outcome,
         turnId: inboundMessages.turnId,
         inboundOutcome: inboundMessages.outcome,
+        checkFailure: occurrences.checkFailure,
       })
       .from(occurrences)
       .leftJoin(inboundMessages, eq(inboundMessages.occurrenceId, occurrences.id))
@@ -560,6 +585,7 @@ export const scheduleCardOf = (outboundId: number, scheduleId: number) =>
       delivery: schedule.delivery,
       switchable: !isThreadsMainStream(destination),
       state: schedule.state,
+      checkConnection: schedule.check?.connection,
       updateTs: first?.ts,
     } satisfies RegistrationMessage
   })

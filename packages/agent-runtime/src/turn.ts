@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm'
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
+import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
@@ -92,6 +93,7 @@ export type TurnDeps = {
   readonly scheduleNow: () => number
   readonly scheduleLimits: (agent: string) => Effect.Effect<ScheduleLimits>
   readonly scheduleNotice: (agent: string) => Effect.Effect<void>
+  readonly runCheck: ((job: CheckJob) => Promise<CheckVerdict>) | undefined
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
   readonly indicators: Readonly<Record<string, WorkingIndicator>>
@@ -306,7 +308,7 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
   Effect.gen(function* () {
     const { humans, access } = yield* conversationFacts(conversation)
     const occurrence = row.occurrenceId === null ? undefined : yield* occurrenceOf(row.occurrenceId)
-    return JSON.stringify({
+    const prompt = JSON.stringify({
       self: { name: conversation.agent },
       conversation: {
         kind: conversation.parentId === null ? conversation.kind : 'thread',
@@ -330,17 +332,29 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
       }),
       text: row.body,
     })
+    return occurrence?.checkNote
+      ? `${prompt}\n\n${checkNoteHeading}\n${JSON.stringify(occurrence.checkNote)}`
+      : prompt
   })
 
 const occurrenceOf = (id: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const [row] = yield* db
-      .select({ scheduledAt: occurrences.scheduledAt, rule: schedules.rule })
+      .select({
+        scheduledAt: occurrences.scheduledAt,
+        rule: schedules.rule,
+        checkNote: occurrences.checkNote,
+      })
       .from(occurrences)
       .innerJoin(schedules, eq(schedules.id, occurrences.scheduleId))
       .where(eq(occurrences.id, id))
-    return row && { scheduledAt: formatInZone(row.scheduledAt.getTime(), zoneOf(row.rule)) }
+    return (
+      row && {
+        scheduledAt: formatInZone(row.scheduledAt.getTime(), zoneOf(row.rule)),
+        checkNote: row.checkNote,
+      }
+    )
   })
 
 export const closeTurnAs = (
@@ -909,6 +923,7 @@ const executeTurn = (
                         notifyOutbound: deps.notifyOutbound,
                         limits: deps.scheduleLimits(session.conversation.agent),
                         notifyNotice: deps.scheduleNotice(session.conversation.agent),
+                        runCheck: deps.runCheck,
                         run,
                         markBranch,
                         markSkip: () =>

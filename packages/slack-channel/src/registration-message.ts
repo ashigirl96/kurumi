@@ -47,6 +47,9 @@ export const registrationBlocks = (card: RegistrationMessage) => {
             ? '次の回: なし'
             : `次の ${card.times.length} 回:\n${card.times.map((t) => `・${t}`).join('\n')}`,
           deliveryText[card.delivery],
+          ...(card.checkConnection === undefined
+            ? []
+            : [`起こす前の確認: Connection ${card.checkConnection}`]),
         ].join('\n'),
       ),
     },

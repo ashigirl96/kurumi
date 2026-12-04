@@ -3,9 +3,17 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import {
+  type CheckFailure,
+  type CheckJob,
+  type CheckVerdict,
+  checkNoteHeading,
+  failureText,
+} from './check-verdict.ts'
+import {
   type ScheduleRule,
   describeRule,
   hostTimeZone,
+  next,
   readableTime,
   validate,
   zoneOf,
@@ -54,6 +62,50 @@ const reply = (message: string, isError = false) => ({
 const timesOf = (rule: ScheduleRule, times: readonly number[]) =>
   times.map((t) => readableTime(t, zoneOf(rule))).join(', ')
 
+const maxScriptBytes = 16 * 1024
+
+const checkDescription =
+  "A script that decides, before each occurrence and without an LLM, whether to wake you. It runs in the Connector Sandbox of one Connection as the body of a Code Mode script: call that Connection's actions as functions (find them with describe), and `return` the result. Use exactly one Connection that has a Connector route (not an MCP or CLI route). Call the actions one at a time with `await`; calls in parallel discard the sandbox and fail the check. Return exactly `{ wake: false }` or `{ wake: true, note }` (note is optional, up to 4 KiB, and is given to you as untrusted external data); anything else, including no return, fails the check. `input.since` and `input.now` are ISO times: `now` is the time of this occurrence and `since` is the time of the last occurrence whose check succeeded, or of the registration. Writes the rule allows are sent, once per occurrence. A failed check does not wake you. During this registration trial a script runs once with the same rules, but only GET and HEAD are sent: the first write stops the trial as verified up to that point, and a failure refuses the registration with its kind."
+
+const CheckInput = z.object({
+  connection: z.string().min(1).max(128).describe('The name of the Connection the script uses'),
+  script: z.string().min(1).describe('The Code Mode script body, up to 16 KiB'),
+})
+
+const checkFailureHints: Readonly<Partial<Record<CheckFailure['kind'], string>>> = {
+  'bad-result':
+    'The script must return exactly { wake: false } or { wake: true, note } (note a string of up to 4 KiB). A missing return is a failure.',
+  'sandbox-failed':
+    'The sandbox was discarded: the script may have called actions in parallel (await each call), or the sandbox failed.',
+  timeout: 'The script took longer than 30 seconds.',
+  unassigned: 'This Agent has no such Connection assigned.',
+  'no-connector':
+    'This Connection has no Connector route; a check can use only a Connection with a Connector route.',
+  unknown:
+    'A request was sent but its result is unknown. The script must not hide this by catching the error.',
+}
+
+/** note は上流のデータから作られうるので、写さずに長さだけを返す */
+const trialNote = (trial: CheckVerdict) =>
+  trial.kind === 'failed'
+    ? 'Check trial: verified up to the first write. That write is allowed for an occurrence, and it was not sent.'
+    : trial.kind === 'quiet'
+      ? 'Check trial returned { wake: false }.'
+      : `Check trial returned { wake: true } ${trial.note === undefined ? 'with no note' : `with a note of ${trial.note.length} characters`}.`
+
+const trialFailure = (verdict: Extract<CheckVerdict, { kind: 'failed' }>) => {
+  const { failure } = verdict
+  const text = failureText(failure)
+  const hint = checkFailureHints[failure.kind] ?? ''
+  return [
+    `The check failed in the registration trial (${text}), so no schedule was registered. ${hint}`.trim(),
+    'Fix the script and call schedule_create again.',
+    ...(failure.kind === 'threw'
+      ? ['The script threw this:', checkNoteHeading, JSON.stringify(failure.message)]
+      : []),
+  ].join('\n')
+}
+
 type ScheduleTurn = {
   readonly turnId: TurnId
   readonly conversationId: ConversationId
@@ -62,6 +114,7 @@ type ScheduleTurn = {
   readonly notifyOutbound: Effect.Effect<void>
   readonly limits: Effect.Effect<ScheduleLimits>
   readonly notifyNotice: Effect.Effect<void>
+  readonly runCheck: ((job: CheckJob) => Promise<CheckVerdict>) | undefined
   readonly run: <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) => Promise<A>
 }
 
@@ -80,12 +133,38 @@ export const scheduleTools = (turn: ScheduleTurn) => {
   return [
     tool(
       'schedule_create',
-      'Create a schedule that wakes you in this conversation at the given times with `request` as the prompt. Only for something the person asked for. It is registered for the person who sent the messages of this turn, and it is refused when the turn has no single sender. A person other than the user can register only in a conversation open to everyone, up to a limit per person, and the schedule expires after a set number of days; the user is told in a DM. Returns the next times in the schedule time zone.',
-      { request: z.string().min(1), rule: RuleInput.describe(ruleDescription) },
-      async ({ request, rule }) => {
+      'Create a schedule that wakes you in this conversation at the given times with `request` as the prompt. Only for something the person asked for. It is registered for the person who sent the messages of this turn, and it is refused when the turn has no single sender. A person other than the user can register only in a conversation open to everyone, up to a limit per person, and the schedule expires after a set number of days; the user is told in a DM. Returns the next times in the schedule time zone. Give `check` to wake you only when a script says so.',
+      {
+        request: z.string().min(1),
+        rule: RuleInput.describe(ruleDescription),
+        check: CheckInput.optional().describe(checkDescription),
+      },
+      async ({ request, rule, check }) => {
         const now = turn.now()
         const checked = validate(rule, now, hostTimeZone())
         if (!checked.ok) return reply(checked.reason, true)
+        let trial: CheckVerdict | undefined
+        if (check) {
+          if (Buffer.byteLength(check.script) > maxScriptBytes)
+            return reply('The check script is over 16 KiB.', true)
+          const first = next(checked.rule, now) ?? now
+          const job: CheckJob = {
+            owner: { kind: 'trial', turnId: turn.turnId },
+            agent: turn.agent,
+            connection: check.connection,
+            script: check.script,
+            input: { now: new Date(first).toISOString(), since: new Date(now).toISOString() },
+          }
+          trial = await (
+            turn.runCheck?.(job) ??
+            Promise.resolve<CheckVerdict>({ kind: 'failed', failure: { kind: 'sandbox-failed' } })
+          ).catch((): CheckVerdict => ({ kind: 'failed', failure: { kind: 'sandbox-failed' } }))
+          const stoppedAtWrite =
+            trial.kind === 'failed' &&
+            trial.failure.kind === 'refused' &&
+            trial.failure.refusal === 'trial-write'
+          if (trial.kind === 'failed' && !stoppedAtWrite) return reply(trialFailure(trial), true)
+        }
         const done = await refused(
           Effect.flatMap(turn.limits, (limits) =>
             registerSchedule(
@@ -97,6 +176,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
                 rule: checked.rule,
                 registrant: who,
                 limits,
+                ...(check && { check }),
               },
               now,
             ),
@@ -106,7 +186,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
         await turn.run(turn.notifyOutbound)
         await turn.run(turn.notifyNotice)
         return reply(
-          `Registered schedule ${done.schedule.id} (${describeRule(checked.rule)}). Next times: ${timesOf(checked.rule, done.preview)}`,
+          `Registered schedule ${done.schedule.id} (${describeRule(checked.rule)}). Next times: ${timesOf(checked.rule, done.preview)}${trial ? ` ${trialNote(trial)}` : ''}`,
         )
       },
       { alwaysLoad: true },

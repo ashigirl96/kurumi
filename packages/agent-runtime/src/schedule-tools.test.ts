@@ -3,7 +3,8 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { asc, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import { Runtime } from './runtime.ts'
+import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
+import { Runtime, type RuntimeConfig } from './runtime.ts'
 import { hostTimeZone, readableTime, validate } from './schedule-rule.ts'
 import { ScheduleRefused, registerSchedule, registrantOfTurn } from './schedule-store.ts'
 import { type TurnId, schedules, turns } from './schema.ts'
@@ -51,9 +52,12 @@ const calls = (...steps: readonly (readonly [string, Record<string, unknown>])[]
 
 const cron = { kind: 'cron', expression: '0 9 * * *' }
 
-const setup = (script: Script, now = at('00:00:30')) => {
+const setup = (script: Script, now = at('00:00:30'), overrides: Partial<RuntimeConfig> = {}) => {
   const clock = { ms: now }
-  const h = harness(() => script, { schedule: { now: () => clock.ms, interval: '20 millis' } })
+  const h = harness(() => script, {
+    schedule: { now: () => clock.ms, interval: '20 millis' },
+    ...overrides,
+  })
   return { h, clock }
 }
 
@@ -368,5 +372,226 @@ describe('registrantOfTurn', () => {
         expect(refusal).toMatchObject({ reason: '受信の無いターンでは、誰の頼みか決められない' })
       }),
     )
+  })
+})
+
+const trialWith = (verdict: CheckVerdict) => {
+  const jobs: CheckJob[] = []
+  return {
+    jobs,
+    runCheck: async (job: CheckJob) => (jobs.push(job), verdict),
+  }
+}
+
+describe('Wake Check を添えた予定の登録', () => {
+  const check = { connection: 'gh', script: 'return { wake: false }' }
+  const create = (extra: Record<string, unknown> = {}, input = check) =>
+    calls([
+      'schedule_create',
+      { request: '新しい issue を見て', rule: cron, check: input, ...extra },
+    ])
+
+  test('登録する前に、登録しているターンを持ち主にして 1 度流し、通れば本文を予定に残す', async () => {
+    const trial = trialWith({ kind: 'wake', note: '3 件' })
+    const { h } = setup(create(), at('00:00:30'), { runCheck: trial.runCheck })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        const [schedule] = yield* allSchedules
+        expect(schedule?.check).toEqual(check)
+        const [turn] = yield* allTurns
+        expect(trial.jobs).toEqual([
+          {
+            owner: { kind: 'trial', turnId: turn!.id },
+            agent: 'test-agent',
+            connection: 'gh',
+            script: check.script,
+            input: {
+              now: new Date(schedule!.preview![0]!).toISOString(),
+              since: '2026-12-04T00:00:30.000Z',
+            },
+          },
+        ])
+        const [result] = yield* results(h)
+        expect(result!.isError).toBe(false)
+        expect(result!.text).toContain(
+          'Check trial returned { wake: true } with a note of 3 characters',
+        )
+        expect(result!.text).not.toContain('3 件')
+      }),
+    )
+  })
+
+  test('書き込みの手前で止まった試しは登録を通し、そこまで確かめたと返す', async () => {
+    const trial = trialWith({
+      kind: 'failed',
+      failure: { kind: 'refused', refusal: 'trial-write' },
+    })
+    const { h } = setup(create(), at('00:00:30'), { runCheck: trial.runCheck })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        expect((yield* allSchedules)[0]?.check).toEqual(check)
+        const [result] = yield* results(h)
+        expect(result!.isError).toBe(false)
+        expect(result!.text).toContain('verified up to the first write')
+      }),
+    )
+  })
+
+  test.each([
+    [{ kind: 'refused', refusal: 'denied' }, 'refused:denied'],
+    [{ kind: 'upstream', status: 503 }, 'upstream:503'],
+    [{ kind: 'bad-result' }, 'bad-result'],
+    [{ kind: 'sandbox-failed' }, 'sandbox-failed'],
+    [{ kind: 'timeout' }, 'timeout'],
+    [{ kind: 'unassigned' }, 'unassigned'],
+    [{ kind: 'no-connector' }, 'no-connector'],
+    [{ kind: 'unknown' }, 'unknown'],
+  ] as const)('試しが %o で失敗したら、予定を作らず、失敗の種類を返す', async (failure, text) => {
+    const { h } = setup(create(), at('00:00:30'), {
+      runCheck: async () => ({ kind: 'failed', failure }),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        expect(yield* allSchedules).toEqual([])
+        const [result] = yield* results(h)
+        expect(result!.isError).toBe(true)
+        expect(result!.text).toContain(`(${text})`)
+        expect(result!.text).toContain('no schedule was registered')
+      }),
+    )
+  })
+
+  test('本文が投げた試しは、投げた文の頭をエージェントに返す', async () => {
+    const { h } = setup(create(), at('00:00:30'), {
+      runCheck: async () => ({
+        kind: 'failed',
+        failure: { kind: 'threw', message: 'x is not a function' },
+      }),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        expect(yield* allSchedules).toEqual([])
+        const [result] = yield* results(h)
+        expect(result!.isError).toBe(true)
+        expect(result!.text).toContain(`${checkNoteHeading}\n"x is not a function"`)
+        expect(result!.text.split(checkNoteHeading)[0]).not.toContain('x is not a function')
+      }),
+    )
+  })
+
+  test('16 KiB を超える本文は、試しを流さずに断る', async () => {
+    const trial = trialWith({ kind: 'quiet' })
+    const { h } = setup(
+      create({}, { connection: 'gh', script: `return { wake: false } // ${'あ'.repeat(6000)}` }),
+      at('00:00:30'),
+      { runCheck: trial.runCheck },
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        expect(yield* allSchedules).toEqual([])
+        expect(trial.jobs).toEqual([])
+        const [result] = yield* results(h)
+        expect(result).toMatchObject({ isError: true })
+        expect(result!.text).toContain('16 KiB')
+      }),
+    )
+  })
+
+  test('確認を流す口が無ければ、登録を断る', async () => {
+    const { h } = setup(create())
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        expect(yield* allSchedules).toEqual([])
+        const [result] = yield* results(h)
+        expect(result!.text).toContain('sandbox-failed')
+      }),
+    )
+  })
+
+  test('check の無い予定は、試しを流さず check が null で、登録メッセージに確認の行が付かない', async () => {
+    const trial = trialWith({ kind: 'quiet' })
+    const { h } = setup(
+      calls(['schedule_create', { request: '朝の要約', rule: cron }]),
+      at('00:00:30'),
+      { runCheck: trial.runCheck },
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        expect((yield* allSchedules)[0]?.check).toBeNull()
+        yield* eventually(
+          'card',
+          Effect.sync(() => h.cards.length === 1),
+        )
+      }),
+    )
+    expect(trial.jobs).toEqual([])
+    expect(h.cards[0]?.schedule?.checkConnection).toBeUndefined()
+  })
+
+  test('同時に登録する確認の試しは、確認の枠を 2 つで分け合う', async () => {
+    let running = 0
+    let peak = 0
+    const { h } = setup(create(), at('00:00:30'), {
+      runCheck: async () => {
+        peak = Math.max(peak, ++running)
+        await Bun.sleep(300)
+        running--
+        return { kind: 'quiet' }
+      },
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        for (const room of ['c1', 'c2', 'c3']) yield* runtime.receive(inbound('毎朝見て', { room }))
+        yield* eventually('three turns', turnsEnded(3))
+        expect(yield* allSchedules).toHaveLength(3)
+        expect(peak).toBeLessThanOrEqual(2)
+      }),
+    )
+  })
+
+  test('check を添えた予定の登録メッセージに、確認の Connection の名前が入る', async () => {
+    const { h } = setup(create(), at('00:00:30'), { runCheck: async () => ({ kind: 'quiet' }) })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually(
+          'card',
+          Effect.sync(() => h.cards.length === 1),
+        )
+      }),
+    )
+    expect(h.cards[0]?.schedule?.checkConnection).toBe('gh')
   })
 })
