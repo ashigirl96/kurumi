@@ -140,4 +140,4 @@ Docker Desktop for Mac は持ち主を変換する（ホストの利用者に見
 | L5 | INFO | 175、230、214、211、225 ミリ秒。中央値 214 |
 | 6 | PASS | `real.test.ts` は 35 pass、1 skip、0 fail、377.6 秒 |
 
-`real.test.ts` の 1 回目は 1 件が落ちた。`afterEach` の `docker rm -f` が、`--rm` で Docker が消している最中のコンテナに重なり、`removal ... is already in progress` で断られたもので、試験の本体は通っていた。
+`real.test.ts` の 1 回目は 1 件が落ちた。`afterEach` の `docker rm -f` が、`--rm` で Docker が消している最中のコンテナに重なり、`removal ... is already in progress` で断られたもので、試験の本体は通っていた。この競り合いは #222 で直した。
