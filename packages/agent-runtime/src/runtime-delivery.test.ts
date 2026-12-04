@@ -14,6 +14,7 @@ import {
   doneStep,
   eventually,
   harness,
+  recordingTs,
   timelineDm,
   inbound,
   run,
@@ -29,7 +30,7 @@ describe('Runtime', () => {
     const h = harness((n) => say(`答え ${n}`))
     const sent: string[] = []
     const portFor = (label: string) => ({
-      deliver: (m: { body: string }) => Effect.sync(() => (sent.push(`${label}:${m.body}`), [])),
+      deliver: (m: { body: string }) => Effect.sync(() => void sent.push(`${label}:${m.body}`)),
     })
     await run(
       h,
@@ -64,7 +65,7 @@ describe('Runtime', () => {
           attempts++
           return m.body === '答え 0'
             ? Effect.fail(new Undeliverable({ reason: 'not_in_channel' }))
-            : Effect.succeed([])
+            : Effect.void
         }),
     })
     await run(
@@ -99,7 +100,7 @@ describe('Runtime', () => {
           attempts++
           if (attempts === 1) return Effect.fail(new Error('チャンネルが落ちている'))
           succeeded.push(m.body)
-          return Effect.succeed([])
+          return Effect.void
         }),
     })
     await run(
@@ -130,7 +131,7 @@ describe('Runtime', () => {
             if (m.room === 'broken' && !succeeded.includes('別の会話の答え'))
               return Effect.fail(new Error('この会話には届かない'))
             succeeded.push(m.body)
-            return Effect.succeed([])
+            return Effect.void
           }),
       },
     )
@@ -162,7 +163,7 @@ describe('Runtime', () => {
             return Effect.never
           }
           succeeded.push(m.body)
-          return Effect.succeed([])
+          return Effect.void
         }),
     })
     await run(
@@ -184,13 +185,14 @@ describe('Runtime', () => {
   test('配達関数が返した ts は、送信メッセージの部分ごとに、その会話の行と共に残り、届かなかった配達の分は残らない', async () => {
     let attempts = 0
     const h = harness(() => ({ first: { steps: [send('途中経過'), doneStep] } }), {
-      deliver: (m) =>
+      deliver: recordingTs((m) =>
         Effect.suspend(() => {
           attempts++
           return attempts === 1
             ? Effect.fail(new Error('チャンネルが落ちている'))
             : Effect.succeed([`${m.id}a`, `${m.id}b`])
         }),
+      ),
     })
     await run(
       h,
@@ -216,6 +218,38 @@ describe('Runtime', () => {
     )
   })
 
+  test('部分を 1 つ記録すると、配達が終わる前に outbound_posts に残り、送り直しにはその部分が届いた分として渡る', async () => {
+    const progressSeen: { posts: readonly string[]; files: number }[] = []
+    const h = harness(() => say('届け直す'), {
+      deliver: (_m, progress, record) => {
+        progressSeen.push(progress)
+        return progressSeen.length === 1
+          ? record({ kind: 'post', index: 0, platformMessageId: 'P0' }).pipe(
+              Effect.andThen(Effect.fail(new Error('続きが届かない'))),
+            )
+          : record({ kind: 'post', index: 1, platformMessageId: 'P1' })
+      },
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('届けて'))
+        yield* eventually(
+          'first part recorded',
+          Effect.map(allOutboundPosts, (rows) => rows.length === 1),
+        )
+        expect((yield* allOutbound)[0]?.state).not.toBe('delivered')
+        yield* deliveredRows(1)
+        expect((yield* allOutboundPosts).map((r) => r.platformMessageId)).toEqual(['P0', 'P1'])
+      }),
+    )
+    expect(progressSeen).toEqual([
+      { posts: [], files: 0 },
+      { posts: ['P0'], files: 0 },
+    ])
+  })
+
   test('配達に失敗した後に pending へ戻せなくても、戻せるようになったら配達し直される', async () => {
     let attempts = 0
     const succeeded: string[] = []
@@ -225,7 +259,7 @@ describe('Runtime', () => {
           attempts++
           if (attempts === 1) return Effect.fail(new Error('チャンネルが落ちている'))
           succeeded.push(m.body)
-          return Effect.succeed([])
+          return Effect.void
         }),
     })
     await run(

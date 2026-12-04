@@ -1245,6 +1245,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
         body: outboundMessages.body,
         scheduleId: outboundMessages.scheduleId,
         attachments: outboundMessages.attachments,
+        deliveredFiles: outboundMessages.deliveredFiles,
       })
       .from(outboundMessages)
       .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
@@ -1294,71 +1295,93 @@ export const releaseAllSendingOutbound = Effect.gen(function* () {
     .where(eq(outboundMessages.state, 'sending'))
 })
 
-/**
- * 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す。
- * 根がまだ無いスレッドは、最初に届いた投稿を根にする。同じ transaction なので、届いた投稿の記録と根は離れない。
- */
-const recordPosts = (
-  tx: Transaction,
-  message: { readonly id: number; readonly conversationId: ConversationId },
-  posts: readonly string[],
-) =>
-  Effect.gen(function* () {
-    if (posts.length === 0) return
-    yield* tx
-      .insert(outboundPosts)
-      .values(
-        posts.map((platformMessageId) => ({
-          outboundId: message.id,
-          conversationId: message.conversationId,
-          platformMessageId,
-        })),
-      )
-      .onConflictDoNothing()
-    const taken = alias(conversations, 'taken')
-    yield* tx
-      .update(conversations)
-      .set({ threadRoot: posts[0]! })
-      .where(
-        and(
-          eq(conversations.id, message.conversationId),
-          like(conversations.threadRoot, unrootedColumnPattern),
-          // 記録より先にそのスレッドへの返信が届くと、返信がその根の会話を作っている。根は付けず、返信はその会話で答える。
-          notExists(
-            tx
-              .select({ id: taken.id })
-              .from(taken)
-              .where(
-                and(
-                  eq(taken.channel, conversations.channel),
-                  eq(taken.agent, conversations.agent),
-                  eq(taken.room, conversations.room),
-                  eq(taken.threadRoot, posts[0]!),
-                ),
-              ),
-          ),
-        ),
-      )
-  })
-
 type Delivering = { readonly id: number; readonly conversationId: ConversationId }
 
-const settle = (message: Delivering, state: 'delivered' | 'failed', posts: readonly string[]) =>
+/** 部分を送った記録。送り直しは、記録のある部分を飛ばして続きから出す */
+export type PartReceipt =
+  | { readonly kind: 'post'; readonly index: number; readonly platformMessageId: string }
+  | { readonly kind: 'file'; readonly index: number }
+
+/**
+ * 投稿は既に出ているので、行が `sending` でなくなっていても残す。
+ * 根がまだ無いスレッドは、1 つ目の部分を根にする。同じ transaction なので、投稿の記録と根は離れない。
+ */
+export const recordPart = (message: Delivering, receipt: PartReceipt) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    return yield* db.transaction((tx) =>
+    if (receipt.kind === 'file') {
+      yield* db
+        .update(outboundMessages)
+        .set({ deliveredFiles: receipt.index + 1 })
+        .where(
+          and(
+            eq(outboundMessages.id, message.id),
+            lt(outboundMessages.deliveredFiles, receipt.index + 1),
+          ),
+        )
+      return
+    }
+    yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* tx
-          .update(outboundMessages)
-          .set({ state })
-          .where(and(eq(outboundMessages.id, message.id), eq(outboundMessages.state, 'sending')))
-        yield* recordPosts(tx, message, posts)
+          .insert(outboundPosts)
+          .values({
+            outboundId: message.id,
+            conversationId: message.conversationId,
+            platformMessageId: receipt.platformMessageId,
+          })
+          .onConflictDoNothing()
+        if (receipt.index !== 0) return
+        const taken = alias(conversations, 'taken')
+        yield* tx
+          .update(conversations)
+          .set({ threadRoot: receipt.platformMessageId })
+          .where(
+            and(
+              eq(conversations.id, message.conversationId),
+              like(conversations.threadRoot, unrootedColumnPattern),
+              // 記録より先にそのスレッドへの返信が届くと、返信がその根の会話を作っている。根は付けず、返信はその会話で答える。
+              notExists(
+                tx
+                  .select({ id: taken.id })
+                  .from(taken)
+                  .where(
+                    and(
+                      eq(taken.channel, conversations.channel),
+                      eq(taken.agent, conversations.agent),
+                      eq(taken.room, conversations.room),
+                      eq(taken.threadRoot, receipt.platformMessageId),
+                    ),
+                  ),
+              ),
+            ),
+          )
       }),
     )
   })
 
-export const markDelivered = (message: Delivering, posts: readonly string[]) =>
-  settle(message, 'delivered', posts)
+/** 届いた投稿の ts を、部分の順に */
+export const postsOf = (outboundId: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const rows = yield* db
+      .select({ ts: outboundPosts.platformMessageId })
+      .from(outboundPosts)
+      .where(eq(outboundPosts.outboundId, outboundId))
+      .orderBy(asc(outboundPosts.id))
+    return rows.map((r) => r.ts)
+  })
+
+const settle = (id: number, state: 'delivered' | 'failed') =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(outboundMessages)
+      .set({ state })
+      .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, 'sending')))
+  })
+
+export const markDelivered = (id: number) => settle(id, 'delivered')
 
 export const listLiveStagedFolders = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
@@ -1383,9 +1406,8 @@ export const releaseOutbound = (id: number) =>
       .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, 'sending')))
   })
 
-/** 出し終えていた部分があれば、その ts を残すので、後のカードの書き直しはその投稿を探せる */
-export const markUndeliverable = (message: Delivering, posted: readonly string[]) =>
-  settle(message, 'failed', posted)
+/** 出し終えていた部分の投稿は、部分ごとの記録として残っている */
+export const markUndeliverable = (id: number) => settle(id, 'failed')
 
 export type HistoryEntry = {
   readonly from: 'user' | 'agent'

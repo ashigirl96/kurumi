@@ -13,7 +13,7 @@ import { Effect } from 'effect'
 
 import { makeSlackDeliver } from './deliver.ts'
 import { cardsBlocks, maxCards } from './schedule-card.ts'
-import { fakeSlack } from './testing.ts'
+import { fakeSlack, withLedger } from './testing.ts'
 
 const closers: (() => void)[] = []
 afterEach(() => {
@@ -174,10 +174,12 @@ const message = (over: Record<string, unknown>) =>
 const start = () => {
   const slack = fakeSlack()
   closers.push(() => slack.stop())
-  const deliver = makeSlackDeliver({
-    botToken: Effect.succeed('xoxb-test'),
-    apiBase: slack.apiBase,
-  })
+  const deliver = withLedger(
+    makeSlackDeliver({
+      botToken: Effect.succeed('xoxb-test'),
+      apiBase: slack.apiBase,
+    }),
+  )
   return { slack, deliver }
 }
 
@@ -392,15 +394,18 @@ describe('配達の送り直し（会話と添付）', () => {
       },
     })
     closers.push(() => void proxy.stop(true))
-    const deliver = makeSlackDeliver({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: `http://127.0.0.1:${proxy.port}/api`,
-    })
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: `http://127.0.0.1:${proxy.port}/api`,
+      }),
+    )
     const error = await Effect.runPromise(
       Effect.flip(deliver(withFile({ body: '作りました', cards: [card()] }))),
     )
     expect(error).toBeInstanceOf(Undeliverable)
-    expect(error).toMatchObject({ reason: 'missing_scope', posted: [slack.posts[0]!.ts] })
+    expect(error).toMatchObject({ reason: 'missing_scope' })
+    expect(deliver.posted(1)).toEqual([slack.posts[0]!.ts])
   })
 })
 

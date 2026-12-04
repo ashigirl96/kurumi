@@ -13,7 +13,7 @@ import { makeSlackChannel } from './channel.ts'
 import { makeSlackDeliver } from './deliver.ts'
 import { makeSlackIndicator } from './indicator.ts'
 import { type SlackLog, connectSocketMode } from './socket-mode.ts'
-import { type FakeSlack, fakeSlack } from './testing.ts'
+import { type FakeSlack, fakeSlack, withLedger } from './testing.ts'
 
 const me = 'UME'
 const dm = 'D1'
@@ -527,18 +527,20 @@ const post = async (kind: 'final' | 'progress' | 'notice', body: string) => {
   const slack = fakeSlack()
   closers.push(() => slack.stop())
   await Effect.runPromise(
-    makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })({
-      id: 1,
-      channel: 'slack',
-      room: dm,
-      agent: 'personal',
-      sessionId: 's',
-      turnId: null,
-      attachments: [],
-      cards: [],
-      kind,
-      body,
-    }),
+    withLedger(makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase }))(
+      {
+        id: 1,
+        channel: 'slack',
+        room: dm,
+        agent: 'personal',
+        sessionId: 's',
+        turnId: null,
+        attachments: [],
+        cards: [],
+        kind,
+        body,
+      },
+    ),
   )
   return slack.posts
 }
@@ -575,10 +577,12 @@ describe('makeSlackDeliver', () => {
   test('スレッドの会話への送信メッセージは、分けた部分のすべてを、そのスレッドへ出し、親の会話へは thread_ts を付けない', async () => {
     const slack = fakeSlack()
     closers.push(() => slack.stop())
-    const deliver = makeSlackDeliver({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: slack.apiBase,
-    })
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: slack.apiBase,
+      }),
+    )
     const outbound = {
       channel: 'slack',
       room: 'C1',
@@ -604,10 +608,12 @@ describe('makeSlackDeliver', () => {
       const slack = fakeSlack()
       closers.push(() => slack.stop())
       slack.failPostAttempts.add(k)
-      const deliver = makeSlackDeliver({
-        botToken: Effect.succeed('xoxb-test'),
-        apiBase: slack.apiBase,
-      })
+      const deliver = withLedger(
+        makeSlackDeliver({
+          botToken: Effect.succeed('xoxb-test'),
+          apiBase: slack.apiBase,
+        }),
+      )
       const outbound = {
         id: 7,
         channel: 'slack',
@@ -632,7 +638,9 @@ describe('makeSlackDeliver', () => {
     const slack = fakeSlack()
     closers.push(() => slack.stop())
     const ts = await Effect.runPromise(
-      makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })({
+      withLedger(
+        makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase }),
+      )({
         id: 1,
         channel: 'slack',
         room: dm,
@@ -655,10 +663,12 @@ describe('makeSlackDeliver', () => {
     closers.push(() => slack.stop())
     slack.notInChannel.add('C-LEFT')
     slack.failPostAttempts.add(2)
-    const deliver = makeSlackDeliver({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: slack.apiBase,
-    })
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: slack.apiBase,
+      }),
+    )
     const to = (room: string) =>
       Effect.runPromise(
         deliver({
@@ -768,7 +778,7 @@ describe('makeSlackChannel', () => {
       { apiBase: slack.apiBase },
     )
     await Effect.runPromise(
-      port.deliver({
+      withLedger(port.deliver)({
         id: 1,
         channel: 'slack',
         room: dm,

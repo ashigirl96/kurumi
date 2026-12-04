@@ -431,6 +431,8 @@ export const outboundMessages = sqliteTable(
     // 付けて送るファイル。Host が持つ写しを、届くか諦めるまで参照する。null は付けない。
     attachments: attachmentsColumn(OutboundAttachment)('attachments'),
     scheduleId: integer('schedule_id').references(() => schedules.id),
+    // 送り終えた添付ファイルの数。送り直しは続きから出す。
+    deliveredFiles: integer('delivered_files').notNull().default(0),
     state: text({ enum: outboundStates }).notNull(),
     createdAt: timestamp('created_at')
       .notNull()

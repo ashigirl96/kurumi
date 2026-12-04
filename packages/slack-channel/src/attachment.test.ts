@@ -9,7 +9,7 @@ import { Effect } from 'effect'
 
 import { isSlackFileUrl, makeSlackFetchAttachment } from './attachment.ts'
 import { makeSlackDeliver } from './deliver.ts'
-import { fakeSlack } from './testing.ts'
+import { fakeSlack, withLedger } from './testing.ts'
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -121,10 +121,12 @@ const message = (
 describe('Slack へのファイルのアップロード', () => {
   test('本文を投稿してから、3 段のアップロードで、会話（スレッドなら根）へ出す。ファイルだけの答えは本文を投稿しない', async () => {
     const { slack, dir } = setup()
-    const deliver = makeSlackDeliver({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: slack.apiBase,
-    })
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: slack.apiBase,
+      }),
+    )
     await Effect.runPromise(
       deliver(message(files(dir, ['a.txt']), { body: 'できました', threadRoot: '1.1' })),
     )
@@ -148,10 +150,12 @@ describe('Slack へのファイルのアップロード', () => {
   test('確定が 1 度失敗しても、送り直しは上げ終えたファイルを重ねずに続きから上げる', async () => {
     const { slack, dir } = setup()
     slack.failUploadAttempts.add(2)
-    const deliver = makeSlackDeliver({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: slack.apiBase,
-    })
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: slack.apiBase,
+      }),
+    )
     const attachments = files(dir, ['one.txt', 'two.txt'])
     const first = await Effect.runPromise(Effect.exit(deliver(message(attachments))))
     expect(first._tag).toBe('Failure')
@@ -162,10 +166,12 @@ describe('Slack へのファイルのアップロード', () => {
   test('bot が外された会話へのアップロードは Undeliverable で失敗する', async () => {
     const { slack, dir } = setup()
     slack.notInChannel.add('C1')
-    const deliver = makeSlackDeliver({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: slack.apiBase,
-    })
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: slack.apiBase,
+      }),
+    )
     const exit = await Effect.runPromise(Effect.exit(deliver(message(files(dir, ['a.txt'])))))
     expect(exit._tag).toBe('Failure')
     expect(JSON.stringify(exit)).toContain('Undeliverable')

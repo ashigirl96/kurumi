@@ -13,6 +13,7 @@ import { placeOf } from '../conversation-place.ts'
 import { type SessionKey, agentConfigDir, attachmentsRoot, sessionPaths } from '../paths.ts'
 import {
   type AgentConfig,
+  type Deliver,
   type InboundInput,
   type OutboundToDeliver,
   type ScheduleCard,
@@ -82,6 +83,20 @@ type Delivered = Exclude<OutboundToDeliver, { kind: 'schedule' | 'schedule-refre
   readonly cards: readonly ScheduleCard[]
 }
 
+/** 返した ts を、部分の順に 1 つずつ記録して届いたことにする配達 */
+export const recordingTs =
+  (post: (message: OutboundToDeliver) => Effect.Effect<readonly string[], unknown>): Deliver =>
+  (message, _progress, record) =>
+    post(message).pipe(
+      Effect.flatMap((posts) =>
+        Effect.forEach(
+          posts,
+          (platformMessageId, index) => record({ kind: 'post', index, platformMessageId }),
+          { discard: true },
+        ),
+      ),
+    )
+
 export const harness = (
   scriptFor: (n: number) => Script,
   overrides: Partial<RuntimeConfig> & {
@@ -111,7 +126,7 @@ export const harness = (
   const port: ChannelPort = {
     deliver:
       deliver ??
-      ((m) =>
+      recordingTs((m) =>
         Effect.sync(() => {
           if (m.kind === 'schedule') cards.push(m)
           else if (m.kind === 'schedule-refresh') {
@@ -120,7 +135,8 @@ export const harness = (
           } else delivered.push({ cards: [], ...m })
           // 本物の配達と同じく、投稿ごとに違う ts を返す。
           return [`${m.id}.000100`]
-        })),
+        }),
+      ),
     ...(indicator && { indicator }),
     ...(fetchAttachment && { fetchAttachment }),
   }

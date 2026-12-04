@@ -4,6 +4,7 @@ import { asc } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { Statement } from 'effect/sql'
 
+import { placeOf } from './conversation-place.ts'
 import type { OutboundToDeliver } from './outbound.ts'
 import { Runtime } from './runtime.ts'
 import { type ScheduleRule, validate } from './schedule-rule.ts'
@@ -31,6 +32,7 @@ import {
   eventually,
   firstPrompt,
   harness,
+  recordingTs,
   inbound,
   onSharedDb,
   parked,
@@ -721,7 +723,7 @@ describe('new-post の回の答えが届いてから記録されるまでに、�
     let runtime: typeof Runtime.Service | undefined
     const h = harness((n) => say(n === 0 ? 'まとめました' : '返信に答えます'), {
       schedule,
-      deliver: (m) =>
+      deliver: recordingTs((m) =>
         Effect.gen(function* () {
           const ts = `${m.id}.000100`
           if (m.kind === 'schedule') return [ts]
@@ -731,6 +733,7 @@ describe('new-post の回の答えが届いてから記録されるまでに、�
             yield* runtime!.receive(inbound('続けて', { threadRoot: ts }))
           return [ts]
         }),
+      ),
     })
     await run(
       h,
@@ -746,6 +749,39 @@ describe('new-post の回の答えが届いてから記録されるまでに、�
       [undefined, 'まとめました'],
       [`${answer!.id}.000100`, '返信に答えます'],
     ])
+  })
+})
+
+describe('new-post の回の答えの 1 つ目の部分を記録した時点で', () => {
+  test('配達が終わっていなくても、その投稿がスレッドの根になる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), {
+      schedule,
+      deliver: (m, _progress, record) =>
+        m.kind === 'schedule'
+          ? record({ kind: 'post', index: 0, platformMessageId: `${m.id}.000100` })
+          : record({ kind: 'post', index: 0, platformMessageId: 'ANSWER.1' }).pipe(
+              Effect.andThen(Effect.fail(new Error('続きが届かない'))),
+            ),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post')
+        clock.ms = at('00:01:00')
+        yield* eventually(
+          'thread rooted by the first part',
+          Effect.map(allConversations, (rows) =>
+            rows.some((c) => c.parentId !== null && placeOf(c.threadRoot).kind === 'thread'),
+          ),
+        )
+        const thread = (yield* allConversations).find((c) => c.parentId !== null)
+        expect(placeOf(thread!.threadRoot)).toEqual({ kind: 'thread', root: 'ANSWER.1' })
+        expect(
+          (yield* allOutbound).some((o) => o.state === 'delivered' && o.kind === 'final'),
+        ).toBe(false)
+      }),
+    )
   })
 })
 
@@ -778,12 +814,13 @@ describe('new-post の回の最初の投稿の配達の前後で落ちても、�
     const answers: OutboundToDeliver[] = []
     const h = harness(() => say('はい'), {
       schedule,
-      deliver: (m) =>
+      deliver: recordingTs((m) =>
         m.kind === 'schedule'
           ? Effect.succeed([`${m.id}.000100`])
           : Effect.promise(() => gate.promise).pipe(
               Effect.map(() => (answers.push(m), [`${m.id}.000100`])),
             ),
+      ),
     })
     const pause = pauseStatement((sql) => sql.startsWith('insert into "outbound_posts"'))
     await onSharedDb(h, (boot, db) =>
@@ -1048,7 +1085,7 @@ describe('予定のカードと書き直し', () => {
     const crash = { armed: false, reached: false }
     const h: ReturnType<typeof harness> = harness(() => say('はい'), {
       schedule,
-      deliver: (m) =>
+      deliver: recordingTs((m) =>
         m.kind === 'schedule-refresh' && crash.armed
           ? Effect.sync(() => void (crash.reached = true)).pipe(Effect.andThen(Effect.never))
           : Effect.sync(() => {
@@ -1056,6 +1093,7 @@ describe('予定のカードと書き直し', () => {
               if (m.kind === 'schedule-refresh') h.refreshes.push(m)
               return m.kind === 'schedule' ? [`${m.id}.000100`] : []
             }),
+      ),
     })
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {

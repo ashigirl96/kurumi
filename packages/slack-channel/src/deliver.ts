@@ -246,16 +246,13 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
           ),
         { discard: true },
       ),
-    ).pipe(
-      Effect.as([] as string[]),
-      Effect.tap(() => Effect.sync(() => forget(id))),
-    )
+    ).pipe(Effect.tap(() => Effect.sync(() => forget(id))))
   }
 
-  return (message) => {
+  return (message, _progress, record) => {
     if (message.kind === 'schedule-refresh') return rewriteAll(message.id, message.rewrites)
     const carrier = carrierOf(message)
-    if (message.kind === 'schedule' && carrier.cards.length === 0) return Effect.succeed([])
+    if (message.kind === 'schedule' && carrier.cards.length === 0) return Effect.void
     const posted = postedParts.get(message.id) ?? []
     postedParts.set(message.id, posted)
     const parts = partsOf(carrier)
@@ -278,7 +275,9 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
               Effect.flatMap(({ ts }) =>
                 ts === undefined
                   ? Effect.fail(new Error('slack chat.postMessage: no ts'))
-                  : Effect.sync(() => void posted.push(ts)),
+                  : record({ kind: 'post', index, platformMessageId: ts }).pipe(
+                      Effect.tap(() => Effect.sync(() => void posted.push(ts))),
+                    ),
               ),
             ),
       { discard: true },
@@ -305,18 +304,18 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
               : Effect.flatMap(options.botToken, (token) =>
                   uploadFile(apiBase, token, message, file),
                 ).pipe(
+                  Effect.andThen(record({ kind: 'file', index })),
                   Effect.tap(() => Effect.sync(() => uploadedFiles.set(message.id, index + 1))),
                 ),
           { discard: true },
         ),
       ),
-      Effect.map(() => [...posted]),
       Effect.tap(() => Effect.sync(() => forget(message.id))),
       // bot が外された会話や、送る権限の無い app には、直すまで何度送っても届かない。
       Effect.mapError((error) =>
         error instanceof SlackApiError &&
         (error.code === 'not_in_channel' || error.code === 'missing_scope')
-          ? new Undeliverable({ reason: error.code, posted: [...posted] })
+          ? new Undeliverable({ reason: error.code })
           : error,
       ),
       // 送り直されない送信メッセージの覚えは、Host が動く間たまり続けるので捨てる。
