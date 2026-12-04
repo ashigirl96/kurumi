@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { Deferred, Effect, Fiber } from 'effect'
 import { z } from 'zod'
 
-import { answerAccessRequestOnce } from './access-requests.ts'
+import { answerAccessRequestOnce, heldInput } from './access-requests.ts'
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, type ReceiveOutcome, Runtime } from './runtime.ts'
 import { accessRequests } from './schema.ts'
@@ -739,6 +739,20 @@ describe('利用許可の依頼', () => {
           ['denied', '<@UBOT> 頼む'],
           [null, '<@UBOT> もう一度'],
         ])
+      }),
+    )
+  })
+
+  test('許可を待つメンションの添付ファイルは、流し直す受信にも付く', async () => {
+    const h = harness(() => say('はい'))
+    const attachments = [{ name: 'report.pdf', type: 'application/pdf', ref: 'F1', size: 10 }]
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(ask('読んで', 'C1', { attachments }))
+        const [request] = yield* allRequests
+        expect(heldInput(request!).attachments).toEqual(attachments)
       }),
     )
   })

@@ -24,8 +24,11 @@ export const slackManifest = (appName: string) => ({
         'groups:read',
         'users:read',
         'assistant:write',
+        'files:read',
+        'files:write',
       ],
-      user: ['search:read.public', 'channels:history', 'chat:write'],
+      // user の files:read は、Slack の公式 MCP の slack_read_file が、後のターンで添付ファイルを取り直すのに要る。
+      user: ['search:read.public', 'channels:history', 'chat:write', 'files:read'],
     },
     redirect_urls: ['http://127.0.0.1:53682/callback'],
     // PKCE を有効にすると app は公開クライアントになり、戻せない。

@@ -58,7 +58,7 @@ _Avoid_: workdir、sandbox、group folder
 _Avoid_: auto memory、notes、knowledge base
 
 **History（会話履歴）**:
-エージェントが加わった会話の、受信メッセージと送信メッセージの本文を Kurumi が残したもの。会話の内容の正本である。
+エージェントが加わった会話の、受信メッセージと送信メッセージの本文と、添付ファイルの参照を Kurumi が残したもの。会話の内容の正本である。添付ファイルの中身は含まない。
 _Avoid_: archive、log、transcript
 
 **Transcript（会話記録）**:
@@ -138,6 +138,10 @@ _Avoid_: messages_in、input
 **Outbound Message（送信メッセージ）**:
 エージェントから会話へ返すメッセージ。
 _Avoid_: messages_out、reply、output
+
+**Attachment（添付ファイル）**:
+受信メッセージか送信メッセージに付くファイル。中身の正本はチャットサービスにあり、Kurumi は会話履歴に名前、種類、チャットサービスで引き直すための参照だけを残す。受信の添付ファイルは、許された人の発言に付いたものだけが、その受信メッセージを受け取ったターンの間、中身までエージェントに見える。送信の添付ファイルは、その送信メッセージが届くか、届けるのを諦めるまで、Kurumi が中身を持つ。
+_Avoid_: file、media、upload、document
 
 ## 境界
 

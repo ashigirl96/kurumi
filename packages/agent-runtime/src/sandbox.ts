@@ -1,11 +1,14 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
 import { Data, Effect, Schedule, Semaphore } from 'effect'
+
+import { TooLarge, writeCapped } from './attachments.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -23,6 +26,8 @@ export type TurnSandbox = {
   readonly workspaceDir: string
   readonly homeDir: string
   readonly agentConfigDir: string
+  /** このターンが受け取る受信の添付ファイルの置き場。コンテナには `/attachments` に読み取り専用で mount する */
+  readonly attachmentsDir: string
   readonly token: string
   readonly git: GitIdentity
 }
@@ -49,18 +54,33 @@ export class DockerCommandFailed extends Data.TaggedError('DockerCommandFailed')
   readonly cause: unknown
 }> {}
 
+/** `reason` はそのままエージェントに見える */
+export class CopyOutFailed extends Data.TaggedError('CopyOutFailed')<{ readonly reason: string }> {}
+
 export interface Sandbox {
   /** `spawn` の前に呼ぶ。ターンだけの `--internal` ネットワークを作り、中継を繋ぐ */
   createNetwork(turn: TurnSandbox): Effect.Effect<void, DockerCommandFailed>
   spawn(turn: TurnSandbox, options: SpawnOptions): SpawnedProcess
   /** コンテナ、中継の切り離し、ネットワークを消す。何度呼んでも、途中まで作った状態からでも片付く */
   dispose(turn: TurnSandbox): Effect.Effect<void, DockerCommandFailed>
+  /**
+   * コンテナの視点で `containerPath` を読み、`maxBytes` を超えない中身を `dest`（Host のパス）へ書く。
+   * リンクもコンテナの中で解決されるので、Host のファイルへは逃げられない。
+   */
+  copyOut(
+    turn: TurnSandbox,
+    containerPath: string,
+    dest: string,
+    maxBytes: number,
+  ): Effect.Effect<void, CopyOutFailed>
   readonly sweep: Effect.Effect<void, DockerCommandFailed>
 }
 
 const containerCaBundle = '/etc/kurumi/ca.pem'
 
 export const containerAgentConfigDir = '/agent-config'
+
+export const containerAttachmentsDir = '/attachments'
 
 /** ルートは読み取り専用なので、イメージに焼いた記憶のプラグインはエージェントが書き換えられない */
 export const containerMemoryPluginDir = '/opt/kurumi/memory-plugin'
@@ -177,6 +197,8 @@ export const dockerRunArgs = (
     '-v',
     `${turn.agentConfigDir}:${containerAgentConfigDir}:ro`,
     '-v',
+    `${turn.attachmentsDir}:${containerAttachmentsDir}:ro`,
+    '-v',
     `${config.caBundlePath}:${containerCaBundle}:ro`,
     '-w',
     '/work',
@@ -253,6 +275,37 @@ export const dockerSandbox = (config: DockerConfig): Sandbox => {
       removeContainers(turn.name).pipe(
         Effect.andThen(removeNetwork(turnNetwork(turn), config.relay.name)),
       ),
+    copyOut: (turn, containerPath, dest, maxBytes) =>
+      Effect.tryPromise({
+        try: async () => {
+          const child = spawn('docker', ['exec', turn.name, 'cat', '--', containerPath], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
+          let stderr = ''
+          child.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk).slice(-300)))
+          const closed = new Promise<number | null>((resolve) => child.once('close', resolve))
+          try {
+            await writeCapped(child.stdout, dest, maxBytes)
+          } catch (error) {
+            child.kill()
+            throw error
+          }
+          const code = await closed
+          if (code !== 0) {
+            await rm(dest, { force: true })
+            throw new Error(stderr.trim() || `cat exited with ${code}`)
+          }
+        },
+        catch: (cause) =>
+          new CopyOutFailed({
+            reason:
+              cause instanceof TooLarge
+                ? `${maxBytes / 1024 / 1024} MiB の上限を超えています`
+                : cause instanceof Error
+                  ? cause.message
+                  : String(cause),
+          }),
+      }),
     sweep: Effect.gen(function* () {
       const label = `label=${config.label}`
       const ids = (yield* dockerOutput('ps', '-aq', '--filter', label)).split('\n').filter(Boolean)

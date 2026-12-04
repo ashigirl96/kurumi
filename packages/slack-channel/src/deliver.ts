@@ -1,4 +1,4 @@
-import { type Deliver, Undeliverable } from '@kurumi/agent-runtime/runtime'
+import { type Deliver, type OutboundToDeliver, Undeliverable } from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
@@ -12,6 +12,8 @@ const SlackResponse = z.object({
   ok: z.boolean(),
   error: z.string().optional(),
   url: z.string().optional(),
+  upload_url: z.string().optional(),
+  file_id: z.string().optional(),
   team_id: z.string().optional(),
   bot_id: z.string().optional(),
   user_id: z.string().optional(),
@@ -24,7 +26,7 @@ export type SlackApiOptions = { readonly apiBase?: string }
 /** 使うたびに読む。置き換えた値が次の呼び出しから効く */
 export type Token = Effect.Effect<string, Error>
 
-class SlackApiError extends Error {
+export class SlackApiError extends Error {
   readonly code: string
   constructor(method: string, code: string) {
     super(`slack ${method}: ${code}`)
@@ -37,6 +39,8 @@ export const callSlack = (
   method: string,
   token: string,
   body: Record<string, unknown>,
+  /** `files.getUploadURLExternal` は JSON を受けず、form だけを受ける */
+  encoding: 'json' | 'form' = 'json',
 ): Effect.Effect<z.infer<typeof SlackResponse>, Error> =>
   Effect.tryPromise({
     try: async (signal) => {
@@ -44,9 +48,17 @@ export const callSlack = (
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
-          'content-type': 'application/json; charset=utf-8',
+          'content-type':
+            encoding === 'json'
+              ? 'application/json; charset=utf-8'
+              : 'application/x-www-form-urlencoded',
         },
-        body: JSON.stringify(body),
+        body:
+          encoding === 'json'
+            ? JSON.stringify(body)
+            : new URLSearchParams(
+                Object.entries(body).map(([k, v]): [string, string] => [k, String(v)]),
+              ).toString(),
         signal,
       })
       const json = SlackResponse.parse(await response.json())
@@ -101,7 +113,43 @@ const undeliverableCodes = new Set([
   'edit_window_closed',
 ])
 
+type FileToUpload = OutboundToDeliver['attachments'][number]
+
+const uploadFile = (
+  apiBase: string,
+  token: string,
+  message: Pick<OutboundToDeliver, 'room' | 'threadRoot'>,
+  file: FileToUpload,
+) =>
+  Effect.gen(function* () {
+    const content = Bun.file(file.path)
+    const slot = yield* callSlack(
+      apiBase,
+      'files.getUploadURLExternal',
+      token,
+      { filename: file.name, length: content.size },
+      'form',
+    )
+    if (slot.upload_url === undefined || slot.file_id === undefined)
+      return yield* Effect.fail(new Error('slack files.getUploadURLExternal: no upload_url'))
+    const { upload_url, file_id } = slot
+    // upload_url に認証の情報が入っているので、ボットのトークンは付けない。
+    yield* Effect.tryPromise({
+      try: async (signal) => {
+        const response = await fetch(upload_url, { method: 'POST', body: content, signal })
+        if (!response.ok) throw new Error(`slack upload: ${response.status}`)
+      },
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    })
+    return yield* callSlack(apiBase, 'files.completeUploadExternal', token, {
+      files: [{ id: file_id, title: file.name }],
+      channel_id: message.room,
+      ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
+    })
+  })
+
 export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {
+  const uploadedFiles = new Map<number, number>()
   // 送り直しで続きから出すために、投稿し終えた部分の ts を送信メッセージごとに覚える。
   const postedParts = new Map<number, string[]>()
   return (message) => {
@@ -143,7 +191,7 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
     const posted = postedParts.get(message.id) ?? []
     postedParts.set(message.id, posted)
     return Effect.forEach(
-      renderOutbound(message),
+      message.body === '' && message.attachments.length > 0 ? [] : renderOutbound(message),
       (text, index) =>
         index < posted.length
           ? Effect.void
@@ -165,18 +213,41 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
             ),
       { discard: true },
     ).pipe(
+      Effect.andThen(
+        Effect.forEach(
+          message.attachments,
+          (file, index) =>
+            index < (uploadedFiles.get(message.id) ?? 0)
+              ? Effect.void
+              : Effect.flatMap(options.botToken, (token) =>
+                  uploadFile(options.apiBase ?? defaultApiBase, token, message, file),
+                ).pipe(
+                  Effect.tap(() => Effect.sync(() => uploadedFiles.set(message.id, index + 1))),
+                ),
+          { discard: true },
+        ),
+      ),
       Effect.map(() => [...posted]),
-      Effect.tap(() => Effect.sync(() => postedParts.delete(message.id))),
-      // bot が外された会話には、招き直されるまで何度送っても届かない。
+      Effect.tap(() =>
+        Effect.sync(() => {
+          postedParts.delete(message.id)
+          uploadedFiles.delete(message.id)
+        }),
+      ),
+      // bot が外された会話や、送る権限の無い app には、直すまで何度送っても届かない。
       Effect.mapError((error) =>
-        error instanceof SlackApiError && error.code === 'not_in_channel'
+        error instanceof SlackApiError &&
+        (error.code === 'not_in_channel' || error.code === 'missing_scope')
           ? new Undeliverable({ reason: error.code })
           : error,
       ),
       // 送り直されない送信メッセージの覚えは、Host が動く間たまり続けるので捨てる。
       Effect.tapError((error) =>
         error instanceof Undeliverable
-          ? Effect.sync(() => postedParts.delete(message.id))
+          ? Effect.sync(() => {
+              postedParts.delete(message.id)
+              uploadedFiles.delete(message.id)
+            })
           : Effect.void,
       ),
     )

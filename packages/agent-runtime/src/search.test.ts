@@ -193,6 +193,31 @@ describe('会話をまたぐ参照', () => {
     )
   })
 
+  test('read_conversation と検索は、添付ファイルの名前・種類・参照を返す', async () => {
+    const { h, use } = setup()
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* timelineDm('dm')
+        const runtime = yield* Runtime
+        yield* runtime.receive({
+          ...room('dm', '図を送ります whiskey-topic'),
+          attachments: [{ name: 'fig.png', type: 'image/png', ref: 'F9' }],
+        })
+        yield* eventually('seeded', turnsEnded(1))
+        const dm = (yield* allConversations).find((c) => c.room === 'dm')!
+        use(tool('read_conversation', { conversation: dm.id }))
+        yield* runtime.receive(room('dm', '読む'))
+        yield* eventually('called', turnsEnded(2))
+        const session = (yield* allSessions).find((s) => s.room === 'dm')!
+        const hits = hitsOf((yield* toolResults(h, session.id)).at(-1)!.text)
+        expect(hits.find((x) => x.text.includes('whiskey'))?.attachments).toEqual([
+          { name: 'fig.png', type: 'image/png', ref: 'F9' },
+        ])
+      }),
+    )
+  })
+
   test('最新の発言とやり直しより前の発言が引けて読め、スレッドは親の会話と同じ範囲に入る', async () => {
     const { h, use } = setup()
     await run(

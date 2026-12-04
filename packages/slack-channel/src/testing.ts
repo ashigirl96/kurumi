@@ -32,12 +32,25 @@ const Ack = z.object({
   payload: z.looseObject({}).optional(),
 })
 
+const CompleteUpload = z.object({
+  files: z.array(z.object({ id: z.string(), title: z.string().optional() })),
+  channel_id: z.string(),
+  thread_ts: z.string().optional(),
+})
+
+type FakeFile = {
+  readonly name: string
+  readonly mimetype: string
+  readonly content: string | Uint8Array
+}
+
 type ThreadMessage = {
   readonly ts: string
   readonly user?: string
   readonly text?: string
   readonly bot_id?: string
   readonly subtype?: string
+  readonly files?: Record<string, unknown>[]
 }
 
 /** `apps.manifest.create` で作った app。トークンは、`apps.developerInstall` が返したものだけが通る */
@@ -82,6 +95,25 @@ export type FakeSlack = {
   readonly conversations: Map<string, string>
   /** スレッドの発言（根を含む）。キーは `<チャンネルの id>:<根の ts>`。無いスレッドは thread_not_found */
   readonly threads: Map<string, ThreadMessage[]>
+  /** `files.info` とダウンロードが返すファイル。キーは file id */
+  readonly files: Map<string, FakeFile>
+  /** ダウンロードの転送先。キーは file id で、値の URL へ 302 を返す */
+  readonly fileRedirects: Map<string, string>
+  /** ダウンロードの要求。`token` は付いていた Bearer */
+  readonly downloads: { readonly id: string; readonly token: string }[]
+  /** `files.completeUploadExternal` で確定したアップロード */
+  readonly uploads: {
+    readonly id: string
+    readonly name: string
+    readonly title: string | undefined
+    readonly content: Uint8Array
+    readonly channel: string
+    readonly threadTs: string | undefined
+    readonly token: string
+  }[]
+  /** `files.getUploadURLExternal` から数えた番号が入ると、確定が失敗する */
+  readonly failUploadAttempts: Set<number>
+  readonly origin: string
   /** 読むメソッドの呼び出しの記録。`users.info U1` のように、メソッドと対象を並べる */
   readonly lookups: string[]
   readonly failPostAttempts: Set<number>
@@ -156,6 +188,13 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const conversations = new Map<string, string>()
   const threads = new Map<string, ThreadMessage[]>()
   const lookups: string[] = []
+  const files = new Map<string, FakeFile>()
+  const fileRedirects = new Map<string, string>()
+  const downloads: FakeSlack['downloads'] = []
+  const uploads: FakeSlack['uploads'] = []
+  const failUploadAttempts = new Set<number>()
+  const pendingUploads = new Map<string, { name: string; content: Uint8Array }>()
+  let uploadCount = 0
   const sockets: ServerWebSocket<{ appToken: string }>[] = []
   const failPostAttempts = new Set<number>()
   const notInChannel = new Set<string>()
@@ -325,6 +364,73 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           messages ? { ok: true, messages } : { ok: false, error: 'thread_not_found' },
         )
       }
+      if (url.pathname === '/api/files.info') {
+        const id = url.searchParams.get('file') ?? ''
+        lookups.push(`files.info ${id}`)
+        const file = files.get(id)
+        return Response.json(
+          file
+            ? {
+                ok: true,
+                file: {
+                  id,
+                  name: file.name,
+                  mimetype: file.mimetype,
+                  size: Buffer.from(file.content).length,
+                  url_private_download: `${url.origin}/files-pri/${id}/download`,
+                },
+              }
+            : { ok: false, error: 'file_not_found' },
+        )
+      }
+      if (url.pathname.startsWith('/files-pri/')) {
+        const id = url.pathname.split('/')[2] ?? ''
+        downloads.push({ id, token })
+        const redirect = fileRedirects.get(id)
+        if (redirect) return new Response(null, { status: 302, headers: { location: redirect } })
+        const file = files.get(id)
+        return file
+          ? new Response(file.content, { headers: { 'content-type': file.mimetype } })
+          : new Response('no', { status: 404 })
+      }
+      if (url.pathname === '/api/files.getUploadURLExternal') {
+        const form = new URLSearchParams(await request.text())
+        uploadCount += 1
+        const id = `FUP${uploadCount}`
+        pendingUploads.set(id, { name: form.get('filename') ?? '', content: new Uint8Array() })
+        return Response.json({
+          ok: true,
+          upload_url: `${url.origin}/upload/${id}`,
+          file_id: id,
+        })
+      }
+      if (url.pathname.startsWith('/upload/')) {
+        const pending = pendingUploads.get(url.pathname.split('/')[2] ?? '')
+        if (!pending) return new Response('no', { status: 404 })
+        pending.content = new Uint8Array(await request.arrayBuffer())
+        return new Response('OK - ' + pending.content.length)
+      }
+      if (url.pathname === '/api/files.completeUploadExternal') {
+        const body = CompleteUpload.parse(await request.json())
+        if (failUploadAttempts.has(uploadCount))
+          return Response.json({ ok: false, error: 'ratelimited' })
+        for (const file of body.files) {
+          const pending = pendingUploads.get(file.id)
+          if (!pending) return Response.json({ ok: false, error: 'file_not_found' })
+          if (notInChannel.has(body.channel_id))
+            return Response.json({ ok: false, error: 'not_in_channel' })
+          uploads.push({
+            id: file.id,
+            name: pending.name,
+            title: file.title,
+            content: pending.content,
+            channel: body.channel_id,
+            threadTs: body.thread_ts,
+            token,
+          })
+        }
+        return Response.json({ ok: true })
+      }
       if (url.pathname === '/api/agents.sessions.setStatus') {
         statuses.push({ ...SessionStatus.parse(await request.json()), token })
         return Response.json(failStatus.value ? { ok: false, error: 'ratelimited' } : { ok: true })
@@ -388,6 +494,12 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     users,
     conversations,
     threads,
+    files,
+    fileRedirects,
+    downloads,
+    uploads,
+    failUploadAttempts,
+    origin: `http://127.0.0.1:${listener.port}`,
     lookups,
     failPostAttempts,
     notInChannel,

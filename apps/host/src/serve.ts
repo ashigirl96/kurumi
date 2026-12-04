@@ -23,6 +23,7 @@ import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
 import { makeSlackAccessRequests } from '@kurumi/slack-channel/access-request'
 import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
+import { makeSlackFetchAttachment } from '@kurumi/slack-channel/attachment'
 import {
   type Token,
   callSlack,
@@ -110,6 +111,12 @@ export const serve = (options: ServeOptions) =>
     const indicators = new Map(
       apps.map((app) => [app.agent, makeSlackIndicator({ botToken: app.slack.botToken, apiBase })]),
     )
+    const fetchers = new Map(
+      apps.map((app) => [
+        app.agent,
+        makeSlackFetchAttachment({ botToken: app.slack.botToken, apiBase }),
+      ]),
+    )
     const botTokens = new Map(apps.map((app) => [app.agent, app.slack.botToken]))
     const scheduleNotices = makeSlackScheduleNotices({
       apiBase,
@@ -148,6 +155,11 @@ export const serve = (options: ServeOptions) =>
             indicators.get(target.agent)?.clear(target) ??
             Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
         },
+      },
+      attachments: {
+        [slackChannelName]: (ref, dest, maxBytes, agent) =>
+          fetchers.get(agent)?.(ref, dest, maxBytes) ??
+          Effect.fail(new Error(`agent ${agent} has no Slack app`)),
       },
       credentialGateway: options.credentialGateway,
       runCheck: options.runCheck,

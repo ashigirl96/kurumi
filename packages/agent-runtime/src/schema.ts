@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import {
   type AnySQLiteColumn,
   check,
+  customType,
   index,
   integer,
   sqliteTable,
@@ -10,7 +11,9 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core'
 import { Brand } from 'effect'
+import { z } from 'zod'
 
+import { AttachmentRef, OutboundAttachment, parseAttachments } from './attachments.ts'
 import type { ScheduleRule } from './schedule-rule.ts'
 
 export type TurnId = number & Brand.Brand<'TurnId'>
@@ -69,6 +72,13 @@ const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[])
   check(name, sql`${column} in (${sql.raw(values.map((v) => `'${v}'`).join(','))})`)
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' })
+
+const attachmentsColumn = <T extends AttachmentRef | OutboundAttachment>(schema: z.ZodType<T>) =>
+  customType<{ data: readonly T[]; driverData: string }>({
+    dataType: () => 'text',
+    toDriver: (value) => JSON.stringify(value),
+    fromDriver: (value) => parseAttachments(schema, value) ?? [],
+  })
 
 /** スレッドが、親の会話の History のうち、分岐の時点までを最初のターンの入力に引き継ぐための手がかり */
 export type BranchPoint = {
@@ -165,6 +175,8 @@ export const inboundMessages = sqliteTable(
     wakes: integer({ mode: 'boolean' }).notNull().default(true),
     body: text().notNull(),
     receivedAt: timestamp('received_at').notNull(),
+    // 付いたファイルの参照だけを持つ。null は付いていない。
+    attachments: attachmentsColumn(AttachmentRef)('attachments'),
     turnId: integer('turn_id')
       .$type<TurnId>()
       .references(() => turns.id),
@@ -276,6 +288,7 @@ export type HeldMention = {
   readonly conversationKind: (typeof conversationKinds)[number]
   readonly conversationName: string
   readonly body: string
+  readonly attachments?: readonly AttachmentRef[]
   readonly receivedAtMs: number
 }
 
@@ -409,6 +422,8 @@ export const outboundMessages = sqliteTable(
     kind: text({ enum: outboundKinds }).notNull(),
     body: text().notNull(),
     idempotencyKey: text('idempotency_key').notNull().unique(),
+    // 付けて送るファイル。Host が持つ写しを、届くか諦めるまで参照する。null は付けない。
+    attachments: attachmentsColumn(OutboundAttachment)('attachments'),
     // kind が 'schedule' の行（登録メッセージと書き直し）だけが持つ。
     scheduleId: integer('schedule_id').references(() => schedules.id),
     state: text({ enum: outboundStates }).notNull(),

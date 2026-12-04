@@ -1,13 +1,22 @@
+import { mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/claude-agent-sdk'
 import { eq } from 'drizzle-orm'
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
+import {
+  type FetchAttachment,
+  type OutboundAttachment,
+  maxAttachmentsPerMessage,
+} from './attachments.ts'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
-import { agentConfigDir, sessionPaths } from './paths.ts'
+import { removeStaged, stageOutbound } from './outbound-files.ts'
+import { agentConfigDir, attachmentsRoot, sessionPaths } from './paths.ts'
 import {
   type GitIdentity,
   type Sandbox,
@@ -58,6 +67,7 @@ import {
   transitionTurn,
 } from './store.ts'
 import { transcriptHolds } from './transcript.ts'
+import { type AttachmentStaging, stageAttachments } from './turn-attachments.ts'
 
 export type TurnGrant = {
   readonly token: string
@@ -98,6 +108,7 @@ export type TurnDeps = {
   readonly policy: Policy
   readonly indicators: Readonly<Record<string, WorkingIndicator>>
   readonly indicatorRefreshInterval: Duration.Input
+  readonly attachments: Readonly<Record<string, FetchAttachment>>
 }
 
 export type TurnControl = {
@@ -304,9 +315,15 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
 }
 
 // 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
-const promptOf = (conversation: ConversationRow, row: InboundRow) =>
+const promptOf = (conversation: ConversationRow, row: InboundRow, staging: AttachmentStaging) =>
   Effect.gen(function* () {
     const { humans, access } = yield* conversationFacts(conversation)
+    const attachments = yield* stageAttachments(
+      staging,
+      conversation,
+      row,
+      isAllowed(access, row.fromUser),
+    )
     const occurrence = row.occurrenceId === null ? undefined : yield* occurrenceOf(row.occurrenceId)
     const prompt = JSON.stringify({
       self: { name: conversation.agent },
@@ -330,6 +347,7 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
           registrant: { name: row.senderName, id: row.sender, isUser: row.fromUser },
         },
       }),
+      ...(attachments.length > 0 && { attachments }),
       text: row.body,
     })
     return occurrence?.checkNote
@@ -453,6 +471,7 @@ const historyJson = (history: readonly HistoryEntry[], access: Access | null) =>
       },
       text: h.text,
       at: h.at.toISOString(),
+      ...(h.attachments.length > 0 && { attachments: h.attachments }),
     })),
   )
 
@@ -659,8 +678,24 @@ const executeTurn = (
       Effect.forkScoped,
     )
 
+    // 置き場はコンテナの mount 元なので、先に作る。
+    const attachmentsDir = join(attachmentsRoot(deps.agent.dir), String(turnId))
+    // 作るのも消すのも同期にする。ターンの始まりと終わりに fs の待ちを挟むと、押し込みと配達の記録との順序がずれる。
+    mkdirSync(attachmentsDir, { recursive: true })
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => rmSync(attachmentsDir, { recursive: true, force: true })),
+    )
+    const staging: AttachmentStaging = { dir: attachmentsDir, fetchers: deps.attachments }
+    // 答えに付ける添付。答えの行ができるまでは、このターンが持ち主で、答えが出ないまま終わるなら消す。
+    const answerFiles: OutboundAttachment[] = []
+    yield* Effect.addFinalizer(() =>
+      answerFiles.length === 0
+        ? Effect.void
+        : Effect.promise(() => removeStaged(deps.agent.dir, answerFiles.splice(0))),
+    )
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,
+      attachmentsDir,
       ...sessionPaths(deps.agent.dir, session),
       ...(consolidation === undefined ? {} : { workspaceDir: consolidation.workspaceDir }),
       agentConfigDir: agentConfigDir(deps.agent.dir),
@@ -700,7 +735,9 @@ const executeTurn = (
     const turnOver = yield* Deferred.make<void>()
     const gateClosed = yield* Deferred.make<TurnEnd>()
     const { access } = yield* conversationFacts(session.conversation)
-    const prompts = yield* Effect.forEach(inbound, (row) => promptOf(session.conversation, row))
+    const prompts = yield* Effect.forEach(inbound, (row) =>
+      promptOf(session.conversation, row, staging),
+    )
     const input = userInput({
       type: 'user',
       message: {
@@ -758,7 +795,7 @@ const executeTurn = (
           const bundle = [...kept, row]
           // 受け入れた印を立てた後で失敗すると、ターンが閉じなくなるので、先に作る。
           const pushedPrompts = yield* Effect.forEach(bundle, (r) =>
-            promptOf(session.conversation, r),
+            promptOf(session.conversation, r, staging),
           )
           const uuid = crypto.randomUUID()
           const taken = yield* Ref.modify(progress, (p) =>
@@ -849,15 +886,22 @@ const executeTurn = (
           if (read !== null && consumed?.every((uuid) => read.has(uuid)))
             consumed.forEach((uuid) => skippedCommands.add(uuid))
           // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
-          else if (!silent && m.result !== undefined && m.result !== '') {
-            yield* insertOutbound({
-              sessionId: session.id,
-              turnId,
-              kind: 'final',
-              body: m.result,
-              idempotencyKey: `final:${turnId}:${next.cliTurns}`,
-            })
-            yield* deps.notifyOutbound
+          else if (!silent) {
+            // 溜めた添付は、答えの行が持ち主になる。
+            const files = answerFiles.splice(0)
+            const text = m.result ?? ''
+            if (text !== '' || files.length > 0) {
+              const stored = yield* insertOutbound({
+                sessionId: session.id,
+                turnId,
+                kind: 'final',
+                body: text,
+                idempotencyKey: `final:${turnId}:${next.cliTurns}`,
+                ...(files.length > 0 && { attachments: files }),
+              })
+              if (!stored) yield* Effect.promise(() => removeStaged(deps.agent.dir, files))
+              yield* deps.notifyOutbound
+            }
           }
         }
         if (next.phase === 'closing') {
@@ -926,6 +970,21 @@ const executeTurn = (
                         runCheck: deps.runCheck,
                         run,
                         markBranch,
+                        stage: (path) =>
+                          run(
+                            stageOutbound(deps.sandbox, sandboxTurn, deps.agent.dir, path).pipe(
+                              Effect.match({
+                                onFailure: (error) => ({ error: error.reason }),
+                                onSuccess: (file) => ({ file }),
+                              }),
+                            ),
+                          ),
+                        unstage: (files) => removeStaged(deps.agent.dir, files),
+                        attachToAnswer: (file) => {
+                          if (answerFiles.length >= maxAttachmentsPerMessage) return false
+                          answerFiles.push(file)
+                          return true
+                        },
                         markSkip: () =>
                           void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
                       }),

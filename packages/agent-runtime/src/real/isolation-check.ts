@@ -73,11 +73,13 @@ const dirs = (() => {
   const workspaceDir = join(root, 'work')
   const homeDir = join(root, 'home')
   const agentConfigDir = join(root, 'agent-config')
+  const attachmentsDir = join(root, 'attachments')
+  mkdirSync(attachmentsDir)
   mkdirSync(configDir)
   mkdirSync(workspaceDir)
   mkdirSync(homeDir)
   mkdirSync(agentConfigDir)
-  return { root, configDir, workspaceDir, homeDir, agentConfigDir }
+  return { root, configDir, workspaceDir, homeDir, agentConfigDir, attachmentsDir }
 })()
 
 const RelayInspect = z.object({
@@ -191,6 +193,7 @@ const ownership = async () => {
       workspaceDir: other,
       homeDir: other,
       agentConfigDir: other,
+      attachmentsDir: other,
     },
   )
   const otherWrite = await inTurn(t, ['sh', '-c', 'echo x > /work/other.txt && id -u']).finally(

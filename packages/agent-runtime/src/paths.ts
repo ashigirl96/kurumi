@@ -45,4 +45,6 @@ export const moveConversationDirs = async (agentDir: string) => {
   await removeIfEmpty(legacy)
 }
 
+export const attachmentsRoot = (agentDir: string) => join(agentDir, 'turn-attachments')
+
 export const agentConfigDir = (agentDir: string) => join(agentDir, 'config')

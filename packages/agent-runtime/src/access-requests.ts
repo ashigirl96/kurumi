@@ -24,6 +24,7 @@ const heldOf = (message: HeldInput): HeldMention => ({
   conversationKind: message.conversationKind,
   conversationName: message.conversationName,
   body: message.body,
+  ...(message.attachments?.length && { attachments: message.attachments }),
   receivedAtMs: message.receivedAt.getTime(),
 })
 

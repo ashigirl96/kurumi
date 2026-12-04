@@ -30,6 +30,7 @@ const turn: TurnSandbox = {
   workspaceDir: '/host/work',
   homeDir: '/host/home',
   agentConfigDir: '/host/agent/config',
+  attachmentsDir: '/host/agent/attachments',
   token: 'fake-token-1',
   git: { name: 'Kurumi', email: 'kurumi@example.com' },
 }
@@ -84,7 +85,7 @@ describe('dockerRunArgs', () => {
     expect(valueOf(args, '--pids-limit')).toBe('64')
   })
 
-  test('mounts the session config, the workspace, the home, the read-only agent config and CA bundle and nothing else', () => {
+  test('mounts the session config, the workspace, the home, the read-only agent config, the read-only attachments and CA bundle and nothing else', () => {
     const args = run()
     const mounts = args.flatMap((a, i) => (args[i - 1] === '-v' ? [a] : []))
     expect(mounts).toEqual([
@@ -92,6 +93,7 @@ describe('dockerRunArgs', () => {
       '/host/work:/work',
       '/host/home:/home/kurumi',
       '/host/agent/config:/agent-config:ro',
+      '/host/agent/attachments:/attachments:ro',
       '/host/pki/bundle.crt:/etc/kurumi/ca.pem:ro',
     ])
     expect(args.join(' ')).not.toContain('docker.sock')

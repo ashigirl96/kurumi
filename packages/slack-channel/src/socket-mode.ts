@@ -1,3 +1,4 @@
+import type { AttachmentRef } from '@kurumi/agent-runtime/attachments'
 import {
   type EarlierMessage,
   type IndicatorStop,
@@ -53,6 +54,40 @@ const Envelope = z.object({
 })
 type Envelope = z.infer<typeof Envelope>
 
+const SlackFile = z.looseObject({
+  id: z.string(),
+  name: z.string().optional(),
+  title: z.string().optional(),
+  mimetype: z.string().optional(),
+  size: z.number().optional(),
+  mode: z.string().optional(),
+  is_external: z.boolean().optional(),
+  is_hidden_by_limit: z.boolean().optional(),
+  is_tombstoned: z.boolean().optional(),
+})
+
+/** 読めないと分かるものだけ理由を付ける。Slack Connect の制限などは、取り込むときに `files.info` が答える */
+const unreadableReason = (file: z.infer<typeof SlackFile>) =>
+  file.is_external || file.mode === 'external'
+    ? '外部サービスのファイルで、Slack からは取り込めません'
+    : file.is_hidden_by_limit || file.mode === 'hidden_by_limit'
+      ? 'Slack の無料プランの上限で隠されています'
+      : file.is_tombstoned || file.mode === 'tombstone'
+        ? '削除されたファイルです'
+        : undefined
+
+const toAttachments = (files: readonly z.infer<typeof SlackFile>[]) =>
+  files.map((file): AttachmentRef => {
+    const unavailable = unreadableReason(file)
+    return {
+      name: file.name ?? file.title ?? 'file',
+      type: file.mimetype ?? 'application/octet-stream',
+      ref: file.id,
+      ...(file.size !== undefined && { size: file.size }),
+      ...(unavailable !== undefined && { unavailable }),
+    }
+  })
+
 const MessagePayload = z.object({
   event: z.object({
     type: z.string(),
@@ -64,6 +99,7 @@ const MessagePayload = z.object({
     channel_type: z.string().optional(),
     ts: z.string().optional(),
     thread_ts: z.string().optional(),
+    files: z.array(SlackFile).optional(),
   }),
 })
 
@@ -120,6 +156,7 @@ const Replies = z.object({
       user: z.string().optional(),
       text: z.string().optional(),
       ts: z.string(),
+      files: z.array(SlackFile).optional(),
     }),
   ),
 })
@@ -139,9 +176,11 @@ const toInbound = (
 ): Handled => {
   const parsed = MessagePayload.safeParse(envelope.payload)
   if (!parsed.success || parsed.data.event.type !== 'message') return ignore('unsupported event')
-  const { subtype, bot_id, user, text, channel, channel_type, ts, thread_ts } = parsed.data.event
+  const { subtype, bot_id, user, text, channel, channel_type, ts, thread_ts, files } =
+    parsed.data.event
   if (subtype !== undefined && !sentenceSubtypes.has(subtype)) return ignore('subtype')
-  if (bot_id || !user) return ignore('bot')
+  // 自分がアップロードしたファイルのメッセージは `bot_id` を持たないので、送り手の id でも捨てる。
+  if (bot_id || !user || user === botUserId) return ignore('bot')
   if (text === undefined || !channel || !ts) return ignore('no text')
   return {
     kind: 'receive',
@@ -160,6 +199,7 @@ const toInbound = (
       mentioned: text.includes(`<@${botUserId}>`),
       body: unescapeEntities(text),
       receivedAt: now,
+      ...(files?.length && { attachments: toAttachments(files) }),
     },
   }
 }
@@ -247,6 +287,7 @@ export const connectSocketMode = (
       const people = (at === -1 ? messages : messages.slice(0, at)).flatMap((m) =>
         // bot の発言は、受信と同じく捨てる。会話の人数にも数えない。
         m.user === undefined ||
+        m.user === options.botUserId ||
         m.bot_id ||
         m.text === undefined ||
         (m.subtype !== undefined && !sentenceSubtypes.has(m.subtype))
@@ -272,6 +313,7 @@ export const connectSocketMode = (
         mentioned: m.text.includes(`<@${options.botUserId}>`),
         body: unescapeEntities(m.text),
         receivedAt: new Date(Number(m.ts.split('.')[0]) * 1000),
+        ...(m.files?.length && { attachments: toAttachments(m.files) }),
       }))
     })
 

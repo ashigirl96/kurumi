@@ -1,5 +1,8 @@
+import { join } from 'node:path'
+
 import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'effect'
 
+import { outboxRoot, removeStaged } from './outbound-files.ts'
 import { type RegistrationMessage, scheduleCardOf } from './schedule-store.ts'
 import type { TurnId } from './schema.ts'
 import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
@@ -16,6 +19,12 @@ export type OutboundToDeliver = {
   readonly kind: 'final' | 'progress' | 'notice' | 'schedule'
   readonly body: string
   readonly schedule?: RegistrationMessage
+  /** 付けて送るファイル。`path` は Host の絶対パスで、届くか諦めるまで残る */
+  readonly attachments: readonly {
+    readonly name: string
+    readonly type: string
+    readonly path: string
+  }[]
 }
 
 /** 送り直しても届かないので、行を failed で終えて送り直さない */
@@ -32,6 +41,7 @@ export const makeOutbox = (
   channels: Readonly<Record<string, Deliver>>,
   retryDelay: Duration.Input,
   deliverTimeout: Duration.Input = '60 seconds',
+  agentDirOf: (agent: string) => string | undefined = () => undefined,
 ) =>
   Effect.gen(function* () {
     const wake = yield* Queue.sliding<void>(1)
@@ -58,7 +68,15 @@ export const makeOutbox = (
                 next.kind === 'schedule' && next.scheduleId !== null
                   ? yield* scheduleCardOf(next.id, next.scheduleId)
                   : undefined
-              return yield* deliver({ ...next, ...(schedule && { schedule }) })
+              const dir = agentDirOf(next.agent)
+              if (next.attachments !== null && dir === undefined)
+                return yield* Effect.fail(new Error(`no agent named ${next.agent}`))
+              const attachments = (next.attachments ?? []).map((file) => ({
+                name: file.name,
+                type: file.type,
+                path: join(outboxRoot(dir!), file.staged),
+              }))
+              return yield* deliver({ ...next, attachments, ...(schedule && { schedule }) })
             })
           : Effect.fail(new Error(`unknown channel: ${next.channel}`))
       ).pipe(Effect.timeout(deliverTimeout), Effect.exit)
@@ -73,6 +91,10 @@ export const makeOutbox = (
         Effect.tapError((error) => Effect.logWarning(`outbound ${next.id} not recorded`, error)),
         Effect.retry(Schedule.spaced(retryDelay)),
       )
+      // 届くか諦めるかした行が、送るファイルの置き場の最後の持ち主なので、ここで消す。
+      const dir = agentDirOf(next.agent)
+      if ((Exit.isSuccess(exit) || gaveUp) && next.attachments !== null && dir !== undefined)
+        yield* Effect.promise(() => removeStaged(dir, next.attachments!))
       if (Exit.isFailure(exit) && gaveUp)
         yield* Effect.logWarning(`outbound ${next.id} is undeliverable`, exit.cause)
       else if (Exit.isFailure(exit)) {

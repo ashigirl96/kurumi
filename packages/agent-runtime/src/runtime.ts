@@ -1,8 +1,9 @@
-import { existsSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
 import { holdFirstMention } from './access-requests.ts'
+import type { AttachmentRef, FetchAttachment } from './attachments.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
@@ -15,8 +16,9 @@ import {
 } from './indicator.ts'
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
+import { sweepOutbox } from './outbound-files.ts'
 import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
-import { moveConversationDirs, sessionPaths } from './paths.ts'
+import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
 import type { RegistrationMessage, ScheduleLimits } from './schedule-store.ts'
@@ -46,6 +48,7 @@ import {
   interruptDisallowedInbound,
   isAllowed,
   listAccess,
+  listLiveStagedFolders,
   listSessionsAwaitingHandoff,
   listSessionsWithUnassignedInbound,
   listUnassignedInbound,
@@ -77,7 +80,14 @@ export type {
 /** スレッドに加わる前の、そのスレッドの発言 */
 export type EarlierMessage = Pick<
   InboundInput,
-  'platformMessageId' | 'sender' | 'senderName' | 'fromUser' | 'mentioned' | 'body' | 'receivedAt'
+  | 'platformMessageId'
+  | 'sender'
+  | 'senderName'
+  | 'fromUser'
+  | 'mentioned'
+  | 'body'
+  | 'receivedAt'
+  | 'attachments'
 >
 
 export type InboundInput = {
@@ -96,6 +106,8 @@ export type InboundInput = {
   readonly mentioned: boolean
   readonly body: string
   readonly receivedAt: Date
+  /** 付いたファイル。中身は、許された人の発言のとき、ターンが受け取るときに取り込む */
+  readonly attachments?: readonly AttachmentRef[]
   /**
    * スレッドの中でのメンションにだけ付く。このスレッドに初めて加わるときに 1 回だけ呼ばれ、
    * 加わる前のそのスレッドの発言を古い順に返す。この受信は含めない。
@@ -141,6 +153,8 @@ export type RuntimeConfig = {
   /** 確認ごとにコンテナを起こすので、同時に流す数を Host 全体で絞る。予定の回の確認と登録の前の試しが同じ枠を取り合う。無いときは絞らない */
   readonly checkSlots?: Semaphore.Semaphore
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
+  /** チャンネルごとの、受信の添付ファイルの取り込み口。無いチャンネルの添付は、取り込めない理由つきで見せる */
+  readonly attachments?: Readonly<Record<string, FetchAttachment>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
 }
@@ -237,6 +251,14 @@ const toNewInbound = (message: InboundInput, conversationId: ConversationId) => 
   mentioned: message.mentioned,
   body: message.body,
   receivedAt: message.receivedAt,
+  attachments: message.attachments?.length ? message.attachments : null,
+})
+
+const asEarlier = (message: EarlierMessage) => ({
+  ...message,
+  attachments: message.attachments?.length
+    ? message.attachments.map((a) => ({ ...a, earlier: true as const }))
+    : null,
 })
 
 const accessOf = (conversation: ConversationRow) =>
@@ -246,7 +268,12 @@ const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const scope = yield* Effect.scope
-    const outbox = yield* makeOutbox(config.channels, deliveryRetryDelay, config.deliveryTimeout)
+    const outbox = yield* makeOutbox(
+      config.channels,
+      deliveryRetryDelay,
+      config.deliveryTimeout,
+      (agent) => config.agents[agent]?.dir,
+    )
 
     const totalTurnSlots = config.maxConcurrentTurns ?? defaultTurnSlots
     const turnSlots = yield* Semaphore.make(totalTurnSlots)
@@ -280,6 +307,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
       indicators: config.indicators ?? {},
+      attachments: config.attachments ?? {},
       indicatorRefreshInterval: config.indicatorRefreshInterval ?? defaultIndicatorRefreshInterval,
     }
 
@@ -532,7 +560,9 @@ const makeRuntime = (config: RuntimeConfig) =>
         if (readsEarlier && (yield* findParent(message))?.access !== known?.access)
           return yield* receiveOnce(message)
         const conversation =
-          root === undefined ? parent : yield* ensureThread(parent, root, threadOrigin, earlier)
+          root === undefined
+            ? parent
+            : yield* ensureThread(parent, root, threadOrigin, earlier.map(asEarlier))
         if (decision === 'keep') {
           const kept = yield* storeInbound({
             ...toNewInbound(message, conversation.id),
@@ -585,8 +615,11 @@ const makeRuntime = (config: RuntimeConfig) =>
       }).pipe(Effect.provideService(AgentRuntimeDb, db))
 
     // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
-    for (const agent of Object.values(config.agents))
+    // 起動時に走っているターンは無いので、前の Host が残した受信の添付ファイルは誰のものでもない。
+    for (const agent of Object.values(config.agents)) {
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
+      rmSync(attachmentsRoot(agent.dir), { recursive: true, force: true })
+    }
     const checkRequests = (kinds: RequestKinds) =>
       control.handleRequests(kinds).pipe(
         Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
@@ -657,6 +690,13 @@ const makeRuntime = (config: RuntimeConfig) =>
       maintenance.discardSession,
       config.indicators,
     ).pipe(Effect.provideService(AgentRuntimeDb, db), Effect.orDie)
+    // 届けるのを待つ行が参照しない送信の置き場は、前の Host が残したもの。
+    const stagedInUse = yield* listLiveStagedFolders.pipe(
+      Effect.provideService(AgentRuntimeDb, db),
+      Effect.orDie,
+    )
+    for (const agent of Object.values(config.agents))
+      yield* Effect.promise(() => sweepOutbox(agent.dir, stagedInUse))
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
     yield* checkAccess.pipe(
       Effect.delay(config.requestInterval ?? requestCheckInterval),

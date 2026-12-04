@@ -2,6 +2,7 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import { type OutboundAttachment, maxAttachmentsPerMessage } from './attachments.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import type { ScheduleLimits } from './schedule-store.ts'
 import { scheduleTools } from './schedule-tools.ts'
@@ -33,6 +34,13 @@ export const kurumiServer = (turn: {
   readonly markSkip: () => void
   /** 分岐できないときは、モデルへ返す理由 */
   readonly markBranch: (handoff: string) => string | undefined
+  readonly stage: (
+    path: string,
+  ) => Promise<{ readonly file: OutboundAttachment } | { readonly error: string }>
+  /** 写したが、どの送信メッセージにも付かなかったファイルを消す */
+  readonly unstage: (files: readonly OutboundAttachment[]) => Promise<unknown>
+  /** このターンの答えに付ける。1 つの答えに付けられる数を超えたら false */
+  readonly attachToAnswer: (file: OutboundAttachment) => boolean
 }) =>
   createSdkMcpServer({
     name: 'kurumi',
@@ -40,9 +48,12 @@ export const kurumiServer = (turn: {
       ...scheduleTools(turn),
       tool(
         'send_message',
-        'Send a progress message to the user while you keep working. Your final answer is delivered automatically, so write it as your last text instead of sending it here.',
-        { text: z.string().min(1) },
-        async ({ text }, extra) => {
+        'Send a progress message to the user while you keep working. Your final answer is delivered automatically, so write it as your last text instead of sending it here. `files` are absolute paths inside your container (for example under /work) that are uploaded with the message.',
+        {
+          text: z.string().min(1),
+          files: z.array(z.string().min(1)).max(maxAttachmentsPerMessage).optional(),
+        },
+        async ({ text, files = [] }, extra) => {
           if (!turn.progressAllowed)
             return {
               isError: true,
@@ -62,6 +73,23 @@ export const kurumiServer = (turn: {
               ],
             }
           }
+          const staged: OutboundAttachment[] = []
+          for (const path of files) {
+            const result = await turn.stage(path)
+            if ('error' in result) {
+              await turn.unstage(staged)
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: 'text',
+                    text: `${path} could not be attached (${result.error}), so nothing was sent.`,
+                  },
+                ],
+              }
+            }
+            staged.push(result.file)
+          }
           const outcome = await turn.run(
             insertProgress(
               {
@@ -70,12 +98,14 @@ export const kurumiServer = (turn: {
                 kind: 'progress',
                 body: text,
                 idempotencyKey: `progress:${meta.data['_meta']['claudecode/toolUseId']}`,
+                ...(staged.length > 0 && { attachments: staged }),
               },
               progressLimitPerTurn,
             ).pipe(
               Effect.tap((result) => (result === 'stored' ? turn.notifyOutbound : Effect.void)),
             ),
           )
+          if (outcome !== 'stored') await turn.unstage(staged)
           if (outcome === 'limit') {
             return {
               isError: true,
@@ -89,6 +119,33 @@ export const kurumiServer = (turn: {
           }
           return { content: [{ type: 'text', text: 'sent' }] }
         },
+      ),
+      tool(
+        'attach_file',
+        'Attach a file you made to your final answer of this turn. `path` is an absolute path inside your container, such as /work/report.pdf. The file is copied when you call this, so changing it later has no effect. It is uploaded to the same conversation (and thread) as your answer, up to 25 MiB per file. Use `send_message` with `files` to send a file earlier.',
+        { path: z.string().min(1) },
+        async ({ path }) => {
+          const result = await turn.stage(path)
+          if ('error' in result)
+            return {
+              isError: true,
+              content: [{ type: 'text', text: `${path} could not be attached: ${result.error}` }],
+            }
+          if (!turn.attachToAnswer(result.file)) {
+            await turn.unstage([result.file])
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `At most ${maxAttachmentsPerMessage} files can be attached to one answer.`,
+                },
+              ],
+            }
+          }
+          return { content: [{ type: 'text', text: 'attached' }] }
+        },
+        { alwaysLoad: true },
       ),
       tool(
         'skip_reply',
