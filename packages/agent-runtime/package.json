@@ -24,6 +24,7 @@
     "./real/connector-isolation": "./src/real/connector-isolation.ts",
     "./testing/harness": "./src/testing/harness.ts",
     "./connector-wire": "./src/connector-wire.ts",
+    "./check-verdict": "./src/check-verdict.ts",
     "./connector-sandbox": "./src/connector-sandbox.ts",
     "./testing/fake-connector-sandbox": "./src/testing/fake-connector-sandbox.ts",
     "./testing/fake-connector": "./src/testing/fake-connector.ts"
