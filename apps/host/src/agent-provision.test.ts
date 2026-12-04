@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { openSlackConfig } from '@kurumi/connections/slack-config'
+import {
+  claimConfigLease,
+  configLeaseMs,
+  openSlackConfig,
+  putSlackConfig,
+} from '@kurumi/connections/slack-config'
 import { z } from 'zod'
 
 import { routeSlack } from './candidate-input.ts'
@@ -217,6 +222,42 @@ describe('resuming agent create', () => {
     expect(apps()).toHaveLength(1)
   })
 
+  test('a record whose agent row is gone is not resumed, and finishing the removal makes the name usable again', async () => {
+    await setup()
+    expect((await h.run(['agent', 'create', 'work'])).code).toBe(0)
+    const home = openHome(h.home, h.origin, h.places, 'create')
+    await withStoreRun(home, h.places, 'create', (run) =>
+      runSteps(
+        removeSteps.filter((s) => s.name !== 'record'),
+        { deps: { fetch: routeSlack(h.slack.apiBase, fetch) }, home, run, agent: 'work' },
+        () => {},
+      ),
+    )
+    expect(records()).toHaveLength(1)
+    const refused = await h.run(['agent', 'create', 'work'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('removal that did not finish')
+    expect(apps()).toHaveLength(1)
+    expect((await h.run(['agent', 'remove', 'work', '--yes'])).code).toBe(0)
+    expect(records()).toEqual([])
+    expect((await h.run(['agent', 'create', 'work'])).code).toBe(0)
+    expect(apps().map((a) => a.deleted)).toEqual([true, false])
+  })
+
+  test('a recorded app that Slack no longer has says so instead of failing the install forever', async () => {
+    await setup()
+    h.slack.failNext.set('apps.developerInstall', ['ratelimited'])
+    expect((await h.run(['agent', 'create', 'work'])).code).toBe(1)
+    apps()[0]!.deleted = true
+    const refused = await h.run(['agent', 'create', 'work'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('no_permission for the app A1')
+    expect(refused.err).toContain('kurumi agent remove work')
+    expect((await h.run(['agent', 'remove', 'work', '--yes'])).code).toBe(0)
+    expect((await h.run(['agent', 'create', 'work'])).code).toBe(0)
+    expect(apps().map((a) => a.deleted)).toEqual([true, false])
+  })
+
   test('stopping after any step of the sequence, a run of the command finishes the same state', async () => {
     for (let done = 0; done <= createAppSteps.length; done++) {
       const own = harness()
@@ -350,6 +391,61 @@ describe('agent remove', () => {
     },
   )
 
+  test('a token of another workspace neither removes nor resumes an app, and says which workspace it needs', async () => {
+    await made()
+    h.slack.failNext.set('apps.developerInstall', ['ratelimited'])
+    expect((await h.run(['agent', 'create', 'half'])).code).toBe(1)
+    h.slack.configToken.teamId = 'T2'
+    expect((await h.run(['slack', 'config', 'set'], [h.slack.configToken.access])).code).toBe(0)
+    h.slack.failNext.set('apps.manifest.delete', ['no_permission'])
+    const refused = await h.run(['agent', 'remove', 'work', '--yes'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('is for workspace T2')
+    expect(refused.err).toContain('is in workspace T1')
+    expect(apps()[0]!.deleted).toBe(false)
+    expect(records()).toHaveLength(2)
+    expect(await shown()).toContain('agent work')
+    const resumed = await h.run(['agent', 'create', 'half'])
+    expect(resumed.code).toBe(1)
+    expect(resumed.err).toContain('is for workspace T2')
+    expect(h.slack.provisioned.filter((m) => m.startsWith('apps.developerInstall'))).toEqual([
+      'apps.developerInstall A1',
+    ])
+  })
+
+  test('no_permission for an app whose bot token still works stops, and drops nothing', async () => {
+    await made()
+    h.slack.failNext.set('apps.manifest.delete', ['no_permission'])
+    const stopped = await h.run(['agent', 'remove', 'work', '--yes'])
+    expect(stopped.code).toBe(1)
+    expect(stopped.err).toContain('still works')
+    expect(apps()[0]!.deleted).toBe(false)
+    expect(records()).toHaveLength(1)
+    expect(await shown()).toContain('agent work')
+    expect((await h.run(['connection', 'list'])).out).toContain('slack-work')
+    expect((await h.run(['agent', 'remove', 'work', '--yes'])).code).toBe(0)
+    expect(apps()[0]!.deleted).toBe(true)
+  })
+
+  test('removes only the connection the record holds, not a user connection that reuses its name', async () => {
+    await made()
+    await h.run(['agent', 'set', '--agent', 'work', '--no-slack-app'])
+    await h.run(['connection', 'remove', 'slack-work'])
+    expect(
+      (
+        await h.run(
+          ['connection', 'add', 'slack-work', '--from', 'slack-app', '--yes'],
+          [tokens.app, tokens.bot],
+        )
+      ).code,
+    ).toBe(0)
+    const removed = await h.run(['agent', 'remove', 'work', '--yes'])
+    expect(removed.code).toBe(0)
+    expect(removed.out).not.toContain('removed the connection')
+    expect(apps()[0]!.deleted).toBe(true)
+    expect((await h.run(['connection', 'list'])).out).toContain('slack-work')
+  })
+
   test('stopping after any step of the sequence, a run of the command removes what is left', async () => {
     for (let done = 0; done <= removeSteps.length; done++) {
       const own = harness()
@@ -385,6 +481,43 @@ describe('agent remove', () => {
 const home = () => openHome(h.home, h.origin, h.places, 'create')
 const fetchSlack = () => routeSlack(h.slack.apiBase, fetch)
 
+const rotateWhileLeaseIsTaken = async (replace: boolean) => {
+  await h.run(['migrate'])
+  await h.run(['slack', 'config', 'set'], [h.slack.configToken.access, h.slack.configToken.refresh])
+  h.slack.configToken.expired = true
+  h.slack.rotateDelayMs.value = 300
+  const pending = withStoreRun(home(), h.places, 'open', (run) =>
+    withConfigToken(run, fetchSlack(), async (token) => {
+      const reply = await authOf(token)
+      if (!reply.ok) throw new SlackApiError('auth.test', reply.error ?? '')
+      return token
+    }),
+  ).then(
+    (token): { token?: string; error?: unknown } => ({ token }),
+    (error: unknown) => ({ error }),
+  )
+  await Bun.sleep(100)
+  await withStoreRun(home(), h.places, 'create', async (run) => {
+    const held = await run(openSlackConfig)
+    expect(
+      await run(claimConfigLease(held!.sealed, new Date(Date.now() + 2 * configLeaseMs))),
+    ).toBeDefined()
+    if (replace)
+      await run(
+        putSlackConfig({
+          teamId: 'T1',
+          accessToken: 'xoxe.xoxp-1-by-hand',
+          refreshToken: null,
+          expiresAt: null,
+        }),
+      )
+  })
+  return {
+    outcome: await pending,
+    stored: await withStoreRun(home(), h.places, 'open', (run) => run(openSlackConfig)),
+  }
+}
+
 describe('the configuration token rotation', () => {
   test('an expired token with a refresh token is rotated once, however many calls meet it at the same time', async () => {
     await h.run(['migrate'])
@@ -408,6 +541,19 @@ describe('the configuration token rotation', () => {
     const stored = await withStoreRun(home(), h.places, 'open', (run) => run(openSlackConfig))
     expect(stored?.accessToken).toBe(h.slack.configToken.access)
     expect(stored?.refreshToken).toBe(h.slack.configToken.refresh)
+  })
+
+  test('when the lease is taken over during a rotation, the rotated pair is still stored', async () => {
+    const { outcome, stored } = await rotateWhileLeaseIsTaken(false)
+    expect(outcome).toEqual({ token: h.slack.configToken.access })
+    expect(stored?.accessToken).toBe(h.slack.configToken.access)
+    expect(stored?.refreshToken).toBe(h.slack.configToken.refresh)
+  })
+
+  test('when another run replaced the token during a rotation, the call fails and the replacement stays', async () => {
+    const { outcome, stored } = await rotateWhileLeaseIsTaken(true)
+    expect(String(outcome.error)).toContain('was not stored')
+    expect(stored?.accessToken).toBe('xoxe.xoxp-1-by-hand')
   })
 
   test('without a refresh token, an expired token says to store a new one', async () => {

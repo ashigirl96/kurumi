@@ -99,13 +99,29 @@ export const installApp = async (
   return { botToken: field(tokens, 'bot'), appToken: field(tokens, 'app_level') }
 }
 
-/** 消した後の app は、Slack が `no_permission` を返す（確かめた）。流し直しで残りを進めるため、これと `app_not_found` を消えたものとして扱う */
+/**
+ * `refused` は `no_permission`。消した後の app にも、見えない workspace の app にも、Slack はこれを返す（前者は確かめた）。
+ * 流し直しで残りを進めるため、呼び出し側が、app が本当に消えたかを別に確かめて決める
+ */
 export const deleteApp = (doFetch: VerifyFetch, token: string, appId: string) =>
   form(doFetch, 'apps.manifest.delete', token, { app_id: appId }).then(
     () => 'deleted' as const,
     (e: unknown) => {
-      if (e instanceof SlackApiError && (e.code === 'no_permission' || e.code === 'app_not_found'))
-        return 'gone' as const
+      if (e instanceof SlackApiError && e.code === 'app_not_found') return 'gone' as const
+      if (e instanceof SlackApiError && e.code === 'no_permission') return 'refused' as const
+      throw e
+    },
+  )
+
+// 消した app の bot のトークンに、本物の Slack は `account_inactive` を返す（確かめた）。
+const deadToken = new Set(['invalid_auth', 'account_inactive', 'token_revoked', 'not_authed'])
+
+/** トークンがまだ通るか。通らない理由が失効でなければ（流量制限など）、投げる */
+export const tokenWorks = (doFetch: VerifyFetch, token: string) =>
+  form(doFetch, 'auth.test', token, {}).then(
+    () => true,
+    (e: unknown) => {
+      if (e instanceof SlackApiError && deadToken.has(e.code)) return false
       throw e
     },
   )

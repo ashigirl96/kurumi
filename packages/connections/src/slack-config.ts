@@ -105,9 +105,13 @@ export const releaseConfigLease = (lease: string): S<void> =>
       .run()
   })
 
-/** 貸し出しを持つ呼び出しだけが書ける。奪われていたら false */
+/**
+ * 貸し出しを持つ呼び出しか、読んだ封のままの保管にだけ書ける。
+ * 貸し出しが切れて別の呼び出しに移っても、新しい対は、古い refresh token で得た唯一のものなので、封が変わるまでは捨てない。false は、別の呼び出しが先に書いたとき
+ */
 export const finishConfigRotation = (
   lease: string,
+  read: Buffer,
   next: Pick<SlackConfig, 'accessToken' | 'refreshToken' | 'expiresAt'>,
 ): S<boolean> =>
   sync(
@@ -121,7 +125,7 @@ export const finishConfigRotation = (
           leaseUntil: null,
           updatedAt: new Date(),
         })
-        .where(eq(slackConfig.leaseId, lease))
+        .where(or(eq(slackConfig.leaseId, lease), eq(slackConfig.sealed, read)))
         .run().changes === 1,
   )
 

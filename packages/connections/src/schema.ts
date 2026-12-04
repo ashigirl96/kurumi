@@ -97,7 +97,10 @@ export const slackApps = sqliteTable('slack_apps', {
   appId: text('app_id').primaryKey(),
   // `settings` の `agents.name`。DB をまたぐので外部キーは無い。
   agent: text().notNull().unique(),
-  // 結ぶ Connection の名前。作る前に決めるので、続きから流し直しても、利用者の Connection を上書きしない。
+  // app がある workspace。別の workspace の設定トークンでは、app が見えず、作ることも消すこともしない。
+  teamId: text('team_id').notNull(),
+  // 結ぶ Connection の名前と id。作る前に決めるので、続きから流し直しても、利用者の Connection を上書きしない。消すのは、この id の Connection だけ。
   connectionName: text('connection_name').notNull().unique(),
+  connectionId: text('connection_id').notNull().unique(),
   createdAt: timestamp('created_at').notNull(),
 })

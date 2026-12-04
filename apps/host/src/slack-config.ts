@@ -24,14 +24,19 @@ const noConfigToken = 'no Slack App Configuration Token; run: kurumi slack confi
 export const withConfigToken = async <A>(
   run: Run,
   doFetch: VerifyFetch,
-  use: (accessToken: string) => Promise<A>,
+  use: (accessToken: string, teamId: string) => Promise<A>,
+  expectedTeam?: { readonly teamId: string; readonly what: string },
 ): Promise<A> => {
   const deadline = Date.now() + configLeaseMs + 30_000
   for (;;) {
     const held = await run(openSlackConfig)
     if (!held) throw new UserError(noConfigToken)
+    if (expectedTeam && held.teamId !== expectedTeam.teamId)
+      throw new UserError(
+        `the stored Slack App Configuration Token is for workspace ${held.teamId}, but ${expectedTeam.what} is in workspace ${expectedTeam.teamId}; run: kurumi slack config set with a token for workspace ${expectedTeam.teamId}`,
+      )
     try {
-      return await use(held.accessToken)
+      return await use(held.accessToken, held.teamId)
     } catch (e) {
       if (!(e instanceof SlackApiError && e.code === 'token_expired')) throw e
       if (held.refreshToken === null)
@@ -63,11 +68,15 @@ const rotate = async (
       )
     throw e
   }
-  await run(
-    finishConfigRotation(lease, {
+  const finished = await run(
+    finishConfigRotation(lease, held.sealed, {
       accessToken: fresh.accessToken,
       refreshToken: fresh.refreshToken,
       expiresAt: fresh.expiresAt,
     }),
   )
+  if (!finished)
+    throw new UserError(
+      'another run replaced the Slack App Configuration Token while it was being rotated, so the rotated pair was not stored; run: kurumi slack config set',
+    )
 }

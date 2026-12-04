@@ -230,6 +230,12 @@ export const removeConnection = (name: string): S<void, NoSuchConnection> =>
     if (removed.length === 0) yield* new NoSuchConnection({ name })
   })
 
+/** 名前ではなく id で消す。同じ名前で利用者が作り直した Connection には触れない */
+export const removeConnectionById = (id: string): S<boolean> =>
+  sync(
+    ({ db }) => db.delete(connections).where(eq(connections.id, id)).returning().all().length > 0,
+  )
+
 const busyWait = { totalMs: 10_000, stepMs: 25 }
 
 const isBusy = (e: unknown) => e instanceof Error && 'code' in e && e.code === 'SQLITE_BUSY'

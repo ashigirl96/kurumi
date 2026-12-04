@@ -137,6 +137,7 @@ const populate = (agent: string) =>
     yield* db
       .insert(controlRequests)
       .values({ kind: 'reset', agent, conversationId: parent!.id, sessionId, requestedAt: at })
+    yield* db.insert(controlRequests).values({ kind: 'stop', agent, requestedAt: at })
   })
 
 const tables = [
@@ -173,6 +174,6 @@ test('deleteAgentRows removes every row of one agent, leaves the other agent who
       return { before, after: yield* count }
     }),
   )
-  expect(counts.before).toEqual([4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2])
-  expect(counts.after).toEqual([2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])
+  expect(counts.before).toEqual([4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4])
+  expect(counts.after).toEqual([2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2])
 })

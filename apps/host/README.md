@@ -193,7 +193,7 @@ kurumi slack create-app --agent work [--name <表示名>] [--icon <png>]
 - 値は標準入力で渡す。1 行目がアクセストークン（`xoxe.xoxp-`）、2 行目が任意の refresh token（`xoxe-`）である。Slack に `auth.test` で確かめ、workspace の id を記録する。
 - refresh token を渡すと、この Kurumi Home が持ち主になる。アクセストークンが切れる（12 時間）と、`tooling.tokens.rotate` で作り直して新しい 2 つの値を書き戻す。作り直しは、保管の貸し出しを取った 1 つのプロセスだけが行うので、CLI と Host が同時に作り直しても、片方の値を壊さない。同じ refresh token を、ほかの場所（1Password など）で作り直さない。作り直すと、この Kurumi Home の値が使えなくなる。
 - refresh token を渡さないと、作り直さない。切れたら `slack config set` で新しい値を入れるよう案内して止まる。
-- `slack create-app` の手順は、1. `apps.manifest.create`（app の id を、作った直後に `slack_apps` へ記録）、2. `apps.developerInstall` で bot と app-level のトークンを受ける、3. その 2 つで Slack の Connection `slack-<agent>` を作る（`slack-app` の候補と同じ確かめ）、4. Agent に結ぶ（`agent set --slack-app` と同じ書き込み）、5. `--icon` があれば `apps.icon.set`（失敗は警告にとどめる）。どの手順の後で失敗しても、同じコマンドを流し直すと、記録の app の id から続き、app は 2 つできない。Agent にすでに Slack の app があるときは断る。
+- `slack create-app` の手順は、1. `apps.manifest.create`（app の id・workspace の id・結ぶ Connection の名前と id を、作った直後に `slack_apps` へ記録）、2. `apps.developerInstall` で bot と app-level のトークンを受ける、3. その 2 つで Slack の Connection `slack-<agent>` を作る（`slack-app` の候補と同じ確かめ）、4. Agent に結ぶ（`agent set --slack-app` と同じ書き込み）、5. `--icon` があれば `apps.icon.set`（失敗は警告にとどめる）。どの手順の後で失敗しても、同じコマンドを流し直すと、記録の app の id から続き、app は 2 つできない。Agent にすでに Slack の app があるときは断る。記録のある app には、app がある workspace の設定トークンだけを使い、別の workspace のトークンでは、作ることも消すことも断って、要る workspace を出す。
 - `apps.developerInstall` と `apps.icon.set` は Slack の文書に無い API で、予告なく変わりうる。`apps.developerInstall` が `unknown_method`・`not_allowed` などで断られたら、その名前と、手で続ける手順（app は作って記録してある）を出して止まる。ブラウザで作るには、`kurumi slack config remove` で設定トークンを外すと、`slack create-app` が URL を出す。
 - Host を起こし直すと、作った app が効く。
 
@@ -240,7 +240,7 @@ kurumi agent remove work --yes
 
 - `agent create` は、`--from`（既定は `kurumi`）の Agent から、モデル・git の名前とメール・モデルの Assignment を写す。ほかの Assignment、Rule、Egress の許可は写さない。Agent の行と写した値は 1 つのトランザクションで書くので、モデルの Assignment の無い作りかけの Agent は残らない。設定トークンがあり、`--no-slack-app` が無ければ、続けて `slack create-app` の手順を流す。設定トークンが無ければ、Slack の app を作らずに案内を出す。
 - 失敗したら、同じコマンドを流し直す。Agent の行があって Slack の app が結ばれていなければ、Slack の部分だけを続ける。
-- `agent remove --yes` は、走っているターンを止める要求を書き、Kurumi が作った app（`slack_apps` に記録のある app）を `apps.manifest.delete` で消し、その Slack の Connection を消し、DB の Agent の行とそれに属する行（会話・Session・ターン・送受信・予定・記録）を消す。利用者が `--slack-app` で自分で結んだ app と Connection は消さない。作業場所と記憶のファイルは消さず、置き場所を出す。既定の Agent の `kurumi` は消せない。記録のある app を消すには設定トークンが要る。途中で失敗したら、流し直すと残りを進める。
+- `agent remove --yes` は、走っているターンを止める要求を書き、Kurumi が作った app（`slack_apps` に記録のある app）を `apps.manifest.delete` で消し、記録が持つ id の Connection だけを消し（同じ名前で利用者が作った Connection は消さない）、記録を消し、最後に DB の Agent の行とそれに属する行（会話・Session・ターン・送受信・予定・制御の要求・記録）を消す。`apps.manifest.delete` が `no_permission` を返したときは、Connection の bot のトークンが `auth.test` に通れば、app は生きているとして何も消さずに止まる。利用者が `--slack-app` で自分で結んだ app と Connection は消さない。作業場所と記憶のファイルは消さず、置き場所を出す。既定の Agent の `kurumi` は消せない。記録のある app を消すには設定トークンが要る。途中で失敗したら、流し直すと残りを進める。
 - 作った Agent と消した Agent を動いている Host に反映するには、Host を起こし直す。
 
 Agent の名前は、小文字・数字・単一のハイフンで書く（例 `work`）。名前は Slack のコマンドの名前（`/<name>`）にもなる。手で足すときは、`--agent <name>` を付けて同じように設定する。

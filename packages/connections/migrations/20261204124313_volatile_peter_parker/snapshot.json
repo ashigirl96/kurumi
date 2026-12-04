@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "f3f40f95-d24f-4966-a81e-8cb082b742f7",
+  "id": "d1f65d78-2216-4f35-8154-79f1ec615b08",
   "prevIds": [
     "aad38660-374b-466e-aba0-8cc777abec91"
   ],
@@ -328,7 +328,27 @@
     },
     {
       "table": "slack_apps",
+      "name": "team_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "slack_apps",
       "name": "connection_name",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "slack_apps",
+      "name": "connection_id",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -504,6 +524,15 @@
       "name": "slack_apps_connection_name_unique",
       "columns": [
         "connection_name"
+      ],
+      "nameExplicit": false,
+      "entityType": "uniques"
+    },
+    {
+      "table": "slack_apps",
+      "name": "slack_apps_connection_id_unique",
+      "columns": [
+        "connection_id"
       ],
       "nameExplicit": false,
       "entityType": "uniques"

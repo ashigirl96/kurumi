@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 
 import { nameRule } from '@kurumi/connections/names'
-import { openSlackConfig } from '@kurumi/connections/slack-config'
+import { findSlackApp, openSlackConfig } from '@kurumi/connections/slack-config'
 import { listConnections } from '@kurumi/connections/store'
 import { addAssignment, listAssignments } from '@kurumi/settings/assignment'
 import { SettingsDb, ensureAgent, updateAgent } from '@kurumi/settings/store'
@@ -54,6 +54,11 @@ export const agentHandlers = {
       const wantsApp = !noSlackApp && hasToken
       if (existing && (!wantsApp || settings.channels.some((c) => c.agent === name)))
         throw new UserError(`agent ${name} already exists`)
+      const leftover = !existing && (await run(findSlackApp({ agent: name })))
+      if (leftover)
+        throw new UserError(
+          `agent ${name} has the record of the Slack app ${leftover.appId} from a removal that did not finish; finish it first: kurumi agent remove ${name} --yes`,
+        )
       if (!existing) {
         const source = settings.agents.find((a) => a.name === from)
         if (!source) throw new UserError(`no agent named ${from}`)

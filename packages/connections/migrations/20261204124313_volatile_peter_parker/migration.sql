@@ -1,7 +1,9 @@
 CREATE TABLE `slack_apps` (
 	`app_id` text PRIMARY KEY,
 	`agent` text NOT NULL UNIQUE,
+	`team_id` text NOT NULL,
 	`connection_name` text NOT NULL UNIQUE,
+	`connection_id` text NOT NULL UNIQUE,
 	`created_at` integer NOT NULL
 );
 --> statement-breakpoint

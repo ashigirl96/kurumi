@@ -67,7 +67,12 @@ export const deleteAgentRows = (agent: string) =>
         yield* tx.delete(schedules).where(eq(schedules.agent, agent))
         yield* tx
           .delete(controlRequests)
-          .where(inArray(controlRequests.conversationId, conversationIds))
+          .where(
+            or(
+              eq(controlRequests.agent, agent),
+              inArray(controlRequests.conversationId, conversationIds),
+            ),
+          )
         yield* tx.delete(turns).where(inArray(turns.sessionId, sessionIds))
         yield* tx.delete(sessions).where(inArray(sessions.conversationId, conversationIds))
         yield* tx.delete(conversations).where(eq(conversations.agent, agent))
