@@ -228,7 +228,7 @@ const scheduleTools = (turn: ScheduleTurn) => {
       'List the active and paused schedules you can see: all of them for the user, only your own requests for anyone else.',
       {},
       async () => {
-        const rows = await refused(listSchedulesForTurn(turn.turnId, turn.agent))
+        const rows = await refused(listSchedulesForTurn(turn.turnId))
         if ('refusal' in rows) return reply(rows.refusal, true)
         return reply(
           JSON.stringify(

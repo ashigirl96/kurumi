@@ -68,17 +68,24 @@ const results = (h: Harness) =>
     return yield* toolResults(h, session!.id)
   })
 
+const turnResults = (h: Harness) =>
+  Effect.gen(function* () {
+    const [turn] = yield* allTurns
+    return yield* toolResults(h, turn!.sessionId)
+  })
+
 const register = (
   conversationId: Parameters<typeof registerSchedule>[0]['conversationId'],
   request: string,
   expression: string,
   now: number,
+  agent = 'test-agent',
 ) =>
   Effect.gen(function* () {
     const rule = validate({ kind: 'cron', expression }, now, hostTimeZone())
     if (!rule.ok) throw new Error(rule.reason)
     return (yield* registerSchedule(
-      { agent: 'test-agent', conversationId, request, rule: rule.rule, registrant: user },
+      { agent, conversationId, request, rule: rule.rule, registrant: user },
       now,
     )).schedule
   })
@@ -259,6 +266,77 @@ describe('会話の中でエージェントが予定を作る', () => {
         expect(found[0]!.text).toContain('利用者以外')
         expect(found[4]!.text).toContain('bob の予定')
         expect(found[4]!.text).not.toContain('利用者の予定')
+      }),
+    )
+  })
+})
+
+describe('道具が扱える予定の範囲', () => {
+  test('別の Agent の予定は、一覧に出ず、変える・止める・消すことができず、断る理由に中身を出さない', async () => {
+    const { h } = setup(
+      calls(
+        ['schedule_list', {}],
+        ['schedule_set', { id: 1, request: '乗っ取り' }],
+        ['schedule_set', { id: 1, state: 'paused' }],
+        ['schedule_remove', { id: 1 }],
+        ['schedule_set', { id: 2, request: '夕方の要約' }],
+      ),
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        const others = yield* ensureParent({ ...dmKey, agent: 'other-agent' })
+        yield* register(
+          others.id,
+          '別の Agent の秘密',
+          cron.expression,
+          at('00:00:00'),
+          'other-agent',
+        )
+        const channelParent = yield* sharedChannel
+        yield* register(channelParent.id, '朝の要約', cron.expression, at('00:00:00'))
+        yield* runtime.receive(inbound('いじって'))
+        yield* eventually('turn', turnsEnded(1))
+        expect((yield* allSchedules).map((r) => [r.id, r.state, r.request])).toEqual([
+          [1, 'active', '別の Agent の秘密'],
+          [2, 'active', '夕方の要約'],
+        ])
+        const found = yield* turnResults(h)
+        expect(found.map((r) => r.isError)).toEqual([false, true, true, true, false])
+        expect(found[0]!.text).toContain('朝の要約')
+        for (const r of found) expect(r.text).not.toContain('別の Agent の秘密')
+        expect(found[3]!.text).toBe('予定 1 は無い')
+      }),
+    )
+  })
+
+  test('誰でも話せる会話の利用者は、その会話に届く予定だけを扱え、利用者のみの会話の予定は無い予定として断られる', async () => {
+    const { h } = setup(
+      calls(
+        ['schedule_list', {}],
+        ['schedule_remove', { id: 1 }],
+        ['schedule_set', { id: 2, request: '夕方の要約' }],
+      ),
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        const dm = yield* ensureParent(dmKey)
+        yield* register(dm.id, 'DM だけの予定', cron.expression, at('00:00:00'))
+        const channelParent = yield* sharedChannel
+        yield* register(channelParent.id, '朝の要約', cron.expression, at('00:00:00'))
+        yield* runtime.receive(fromChannel('いじって', 'user', true, true))
+        yield* eventually('turn', turnsEnded(1))
+        expect((yield* allSchedules).map((r) => [r.id, r.state, r.request])).toEqual([
+          [1, 'active', 'DM だけの予定'],
+          [2, 'active', '夕方の要約'],
+        ])
+        const found = yield* turnResults(h)
+        expect(found.map((r) => r.isError)).toEqual([false, true, false])
+        for (const r of found) expect(r.text).not.toContain('DM だけの予定')
+        expect(found[0]!.text).toContain('朝の要約')
       }),
     )
   })

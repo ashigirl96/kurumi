@@ -22,6 +22,7 @@ import {
   turns,
   type TurnId,
 } from './schema.ts'
+import { visibleTo } from './search.ts'
 import { newSessionRow } from './session-setup.ts'
 import {
   AgentRuntimeDb,
@@ -125,6 +126,18 @@ export const registrantOfTurn = (tx: Transaction, turnId: TurnId) =>
       isUser: rows.every((r) => r.fromUser),
     } satisfies Actor
   })
+
+// 道具は、ターンの会話から見える会話に届く予定だけを扱う。見えない予定は、無い予定と同じに断って中身を漏らさない。
+const visibleFromTurn = (turnId: TurnId) =>
+  sql`exists (select 1 from conversations c where c.id = ${schedules.conversationId} and ${visibleTo(
+    sql`(select s.conversation_id from turns t join sessions s on s.id = t.session_id where t.id = ${turnId})`,
+  )})`
+
+const findSchedule = (tx: Transaction, id: number, who: Actor | TurnActor) =>
+  tx
+    .select()
+    .from(schedules)
+    .where(and(eq(schedules.id, id), 'turnId' in who ? visibleFromTurn(who.turnId) : undefined))
 
 const actorOf = (tx: Transaction, who: Actor | TurnActor) =>
   'turnId' in who ? registrantOfTurn(tx, who.turnId) : Effect.succeed(who)
@@ -259,7 +272,7 @@ const changeSchedule = (change: Change, id: number, who: Actor | TurnActor, now:
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        const [schedule] = yield* tx.select().from(schedules).where(eq(schedules.id, id))
+        const [schedule] = yield* findSchedule(tx, id, who)
         const actor = yield* actorOf(tx, who)
         if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
         if (!may(change === 'remove' ? 'remove' : 'change', actor, schedule))
@@ -296,7 +309,7 @@ export const setSchedule = (
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        const [schedule] = yield* tx.select().from(schedules).where(eq(schedules.id, id))
+        const [schedule] = yield* findSchedule(tx, id, who)
         const actor = yield* actorOf(tx, who)
         if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
         if (!may('change', actor, schedule))
@@ -332,7 +345,9 @@ export const setSchedule = (
   })
 
 /** 届け先の部屋とスレッドの根を添える。親の会話の根は '' */
-export const listSchedules = (filter: { readonly agent?: string } = {}) =>
+export const listSchedules = (
+  filter: { readonly agent?: string; readonly visibleFrom?: TurnId } = {},
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const rows = yield* db
@@ -343,7 +358,12 @@ export const listSchedules = (filter: { readonly agent?: string } = {}) =>
       })
       .from(schedules)
       .innerJoin(conversations, eq(conversations.id, schedules.conversationId))
-      .where(filter.agent === undefined ? undefined : eq(schedules.agent, filter.agent))
+      .where(
+        and(
+          filter.agent === undefined ? undefined : eq(schedules.agent, filter.agent),
+          filter.visibleFrom === undefined ? undefined : visibleFromTurn(filter.visibleFrom),
+        ),
+      )
       .orderBy(schedules.id)
     return rows.map(({ schedule, room, threadRoot }) => ({ ...schedule, room, threadRoot }))
   })
@@ -427,11 +447,11 @@ export const scheduleCardOf = (outboundId: number, scheduleId: number) =>
     } satisfies ScheduleCard
   })
 
-/** 利用者は Agent の動いている予定を全部、それ以外の人は自分が登録した分だけ見える */
-export const listSchedulesForTurn = (turnId: TurnId, agent: string) =>
+/** 利用者はターンの会話から見える動いている予定を全部、それ以外の人は自分が登録した分だけ見える */
+export const listSchedulesForTurn = (turnId: TurnId) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const actor = yield* db.transaction((tx) => registrantOfTurn(tx, turnId))
-    const rows = yield* listSchedules({ agent })
+    const rows = yield* listSchedules({ visibleFrom: turnId })
     return rows.filter((r) => r.state !== 'ended' && (actor.isUser || r.registrant === actor.id))
   })
