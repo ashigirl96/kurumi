@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
 import { asc } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { Deferred, Effect } from 'effect'
 import { Statement } from 'effect/sql'
 
 import { placeOf } from './conversation-place.ts'
@@ -788,9 +788,11 @@ describe('new-post の回の答えの 1 つ目の部分を記録した時点で'
 describe('new-post の回の答えの 2 つ目以降の部分が届かなくても', () => {
   const firstPart = 'ANSWER.1'
 
-  const replyToFirstPart = async (failure: Effect.Effect<void, unknown>) => {
+  /** `hold` なら、返信に答え終えるまで、続きの部分の失敗を止めておく。時間で送り直しを待たず、返信が配達の最中に届く */
+  const replyToFirstPart = async (failure: Effect.Effect<void, unknown>, hold: boolean) => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const replies: OutboundToDeliver[] = []
+    const gate = Deferred.makeUnsafe<void>()
     let answerAttempts = 0
     const h = harness((n) => say(n === 0 ? 'はい' : '返信に答えます'), {
       schedule,
@@ -800,6 +802,7 @@ describe('new-post の回の答えの 2 つ目以降の部分が届かなくて�
           // 1 つ目の部分だけを記録し、続きの部分で失敗する。送り直しは続きから出る。
           return answerAttempts++ === 0
             ? record({ kind: 'post', index: 0, platformMessageId: firstPart }).pipe(
+                Effect.andThen(hold ? Deferred.await(gate) : Effect.void),
                 Effect.andThen(failure),
               )
             : Effect.void
@@ -821,11 +824,23 @@ describe('new-post の回の答えの 2 つ目以降の部分が届かなくて�
           ),
         )
         yield* eventually('turn done', turnsEnded(1))
+        if (!hold)
+          yield* eventually(
+            'answer given up',
+            Effect.map(
+              allOutbound,
+              (rows) => rows.find((o) => o.body === 'はい')?.state === 'failed',
+            ),
+          )
         expect((yield* allOutbound).find((o) => o.body === 'はい')?.state).not.toBe('delivered')
         yield* runtime.receive(inbound('続けて', { threadRoot: firstPart }))
+        yield* eventually('reply turn done', turnsEnded(2))
+        yield* Deferred.succeed(gate, undefined)
         yield* eventually(
-          'reply answered',
-          Effect.sync(() => replies.length === 1),
+          'reply delivered',
+          Effect.map(allOutbound, (rows) =>
+            rows.some((o) => o.body === '返信に答えます' && o.state === 'delivered'),
+          ),
         )
         const thread = (yield* allConversations).find((c) => c.threadRoot === firstPart)!
         const sessions = (yield* allSessions).filter((s) => s.conversationId === thread.id)
@@ -838,10 +853,10 @@ describe('new-post の回の答えの 2 つ目以降の部分が届かなくて�
   }
 
   test('配達が 1 度失敗している間も、1 つ目の部分のスレッドへの返信は予定の回の Session が答える', () =>
-    replyToFirstPart(Effect.fail(new Error('続きが届かない'))))
+    replyToFirstPart(Effect.fail(new Error('続きが届かない')), true))
 
   test('配達が Undeliverable で諦められた後も、1 つ目の部分のスレッドへの返信は予定の回の Session が答える', () =>
-    replyToFirstPart(Effect.fail(new Undeliverable({ reason: 'not_in_channel' }))))
+    replyToFirstPart(Effect.fail(new Undeliverable({ reason: 'not_in_channel' })), false))
 })
 
 describe('new-post の回の最初の投稿の配達の前後で落ちても、スレッド・Session・ターンは回ごとに 1 つ', () => {

@@ -42,16 +42,10 @@ describe('Runtime', () => {
         yield* runtime.setAgent('b', { ...h.config.agents.b!, channels: { chat: portFor('b1') } })
         yield* runtime.receive(inbound('一', { agent: 'a' }))
         yield* runtime.receive(inbound('二', { agent: 'b' }))
-        yield* eventually(
-          'both delivered',
-          Effect.sync(() => sent.length === 2),
-        )
+        yield* deliveredRows(2)
         yield* runtime.setAgent('a', { ...h.config.agents.a!, channels: { chat: portFor('a2') } })
         yield* runtime.receive(inbound('三', { agent: 'a' }))
-        yield* eventually(
-          'third delivered',
-          Effect.sync(() => sent.length === 3),
-        )
+        yield* deliveredRows(3)
       }),
     )
     expect(sent.toSorted()).toEqual(['a1:答え 0', 'a2:答え 2', 'b1:答え 1'])
