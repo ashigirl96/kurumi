@@ -36,6 +36,7 @@ SLACK_REAL_APP_TOKEN=<xapp-> SLACK_REAL_BOT_TOKEN=<xoxb-> SLACK_REAL_USER=<利�
 ```
 
 - app は、ほかの Host が使っていないものにする。同じ app に 2 つの Host が繋ぐと、Socket Mode はイベントごとに片方にだけ届けるので、本番の Host と受信を取り合う。
+- `--slack real` の run どうしは、Slack の app のロック（`$TMPDIR/kurumi-verify/slack-locks`）を共にする。同じ app の run が動いている間は、2 つ目の Host が `Slack app ... is already used by another running host` で止まり、`up.sh` が失敗する。先の run を `down.sh` で止めてから起こす。
 - `scripts/slack.ts` は偽の Slack だけを動かす。本物の Slack では、利用者の Slack から送り、bot をチャンネルに招き、`kcli access set` と `kcli style set` で許可と会話の型を決める。
 - 証拠は、Slack の画面に加えて `host.log`、DB、`$RUN/home/agents/kurumi/sessions/<session>/cfg/projects/` の会話記録（エージェントが受け取った入力）から取る。`slack.jsonl` は作られない。
 - `doctor.sh` は、偽の Slack の process と接続の数を飛ばす。
