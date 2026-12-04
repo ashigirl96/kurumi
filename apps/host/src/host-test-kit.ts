@@ -6,9 +6,27 @@ import { harness, tokens } from './cli-harness.ts'
 let h: ReturnType<typeof harness>
 const children: Bun.Subprocess<'ignore', 'pipe', 'pipe'>[] = []
 export const openHarness = (...args: Parameters<typeof harness>) => (h = harness(...args))
-export const closeHarness = () => {
-  for (const c of children.splice(0)) c.kill()
+export const closeHarness = async () => {
+  await stopHosts(children.splice(0))
   h.cleanup()
+}
+
+const signalGroup = (pid: number, signal: NodeJS.Signals | 0) => {
+  try {
+    process.kill(-pid, signal)
+    return true
+  } catch (e) {
+    // macOS は、回収前の zombie だけが残った group に EPERM を返す（group はこの試験の uid のプロセスだけ）。
+    if (e instanceof Error && 'code' in e && (e.code === 'ESRCH' || e.code === 'EPERM'))
+      return false
+    throw e
+  }
+}
+
+// Host だけを殺すと、Host が起こした偽の Agent が残って消した後の置き場に Bun の cache を書くので、group ごと殺す。
+export const stopHosts = async (hosts: readonly Bun.Subprocess[]) => {
+  for (const c of hosts) signalGroup(c.pid, 'SIGKILL')
+  await until('hosts and their children exited', () => !hosts.some((c) => signalGroup(c.pid, 0)))
 }
 
 const fixture = join(import.meta.dir, 'fixtures/start-host.ts')
@@ -83,6 +101,7 @@ export const start = (options: { config?: object } = {}) => {
   const child = Bun.spawn(['bun', fixture, JSON.stringify(options.config ?? hostConfig())], {
     stdout: 'pipe',
     stderr: 'pipe',
+    detached: true,
   })
   children.push(child)
   return child
@@ -99,12 +118,16 @@ const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
 
 export const serveHost = (
   script: 'reply' | 'parked' = 'reply',
-  extra: { steps?: unknown[][]; upstreams?: Record<string, string> } = {},
+  extra: {
+    steps?: unknown[][]
+    upstreams?: Record<string, string>
+    schedule?: { clockFile: string; intervalMs: number }
+  } = {},
   config: object = hostConfig(),
 ) => {
   const child = Bun.spawn(
     ['bun', serveFixture, JSON.stringify(config), h.slack.apiBase, script, JSON.stringify(extra)],
-    { stdout: 'pipe', stderr: 'pipe' },
+    { stdout: 'pipe', stderr: 'pipe', detached: true },
   )
   children.push(child)
   return child

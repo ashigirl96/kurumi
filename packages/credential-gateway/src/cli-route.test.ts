@@ -68,7 +68,7 @@ beforeAll(async () => {
   gatewayPort = gateway.port
   register = async (agent = 'a') => {
     const token = `tok-${(counter += 1)}`
-    await Effect.runPromise(gateway.register({ token, turnId: counter, agent }))
+    await Effect.runPromise(gateway.register({ token, turnId: counter, agent, interactive: true }))
     return token
   }
 })

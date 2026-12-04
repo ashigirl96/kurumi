@@ -9,20 +9,16 @@ import {
 } from '@kurumi/agent-runtime/connector-sandbox'
 import { addControlRequest } from '@kurumi/agent-runtime/control-store'
 import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
+import { defaultTurnSlots } from '@kurumi/agent-runtime/runtime'
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
-import {
-  findSession,
-  findThread,
-  listAccess,
-  setAccess,
-  setStyle,
-} from '@kurumi/agent-runtime/store'
+import { findSession, listAccess, setAccess, setStyle } from '@kurumi/agent-runtime/store'
 import { nameRule } from '@kurumi/connections/names'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
 import {
   ensureAgent,
   removeChannel,
   setChannel,
+  setOccurrenceSlots,
   setSlackUser,
   updateAgent,
 } from '@kurumi/settings/store'
@@ -38,6 +34,7 @@ import { zshScript } from './completion.ts'
 import { connectionHandlers } from './connection-commands.ts'
 import { connectionNames, migrateStore, withStore } from './connection-store.ts'
 import { connectorHandlers } from './connector-commands.ts'
+import { describeConversation, existingAgent, findConversation } from './conversation-lookup.ts'
 import { egressHandlers, egressLimits } from './egress-commands.ts'
 import {
   defaultAgent,
@@ -57,10 +54,15 @@ import { oauthHandlers } from './oauth-commands.ts'
 import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
 import { ruleHandlers } from './rule-commands.ts'
+import { scheduleHandlers } from './schedule-commands.ts'
 import { createAppUrl } from './slack-app.ts'
 import { realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
-import { UserError } from './user-error.ts'
+import { UserError, positiveInt } from './user-error.ts'
+
+// 生の受信のために、全体のターンの枠を 1 つ残す。
+const maxOccurrenceSlots = defaultTurnSlots - 1
+const occurrenceSlotsRefusal = `--occurrence-slots is a whole number from 1 to ${maxOccurrenceSlots}`
 
 export type { CliDeps } from './cli-types.ts'
 
@@ -145,34 +147,6 @@ const flagsOf = (options: Record<string, string | undefined>): InstallFlags => (
   rebuildImage: options['rebuild-image'] === 'true',
 })
 
-const existingAgent = async (home: string, name: string | undefined) => {
-  const agent = name ?? defaultAgent
-  if (!(await readSettings(home)).agents.some((a) => a.name === agent))
-    throw new UserError(`no agent named ${agent}`)
-  return agent
-}
-
-const describeConversation = (options: { conversation?: string; thread?: string }) =>
-  options.thread === undefined
-    ? `conversation ${options.conversation}`
-    : `thread ${options.thread} of conversation ${options.conversation}`
-
-const findConversation = async (
-  home: string,
-  options: { agent?: string; conversation?: string; thread?: string },
-) => {
-  const agent = await existingAgent(home, options.agent)
-  const conversation = await withDb(
-    home,
-    findThread(
-      { channel: slackChannelName, agent, room: options.conversation ?? '' },
-      options.thread ?? '',
-    ),
-  )
-  if (!conversation) throw new UserError(`no ${describeConversation(options)} of agent ${agent}`)
-  return { agent, conversation }
-}
-
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...connectionHandlers,
   ...connectorHandlers,
@@ -180,14 +154,17 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...assignmentHandlers,
   ...ruleHandlers,
   ...egressHandlers,
+  ...scheduleHandlers,
   show: async ({ ctx: { deps, home } }) => {
-    const { agents, channels, egressHosts, slackUser, assignments } = await readSettings(home.path)
+    const { agents, channels, egressHosts, slackUser, assignments, occurrenceSlots } =
+      await readSettings(home.path)
     deps.out(`host: ${lockSupported && isRunning(home.path) ? 'running' : 'stopped'}`)
     const connections = connectionNames(home.path)
     for (const a of agents) {
       deps.out(`agent ${a.name}`)
       deps.out(`  model: ${a.model ?? '-'}`)
       deps.out(`  git: ${a.gitName ?? '-'} <${a.gitEmail ?? '-'}>`)
+      deps.out(`  schedules by others: ${a.scheduleLimit} each, ${a.scheduleDays} days`)
       for (const c of channels.filter((x) => x.agent === a.name))
         deps.out(
           `  slack app: ${connections.get(c.connectionId) ?? `${c.connectionId} (not in the store)`}`,
@@ -205,16 +182,35 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
         deps.out(`  egress host: ${h.host}`)
     }
     deps.out(`slack user: ${slackUser ?? '-'}`)
+    deps.out(`occurrence slots: ${occurrenceSlots}`)
     for (const line of egressLimits) deps.out(`note: ${line}`)
   },
   set: async ({ options, ctx: { deps, home } }) => {
-    await withDb(home.path, setSlackUser(options['slack-user'] ?? ''))
-    deps.out(`slack user: ${options['slack-user']}`)
+    const user = options['slack-user']
+    const slots = options['occurrence-slots']
+    if (user === undefined && slots === undefined)
+      throw new UserError('give --slack-user or --occurrence-slots')
+    const slotCount = slots === undefined ? undefined : positiveInt(slots, occurrenceSlotsRefusal)
+    if (slotCount !== undefined && slotCount > maxOccurrenceSlots)
+      throw new UserError(occurrenceSlotsRefusal)
+    if (user !== undefined) {
+      await withDb(home.path, setSlackUser(user))
+      deps.out(`slack user: ${user}`)
+    }
+    if (slotCount !== undefined) {
+      await withDb(home.path, setOccurrenceSlots(slotCount))
+      deps.out(`occurrence slots: ${slotCount}`)
+    }
   },
   'agent set': async ({ options, ctx: { deps, home } }) => {
     requireDb(home.path)
     const agent = options.agent ?? defaultAgent
     if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
+    const wholeNumbers = ['schedule-limit', 'schedule-days'] as const
+    for (const name of wholeNumbers) {
+      const value = options[name]
+      if (value !== undefined) positiveInt(value, `--${name} is a whole number of 1 or more`)
+    }
     const slackApp = options['slack-app']
     const noSlackApp = options['no-slack-app'] !== undefined
     if (slackApp !== undefined && noSlackApp)
@@ -256,6 +252,12 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
                 ...(options.model !== undefined && { model: options.model }),
                 ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
                 ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
+                ...(options['schedule-limit'] !== undefined && {
+                  scheduleLimit: Number(options['schedule-limit']),
+                }),
+                ...(options['schedule-days'] !== undefined && {
+                  scheduleDays: Number(options['schedule-days']),
+                }),
               })
               if (connection) yield* setChannel(agent, connection.id)
               if (noSlackApp) yield* removeChannel(agent)

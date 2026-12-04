@@ -1,5 +1,6 @@
 import type { ConnectorSandbox } from '@kurumi/agent-runtime/connector-sandbox'
 import { type ConnectorLimits, makeConnectors } from '@kurumi/agent-runtime/connectors'
+import type { ScheduleConfig } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
 import { TurnId } from '@kurumi/agent-runtime/schema'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
@@ -30,7 +31,14 @@ import { gatewayPorts } from './gateway-ports.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
 import { caDir, dbPath } from './paths.ts'
 import { serve } from './serve.ts'
-import { checkAgentConnections, lockSlackApps, slackUserOf, startupHead } from './startup.ts'
+import {
+  checkAgentConnections,
+  lockSlackApps,
+  occurrenceSlotsOf,
+  scheduleLimitsOf,
+  slackUserOf,
+  startupHead,
+} from './startup.ts'
 
 const mountOf = (mount: string | undefined) => (mount === undefined ? {} : { mount })
 
@@ -57,6 +65,8 @@ export type HostOptions = {
   readonly approvalTimeoutMs?: number
   /** 承認を待つ間に、Agent への状態の行を繰り返す間隔。既定は 30 秒で、試験だけが縮める */
   readonly heartbeatMs?: number
+  /** 試験だけが縮める */
+  readonly schedule?: ScheduleConfig
   readonly slackApiBase: string
   readonly log: (entry: object) => void
 }
@@ -215,9 +225,12 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         home: home.path,
         settings,
         slackUser,
+        occurrenceSlots: occurrenceSlotsOf(settingsDb),
+        scheduleLimits: scheduleLimitsOf(settingsDb),
         sandbox,
         credentialGateway: gateway,
         interact: slackApprovals.interact,
+        ...(options.schedule && { schedule: options.schedule }),
         slackApiBase: options.slackApiBase,
         log,
       })

@@ -5,6 +5,7 @@ import { connectorCommands } from './connector-commands.ts'
 import { egressCommands } from './egress-commands.ts'
 import { oauthCommands } from './oauth-commands.ts'
 import { ruleCommands } from './rule-commands.ts'
+import { scheduleCommands } from './schedule-commands.ts'
 
 export type { CommandSpec } from './command-spec.ts'
 
@@ -26,11 +27,16 @@ export const commands = {
   ...assignmentCommands,
   ...ruleCommands,
   ...egressCommands,
+  ...scheduleCommands,
   show: { words: ['show'], args: [], options: [], access: 'read' },
   set: {
     words: ['set'],
     args: [],
-    options: [{ name: 'slack-user', value: text, required: true }],
+    options: [
+      { name: 'slack-user', value: text },
+      // 予定の回のターンが同時に動ける数。動いている Host には次の見回りから効く
+      { name: 'occurrence-slots', value: text },
+    ],
     access: 'write',
   },
   'agent set': {
@@ -41,6 +47,9 @@ export const commands = {
       { name: 'model', value: text },
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
+      // 利用者以外が登録できる、1 人あたりの有効な予定の数と期限（日）。動いている Host には次の登録から効く
+      { name: 'schedule-limit', value: text },
+      { name: 'schedule-days', value: text },
       { name: 'slack-app', value: { kind: 'connection' } },
       { name: 'no-slack-app', value: 'flag' },
     ],

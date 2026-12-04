@@ -299,6 +299,31 @@ kurumi style set --agent work --conversation <チャンネルか DM の id> --st
 - 残した発言の数に上限は無い。人の多い `timeline` 型の部屋では、次に Agent を起こす発言の入力が長くなる。
 - メンションの無い発言でも、送り手と会話の名前を Slack から引く。名前は Host が動く間だけ覚える。
 
+### 予定の時刻にエージェントを起こす（Schedule）
+
+Schedule（予定）は、決めた時刻に、届け先の会話でエージェントを起こす。会話の中でエージェントに頼むか、CLI で登録し、登録した時点から有効になる。時刻が来るたびに Kurumi は Occurrence（予定の回）を記録し、登録した人の依頼として届け先の会話に入れ、同じ Session の続きとして答えさせる。
+
+```sh
+kurumi schedule add --conversation <id> [--thread <ts>] --request '<依頼の文>' --cron '0 9 * * 1-5'
+kurumi schedule add --conversation <id> --request '<依頼の文>' --at 2026-12-31T09:00:00+09:00
+kurumi schedule add --conversation <id> --request '<依頼の文>' --every-weeks 2 --at 09:00 --anchor 2026-12-07 --weekdays mon
+kurumi schedule list
+kurumi schedule runs <id>                       # 回ごとの結果（起こした・遅れ・前の回が動いていた・利用許可）
+kurumi schedule set <id> [--delivery here|new-post] [--request ...] [--cron ... | --at ... | --every-days N ...] [--late-limit 分]
+kurumi schedule pause|resume|remove <id>
+kurumi schedule extend <id> [--days N]          # 利用者以外が登録した予定の期限を延ばす
+```
+
+- 時刻の規則は 3 種類ある。1 回限り（`--at` に時差付きの日時）、cron の 5 欄（`--cron`。月末の `L`、最終金曜の `5#L`、第 2 火曜の `2#2` を読む）、起点からの N 日・N 週（`--every-days`・`--every-weeks` に `--at HH:MM` と `--anchor YYYY-MM-DD`、週なら `--weekdays`）。祝日を除く営業日と隔月は表せないので断る。最短の間隔は 1 分である。
+- 時刻帯は、登録したときの Host の時刻帯を予定に写す。後で Host の時刻帯を変えても、今ある予定はずれない。
+- Host を止めても予定は残る。止まっていた間に過ぎた回は、遅れの上限（繰り返しは 1 時間、1 回限りは 24 時間。`--late-limit` で変える）の中の最新の 1 回だけを流し、残りは遅れとして記録する。前の回がまだ答えていなければ、その回は流さずに記録する。
+- 登録すると、届け先の会話に Registration Message（登録メッセージ）が出る。依頼の文、時刻の規則、次の 3 回の時刻と、届け方を変えるボタンが付く。ボタンと `set` で届け方を変えると、同じ投稿を書き直す。ボタンを押せるのは利用者だけである。
+- 届け方は 2 つある。`here` は届け先の会話に続けて答える。`new-post` は回ごとに親の会話の本流へ Kurumi が根の投稿を出し、そのスレッドで答える。`threads` 型のチャンネルの本流が届け先なら、いつも `new-post` で届ける。
+- 予定の回のターンは承認依頼を出さない。承認が要る要求は断り、`allow` の Rule の要求だけを通す。Egress Policy は普通のターンと同じく効く。利用者の生の発言とは別のターンで答え、途中で届いた発言は次のターンで答える。スレッドでは作業中の表示から止められ、流れの型の本流では `kurumi conversation stop` で止める。
+- 予定の回のターンが同時に使える枠は、ターンの枠 3 つのうち既定で 2 つで、`kurumi set --occurrence-slots 1|2` で変える。1 つは利用者の生の発言のために残る。
+- 会話で頼まれた予定の登録した人は、エージェントの申告ではなく、そのターンの発言の送り手から Host が決める。送り手が複数の人に混ざったターンと、予定の回のターンでは、予定を作れない。
+- 全員に許した部屋では、利用者以外の人も予定を作れる。その予定には件数と期限の上限があり（既定は 1 人あたり有効な予定 3 件、期限 30 日。`kurumi agent set --schedule-limit N --schedule-days N` で Agent ごとに変える）、登録されると利用者の DM に知らせと止めるボタンが出る。回ごとにその時点の利用許可で判断するので、部屋を `user` に下げると次の回から流れない。期限が来ると予定を終え、利用者の DM に知らせる。予定を変える・止める・延ばすのは利用者だけで、登録した人は自分の予定を消すことだけができる。
+
 ### Egress Policy（外向き通信の絞り込み）
 
 Connection を使わない外への通信（Agent が `curl` や `git` などで出す、Credential を付けない通信）を、Agent ごとの Egress Policy で絞る。値は次の 2 つである。

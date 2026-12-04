@@ -2,6 +2,8 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
+import type { ScheduleLimits } from './schedule-store.ts'
+import { scheduleTools } from './schedule-tools.ts'
 import type { ConversationId, TurnId } from './schema.ts'
 import { readHistory, searchConversations } from './search.ts'
 import { type AgentRuntimeDb, insertProgress } from './store.ts'
@@ -16,7 +18,12 @@ export const kurumiServer = (turn: {
   readonly sessionId: string
   readonly turnId: TurnId
   readonly conversationId: ConversationId
+  readonly agent: string
+  readonly now: () => number
   readonly notifyOutbound: Effect.Effect<void>
+  readonly limits: Effect.Effect<ScheduleLimits>
+  /** 利用者以外の登録で積んだ、利用者の DM への知らせを出させる */
+  readonly notifyNotice: Effect.Effect<void>
   readonly run: <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) => Promise<A>
   /** 呼ばれた回数によらず、今のやり取りに見送りの印を立てるだけ */
   readonly markSkip: () => void
@@ -26,6 +33,7 @@ export const kurumiServer = (turn: {
   createSdkMcpServer({
     name: 'kurumi',
     tools: [
+      ...scheduleTools(turn),
       tool(
         'send_message',
         'Send a progress message to the user while you keep working. Your final answer is delivered automatically, so write it as your last text instead of sending it here.',

@@ -67,7 +67,7 @@ const turnTransitions = {
   interrupted: [],
 } as const satisfies Record<TurnState, readonly TurnState[]>
 
-const resetsOf = (conversationId: ConversationId | number) =>
+export const resetsOf = (conversationId: ConversationId | number) =>
   sql<number>`(select ${conversations.resets} from ${conversations} where ${conversations.id} = ${conversationId})`
 
 export type NewInboundMessage = Pick<
@@ -180,12 +180,12 @@ export const conversationFacts = (conversation: ConversationRow) =>
 export const optionalThreadRoot = (threadRoot: string) =>
   threadRoot === '' ? undefined : threadRoot
 
-type Transaction = Parameters<
+export type Transaction = Parameters<
   Parameters<Effect.Success<typeof AgentRuntimeDb>['transaction']>[0]
 >[0]
 
 /** スレッドの会話は、根の発言ごとに 1 つで、親の会話の部屋と名前を引き継ぐ。作られたときから加わっている。 */
-const upsertThread = (
+export const upsertThread = (
   tx: Transaction,
   parent: ConversationRow,
   threadRoot: string,
@@ -415,6 +415,38 @@ export const createTurn = (input: {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
+        if (input.inboundIds.length > 0) {
+          const bundle = yield* tx
+            .select({
+              conversationId: inboundMessages.conversationId,
+              occurrenceId: inboundMessages.occurrenceId,
+            })
+            .from(inboundMessages)
+            .where(inArray(inboundMessages.id, [...input.inboundIds]))
+          const occurrence = bundle.find((row) => row.occurrenceId !== null)
+          // 予定の回は 1 つだけで始め、許された生の起こす受信が待っているなら譲る。
+          if (occurrence !== undefined) {
+            const [liveWaiting] = yield* tx
+              .select({ id: inboundMessages.id })
+              .from(inboundMessages)
+              .where(
+                and(
+                  eq(inboundMessages.conversationId, occurrence.conversationId),
+                  isNull(inboundMessages.occurrenceId),
+                  eq(inboundMessages.wakes, true),
+                  isNull(inboundMessages.turnId),
+                  isNull(inboundMessages.outcome),
+                  exists(allowedSender(db)),
+                ),
+              )
+              .limit(1)
+            if (bundle.length > 1 || liveWaiting !== undefined)
+              return yield* new InboundNotAssignable({
+                requested: input.inboundIds.length,
+                assigned: 0,
+              })
+          }
+        }
         const [turn] = yield* tx
           .insert(turns)
           .values({
@@ -712,7 +744,7 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
         and(
           eq(outboundMessages.turnId, previous.id),
           eq(outboundMessages.state, 'delivered'),
-          ne(outboundMessages.kind, 'notice'),
+          inArray(outboundMessages.kind, ['final', 'progress']),
         ),
       )
     return { toolCalls: calls!.count, delivered: sent!.count } satisfies PreviousInterruption
@@ -907,7 +939,11 @@ export const listUnassignedInbound = (conversationId: ConversationId, access: Ac
       .where(unassigned(conversationId))
       .orderBy(asc(inboundMessages.id))
     const taken = rows.filter((row) => !row.wakes || isAllowed(access, row.fromUser))
-    return taken.some((row) => row.wakes) ? taken : []
+    const live = taken.filter((row) => row.occurrenceId === null)
+    // 生の受信を先に答え、予定の回は生の受信が無いときに 1 つだけ別のターンで答える。
+    if (live.some((row) => row.wakes)) return live
+    const occurrence = taken.find((row) => row.occurrenceId !== null)
+    return occurrence ? [occurrence] : []
   })
 
 /** 走っているターンに押し込む受信と一緒に渡す、それより前に残しただけの発言 */
@@ -1135,6 +1171,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
         turnId: outboundMessages.turnId,
         kind: outboundMessages.kind,
         body: outboundMessages.body,
+        scheduleId: outboundMessages.scheduleId,
       })
       .from(outboundMessages)
       .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
@@ -1176,29 +1213,31 @@ const moveOutbound = (id: number, from: 'sending', to: 'pending' | 'failed') =>
   })
 
 /** 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す */
-export const markDelivered = (
+export const markDelivered = <A, E>(
   message: { readonly id: number; readonly conversationId: ConversationId },
   posts: readonly string[],
+  follow: (tx: Transaction, firstPost: string) => Effect.Effect<A | undefined, E>,
 ) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    yield* db.transaction((tx) =>
+    return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* tx
           .update(outboundMessages)
           .set({ state: 'delivered' })
           .where(and(eq(outboundMessages.id, message.id), eq(outboundMessages.state, 'sending')))
-        if (posts.length > 0)
-          yield* tx
-            .insert(outboundPosts)
-            .values(
-              posts.map((platformMessageId) => ({
-                outboundId: message.id,
-                conversationId: message.conversationId,
-                platformMessageId,
-              })),
-            )
-            .onConflictDoNothing()
+        if (posts.length === 0) return undefined
+        yield* tx
+          .insert(outboundPosts)
+          .values(
+            posts.map((platformMessageId) => ({
+              outboundId: message.id,
+              conversationId: message.conversationId,
+              platformMessageId,
+            })),
+          )
+          .onConflictDoNothing()
+        return yield* follow(tx, posts[0]!)
       }),
     )
   })
@@ -1293,7 +1332,7 @@ export const listHistory = (
         and(
           eq(sessions.conversationId, conversationId),
           eq(sessions.afterReset, resets),
-          ne(outboundMessages.kind, 'notice'),
+          inArray(outboundMessages.kind, ['final', 'progress']),
           // 届ける前の返事も入れる。分岐した子は、親の返事が届くのを待たずに動き出す。
           ne(outboundMessages.state, 'failed'),
           branch && lte(outboundMessages.createdAt, new Date(branch.until)),

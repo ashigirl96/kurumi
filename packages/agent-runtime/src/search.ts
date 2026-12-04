@@ -5,8 +5,8 @@ import type { ConversationId } from './schema.ts'
 import { type Access, AgentRuntimeDb, isAllowed } from './store.ts'
 
 // 見える範囲は、引く側の親の会話の今の利用許可で決める。
-// 利用者のみの会話は同じ Agent のすべての会話、それ以外は同じ親の会話の中だけ。
-const visibleTo = (caller: ConversationId) => sql`exists (
+// 利用者のみの会話は同じ Agent のすべての会話を、それ以外は同じ親の会話の中だけを見る（`c` が見られる側）。
+export const visibleTo = (caller: ConversationId | SQL) => sql`exists (
   select 1 from conversations me
   join conversations mp on mp.id = coalesce(me.parent_id, me.id)
   where me.id = ${caller} and c.agent = me.agent
@@ -77,7 +77,7 @@ const rowsWhere = (caller: ConversationId, limit: number, where: { inbound: SQL;
     select 'outbound', s.conversation_id, o.created_at, o.body, null, null, s.after_reset
     from outbound_messages o join sessions s on s.id = o.session_id
       join conversations c on c.id = s.conversation_id
-    where o.kind <> 'notice' and o.state = 'delivered' and ${visibleTo(caller)} and ${where.outbound}
+    where o.kind in ('final', 'progress') and o.state = 'delivered' and ${visibleTo(caller)} and ${where.outbound}
   ) h
   join conversations c on c.id = h.conversation_id
   join conversations p on p.id = coalesce(c.parent_id, c.id)

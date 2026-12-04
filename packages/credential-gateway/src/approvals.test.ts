@@ -126,6 +126,7 @@ beforeEach(() => {
   h = setup()
 })
 
+const messageOf = (o: Outcome) => (o.kind === 'refused' ? o.refusal.message : '')
 const refusalOf = (o: Outcome) => (o.kind === 'refused' ? o.refusal.kind : o.kind)
 
 const approveAfter = async (change: () => void) => {
@@ -235,6 +236,21 @@ describe('approval request', () => {
     expect(refusalOf(await h.run({ turn: turn({ interactive: false }) }))).toBe('approval-required')
     expect(h.shown).toEqual([])
     expect(upstream.requests).toHaveLength(0)
+  })
+
+  test('a Turn that cannot ask does not point to kurumi rule add, on any route; one that can keeps it', async () => {
+    for (const route of ['connector', 'cli'] as const)
+      expect(messageOf(await h.run({ turn: turn({ interactive: false }), route }))).not.toContain(
+        'kurumi rule add',
+      )
+    h.failShow.value = true
+    expect(messageOf(await h.run())).toContain('kurumi rule add')
+  })
+
+  test('a Turn without a conversation still sends what an allow decision permits', async () => {
+    h.ports.state.assignments[0] = { agent: 'a', connectionId: 'c1', defaultDecision: 'allow' }
+    expect((await h.run({ turn: turn({ interactive: false }) })).kind).toBe('sent')
+    expect(h.shown).toEqual([])
   })
 
   test('tells the caller when the display is out', async () => {

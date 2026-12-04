@@ -1,10 +1,11 @@
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { Step } from '@kurumi/agent-runtime/testing/fake-cli'
 import type { Script as ConnectorScript } from '@kurumi/agent-runtime/testing/fake-connector'
 import { fakeConnectorSandbox } from '@kurumi/agent-runtime/testing/fake-connector-sandbox'
 import { fakeSandbox } from '@kurumi/agent-runtime/testing/fake-sandbox'
-import { Effect } from 'effect'
+import { Duration, Effect } from 'effect'
 import { z } from 'zod'
 
 import { exitOnFailure } from '../exit-codes.ts'
@@ -23,6 +24,7 @@ const {
   connectorLimits,
   approvalTimeoutMs,
   heartbeatMs,
+  schedule,
 } = z
   .object({
     steps: z.array(z.array(Step)).optional(),
@@ -33,6 +35,8 @@ const {
     connectorLimits: z.object({ readyMs: z.number(), computeMs: z.number() }).optional(),
     approvalTimeoutMs: z.number().optional(),
     heartbeatMs: z.number().optional(),
+    // 試験が別のプロセスから時計を進められるよう、clockFile の中の ms を now として読む
+    schedule: z.object({ clockFile: z.string(), intervalMs: z.number() }).optional(),
   })
   .parse(JSON.parse(extra))
 
@@ -63,6 +67,12 @@ const program = runHost({
   ...(connectorLimits && { connectorLimits }),
   ...(approvalTimeoutMs !== undefined && { approvalTimeoutMs }),
   ...(heartbeatMs !== undefined && { heartbeatMs }),
+  ...(schedule && {
+    schedule: {
+      now: () => Number(readFileSync(schedule.clockFile, 'utf8')),
+      interval: Duration.millis(schedule.intervalMs),
+    },
+  }),
   slackApiBase,
   log: (entry) => console.log(JSON.stringify(entry)),
 }).pipe(Effect.scoped, Effect.catchTags({ StartupFailure: exitOnFailure }))

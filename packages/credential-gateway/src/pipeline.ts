@@ -47,11 +47,11 @@ const approvalRequired = (
       : `\`kurumi rule add ${connection.name} --decision allow --method <メソッド> --path <パス>\``
   return refusal(
     'approval-required',
-    route === 'cli'
-      ? `この要求は承認が要るが、CLI の Route では承認を尋ねられない。利用者が ${fix} で許可する。`
-      : interactive
-        ? `この要求は承認が要るが、利用者に尋ねられなかった。利用者が ${fix} で許可する。`
-        : `この要求は承認が要るが、会話の無い Turn では尋ねられない。利用者が ${fix} で許可する。`,
+    !interactive
+      ? '会話の無い Turn（予定の回・整理）では承認を尋ねられないので、承認が要るこの要求は送れない。'
+      : route === 'cli'
+        ? `この要求は承認が要るが、CLI の Route では承認を尋ねられない。利用者が ${fix} で許可する。`
+        : `この要求は承認が要るが、利用者に尋ねられなかった。利用者が ${fix} で許可する。`,
   )
 }
 

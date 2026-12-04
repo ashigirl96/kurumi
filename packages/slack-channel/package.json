@@ -7,6 +7,9 @@
     "./approval": "./src/approval.ts",
     "./deliver": "./src/deliver.ts",
     "./indicator": "./src/indicator.ts",
+    "./registration-message": "./src/registration-message.ts",
+    "./schedule-notice": "./src/schedule-notice.ts",
+    "./schedule-press": "./src/schedule-press.ts",
     "./socket-mode": "./src/socket-mode.ts",
     "./testing": "./src/testing.ts"
   },

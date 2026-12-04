@@ -60,6 +60,24 @@ describe('agent set and set', () => {
     expect(shown).toContain('slack user: U1')
   })
 
+  test('sets the occurrence slots alone, shows them, and refuses a value that leaves no turn slot for live messages', async () => {
+    await register()
+    await create()
+    expect((await h.run(['show'])).out).toContain('occurrence slots: 2')
+    expect((await h.run(['set', '--occurrence-slots', '1'])).code).toBe(0)
+    const shown = (await h.run(['show'])).out
+    expect(shown).toContain('occurrence slots: 1')
+    expect(shown).toContain('slack user: -')
+    expect((await h.run(['set', '--occurrence-slots', '-1'])).code).not.toBe(0)
+    for (const bad of ['0', '1.5', 'x', '3']) {
+      const refused = await h.run(['set', '--occurrence-slots', bad])
+      expect(refused.code).toBe(1)
+      expect(refused.err).toContain('--occurrence-slots is a whole number from 1 to 2')
+    }
+    expect((await h.run(['set'])).code).toBe(1)
+    expect((await h.run(['show'])).out).toContain('occurrence slots: 1')
+  })
+
   test('rejects unknown credentials and credentials of the wrong kind', async () => {
     await register()
     await create()
@@ -86,8 +104,13 @@ describe('agent set and set', () => {
     ])
     expect(added).toMatchObject({ code: 0, out: 'updated agent work' })
     const shown = (await h.run(['show'])).out
-    expect(shown).toContain('agent kurumi\n  model: -\n  git: - <->\n  slack app: slack-app\n')
-    expect(shown).toContain('agent work\n  model: sonnet\n  git: - <->\n  slack app: slack-work\n')
+    const others = '  schedules by others: 3 each, 30 days\n'
+    expect(shown).toContain(
+      `agent kurumi\n  model: -\n  git: - <->\n${others}  slack app: slack-app\n`,
+    )
+    expect(shown).toContain(
+      `agent work\n  model: sonnet\n  git: - <->\n${others}  slack app: slack-work\n`,
+    )
     expect(existsSync(join(h.home, 'agents/work/config/CLAUDE.md'))).toBe(true)
     expect((await h.run(['agent', 'set', '--agent', 'Work_2'])).code).toBe(1)
   })
@@ -116,7 +139,9 @@ describe('taking a Slack app off an agent', () => {
     expect(refused.err).toContain('kurumi agent set --agent work --no-slack-app')
     const freed = await h.run(['agent', 'set', '--agent', 'work', '--no-slack-app'])
     expect(freed).toMatchObject({ code: 0, out: 'updated agent work' })
-    expect((await h.run(['show'])).out).toContain('agent work\n  model: -\n  git: - <->\n  egress')
+    expect((await h.run(['show'])).out).toContain(
+      'agent work\n  model: -\n  git: - <->\n  schedules by others: 3 each, 30 days\n  egress',
+    )
     expect((await h.run(['connection', 'remove', 'slack-work'])).code).toBe(0)
   })
 
@@ -242,7 +267,6 @@ describe('command table', () => {
     expect(rule.code).toBe(2)
     expect(rule.err).toContain('--decision is required')
     expect((await h.run(['connection', 'add', 'x', '--from', 'other'])).code).toBe(2)
-    expect((await h.run(['set'])).code).toBe(2)
     expect((await h.run(['show', '--all'])).code).toBe(2)
   })
 })

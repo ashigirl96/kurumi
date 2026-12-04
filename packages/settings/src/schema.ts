@@ -19,6 +19,9 @@ const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[])
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' })
 
+export const defaultScheduleLimit = 3
+export const defaultScheduleDays = 30
+
 // 設定の列は NULL を許し、足りないことはホストの起動で見つける。
 export const agents = sqliteTable('agents', {
   name: text().primaryKey(),
@@ -27,6 +30,9 @@ export const agents = sqliteTable('agents', {
   gitEmail: text('git_email'),
   // CHECK を足すと表の作り直しになるので、値の集合は型でだけ縛る。
   egress: text({ enum: egressPolicies }).notNull().default('restricted'),
+  // 利用者以外が登録できる、1 人あたりの有効な予定の数と期限（日）。
+  scheduleLimit: integer('schedule_limit').notNull().default(defaultScheduleLimit),
+  scheduleDays: integer('schedule_days').notNull().default(defaultScheduleDays),
 })
 
 // Agent の Channel が使う Slack の app の Connection。受信の宛先は届いた app で決まるので、1 つの app は 1 つの Agent にだけ属する。
@@ -45,6 +51,20 @@ export const slackUser = sqliteTable(
     userId: text('user_id').notNull(),
   },
   (t) => [check('slack_connection_single_row', sql`${t.id} = 1`)],
+)
+
+export const defaultOccurrenceSlots = 2
+
+export const homeSettings = sqliteTable(
+  'home_settings',
+  {
+    id: integer().primaryKey(),
+    occurrenceSlots: integer('occurrence_slots').notNull().default(defaultOccurrenceSlots),
+  },
+  (t) => [
+    check('home_settings_single_row', sql`${t.id} = 1`),
+    check('home_settings_slots_positive', sql`${t.occurrenceSlots} >= 1`),
+  ],
 )
 
 export const assignments = sqliteTable(
