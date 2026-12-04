@@ -705,6 +705,40 @@ describe('new-post の回が答えている間', () => {
   })
 })
 
+describe('new-post の回の答えが届いてから記録されるまでに、そのスレッドへ返信が来ても', () => {
+  test('送信は止まらず、返信にはそのスレッドで答える', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const delivered: OutboundToDeliver[] = []
+    let runtime: typeof Runtime.Service | undefined
+    const h = harness((n) => say(n === 0 ? 'まとめました' : '返信に答えます'), {
+      schedule,
+      deliver: (m) =>
+        Effect.gen(function* () {
+          const ts = `${m.id}.000100`
+          if (m.kind === 'schedule') return m.schedule?.updateTs === undefined ? [ts] : []
+          delivered.push(m)
+          if (m.body === 'まとめました')
+            yield* runtime!.receive(inbound('続けて', { threadRoot: ts }))
+          return [ts]
+        }),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        runtime = yield* Runtime
+        yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post')
+        clock.ms = at('00:01:00')
+        yield* eventually('both answers delivered', answersDelivered(2))
+      }),
+    )
+    const [answer, reply] = delivered
+    expect([answer, reply].map((m) => [m?.threadRoot, m?.body])).toEqual([
+      [undefined, 'まとめました'],
+      [`${answer!.id}.000100`, '返信に答えます'],
+    ])
+  })
+})
+
 describe('new-post の回の最初の投稿の配達の前後で落ちても、スレッド・Session・ターンは回ごとに 1 つ', () => {
   // 登録メッセージの配達が、止める位置の文を先に通らないよう、出し終えてから止める。
   const cardDelivered = eventually(
