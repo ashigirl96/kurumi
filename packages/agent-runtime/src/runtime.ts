@@ -196,51 +196,20 @@ const deliveries: Record<Place, { open: Delivery; mention: Delivery; outsider: D
 
 const threading: Record<
   Place,
-  {
-    wakeOpensThread: boolean
-    readsEarlier: boolean
-    threadOrigin: ThreadOrigin
-  }
+  { wakeOpensThread: boolean; readsEarlier: boolean; threadOrigin: ThreadOrigin }
 > = {
   closed: { wakeOpensThread: false, readsEarlier: false, threadOrigin: 'user' },
-  'dm-timeline': {
-    wakeOpensThread: false,
-    readsEarlier: false,
-    threadOrigin: 'user',
-  },
-  'dm-threads': {
-    wakeOpensThread: true,
-    readsEarlier: false,
-    threadOrigin: 'mention',
-  },
-  timeline: {
-    wakeOpensThread: false,
-    readsEarlier: false,
-    threadOrigin: 'user',
-  },
-  'threads-main': {
-    wakeOpensThread: true,
-    readsEarlier: false,
-    threadOrigin: 'mention',
-  },
-  'threads-joined': {
-    wakeOpensThread: false,
-    readsEarlier: false,
-    threadOrigin: 'mention',
-  },
-  'threads-unjoined': {
-    wakeOpensThread: false,
-    readsEarlier: true,
-    threadOrigin: 'mention',
-  },
+  'dm-timeline': { wakeOpensThread: false, readsEarlier: false, threadOrigin: 'user' },
+  'dm-threads': { wakeOpensThread: true, readsEarlier: false, threadOrigin: 'mention' },
+  timeline: { wakeOpensThread: false, readsEarlier: false, threadOrigin: 'user' },
+  'threads-main': { wakeOpensThread: true, readsEarlier: false, threadOrigin: 'mention' },
+  'threads-joined': { wakeOpensThread: false, readsEarlier: false, threadOrigin: 'mention' },
+  'threads-unjoined': { wakeOpensThread: false, readsEarlier: true, threadOrigin: 'mention' },
 }
 
 const rank = (level: Access | undefined) => (level === undefined ? 0 : level === 'user' ? 1 : 2)
 
-type SessionTarget = {
-  readonly id: string
-  readonly conversationId: ConversationId
-}
+type SessionTarget = { readonly id: string; readonly conversationId: ConversationId }
 
 const toNewInbound = (message: InboundInput, conversationId: ConversationId) => ({
   conversationId,
