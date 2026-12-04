@@ -1147,6 +1147,70 @@ describe('Runtime', () => {
       )
     })
 
+    test('動いている間に足した Agent はその設定で答え、設定を置き換えると次のターンから効く', async () => {
+      const h = harness(() => say('はい'))
+      const dir = join(dirname(h.agentDir), 'c')
+      mkdirSync(join(dir, 'config'), { recursive: true })
+      const added = { ...h.config.agents.a!, dir, model: 'model-c' }
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          expect(
+            Exit.isFailure(
+              yield* runtime.receive(inbound('まだ', { agent: 'c' })).pipe(Effect.exit),
+            ),
+          ).toBe(true)
+          yield* runtime.setAgent('c', added)
+          yield* runtime.receive(inbound('1 つ目', { agent: 'c' }))
+          yield* eventually('first completed', turnsEnded(1))
+          yield* runtime.setAgent('c', { ...added, model: 'model-d' })
+          yield* runtime.receive(inbound('2 つ目', { agent: 'c' }))
+          yield* eventually('second completed', turnsEnded(2))
+        }),
+      )
+      expect(h.sandbox.spawns.map((s) => s.turn.workspaceDir)).toEqual([
+        join(dir, 'work'),
+        join(dir, 'work'),
+      ])
+      expect(h.sandbox.spawns[0]?.args).toContain('--model=model-c')
+      expect(h.sandbox.spawns[1]?.args).toContain('--model=model-d')
+    })
+
+    test('外した Agent は、走っているターンが止まり、新しいターンを始めず、ほかの Agent には触れない。足し直すと答える', async () => {
+      const h = harness(() => parked())
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('a の 1', { agent: 'a' }))
+          yield* runtime.receive(inbound('b の 1', { agent: 'b' }))
+          for (const n of [0, 1]) yield* Effect.promise(() => h.sandbox.gate(n).reached('hold'))
+
+          yield* runtime.removeAgent('a')
+          expect((yield* allTurns).map((t) => t.state).toSorted()).toEqual([
+            'interrupted',
+            'running',
+          ])
+          expect(h.delivered.map((m) => [m.agent, m.body])).toEqual([['a', '作業を中断しました。']])
+          expect(
+            Exit.isFailure(
+              yield* runtime.receive(inbound('a の 2', { agent: 'a' })).pipe(Effect.exit),
+            ),
+          ).toBe(true)
+
+          yield* runtime.setAgent('a', h.config.agents.a!)
+          yield* runtime.receive(inbound('a の 3', { agent: 'a' }))
+          yield* Effect.promise(() => h.sandbox.gate(2).reached('hold'))
+          expect((yield* allTurns).map((t) => t.state).toSorted()).toEqual([
+            'interrupted',
+            'running',
+            'running',
+          ])
+        }),
+      )
+    })
+
     test('同じ要求を 2 度処理しても、やり直しは 1 回で、後から始まったターンを止めない', async () => {
       const h = harness((n) => (n === 0 ? say('答え') : parked()))
       await run(

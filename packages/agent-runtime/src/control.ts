@@ -51,14 +51,18 @@ export const makeControl = (deps: {
     })
 
   // 止めたターンの後に、待ちの受信が回らないよう、止めるより先に受信を取り消す。
+  const stopAgent = (agent: string) =>
+    Effect.gen(function* () {
+      yield* interruptUnassignedInbound({ agent })
+      yield* consumeHandoff({ agent })
+      yield* deps.stopTurnsOfAgent(agent)
+    })
+
   const handleRequest = (request: ControlRequest) =>
     Effect.gen(function* () {
       if (request.kind === 'reset') yield* resetSession(request.sessionId)
-      else if (request.conversationId === null) {
-        yield* interruptUnassignedInbound({ agent: request.agent })
-        yield* consumeHandoff({ agent: request.agent })
-        yield* deps.stopTurnsOfAgent(request.agent)
-      } else {
+      else if (request.conversationId === null) yield* stopAgent(request.agent)
+      else {
         yield* interruptUnassignedInbound({ conversationId: request.conversationId })
         yield* consumeHandoff({ conversationId: request.conversationId })
         yield* deps.stopTurnOf(request.conversationId)
@@ -93,6 +97,7 @@ export const makeControl = (deps: {
 
   return {
     handleRequests,
+    stopAgent,
     isHeldForReset: (key: ConversationId) => heldForReset.has(key),
   }
 }

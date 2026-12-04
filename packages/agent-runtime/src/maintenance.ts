@@ -41,7 +41,7 @@ const lastNightStart = (now: number, hour: number) => {
 }
 
 export const makeMaintenance = (deps: {
-  readonly agents: Readonly<Record<string, AgentConfig>>
+  readonly agents: ReadonlyMap<string, AgentConfig>
   readonly config: MaintenanceConfig | undefined
   readonly scope: Scope.Scope
   readonly turnDeps: Omit<TurnDeps, 'agent'>
@@ -151,7 +151,7 @@ export const makeMaintenance = (deps: {
     const nightHour = config?.nightHour
     if (nightHour === undefined) return
     const night = lastNightStart(maintenanceNow(), nightHour)
-    for (const [name, agent] of Object.entries(agents)) {
+    for (const [name, agent] of agents) {
       if (consolidating.has(name)) continue
       const { lastAttempt } = yield* consolidationState(name)
       if (lastAttempt >= night) continue
@@ -176,7 +176,7 @@ export const makeMaintenance = (deps: {
   const discardSession = (sessionId: string) =>
     Effect.gen(function* () {
       const session = yield* getSession(sessionId)
-      const agent = session && agents[session.conversation.agent]
+      const agent = session && agents.get(session.conversation.agent)
       if (session && agent) yield* removeSessionDir(agent, session)
     })
 
