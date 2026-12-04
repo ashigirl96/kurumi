@@ -16,6 +16,7 @@ import {
   scheduleOfPost,
   setSchedule,
   stopFromNotice,
+  userActor,
 } from '@kurumi/agent-runtime/schedule-store'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
@@ -28,6 +29,7 @@ import {
   slackChannelName,
 } from '@kurumi/slack-channel/deliver'
 import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
+import { scheduleActions } from '@kurumi/slack-channel/schedule-card'
 import { makeSlackScheduleNotices, stopAction } from '@kurumi/slack-channel/schedule-notice'
 import { makeSlackSchedulePress } from '@kurumi/slack-channel/schedule-press'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
@@ -48,10 +50,11 @@ export type ServeOptions = {
   readonly credentialGateway: CredentialGatewayPort
   /** ボタンの押下。承認依頼の答えを受ける */
   readonly interact?: (interaction: Interaction | Submission) => Effect.Effect<InteractReply>
-  /** 予定の見回りの時計。試験だけが渡す */
+  /** 予定の回のターンが同時に動ける数。設定を使うたびに読む */
   readonly occurrenceSlots: Effect.Effect<number>
   /** 利用者以外の予定の上限と期限。Agent の設定を使うたびに読む */
   readonly scheduleLimits: (agent: string) => Effect.Effect<ScheduleLimits>
+  /** 予定の見回りの時計。試験だけが渡す */
   readonly schedule?: ScheduleConfig
   readonly slackApiBase: string
   readonly log: (entry: object) => void
@@ -171,10 +174,15 @@ export const serve = (options: ServeOptions) =>
         store: {
           scheduleOf: (agent, room, ts) => inDb(scheduleOfPost(agent, room, ts)),
           switchDelivery: (id, user, delivery) =>
-            inDb(setSchedule(id, { id: user, name: null, isUser: true }, { delivery })),
+            inDb(setSchedule(id, userActor(user), { delivery })),
         },
         log: (entry) => options.log(entry),
       })
+      const schedulePresses: Record<string, typeof schedulePress.press> = {
+        [stopAction]: scheduleNotices.press,
+        [scheduleActions['new-post']]: schedulePress.press,
+        [scheduleActions.here]: schedulePress.press,
+      }
       for (const app of apps) {
         options.log({ event: 'slack-app', agent: app.agent, botUserId: app.botUserId })
         yield* connectSocketMode({
@@ -202,10 +210,9 @@ export const serve = (options: ServeOptions) =>
               return accessRequests
                 .press(interaction, app.agent, redeliver)
                 .pipe(Effect.as(undefined))
-            if (interaction.actionId === stopAction)
-              return scheduleNotices.press(interaction, app.agent).pipe(Effect.as(undefined))
-            if (interaction.actionId.startsWith('schedule:'))
-              return schedulePress.press(interaction, app.agent).pipe(Effect.as(undefined))
+            const pressSchedule = schedulePresses[interaction.actionId]
+            if (pressSchedule)
+              return pressSchedule(interaction, app.agent).pipe(Effect.as(undefined))
             return options.interact?.(interaction) ?? Effect.succeed(undefined)
           },
           log: (entry) => options.log({ ...entry, agent: app.agent }),
