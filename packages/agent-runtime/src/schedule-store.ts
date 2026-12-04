@@ -6,6 +6,7 @@ import {
   type ScheduleRule,
   absoluteTime,
   defaultLateLimitMs,
+  formatInZone,
   next,
   preview,
   ruleWords,
@@ -569,6 +570,27 @@ export const listOccurrences = (scheduleId: number, limit: number) =>
       .where(eq(occurrences.scheduleId, scheduleId))
       .orderBy(desc(occurrences.scheduledAt))
       .limit(limit)
+  })
+
+/** 予定の回のターンが読む、予定の時刻と Wake Check の記録。予定の表と予定の回の表の結合はここに閉じる */
+export const occurrenceDetailsOf = (id: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select({
+        scheduledAt: occurrences.scheduledAt,
+        rule: schedules.rule,
+        checkNote: occurrences.checkNote,
+      })
+      .from(occurrences)
+      .innerJoin(schedules, eq(schedules.id, occurrences.scheduleId))
+      .where(eq(occurrences.id, id))
+    return (
+      row && {
+        scheduledAt: formatInZone(row.scheduledAt.getTime(), zoneOf(row.rule)),
+        checkNote: row.checkNote,
+      }
+    )
   })
 
 /** 利用者はターンの会話から見える動いている予定を全部、それ以外の人は自分が登録した分だけ見える */

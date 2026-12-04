@@ -1,8 +1,5 @@
 import { type Duration, Effect } from 'effect'
 
-import { postTarget } from './conversation-place.ts'
-import { type ConversationRow, type InboundRow } from './store.ts'
-
 export type IndicatorTarget = {
   readonly channel: string
   readonly agent: string
@@ -29,21 +26,6 @@ const bestEffort = (what: string, effect: Effect.Effect<void, unknown>) =>
     Effect.timeout(apiTimeout),
     Effect.catch((error) => Effect.logWarning(`working indicator ${what} failed`, error)),
   )
-
-export const indicatorAnchorOf = (
-  conversation: Pick<ConversationRow, 'place'>,
-  inbound: readonly (Pick<InboundRow, 'platformMessageId' | 'wakes'> &
-    Partial<Pick<InboundRow, 'occurrenceId'>>)[],
-): string | undefined =>
-  inbound.length === 0
-    ? undefined
-    : conversation.place.kind !== 'parent'
-      ? postTarget(conversation.place)
-      : // 予定の回には、本流に付ける発言が無い。
-        (
-          inbound.findLast((row) => row.wakes && !row.occurrenceId) ??
-          inbound.findLast((row) => !row.occurrenceId)
-        )?.platformMessageId
 
 export const clearIndicator = (
   indicators: Readonly<Record<string, WorkingIndicator>>,
