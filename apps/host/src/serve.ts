@@ -21,18 +21,12 @@ import {
   userActor,
 } from '@kurumi/agent-runtime/schedule-store'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
-import { ConnectionStore, readCredential } from '@kurumi/connections/store'
+import { ConnectionStore } from '@kurumi/connections/store'
 import { makeSlackAccessRequests } from '@kurumi/slack-channel/access-request'
 import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
-import { makeSlackFetchAttachment } from '@kurumi/slack-channel/attachment'
+import { makeSlackChannel, slackAppOf } from '@kurumi/slack-channel/channel'
 import type { CreateAgentPort } from '@kurumi/slack-channel/create-agent'
-import {
-  type Token,
-  callSlack,
-  makeSlackDeliver,
-  slackChannelName,
-} from '@kurumi/slack-channel/deliver'
-import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
+import { type Token, callSlack, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { scheduleActions } from '@kurumi/slack-channel/schedule-card'
 import { makeSlackScheduleNotices, stopAction } from '@kurumi/slack-channel/schedule-notice'
 import { makeSlackSchedulePress } from '@kurumi/slack-channel/schedule-press'
@@ -101,17 +95,6 @@ export const serve = (options: ServeOptions) =>
     const runtimeDb = yield* AgentRuntimeDb
     const inDb = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
       effect.pipe(Effect.provideService(AgentRuntimeDb, runtimeDb))
-    // 値は使うたびに保管から読むので、置き換えと停止は次の呼び出しから効く。
-    const tokenOf = (agent: string, id: string, field: 'appToken' | 'botToken'): Token =>
-      readCredential(id).pipe(
-        Effect.provideService(ConnectionStore, store),
-        Effect.mapError((e) => new Error(`cannot read the Slack app of agent ${agent}: ${e._tag}`)),
-        Effect.flatMap((credential) =>
-          credential?.[field] === undefined
-            ? Effect.fail(new Error(`the Slack app of agent ${agent} has no ${field}`))
-            : Effect.succeed(credential[field]),
-        ),
-      )
     const agentConfigOf = (app: RunningAgent): AgentConfig => ({
       dir: agentDir(options.home, app.settings.name),
       model: app.settings.model,
@@ -129,19 +112,12 @@ export const serve = (options: ServeOptions) =>
             scope,
             Effect.sync(() => release(lock)),
           )
-          const slack = {
-            appToken: tokenOf(agent.name, agent.slackApp, 'appToken'),
-            botToken: tokenOf(agent.name, agent.slackApp, 'botToken'),
-          }
+          const slack = yield* slackAppOf(agent).pipe(Effect.provideService(ConnectionStore, store))
           const prepared: RunningAgent = {
             settings: agent,
             slack,
             botUserId: yield* botUserIdOf(apiBase, agent.name, slack.botToken),
-            channel: {
-              deliver: makeSlackDeliver({ botToken: slack.botToken, apiBase }),
-              indicator: makeSlackIndicator({ botToken: slack.botToken, apiBase }),
-              fetchAttachment: makeSlackFetchAttachment({ botToken: slack.botToken, apiBase }),
-            },
+            channel: makeSlackChannel(slack, { apiBase }),
             scope,
           }
           running.set(agent.name, prepared)

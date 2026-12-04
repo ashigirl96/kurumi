@@ -19,6 +19,7 @@ import {
   removeConnectionById,
 } from '@kurumi/connections/store'
 import { removeAgent, setChannel } from '@kurumi/settings/store'
+import { slackManifest, withCreateAgentShortcut } from '@kurumi/slack-channel/channel'
 import { Effect } from 'effect'
 
 import { credentialOf, verifiedAccount } from './candidate-input.ts'
@@ -36,7 +37,6 @@ import {
   tokenWorks,
   updateManifest,
 } from './slack-api.ts'
-import { slackManifest, withCreateAgentShortcut } from './slack-app.ts'
 import { withConfigToken } from './slack-config.ts'
 import { UserError } from './user-error.ts'
 

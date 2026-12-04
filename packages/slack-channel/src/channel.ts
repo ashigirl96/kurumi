@@ -1,5 +1,42 @@
-import { createAgentId } from '@kurumi/slack-channel/create-agent'
+import type { ChannelPort } from '@kurumi/agent-runtime/runtime'
+import { ConnectionStore, readCredential } from '@kurumi/connections/store'
+import { Effect } from 'effect'
 import { z } from 'zod'
+
+import { makeSlackFetchAttachment } from './attachment.ts'
+import { createAgentId } from './create-agent.ts'
+import { type SlackApiOptions, type Token, makeSlackDeliver } from './deliver.ts'
+import { makeSlackIndicator } from './indicator.ts'
+
+/** Agent の Slack の app。値は使うたびに保管から読むので、置き換えと停止は次の呼び出しから効く */
+export type SlackApp = { readonly appToken: Token; readonly botToken: Token }
+
+export const slackAppOf = (agent: { readonly name: string; readonly slackApp: string }) =>
+  Effect.gen(function* () {
+    const store = yield* ConnectionStore
+    const tokenOf = (field: 'appToken' | 'botToken'): Token =>
+      readCredential(agent.slackApp).pipe(
+        Effect.provideService(ConnectionStore, store),
+        Effect.mapError(
+          (e) => new Error(`cannot read the Slack app of agent ${agent.name}: ${e._tag}`),
+        ),
+        Effect.flatMap((credential) =>
+          credential?.[field] === undefined
+            ? Effect.fail(new Error(`the Slack app of agent ${agent.name} has no ${field}`))
+            : Effect.succeed(credential[field]),
+        ),
+      )
+    return { appToken: tokenOf('appToken'), botToken: tokenOf('botToken') } satisfies SlackApp
+  })
+
+export const makeSlackChannel = (app: SlackApp, env: SlackApiOptions): ChannelPort => {
+  const options = { botToken: app.botToken, ...env }
+  return {
+    deliver: makeSlackDeliver(options),
+    indicator: makeSlackIndicator(options),
+    fetchAttachment: makeSlackFetchAttachment(options),
+  }
+}
 
 /** 名前は 24 字、説明は 150 字まで */
 const commandsScope = 'commands'
