@@ -34,7 +34,7 @@ export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as c
 export const scheduleDeliveries = ['here', 'new-post'] as const
 export const scheduleStates = ['active', 'paused', 'ended'] as const
 export const scheduleEndReasons = ['done', 'removed', 'expired'] as const
-export const occurrenceOutcomes = ['woke', 'late', 'overlap', 'access', 'expired'] as const
+export const occurrenceOutcomes = ['woke', 'late', 'overlap', 'access'] as const
 export const sessionStatuses = ['active', 'ended'] as const
 /** 親の会話の `access` 列が null なら未許可 */
 export const accessLevels = ['user', 'everyone'] as const
