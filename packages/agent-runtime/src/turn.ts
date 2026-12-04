@@ -16,6 +16,7 @@ import {
   containerMemoryPluginDir,
 } from './sandbox.ts'
 import { formatInZone, zoneOf } from './schedule-rule.ts'
+import type { ScheduleLimits } from './schedule-store.ts'
 import {
   type ConversationId,
   type InboundMessageId,
@@ -88,6 +89,8 @@ export type TurnDeps = {
   readonly credentialGateway: CredentialGatewayPort
   readonly notifyOutbound: Effect.Effect<void>
   readonly scheduleNow: () => number
+  readonly scheduleLimits: (agent: string) => Effect.Effect<ScheduleLimits>
+  readonly scheduleNotice: (agent: string) => Effect.Effect<void>
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
   readonly indicators: Readonly<Record<string, WorkingIndicator>>
@@ -902,6 +905,8 @@ const executeTurn = (
                         agent: session.conversation.agent,
                         now: deps.scheduleNow,
                         notifyOutbound: deps.notifyOutbound,
+                        limits: deps.scheduleLimits(session.conversation.agent),
+                        notifyNotice: deps.scheduleNotice(session.conversation.agent),
                         run,
                         markBranch,
                         markSkip: () =>

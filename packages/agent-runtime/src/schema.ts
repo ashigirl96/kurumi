@@ -193,6 +193,8 @@ export const schedules = sqliteTable(
     preview: text({ mode: 'json' }).$type<number[]>(),
     // 変更のたびに増やし、登録メッセージの書き直しの行の冪等キーにする。
     revision: integer().notNull().default(0),
+    // 利用者以外が登録した予定だけに持つ。過ぎると終了にして、利用者の DM に知らせる。
+    expiresAt: timestamp('expires_at'),
   },
   (t) => [
     oneOf('schedules_delivery_check', t.delivery, scheduleDeliveries),
@@ -200,6 +202,28 @@ export const schedules = sqliteTable(
     oneOf('schedules_end_reason_check', t.endReason, scheduleEndReasons),
     index('schedules_due').on(t.state, t.nextAt),
     index('schedules_registrant').on(t.agent, t.registrant, t.state),
+  ],
+)
+
+export const scheduleNoticeKinds = ['registered', 'expired'] as const
+
+// 利用者以外の予定の登録と期限切れを、利用者の DM に知らせる行。event_at が同じ出来事の二重の行を断つ。
+export const scheduleNotices = sqliteTable(
+  'schedule_notices',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    scheduleId: integer('schedule_id')
+      .notNull()
+      .references(() => schedules.id),
+    kind: text({ enum: scheduleNoticeKinds }).notNull(),
+    eventAt: timestamp('event_at').notNull(),
+    dmRoom: text('dm_room'),
+    dmTs: text('dm_ts'),
+    stoppedAt: timestamp('stopped_at'),
+  },
+  (t) => [
+    unique().on(t.scheduleId, t.kind, t.eventAt),
+    oneOf('schedule_notices_kind_check', t.kind, scheduleNoticeKinds),
   ],
 )
 

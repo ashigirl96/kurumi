@@ -12,6 +12,7 @@ import {
 } from './schedule-rule.ts'
 import {
   ScheduleRefused,
+  type ScheduleLimits,
   listSchedulesForTurn,
   pauseSchedule,
   registerSchedule,
@@ -67,6 +68,9 @@ export const kurumiServer = (turn: {
   readonly agent: string
   readonly now: () => number
   readonly notifyOutbound: Effect.Effect<void>
+  readonly limits: Effect.Effect<ScheduleLimits>
+  /** 利用者以外の登録で積んだ、利用者の DM への知らせを出させる */
+  readonly notifyNotice: Effect.Effect<void>
   readonly run: <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) => Promise<A>
   /** 呼ばれた回数によらず、今のやり取りに見送りの印を立てるだけ */
   readonly markSkip: () => void
@@ -196,27 +200,31 @@ const scheduleTools = (turn: ScheduleTurn) => {
   return [
     tool(
       'schedule_create',
-      'Create a schedule that wakes you in this conversation at the given times with `request` as the prompt. Only for something the person asked for. It is registered for the person who sent the messages of this turn, and it is refused when the turn has no single sender. Returns the next times in the schedule time zone.',
+      'Create a schedule that wakes you in this conversation at the given times with `request` as the prompt. Only for something the person asked for. It is registered for the person who sent the messages of this turn, and it is refused when the turn has no single sender. A person other than the user can register only in a conversation open to everyone, up to a limit per person, and the schedule expires after a set number of days; the user is told in a DM. Returns the next times in the schedule time zone.',
       { request: z.string().min(1), rule: RuleInput.describe(ruleDescription) },
       async ({ request, rule }) => {
         const now = turn.now()
         const checked = validate(rule, now, hostTimeZone())
         if (!checked.ok) return reply(checked.reason, true)
         const done = await refused(
-          registerSchedule(
-            {
-              agent: turn.agent,
-              conversationId: turn.conversationId,
-              registeredIn: turn.conversationId,
-              request,
-              rule: checked.rule,
-              registrant: who,
-            },
-            now,
+          Effect.flatMap(turn.limits, (limits) =>
+            registerSchedule(
+              {
+                agent: turn.agent,
+                conversationId: turn.conversationId,
+                registeredIn: turn.conversationId,
+                request,
+                rule: checked.rule,
+                registrant: who,
+                limits,
+              },
+              now,
+            ),
           ),
         )
         if ('refusal' in done) return reply(done.refusal, true)
         await turn.run(turn.notifyOutbound)
+        await turn.run(turn.notifyNotice)
         return reply(
           `Registered schedule ${done.schedule.id} (${describeRule(checked.rule)}). Next times: ${timesOf(checked.rule, done.preview)}`,
         )

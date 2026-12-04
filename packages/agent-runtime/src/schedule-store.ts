@@ -1,4 +1,4 @@
-import { and, desc, eq, ne, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, isNull, ne, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
 import {
@@ -17,6 +17,7 @@ import {
   occurrences,
   outboundMessages,
   outboundPosts,
+  scheduleNotices,
   schedules,
   sessions,
   turns,
@@ -145,6 +146,29 @@ const actorOf = (tx: Transaction, who: Actor | TurnActor) =>
 const may = (op: 'change' | 'remove', actor: Actor, schedule: ScheduleRow) =>
   actor.isUser || (op === 'remove' && actor.id === schedule.registrant)
 
+/** 利用者以外の登録に掛ける、1 人あたりの有効な予定の数と期限。Host が Agent の設定から渡す */
+export type ScheduleLimits = { readonly active: number; readonly days: number }
+
+const dayMs = 86_400_000
+
+const activeCountOf = (tx: Transaction, agent: string, registrant: string) =>
+  tx
+    .select({ n: count() })
+    .from(schedules)
+    .where(
+      and(
+        eq(schedules.agent, agent),
+        eq(schedules.registrant, registrant),
+        ne(schedules.state, 'ended'),
+      ),
+    )
+    .pipe(Effect.map(([row]) => row!.n))
+
+const overLimit = (limit: number) =>
+  new ScheduleRefused({
+    reason: `有効な予定は 1 人 ${limit} 件まで。上限に達しているので、既存の予定を消すか、期限が切れてから登録し直す`,
+  })
+
 export type NewSchedule = {
   readonly agent: string
   readonly conversationId: ConversationId
@@ -154,6 +178,8 @@ export type NewSchedule = {
   readonly delivery?: ScheduleRow['delivery']
   readonly lateLimitMs?: number
   readonly registrant: Actor | TurnActor
+  /** 利用者以外が登録するときに必要。利用者の登録には掛けない */
+  readonly limits?: ScheduleLimits
 }
 
 export const registerSchedule = (input: NewSchedule, now: number) =>
@@ -168,13 +194,17 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
         if (!conversation || conversation.agent !== input.agent)
           return yield* new ScheduleRefused({ reason: '届け先の会話が見つからない' })
         const registrant = yield* actorOf(tx, input.registrant)
-        if (!registrant.isUser)
-          return yield* new ScheduleRefused({ reason: '利用者以外の登録はまだ開いていない' })
         const access = yield* parentAccessOf(tx, input.conversationId)
         if (!isAllowed(access, registrant.isUser))
           return yield* new ScheduleRefused({ reason: '届け先の会話は許可されていない' })
         const first = next(input.rule, now)
         if (first === undefined) return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
+        const limits = registrant.isUser ? undefined : input.limits
+        if (!registrant.isUser) {
+          if (!limits) return yield* new ScheduleRefused({ reason: '利用者以外の登録の上限が無い' })
+          if ((yield* activeCountOf(tx, input.agent, registrant.id)) >= limits.active)
+            return yield* overLimit(limits.active)
+        }
         const shown = preview(input.rule, now)
         const [schedule] = yield* tx
           .insert(schedules)
@@ -192,8 +222,13 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
             lateLimitMs: input.lateLimitMs ?? defaultLateLimitMs(input.rule),
             createdAt: new Date(now),
             preview: shown,
+            ...(limits && { expiresAt: new Date(now + limits.days * dayMs) }),
           })
           .returning()
+        if (limits)
+          yield* tx
+            .insert(scheduleNotices)
+            .values({ scheduleId: schedule!.id, kind: 'registered', eventAt: new Date(now) })
         const session = yield* ensureActiveSession(tx, input.conversationId)
         yield* enqueueCard(tx, schedule!.id, session.id, 0)
         return { schedule: schedule!, preview: shown }
@@ -290,6 +325,47 @@ export const resumeSchedule = (id: number, actor: Actor | TurnActor, now: number
   changeSchedule('resume', id, actor, now)
 export const removeSchedule = (id: number, actor: Actor | TurnActor, now: number) =>
   changeSchedule('remove', id, actor, now)
+
+/** 期限を延ばす。期限切れで終わった予定は、上限を数え直して動かし直す。変わったときだけ true */
+export const extendSchedule = (
+  id: number,
+  actor: Actor,
+  extension: { readonly days: number; readonly limit: number },
+  now: number,
+) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const [schedule] = yield* findSchedule(tx, id, actor)
+        if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
+        if (!may('change', actor, schedule))
+          return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
+        if (schedule.expiresAt === null)
+          return yield* new ScheduleRefused({ reason: `予定 ${id} に期限は無い` })
+        const revived = schedule.state === 'ended'
+        if (revived && schedule.endReason !== 'expired')
+          return yield* new ScheduleRefused({ reason: `予定 ${id} は期限切れ以外で終わっている` })
+        const expiresAt = new Date(
+          Math.max(schedule.expiresAt.getTime(), now) + extension.days * dayMs,
+        )
+        if (!revived) {
+          yield* tx.update(schedules).set({ expiresAt }).where(eq(schedules.id, id))
+          return true
+        }
+        if ((yield* activeCountOf(tx, schedule.agent, schedule.registrant)) >= extension.limit)
+          return yield* overLimit(extension.limit)
+        const at = next(schedule.rule, now)
+        if (at === undefined) return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
+        yield* tx
+          .update(schedules)
+          .set({ state: 'active', endReason: null, nextAt: new Date(at), expiresAt })
+          .where(eq(schedules.id, id))
+        yield* rewriteCard(tx, schedule)
+        return true
+      }),
+    )
+  })
 
 export type SchedulePatch = {
   readonly delivery?: ScheduleRow['delivery']
@@ -454,4 +530,133 @@ export const listSchedulesForTurn = (turnId: TurnId) =>
     const actor = yield* db.transaction((tx) => registrantOfTurn(tx, turnId))
     const rows = yield* listSchedules({ visibleFrom: turnId })
     return rows.filter((r) => r.state !== 'ended' && (actor.isUser || r.registrant === actor.id))
+  })
+
+export type ScheduleNoticeRow = {
+  readonly id: number
+  readonly kind: 'registered' | 'expired'
+  readonly eventAt: Date
+  readonly dmRoom: string | null
+  readonly dmTs: string | null
+  readonly stoppedAt: Date | null
+  readonly agent: string
+  readonly scheduleId: number
+  readonly state: ScheduleRow['state']
+  readonly registrant: string
+  readonly registrantName: string | null
+  readonly request: string
+  readonly rule: string
+  readonly room: string
+  readonly threadRoot: string
+  /** 期限を、予定の規則の時刻帯で読める形にしたもの */
+  readonly expires: string | null
+}
+
+const noticeColumns = {
+  notice: scheduleNotices,
+  schedule: schedules,
+  room: conversations.room,
+  threadRoot: conversations.threadRoot,
+}
+
+const noticeOf = ({
+  notice,
+  schedule,
+  room,
+  threadRoot,
+}: {
+  notice: typeof scheduleNotices.$inferSelect
+  schedule: ScheduleRow
+  room: string
+  threadRoot: string
+}) =>
+  ({
+    id: notice.id,
+    kind: notice.kind,
+    eventAt: notice.eventAt,
+    dmRoom: notice.dmRoom,
+    dmTs: notice.dmTs,
+    stoppedAt: notice.stoppedAt,
+    agent: schedule.agent,
+    scheduleId: schedule.id,
+    state: schedule.state,
+    registrant: schedule.registrant,
+    registrantName: schedule.registrantName,
+    request: schedule.request,
+    rule: describeRule(schedule.rule),
+    room,
+    threadRoot,
+    expires:
+      schedule.expiresAt === null
+        ? null
+        : readableTime(schedule.expiresAt.getTime(), zoneOf(schedule.rule)),
+  }) satisfies ScheduleNoticeRow
+
+/** DM にまだ出していない知らせ。出し直しのたびに、出せていないものだけを返す */
+export const listUnannouncedNotices = (agent: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const rows = yield* db
+      .select(noticeColumns)
+      .from(scheduleNotices)
+      .innerJoin(schedules, eq(schedules.id, scheduleNotices.scheduleId))
+      .innerJoin(conversations, eq(conversations.id, schedules.conversationId))
+      .where(and(eq(schedules.agent, agent), isNull(scheduleNotices.dmTs)))
+      .orderBy(asc(scheduleNotices.id))
+    return rows.map(noticeOf)
+  })
+
+export const markNoticeAnnounced = (id: number, room: string, ts: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(scheduleNotices)
+      .set({ dmRoom: room, dmTs: ts })
+      .where(eq(scheduleNotices.id, id))
+  })
+
+/** 押された DM の知らせの行と、その部屋と ts が合うときだけ、予定を止めて stopped_at を同じ transaction で書く。止めた行を返す */
+export const stopFromNotice = (
+  agent: string,
+  id: number,
+  dm: { readonly room: string; readonly ts: string },
+  now: number,
+) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const [row] = yield* tx
+          .select(noticeColumns)
+          .from(scheduleNotices)
+          .innerJoin(schedules, eq(schedules.id, scheduleNotices.scheduleId))
+          .innerJoin(conversations, eq(conversations.id, schedules.conversationId))
+          .where(
+            and(
+              eq(scheduleNotices.id, id),
+              eq(schedules.agent, agent),
+              eq(scheduleNotices.kind, 'registered'),
+              eq(scheduleNotices.dmRoom, dm.room),
+              eq(scheduleNotices.dmTs, dm.ts),
+              isNull(scheduleNotices.stoppedAt),
+            ),
+          )
+        if (!row) return undefined
+        yield* tx
+          .update(scheduleNotices)
+          .set({ stoppedAt: new Date(now) })
+          .where(eq(scheduleNotices.id, id))
+        const paused = yield* apply(tx, 'pause', row.schedule, now)
+        if (paused.length > 0) yield* rewriteCard(tx, row.schedule)
+        const [schedule] = yield* tx
+          .select()
+          .from(schedules)
+          .where(eq(schedules.id, row.schedule.id))
+        return noticeOf({
+          ...row,
+          notice: { ...row.notice, stoppedAt: new Date(now) },
+          schedule: schedule!,
+        })
+      }),
+    )
   })

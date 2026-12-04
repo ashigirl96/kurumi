@@ -18,7 +18,7 @@ import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from 
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import type { ScheduleCard } from './schedule-store.ts'
+import type { ScheduleCard, ScheduleLimits } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
@@ -130,6 +130,10 @@ export type RuntimeConfig = {
   readonly occurrenceSlots?: Effect.Effect<number>
   readonly maintenance?: MaintenanceConfig
   readonly schedule?: ScheduleConfig
+  /** 利用者以外の予定の上限と期限。Agent の設定を使うたびに読む。既定は 3 件・30 日 */
+  readonly scheduleLimits?: (agent: string) => Effect.Effect<ScheduleLimits>
+  /** 利用者の DM に出していない予定の知らせがあるとき、その Agent で呼ぶ */
+  readonly onScheduleNotice?: (agent: string) => Effect.Effect<void>
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
@@ -147,6 +151,8 @@ const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
 const defaultOccurrenceSlots = 2
+
+const defaultScheduleLimits = { active: 3, days: 30 } satisfies ScheduleLimits
 
 /** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
 type Delivery = 'wake' | 'keep' | 'drop'
@@ -262,6 +268,8 @@ const makeRuntime = (config: RuntimeConfig) =>
       credentialGateway: config.credentialGateway,
       notifyOutbound: outbox.notify,
       scheduleNow: config.schedule?.now ?? Date.now,
+      scheduleLimits: config.scheduleLimits ?? (() => Effect.succeed(defaultScheduleLimits)),
+      scheduleNotice: config.onScheduleNotice ?? (() => Effect.void),
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
@@ -592,6 +600,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       const swept = yield* sweepSchedules(scheduleNow())
       for (const target of swept.targets) yield* kick(target)
       if (swept.outbound) yield* outbox.notify
+      for (const agent of swept.noticeAgents) yield* turnDeps.scheduleNotice(agent)
       // 見回りの commit の後で落ちた分も、ここで拾う。
       for (const target of yield* listSessionsWithUnassignedInbound) yield* kick(target)
     }).pipe(

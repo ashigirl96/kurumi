@@ -232,10 +232,9 @@ describe('会話の中でエージェントが予定を作る', () => {
     )
   })
 
-  test('利用者以外は予定を作れず、他人の予定を変える・消すことはできず、自分の予定は消せる', async () => {
+  test('利用者以外は、予定を変えることも他人の予定を消すこともできず、自分の予定は消せる', async () => {
     const { h } = setup(
       calls(
-        ['schedule_create', { request: 'x', rule: cron }],
         ['schedule_set', { id: 1, request: '自分の予定を変える' }],
         ['schedule_set', { id: 2, request: '他人の予定を変える' }],
         ['schedule_remove', { id: 2 }],
@@ -262,10 +261,10 @@ describe('会話の中でエージェントが予定を作る', () => {
           [2, 'active', '利用者の予定'],
         ])
         const found = yield* results(h)
-        expect(found.map((r) => r.isError)).toEqual([true, true, true, true, false, false])
-        expect(found[0]!.text).toContain('利用者以外')
-        expect(found[4]!.text).toContain('bob の予定')
-        expect(found[4]!.text).not.toContain('利用者の予定')
+        expect(found.map((r) => r.isError)).toEqual([true, true, true, false, false])
+        expect(found[0]!.text).toContain('利用者だけ')
+        expect(found[3]!.text).toContain('bob の予定')
+        expect(found[3]!.text).not.toContain('利用者の予定')
       }),
     )
   })

@@ -14,6 +14,7 @@ import {
   inboundMessages,
   occurrences,
   outboundMessages,
+  scheduleNotices,
   schedules,
 } from './schema.ts'
 import { AgentRuntimeDb, type Transaction, isAllowed, resetsOf } from './store.ts'
@@ -50,13 +51,20 @@ const sweepOne = (id: number, now: number) =>
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         const [schedule] = yield* tx.select().from(schedules).where(eq(schedules.id, id))
-        if (
-          !schedule ||
-          schedule.state !== 'active' ||
-          schedule.nextAt === null ||
-          schedule.nextAt.getTime() > now
-        )
-          return undefined
+        if (!schedule || schedule.state !== 'active') return undefined
+        const expiresAt = schedule.expiresAt
+        if (expiresAt !== null && expiresAt.getTime() <= now) {
+          yield* tx
+            .update(schedules)
+            .set({ state: 'ended', endReason: 'expired', nextAt: null })
+            .where(eq(schedules.id, id))
+          yield* tx
+            .insert(scheduleNotices)
+            .values({ scheduleId: id, kind: 'expired', eventAt: expiresAt })
+            .onConflictDoNothing()
+          return { target: undefined, outbound: false, noticeAgent: schedule.agent }
+        }
+        if (schedule.nextAt === null || schedule.nextAt.getTime() > now) return undefined
         const due: number[] = []
         let at: number | undefined = schedule.nextAt.getTime()
         while (at !== undefined && at <= now) {
@@ -143,7 +151,7 @@ const sweepOne = (id: number, now: number) =>
               : { nextAt: new Date(at) },
           )
           .where(eq(schedules.id, id))
-        return { target, outbound }
+        return { target, outbound, noticeAgent: undefined }
       }),
     )
   })
@@ -157,7 +165,7 @@ const decide = (tx: Transaction, schedule: ScheduleRow, last: number, now: numbe
     return 'woke' satisfies Outcome
   })
 
-/** 期限の来た予定を 1 件ずつ別の transaction で処理する。起こす行を書いた Session と、送信の行を積んだかを返す */
+/** 期限の来た予定を 1 件ずつ別の transaction で処理する。起こす行を書いた Session と、送信の行を積んだか、知らせの行を積んだ Agent を返す */
 export const sweepSchedules = (now: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -167,12 +175,15 @@ export const sweepSchedules = (now: number) =>
       .where(
         and(
           eq(schedules.state, 'active'),
-          isNotNull(schedules.nextAt),
-          lte(schedules.nextAt, new Date(now)),
+          or(
+            and(isNotNull(schedules.nextAt), lte(schedules.nextAt, new Date(now))),
+            and(isNotNull(schedules.expiresAt), lte(schedules.expiresAt, new Date(now))),
+          ),
         ),
       )
       .orderBy(schedules.nextAt, schedules.id)
     const targets: SessionTarget[] = []
+    const noticeAgents = new Set<string>()
     let outbound = false
     for (const { id } of due) {
       const swept = yield* sweepOne(id, now).pipe(
@@ -183,6 +194,7 @@ export const sweepSchedules = (now: number) =>
       const target = swept?.target
       if (target && !targets.some((t) => t.id === target.id)) targets.push(target)
       outbound ||= swept?.outbound ?? false
+      if (swept?.noticeAgent) noticeAgents.add(swept.noticeAgent)
     }
-    return { targets, outbound }
+    return { targets, outbound, noticeAgents: [...noticeAgents] }
   })
