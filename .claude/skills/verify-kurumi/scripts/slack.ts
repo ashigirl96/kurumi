@@ -12,7 +12,10 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   mention <channel> <text> [--user U1]    channel message that mentions the bot
   say <channel> <text> [--user U1]        channel message without a mention
                                           dm, mention and say take [--thread <root ts>] to reply in a thread,
-                                          and [--app <app id>] to send to that app's Socket Mode connection (default: the last one)
+                                          [--app <app id>] to send to that app's Socket Mode connection (default: the last one),
+                                          and [--file <path>] to attach a file (file_share)
+  uploads                                 files the host uploaded: id, name, bytes, sha256, channel, thread
+  downloads                               file ids the host downloaded, and whether a bot token came with each
   posts [--since N]                       chat.postMessage bodies (with blocks when present), one JSON per line
   ephemerals                              chat.postEphemeral bodies
   statuses                                agents.sessions.setStatus bodies (the Working Indicator)
@@ -139,6 +142,36 @@ if (command === 'serve') {
         )
       }
       if (url.pathname === '/ephemerals') return new Response(lines(slack.ephemerals))
+      if (url.pathname === '/file') {
+        const id = url.searchParams.get('id') ?? ''
+        const file = {
+          name: url.searchParams.get('name') ?? 'file',
+          mimetype: url.searchParams.get('mimetype') ?? 'application/octet-stream',
+          content: new Uint8Array(await request.arrayBuffer()),
+        }
+        slack.files.set(id, file)
+        record('file', { id, name: file.name, mimetype: file.mimetype, bytes: file.content.length })
+        return new Response(lines([{ id }]))
+      }
+      if (url.pathname === '/uploads')
+        return new Response(
+          lines(
+            slack.uploads.map((u) => ({
+              id: u.id,
+              name: u.name,
+              bytes: u.content.length,
+              sha256: new Bun.CryptoHasher('sha256').update(u.content).digest('hex'),
+              channel: u.channel,
+              thread_ts: u.threadTs,
+            })),
+          ),
+        )
+      if (url.pathname === '/downloads')
+        return new Response(
+          lines(
+            slack.downloads.map((d) => ({ id: d.id, withBotToken: d.token.startsWith('xoxb-') })),
+          ),
+        )
       if (url.pathname === '/statuses') return new Response(lines(statuses()))
       if (url.pathname === '/buttons') return new Response(lines(buttons(since)))
       if (url.pathname === '/views') return new Response(lines(views()))
@@ -207,12 +240,28 @@ if (command === 'serve') {
   }
   const app = flag('app', '') || undefined
   const send = (envelope: unknown) => post(`/send${app ? `?app=${app}` : ''}`, envelope)
-  const message = (channel: string, text: string, user: string, kind: 'im' | 'channel') =>
-    send({
+  // 偽の Slack にファイルを置き、その id を `file_share` の発言の `files` に入れる。
+  const attach = async (path: string) => {
+    const content = Bun.file(path)
+    const id = `FV${Date.now()}`
+    const name = path.split('/').pop() ?? 'file'
+    const mimetype = content.type.split(';')[0] ?? 'application/octet-stream'
+    const query = new URLSearchParams({ id, name, mimetype })
+    const r = await fetch(`${control}/file?${query.toString()}`, { method: 'POST', body: content })
+    if (!r.ok) {
+      console.error(await r.text())
+      process.exit(1)
+    }
+    return { id, name, mimetype, size: content.size }
+  }
+  const message = async (channel: string, text: string, user: string, kind: 'im' | 'channel') => {
+    const files = file === undefined ? undefined : [await attach(file)]
+    await send({
       type: 'events_api',
       payload: {
         event: {
           type: 'message',
+          ...(files && { subtype: 'file_share', files }),
           user,
           text,
           channel,
@@ -222,9 +271,11 @@ if (command === 'serve') {
         },
       },
     })
+  }
   const user = flag('user', 'U1')
   const since = flag('since', '0')
   const thread = flag('thread', '') || undefined
+  const file = flag('file', '') || undefined
   if (command === 'status') process.stdout.write(await get('/status'))
   else if (command === 'dm') await message('D1', rest.join(' '), user, 'im')
   else if (command === 'mention') {
@@ -236,6 +287,8 @@ if (command === 'serve') {
   } else if (command === 'posts') process.stdout.write(await get(`/posts?since=${since}`))
   else if (command === 'apps') process.stdout.write(await get('/apps'))
   else if (command === 'ephemerals') process.stdout.write(await get('/ephemerals'))
+  else if (command === 'uploads') process.stdout.write(await get('/uploads'))
+  else if (command === 'downloads') process.stdout.write(await get('/downloads'))
   else if (command === 'statuses') process.stdout.write(await get('/statuses'))
   else if (command === 'buttons') process.stdout.write(await get(`/buttons?since=${since}`))
   else if (command === 'views') process.stdout.write(await get('/views'))

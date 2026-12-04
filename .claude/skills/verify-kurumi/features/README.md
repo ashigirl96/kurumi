@@ -16,10 +16,11 @@ Kurumi の利用者から見える振る舞いを確かめるための、保守�
 | `connector-actions` | [connector-actions.md](connector-actions.md) | `connector add`、DM で頼む Action、DM の Approval Request のボタンとモーダル、`--file`・`--out` | 2026-12-04 |
 | `github-work` | [github-work.md](github-work.md) | DM で頼む clone・push・PR（`up.sh --github real`） | 2026-12-04 |
 | `schedule` | [schedule.md](schedule.md) | `kcli schedule`、登録メッセージのボタン、会話で頼む予定、利用者の DM の予定の知らせ | 2026-12-04 |
+| `attachments` | [attachments.md](attachments.md) | Slack の発言に付けたファイル、`attach_file`・`send_message` の `files` | 2026-12-04 |
 
 どの機能も、Sub-features をすべて通した。通したら日付を書き換え、違っていた手順は直す。
 
-1 つの run で続けて流すときは、`cli-setup` → `dm-turn` → `session-commands` → `channel-access` → `agent-config` → `memory` → `egress-rules` → `connector-actions` → `github-work` → `schedule` の順にする。`egress-rules` の Rule の手順と `github-work` は `up.sh --github real` の run が要る。`schedule` の承認の手順は `connector-actions` の Connection を使う。`* * * * *` の予定は止めるまで毎分ターンを起こすので、`schedule` は最後に流す。前の手順が残す Session と利用許可は、後の手順の Preconditions と Gotchas に書いてある。
+1 つの run で続けて流すときは、`cli-setup` → `dm-turn` → `session-commands` → `channel-access` → `agent-config` → `memory` → `egress-rules` → `connector-actions` → `github-work` → `attachments` → `schedule` の順にする。`egress-rules` の Rule の手順と `github-work` は `up.sh --github real` の run が要る。`schedule` の承認の手順は `connector-actions` の Connection を使う。`* * * * *` の予定は止めるまで毎分ターンを起こすので、`schedule` は最後に流す。前の手順が残す Session と利用許可は、後の手順の Preconditions と Gotchas に書いてある。
 
 ## 共通の前提
 
