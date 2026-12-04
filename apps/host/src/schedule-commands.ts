@@ -7,6 +7,7 @@ import {
   registerSchedule,
   removeSchedule,
   resumeSchedule,
+  setSchedule,
 } from '@kurumi/agent-runtime/schedule-store'
 import { getSlackUser } from '@kurumi/settings/store'
 
@@ -42,6 +43,17 @@ export const scheduleCommands = {
     args: [],
     options: [{ name: 'agent', value: text }],
     access: 'read',
+  },
+  'schedule set': {
+    words: ['schedule', 'set'],
+    args: [{ name: 'id', value: text }],
+    options: [
+      // 次の回から効く
+      { name: 'delivery', value: { kind: 'choice', values: ['here', 'new-post'] } },
+      { name: 'request', value: text },
+      { name: 'late-limit', value: text },
+    ],
+    access: 'write',
   },
   'schedule pause': {
     words: ['schedule', 'pause'],
@@ -146,6 +158,22 @@ export const scheduleHandlers = {
           r.request,
         ].join('\t'),
       )
+  },
+  'schedule set': async ({ args: [id = ''], options, ctx: { deps, home } }) => {
+    const { delivery, request, 'late-limit': lateLimit } = options
+    if (delivery === undefined && request === undefined && lateLimit === undefined)
+      throw new UserError('give at least one of --delivery, --request and --late-limit')
+    if (request === '') throw new UserError('--request is empty')
+    if (lateLimit !== undefined && !/^[1-9][0-9]*$/.test(lateLimit))
+      throw new UserError('--late-limit is a number of minutes')
+    const changed = await changeOf(home.path, (user) =>
+      setSchedule(idOf(id), user, {
+        ...(delivery !== undefined && { delivery: delivery as 'here' | 'new-post' }),
+        ...(request !== undefined && { request }),
+        ...(lateLimit !== undefined && { lateLimitMs: Number(lateLimit) * 60_000 }),
+      }),
+    )
+    deps.out(changed ? `changed schedule ${id}` : `schedule ${id} is unchanged`)
   },
   'schedule pause': async ({ args: [id = ''], ctx: { deps, home } }) => {
     const changed = await changeOf(home.path, (user) => pauseSchedule(idOf(id), user, Date.now()))

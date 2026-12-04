@@ -69,4 +69,47 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     const runs = await h.run(['schedule', 'runs', '1'])
     expect(runs.out).toContain('woke\tanswered')
   })
+
+  test('switching to new-post posts a root in the main stream each time and answers in the thread under it', async () => {
+    await setupBase()
+    await createHome()
+    const clockFile = join(h.dir, 'schedule-clock')
+    const setClock = (ms: number) => writeFileSync(clockFile, String(ms))
+    setClock(Date.now())
+    serveHost('reply', { schedule: { clockFile, intervalMs: 50 } })
+    await until('connected', () => h.slack.openConnections() === 1)
+    h.slack.send(dm('e1', 'D1', '1.1'))
+    await until('first reply', () => h.slack.posts.length === 1)
+
+    await h.run([
+      'schedule',
+      'add',
+      '--conversation',
+      'D1',
+      '--request',
+      '朝の要約',
+      '--cron',
+      '* * * * *',
+    ])
+    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
+    setClock(Date.now() + 61_000)
+    await until('first reply in thread', () => h.slack.posts.length === 3)
+    setClock(Date.now() + 122_000)
+    await until('second reply in thread', () => h.slack.posts.length === 5)
+
+    const [root1, reply1, root2, reply2] = h.slack.posts.slice(1)
+    expect([root1, root2].map((p) => [p?.channel, p?.thread_ts])).toEqual([
+      ['D1', undefined],
+      ['D1', undefined],
+    ])
+    expect(reply1?.thread_ts).toBe(root1?.ts)
+    expect(reply2?.thread_ts).toBe(root2?.ts)
+    expect(reply1?.thread_ts).not.toBe(reply2?.thread_ts)
+    expect(
+      query(
+        'select count(*) as n from conversations where parent_id is not null and thread_root in (select platform_message_id from outbound_posts)',
+      ),
+    ).toEqual([{ n: 2 }])
+    expect((await h.run(['schedule', 'runs', '1'])).out).toContain('woke\tanswered')
+  })
 })

@@ -143,18 +143,6 @@ describe('kurumi schedule', () => {
     expect((await add('--cron', '0 0 9 * * *')).err).toContain('5 欄')
     expect((await add('--at', '2020-01-01T00:00:00Z')).err).toContain('過去')
     expect((await add('--cron', '* * * * *', '--late-limit', 'soon')).code).toBe(1)
-    const main = await h.run([
-      'schedule',
-      'add',
-      '--conversation',
-      'C1',
-      '--request',
-      'x',
-      '--cron',
-      '* * * * *',
-    ])
-    expect(main.code).toBe(1)
-    expect(main.err).toContain('スレッド')
     expect(
       (
         await h.run([
@@ -170,6 +158,55 @@ describe('kurumi schedule', () => {
       ).code,
     ).toBe(1)
     expect(db.query('select count(*) as n from schedules').get()).toEqual({ n: 0 })
+    db.close()
+  })
+
+  test('set switches the delivery from the next occurrence, and a second switch changes nothing', async () => {
+    const db = await setup()
+    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    const column = () =>
+      db.query('select delivery, request, late_limit_ms as late from schedules').get()
+    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).out).toBe(
+      'changed schedule 1',
+    )
+    expect(column()).toEqual({ delivery: 'new-post', request: 'x', late: 3_600_000 })
+    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).out).toBe(
+      'schedule 1 is unchanged',
+    )
+    const listed = await h.run(['schedule', 'list'])
+    expect(listed.out.split('\t')).toContain('new-post')
+    expect(
+      (
+        await h.run([
+          'schedule',
+          'set',
+          '1',
+          '--request',
+          'y',
+          '--late-limit',
+          '5',
+          '--delivery',
+          'here',
+        ])
+      ).out,
+    ).toBe('changed schedule 1')
+    expect(column()).toEqual({ delivery: 'here', request: 'y', late: 300_000 })
+    db.close()
+  })
+
+  test('set refuses what cannot be changed', async () => {
+    const db = await setup()
+    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    expect((await h.run(['schedule', 'set', '1'])).code).toBe(1)
+    expect((await h.run(['schedule', 'set', '1', '--delivery', 'elsewhere'])).code).toBe(2)
+    expect((await h.run(['schedule', 'set', '1', '--late-limit', 'soon'])).code).toBe(1)
+    expect((await h.run(['schedule', 'set', '1', '--request', ''])).code).toBe(1)
+    expect((await h.run(['schedule', 'set', '9', '--delivery', 'here'])).code).toBe(1)
+    await h.run(['schedule', 'remove', '1'])
+    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).out).toBe(
+      'schedule 1 is unchanged',
+    )
+    expect(db.query('select delivery from schedules').get()).toEqual({ delivery: 'here' })
     db.close()
   })
 
