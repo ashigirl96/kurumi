@@ -4,7 +4,14 @@ import { dirname } from 'node:path'
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import { findConnection, listConnections } from '@kurumi/connections/store'
 import { listAssignments } from '@kurumi/settings/assignment'
-import { SettingsDb, getSlackUser, listAgents, listChannels } from '@kurumi/settings/store'
+import { defaultOccurrenceSlots } from '@kurumi/settings/schema'
+import {
+  SettingsDb,
+  getOccurrenceSlots,
+  getSlackUser,
+  listAgents,
+  listChannels,
+} from '@kurumi/settings/store'
 import { Effect } from 'effect'
 
 import { dbLayer } from './db.ts'
@@ -40,6 +47,13 @@ export const slackUserOf = (db: SettingsDb['Service']): Effect.Effect<string, Er
     Effect.flatMap((user) =>
       user === undefined ? Effect.fail(new Error(noSlackUser)) : Effect.succeed(user),
     ),
+  )
+
+/** 枠の数は使うたびに読む。読めないときは、予定の回を止めないよう既定に戻す */
+export const occurrenceSlotsOf = (db: SettingsDb['Service']): Effect.Effect<number> =>
+  getOccurrenceSlots.pipe(
+    Effect.provideService(SettingsDb, db),
+    Effect.orElseSucceed(() => defaultOccurrenceSlots),
   )
 
 type SettingsRows = Effect.Success<ReturnType<typeof readRows>>

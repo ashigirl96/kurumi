@@ -31,7 +31,13 @@ import { gatewayPorts } from './gateway-ports.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
 import { caDir, dbPath } from './paths.ts'
 import { serve } from './serve.ts'
-import { checkAgentConnections, lockSlackApps, slackUserOf, startupHead } from './startup.ts'
+import {
+  checkAgentConnections,
+  lockSlackApps,
+  occurrenceSlotsOf,
+  slackUserOf,
+  startupHead,
+} from './startup.ts'
 
 const mountOf = (mount: string | undefined) => (mount === undefined ? {} : { mount })
 
@@ -218,6 +224,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         home: home.path,
         settings,
         slackUser,
+        occurrenceSlots: occurrenceSlotsOf(settingsDb),
         sandbox,
         credentialGateway: gateway,
         interact: slackApprovals.interact,

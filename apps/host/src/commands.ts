@@ -32,7 +32,11 @@ export const commands = {
   set: {
     words: ['set'],
     args: [],
-    options: [{ name: 'slack-user', value: text, required: true }],
+    options: [
+      { name: 'slack-user', value: text },
+      // 予定の回のターンが同時に動ける数。動いている Host には次の見回りから効く
+      { name: 'occurrence-slots', value: text },
+    ],
     access: 'write',
   },
   'agent set': {

@@ -17,6 +17,7 @@ import {
   ensureAgent,
   removeChannel,
   setChannel,
+  setOccurrenceSlots,
   setSlackUser,
   updateAgent,
 } from '@kurumi/settings/store'
@@ -150,7 +151,8 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...egressHandlers,
   ...scheduleHandlers,
   show: async ({ ctx: { deps, home } }) => {
-    const { agents, channels, egressHosts, slackUser, assignments } = await readSettings(home.path)
+    const { agents, channels, egressHosts, slackUser, assignments, occurrenceSlots } =
+      await readSettings(home.path)
     deps.out(`host: ${lockSupported && isRunning(home.path) ? 'running' : 'stopped'}`)
     const connections = connectionNames(home.path)
     for (const a of agents) {
@@ -174,11 +176,24 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
         deps.out(`  egress host: ${h.host}`)
     }
     deps.out(`slack user: ${slackUser ?? '-'}`)
+    deps.out(`occurrence slots: ${occurrenceSlots}`)
     for (const line of egressLimits) deps.out(`note: ${line}`)
   },
   set: async ({ options, ctx: { deps, home } }) => {
-    await withDb(home.path, setSlackUser(options['slack-user'] ?? ''))
-    deps.out(`slack user: ${options['slack-user']}`)
+    const user = options['slack-user']
+    const slots = options['occurrence-slots']
+    if (user === undefined && slots === undefined)
+      throw new UserError('give --slack-user or --occurrence-slots')
+    if (slots !== undefined && !/^[1-9][0-9]*$/.test(slots))
+      throw new UserError('--occurrence-slots is a whole number of 1 or more')
+    if (user !== undefined) {
+      await withDb(home.path, setSlackUser(user))
+      deps.out(`slack user: ${user}`)
+    }
+    if (slots !== undefined) {
+      await withDb(home.path, setOccurrenceSlots(Number(slots)))
+      deps.out(`occurrence slots: ${slots}`)
+    }
   },
   'agent set': async ({ options, ctx: { deps, home } }) => {
     requireDb(home.path)
