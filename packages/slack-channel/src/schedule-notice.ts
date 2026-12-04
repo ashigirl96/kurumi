@@ -1,3 +1,4 @@
+import type { ChannelInbox } from '@kurumi/agent-runtime/runtime'
 import type { ScheduleNoticeRow } from '@kurumi/agent-runtime/schedule-store'
 import { Effect, Semaphore } from 'effect'
 
@@ -104,22 +105,12 @@ const noticeText = (row: ScheduleNoticeRow) =>
     ? `予定が作られました: ${plain(row.summary, 80)}`
     : `予定の期限が切れました: ${plain(row.summary, 80)}`
 
-type NoticeStore = {
-  readonly unannounced: (agent: string) => Effect.Effect<readonly ScheduleNoticeRow[], unknown>
-  readonly announced: (id: number, room: string, ts: string) => Effect.Effect<void, unknown>
-  readonly stop: (
-    agent: string,
-    id: number,
-    dm: { readonly room: string; readonly ts: string },
-  ) => Effect.Effect<ScheduleNoticeRow | undefined, unknown>
-}
-
 export type SlackScheduleNoticeOptions = {
   readonly apiBase?: string
   /** 知らせを出す DM の相手で、設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly botToken: (agent: string) => Token | undefined
-  readonly store: NoticeStore
+  readonly store: Omit<ChannelInbox['scheduleNotices'], 'onNotice'>
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
 }
 

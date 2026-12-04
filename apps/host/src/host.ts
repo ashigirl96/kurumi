@@ -13,7 +13,8 @@ import { preview } from '@kurumi/credential-gateway/pipeline'
 import { listAssignments } from '@kurumi/settings/assignment'
 import { SettingsDb } from '@kurumi/settings/store'
 import { makeSlackApprovals } from '@kurumi/slack-channel/approval'
-import { type Token, callSlack } from '@kurumi/slack-channel/deliver'
+import { notifyUser } from '@kurumi/slack-channel/channel'
+import type { Token } from '@kurumi/slack-channel/deliver'
 import { Duration, Effect, Layer, type Scope, Semaphore } from 'effect'
 
 import { makeApprovalRules } from './approval-rules.ts'
@@ -129,20 +130,14 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
           }) => {
             // 確かめ直すと pinned が変わるので、その後の変化はまた知らせる
             const key = `${n.connection.id}\0${n.tool}\0${n.pinned ?? ''}`
-            const token = botToken(n.agent)
-            if (told.has(key) || token === undefined) return Effect.void
+            const app = running.get(n.agent)?.slack
+            if (told.has(key) || app === undefined) return Effect.void
             told.add(key)
-            return Effect.all([token, slackUser]).pipe(
-              Effect.flatMap(([t, channel]) =>
-                callSlack(options.slackApiBase, 'chat.postMessage', t, {
-                  channel,
-                  text: `Connection ${n.connection.name} の道具 ${n.tool} の定義が、確かめた後に変わっています。この Connection は広く許してあるので、止めずに通しました。確かめ直すまで、同じ知らせは出しません。\`kurumi connection route add ${n.connection.name} --mcp <URL>\` で確かめ直せます。`,
-                  unfurl_links: false,
-                  unfurl_media: false,
-                }),
-              ),
-              Effect.catch(() => Effect.sync(() => void told.delete(key))),
-            )
+            return notifyUser(
+              app,
+              { apiBase: options.slackApiBase, userId: slackUser, log },
+              `Connection ${n.connection.name} の道具 ${n.tool} の定義が、確かめた後に変わっています。この Connection は広く許してあるので、止めずに通しました。確かめ直すまで、同じ知らせは出しません。\`kurumi connection route add ${n.connection.name} --mcp <URL>\` で確かめ直せます。`,
+            ).pipe(Effect.catch(() => Effect.sync(() => void told.delete(key))))
           },
         },
       }
