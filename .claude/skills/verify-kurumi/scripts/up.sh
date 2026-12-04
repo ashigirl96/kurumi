@@ -37,6 +37,12 @@ echo "RUN=$run (creating)"
 
 echo "$slack" >"$run/slack.mode"
 
+shared_slack_locks="$root/slack-locks"
+if [ "$slack" = real ]; then
+  mkdir -p "$shared_slack_locks" "$run/user/.local/share/kurumi"
+  ln -s "$shared_slack_locks" "$run/user/.local/share/kurumi/locks"
+fi
+
 cli() {
   KURUMI_HOME="$run/home" KURUMI_USER_HOME="$run/user" \
     bun --no-env-file "$repo/apps/host/src/cli.ts" "$@"
@@ -98,5 +104,10 @@ until grep -q '"event":"connected"' "$run/evidence/host.log" 2>/dev/null; do
   i=$((i + 1)); [ $i -gt 240 ] && { echo "host did not connect in 60s" >&2; exit 1; }
   sleep 0.25
 done
+if [ "$slack" = real ] &&
+  ! /usr/sbin/lsof -t "$shared_slack_locks"/slack-*.lock 2>/dev/null | grep -qx "$(cat "$run/host.pid")"; then
+  echo "host holds no Slack app lock in $shared_slack_locks: the Host's lock dir moved, update up.sh" >&2
+  exit 1
+fi
 echo "ready: host pid $(cat "$run/host.pid"), github=$github, slack=$slack, model=$model"
 echo "RUN=$run"
