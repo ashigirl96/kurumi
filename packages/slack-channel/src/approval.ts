@@ -127,7 +127,7 @@ export const plain = (value: string, max = maxShown) =>
     .slice(0, max)
 
 /** mrkdwn の文に埋める値。書式と参照を作る記号を除く */
-const inline = (value: string) =>
+export const inline = (value: string) =>
   plain(value)
     .replace(/[`*_~]/g, '')
     .replace(/&/g, '&amp;')

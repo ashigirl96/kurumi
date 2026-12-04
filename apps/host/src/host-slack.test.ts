@@ -39,6 +39,26 @@ const inChannel = (id: string, user: string, text: string, threadTs?: string) =>
 const mention = (id: string, user: string, threadTs?: string) =>
   inChannel(id, user, `<@${h.slack.identity.botUserId}> 手伝って`, threadTs)
 
+const repliesInChannel = () => h.slack.posts.filter((p) => p.channel === 'C1')
+
+const requestPost = () =>
+  h.slack.posts.find((p) => p.blocks?.some((b) => JSON.stringify(b).includes('access:')))
+
+const pressAccess = (actionId: string, user = 'U1') => {
+  const post = requestPost()!
+  const value = /"value":"(\d+)"/.exec(JSON.stringify(post.blocks))![1]!
+  h.slack.sendAction({ user, actionId, value, channel: post.channel, messageTs: post.ts })
+}
+
+const query = (sql: string) => {
+  const db = new Database(join(h.home, 'kurumi.db'), { readonly: true })
+  try {
+    return db.query<Record<string, unknown>, []>(sql).all()
+  } finally {
+    db.close()
+  }
+}
+
 describe.skipIf(!lockSupported)('host with Slack', () => {
   test('two agents receive on their own Slack apps at the same time and reply through them', async () => {
     await addConnections()
@@ -90,29 +110,14 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     ).toEqual(['kurumi UBOT1', 'work UBOT1'])
   })
 
-  test('access set takes effect from the next message without a restart, and an unallowed mention is answered to the user only', async () => {
+  test('access set takes effect from the next message without a restart', async () => {
     await setupBase()
     await createHome()
     const host = serveHost()
     await until('connected', () => h.slack.openConnections() === 1)
 
     h.slack.send(mention('1.1', 'U1'))
-    h.slack.send(mention('1.2', 'UOTHER'))
-    h.slack.send(mention('1.4', 'U1', '1.0'))
-    await until('all acked', () => h.slack.acks.length === 3)
-    await until('guidance', () => h.slack.ephemerals.length === 2)
-    expect(h.slack.ephemerals.find((e) => e.thread_ts === undefined)).toMatchObject({
-      channel: 'C1',
-      user: 'U1',
-      token: tokens.bot,
-    })
-    expect(h.slack.ephemerals.find((e) => e.thread_ts === '1.0')).toMatchObject({
-      channel: 'C1',
-      user: 'U1',
-    })
-    expect(h.slack.ephemerals[0]?.text).toContain(
-      'kurumi access set --agent kurumi --conversation C1 --access user',
-    )
+    await until('requested', () => requestPost() !== undefined)
 
     const set = await h.run([
       'access',
@@ -128,10 +133,146 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     expect((await h.run(['access', 'list'])).out).toBe('kurumi\tC1\teveryone')
 
     h.slack.send(mention('1.3', 'UOTHER'))
-    await until('replied', () => h.slack.posts.length === 1)
-    expect(h.slack.posts[0]).toMatchObject({ channel: 'C1', text: '返事' })
-    expect(h.slack.ephemerals).toHaveLength(2)
+    await until('replied', () => repliesInChannel().length === 1)
+    expect(repliesInChannel()[0]).toMatchObject({ channel: 'C1', text: '返事' })
     host.kill()
+  })
+
+  test('a mention without access posts one request to the DM, a second mention adds none, only the user can answer, and Allow only me answers in the thread once', async () => {
+    await setupBase()
+    await createHome()
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1.1', 'U1'))
+    await until('requested', () => requestPost() !== undefined)
+    const post = requestPost()!
+    expect(post).toMatchObject({ channel: 'D1', token: tokens.bot })
+    expect(
+      JSON.stringify(post.blocks!.find((b) => b.type === 'actions')).match(/access:\w+/g),
+    ).toEqual(['access:deny', 'access:everyone', 'access:user'])
+    expect(JSON.stringify(post.blocks)).toContain('<#C1>')
+    expect(JSON.stringify(post.blocks)).toContain('<@U1>')
+
+    h.slack.send(mention('1.2', 'UOTHER'))
+    pressAccess('access:deny', 'UOTHER')
+    pressAccess('access:user')
+    await until('replied', () => repliesInChannel().length === 1)
+    expect(repliesInChannel()[0]).toMatchObject({ channel: 'C1', thread_ts: '1.1', text: '返事' })
+    await until('request updated', () => h.slack.updates.length === 1)
+    expect(h.slack.updates[0]).toMatchObject({ channel: 'D1', ts: post.ts, token: tokens.bot })
+    expect(h.slack.updates[0]!.blocks!.some((b) => b.type === 'actions')).toBe(false)
+    expect(h.slack.updates[0]!.text).toContain('許しました')
+
+    pressAccess('access:everyone')
+    await until('updated again', () => h.slack.updates.length === 2)
+    expect(h.slack.updates[1]!.text).toBe(h.slack.updates[0]!.text)
+    expect(repliesInChannel()).toHaveLength(1)
+    expect(h.slack.posts.filter((p) => p.channel === 'D1')).toHaveLength(1)
+    expect(query('select answer, answered_by from access_requests')).toEqual([
+      { answer: 'user', answered_by: 'U1' },
+    ])
+    host.kill()
+  })
+
+  test('Allow only me for a mention from someone outside the access keeps the message and does not answer it', async () => {
+    await setupBase()
+    await createHome()
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1.1', 'UOTHER'))
+    await until('requested', () => requestPost() !== undefined)
+    pressAccess('access:user')
+    await until('request updated', () => h.slack.updates.length === 1)
+    expect(h.slack.updates[0]!.text).toContain('利用許可の外')
+    expect(query('select access from conversations')).toEqual([{ access: 'user' }])
+    expect(query('select count(*) as n from turns')).toEqual([{ n: 0 }])
+    expect(query('select wakes from inbound_messages')).toEqual([{ wakes: 0 }])
+    expect(repliesInChannel()).toEqual([])
+    host.kill()
+  })
+
+  test('allowing a mention inside a thread answers in that thread and keeps the thread messages before it', async () => {
+    await setupBase()
+    await createHome()
+    h.slack.threads.set('C1:1.0', [
+      { ts: '1.0', user: 'UOTHER', text: '根の発言' },
+      { ts: '1.1', user: 'U1', text: `<@${h.slack.identity.botUserId}> 手伝って` },
+    ])
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(mention('1.1', 'U1', '1.0'))
+    await until('requested', () => requestPost() !== undefined)
+    pressAccess('access:user')
+    await until('replied', () => repliesInChannel().length === 1)
+    expect(repliesInChannel()[0]).toMatchObject({ channel: 'C1', thread_ts: '1.0' })
+    expect(
+      query(
+        "select i.platform_message_id as id, i.wakes from inbound_messages i join conversations c on c.id = i.conversation_id where c.thread_root = '1.0' order by i.id",
+      ),
+    ).toEqual([
+      { id: '1.0', wakes: 0 },
+      { id: '1.1', wakes: 1 },
+    ])
+    host.kill()
+  })
+
+  test('a request survives a restart of the host, and a refused room opens a new request on the next mention', async () => {
+    await setupBase()
+    await createHome()
+    const first = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+    h.slack.send(mention('1.1', 'U1'))
+    await until('requested', () => requestPost() !== undefined)
+    first.kill(9)
+    await first.exited
+
+    const second = serveHost()
+    await until('reconnected', () => h.slack.openConnections() === 1)
+    pressAccess('access:deny')
+    await until('request updated', () => h.slack.updates.length === 1)
+    expect(h.slack.updates[0]!.text).toContain('断りました')
+    expect(repliesInChannel()).toEqual([])
+
+    h.slack.send(mention('2.1', 'U1'))
+    await until('second request', () => query('select id from access_requests').length === 2)
+    second.kill()
+  })
+
+  test('a request survives a restart of the host and is answered in the original thread after the restart', async () => {
+    await setupBase()
+    await createHome()
+    const first = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+    h.slack.send(mention('1.1', 'U1'))
+    await until('requested', () => requestPost() !== undefined)
+    first.kill(9)
+    await first.exited
+
+    serveHost()
+    await until('reconnected', () => h.slack.openConnections() === 1)
+    pressAccess('access:user')
+    await until('replied', () => repliesInChannel().length === 1)
+    expect(repliesInChannel()[0]).toMatchObject({ channel: 'C1', thread_ts: '1.1' })
+  })
+
+  test('a request whose DM post failed is posted when the host starts again', async () => {
+    await setupBase()
+    await createHome()
+    h.slack.notInChannel.add('U1')
+    const first = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+    h.slack.send(mention('1.1', 'U1'))
+    await until('held', () => query('select id from access_requests').length === 1)
+    first.kill(9)
+    await first.exited
+
+    h.slack.notInChannel.delete('U1')
+    serveHost()
+    await until('posted at startup', () => requestPost() !== undefined)
+    expect(requestPost()).toMatchObject({ channel: 'D1' })
   })
 
   test('set --slack-user takes effect from the next message without a restart', async () => {

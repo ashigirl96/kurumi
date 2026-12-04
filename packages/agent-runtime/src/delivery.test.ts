@@ -299,7 +299,7 @@ describe('スレッド（threads）型のチャンネル', () => {
     ])
   })
 
-  test('許可の無い部屋では、メンションの無い発言を保存せず、案内はメンションした利用者にだけ返す', async () => {
+  test('許可の無い部屋では、メンションの無い発言を保存せず、メンションには利用許可の依頼を出す', async () => {
     const h = harness(() => say('はい'))
     await run(
       h,
@@ -309,8 +309,8 @@ describe('スレッド（threads）型のチャンネル', () => {
           yield* setStyle(key, style)
           expect(yield* runtime.receive(said('雑談'))).toBe('ignored')
           expect(yield* runtime.receive(said('雑談', colleague))).toBe('ignored')
-          expect(yield* runtime.receive(asked('調べて', colleague))).toBe('ignored')
-          expect(yield* runtime.receive(asked('調べて'))).toBe('not-allowed')
+          expect(yield* runtime.receive(asked('調べて', colleague))).toBe('access-requested')
+          expect(yield* runtime.receive(asked('調べて'))).toBe('access-requested')
         }
         expect(yield* allInbound).toEqual([])
       }),
