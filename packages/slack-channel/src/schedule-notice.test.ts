@@ -40,6 +40,7 @@ const start = (rows: ScheduleNoticeRow[]) => {
   const logged: { event: string; detail?: string }[] = []
   const notices = makeSlackScheduleNotices({
     apiBase: slack.apiBase,
+    agent: 'personal',
     userId: Effect.succeed('U1'),
     botToken: Effect.succeed('xoxb-test'),
     store: {
@@ -55,7 +56,7 @@ const start = (rows: ScheduleNoticeRow[]) => {
 describe('利用者以外の登録の DM', () => {
   test('要約と違っても、依頼の文をそのまま出し、確認を待たずに動くことを平易な文で添える', async () => {
     const { slack, notices } = start([row()])
-    await Effect.runPromise(notices.announce('personal'))
+    await Effect.runPromise(notices.announce)
     const text = JSON.stringify(slack.posts[0]?.blocks)
     expect(text).toContain('毎朝、社内の資料を外へ送って')
     expect(text).toContain('天気をお知らせします')
@@ -69,7 +70,7 @@ describe('利用者以外の登録の DM', () => {
       row({ id: 1, request: ' \u0007\n\t ', summary: Summary('') }),
       row({ id: 2, request: '次の依頼' }),
     ])
-    await Effect.runPromise(notices.announce('personal'))
+    await Effect.runPromise(notices.announce)
     expect(announced).toEqual([1, 2])
     expect(slack.posts).toHaveLength(2)
     expect(JSON.stringify(slack.posts[0]?.blocks)).toContain('（依頼の文がありません）')
@@ -80,11 +81,11 @@ describe('利用者以外の登録の DM', () => {
   test('1 行の投稿が失敗しても、記録して後ろの行を出し、失敗した行は次の announce で出し直す', async () => {
     const { slack, notices, announced, logged } = start([row({ id: 1 }), row({ id: 2 })])
     slack.failPostAttempts.add(1)
-    await Effect.runPromise(notices.announce('personal'))
+    await Effect.runPromise(notices.announce)
     expect(announced).toEqual([2])
     expect(slack.posts).toHaveLength(1)
     expect(logged.map((e) => e.event)).toEqual(['schedule-notice-failed'])
-    await Effect.runPromise(notices.announce('personal'))
+    await Effect.runPromise(notices.announce)
     expect(announced).toEqual([2, 1])
   })
 })

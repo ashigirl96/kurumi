@@ -87,6 +87,7 @@ export const runSlackChannel = (
   Effect.gen(function* () {
     const { agent } = env
     const options = {
+      agent,
       apiBase: env.apiBase,
       userId: env.userId,
       botToken: app.botToken,
@@ -122,7 +123,7 @@ export const runSlackChannel = (
           .pipe(
             Effect.tap((outcome) =>
               outcome === 'access-requested'
-                ? Effect.forkDetach(accessRequests.announce(agent))
+                ? Effect.forkDetach(accessRequests.announce)
                 : Effect.void,
             ),
           ),
@@ -130,16 +131,16 @@ export const runSlackChannel = (
       interact: (interaction, redeliver) => {
         if ('kind' in interaction) return env.interact(interaction)
         if (interaction.actionId.startsWith('access:'))
-          return accessRequests.press(interaction, agent, redeliver).pipe(Effect.as(undefined))
+          return accessRequests.press(interaction, redeliver).pipe(Effect.as(undefined))
         const pressSchedule = schedulePresses[interaction.actionId]
-        if (pressSchedule) return pressSchedule(interaction, agent).pipe(Effect.as(undefined))
+        if (pressSchedule) return pressSchedule(interaction).pipe(Effect.as(undefined))
         return env.interact(interaction)
       },
       log: (entry) => env.log({ ...entry, agent }),
     })
-    yield* inbox.scheduleNotices.onNotice(agent, scheduleNotices.announce(agent))
-    yield* Effect.forkScoped(accessRequests.announce(agent))
-    yield* Effect.forkScoped(scheduleNotices.announce(agent))
+    yield* inbox.scheduleNotices.onNotice(agent, scheduleNotices.announce)
+    yield* Effect.forkScoped(accessRequests.announce)
+    yield* Effect.forkScoped(scheduleNotices.announce)
   })
 
 /** Agent の app から、利用者の DM に 1 通送る */

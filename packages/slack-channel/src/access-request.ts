@@ -142,6 +142,8 @@ export type SlackAccessRequestOptions = {
   readonly apiBase?: string
   /** Kurumi Home の利用者。依頼はこの人と app の DM に出す。設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
+  /** `botToken` の app を持つ Agent。読み書きする行はこの Agent の分に限る */
+  readonly agent: string
   readonly botToken: Token
   readonly store: ChannelInbox['accessRequests']
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
@@ -153,41 +155,35 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
   const apiBase = options.apiBase ?? defaultApiBase
   const announcing = Semaphore.makeUnsafe(1)
   const answering = Semaphore.makeUnsafe(1)
-  const call = (token: Token, method: string, body: Record<string, unknown>) =>
-    Effect.flatMap(token, (t) => callSlack(apiBase, method, t, body))
-  const note = (event: string, agent: string, error: unknown) =>
+  const call = (method: string, body: Record<string, unknown>) =>
+    Effect.flatMap(options.botToken, (t) => callSlack(apiBase, method, t, body))
+  const { agent } = options
+  const note = (event: string, error: unknown) =>
     Effect.sync(() => options.log({ event, detail: `${agent}: ${String(error)}` }))
 
-  const announce = (agent: string): Effect.Effect<void> =>
-    announcing
-      .withPermit(
-        Effect.gen(function* () {
-          const token = options.botToken
-          const rows = yield* options.store.unannounced(agent)
-          for (const row of rows) {
-            const posted = yield* call(token, 'chat.postMessage', {
-              channel: yield* options.userId,
-              text: `利用許可の依頼: ${plain(row.agent)}`,
-              blocks: requestBlocks(row),
-              unfurl_links: false,
-              unfurl_media: false,
-            })
-            if (posted.ts !== undefined) yield* options.store.announced(row.id, posted.ts)
-          }
-        }),
-      )
-      .pipe(Effect.catch((error) => note('access-request-failed', agent, error)))
+  const announce: Effect.Effect<void> = announcing
+    .withPermit(
+      Effect.gen(function* () {
+        const rows = yield* options.store.unannounced(agent)
+        for (const row of rows) {
+          const posted = yield* call('chat.postMessage', {
+            channel: yield* options.userId,
+            text: `利用許可の依頼: ${plain(row.agent)}`,
+            blocks: requestBlocks(row),
+            unfurl_links: false,
+            unfurl_media: false,
+          })
+          if (posted.ts !== undefined) yield* options.store.announced(row.id, posted.ts)
+        }
+      }),
+    )
+    .pipe(Effect.catch((error) => note('access-request-failed', error)))
 
-  const settle = (
-    token: Token,
-    i: Interaction,
-    row: Answered,
-    redeliver: Redeliver,
-  ): Effect.Effect<void> =>
+  const settle = (i: Interaction, row: Answered, redeliver: Redeliver): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (row.answer !== 'denied') yield* redeliver(heldInput(row))
       const text = resultText(row)
-      yield* call(token, 'chat.update', {
+      yield* call('chat.update', {
         channel: i.channel,
         ts: i.messageTs,
         text,
@@ -195,9 +191,9 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
       })
     }).pipe(
       Effect.catch((error) =>
-        note('access-request-failed', row.agent, error).pipe(
+        note('access-request-failed', error).pipe(
           Effect.andThen(
-            call(token, 'chat.update', {
+            call('chat.update', {
               channel: i.channel,
               ts: i.messageTs,
               text: `${decidedText(row)}が、その後の処理に失敗しました。`,
@@ -209,21 +205,20 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
       ),
     )
 
-  const press = (i: Interaction, agent: string, redeliver: Redeliver): Effect.Effect<void> =>
+  const press = (i: Interaction, redeliver: Redeliver): Effect.Effect<void> =>
     answering.withPermit(
       Effect.gen(function* () {
         const user = yield* options.userId.pipe(Effect.option)
         const answer = answerOf[i.actionId]
         const id = /^\d+$/.test(i.value) ? Number(i.value) : undefined
-        const token = options.botToken
         if (user._tag !== 'Some' || user.value !== i.user || !answer || id === undefined) {
           options.log({ event: 'access-request-rejected', detail: `${i.actionId} by ${i.user}` })
           return
         }
         const row = yield* options.store.answer(agent, id, answer, i.user)
         if (!row?.answer) return
-        yield* settle(token, i, { ...row, answer: row.answer }, redeliver)
-      }).pipe(Effect.catch((error) => note('access-request-failed', agent, error))),
+        yield* settle(i, { ...row, answer: row.answer }, redeliver)
+      }).pipe(Effect.catch((error) => note('access-request-failed', error))),
     )
 
   return { announce, press }
