@@ -11,10 +11,10 @@ import {
 } from './check-verdict.ts'
 import {
   type ScheduleRule,
-  describeRule,
+  absoluteTime,
   hostTimeZone,
   next,
-  readableTime,
+  ruleWords,
   validate,
   zoneOf,
 } from './schedule-rule.ts'
@@ -55,15 +55,23 @@ const ruleDescription =
   'When it runs. Use exactly the timing the user asked for. If it cannot be expressed here, refuse and tell the user instead of registering a nearby rule.'
 
 const summaryDescription =
-  'One line for the person, in the language they use, saying what this schedule is for (for example "remind you to stop by the convenience store on the way home"). It is shown on the schedule card, so write no times, ids or rules in it and no mentions or markup.'
+  'One line for the person, in the language they use, saying what this schedule is for (for example "remind you to stop by the convenience store on the way home"). It is shown on the schedule card, which can appear in other conversations, so write no times, ids or rules in it, no words that depend on where it is read (such as "this thread" or "here"), and no mentions or markup.'
+
+const cardNote =
+  'The host attaches a card with the time, the rule and the status of this schedule to your reply to the person. Do not restate the time, the rule, the time zone or the schedule id in your reply, and do not use relative words such as today or tomorrow. The id below is only for your tool calls.'
 
 const reply = (message: string, isError = false) => ({
   ...(isError ? { isError: true as const } : {}),
   content: [{ type: 'text' as const, text: message }],
 })
 
-const timesOf = (rule: ScheduleRule, times: readonly number[]) =>
-  times.map((t) => readableTime(t, zoneOf(rule))).join(', ')
+// カードと同じ書き方にし、エージェントが時刻帯の名前や相対の言葉を写さないようにする
+const timeOf = (rule: ScheduleRule, at: number, now: number) => absoluteTime(at, zoneOf(rule), now)
+
+const wordsOf = (rule: ScheduleRule, now: number, createdAt = now) => {
+  const { when, unworded } = ruleWords(rule, now, createdAt)
+  return unworded === undefined ? when : `${when} (${unworded})`
+}
 
 const maxScriptBytes = 16 * 1024
 
@@ -136,7 +144,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
   return [
     tool(
       'schedule_create',
-      'Create a schedule that wakes you in this conversation at the given times with `request` as the prompt. Only for something the person asked for. It is registered for the person who sent the messages of this turn, and it is refused when the turn has no single sender. A person other than the user can register only in a conversation open to everyone, up to a limit per person, and the schedule expires after a set number of days; the user is told in a DM. Returns the next times in the schedule time zone. Give `check` to wake you only when a script says so.',
+      'Create a schedule that wakes you in this conversation at the given times with `request` as the prompt. Only for something the person asked for. It is registered for the person who sent the messages of this turn, and it is refused when the turn has no single sender. A person other than the user can register only in a conversation open to everyone, up to a limit per person, and the schedule expires after a set number of days; the user is told in a DM. Returns the next times in the schedule time zone, and a card with the time, the rule and the status is attached to your reply. Give `check` to wake you only when a script says so.',
       {
         request: z.string().min(1),
         summary: z.string().min(1).max(120).describe(summaryDescription),
@@ -190,8 +198,9 @@ export const scheduleTools = (turn: ScheduleTurn) => {
         if ('refusal' in done) return reply(done.refusal, true)
         await turn.run(turn.notifyOutbound)
         await turn.run(turn.notifyNotice)
+        const times = done.preview.map((t) => timeOf(checked.rule, t, now)).join(', ')
         return reply(
-          `Registered schedule ${done.schedule.id} (${describeRule(checked.rule)}). Next times: ${timesOf(checked.rule, done.preview)}${trial ? ` ${trialNote(trial)}` : ''}`,
+          `${cardNote}\nRegistered schedule ${done.schedule.id}: ${wordsOf(checked.rule, now)}. Next times: ${times}.${trial ? ` ${trialNote(trial)}` : ''}`,
         )
       },
       { alwaysLoad: true },
@@ -203,6 +212,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
       async () => {
         const rows = await refused(listSchedulesForTurn(turn.turnId))
         if ('refusal' in rows) return reply(rows.refusal, true)
+        const now = turn.now()
         return reply(
           JSON.stringify(
             rows.map((r) => ({
@@ -210,9 +220,9 @@ export const scheduleTools = (turn: ScheduleTurn) => {
               state: r.state,
               request: r.request,
               summary: r.summary,
-              rule: describeRule(r.rule),
+              rule: wordsOf(r.rule, now, r.createdAt.getTime()),
               delivery: r.delivery,
-              next: r.nextAt === null ? null : readableTime(r.nextAt.getTime(), zoneOf(r.rule)),
+              next: r.nextAt === null ? null : timeOf(r.rule, r.nextAt.getTime(), now),
             })),
           ),
         )
@@ -252,7 +262,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
         )
         if (done && 'refusal' in done) return reply(done.refusal, true)
         await turn.run(turn.notifyOutbound)
-        return reply(`Updated schedule ${id}.`)
+        return reply(`${cardNote}\nUpdated schedule ${id}.`)
       },
     ),
     tool(
@@ -263,7 +273,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
         const done = await refused(removeSchedule(id, who, turn.now()))
         if (typeof done === 'object' && 'refusal' in done) return reply(done.refusal, true)
         await turn.run(turn.notifyOutbound)
-        return reply(`Removed schedule ${id}.`)
+        return reply(`${cardNote}\nRemoved schedule ${id}.`)
       },
     ),
   ]

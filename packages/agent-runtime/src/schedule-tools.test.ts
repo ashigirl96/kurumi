@@ -6,7 +6,7 @@ import { Effect } from 'effect'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
 import { type Rewrite, Runtime, Undeliverable } from './runtime.ts'
 import { lastPartCarries } from './schedule-card.ts'
-import { hostTimeZone, readableTime, validate } from './schedule-rule.ts'
+import { absoluteTime, hostTimeZone, validate } from './schedule-rule.ts'
 import {
   ScheduleRefused,
   registerSchedule,
@@ -164,7 +164,12 @@ describe('会話の中でエージェントが予定を作る', () => {
         })
         const [result] = yield* results(h)
         expect(result!.isError).toBe(false)
-        expect(result!.text).toContain(readableTime(schedule!.nextAt!.getTime(), hostTimeZone()))
+        expect(result!.text).toStartWith('The host attaches a card')
+        expect(result!.text).toContain('毎日 9:00')
+        expect(result!.text).toContain(
+          absoluteTime(schedule!.nextAt!.getTime(), hostTimeZone(), at('00:00:30')),
+        )
+        expect(result!.text).not.toContain(hostTimeZone())
       }),
     )
   })
@@ -640,7 +645,7 @@ const noReply = (...steps: readonly (readonly [string, Record<string, unknown>])
 describe('予定のカードは、そのターンの返事と 1 つの投稿になる', () => {
   const createInput = { request: '朝の要約', summary: '朝の要約をお知らせします', rule: cron }
 
-  test('登録したターンは、返事とカードが 1 つの投稿になる', async () => {
+  test('登録したターンは、返事とカードが 1 つの投稿で、道具の結果はカードが付くことをエージェントに伝える', async () => {
     const { h } = setup(calls(['schedule_create', createInput]))
     await run(
       h,
@@ -651,6 +656,9 @@ describe('予定のカードは、そのターンの返事と 1 つの投稿に�
           'reply',
           Effect.sync(() => h.delivered.length === 1),
         )
+        const [result] = yield* results(h)
+        expect(result!.text).toStartWith('The host attaches a card')
+        expect(result!.text).toContain('Do not restate the time, the rule, the time zone')
       }),
     )
     expect(h.cards).toEqual([])
