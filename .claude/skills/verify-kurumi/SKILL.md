@@ -83,7 +83,7 @@ bun $S "$RUN" buttons [--since N]              # 投稿のボタン（channel・
 bun $S "$RUN" press D1 <ts> <action_id> <value> [--user U2]  # ボタンを押す（block_actions）
 bun $S "$RUN" views                            # views.open で開いたモーダル
 bun $S "$RUN" submit <選んだ value> [--view N] [--user U2]  # モーダル N（既定は最後）を、その選択肢で確定する（view_submission）
-bun $S "$RUN" updates                          # chat.update（書き換えた投稿）
+bun $S "$RUN" updates                          # chat.update（書き換えた投稿。blocks があれば付く）
 bun $S "$RUN" status                           # 接続の数と、投稿・ack の数
 ```
 

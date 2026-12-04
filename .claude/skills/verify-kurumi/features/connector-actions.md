@@ -43,4 +43,5 @@ Preconditions:
 - `up.sh --github real` が作る GitHub の Connection（`gh` 用の付け方）には、同梱の `github` の Connector の Route を足せない（付け方が食い違う）。同じ PAT で別の Connection（`--header authorization --format 'Bearer {value}'`）を作って Route にする。
 - Action の要求の path が `/` で始まると、承認の前に `malformed` で断られる。path は宛先の `baseUrl` の path に続く部分を、先頭の `/` を外して書く。断りの文が直し方を書くので、Action が受け取る文と `gateway_requests` の `refusal` を見る。
 - Connector のイメージは Connector の中身（`connector-container/`）の要約値でタグが決まる。そこを変えたコードで起こすときは、`up.sh` の `image prepare` が新しいイメージを作るので数分かかる。
+- `staticCredential` の `targets` の各宛先には `methods`（例 `['POST']`）を書き、要求に付けるヘッダーは `allowedHeaders` に並べる。`methods` が無いと、`connector add` は `connector <名前> cannot be used: the declaration has an unknown shape` で断る。
 - 2026-12-04 に 5 つとも通した（Action を 2 つ持つ 1 つの Connector と、Default Decision が ask の 1 つの Connection で。要求を出さないファイルの Action は承認を待たない）。
