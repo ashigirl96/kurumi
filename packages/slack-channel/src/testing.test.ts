@@ -27,3 +27,35 @@ test('fakeSlack は、別のサーバーが 127.0.0.1 で待つポートを OS �
     for (const other of others) void other?.stop(true)
   }
 })
+
+test('fakeSlack は、閉じた Socket Mode の接続でなく、開いている最後の接続へ送る', async () => {
+  const slack = fakeSlack()
+  const connect = (app: string) =>
+    new Promise<{ ws: WebSocket; next: () => Promise<unknown> }>((resolve) => {
+      const ws = new WebSocket(`${slack.origin.replace('http', 'ws')}/ws?app=${app}`)
+      const waiting: ((frame: unknown) => void)[] = []
+      ws.addEventListener('message', (event) => {
+        const frame: unknown = JSON.parse(String(event.data))
+        const hello =
+          typeof frame === 'object' && frame !== null && 'type' in frame && frame.type === 'hello'
+        if (hello) resolve({ ws, next })
+        else waiting.shift()?.(frame)
+      })
+      const next = () => new Promise<unknown>((r) => waiting.push(r))
+    })
+  try {
+    const first = await connect('xapp-a')
+    const second = await connect('xapp-b')
+    await new Promise((closed) => {
+      second.ws.addEventListener('close', closed)
+      second.ws.close()
+    })
+    expect(slack.send({ type: 'lost' }, 'xapp-b')).toBe(false)
+    const received = first.next()
+    expect(slack.send({ type: 'ping' })).toBe(true)
+    expect(await received).toEqual({ type: 'ping' })
+    first.ws.close()
+  } finally {
+    slack.stop()
+  }
+}, 2000)

@@ -76,7 +76,7 @@ bun $S "$RUN" dm "Reply with exactly the single word pong and nothing else."
 bun $S "$RUN" wait pong --timeout 240          # 一致した投稿の JSON とタブと秒数を出す。時間切れは 1 で終わり、それまでの投稿を出す
 bun $S "$RUN" mention C1 "<文>" [--user U2]    # 本文の頭に <@UBOT1> を付けて送る
 bun $S "$RUN" apps                             # kurumi slack create-app・agent create が API で作った app（id・name・deleted・icon・token の数）
-bun $S "$RUN" dm "<文>" --app A1               # dm・mention・say は --app で、その app の Socket Mode の接続へ送る（既定は最後の接続）
+bun $S "$RUN" dm "<文>" --app A1               # dm・mention・say・stop・press・submit は --app で、その app の Socket Mode の接続へ送る（既定は最後の接続）。既定の Agent の app は、トークンで --app xapp-verify と指す
 bun $S "$RUN" say C1 "<文>"                    # メンションなしのチャンネルの発言
 bun $S "$RUN" posts [--since N]                # chat.postMessage を 1 行 1 JSON で（blocks があれば付く）
 bun $S "$RUN" ephemerals                       # chat.postEphemeral（利用者にだけ見える文）
@@ -88,11 +88,16 @@ bun $S "$RUN" views                            # views.open で開いたモー�
 bun $S "$RUN" submit <選んだ value> [--view N] [--user U2]  # モーダル N（既定は最後）を、その選択肢で確定する（view_submission）
 bun $S "$RUN" updates                          # chat.update（書き換えた投稿。blocks があれば付く）
 bun $S "$RUN" status                           # 接続の数と、投稿・ack の数
+bun $S "$RUN" hold chat.postMessage --nth 2    # 今から 2 回目の呼び出しを、release まで止める。--after なら偽の Slack が先に処理する（投稿は出たが Host に返事が届かない）
+bun $S "$RUN" release                          # 止めた呼び出しに 503 を返し、止めるのをやめる
 ```
 
 - 前の返事と取り違えないよう、送る前に `posts | wc -l` で数を控え、`wait --since <数>` で待つ。
 - 送った時点で接続が無ければ `no open Socket Mode connection` で落ちる。そのときは doctor を流す。
 - 返事を確かめやすいよう、モデルには決まった 1 語を答えさせる。haiku で 1 ターンは 2〜10 秒ほど。
+- 複数の部分に分かれる長い答えを確かめるときは、`up.sh --model sonnet` で起こす。haiku は長い答えを縮めて返し、分割が起きない。
+- 配達の途中で Host が落ちる場面は、`hold` で後の部分を止め、`kill -9 "$(cat "$RUN/host.pid")"` で Host を落とし、`release` してから `sh .claude/skills/verify-kurumi/scripts/start-host.sh "$RUN"` で起こし直す。`start-host.sh` は偽の Slack の宛先を Host に渡し、`host.pid` を書き換えるので、`down.sh` が起こし直した Host も止める。止めた呼び出しと捨てた呼び出しは `slack.jsonl` に `hold`・`dropped` として残る。
+- `--app` に当たる接続が無いと、送る操作は `no open Socket Mode connection for app ...` で落ちる。
 
 状態は Kurumi Home の DB（`$RUN/home/kurumi.db`）で見る。Host が動いている間も読める。
 
@@ -144,6 +149,7 @@ sh .claude/skills/verify-kurumi/scripts/down.sh "$RUN"
 | `scripts/up.sh` | `sh up.sh [--github real] [--slack real] [--model <name>]`。最後の行が `RUN=<run-dir>` |
 | `scripts/doctor.sh` | `sh doctor.sh "$RUN"` |
 | `scripts/slack.ts` | `bun slack.ts "$RUN" <command>`。引数なしで使い方を出す |
+| `scripts/start-host.sh` | `sh start-host.sh "$RUN"`。その run の Host を裏に起こし、Slack に繋がるまで待つ。`up.sh` も使う |
 | `scripts/down.sh` | `sh down.sh "$RUN"` |
 
 ## この方法で確かめられないもの

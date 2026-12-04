@@ -12,22 +12,26 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   mention <channel> <text> [--user U1]    channel message that mentions the bot
   say <channel> <text> [--user U1]        channel message without a mention
                                           dm, mention and say take [--thread <root ts>] to reply in a thread,
-                                          [--app <app id>] to send to that app's Socket Mode connection (default: the last one),
+                                          [--app <app id or app token>] to send to that app's Socket Mode connection
+                                          (default: the last one; the default agent's app token is xapp-verify),
                                           and [--file <path>] to attach a file (file_share)
   uploads                                 files the host uploaded: id, name, bytes, sha256, channel, thread
   downloads                               file ids the host downloaded, and whether a bot token came with each
   posts [--since N]                       chat.postMessage bodies (with blocks when present), one JSON per line
   ephemerals                              chat.postEphemeral bodies
   statuses                                agents.sessions.setStatus bodies (the Working Indicator)
-  stop <channel> <anchor ts> [--user U1]  press stop on the Working Indicator (agent_session_stopped)
+  stop <channel> <anchor ts> [--user U1]  press stop on the Working Indicator (agent_session_stopped); takes --app
   buttons [--since N]                     buttons of posts: channel, ts, action_id, value, label
-  press <channel> <ts> <action_id> <value> [--user U1]  press a button (block_actions)
+  press <channel> <ts> <action_id> <value> [--user U1]  press a button (block_actions); takes --app
   views                                   views.open bodies (modals), one JSON per line
-  submit <option value> [--view N] [--user U1]  submit modal N (default: the last) with that option
+  submit <option value> [--view N] [--user U1]  submit modal N (default: the last) with that option; takes --app
   shortcut [--user U1]                    press the global shortcut "Agent を作る" (callback_id create_agent) on an app (see --app)
   create-agent <name> [--from kurumi] [--user U1]  submit its modal with that name; the answer to the modal is the ack line in evidence/slack.jsonl
   updates                                 chat.update bodies (rewritten posts, with blocks when present)
-  wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches`
+  wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches
+  hold <api method> [--nth 1] [--after]   hold the nth call of that method from now until release; --after lets the fake
+                                          Slack handle it first (the post exists but the host never hears back)
+  release                                 answer the held call with 503 and stop holding`
 
 const [runDir, command, ...rest] = process.argv.slice(2)
 if (!runDir || !command) {
@@ -46,6 +50,8 @@ const field = (o: unknown, key: string): unknown =>
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
 const lines = (items: readonly unknown[]) => items.map((i) => `${JSON.stringify(i)}\n`).join('')
 const ts = () => `${Date.now() / 1000}`
+const noConnection = (appToken: string | undefined) =>
+  new Response(`no open Socket Mode connection for app ${appToken ?? '(any)'}`, { status: 404 })
 
 if (command === 'serve') {
   const slack = fakeSlack()
@@ -102,6 +108,33 @@ if (command === 'serve') {
       updates: slack.updates.length,
     }
   }, 200)
+  // 配達の途中で Host を止める確かめのため、Host の API の呼び出しは、1 つを止めておける中継を通す。Socket Mode の接続は中継を通らない。
+  const hold = { method: '', remaining: 0, after: false, waiting: [] as (() => void)[] }
+  const relay = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      const method = url.pathname.replace('/api/', '')
+      const held = hold.method === method && --hold.remaining === 0
+      const body = request.method === 'GET' ? undefined : await request.arrayBuffer()
+      const forward = () =>
+        fetch(new URL(url.pathname + url.search, slack.origin), {
+          method: request.method,
+          headers: request.headers,
+          body,
+        })
+      if (!held) return forward()
+      if (hold.after) await forward()
+      record('hold', { method, after: hold.after })
+      await new Promise<void>((resolve) => hold.waiting.push(resolve))
+      record('dropped', { method })
+      return new Response('dropped', { status: 503 })
+    },
+  })
+  const appTokenOf = (app: string | null) =>
+    app ? (slack.apps.get(app)?.appTokens.at(-1) ?? app) : undefined
   let seq = 0
   const control = Bun.serve({
     hostname: '127.0.0.1',
@@ -174,6 +207,20 @@ if (command === 'serve') {
             slack.downloads.map((d) => ({ id: d.id, withBotToken: d.token.startsWith('xoxb-') })),
           ),
         )
+      if (url.pathname === '/hold') {
+        hold.method = url.searchParams.get('method') ?? ''
+        hold.remaining = Number(url.searchParams.get('nth') ?? '1')
+        hold.after = url.searchParams.get('after') === '1'
+        return new Response(
+          lines([{ method: hold.method, nth: hold.remaining, after: hold.after }]),
+        )
+      }
+      if (url.pathname === '/release') {
+        hold.method = ''
+        const released = hold.waiting.splice(0)
+        for (const resolve of released) resolve()
+        return new Response(lines([{ released: released.length }]))
+      }
       if (url.pathname === '/statuses') return new Response(lines(statuses()))
       if (url.pathname === '/buttons') return new Response(lines(buttons(since)))
       if (url.pathname === '/views') return new Response(lines(views()))
@@ -184,6 +231,7 @@ if (command === 'serve') {
         const body: unknown = await request.json()
         const arg = (key: string) => str(field(body, key)) ?? ''
         const user = arg('user') || 'U1'
+        const appToken = appTokenOf(url.searchParams.get('app'))
         if (url.pathname === '/press') {
           seq += 1
           const action = {
@@ -194,16 +242,16 @@ if (command === 'serve') {
             value: arg('value'),
             triggerId: `verify-trigger-${seq}`,
           }
+          if (!slack.sendAction(action, appToken)) return noConnection(appToken)
           record('press', action)
-          slack.sendAction(action)
           return new Response(lines([action]))
         }
         const index = Number(arg('view') || '-1')
         const view = Number.isInteger(index) ? slack.views.at(index) : undefined
         if (!view) return new Response('no such view', { status: 404 })
         const submit = { user, view: view.view, selected: arg('selected') }
+        if (!slack.sendSubmit(submit, appToken)) return noConnection(appToken)
         record('submit', submit)
-        slack.sendSubmit(submit)
         return new Response(
           lines([{ user, trigger_id: view.trigger_id, selected: submit.selected }]),
         )
@@ -214,15 +262,15 @@ if (command === 'serve') {
         seq += 1
         const envelope: unknown = await request.json()
         const sent = { ...Object(envelope), envelope_id: `verify-${seq}` }
+        const appToken = appTokenOf(url.searchParams.get('app'))
+        if (!slack.send(sent, appToken)) return noConnection(appToken)
         record('sent', sent)
-        const app = slack.apps.get(url.searchParams.get('app') ?? '')
-        slack.send(sent, app?.appTokens.at(-1))
         return new Response(lines([{ envelope_id: sent.envelope_id }]))
       }
       return new Response('not found', { status: 404 })
     },
   })
-  writeFileSync(join(runDir, 'slack.api'), slack.apiBase)
+  writeFileSync(join(runDir, 'slack.api'), `http://127.0.0.1:${relay.port}/api`)
   writeFileSync(join(runDir, 'slack.control'), `http://127.0.0.1:${control.port}`)
   console.log(`fake Slack ${slack.apiBase}, control http://127.0.0.1:${control.port}`)
 } else {
@@ -241,7 +289,8 @@ if (command === 'serve') {
     process.stdout.write(await r.text())
   }
   const app = flag('app', '') || undefined
-  const send = (envelope: unknown) => post(`/send${app ? `?app=${app}` : ''}`, envelope)
+  const toApp = app ? `?app=${encodeURIComponent(app)}` : ''
+  const send = (envelope: unknown) => post(`/send${toApp}`, envelope)
   const attach = async (path: string) => {
     const content = Bun.file(path)
     const id = `FV${Date.now()}`
@@ -281,7 +330,9 @@ if (command === 'serve') {
   else if (command === 'dm') await message('D1', rest.join(' '), user, 'im')
   else if (command === 'mention') {
     const [channel = 'C1', ...words] = rest
-    await message(channel, `<@${app ? `UB-${app}` : 'UBOT1'}> ${words.join(' ')}`, user, 'channel')
+    // 既定の Agent の app（トークンで指す）の bot は UBOT1、API で作った app の bot は UB-<app id>。
+    const bot = app && !app.startsWith('xapp-') ? `UB-${app}` : 'UBOT1'
+    await message(channel, `<@${bot}> ${words.join(' ')}`, user, 'channel')
   } else if (command === 'say') {
     const [channel = 'C1', ...words] = rest
     await message(channel, words.join(' '), user, 'channel')
@@ -300,14 +351,14 @@ if (command === 'serve') {
       console.error(usage)
       process.exit(2)
     }
-    await post('/press', { channel, ts: messageTs, action_id: actionId, value, user })
+    await post(`/press${toApp}`, { channel, ts: messageTs, action_id: actionId, value, user })
   } else if (command === 'submit') {
     const view = flag('view', '-1')
     if (rest[0] === undefined) {
       console.error(usage)
       process.exit(2)
     }
-    await post('/submit', { selected: rest[0], view, user })
+    await post(`/submit${toApp}`, { selected: rest[0], view, user })
   } else if (command === 'shortcut') {
     await send({
       type: 'interactive',
@@ -361,7 +412,21 @@ if (command === 'serve') {
         },
       },
     })
-  } else if (command === 'wait') {
+  } else if (command === 'hold') {
+    const nth = flag('nth', '1')
+    const after = rest.includes('--after')
+    const method = rest.find((word) => !word.startsWith('--'))
+    if (!method) {
+      console.error(usage)
+      process.exit(2)
+    }
+    process.stdout.write(
+      await get(
+        `/hold?${new URLSearchParams({ method, nth, after: after ? '1' : '0' }).toString()}`,
+      ),
+    )
+  } else if (command === 'release') process.stdout.write(await get('/release'))
+  else if (command === 'wait') {
     const timeout = Number(flag('timeout', '240')) * 1000
     const pattern = encodeURIComponent(rest[0] ?? '.')
     const started = Date.now()

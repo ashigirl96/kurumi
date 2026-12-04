@@ -160,7 +160,7 @@ export type FakeSlack = {
       triggerId?: string
     },
     appToken?: string,
-  ) => void
+  ) => boolean
   /** グローバルショートカットの押下（Socket Mode の `interactive` の封筒） */
   readonly sendShortcut: (
     shortcut: { user: string; callbackId: string; triggerId?: string },
@@ -183,8 +183,9 @@ export type FakeSlack = {
       selected: string
     },
     appToken?: string,
-  ) => void
-  readonly send: (message: Record<string, unknown>, appToken?: string) => void
+  ) => boolean
+  /** 送り先の接続が無ければ false */
+  readonly send: (message: Record<string, unknown>, appToken?: string) => boolean
   readonly sendRaw: (frame: string) => void
   readonly stop: () => void
 }
@@ -528,8 +529,10 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       message(_ws, data) {
         acks.push(Ack.parse(JSON.parse(String(data))))
       },
-      close() {
+      close(ws) {
         closed += 1
+        const index = sockets.indexOf(ws)
+        if (index !== -1) sockets.splice(index, 1)
       },
     },
   })
@@ -597,7 +600,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
               actions: [{ action_id: action.actionId, value: action.value }],
             },
           }),
-        ),
+        ) !== undefined,
     sendSubmit: (submit, appToken) =>
       sockets
         .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
@@ -624,7 +627,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
               },
             },
           }),
-        ),
+        ) !== undefined,
     sendShortcut: (shortcut, appToken) =>
       sockets
         .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
@@ -657,7 +660,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     send: (message, appToken) =>
       sockets
         .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
-        ?.send(JSON.stringify(message)),
+        ?.send(JSON.stringify(message)) !== undefined,
     sendRaw: (frame) => sockets.at(-1)?.send(frame),
     stop: () => {
       deaf?.stop(true)
