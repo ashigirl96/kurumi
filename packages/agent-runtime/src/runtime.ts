@@ -73,6 +73,7 @@ import {
   listUnassignedInbound,
   storeInbound,
 } from './store.ts'
+import { turnInputOf } from './turn-input.ts'
 import {
   type AgentConfig,
   type CredentialGatewayPort,
@@ -434,7 +435,8 @@ const makeRuntime = (config: RuntimeConfig) =>
               }
               if ((yield* getSession(session.id))?.status !== 'active') return
               // 枠が埋まっていれば待たずに戻り、行は枠が空いたときか次の見回りで拾われる。
-              const occurrence = waiting.some((row) => row.occurrenceId !== null)
+              const input = yield* turnInputOf(waiting)
+              const occurrence = input.kind === 'occurrence'
               if (occurrence) {
                 const slots = yield* occurrenceSlots
                 if (runningOccurrences >= slots) return
@@ -443,7 +445,7 @@ const makeRuntime = (config: RuntimeConfig) =>
               // 見回りが作った Session には置き場所が無く、生の受信の道に fs の待ちを挟むと押し込みが間に合わなくなるので、無いときだけ作る。
               if (!existsSync(sessionPaths(agent.dir, session).workspaceDir))
                 yield* makeSessionDirs(agent, session)
-              yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl).pipe(
+              yield* runTurn({ ...turnDeps, agent }, session, input, turnControl).pipe(
                 Effect.ensuring(occurrence ? releaseOccurrence : Effect.void),
               )
               for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
@@ -554,7 +556,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         const existingThread =
           message.threadRoot === undefined
             ? undefined
-            : yield* findThread(message, message.threadRoot)
+            : yield* findThread(message, { kind: 'thread', root: message.threadRoot })
         const place = placeOf({
           dm,
           style,
@@ -594,7 +596,12 @@ const makeRuntime = (config: RuntimeConfig) =>
         const conversation =
           root === undefined
             ? parent
-            : yield* ensureThread(parent, root, threadOrigin, earlier.map(asEarlier))
+            : yield* ensureThread(
+                parent,
+                { kind: 'thread', root },
+                threadOrigin,
+                earlier.map(asEarlier),
+              )
         if (decision === 'keep') {
           const kept = yield* storeInbound({
             ...toNewInbound(message, conversation.id),

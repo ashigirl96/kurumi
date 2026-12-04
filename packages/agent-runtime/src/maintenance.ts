@@ -3,18 +3,13 @@ import { join } from 'node:path'
 
 import { Deferred, type Duration, Effect, type Scope } from 'effect'
 
+import { postTarget } from './conversation-place.ts'
 import { consolidationPolicy } from './gate.ts'
 import { consolidationState, insertConsolidation, historySince } from './maintenance-store.ts'
 import { backupMemory, copyBackupTo, mergeMemory } from './memory.ts'
 import type { ConversationId } from './schema.ts'
 import { makeSessionDirs, newSessionRow, removeSessionDir } from './session-setup.ts'
-import {
-  type SessionRow,
-  findLastCompletedTurn,
-  getSession,
-  insertSession,
-  optionalThreadRoot,
-} from './store.ts'
+import { type SessionRow, findLastCompletedTurn, getSession, insertSession } from './store.ts'
 import { type AgentConfig, type TurnControl, type TurnDeps, runMaintenanceTurn } from './turn.ts'
 
 export type MaintenanceConfig = {
@@ -118,7 +113,7 @@ export const makeMaintenance = (deps: {
             workspaceDir,
             sources: sources.map(({ conversation, messages }) => ({
               conversation: conversation.name ?? conversation.room,
-              thread: optionalThreadRoot(conversation.threadRoot),
+              thread: postTarget(conversation.place),
               messages,
             })),
           }).pipe(

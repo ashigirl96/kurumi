@@ -563,7 +563,7 @@ describe('利用許可', () => {
           const channel = { channel: 'chat', agent: 'test-agent', room: 'C1' }
           yield* setAccess(channel, 'user')
           const parent = yield* ensureParent({ ...channel, kind: 'channel', name: 'general' })
-          const thread = yield* ensureThread(parent, '111.000', 'user')
+          const thread = yield* ensureThread(parent, { kind: 'thread', root: '111.000' }, 'user')
           yield* registerSchedule(
             {
               agent: 'test-agent',

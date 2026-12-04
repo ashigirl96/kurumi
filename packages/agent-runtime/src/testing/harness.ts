@@ -9,6 +9,7 @@ import { z } from 'zod'
 
 import type { ChannelPort } from '../channel.ts'
 import { addControlRequest } from '../control-store.ts'
+import { placeOf } from '../conversation-place.ts'
 import { type SessionKey, agentConfigDir, attachmentsRoot, sessionPaths } from '../paths.ts'
 import {
   type AgentConfig,
@@ -241,7 +242,7 @@ const handled = (id: number) =>
 const requestOn = (kind: 'stop' | 'reset', overrides: Partial<InboundInput>) =>
   Effect.gen(function* () {
     const key = inbound('', overrides)
-    const conversation = yield* findThread(key, key.threadRoot ?? '')
+    const conversation = yield* findThread(key, placeOf(key.threadRoot ?? ''))
     if (!conversation) {
       yield* Effect.die(new Error(`no conversation for ${key.room}`))
       return

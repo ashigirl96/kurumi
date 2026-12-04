@@ -13,7 +13,7 @@ import {
   schedules,
   sessions,
 } from './schema.ts'
-import { AgentRuntimeDb, type ConversationRow } from './store.ts'
+import { AgentRuntimeDb, type ConversationRow, toConversation } from './store.ts'
 
 type ScheduleStatus = 'active' | 'paused' | 'done' | 'removed' | 'expired'
 
@@ -88,7 +88,7 @@ export const cardsOfOutbound = (outboundId: number, now: number) =>
       .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
       .where(eq(scheduleCards.outboundId, outboundId))
       .orderBy(asc(scheduleCards.id))
-    return rows.map((row) => cardOf(row, now))
+    return rows.map((row) => cardOf({ ...row, destination: toConversation(row.destination) }, now))
   })
 
 export type Rewrite = {
@@ -166,7 +166,7 @@ export const lastPartCarries = (agent: string, room: string, ts: string, schedul
           eq(schedules.agent, agent),
         ),
       )
-    if (!row || !switchableIn(row.destination, row.carrier)) return false
+    if (!row || !switchableIn(toConversation(row.destination), row.carrier)) return false
     const [last] = yield* db
       .select({ id: max(outboundPosts.id) })
       .from(outboundPosts)

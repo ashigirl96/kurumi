@@ -27,6 +27,14 @@ import { type AnySQLiteColumn, alias } from 'drizzle-orm/sqlite-core'
 import { Context, Data, Effect, Layer } from 'effect'
 
 import type { AttachmentRef, OutboundAttachment } from './attachments.ts'
+import {
+  type ConversationPlace,
+  type ThreadPlace,
+  placeOf,
+  postTarget,
+  threadRootColumn,
+  unrootedColumnPattern,
+} from './conversation-place.ts'
 import * as schema from './schema.ts'
 import {
   type ConversationId,
@@ -89,7 +97,17 @@ export type NewInboundMessage = Pick<
   | 'attachments'
 >
 
-export type ConversationRow = typeof conversations.$inferSelect
+type ConversationRecord = typeof conversations.$inferSelect
+
+/** `thread_root` の列は `place` に直してここから出す。列の値は `toConversation` と `threadRootColumn` の外で読まない */
+export type ConversationRow = Omit<ConversationRecord, 'threadRoot'> & {
+  readonly place: ConversationPlace
+}
+
+export const toConversation = ({ threadRoot, ...rest }: ConversationRecord): ConversationRow => ({
+  ...rest,
+  place: placeOf(threadRoot),
+})
 
 /** 同じ部屋でも Agent が違えば別の会話で、受信は受け取った Agent にだけ渡る */
 export type ParentKey = {
@@ -109,28 +127,28 @@ export const allowedUnder = (parentAccess: AnySQLiteColumn) =>
     and(eq(parentAccess, 'user'), eq(inboundMessages.fromUser, true)),
   )
 
-const conversationOf = (key: ParentKey, threadRoot: string) =>
+const conversationOf = (key: ParentKey, place: ConversationPlace) =>
   and(
     eq(conversations.channel, key.channel),
     eq(conversations.agent, key.agent),
     eq(conversations.room, key.room),
-    eq(conversations.threadRoot, threadRoot),
+    eq(conversations.threadRoot, threadRootColumn(place)),
   )
 
-const parentOf = (key: ParentKey) => conversationOf(key, '')
+const parentOf = (key: ParentKey) => conversationOf(key, { kind: 'parent' })
 
 export const findParent = (key: ParentKey) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const [row] = yield* db.select().from(conversations).where(parentOf(key))
-    return row
+    return row && toConversation(row)
   })
 
-export const findThread = (key: ParentKey, threadRoot: string) =>
+export const findThread = (key: ParentKey, place: ConversationPlace) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    const [row] = yield* db.select().from(conversations).where(conversationOf(key, threadRoot))
-    return row
+    const [row] = yield* db.select().from(conversations).where(conversationOf(key, place))
+    return row && toConversation(row)
   })
 
 export const defaultStyle = 'threads'
@@ -158,7 +176,7 @@ export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | '
         set: { name: input.name },
       })
       .returning()
-    return row!
+    return toConversation(row!)
   })
 
 export type ThreadOrigin = (typeof threadOrigins)[number]
@@ -182,18 +200,6 @@ export const conversationFacts = (conversation: ConversationRow) =>
     return { humans: counted!.humans, access: owner?.access ?? null }
   })
 
-// 回の受信の id（`occurrence:<id>`）と同じ文字列にすると、根と受信を突き合わせる問い合わせに当たる。
-const unrootedPrefix = 'unrooted:'
-
-/** new-post の回のスレッドは、最初の投稿が届くまでこの仮の根を持つ。Slack の ts は `unrooted:` を含まない */
-export const unrootedThreadRoot = (occurrenceId: number) => `${unrootedPrefix}${occurrenceId}`
-
-export const isUnrooted = (threadRoot: string) => threadRoot.startsWith(unrootedPrefix)
-
-/** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す。根がまだ無いスレッドも同じ */
-export const optionalThreadRoot = (threadRoot: string) =>
-  threadRoot === '' || isUnrooted(threadRoot) ? undefined : threadRoot
-
 export type Transaction = Parameters<
   Parameters<Effect.Success<typeof AgentRuntimeDb>['transaction']>[0]
 >[0]
@@ -202,7 +208,7 @@ export type Transaction = Parameters<
 export const upsertThread = (
   tx: Transaction,
   parent: ConversationRow,
-  threadRoot: string,
+  place: ThreadPlace,
   createdBy: ThreadOrigin,
 ) =>
   tx
@@ -211,7 +217,7 @@ export const upsertThread = (
       channel: parent.channel,
       agent: parent.agent,
       room: parent.room,
-      threadRoot,
+      threadRoot: threadRootColumn(place),
       parentId: parent.id,
       kind: parent.kind,
       name: parent.name,
@@ -228,11 +234,11 @@ export const upsertThread = (
       set: { name: parent.name },
     })
     .returning()
-    .pipe(Effect.map(([row]) => row!))
+    .pipe(Effect.map(([row]) => toConversation(row!)))
 
 export const ensureThread = (
   parent: ConversationRow,
-  threadRoot: string,
+  place: ThreadPlace,
   createdBy: ThreadOrigin,
   /** 加わる前の発言。スレッドの行と同じトランザクションで、起こさない発言として残す */
   earlier: readonly Omit<NewInboundMessage, 'conversationId' | 'wakes'>[] = [],
@@ -241,7 +247,7 @@ export const ensureThread = (
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        const row = yield* upsertThread(tx, parent, threadRoot, createdBy)
+        const row = yield* upsertThread(tx, parent, place, createdBy)
         if (earlier.length > 0)
           yield* tx
             .insert(inboundMessages)
@@ -660,8 +666,8 @@ export type SessionRow = typeof sessions.$inferSelect & { readonly conversation:
 export type DbError = Effect.Error<ReturnType<typeof closeTurn>>
 export type StoreError = DbError | InboundNotAssignable
 
-const joined = (row: { session: typeof sessions.$inferSelect; conversation: ConversationRow }) =>
-  ({ ...row.session, conversation: row.conversation }) satisfies SessionRow
+const joined = (row: { session: typeof sessions.$inferSelect; conversation: ConversationRecord }) =>
+  ({ ...row.session, conversation: toConversation(row.conversation) }) satisfies SessionRow
 
 const withConversation = { session: sessions, conversation: conversations } as const
 
@@ -819,10 +825,11 @@ export const findBranchSpec = (
       .from(conversations)
       .where(eq(conversations.id, thread.parentId))
     if (!parent) return undefined
+    const rootId = postTarget(thread.place)
     // 根が Reset より前の発言でも、今の世代を読むので、Reset より前の発言は引き継がない。
     const from = { parentId: parent.id, parentResets: parent.resets }
     if (parent.style === 'threads') {
-      if (opening?.platformMessageId !== thread.threadRoot) return undefined
+      if (rootId === undefined || opening?.platformMessageId !== rootId) return undefined
       // 根のメンションはスレッドの受信で親の会話に無いので、根と同じ時刻の本流の発言も分岐の前として読む。
       return { ...from, until: opening.receivedAt.getTime() } satisfies BranchSpec
     }
@@ -833,20 +840,18 @@ export const findBranchSpec = (
   })
 
 /** スレッドの根のメッセージが親の会話にあれば、その発言。threads 型の根のメンションはスレッドの受信なので、親の会話に無い */
-export const findThreadRoot = (thread: {
-  readonly parentId: ConversationId | null
-  readonly threadRoot: string
-}) =>
+export const findThreadRoot = (thread: Pick<ConversationRow, 'parentId' | 'place'>) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    if (thread.parentId === null) return undefined
+    const root = postTarget(thread.place)
+    if (thread.parentId === null || root === undefined) return undefined
     const [received] = yield* db
       .select()
       .from(inboundMessages)
       .where(
         and(
           eq(inboundMessages.conversationId, thread.parentId),
-          eq(inboundMessages.platformMessageId, thread.threadRoot),
+          eq(inboundMessages.platformMessageId, root),
         ),
       )
     if (received) return receivedEntry(received)
@@ -861,7 +866,7 @@ export const findThreadRoot = (thread: {
       .where(
         and(
           eq(outboundPosts.conversationId, thread.parentId),
-          eq(outboundPosts.platformMessageId, thread.threadRoot),
+          eq(outboundPosts.platformMessageId, root),
         ),
       )
     return sent && sentEntry(sent)
@@ -1181,8 +1186,8 @@ export const closeTurn = (closing: TurnClosing) =>
           if (parentSession && parent && parent.parentId === null) {
             const thread = yield* upsertThread(
               tx,
-              parent,
-              closing.branch.rootPlatformMessageId,
+              toConversation(parent),
+              { kind: 'thread', root: closing.branch.rootPlatformMessageId },
               'agent',
             )
             // 利用者が先にスレッドで返信して Session ができていれば、その Session を続ける。
@@ -1259,7 +1264,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
       .where(and(eq(outboundMessages.id, next.id), eq(outboundMessages.state, 'pending')))
       .returning({ id: outboundMessages.id })
     return claimed.length === 1
-      ? { ...next, threadRoot: optionalThreadRoot(next.threadRoot) }
+      ? { ...next, threadRoot: postTarget(placeOf(next.threadRoot)) }
       : undefined
   })
 
@@ -1317,7 +1322,7 @@ const recordPosts = (
       .where(
         and(
           eq(conversations.id, message.conversationId),
-          like(conversations.threadRoot, `${unrootedPrefix}%`),
+          like(conversations.threadRoot, unrootedColumnPattern),
           // 記録より先にそのスレッドへの返信が届くと、返信がその根の会話を作っている。根は付けず、返信はその会話で答える。
           notExists(
             tx
