@@ -217,7 +217,9 @@ export const scheduleHandlers = {
           r.state + (r.endReason === null ? '' : `(${r.endReason})`),
           describeRule(r.rule),
           r.registrant + (r.registrantIsUser ? ' (user)' : ''),
-          r.nextAt === null ? '-' : readableTime(r.nextAt.getTime(), zoneOf(r.rule)),
+          r.state !== 'active' || r.nextAt === null
+            ? '-'
+            : readableTime(r.nextAt.getTime(), zoneOf(r.rule)),
           r.delivery,
           r.expiresAt === null
             ? '-'

@@ -157,6 +157,7 @@ describe('kurumi schedule', () => {
         .get()!
     expect((await h.run(['schedule', 'pause', '1'])).out).toBe('paused schedule 1')
     expect(state().state).toBe('paused')
+    expect((await h.run(['schedule', 'list'])).out.split('\t')[6]).toBe('-')
     expect((await h.run(['schedule', 'pause', '1'])).out).toBe('schedule 1 is not active')
     expect((await h.run(['schedule', 'resume', '1'])).out).toBe('resumed schedule 1')
     expect(state().state).toBe('active')
