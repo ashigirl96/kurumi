@@ -9,7 +9,14 @@ import {
   type ScheduleConfig,
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
-import { scheduleOfPost, setSchedule } from '@kurumi/agent-runtime/schedule-store'
+import {
+  type ScheduleLimits,
+  listUnannouncedNotices,
+  markNoticeAnnounced,
+  scheduleOfPost,
+  setSchedule,
+  stopFromNotice,
+} from '@kurumi/agent-runtime/schedule-store'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
 import { makeSlackAccessRequests } from '@kurumi/slack-channel/access-request'
@@ -21,6 +28,7 @@ import {
   slackChannelName,
 } from '@kurumi/slack-channel/deliver'
 import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
+import { makeSlackScheduleNotices, stopAction } from '@kurumi/slack-channel/schedule-notice'
 import { makeSlackSchedulePress } from '@kurumi/slack-channel/schedule-press'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Effect } from 'effect'
@@ -42,6 +50,8 @@ export type ServeOptions = {
   readonly interact?: (interaction: Interaction | Submission) => Effect.Effect<InteractReply>
   /** 予定の見回りの時計。試験だけが渡す */
   readonly occurrenceSlots: Effect.Effect<number>
+  /** 利用者以外の予定の上限と期限。Agent の設定を使うたびに読む */
+  readonly scheduleLimits: (agent: string) => Effect.Effect<ScheduleLimits>
   readonly schedule?: ScheduleConfig
   readonly slackApiBase: string
   readonly log: (entry: object) => void
@@ -94,6 +104,18 @@ export const serve = (options: ServeOptions) =>
     const indicators = new Map(
       apps.map((app) => [app.agent, makeSlackIndicator({ botToken: app.slack.botToken, apiBase })]),
     )
+    const botTokens = new Map(apps.map((app) => [app.agent, app.slack.botToken]))
+    const scheduleNotices = makeSlackScheduleNotices({
+      apiBase,
+      userId: options.slackUser,
+      botToken: (agent) => botTokens.get(agent),
+      store: {
+        unannounced: (agent) => inDb(listUnannouncedNotices(agent)),
+        announced: (id, room, ts) => inDb(markNoticeAnnounced(id, room, ts)),
+        stop: (agent, id, dm) => inDb(stopFromNotice(agent, id, dm, Date.now())),
+      },
+      log: (entry) => options.log(entry),
+    })
     const runtimeLayer = Runtime.layer({
       agents: Object.fromEntries(
         settings.agents.map((agent) => [
@@ -123,12 +145,14 @@ export const serve = (options: ServeOptions) =>
       },
       credentialGateway: options.credentialGateway,
       occurrenceSlots: options.occurrenceSlots,
+      scheduleLimits: options.scheduleLimits,
+      onScheduleNotice: (agent) =>
+        Effect.forkDetach(scheduleNotices.announce(agent)).pipe(Effect.asVoid),
       maintenance: { nightHour: memoryNightHour },
       ...(options.schedule && { schedule: options.schedule }),
     })
     yield* Effect.gen(function* () {
       const runtime = yield* Runtime
-      const botTokens = new Map(apps.map((app) => [app.agent, app.slack.botToken]))
       const accessRequests = makeSlackAccessRequests({
         apiBase,
         userId: options.slackUser,
@@ -178,6 +202,8 @@ export const serve = (options: ServeOptions) =>
               return accessRequests
                 .press(interaction, app.agent, redeliver)
                 .pipe(Effect.as(undefined))
+            if (interaction.actionId === stopAction)
+              return scheduleNotices.press(interaction, app.agent).pipe(Effect.as(undefined))
             if (interaction.actionId.startsWith('schedule:'))
               return schedulePress.press(interaction, app.agent).pipe(Effect.as(undefined))
             return options.interact?.(interaction) ?? Effect.succeed(undefined)
@@ -185,6 +211,7 @@ export const serve = (options: ServeOptions) =>
           log: (entry) => options.log({ ...entry, agent: app.agent }),
         })
         yield* Effect.forkScoped(accessRequests.announce(app.agent))
+        yield* Effect.forkScoped(scheduleNotices.announce(app.agent))
       }
       yield* Effect.never
     }).pipe(Effect.provide(runtimeLayer))

@@ -7,6 +7,7 @@ import {
 } from '@kurumi/agent-runtime/schedule-rule'
 import {
   ScheduleRefused,
+  extendSchedule,
   listOccurrences,
   listSchedules,
   pauseSchedule,
@@ -15,7 +16,8 @@ import {
   resumeSchedule,
   setSchedule,
 } from '@kurumi/agent-runtime/schedule-store'
-import { getSlackUser } from '@kurumi/settings/store'
+import { getAgentScheduleLimits, getSlackUser } from '@kurumi/settings/store'
+import { Effect } from 'effect'
 
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
@@ -90,6 +92,13 @@ export const scheduleCommands = {
     words: ['schedule', 'remove'],
     args: [{ name: 'id', value: text }],
     options: [],
+    access: 'write',
+  },
+  'schedule extend': {
+    words: ['schedule', 'extend'],
+    args: [{ name: 'id', value: text }],
+    // 既定は、予定の Agent の設定の日数
+    options: [{ name: 'days', value: text }],
     access: 'write',
   },
   'schedule runs': {
@@ -206,6 +215,9 @@ export const scheduleHandlers = {
           r.registrant + (r.registrantIsUser ? ' (user)' : ''),
           r.nextAt === null ? '-' : readableTime(r.nextAt.getTime(), zoneOf(r.rule)),
           r.delivery,
+          r.expiresAt === null
+            ? '-'
+            : `expires ${readableTime(r.expiresAt.getTime(), zoneOf(r.rule))}`,
           r.request,
         ].join('\t'),
       )
@@ -249,6 +261,32 @@ export const scheduleHandlers = {
   'schedule remove': async ({ args: [id = ''], ctx: { deps, home } }) => {
     const changed = await changeOf(home.path, (user) => removeSchedule(idOf(id), user, Date.now()))
     deps.out(changed ? `removed schedule ${id}` : `schedule ${id} is already removed`)
+  },
+  'schedule extend': async ({ args: [id = ''], options, ctx: { deps, home } }) => {
+    if (options.days !== undefined && !/^[1-9][0-9]*$/.test(options.days))
+      throw new UserError('--days is a number of days')
+    const scheduleId = idOf(id)
+    const user = await userOf(home.path)
+    const extended = await withDb(
+      home.path,
+      Effect.gen(function* () {
+        const [schedule] = yield* listSchedules().pipe(
+          Effect.map((rows) => rows.filter((r) => r.id === scheduleId)),
+        )
+        if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
+        const limits = yield* getAgentScheduleLimits(schedule.agent)
+        return yield* extendSchedule(
+          scheduleId,
+          user,
+          {
+            days: options.days === undefined ? limits.days : Number(options.days),
+            limit: limits.active,
+          },
+          Date.now(),
+        )
+      }),
+    ).catch(refusal)
+    deps.out(extended ? `extended schedule ${id}` : `schedule ${id} is unchanged`)
   },
   'schedule runs': async ({ args: [id = ''], ctx: { deps, home } }) => {
     const rows = await withDb(home.path, listOccurrences(idOf(id), runsShown))

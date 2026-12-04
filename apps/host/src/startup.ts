@@ -2,11 +2,17 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
+import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule-store'
 import { findConnection, listConnections } from '@kurumi/connections/store'
 import { listAssignments } from '@kurumi/settings/assignment'
-import { defaultOccurrenceSlots } from '@kurumi/settings/schema'
+import {
+  defaultOccurrenceSlots,
+  defaultScheduleDays,
+  defaultScheduleLimit,
+} from '@kurumi/settings/schema'
 import {
   SettingsDb,
+  getAgentScheduleLimits,
   getOccurrenceSlots,
   getSlackUser,
   listAgents,
@@ -55,6 +61,15 @@ export const occurrenceSlotsOf = (db: SettingsDb['Service']): Effect.Effect<numb
     Effect.provideService(SettingsDb, db),
     Effect.orElseSucceed(() => defaultOccurrenceSlots),
   )
+
+/** 上限と期限は使うたびに読む。読めないときは、登録を止めないよう既定に戻す */
+export const scheduleLimitsOf =
+  (db: SettingsDb['Service']) =>
+  (agent: string): Effect.Effect<ScheduleLimits> =>
+    getAgentScheduleLimits(agent).pipe(
+      Effect.provideService(SettingsDb, db),
+      Effect.orElseSucceed(() => ({ active: defaultScheduleLimit, days: defaultScheduleDays })),
+    )
 
 type SettingsRows = Effect.Success<ReturnType<typeof readRows>>
 

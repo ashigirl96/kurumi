@@ -35,6 +35,7 @@ import {
   checkAgentConnections,
   lockSlackApps,
   occurrenceSlotsOf,
+  scheduleLimitsOf,
   slackUserOf,
   startupHead,
 } from './startup.ts'
@@ -225,6 +226,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         settings,
         slackUser,
         occurrenceSlots: occurrenceSlotsOf(settingsDb),
+        scheduleLimits: scheduleLimitsOf(settingsDb),
         sandbox,
         credentialGateway: gateway,
         interact: slackApprovals.interact,

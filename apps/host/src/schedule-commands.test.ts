@@ -340,4 +340,62 @@ describe('kurumi schedule', () => {
     expect(added.code).toBe(1)
     expect(added.err).toContain('--slack-user')
   })
+
+  test('agent set takes the limit and the days for schedules of others, which show prints, and refuses anything but a whole number', async () => {
+    await h.run(['migrate'])
+    expect((await h.run(['show'])).out).toContain('schedules by others: 3 each, 30 days')
+    expect(
+      (await h.run(['agent', 'set', '--schedule-limit', '5', '--schedule-days', '10'])).code,
+    ).toBe(0)
+    expect((await h.run(['show'])).out).toContain('schedules by others: 5 each, 10 days')
+    for (const bad of ['0', 'x', '1.5']) {
+      const refused = await h.run(['agent', 'set', '--schedule-limit', bad])
+      expect(refused.code).toBe(1)
+      expect(refused.err).toContain('--schedule-limit')
+    }
+  })
+
+  test('extend moves the expiry of a schedule of someone else, revives an expired one within the limit, and refuses a schedule without an expiry', async () => {
+    const db = await setup()
+    const add = () =>
+      h.run(['schedule', 'add', ...thread, '--request', '依頼', '--cron', '0 9 * * *'])
+    await add()
+    expect((await h.run(['schedule', 'extend', '1'])).err).toContain('期限は無い')
+    await add()
+    await add()
+    const day = 86_400_000
+    db.run(
+      "update schedules set registrant = 'U2', registrant_is_user = 0, expires_at = ? where id in (2, 3)",
+      [Date.now() + day],
+    )
+    const extended = await h.run(['schedule', 'extend', '2', '--days', '2'])
+    expect(extended.out).toBe('extended schedule 2')
+    const expiry = db
+      .query<{ e: number }, []>('select expires_at as e from schedules where id = 2')
+      .get()!.e
+    expect(expiry).toBeGreaterThan(Date.now() + 2.9 * day)
+    expect(expiry).toBeLessThan(Date.now() + 3.1 * day)
+
+    db.run(
+      "update schedules set state = 'ended', end_reason = 'expired', next_at = null, expires_at = ? where id = 2",
+      [Date.now() - day],
+    )
+    await h.run(['agent', 'set', '--schedule-limit', '1'])
+    const refused = await h.run(['schedule', 'extend', '2'])
+    expect(refused.code).toBe(1)
+    expect(refused.err).toContain('1 件')
+    expect(db.query('select state from schedules where id = 2').get()).toEqual({ state: 'ended' })
+    await h.run(['agent', 'set', '--schedule-limit', '2'])
+    expect((await h.run(['schedule', 'extend', '2'])).out).toBe('extended schedule 2')
+    expect(
+      db
+        .query(
+          'select state, end_reason as r, next_at is not null as scheduled from schedules where id = 2',
+        )
+        .get(),
+    ).toEqual({ state: 'active', r: null, scheduled: 1 })
+    expect((await h.run(['schedule', 'extend', '9'])).code).toBe(1)
+    expect((await h.run(['schedule', 'extend', '2', '--days', '0'])).code).toBe(1)
+    db.close()
+  })
 })
