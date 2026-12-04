@@ -7,6 +7,7 @@ import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 
 import { harness, tokens } from './cli-harness.ts'
 import { fakeOAuth } from './fixtures/fake-oauth.ts'
+import { stopHosts } from './host-test-kit.ts'
 import { lockSupported } from './lock.ts'
 
 let h: ReturnType<typeof harness>
@@ -17,9 +18,9 @@ beforeEach(() => {
   provider = fakeOAuth()
   sent = 0
 })
-afterEach(() => {
+afterEach(async () => {
   provider.stop()
-  for (const c of children.splice(0)) c.kill()
+  await stopHosts(children.splice(0))
   h.cleanup()
 })
 
@@ -98,7 +99,7 @@ const serveHost = (extra: object) => {
       'reply',
       JSON.stringify(extra),
     ],
-    { stdout: 'pipe', stderr: 'pipe' },
+    { stdout: 'pipe', stderr: 'pipe', detached: true },
   )
   children.push(child)
   return child

@@ -6,6 +6,7 @@ import type { Script } from '@kurumi/agent-runtime/testing/fake-connector'
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 
 import { harness, tokens } from './cli-harness.ts'
+import { stopHosts } from './host-test-kit.ts'
 import { lockSupported } from './lock.ts'
 
 // 全部の試験を並べて流すと、Host の起動と Slack の往復が 5 秒を超えることがある。
@@ -18,8 +19,8 @@ beforeEach(() => {
   h = harness()
   sent = 0
 })
-afterEach(() => {
-  for (const c of children.splice(0)) c.kill()
+afterEach(async () => {
+  await stopHosts(children.splice(0))
   h.cleanup()
 })
 
@@ -83,7 +84,7 @@ const serveHost = (extra: object) => {
       'reply',
       JSON.stringify(extra),
     ],
-    { stdout: 'pipe', stderr: 'pipe' },
+    { stdout: 'pipe', stderr: 'pipe', detached: true },
   )
   children.push(child)
   return child

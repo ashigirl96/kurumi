@@ -7,6 +7,7 @@ import { type FakeTool, fakeUpstream, mcpResponder } from '@kurumi/credential-ga
 
 import { harness, tokens } from './cli-harness.ts'
 import { fakeOAuth } from './fixtures/fake-oauth.ts'
+import { stopHosts } from './host-test-kit.ts'
 import { lockSupported } from './lock.ts'
 
 let h: ReturnType<typeof harness>
@@ -17,8 +18,8 @@ beforeEach(() => {
   h = harness()
   sent = 0
 })
-afterEach(() => {
-  for (const c of children.splice(0)) c.kill()
+afterEach(async () => {
+  await stopHosts(children.splice(0))
   for (const c of cleanups.splice(0)) c()
   h.cleanup()
 })
@@ -121,7 +122,7 @@ const serveHost = (extra: object) => {
       'reply',
       JSON.stringify(extra),
     ],
-    { stdout: 'pipe', stderr: 'pipe' },
+    { stdout: 'pipe', stderr: 'pipe', detached: true },
   )
   children.push(child)
   return child
