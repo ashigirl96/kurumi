@@ -171,9 +171,12 @@ test('deleteAgentRows removes every row of one agent, leaves the other agent who
       const before = yield* count
       yield* deleteAgentRows('work')
       yield* deleteAgentRows('work')
-      return { before, after: yield* count }
+      const after = yield* count
+      const left = yield* db.select().from(controlRequests)
+      return { before, after, left: left.map((r) => [r.agent, r.kind, r.handledAt] as const) }
     }),
   )
   expect(counts.before).toEqual([4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4])
-  expect(counts.after).toEqual([2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2])
+  expect(counts.after).toEqual([2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3])
+  expect(counts.left.filter(([agent]) => agent === 'work')).toEqual([['work', 'stop', null]])
 })

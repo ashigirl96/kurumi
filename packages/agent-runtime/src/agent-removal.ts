@@ -1,4 +1,4 @@
-import { eq, inArray, or } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import {
@@ -21,7 +21,7 @@ import { AgentRuntimeDb } from './store.ts'
 
 /**
  * Agent の会話・Session・ターン・送受信・予定・記録の行を、外部キーの子から先に消す。
- * 1 つのトランザクションなので、途中で落ちれば何も消えず、流し直すと同じ結果になる。無い Agent には何もしない。
+ * Host がまだ処理していない Agent 全体の停止の要求だけは残す。1 つのトランザクションなので、途中で落ちれば何も消えず、流し直すと同じ結果になる。無い Agent には何もしない。
  */
 export const deleteAgentRows = (agent: string) =>
   Effect.gen(function* () {
@@ -65,11 +65,12 @@ export const deleteAgentRows = (agent: string) =>
         yield* tx.delete(occurrences).where(inArray(occurrences.scheduleId, scheduleIds))
         yield* tx.delete(scheduleNotices).where(inArray(scheduleNotices.scheduleId, scheduleIds))
         yield* tx.delete(schedules).where(eq(schedules.agent, agent))
+        // 外部キーで会話の行は消すが、Host がまだ見ていない Agent 全体の停止は残し、動いているターンを止めさせる。
         yield* tx
           .delete(controlRequests)
           .where(
             or(
-              eq(controlRequests.agent, agent),
+              and(eq(controlRequests.agent, agent), isNotNull(controlRequests.handledAt)),
               inArray(controlRequests.conversationId, conversationIds),
             ),
           )
