@@ -1,3 +1,4 @@
+import { agentCommands } from './agent-commands.ts'
 import { assignmentCommands } from './assignment-commands.ts'
 import type { CommandSpec, Option } from './command-spec.ts'
 import { connectionCommands } from './connection-commands.ts'
@@ -6,6 +7,7 @@ import { egressCommands } from './egress-commands.ts'
 import { oauthCommands } from './oauth-commands.ts'
 import { ruleCommands } from './rule-commands.ts'
 import { scheduleCommands } from './schedule-commands.ts'
+import { slackCommands } from './slack-commands.ts'
 
 export type { CommandSpec } from './command-spec.ts'
 
@@ -28,6 +30,8 @@ export const commands = {
   ...ruleCommands,
   ...egressCommands,
   ...scheduleCommands,
+  ...slackCommands,
+  ...agentCommands,
   show: { words: ['show'], args: [], options: [], access: 'read' },
   set: {
     words: ['set'],
@@ -115,15 +119,6 @@ export const commands = {
     access: 'read',
   },
   migrate: { words: ['migrate'], args: [], options: [], access: 'write' },
-  'slack create-app': {
-    words: ['slack', 'create-app'],
-    args: [],
-    options: [
-      { name: 'agent', value: text },
-      { name: 'name', value: text },
-    ],
-    access: 'none',
-  },
   'launch-agent install': {
     words: ['launch-agent', 'install'],
     args: [],

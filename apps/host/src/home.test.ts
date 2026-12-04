@@ -92,7 +92,7 @@ describe('choosing and claiming a Kurumi Home', () => {
   })
 
   test('a command that opens no home does not create one', async () => {
-    expect((await h.run(['slack', 'create-app'])).code).toBe(0)
+    expect((await h.run(['completion', 'zsh'])).code).toBe(0)
     expect(existsSync(join(h.home, 'home.json'))).toBe(false)
   })
 

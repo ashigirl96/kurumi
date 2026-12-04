@@ -48,6 +48,13 @@ export const updateAgent = (name: string, settings: AgentSettings) =>
       yield* db.update(agents).set(settings).where(eq(agents.name, name))
   })
 
+/** Agent の行を消す。その Channel・Assignment・CLI の Route・Rule・Egress のホストは、外部キーで一緒に消える */
+export const removeAgent = (name: string) =>
+  Effect.gen(function* () {
+    const db = yield* SettingsDb
+    yield* db.delete(agents).where(eq(agents.name, name))
+  })
+
 export const getAgentScheduleLimits = (name: string) =>
   Effect.gen(function* () {
     const db = yield* SettingsDb

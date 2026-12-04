@@ -18,8 +18,8 @@ describe('complete', () => {
       expect.arrayContaining(['connection', 'show', 'agent', 'slack', 'completion', 'migrate']),
     )
     expect(at('sh')).toEqual(['show'])
-    expect(at('agent ')).toEqual(['set', 'stop'])
-    expect(at('slack c')).toEqual(['create-app'])
+    expect(at('agent ')).toEqual(['create', 'remove', 'set', 'stop'])
+    expect(at('slack c')).toEqual(['config', 'create-app'])
   })
 
   test('hidden rows are never offered', () => {

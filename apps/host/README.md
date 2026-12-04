@@ -176,7 +176,26 @@ Slack の app は Agent ごとに作る。1 つの app は 1 つの Agent にだ
 kurumi slack create-app --agent kurumi --name "Kurumi"
 ```
 
-Slack の作成の画面が、その Agent の設定を埋めた状態でブラウザに開く。開く URL は標準出力にも出る。`--agent` を省くと既定の Agent の `kurumi`、`--name`（app の表示名）を省くと Agent の名前になる。設定の中身は `src/slack-app.ts` の `slackManifest` にある。
+Slack の設定トークン（App Configuration Token）が Kurumi Home に無いと、Slack の作成の画面が、その Agent の設定を埋めた状態でブラウザに開く。開く URL は標準出力にも出る。`--agent` を省くと既定の Agent の `kurumi`、`--name`（app の表示名）を省くと Agent の名前になる。設定の中身は `src/slack-app.ts` の `slackManifest` にある。以下の 1〜4 は、この画面から作ったときの手順である。
+
+### 設定トークンで作る
+
+設定トークンを Kurumi Home に置くと、`kurumi slack create-app` と `kurumi agent create` が、ブラウザを使わずに app を作って Agent に結ぶ。
+
+```sh
+printf '%s\n%s\n' "$ACCESS_TOKEN" "$REFRESH_TOKEN" | kurumi slack config set   # refresh token は省いてよい
+kurumi slack config show     # workspace の id、期限（作り直しで知った値だけ）、refresh token の有無。値は出さない
+kurumi slack config remove
+kurumi slack create-app --agent work [--name <表示名>] [--icon <png>]
+```
+
+- 設定トークンは、Connection ではなく `connections.db` の表 `slack_config` に、Connection と同じ鍵で封をして置く。Assignment にも Credential Gateway の Route にも載らず、Agent のコンテナには渡らない。読むのは CLI と Host だけである。
+- 値は標準入力で渡す。1 行目がアクセストークン（`xoxe.xoxp-`）、2 行目が任意の refresh token（`xoxe-`）である。Slack に `auth.test` で確かめ、workspace の id を記録する。
+- refresh token を渡すと、この Kurumi Home が持ち主になる。アクセストークンが切れる（12 時間）と、`tooling.tokens.rotate` で作り直して新しい 2 つの値を書き戻す。作り直しは、保管の貸し出しを取った 1 つのプロセスだけが行うので、CLI と Host が同時に作り直しても、片方の値を壊さない。同じ refresh token を、ほかの場所（1Password など）で作り直さない。作り直すと、この Kurumi Home の値が使えなくなる。
+- refresh token を渡さないと、作り直さない。切れたら `slack config set` で新しい値を入れるよう案内して止まる。
+- `slack create-app` の手順は、1. `apps.manifest.create`（app の id・workspace の id・結ぶ Connection の名前と id を、作った直後に `slack_apps` へ記録）、2. `apps.developerInstall` で bot と app-level のトークンを受ける、3. その 2 つで Slack の Connection `slack-<agent>` を作る（`slack-app` の候補と同じ確かめ）、4. Agent に結ぶ（`agent set --slack-app` と同じ書き込み）、5. `--icon` があれば `apps.icon.set`（失敗は警告にとどめる）。どの手順の後で失敗しても、同じコマンドを流し直すと、記録の app の id から続き、app は 2 つできない。Agent にすでに Slack の app があるときは断る。記録のある app には、app がある workspace の設定トークンだけを使い、別の workspace のトークンでは、作ることも消すことも断って、要る workspace を出す。
+- `apps.developerInstall` と `apps.icon.set` は Slack の文書に無い API で、予告なく変わりうる。`apps.developerInstall` が `unknown_method`・`not_allowed` などで断られたら、その名前と、手で続ける手順（app は作って記録してある）を出して止まる。ブラウザで作るには、`kurumi slack config remove` で設定トークンを外すと、`slack create-app` が URL を出す。
+- Host を起こし直すと、作った app が効く。
 
 - Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
@@ -212,7 +231,19 @@ kurumi set --slack-user <Slack の利用者の id>
 kurumi show
 ```
 
-別の Agent を足すときは、`--agent <name>` を付けて同じように設定する。Agent の名前は、小文字・数字・単一のハイフンで書く（例 `work`）。名前は Slack のコマンドの名前（`/<name>`）にもなる。
+別の Agent を足すときは、設定トークンを置いていれば `kurumi agent create` が、Agent と Slack の app をまとめて作る。
+
+```sh
+kurumi agent create work [--from kurumi] [--icon <png>] [--no-slack-app]
+kurumi agent remove work --yes
+```
+
+- `agent create` は、`--from`（既定は `kurumi`）の Agent から、モデル・git の名前とメール・モデルの Assignment を写す。ほかの Assignment、Rule、Egress の許可は写さない。Agent の行と写した値は 1 つのトランザクションで書くので、モデルの Assignment の無い作りかけの Agent は残らない。設定トークンがあり、`--no-slack-app` が無ければ、続けて `slack create-app` の手順を流す。設定トークンが無ければ、Slack の app を作らずに案内を出す。
+- 失敗したら、同じコマンドを流し直す。Agent の行があって Slack の app が結ばれていなければ、Slack の部分だけを続ける。
+- `agent remove --yes` は、走っているターンを止める要求を書き、Kurumi が作った app（`slack_apps` に記録のある app）を `apps.manifest.delete` で消し、記録が持つ id の Connection だけを消し（同じ名前で利用者が作った Connection は消さない）、記録を消し、最後に DB の Agent の行とそれに属する行（会話・Session・ターン・送受信・予定・制御の要求・記録）を消す。`apps.manifest.delete` が `no_permission` を返したときは、Connection の bot のトークンが `auth.test` に通れば、app は生きているとして何も消さずに止まる。利用者が `--slack-app` で自分で結んだ app と Connection は消さない。作業場所と記憶のファイルは消さず、置き場所を出す。既定の Agent の `kurumi` は消せない。記録のある app を消すには設定トークンが要る。途中で失敗したら、流し直すと残りを進める。
+- 作った Agent と消した Agent を動いている Host に反映するには、Host を起こし直す。
+
+Agent の名前は、小文字・数字・単一のハイフンで書く（例 `work`）。名前は Slack のコマンドの名前（`/<name>`）にもなる。手で足すときは、`--agent <name>` を付けて同じように設定する。
 
 ```sh
 kurumi slack create-app --agent work --name "Kurumi Work"
@@ -538,9 +569,9 @@ CLI のコマンドは、Kurumi Home への触り方で 3 つに分かれる。
 
 | 種類 | コマンド | 更新との関係 |
 | --- | --- | --- |
-| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`discard-credentials`、`set`、`agent set`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
-| 読むだけ | `connection list`、`show` | ロックを取らず、いつでも動く |
-| Kurumi Home を開かない | `update`、`image prepare`、`slack create-app`、`completion zsh` | 関係しない |
+| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`discard-credentials`、`set`、`agent set`・`create`・`remove`、`slack config set`・`remove`、`slack create-app`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
+| 読むだけ | `connection list`、`slack config show`、`show` | ロックを取らず、いつでも動く |
+| Kurumi Home を開かない | `update`、`image prepare`、`completion zsh` | 関係しない |
 
 - 更新の最中に状態を変える操作を流すと、`an update is running; try again when it has finished` で止まる。
 - 状態を変える操作が動いている間に更新を流すと、更新は何も変えずに止まる。

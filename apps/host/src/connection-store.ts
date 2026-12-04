@@ -196,6 +196,30 @@ export const withStore = async <A, E>(
   }
 }
 
+export type Run = <A, E>(effect: Effect.Effect<A, E, ConnectionStore>) => Promise<A>
+
+/** Promise の本体の中から、保管の Effect を 1 つずつ流す。本体が投げたものは、そのまま届く */
+export const withStoreRun = <A>(
+  home: KurumiHome,
+  places: Places,
+  mode: Mode,
+  body: (run: Run) => Promise<A>,
+): Promise<A> =>
+  withStore(
+    home,
+    places,
+    mode,
+    Effect.gen(function* () {
+      const store = yield* ConnectionStore
+      const run: Run = (effect) =>
+        Effect.runPromise(effect.pipe(Effect.provideService(ConnectionStore, store)))
+      return yield* Effect.tryPromise({
+        try: () => body(run),
+        catch: (cause) => new StoreError({ cause }),
+      })
+    }),
+  )
+
 /** 保管が無ければ鍵とともに作り、migration を当てる */
 export const migrateStore = (home: KurumiHome, places: Places) =>
   withStore(home, places, 'migrate', Effect.void)

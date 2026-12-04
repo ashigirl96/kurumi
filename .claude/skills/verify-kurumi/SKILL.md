@@ -75,6 +75,8 @@ S=.claude/skills/verify-kurumi/scripts/slack.ts
 bun $S "$RUN" dm "Reply with exactly the single word pong and nothing else."
 bun $S "$RUN" wait pong --timeout 240          # 一致した投稿の JSON とタブと秒数を出す。時間切れは 1 で終わり、それまでの投稿を出す
 bun $S "$RUN" mention C1 "<文>" [--user U2]    # 本文の頭に <@UBOT1> を付けて送る
+bun $S "$RUN" apps                             # kurumi slack create-app・agent create が API で作った app（id・name・deleted・icon・token の数）
+bun $S "$RUN" dm "<文>" --app A1               # dm・mention・say は --app で、その app の Socket Mode の接続へ送る（既定は最後の接続）
 bun $S "$RUN" say C1 "<文>"                    # メンションなしのチャンネルの発言
 bun $S "$RUN" posts [--since N]                # chat.postMessage を 1 行 1 JSON で（blocks があれば付く）
 bun $S "$RUN" ephemerals                       # chat.postEphemeral（利用者にだけ見える文）

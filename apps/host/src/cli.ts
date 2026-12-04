@@ -25,6 +25,7 @@ import {
 import { defaultApiBase, slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
+import { agentHandlers } from './agent-commands.ts'
 import { assignmentHandlers } from './assignment-commands.ts'
 import { routeSlack } from './candidate-input.ts'
 import type { CliDeps, Handler } from './cli-types.ts'
@@ -55,7 +56,7 @@ import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
 import { ruleHandlers } from './rule-commands.ts'
 import { scheduleHandlers } from './schedule-commands.ts'
-import { createAppUrl } from './slack-app.ts'
+import { slackHandlers } from './slack-commands.ts'
 import { realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
 import { UserError, positiveInt } from './user-error.ts'
@@ -155,6 +156,8 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...ruleHandlers,
   ...egressHandlers,
   ...scheduleHandlers,
+  ...slackHandlers,
+  ...agentHandlers,
   show: async ({ ctx: { deps, home } }) => {
     const { agents, channels, egressHosts, slackUser, assignments, occurrenceSlots } =
       await readSettings(home.path)
@@ -356,12 +359,6 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     await migrateHome(home.path)
     deps.out('migrated')
     await migrateStore(home, deps.places)
-  },
-  'slack create-app': async ({ options, ctx: { deps } }) => {
-    const agent = options.agent ?? defaultAgent
-    const url = createAppUrl(options.name ?? agent)
-    deps.out(url)
-    await deps.openUrl(url)
   },
   'launch-agent install': async ({ ctx: { deps, home } }) => {
     releaseOnly(deps, home)
