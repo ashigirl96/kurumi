@@ -34,4 +34,6 @@ Preconditions:
 - `gh pr view` の作者には 2 人目に `Claude Haiku 5.5 noreply@anthropic.com` が並ぶ。Claude Code がコミットの本文に付けた `Co-Authored-By` の行で、コミットの作者と committer は `Kurumi` である。`gh api repos/ashigirl96/kurumi-sandbox/commits/<SHA> --jq .commit.author` で確かめる。
 - `host.log` の `github.com` への `"kind":"deny","status":407` は、git が初めに資格情報なしで proxy に繋ぎ、直後に資格情報をつけて繋ぎ直した跡で、すぐ後に同じ宛先の `gateway_requests` の行が続く。異常ではない。
 - 後始末を忘れると sandbox に PR と branch が残る。`kurumi-verify/` の branch を探して消す。
-- 2026-12-04 に 4 つとも通した（PR #89、閉じて branch を消した）。
+- `gh pr view` の `commits[].authors` には、Claude Code が commit の本文に付ける `Co-Authored-By` の共同作者（例 `Claude Haiku 5.5 noreply@anthropic.com`）も並ぶ。確かめるのは、最初の作者が `Kurumi 29683674+ashigirl96@users.noreply.github.com` であることである。
+- workflow の push を拒むのは GitHub で、PAT に workflow の権限が無いためである。Kurumi のコードにこの規則は無いので、PAT の権限を変えると結果が変わる。
+- 2026-12-04 に 4 つとも通した（PR #90、閉じて branch を消した）。

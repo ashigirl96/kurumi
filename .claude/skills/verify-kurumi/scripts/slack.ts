@@ -19,7 +19,7 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   press <channel> <ts> <action_id> <value> [--user U1]  press a button (block_actions)
   views                                   views.open bodies (modals), one JSON per line
   submit <option value> [--view N] [--user U1]  submit modal N (default: the last) with that option
-  updates                                 chat.update bodies (rewritten posts)
+  updates                                 chat.update bodies (rewritten posts, with blocks when present)
   wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches`
 
 const [runDir, command, ...rest] = process.argv.slice(2)
@@ -74,7 +74,8 @@ if (command === 'serve') {
       ),
     )
   const views = () => slack.views.map((v) => ({ trigger_id: v.trigger_id, view: v.view }))
-  const updates = () => slack.updates.map((u) => ({ channel: u.channel, ts: u.ts, text: u.text }))
+  const updates = () =>
+    slack.updates.map((u) => ({ channel: u.channel, ts: u.ts, text: u.text, blocks: u.blocks }))
   let seen = { posts: 0, ephemerals: 0, acks: 0, statuses: 0, views: 0, updates: 0 }
   setInterval(() => {
     for (const p of posts().slice(seen.posts)) record('post', p)
