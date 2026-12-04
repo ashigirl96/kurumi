@@ -177,14 +177,17 @@ export const conversationFacts = (conversation: ConversationRow) =>
     return { humans: counted!.humans, access: owner?.access ?? null }
   })
 
-const unrootedPrefix = 'occurrence:'
+// 回の受信の id（`occurrence:<id>`）と同じ文字列にすると、根と受信を突き合わせる問い合わせに当たる。
+const unrootedPrefix = 'unrooted:'
 
-/** new-post の回のスレッドは、最初の投稿が届くまでこの仮の根を持つ。Slack の ts は `occurrence:` を含まない */
+/** new-post の回のスレッドは、最初の投稿が届くまでこの仮の根を持つ。Slack の ts は `unrooted:` を含まない */
 export const unrootedThreadRoot = (occurrenceId: number) => `${unrootedPrefix}${occurrenceId}`
+
+export const isUnrooted = (threadRoot: string) => threadRoot.startsWith(unrootedPrefix)
 
 /** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す。根がまだ無いスレッドも同じ */
 export const optionalThreadRoot = (threadRoot: string) =>
-  threadRoot === '' || threadRoot.startsWith(unrootedPrefix) ? undefined : threadRoot
+  threadRoot === '' || isUnrooted(threadRoot) ? undefined : threadRoot
 
 export type Transaction = Parameters<
   Parameters<Effect.Success<typeof AgentRuntimeDb>['transaction']>[0]

@@ -578,7 +578,7 @@ describe('利用許可', () => {
 })
 
 describe('new-post で届ける予定', () => {
-  test('回ごとに依頼を出さず、答えを本流へ新しく投稿し、そのターンの続きと利用者の返信はその投稿のスレッドで同じ Session が受ける', async () => {
+  test('回ごとに依頼も途中経過も出さず、答えだけを本流へ新しく投稿し、利用者の返信はその投稿のスレッドで同じ Session が受ける', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(
       (n) =>
@@ -605,20 +605,16 @@ describe('new-post で届ける予定', () => {
     expect(h.delivered.filter((m) => m.body.includes('今日の予定をまとめて'))).toEqual([])
     const roots = h.delivered.filter((m) => m.threadRoot === undefined)
     expect(roots.map((m) => [m.kind, m.body])).toEqual([
-      ['progress', '途中経過'],
-      ['progress', '途中経過'],
+      ['final', 'まとめました'],
+      ['final', 'まとめました'],
     ])
-    const [root1, root2] = roots.map((m) => `${m.id}.000100`)
+    const [root1] = roots.map((m) => `${m.id}.000100`)
     expect(
       h.delivered.filter((m) => m.threadRoot !== undefined).map((m) => [m.threadRoot, m.body]),
-    ).toEqual([
-      [root1, 'まとめました'],
-      [root2, 'まとめました'],
-      [root1, '続きです'],
-    ])
+    ).toEqual([[root1, '続きです']])
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, true])
     // 最初の投稿の前の仮の根は、エージェントに見せない。
-    expect(firstPrompt(h, 0)).not.toContain('occurrence:')
+    expect(firstPrompt(h, 0)).not.toContain('unrooted:')
   })
 
   test('threads 型の部屋の本流が届け先なら、here でも依頼を出さずに答えを本流へ新しく投稿する', async () => {
