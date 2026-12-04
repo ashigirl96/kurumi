@@ -19,6 +19,7 @@ import {
   setSchedule,
   userActor,
 } from '@kurumi/agent-runtime/schedule-store'
+import { Summary } from '@kurumi/agent-runtime/schema'
 import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { type SettingsDb, getAgentScheduleLimits, getSlackUser } from '@kurumi/settings/store'
 import { Effect } from 'effect'
@@ -41,6 +42,7 @@ export const scheduleCommands = {
       { name: 'conversation', value: text, required: true },
       { name: 'thread', value: text },
       { name: 'request', value: text, required: true },
+      { name: 'summary', value: text, required: true },
       // 1 回限りは時差付きの ISO の日時、--every-days と --every-weeks では HH:MM
       { name: 'at', value: text },
       // 分・時・日・月・曜日の 5 欄
@@ -69,6 +71,7 @@ export const scheduleCommands = {
       // 次の回から効く
       { name: 'delivery', value: { kind: 'choice', values: ['here', 'new-post'] } },
       { name: 'request', value: text },
+      { name: 'summary', value: text },
       { name: 'late-limit', value: text },
       // 時刻の規則を変えるときは、add と同じ --at・--cron・--every-days・--every-weeks（と --anchor・--weekdays）
       { name: 'at', value: text },
@@ -191,6 +194,8 @@ const rowOf = (outcome: string, inboundOutcome: string | null, checkFailure: str
 
 export const scheduleHandlers = {
   'schedule add': async ({ options, ctx: { deps, home } }) => {
+    const summary = options.summary?.trim() ?? ''
+    if (summary === '') throw new UserError('--summary is empty')
     const registrant = await userOf(home.path)
     const { agent, conversation } = await findConversation(home.path, options)
     const now = Date.now()
@@ -204,6 +209,7 @@ export const scheduleHandlers = {
           agent,
           conversationId: conversation.id,
           request: options.request ?? '',
+          summary: Summary(summary),
           rule: checked.rule,
           ...(lateLimitMs !== undefined && { lateLimitMs }),
           registrant,
@@ -235,18 +241,26 @@ export const scheduleHandlers = {
           r.expiresAt === null
             ? '-'
             : `expires ${readableTime(r.expiresAt.getTime(), zoneOf(r.rule))}`,
+          r.summary,
           r.request,
         ].join('\t'),
       )
   },
   'schedule set': async ({ args: [id = ''], options, ctx: { deps, home } }) => {
-    const { delivery, request, 'late-limit': lateLimit } = options
+    const { delivery, request, summary, 'late-limit': lateLimit } = options
     const ruleGiven = ruleOptionNames.some((name) => options[name] !== undefined)
-    if (delivery === undefined && request === undefined && lateLimit === undefined && !ruleGiven)
+    if (
+      delivery === undefined &&
+      request === undefined &&
+      summary === undefined &&
+      lateLimit === undefined &&
+      !ruleGiven
+    )
       throw new UserError(
-        'give at least one of --delivery, --request, --late-limit and a time rule (--at, --cron, --every-days, --every-weeks)',
+        'give at least one of --delivery, --request, --summary, --late-limit and a time rule (--at, --cron, --every-days, --every-weeks)',
       )
     if (request === '') throw new UserError('--request is empty')
+    if (summary === '') throw new UserError('--summary is empty')
     const lateLimitMs = lateLimitMsOf(lateLimit)
     const now = Date.now()
     const checked = ruleGiven ? validate(ruleInputOf(options), now, hostTimeZone()) : undefined
@@ -258,6 +272,7 @@ export const scheduleHandlers = {
         {
           ...((delivery === 'here' || delivery === 'new-post') && { delivery }),
           ...(request !== undefined && { request }),
+          ...(summary !== undefined && { summary: Summary(summary) }),
           ...(lateLimitMs !== undefined && { lateLimitMs }),
           ...(checked?.ok && { rule: checked.rule }),
         },
@@ -312,6 +327,7 @@ export const scheduleHandlers = {
   'schedule show': async ({ args: [id = ''], ctx: { deps, home } }) => {
     const { schedule, rows } = await occurrencesOf(home.path, idOf(id))
     deps.out(`schedule ${schedule.id}\t${schedule.state}\t${schedule.request}`)
+    deps.out(`summary\t${schedule.summary}`)
     if (schedule.check === null) deps.out('check\tnone')
     else {
       deps.out(`check\tConnection ${schedule.check.connection}`)

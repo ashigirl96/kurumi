@@ -10,11 +10,14 @@ import { type ScheduleRule, validate } from './schedule-rule.ts'
 import {
   ScheduleRefused,
   listOccurrences,
+  pauseSchedule,
   registerSchedule,
+  removeSchedule,
+  resumeSchedule,
   setSchedule,
 } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
-import { type ConversationId, inboundMessages, occurrences, schedules } from './schema.ts'
+import { type ConversationId, Summary, inboundMessages, occurrences, schedules } from './schema.ts'
 import { readHistory } from './search.ts'
 import { AgentRuntimeDb, ensureParent, ensureThread, setAccess } from './store.ts'
 import {
@@ -44,6 +47,8 @@ afterEach(disposeSandboxes)
 const minute = 60_000
 const at = (time: string) => Date.parse(`2026-12-04T${time}Z`)
 const registrant = { id: 'user', name: '利用者', isUser: true } as const
+
+const cardKinds: readonly string[] = ['schedule', 'schedule-refresh']
 
 const clockOf = (start: number) => {
   const clock = { ms: start }
@@ -84,6 +89,7 @@ const registerRule = (
         agent: 'test-agent',
         conversationId: parent.id,
         request,
+        summary: Summary(`${request} の要約`),
         rule,
         registrant,
         delivery,
@@ -106,7 +112,7 @@ const occurrencesAre = (expected: readonly string[]) =>
 /** 数を渡さなければ、積まれた分が全部届いたら真 */
 const answersDelivered = (count?: number) =>
   Effect.map(allOutbound, (rows) => {
-    const answers = rows.filter((r) => r.kind !== 'schedule')
+    const answers = rows.filter((r) => !cardKinds.includes(r.kind))
     return (
       (count === undefined ? answers.length > 0 : answers.length === count) &&
       answers.every((r) => r.state === 'delivered')
@@ -142,7 +148,8 @@ describe('予定の回が届け先の会話でエージェントを起こす', (
           Effect.map(
             allOutbound,
             (out) =>
-              out.filter((o) => o.kind !== 'schedule' && o.state === 'delivered').length === 2,
+              out.filter((o) => !cardKinds.includes(o.kind) && o.state === 'delivered').length ===
+              2,
           ),
         )
       }),
@@ -562,6 +569,7 @@ describe('利用許可', () => {
               agent: 'test-agent',
               conversationId: thread.id,
               request: '依頼',
+              summary: Summary('依頼の要約'),
               rule: cronRule('* * * * *', clock.ms),
               registrant,
             },
@@ -631,6 +639,7 @@ describe('new-post で届ける予定', () => {
             agent: 'test-agent',
             conversationId: parent.id,
             request: '依頼',
+            summary: Summary('依頼の要約'),
             rule: cronRule('* * * * *', clock.ms),
             registrant,
           },
@@ -715,7 +724,8 @@ describe('new-post の回の答えが届いてから記録されるまでに、�
       deliver: (m) =>
         Effect.gen(function* () {
           const ts = `${m.id}.000100`
-          if (m.kind === 'schedule') return m.schedule?.updateTs === undefined ? [ts] : []
+          if (m.kind === 'schedule') return [ts]
+          if (m.kind === 'schedule-refresh') return []
           delivered.push(m)
           if (m.body === 'まとめました')
             yield* runtime!.receive(inbound('続けて', { threadRoot: ts }))
@@ -740,8 +750,8 @@ describe('new-post の回の答えが届いてから記録されるまでに、�
 })
 
 describe('new-post の回の最初の投稿の配達の前後で落ちても、スレッド・Session・ターンは回ごとに 1 つ', () => {
-  // 登録メッセージの配達が、止める位置の文を先に通らないよう、出し終えてから止める。
-  const cardDelivered = eventually(
+  // カードの配達が、止める位置の文を先に通らないよう、出し終えてから止める。
+  const cardDeliveredBeforeStopPoint = eventually(
     'card delivered',
     Effect.map(allOutbound, (out) => out.length > 0 && out.every((o) => o.state === 'delivered')),
   )
@@ -781,7 +791,7 @@ describe('new-post の回の最初の投稿の配達の前後で落ちても、�
         yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post').pipe(Effect.provide(db))
         yield* boot(
           Effect.gen(function* () {
-            yield* cardDelivered
+            yield* cardDeliveredBeforeStopPoint
             clock.ms = at('00:01:00')
             yield* eventually('turn done', turnsEnded(1))
             pause.arm()
@@ -808,7 +818,7 @@ describe('new-post の回の最初の投稿の配達の前後で落ちても、�
         yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post').pipe(Effect.provide(db))
         yield* boot(
           Effect.gen(function* () {
-            yield* cardDelivered
+            yield* cardDeliveredBeforeStopPoint
             pause.arm()
             clock.ms = at('00:01:00')
             yield* Effect.promise(() => pause.reached)
@@ -832,6 +842,7 @@ const seedOther = (conversationId: ConversationId, now: number) =>
       conversationId,
       delivery: 'new-post',
       request: '他の人の依頼',
+      summary: Summary('他の人の依頼'),
       rule: cronRule('* * * * *', now),
       registrant: 'other',
       registrantName: '他の人',
@@ -890,8 +901,19 @@ const cardsDelivered = (h: ReturnType<typeof harness>, count: number) =>
     ),
   )
 
-describe('登録メッセージと書き直し', () => {
-  test('登録すると届け先の会話に登録メッセージが 1 つ出て、次の 3 回は予定の時刻帯の壁時計で読める', async () => {
+const refreshesDelivered = (h: ReturnType<typeof harness>, count: number) =>
+  eventually(
+    `${count} refreshes delivered`,
+    Effect.map(
+      allOutbound,
+      (rows) =>
+        h.refreshes.length === count &&
+        rows.filter((r) => r.kind === 'schedule-refresh').every((r) => r.state === 'delivered'),
+    ),
+  )
+
+describe('予定のカードと書き直し', () => {
+  test('登録すると届け先の会話にカードだけの投稿が 1 つ出て、規則は相対の言葉でなく書かれる', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(() => say('はい'), { schedule })
     await run(
@@ -901,21 +923,46 @@ describe('登録メッセージと書き直し', () => {
         yield* cardsDelivered(h, 1)
       }),
     )
-    const [card] = h.cards
-    expect(card?.kind).toBe('schedule')
-    expect(card?.schedule).toMatchObject({
-      request: '朝の要約',
+    const [post] = h.cards
+    expect(post?.kind).toBe('schedule')
+    expect(post?.body).toBe('')
+    expect(post?.cards).toHaveLength(1)
+    const [card] = post!.cards
+    expect(card).toMatchObject({
+      summary: Summary('朝の要約 の要約'),
+      status: 'active',
       delivery: 'here',
-      switchable: true,
-      state: 'active',
-      updateTs: undefined,
-      times: [
-        '2026-12-05 (土) 09:00 Asia/Tokyo',
-        '2026-12-06 (日) 09:00 Asia/Tokyo',
-        '2026-12-07 (月) 09:00 Asia/Tokyo',
-      ],
+      switchable: false,
+      unworded: undefined,
     })
+    expect(card?.when).toContain('毎日 9:00')
+    expect(JSON.stringify(card)).not.toMatch(/今日|明日|あと/)
     expect(h.delivered).toEqual([])
+  })
+
+  test('繰り返しのカードは次の時刻を並べず、規則の言葉だけで書き、起点のある every は起点の日付を添える', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(clock.ms, '0 9 * * *', '朝の要約')
+        const biweekly = everyRule(
+          { every: { weeks: 2 }, at: '10:00', anchor: '2026-12-08', timeZone: 'Asia/Tokyo' },
+          clock.ms,
+        )
+        yield* registerRule(biweekly, clock.ms, '隔週の要約')
+        yield* cardsDelivered(h, 2)
+      }),
+    )
+    const cards = h.cards.flatMap((post) => post.cards)
+    expect(cards[0]?.when).toStartWith('毎日 9:00')
+    expect(cards[1]?.when).toStartWith('隔週 火曜 10:00（')
+    expect(cards[1]?.when).toEndWith('12/8 から）')
+    for (const card of cards) {
+      expect(card).not.toHaveProperty('upcoming')
+      expect(JSON.stringify(card)).not.toMatch(/\d+\/\d+ \(.\) \d+:\d{2}/)
+    }
   })
 
   test('届け方を変えると、最初の投稿を書き直す行が積まれ、同じ値への変更は何も積まない', async () => {
@@ -928,18 +975,17 @@ describe('登録メッセージと書き直し', () => {
         yield* cardsDelivered(h, 1)
         expect(yield* setSchedule(registered.id, registrant, { delivery: 'new-post' })).toBe(true)
         expect(yield* setSchedule(registered.id, registrant, { delivery: 'new-post' })).toBe(false)
-        yield* cardsDelivered(h, 2)
+        yield* refreshesDelivered(h, 1)
         yield* Effect.sleep('100 millis')
-        expect(h.cards).toHaveLength(2)
+        expect(h.refreshes).toHaveLength(1)
       }),
     )
-    expect(h.cards[1]?.schedule).toMatchObject({
-      delivery: 'new-post',
-      updateTs: `${h.cards[0]!.id}.000100`,
-    })
+    expect(h.refreshes[0]?.rewrites).toMatchObject([
+      { kind: 'schedule', posts: [`${h.cards[0]!.id}.000100`], cards: [{ delivery: 'new-post' }] },
+    ])
   })
 
-  test('規則を変えると、次の 3 回と次の時刻が変更の時点から求め直され、書き直しに出る', async () => {
+  test('規則を変えると、次の時刻が変更の時点から求め直され、書き直しに出る', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(() => say('はい'), { schedule })
     await run(
@@ -950,14 +996,51 @@ describe('登録メッセージと書き直し', () => {
         const rule = cronRule('30 18 * * *', clock.ms)
         expect(yield* setSchedule(registered.id, registrant, { rule }, clock.ms)).toBe(true)
         expect(yield* setSchedule(registered.id, registrant, { rule }, clock.ms)).toBe(false)
-        yield* cardsDelivered(h, 2)
+        yield* refreshesDelivered(h, 1)
         const db = yield* AgentRuntimeDb
         const [row] = yield* db.select().from(schedules)
         expect(row?.nextAt?.toISOString()).toBe('2026-12-04T09:30:00.000Z')
         expect(row?.revision).toBe(1)
       }),
     )
-    expect(h.cards[1]?.schedule?.times[0]).toBe('2026-12-04 (金) 18:30 Asia/Tokyo')
+    const [card] = h.refreshes[0]!.rewrites[0]!.cards
+    expect(card?.when).toContain('毎日 18:30')
+  })
+
+  test('止める・再開・取り消しは、カードの状態を書き直し、取り消した予定は次の回を出さない', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const registered = yield* register(clock.ms, '0 9 * * *')
+        yield* cardsDelivered(h, 1)
+        yield* pauseSchedule(registered.id, registrant, clock.ms)
+        yield* refreshesDelivered(h, 1)
+        yield* resumeSchedule(registered.id, registrant, clock.ms)
+        yield* refreshesDelivered(h, 2)
+        yield* removeSchedule(registered.id, registrant, clock.ms)
+        yield* refreshesDelivered(h, 3)
+      }),
+    )
+    const cards = h.refreshes.map((r) => r.rewrites[0]!.cards[0]!)
+    expect(cards.map((c) => c.status)).toEqual(['paused', 'active', 'removed'])
+  })
+
+  test('1 回きりの予定が最後まで動くと、カードが完了に書き直される', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* registerRule({ kind: 'once', at: '2026-12-04T00:01:00Z' }, clock.ms)
+        yield* cardsDelivered(h, 1)
+        clock.ms = at('00:01:00')
+        yield* eventually('turn', turnsEnded(1))
+        yield* refreshesDelivered(h, 1)
+      }),
+    )
+    expect(h.refreshes[0]!.rewrites[0]!.cards[0]).toMatchObject({ status: 'done' })
   })
 
   test('chat.update の前に落ちても、起こし直すと書き直しが出る', async () => {
@@ -966,11 +1049,12 @@ describe('登録メッセージと書き直し', () => {
     const h: ReturnType<typeof harness> = harness(() => say('はい'), {
       schedule,
       deliver: (m) =>
-        m.schedule?.updateTs !== undefined && crash.armed
+        m.kind === 'schedule-refresh' && crash.armed
           ? Effect.sync(() => void (crash.reached = true)).pipe(Effect.andThen(Effect.never))
           : Effect.sync(() => {
-              h.cards.push(m)
-              return m.schedule?.updateTs === undefined ? [`${m.id}.000100`] : []
+              if (m.kind === 'schedule') h.cards.push(m)
+              if (m.kind === 'schedule-refresh') h.refreshes.push(m)
+              return m.kind === 'schedule' ? [`${m.id}.000100`] : []
             }),
     })
     await onSharedDb(h, (boot, db) =>
@@ -987,17 +1071,20 @@ describe('登録メッセージと書き直し', () => {
             )
           }),
         )
-        expect(h.cards).toHaveLength(1)
+        expect(h.refreshes).toHaveLength(0)
         crash.armed = false
-        yield* boot(cardsDelivered(h, 2))
-        expect(h.cards[1]?.schedule).toMatchObject({ delivery: 'new-post', updateTs: '1.000100' })
+        yield* boot(refreshesDelivered(h, 1))
+        expect(h.refreshes[0]?.rewrites[0]).toMatchObject({
+          posts: ['1.000100'],
+          cards: [{ delivery: 'new-post' }],
+        })
         const rows = yield* allOutbound.pipe(Effect.provide(db))
         expect(rows.map((r) => r.state)).toEqual(['delivered', 'delivered'])
       }),
     )
   })
 
-  test('登録メッセージは、履歴にも記憶の整理にも、エージェントの発言として入らない', async () => {
+  test('カードは、履歴にも記憶の整理にも、エージェントの発言として入らない', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(() => say('はい'), { schedule })
     await run(
@@ -1012,7 +1099,7 @@ describe('登録メッセージと書き直し', () => {
     )
   })
 
-  test('threads 型の部屋の本流が届け先なら、ボタンを出さない（切り替えられない）', async () => {
+  test('DM では届け方の切り替えを出さず、threads 型の部屋の本流でも出さない（切り替えられない）', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(() => say('はい'), { schedule })
     await run(
@@ -1026,14 +1113,16 @@ describe('登録メッセージと書き直し', () => {
             agent: 'test-agent',
             conversationId: parent.id,
             request: 'x',
+            summary: Summary('x の要約'),
             rule: cronRule('0 9 * * *', clock.ms),
             registrant,
           },
           clock.ms,
         )
-        yield* cardsDelivered(h, 1)
+        yield* register(clock.ms, '0 9 * * *')
+        yield* cardsDelivered(h, 2)
       }),
     )
-    expect(h.cards[0]?.schedule?.switchable).toBe(false)
+    expect(h.cards.map((p) => p.cards[0]?.switchable)).toEqual([false, false])
   })
 })

@@ -1,9 +1,15 @@
-import { type Deliver, type OutboundToDeliver, Undeliverable } from '@kurumi/agent-runtime/runtime'
+import {
+  type Deliver,
+  type OutboundToDeliver,
+  type Rewrite,
+  type ScheduleCard,
+  Undeliverable,
+} from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { renderOutbound } from './format.ts'
-import { registrationBlocks, registrationText } from './registration-message.ts'
+import { cardsText, replyWithCards } from './schedule-card.ts'
 
 export const slackChannelName = 'slack'
 export const defaultApiBase = 'https://slack.com/api'
@@ -106,13 +112,6 @@ const noticeBlocks = (text: string, first: boolean) => [
   { type: 'section', text: { type: 'mrkdwn', text } },
 ]
 
-const undeliverableCodes = new Set([
-  'not_in_channel',
-  'message_not_found',
-  'cant_update_message',
-  'edit_window_closed',
-])
-
 type FileToUpload = OutboundToDeliver['attachments'][number]
 
 const uploadFile = (
@@ -148,59 +147,117 @@ const uploadFile = (
     })
   })
 
+type Carrier = {
+  readonly kind: OutboundToDeliver['kind']
+  readonly body: string
+  readonly cards: readonly ScheduleCard[]
+  readonly attachments?: readonly unknown[]
+}
+
+const carrierOf = (message: OutboundToDeliver): Carrier => ({
+  ...message,
+  cards: message.kind === 'final' || message.kind === 'schedule' ? message.cards : [],
+})
+
+const cardOnly = (message: Carrier) =>
+  message.kind === 'schedule' || (message.body === '' && message.cards.length > 0)
+
+/** 返事の最後の部分にカードを添える。本文の無い返事は、ファイルだけでもカードだけの 1 部分を持つ */
+const partsOf = (message: Carrier) => {
+  if (cardOnly(message)) return [cardsText(message.cards)]
+  const filesOnly = message.body === '' && (message.attachments?.length ?? 0) > 0
+  if (filesOnly) return []
+  return renderOutbound(message)
+}
+
+const payloadOf = (message: Carrier, text: string, index: number, parts: number) => {
+  const last = index === parts - 1
+  if (cardOnly(message)) return { text, blocks: replyWithCards('', message.cards) }
+  if (message.kind === 'final' && last && message.cards.length > 0)
+    return { text, blocks: replyWithCards(text, message.cards) }
+  if (message.kind === 'notice') return { text, blocks: noticeBlocks(text, index === 0) }
+  return { text }
+}
+
+const goneCodes = new Set([
+  'not_in_channel',
+  'message_not_found',
+  'cant_update_message',
+  'edit_window_closed',
+])
+
+// Slack の ts は 1 つの会話の中でだけ一意なので、会話と並べて書き直し終えた投稿を数える。
+const postKey = (post: Rewrite) => `${post.room}:${post.posts.join()}`
+
 export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {
+  const apiBase = options.apiBase ?? defaultApiBase
   const uploadedFiles = new Map<number, number>()
-  // 送り直しで続きから出すために、投稿し終えた部分の ts を送信メッセージごとに覚える。
+  // 送り直しで続きから出すために、投稿し終えた部分の ts と、書き直し終えた投稿の ts を送信メッセージごとに覚える。
   const postedParts = new Map<number, string[]>()
+  const rewrittenPosts = new Map<number, Set<string>>()
+
+  const forget = (id: number) => {
+    postedParts.delete(id)
+    uploadedFiles.delete(id)
+    rewrittenPosts.delete(id)
+  }
+
+  // 消された投稿・bot が外された会話・編集の期限を過ぎた投稿は、送り直しても書き直せないので、この会話の配達を止めないよう諦める。
+  const rewriteUnlessGone = (token: string, post: Rewrite) => {
+    const parts = partsOf(post)
+    const index = Math.min(post.posts.length, parts.length) - 1
+    const ts = post.posts[index]
+    if (ts === undefined || parts[index] === undefined) return Effect.void
+    return callSlack(apiBase, 'chat.update', token, {
+      channel: post.room,
+      ts,
+      ...payloadOf(post, parts[index], index, parts.length),
+    }).pipe(
+      Effect.asVoid,
+      Effect.catchIf(
+        (error) => error instanceof SlackApiError && goneCodes.has(error.code),
+        () => Effect.void,
+      ),
+    )
+  }
+
+  const rewriteAll = (id: number, rewrites: readonly Rewrite[]) => {
+    const done = rewrittenPosts.get(id) ?? new Set<string>()
+    rewrittenPosts.set(id, done)
+    return Effect.flatMap(options.botToken, (token) =>
+      Effect.forEach(
+        rewrites.filter((post) => !done.has(postKey(post))),
+        (post) =>
+          rewriteUnlessGone(token, post).pipe(
+            Effect.tap(() => Effect.sync(() => void done.add(postKey(post)))),
+          ),
+        { discard: true },
+      ),
+    ).pipe(
+      Effect.as([] as string[]),
+      Effect.tap(() => Effect.sync(() => forget(id))),
+    )
+  }
+
   return (message) => {
-    const card = message.schedule
-    if (card !== undefined) {
-      const text = registrationText(card)
-      const blocks = registrationBlocks(card)
-      return Effect.flatMap(options.botToken, (token) =>
-        card.updateTs === undefined
-          ? callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', token, {
-              channel: message.room,
-              ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
-              text,
-              blocks,
-              unfurl_links: false,
-              unfurl_media: false,
-            }).pipe(
-              Effect.flatMap(({ ts }) =>
-                ts === undefined
-                  ? Effect.fail(new Error('slack chat.postMessage: no ts'))
-                  : Effect.succeed([ts]),
-              ),
-            )
-          : callSlack(options.apiBase ?? defaultApiBase, 'chat.update', token, {
-              channel: message.room,
-              ts: card.updateTs,
-              text,
-              blocks,
-            }).pipe(Effect.as([])),
-      ).pipe(
-        // 消された投稿は書き直せず、送り直しても同じなので、この会話の配達を止めないよう諦める。
-        Effect.mapError((error) =>
-          error instanceof SlackApiError && undeliverableCodes.has(error.code)
-            ? new Undeliverable({ reason: error.code })
-            : error,
-        ),
-      )
-    }
+    if (message.kind === 'schedule-refresh') return rewriteAll(message.id, message.rewrites)
+    const carrier = carrierOf(message)
+    if (message.kind === 'schedule' && carrier.cards.length === 0) return Effect.succeed([])
     const posted = postedParts.get(message.id) ?? []
     postedParts.set(message.id, posted)
+    const parts = partsOf(carrier)
+    // 前の試みで出したカードは、その後の変更の書き直しから漏れているので、今のカードで書き直す。
+    const lastPostedBefore = carrier.cards.length > 0 && posted.length === parts.length
     return Effect.forEach(
-      message.body === '' && message.attachments.length > 0 ? [] : renderOutbound(message),
+      parts,
       (text, index) =>
         index < posted.length
           ? Effect.void
           : Effect.flatMap(options.botToken, (token) =>
-              callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', token, {
+              callSlack(apiBase, 'chat.postMessage', token, {
                 channel: message.room,
                 ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
-                text,
-                ...(message.kind === 'notice' && { blocks: noticeBlocks(text, index === 0) }),
+                ...payloadOf(carrier, text, index, parts.length),
                 unfurl_links: false,
                 unfurl_media: false,
               }),
@@ -214,13 +271,26 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
       { discard: true },
     ).pipe(
       Effect.andThen(
+        lastPostedBefore
+          ? Effect.flatMap(options.botToken, (token) =>
+              rewriteUnlessGone(token, {
+                kind: message.kind === 'schedule' ? 'schedule' : 'final',
+                room: message.room,
+                body: message.body,
+                posts: posted,
+                cards: carrier.cards,
+              }),
+            )
+          : Effect.void,
+      ),
+      Effect.andThen(
         Effect.forEach(
           message.attachments,
           (file, index) =>
             index < (uploadedFiles.get(message.id) ?? 0)
               ? Effect.void
               : Effect.flatMap(options.botToken, (token) =>
-                  uploadFile(options.apiBase ?? defaultApiBase, token, message, file),
+                  uploadFile(apiBase, token, message, file),
                 ).pipe(
                   Effect.tap(() => Effect.sync(() => uploadedFiles.set(message.id, index + 1))),
                 ),
@@ -228,27 +298,17 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
         ),
       ),
       Effect.map(() => [...posted]),
-      Effect.tap(() =>
-        Effect.sync(() => {
-          postedParts.delete(message.id)
-          uploadedFiles.delete(message.id)
-        }),
-      ),
+      Effect.tap(() => Effect.sync(() => forget(message.id))),
       // bot が外された会話や、送る権限の無い app には、直すまで何度送っても届かない。
       Effect.mapError((error) =>
         error instanceof SlackApiError &&
         (error.code === 'not_in_channel' || error.code === 'missing_scope')
-          ? new Undeliverable({ reason: error.code })
+          ? new Undeliverable({ reason: error.code, posted: [...posted] })
           : error,
       ),
       // 送り直されない送信メッセージの覚えは、Host が動く間たまり続けるので捨てる。
       Effect.tapError((error) =>
-        error instanceof Undeliverable
-          ? Effect.sync(() => {
-              postedParts.delete(message.id)
-              uploadedFiles.delete(message.id)
-            })
-          : Effect.void,
+        error instanceof Undeliverable ? Effect.sync(() => forget(message.id)) : Effect.void,
       ),
     )
   }

@@ -41,6 +41,7 @@ import {
   inboundMessages,
   outboundMessages,
   outboundPosts,
+  scheduleCards,
   sessions,
   threadOrigins,
   toolCalls,
@@ -980,6 +981,35 @@ export const listKeptInboundBefore = (conversationId: ConversationId, beforeId: 
       .orderBy(asc(inboundMessages.id))
   })
 
+const attachCards = (tx: Transaction, turnId: TurnId, outboundId: number) =>
+  tx
+    .update(scheduleCards)
+    .set({ outboundId })
+    .where(and(eq(scheduleCards.turnId, turnId), isNull(scheduleCards.outboundId)))
+
+const flushCards = (tx: Transaction, turnId: TurnId, sessionId: string) =>
+  Effect.gen(function* () {
+    const left = yield* tx
+      .select({ id: scheduleCards.id })
+      .from(scheduleCards)
+      .where(and(eq(scheduleCards.turnId, turnId), isNull(scheduleCards.outboundId)))
+      .limit(1)
+    if (left.length === 0) return
+    const [row] = yield* tx
+      .insert(outboundMessages)
+      .values({
+        sessionId,
+        turnId,
+        kind: 'schedule',
+        body: '',
+        idempotencyKey: `schedule-cards:${turnId}`,
+        state: 'pending',
+      })
+      .onConflictDoNothing()
+      .returning({ id: outboundMessages.id })
+    if (row) yield* attachCards(tx, turnId, row.id)
+  })
+
 export type NewOutbound = Pick<
   typeof outboundMessages.$inferInsert,
   'sessionId' | 'turnId' | 'kind' | 'body' | 'idempotencyKey' | 'attachments'
@@ -994,6 +1024,25 @@ export const insertOutbound = (message: NewOutbound) =>
       .onConflictDoNothing()
       .returning({ id: outboundMessages.id })
     return stored.length > 0
+  })
+
+/** ターンの返事は、そのターンが予定に触れて、まだどの投稿にも付いていないカードを、最後の部分に添えて 1 つの投稿にする */
+export const insertFinalWithCards = (
+  message: Omit<NewOutbound, 'kind' | 'turnId'> & { readonly turnId: TurnId },
+) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const [stored] = yield* tx
+          .insert(outboundMessages)
+          .values({ ...message, kind: 'final', state: 'pending' })
+          .onConflictDoNothing()
+          .returning({ id: outboundMessages.id })
+        if (stored) yield* attachCards(tx, message.turnId, stored.id)
+        return stored !== undefined
+      }),
+    )
   })
 
 /** 数えて入れるまでを 1 つのトランザクションで行うので、並んだ呼び出しでも上限を超えない。同じ冪等キーの再送は数えない。 */
@@ -1154,6 +1203,7 @@ export const closeTurn = (closing: TurnClosing) =>
               .onConflictDoNothing()
           }
         }
+        yield* flushCards(tx, closing.turnId, closing.sessionId)
         if (closing.notice) {
           yield* tx
             .insert(outboundMessages)
@@ -1239,69 +1289,71 @@ export const releaseAllSendingOutbound = Effect.gen(function* () {
     .where(eq(outboundMessages.state, 'sending'))
 })
 
-const moveOutbound = (id: number, from: 'sending', to: 'pending' | 'failed') =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    yield* db
-      .update(outboundMessages)
-      .set({ state: to })
-      .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, from)))
-  })
-
 /**
  * 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す。
  * 根がまだ無いスレッドは、最初に届いた投稿を根にする。同じ transaction なので、届いた投稿の記録と根は離れない。
  */
-export const markDelivered = (
+const recordPosts = (
+  tx: Transaction,
   message: { readonly id: number; readonly conversationId: ConversationId },
   posts: readonly string[],
 ) =>
+  Effect.gen(function* () {
+    if (posts.length === 0) return
+    yield* tx
+      .insert(outboundPosts)
+      .values(
+        posts.map((platformMessageId) => ({
+          outboundId: message.id,
+          conversationId: message.conversationId,
+          platformMessageId,
+        })),
+      )
+      .onConflictDoNothing()
+    const taken = alias(conversations, 'taken')
+    yield* tx
+      .update(conversations)
+      .set({ threadRoot: posts[0]! })
+      .where(
+        and(
+          eq(conversations.id, message.conversationId),
+          like(conversations.threadRoot, `${unrootedPrefix}%`),
+          // 記録より先にそのスレッドへの返信が届くと、返信がその根の会話を作っている。根は付けず、返信はその会話で答える。
+          notExists(
+            tx
+              .select({ id: taken.id })
+              .from(taken)
+              .where(
+                and(
+                  eq(taken.channel, conversations.channel),
+                  eq(taken.agent, conversations.agent),
+                  eq(taken.room, conversations.room),
+                  eq(taken.threadRoot, posts[0]!),
+                ),
+              ),
+          ),
+        ),
+      )
+  })
+
+type Delivering = { readonly id: number; readonly conversationId: ConversationId }
+
+const settle = (message: Delivering, state: 'delivered' | 'failed', posts: readonly string[]) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         yield* tx
           .update(outboundMessages)
-          .set({ state: 'delivered' })
+          .set({ state })
           .where(and(eq(outboundMessages.id, message.id), eq(outboundMessages.state, 'sending')))
-        if (posts.length === 0) return
-        yield* tx
-          .insert(outboundPosts)
-          .values(
-            posts.map((platformMessageId) => ({
-              outboundId: message.id,
-              conversationId: message.conversationId,
-              platformMessageId,
-            })),
-          )
-          .onConflictDoNothing()
-        const taken = alias(conversations, 'taken')
-        yield* tx
-          .update(conversations)
-          .set({ threadRoot: posts[0]! })
-          .where(
-            and(
-              eq(conversations.id, message.conversationId),
-              like(conversations.threadRoot, `${unrootedPrefix}%`),
-              // 記録より先にそのスレッドへの返信が届くと、返信がその根の会話を作っている。根は付けず、返信はその会話で答える。
-              notExists(
-                tx
-                  .select({ id: taken.id })
-                  .from(taken)
-                  .where(
-                    and(
-                      eq(taken.channel, conversations.channel),
-                      eq(taken.agent, conversations.agent),
-                      eq(taken.room, conversations.room),
-                      eq(taken.threadRoot, posts[0]!),
-                    ),
-                  ),
-              ),
-            ),
-          )
+        yield* recordPosts(tx, message, posts)
       }),
     )
   })
+
+export const markDelivered = (message: Delivering, posts: readonly string[]) =>
+  settle(message, 'delivered', posts)
 
 export const listLiveStagedFolders = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb
@@ -1317,9 +1369,18 @@ export const listLiveStagedFolders = Effect.gen(function* () {
   return new Set(rows.flatMap((r) => (r.attachments ?? []).map((a) => dirname(a.staged))))
 })
 
-export const releaseOutbound = (id: number) => moveOutbound(id, 'sending', 'pending')
+export const releaseOutbound = (id: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(outboundMessages)
+      .set({ state: 'pending' })
+      .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, 'sending')))
+  })
 
-export const markUndeliverable = (id: number) => moveOutbound(id, 'sending', 'failed')
+/** 出し終えていた部分があれば、その ts を残すので、後のカードの書き直しはその投稿を探せる */
+export const markUndeliverable = (message: Delivering, posted: readonly string[]) =>
+  settle(message, 'failed', posted)
 
 export type HistoryEntry = {
   readonly from: 'user' | 'agent'

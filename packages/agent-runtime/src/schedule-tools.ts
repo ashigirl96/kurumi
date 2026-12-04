@@ -28,7 +28,7 @@ import {
   resumeSchedule,
   setSchedule,
 } from './schedule-store.ts'
-import type { ConversationId, TurnId } from './schema.ts'
+import { type ConversationId, Summary, type TurnId } from './schema.ts'
 import type { AgentRuntimeDb } from './store.ts'
 
 const RuleInput = z.object({
@@ -53,6 +53,9 @@ const RuleInput = z.object({
 
 const ruleDescription =
   'When it runs. Use exactly the timing the user asked for. If it cannot be expressed here, refuse and tell the user instead of registering a nearby rule.'
+
+const summaryDescription =
+  'One line for the person, in the language they use, saying what this schedule is for (for example "remind you to stop by the convenience store on the way home"). It is shown on the schedule card, so write no times, ids or rules in it and no mentions or markup.'
 
 const reply = (message: string, isError = false) => ({
   ...(isError ? { isError: true as const } : {}),
@@ -136,10 +139,11 @@ export const scheduleTools = (turn: ScheduleTurn) => {
       'Create a schedule that wakes you in this conversation at the given times with `request` as the prompt. Only for something the person asked for. It is registered for the person who sent the messages of this turn, and it is refused when the turn has no single sender. A person other than the user can register only in a conversation open to everyone, up to a limit per person, and the schedule expires after a set number of days; the user is told in a DM. Returns the next times in the schedule time zone. Give `check` to wake you only when a script says so.',
       {
         request: z.string().min(1),
+        summary: z.string().min(1).max(120).describe(summaryDescription),
         rule: RuleInput.describe(ruleDescription),
         check: CheckInput.optional().describe(checkDescription),
       },
-      async ({ request, rule, check }) => {
+      async ({ request, summary, rule, check }) => {
         const now = turn.now()
         const checked = validate(rule, now, hostTimeZone())
         if (!checked.ok) return reply(checked.reason, true)
@@ -173,6 +177,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
                 conversationId: turn.conversationId,
                 registeredIn: turn.conversationId,
                 request,
+                summary: Summary(summary),
                 rule: checked.rule,
                 registrant: who,
                 limits,
@@ -204,6 +209,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
               id: r.id,
               state: r.state,
               request: r.request,
+              summary: r.summary,
               rule: describeRule(r.rule),
               delivery: r.delivery,
               next: r.nextAt === null ? null : readableTime(r.nextAt.getTime(), zoneOf(r.rule)),
@@ -218,11 +224,12 @@ export const scheduleTools = (turn: ScheduleTurn) => {
       {
         id: z.number().int(),
         request: z.string().min(1).optional(),
+        summary: z.string().min(1).max(120).optional().describe(summaryDescription),
         rule: RuleInput.describe(ruleDescription).optional(),
         delivery: z.enum(['here', 'new-post']).optional(),
         state: z.enum(['active', 'paused']).optional(),
       },
-      async ({ id, request, rule, delivery, state }) => {
+      async ({ id, request, summary, rule, delivery, state }) => {
         const now = turn.now()
         const checked = rule === undefined ? undefined : validate(rule, now, hostTimeZone())
         if (checked && !checked.ok) return reply(checked.reason, true)
@@ -233,6 +240,7 @@ export const scheduleTools = (turn: ScheduleTurn) => {
               who,
               {
                 ...(request !== undefined && { request }),
+                ...(summary !== undefined && { summary: Summary(summary) }),
                 ...(delivery !== undefined && { delivery }),
                 ...(checked?.ok && { rule: checked.rule }),
               },

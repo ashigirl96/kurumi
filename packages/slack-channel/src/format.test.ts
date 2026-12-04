@@ -45,6 +45,16 @@ describe('splitMessage', () => {
     expect(chunks[1]!.startsWith('```ts\n')).toBe(true)
   })
 
+  test('開き直す fence の行が余白に収まらないほど長いときは、fence だけで開き直し、どの部分も上限に収める', () => {
+    const chunks = splitMessage(`\`\`\`${'x'.repeat(120)}\n${'a'.repeat(2900)}\n\`\`\``, 3000)
+    expect(chunks).toHaveLength(2)
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(3000)
+      expect((chunk.match(/```/g) ?? []).length % 2).toBe(0)
+    }
+    expect(chunks[1]!.startsWith('```\n')).toBe(true)
+  })
+
   test('1 行が上限より長くても分ける', () => {
     const chunks = splitMessage('a'.repeat(1000), 300)
     expect(chunks.every((c) => c.length <= 300)).toBe(true)

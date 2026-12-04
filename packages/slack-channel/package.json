@@ -9,7 +9,7 @@
     "./create-agent": "./src/create-agent.ts",
     "./deliver": "./src/deliver.ts",
     "./indicator": "./src/indicator.ts",
-    "./registration-message": "./src/registration-message.ts",
+    "./schedule-card": "./src/schedule-card.ts",
     "./schedule-notice": "./src/schedule-notice.ts",
     "./schedule-press": "./src/schedule-press.ts",
     "./socket-mode": "./src/socket-mode.ts",

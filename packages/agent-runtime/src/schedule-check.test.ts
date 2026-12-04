@@ -7,7 +7,14 @@ import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { type ScheduleRule, validate } from './schedule-rule.ts'
 import { pauseSchedule, registerSchedule, removeSchedule, setSchedule } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
-import { type WakeCheck, gatewayRequests, occurrences, schedules, turns } from './schema.ts'
+import {
+  Summary,
+  type WakeCheck,
+  gatewayRequests,
+  occurrences,
+  schedules,
+  turns,
+} from './schema.ts'
 import { AgentRuntimeDb, ensureParent, openRequest, setAccess } from './store.ts'
 import {
   allInbound,
@@ -65,6 +72,7 @@ const register = (
         agent: 'test-agent',
         conversationId: parent.id,
         request: '新しい issue を見て',
+        summary: Summary('新しい issue をお知らせします'),
         rule,
         registrant: user,
         delivery: over.delivery,
@@ -620,6 +628,7 @@ describe('起こせなかった回の since', () => {
           agent: 'test-agent',
           conversationId: parent.id,
           request: '他の人の依頼',
+          summary: Summary('他の人の依頼'),
           rule: everyMinute(clock.ms),
           registrant: 'other',
           registrantName: '他の人',

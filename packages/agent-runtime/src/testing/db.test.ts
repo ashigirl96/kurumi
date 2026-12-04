@@ -652,3 +652,65 @@ describe('予定の回の根の送信を外す migration', () => {
     expect(rows.occurrences).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }])
   })
 })
+
+describe('登録メッセージを予定のカードの置き場所に移す migration', () => {
+  test('予定ごとに、投稿の残る最初の登録メッセージが置き場所になり、無ければ送信待ちの行、それも無ければ最初の行になる。ほかは書き直しの行になって、要約は依頼の最初の行で埋まる', async () => {
+    const long = 'あ'.repeat(41)
+    const rows = await migratedFrom(
+      '20261204154853',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO conversations (id, channel, agent, room, thread_root, kind, style, access) VALUES (1, 'slack', 'kurumi', 'D1', '', 'dm', 'threads', 'user')`
+        yield* sql`INSERT INTO sessions (id, conversation_id, status) VALUES ('s1', 1, 'active')`
+        yield* sql`INSERT INTO schedules (id, agent, conversation_id, request, rule, registrant, registrant_is_user, late_limit_ms, created_at) VALUES (1, 'kurumi', 1, '  依頼 1
+続き', '{}', 'U1', 1, 60000, 1000), (2, 'kurumi', 1, ${long}, '{}', 'U1', 1, 60000, 1000), (3, 'kurumi', 1, '依頼 3', '{}', 'U1', 1, 60000, 1000), (4, 'kurumi', 1, '依頼 4', '{}', 'U1', 1, 60000, 1000), (5, 'kurumi', 1, '依頼 5', '{}', 'U1', 1, 60000, 1000)`
+        yield* sql`INSERT INTO outbound_messages (id, session_id, kind, body, idempotency_key, schedule_id, state) VALUES (50, 's1', 'schedule', '', 'schedule:1:0', 1, 'failed'), (51, 's1', 'schedule', '', 'schedule:1:1', 1, 'delivered'), (52, 's1', 'schedule', '', 'schedule:1:2', 1, 'pending'), (53, 's1', 'schedule', '', 'schedule:2:0', 2, 'pending'), (54, 's1', 'final', '返事', 'final:1', NULL, 'delivered'), (55, 's1', 'schedule', '', 'schedule:3:0', 3, 'delivered'), (56, 's1', 'schedule', '', 'schedule:3:1', 3, 'pending'), (57, 's1', 'schedule', '', 'schedule:4:0', 4, 'failed'), (58, 's1', 'schedule', '', 'schedule:4:1', 4, 'pending'), (59, 's1', 'schedule', '', 'schedule:5:0', 5, 'failed'), (60, 's1', 'schedule', '', 'schedule:5:1', 5, 'failed')`
+        yield* sql`INSERT INTO outbound_posts (outbound_id, conversation_id, platform_message_id) VALUES (51, 1, '1.1'), (55, 1, '1.2')`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        return {
+          cards: yield* sql<{
+            schedule_id: number
+            turn_id: number | null
+            outbound_id: number
+          }>`SELECT schedule_id, turn_id, outbound_id FROM schedule_cards ORDER BY schedule_id`,
+          kinds: yield* sql<{
+            id: number
+            kind: string
+          }>`SELECT id, kind FROM outbound_messages ORDER BY id`,
+          summaries: yield* sql<{ summary: string }>`SELECT summary FROM schedules ORDER BY id`,
+          columns: (yield* sql<{ name: string }>`PRAGMA table_info(schedules)`).map((c) => c.name),
+        }
+      }),
+    )
+    expect(rows.cards).toEqual([
+      { schedule_id: 1, turn_id: null, outbound_id: 51 },
+      { schedule_id: 2, turn_id: null, outbound_id: 53 },
+      { schedule_id: 3, turn_id: null, outbound_id: 55 },
+      { schedule_id: 4, turn_id: null, outbound_id: 58 },
+      { schedule_id: 5, turn_id: null, outbound_id: 59 },
+    ])
+    expect(rows.kinds).toEqual([
+      { id: 50, kind: 'schedule-refresh' },
+      { id: 51, kind: 'schedule' },
+      { id: 52, kind: 'schedule-refresh' },
+      { id: 53, kind: 'schedule' },
+      { id: 54, kind: 'final' },
+      { id: 55, kind: 'schedule' },
+      { id: 56, kind: 'schedule-refresh' },
+      { id: 57, kind: 'schedule-refresh' },
+      { id: 58, kind: 'schedule' },
+      { id: 59, kind: 'schedule' },
+      { id: 60, kind: 'schedule-refresh' },
+    ])
+    expect(rows.summaries).toEqual([
+      { summary: '依頼 1' },
+      { summary: `${'あ'.repeat(40)}…` },
+      { summary: '依頼 3' },
+      { summary: '依頼 4' },
+      { summary: '依頼 5' },
+    ])
+    expect(rows.columns).not.toContain('preview')
+  })
+})

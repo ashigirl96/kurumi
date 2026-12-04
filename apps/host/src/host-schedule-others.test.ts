@@ -44,7 +44,11 @@ const mention = (id: string, user: string) => ({
 const everyMinute = {
   kind: 'tool',
   name: 'mcp__kurumi__schedule_create',
-  input: { request: '毎分の要約', rule: { kind: 'cron', expression: '* * * * *' } },
+  input: {
+    request: '毎分の要約',
+    summary: '要約',
+    rule: { kind: 'cron', expression: '* * * * *' },
+  },
 } as const
 
 const turn = [everyMinute, { kind: 'say', text: '登録しました' }]
