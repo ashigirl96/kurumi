@@ -14,7 +14,13 @@ import {
 } from './indicator.ts'
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
-import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
+import {
+  type Deliver,
+  type OutboundToDeliver,
+  type ScheduleCard,
+  Undeliverable,
+  makeOutbox,
+} from './outbound.ts'
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
@@ -67,6 +73,7 @@ export type {
   StopOutcome,
   WorkingIndicator,
   OutboundToDeliver,
+  ScheduleCard,
   TurnGrant,
 }
 
@@ -615,7 +622,9 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.forkIn(scope),
     )
     yield* checkRequests('all')
+    // CLI が書いた登録メッセージの書き直しの行は、Host の外から送信の箱を起こせないので、ここで拾う。
     yield* checkRequests('all').pipe(
+      Effect.andThen(outbox.notify),
       Effect.delay(config.requestInterval ?? requestCheckInterval),
       Effect.forever,
       Effect.forkIn(scope),

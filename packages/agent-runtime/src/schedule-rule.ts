@@ -44,6 +44,25 @@ export const formatInZone = (ms: number, timeZone: string) => {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${offset}`
 }
 
+/** 人に見せる時刻。予定の時刻帯の壁時計で、曜日と時刻帯の名前を添える */
+export const readableTime = (ms: number, timeZone: string) => {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('ja-JP', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+      .formatToParts(new Date(ms))
+      .map((p) => [p.type, p.value]),
+  )
+  return `${parts.year}-${parts.month}-${parts.day} (${parts.weekday}) ${parts.hour}:${parts.minute} ${timeZone}`
+}
+
 export const defaultLateLimitMs = (rule: Rule) => (rule.kind === 'once' ? 24 * hour : hour)
 
 const refuse = (reason: string): Validation => ({ ok: false, reason })
@@ -125,7 +144,7 @@ export const preview = (rule: Rule, after: number): number[] => {
 }
 
 export const describeRule = (rule: Rule): string => {
-  if (rule.kind === 'once') return `${rule.at} に 1 回`
+  if (rule.kind === 'once') return `${readableTime(Date.parse(rule.at), zoneOf(rule))} に 1 回`
   if (rule.kind === 'cron') return `cron ${rule.expression}（${rule.timeZone}）`
   const names = ['日', '月', '火', '水', '木', '金', '土']
   const step = 'days' in rule.every ? `${rule.every.days} 日ごと` : `${rule.every.weeks} 週ごと`

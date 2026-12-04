@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNotNull, ne, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import { Effect } from 'effect'
 
@@ -103,7 +103,7 @@ export const historySince = (agent: string, from: HistoryPosition, limit: number
         and(
           eq(conversations.agent, agent),
           gt(outboundMessages.id, from.outbound),
-          ne(outboundMessages.kind, 'notice'),
+          inArray(outboundMessages.kind, ['final', 'progress']),
           ne(outboundMessages.state, 'failed'),
           isNotNull(parent.access),
         ),

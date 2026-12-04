@@ -45,7 +45,7 @@ mkdirSync(stateDir, { recursive: true })
 const channel = 'terminal'
 const tty = process.stdout.isTTY
 const color = (code: number, text: string) => (tty ? `\x1b[${code}m${text}\x1b[0m` : text)
-const kindColor = { final: 32, progress: 36, notice: 33 } as const
+const kindColor = { final: 32, progress: 36, notice: 33, schedule: 35 } as const
 
 const rl = createInterface({ input: process.stdin, prompt: process.stdin.isTTY ? '> ' : '' })
 const show = (text: string) => {

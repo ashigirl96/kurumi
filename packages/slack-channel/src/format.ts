@@ -75,6 +75,7 @@ const decorations: Record<OutboundToDeliver['kind'], (mrkdwn: string) => string>
   final: (mrkdwn) => mrkdwn,
   progress: (mrkdwn) => `:hourglass_flowing_sand: ${mrkdwn}`,
   notice: (mrkdwn) => mrkdwn,
+  schedule: (mrkdwn) => mrkdwn,
 }
 
 export const renderOutbound = (message: Pick<OutboundToDeliver, 'kind' | 'body'>): string[] =>

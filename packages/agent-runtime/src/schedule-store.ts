@@ -1,12 +1,23 @@
-import { and, desc, eq, or, sql } from 'drizzle-orm'
+import { and, desc, eq, ne, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
-import { type Rule, defaultLateLimitMs, next, preview } from './schedule-rule.ts'
+import type { ScheduleCard } from './outbound.ts'
+import {
+  type Rule,
+  defaultLateLimitMs,
+  describeRule,
+  next,
+  preview,
+  readableTime,
+  zoneOf,
+} from './schedule-rule.ts'
 import {
   type ConversationId,
   conversations,
   inboundMessages,
   occurrences,
+  outboundMessages,
+  outboundPosts,
   schedules,
   sessions,
 } from './schema.ts'
@@ -100,6 +111,7 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
           return yield* new ScheduleRefused({ reason: '届け先の会話は許可されていない' })
         const first = next(input.rule, now)
         if (first === undefined) return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
+        const shown = preview(input.rule, now)
         const [schedule] = yield* tx
           .insert(schedules)
           .values({
@@ -115,11 +127,49 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
             nextAt: new Date(first),
             lateLimitMs: input.lateLimitMs ?? defaultLateLimitMs(input.rule),
             createdAt: new Date(now),
+            preview: shown,
           })
           .returning()
-        return { schedule: schedule!, preview: preview(input.rule, now) }
+        const session = yield* ensureActiveSession(tx, input.conversationId)
+        yield* enqueueCard(tx, schedule!.id, session.id, 0)
+        return { schedule: schedule!, preview: shown }
       }),
     )
+  })
+
+const enqueueCard = (tx: Transaction, scheduleId: number, sessionId: string, revision: number) =>
+  tx
+    .insert(outboundMessages)
+    .values({
+      sessionId,
+      turnId: null,
+      kind: 'schedule',
+      body: '',
+      scheduleId,
+      idempotencyKey: `schedule:${scheduleId}:${revision}`,
+      state: 'pending',
+    })
+    .onConflictDoNothing()
+
+/** 変更と同じ transaction で呼ぶ。最初の登録メッセージと同じ Session に積むので、書き直しが最初の投稿を追い越さない */
+const rewriteCard = (tx: Transaction, schedule: ScheduleRow) =>
+  Effect.gen(function* () {
+    const [bumped] = yield* tx
+      .update(schedules)
+      .set({ revision: sql`${schedules.revision} + 1` })
+      .where(eq(schedules.id, schedule.id))
+      .returning({ revision: schedules.revision })
+    const [first] = yield* tx
+      .select({ sessionId: outboundMessages.sessionId })
+      .from(outboundMessages)
+      .where(
+        and(eq(outboundMessages.scheduleId, schedule.id), eq(outboundMessages.kind, 'schedule')),
+      )
+      .orderBy(outboundMessages.id)
+      .limit(1)
+    const sessionId =
+      first?.sessionId ?? (yield* ensureActiveSession(tx, schedule.conversationId)).id
+    yield* enqueueCard(tx, schedule.id, sessionId, bumped!.revision)
   })
 
 type Change = 'pause' | 'resume' | 'remove'
@@ -162,7 +212,9 @@ const changeSchedule = (change: Change, id: number, actor: Actor, now: number) =
         if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
         if (!may(change === 'remove' ? 'remove' : 'change', actor, schedule))
           return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
-        return (yield* apply(tx, change, schedule, now)).length > 0
+        const changed = (yield* apply(tx, change, schedule, now)).length > 0
+        if (changed) yield* rewriteCard(tx, schedule)
+        return changed
       }),
     )
   })
@@ -178,10 +230,11 @@ export type SchedulePatch = {
   readonly delivery?: ScheduleRow['delivery']
   readonly request?: string
   readonly lateLimitMs?: number
+  readonly rule?: Rule
 }
 
-/** 次の回から効く。値が変わったときだけ true。二度押しや終わった予定は何も変えない */
-export const setSchedule = (id: number, actor: Actor, patch: SchedulePatch) =>
+/** 次の回から効く。値が変わったときだけ true。二度押しや終わった予定は何も変えない。規則を変えると、次の時刻と次の 3 回を now より後から求め直す */
+export const setSchedule = (id: number, actor: Actor, patch: SchedulePatch, now = Date.now()) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
@@ -194,14 +247,28 @@ export const setSchedule = (id: number, actor: Actor, patch: SchedulePatch) =>
           patch.delivery !== undefined && sql`${schedules.delivery} <> ${patch.delivery}`,
           patch.request !== undefined && sql`${schedules.request} <> ${patch.request}`,
           patch.lateLimitMs !== undefined && sql`${schedules.lateLimitMs} <> ${patch.lateLimitMs}`,
+          patch.rule !== undefined && sql`${schedules.rule} <> ${JSON.stringify(patch.rule)}`,
         ].filter((c) => c !== false)
         if (differs.length === 0) return false
+        const { rule, ...rest } = patch
+        const first = rule === undefined ? undefined : next(rule, now)
+        if (rule !== undefined && first === undefined)
+          return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
         const changed = yield* tx
           .update(schedules)
-          .set(patch)
+          .set({
+            ...rest,
+            ...(rule !== undefined && {
+              rule,
+              preview: preview(rule, now),
+              ...(schedule.state === 'active' && { nextAt: new Date(first!) }),
+            }),
+          })
           .where(and(eq(schedules.id, id), sql`${schedules.state} <> 'ended'`, or(...differs)))
           .returning({ id: schedules.id })
-        return changed.length > 0
+        if (changed.length === 0) return false
+        yield* rewriteCard(tx, schedule)
+        return true
       }),
     )
   })
@@ -241,4 +308,63 @@ export const listOccurrences = (scheduleId: number, limit: number) =>
       .where(eq(occurrences.scheduleId, scheduleId))
       .orderBy(desc(occurrences.scheduledAt))
       .limit(limit)
+  })
+
+/** 押された投稿が、この Agent の、この部屋の登録メッセージなら、その予定の id */
+export const scheduleOfPost = (agent: string, room: string, ts: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select({ id: schedules.id })
+      .from(outboundPosts)
+      .innerJoin(outboundMessages, eq(outboundMessages.id, outboundPosts.outboundId))
+      .innerJoin(schedules, eq(schedules.id, outboundMessages.scheduleId))
+      .innerJoin(conversations, eq(conversations.id, outboundPosts.conversationId))
+      .where(
+        and(
+          eq(outboundPosts.platformMessageId, ts),
+          eq(outboundMessages.kind, 'schedule'),
+          eq(conversations.room, room),
+          eq(conversations.agent, agent),
+          eq(schedules.agent, agent),
+          eq(schedules.conversationId, outboundPosts.conversationId),
+        ),
+      )
+    return row?.id
+  })
+
+/** 登録メッセージを送るときの中身。最初の登録メッセージの ts があれば、それを書き直す */
+export const scheduleCardOf = (outboundId: number, scheduleId: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select({ schedule: schedules, destination: conversations })
+      .from(schedules)
+      .innerJoin(conversations, eq(conversations.id, schedules.conversationId))
+      .where(eq(schedules.id, scheduleId))
+    const [first] = yield* db
+      .select({ ts: outboundPosts.platformMessageId })
+      .from(outboundPosts)
+      .innerJoin(outboundMessages, eq(outboundMessages.id, outboundPosts.outboundId))
+      .where(
+        and(
+          eq(outboundMessages.scheduleId, scheduleId),
+          eq(outboundMessages.kind, 'schedule'),
+          ne(outboundMessages.id, outboundId),
+        ),
+      )
+      .orderBy(outboundMessages.id, outboundPosts.id)
+      .limit(1)
+    const { schedule, destination } = row!
+    const zone = zoneOf(schedule.rule)
+    return {
+      scheduleId,
+      request: schedule.request,
+      rule: describeRule(schedule.rule),
+      times: (schedule.preview ?? []).map((t) => readableTime(t, zone)),
+      delivery: schedule.delivery,
+      switchable: !isThreadsMainStream(destination),
+      state: schedule.state,
+      updateTs: first?.ts,
+    } satisfies ScheduleCard
   })

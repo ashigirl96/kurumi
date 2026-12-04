@@ -87,6 +87,7 @@ export const harness = (
   const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
   sandboxes.push({ sandbox, agentsDir })
   const delivered: OutboundToDeliver[] = []
+  const cards: OutboundToDeliver[] = []
   const { deliver, register, agentName = 'test-agent', agent, ...rest } = overrides
   const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => {
     mkdirSync(agentConfigDir(join(agentsDir, name)), { recursive: true })
@@ -117,7 +118,9 @@ export const harness = (
         deliver ??
         ((m) =>
           Effect.sync(() => {
-            delivered.push(m)
+            // 登録メッセージとその書き直しは返事ではないので、別に溜める。書き直しは新しい投稿を作らない。
+            ;(m.kind === 'schedule' ? cards : delivered).push(m)
+            if (m.schedule?.updateTs !== undefined) return []
             // 本物の配達と同じく、投稿ごとに違う ts を返す。
             return [`${m.id}.000100`]
           })),
@@ -133,7 +136,7 @@ export const harness = (
     requestInterval: '20 millis',
     ...rest,
   }
-  return { sandbox, delivered, gateway, config, agentDir: config.agents[agentName]!.dir }
+  return { sandbox, delivered, cards, gateway, config, agentDir: config.agents[agentName]!.dir }
 }
 
 export const timelineDm = (room = 'c1', agent = 'test-agent') =>

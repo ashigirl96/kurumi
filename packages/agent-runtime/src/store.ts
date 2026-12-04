@@ -746,7 +746,7 @@ export const findPreviousInterruption = (sessionId: string, beforeTurnId: TurnId
         and(
           eq(outboundMessages.turnId, previous.id),
           eq(outboundMessages.state, 'delivered'),
-          ne(outboundMessages.kind, 'notice'),
+          inArray(outboundMessages.kind, ['final', 'progress']),
         ),
       )
     return { toolCalls: calls!.count, delivered: sent!.count } satisfies PreviousInterruption
@@ -1173,6 +1173,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
         turnId: outboundMessages.turnId,
         kind: outboundMessages.kind,
         body: outboundMessages.body,
+        scheduleId: outboundMessages.scheduleId,
       })
       .from(outboundMessages)
       .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
@@ -1394,7 +1395,7 @@ export const listHistory = (
         and(
           eq(sessions.conversationId, conversationId),
           eq(sessions.afterReset, resets),
-          ne(outboundMessages.kind, 'notice'),
+          inArray(outboundMessages.kind, ['final', 'progress']),
           // 届ける前の返事も入れる。分岐した子は、親の返事が届くのを待たずに動き出す。
           ne(outboundMessages.state, 'failed'),
           branch && lte(outboundMessages.createdAt, new Date(branch.until)),

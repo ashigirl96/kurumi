@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { renderOutbound } from './format.ts'
+import { scheduleBlocks, scheduleText } from './schedule-card.ts'
 
 export const slackChannelName = 'slack'
 export const defaultApiBase = 'https://slack.com/api'
@@ -93,10 +94,52 @@ const noticeBlocks = (text: string, first: boolean) => [
   { type: 'section', text: { type: 'mrkdwn', text } },
 ]
 
+const undeliverableCodes = new Set([
+  'not_in_channel',
+  'message_not_found',
+  'cant_update_message',
+  'edit_window_closed',
+])
+
 export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {
   // 送り直しで続きから出すために、投稿し終えた部分の ts を送信メッセージごとに覚える。
   const postedParts = new Map<number, string[]>()
   return (message) => {
+    const card = message.schedule
+    if (card !== undefined) {
+      const text = scheduleText(card)
+      const blocks = scheduleBlocks(card)
+      return Effect.flatMap(options.botToken, (token) =>
+        card.updateTs === undefined
+          ? callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', token, {
+              channel: message.room,
+              ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
+              text,
+              blocks,
+              unfurl_links: false,
+              unfurl_media: false,
+            }).pipe(
+              Effect.flatMap(({ ts }) =>
+                ts === undefined
+                  ? Effect.fail(new Error('slack chat.postMessage: no ts'))
+                  : Effect.succeed([ts]),
+              ),
+            )
+          : callSlack(options.apiBase ?? defaultApiBase, 'chat.update', token, {
+              channel: message.room,
+              ts: card.updateTs,
+              text,
+              blocks,
+            }).pipe(Effect.as([])),
+      ).pipe(
+        // 消された投稿は書き直せず、送り直しても同じなので、この会話の配達を止めないよう諦める。
+        Effect.mapError((error) =>
+          error instanceof SlackApiError && undeliverableCodes.has(error.code)
+            ? new Undeliverable({ reason: error.code })
+            : error,
+        ),
+      )
+    }
     const posted = postedParts.get(message.id) ?? []
     postedParts.set(message.id, posted)
     return Effect.forEach(
