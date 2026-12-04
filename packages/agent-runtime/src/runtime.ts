@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
 import { holdFirstMention } from './access-requests.ts'
@@ -13,7 +15,7 @@ import {
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
 import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
-import { moveConversationDirs } from './paths.ts'
+import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
@@ -326,8 +328,9 @@ const makeRuntime = (config: RuntimeConfig) =>
                   return
                 }
                 if ((yield* getSession(session.id))?.status !== 'active') return
-                // 見回りは Session の行だけを作るので、置き場所はここで作る。
-                yield* makeSessionDirs(agent, session)
+                // 見回りは Session の行だけを作るので、置き場所はここで作る。ある置き場所には触れない。生の受信の道に fs の待ちを挟むと、押し込みが間に合わなくなる。
+                if (!existsSync(sessionPaths(agent.dir, session).workspaceDir))
+                  yield* makeSessionDirs(agent, session)
                 yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl)
                 for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
                 // 復旧は会話ごとに 1 回しか起こさないので、ターンの間に残った起こす行はここで読み直す。ロックと枠を返してから選び直すため、kick に回す。
