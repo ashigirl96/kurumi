@@ -1211,6 +1211,28 @@ describe('Runtime', () => {
       )
     })
 
+    test('消したときに残った Agent 全体の停止の要求は、同じ名前で足し直した Agent の最初のターンを止めない', async () => {
+      const h = harness(() => parked(), { requestInterval: '600 millis' })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          const stale = yield* addControlRequest({ kind: 'stop', agent: 'a' })
+          yield* runtime.removeAgent('a')
+          yield* runtime.setAgent('a', h.config.agents.a!)
+          yield* runtime.receive(inbound('足し直した後', { agent: 'a' }))
+          yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+          yield* eventually(
+            'stale stop handled',
+            Effect.map(listPendingControlRequests, (rows) => rows.every((r) => r.id !== stale.id)),
+          )
+          yield* Effect.sleep('100 millis')
+          expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
+          expect((yield* allInbound).map((m) => m.outcome)).not.toContain('interrupted')
+        }),
+      )
+    })
+
     test('同じ要求を 2 度処理しても、やり直しは 1 回で、後から始まったターンを止めない', async () => {
       const h = harness((n) => (n === 0 ? say('答え') : parked()))
       await run(

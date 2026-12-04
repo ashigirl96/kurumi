@@ -24,6 +24,7 @@ export const makeControl = (deps: {
   readonly scope: Scope.Scope
   readonly stopTurnOf: (conversationId: ConversationId) => Effect.Effect<unknown>
   readonly stopTurnsOfAgent: (agent: string) => Effect.Effect<unknown>
+  readonly agentAddedSince: (agent: string, at: Date) => boolean
   readonly ensureSession: (
     conversation: ConversationRow,
   ) => Effect.Effect<SessionRow, DbError, AgentRuntimeDb>
@@ -61,8 +62,11 @@ export const makeControl = (deps: {
   const handleRequest = (request: ControlRequest) =>
     Effect.gen(function* () {
       if (request.kind === 'reset') yield* resetSession(request.sessionId)
-      else if (request.conversationId === null) yield* stopAgent(request.agent)
-      else {
+      // 消された Agent の名前で足し直した Agent には、足す前に書かれた停止は効かせない。
+      else if (request.conversationId === null) {
+        if (!deps.agentAddedSince(request.agent, request.requestedAt))
+          yield* stopAgent(request.agent)
+      } else {
         yield* interruptUnassignedInbound({ conversationId: request.conversationId })
         yield* consumeHandoff({ conversationId: request.conversationId })
         yield* deps.stopTurnOf(request.conversationId)

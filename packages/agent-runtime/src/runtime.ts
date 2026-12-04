@@ -502,10 +502,12 @@ const makeRuntime = (config: RuntimeConfig) =>
       whenSlotIsSpare,
     })
 
+    const addedAt = new Map<string, number>()
     const control = makeControl({
       scope,
       stopTurnOf,
       stopTurnsOfAgent,
+      agentAddedSince: (agent, at) => (addedAt.get(agent) ?? 0) >= at.getTime(),
       ensureSession,
       kick,
     })
@@ -738,7 +740,12 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const setAgent = (name: string, agent: AgentConfig) =>
       Effect.promise(() => moveConversationDirs(agent.dir)).pipe(
-        Effect.andThen(Effect.sync(() => void agents.set(name, agent))),
+        Effect.andThen(
+          Effect.sync(() => {
+            if (!agents.has(name)) addedAt.set(name, Date.now())
+            agents.set(name, agent)
+          }),
+        ),
       )
 
     // 外してから止めるので、止める間に予定の回や整理が、この Agent のターンを新しく始めない。
