@@ -49,6 +49,10 @@ const startWithClock = async (steps: unknown[][]) => {
   return setClock
 }
 
+const isCard = (p: { text: string }) => p.text.startsWith('予定を登録しました')
+/** 登録メッセージは返事ではないので、返事と根の数え方から外す */
+const posts = () => h.slack.posts.filter((p) => !isCard(p))
+
 const interruptedNotices = () => h.slack.posts.filter((p) => p.text === '作業を中断しました。')
 
 const running = () => query("select id from turns where state = 'running'").length
@@ -63,7 +67,7 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     serveHost('reply', { schedule: { clockFile, intervalMs: 50 } })
     await until('connected', () => h.slack.openConnections() === 1)
     h.slack.send(dm('e1', 'D1', '1.1'))
-    await until('first reply', () => h.slack.posts.length === 1)
+    await until('first reply', () => posts().length === 1)
 
     const added = await h.run([
       'schedule',
@@ -79,11 +83,15 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     ])
     expect(added.code).toBe(0)
     setClock(Date.now() + 61_000)
-    await until('woken', () => h.slack.posts.length === 2)
+    await until('woken', () => posts().length === 2)
     setClock(Date.now() + 122_000)
-    await until('woken again', () => h.slack.posts.length === 3)
+    await until('woken again', () => posts().length === 3)
 
-    expect(h.slack.posts.slice(1).map((p) => [p.channel, p.thread_ts, p.text])).toEqual([
+    expect(
+      posts()
+        .slice(1)
+        .map((p) => [p.channel, p.thread_ts, p.text]),
+    ).toEqual([
       ['D1', '1.1', '返事'],
       ['D1', '1.1', '返事'],
     ])
@@ -105,7 +113,7 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     serveHost('reply', { schedule: { clockFile, intervalMs: 50 } })
     await until('connected', () => h.slack.openConnections() === 1)
     h.slack.send(dm('e1', 'D1', '1.1'))
-    await until('first reply', () => h.slack.posts.length === 1)
+    await until('first reply', () => posts().length === 1)
 
     await h.run([
       'schedule',
@@ -119,11 +127,11 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     ])
     expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
     setClock(Date.now() + 61_000)
-    await until('first reply in thread', () => h.slack.posts.length === 3)
+    await until('first reply in thread', () => posts().length === 3)
     setClock(Date.now() + 122_000)
-    await until('second reply in thread', () => h.slack.posts.length === 5)
+    await until('second reply in thread', () => posts().length === 5)
 
-    const [root1, reply1, root2, reply2] = h.slack.posts.slice(1)
+    const [root1, reply1, root2, reply2] = posts().slice(1)
     expect([root1, root2].map((p) => [p?.channel, p?.thread_ts])).toEqual([
       ['D1', undefined],
       ['D1', undefined],
@@ -256,5 +264,124 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
 
     expect((await h.run(['set', '--occurrence-slots', '2'])).code).toBe(0)
     await until('the waiting occurrence turn runs', () => running() === 2)
+  })
+})
+
+const cardPost = () => h.slack.posts.find(isCard)
+
+const blocksText = (post: { blocks?: unknown } | undefined) => JSON.stringify(post?.blocks ?? [])
+
+const delivery = () => query('select delivery, revision from schedules')
+
+const press = (actionId: string, overrides: Record<string, string> = {}) => {
+  const post = cardPost()!
+  h.slack.sendAction({
+    user: 'U1',
+    actionId,
+    value: 'schedule:1',
+    channel: post.channel,
+    messageTs: post.ts,
+    ...overrides,
+  })
+}
+
+const start = async () => {
+  await setupBase()
+  await createHome()
+  const host = serveHost()
+  await until('connected', () => h.slack.openConnections() === 1)
+  h.slack.send(dm('e1', 'D1', '1.1'))
+  await until('first reply', () => h.slack.posts.length === 1)
+  const added = await h.run([
+    'schedule',
+    'add',
+    '--conversation',
+    'D1',
+    '--request',
+    '朝の要約',
+    '--cron',
+    '0 9 * * *',
+  ])
+  expect(added.code).toBe(0)
+  await until('registration message', () => cardPost() !== undefined)
+  return host
+}
+
+describe.skipIf(!lockSupported)('the registration message of a schedule', () => {
+  test('registering from the CLI posts the content, the next three times and the switch button in the destination', async () => {
+    await start()
+    const post = cardPost()!
+    expect(post.channel).toBe('D1')
+    const text = blocksText(post)
+    expect(text).toContain('朝の要約')
+    expect(text.match(/・\d{4}-\d\d-\d\d \(.\) 09:00 /g)).toHaveLength(3)
+    expect(text).toContain('本流に新規投稿する')
+    expect(text).toContain('"action_id":"schedule:new-post"')
+    expect(text).toContain('"value":"schedule:1"')
+  })
+
+  test('the user pressing the button switches the delivery, rewrites the message and turns the button around', async () => {
+    await start()
+    press('schedule:new-post')
+    await until('rewritten', () => h.slack.updates.length === 1)
+    expect(delivery()).toEqual([{ delivery: 'new-post', revision: 1 }])
+    const update = h.slack.updates[0]!
+    expect([update.channel, update.ts]).toEqual([cardPost()!.channel, cardPost()!.ts])
+    expect(blocksText(update)).toContain('このスレッドに戻す')
+    expect(blocksText(update)).toContain('"action_id":"schedule:here"')
+    expect(h.slack.posts.filter(isCard)).toHaveLength(1)
+
+    press('schedule:here')
+    await until('switched back', () => h.slack.updates.length === 2)
+    expect(delivery()).toEqual([{ delivery: 'here', revision: 2 }])
+    expect(blocksText(h.slack.updates[1])).toContain('本流に新規投稿する')
+  })
+
+  test('a second press of the same button, a press from another message and a forged value change nothing', async () => {
+    await start()
+    press('schedule:new-post')
+    await until('rewritten', () => h.slack.updates.length === 1)
+
+    press('schedule:new-post')
+    press('schedule:new-post', { messageTs: '999.999' })
+    press('schedule:new-post', { channel: 'D2' })
+    press('schedule:here', { value: 'schedule:2' })
+    press('schedule:here', { value: 'schedule:1; drop' })
+    press('schedule:other')
+    h.slack.send(dm('e2', 'D1', '1.2'))
+    await until('later event handled', () => h.slack.posts.length > 2)
+    await Bun.sleep(200)
+
+    expect(delivery()).toEqual([{ delivery: 'new-post', revision: 1 }])
+    expect(h.slack.updates).toHaveLength(1)
+    expect(h.slack.ephemerals).toEqual([])
+  })
+
+  test('a person who is not the user is refused with a message only they see, and nothing changes', async () => {
+    await start()
+    press('schedule:new-post', { user: 'U2' })
+    await until('refused', () => h.slack.ephemerals.length === 1)
+    expect(h.slack.ephemerals[0]).toMatchObject({ channel: 'D1', user: 'U2' })
+    await Bun.sleep(200)
+    expect(delivery()).toEqual([{ delivery: 'here', revision: 0 }])
+    expect(h.slack.updates).toEqual([])
+  })
+
+  test('changing the delivery from the CLI rewrites the message without restarting the Host', async () => {
+    await start()
+    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
+    await until('rewritten', () => h.slack.updates.length === 1)
+    expect(blocksText(h.slack.updates[0])).toContain('このスレッドに戻す')
+  })
+
+  test('a rewrite queued while the Host is down is posted after it comes back', async () => {
+    const host = await start()
+    host.kill(9)
+    await host.exited
+    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
+    expect(h.slack.updates).toEqual([])
+    serveHost()
+    await until('rewritten', () => h.slack.updates.length === 1)
+    expect(blocksText(h.slack.updates[0])).toContain('このスレッドに戻す')
   })
 })

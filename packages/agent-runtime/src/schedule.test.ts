@@ -881,18 +881,18 @@ describe('スレッドの中の予定の回にも利用許可の守りが効く'
   })
 })
 
-describe('登録メッセージと書き直し', () => {
-  const cardsDelivered = (h: ReturnType<typeof harness>, count: number) =>
-    eventually(
-      `${count} cards delivered`,
-      Effect.map(
-        allOutbound,
-        (rows) =>
-          h.cards.length === count &&
-          rows.filter((r) => r.kind === 'schedule').every((r) => r.state === 'delivered'),
-      ),
-    )
+const cardsDelivered = (h: ReturnType<typeof harness>, count: number) =>
+  eventually(
+    `${count} cards delivered`,
+    Effect.map(
+      allOutbound,
+      (rows) =>
+        h.cards.length === count &&
+        rows.filter((r) => r.kind === 'schedule').every((r) => r.state === 'delivered'),
+    ),
+  )
 
+describe('登録メッセージと書き直し', () => {
   test('登録すると届け先の会話に登録メッセージが 1 つ出て、次の 3 回は予定の時刻帯の壁時計で読める', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(() => say('はい'), { schedule })

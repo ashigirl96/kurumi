@@ -14,16 +14,11 @@ import {
 } from './indicator.ts'
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
-import {
-  type Deliver,
-  type OutboundToDeliver,
-  type ScheduleCard,
-  Undeliverable,
-  makeOutbox,
-} from './outbound.ts'
+import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
+import type { ScheduleCard } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'

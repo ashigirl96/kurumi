@@ -6,6 +6,7 @@ import { z } from 'zod'
 
 import { type Token, callSlack, defaultApiBase } from './deliver.ts'
 import { decodedFields } from './encoded-text.ts'
+import { plain } from './format.ts'
 
 const approvalActions = {
   view: 'approval:view',
@@ -116,15 +117,6 @@ const readable = (contentType: string | null) =>
   /^text\/|json|xml|yaml|x-www-form-urlencoded|javascript/i.test(contentType)
 
 const queryCount = (query: string) => new Set(new URLSearchParams(query).keys()).size
-
-const maxShown = 64
-
-/** Agent や Connector が決められる値。改行や空白の連なりを 1 つの空白にし、長さを切る */
-export const plain = (value: string, max = maxShown) =>
-  value
-    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
-    .trim()
-    .slice(0, max)
 
 /** mrkdwn の文に埋める値。書式と参照を作る記号を除く */
 export const inline = (value: string) =>

@@ -9,6 +9,7 @@ import {
   type ScheduleConfig,
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
+import { scheduleOfPost, setSchedule } from '@kurumi/agent-runtime/schedule-store'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
 import { makeSlackAccessRequests } from '@kurumi/slack-channel/access-request'
@@ -20,6 +21,7 @@ import {
   slackChannelName,
 } from '@kurumi/slack-channel/deliver'
 import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
+import { makeSlackSchedulePress } from '@kurumi/slack-channel/schedule-press'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
 import { Effect } from 'effect'
 
@@ -138,6 +140,17 @@ export const serve = (options: ServeOptions) =>
         },
         log: (entry) => options.log(entry),
       })
+      const schedulePress = makeSlackSchedulePress({
+        apiBase,
+        userId: options.slackUser,
+        botToken: (agent) => botTokens.get(agent),
+        store: {
+          scheduleOf: (agent, room, ts) => inDb(scheduleOfPost(agent, room, ts)),
+          switchDelivery: (id, user, delivery) =>
+            inDb(setSchedule(id, { id: user, name: null, isUser: true }, { delivery })),
+        },
+        log: (entry) => options.log(entry),
+      })
       for (const app of apps) {
         options.log({ event: 'slack-app', agent: app.agent, botUserId: app.botUserId })
         yield* connectSocketMode({
@@ -158,10 +171,17 @@ export const serve = (options: ServeOptions) =>
                 ),
               ),
           stop: runtime.stopFromIndicator,
-          interact: (interaction, redeliver) =>
-            'kind' in interaction || !interaction.actionId.startsWith('access:')
-              ? (options.interact?.(interaction) ?? Effect.succeed(undefined))
-              : accessRequests.press(interaction, app.agent, redeliver).pipe(Effect.as(undefined)),
+          interact: (interaction, redeliver) => {
+            if ('kind' in interaction)
+              return options.interact?.(interaction) ?? Effect.succeed(undefined)
+            if (interaction.actionId.startsWith('access:'))
+              return accessRequests
+                .press(interaction, app.agent, redeliver)
+                .pipe(Effect.as(undefined))
+            if (interaction.actionId.startsWith('schedule:'))
+              return schedulePress.press(interaction, app.agent).pipe(Effect.as(undefined))
+            return options.interact?.(interaction) ?? Effect.succeed(undefined)
+          },
           log: (entry) => options.log({ ...entry, agent: app.agent }),
         })
         yield* Effect.forkScoped(accessRequests.announce(app.agent))

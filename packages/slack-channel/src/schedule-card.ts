@@ -1,13 +1,13 @@
 import type { ScheduleCard } from '@kurumi/agent-runtime/runtime'
 
-import { plain } from './approval.ts'
+import { plain } from './format.ts'
 
 export const scheduleActions = {
   'new-post': 'schedule:new-post',
   here: 'schedule:here',
 } as const
 
-export const scheduleValue = (id: number) => `schedule:${id}`
+const scheduleValue = (id: number) => `schedule:${id}`
 
 // Slack の 1 つの文は 3000 字まで
 const preview = 2_900

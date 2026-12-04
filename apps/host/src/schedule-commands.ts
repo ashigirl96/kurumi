@@ -1,4 +1,10 @@
-import { describeRule, hostTimeZone, validate } from '@kurumi/agent-runtime/schedule-rule'
+import {
+  describeRule,
+  hostTimeZone,
+  readableTime,
+  validate,
+  zoneOf,
+} from '@kurumi/agent-runtime/schedule-rule'
 import {
   ScheduleRefused,
   listOccurrences,
@@ -58,6 +64,13 @@ export const scheduleCommands = {
       { name: 'delivery', value: { kind: 'choice', values: ['here', 'new-post'] } },
       { name: 'request', value: text },
       { name: 'late-limit', value: text },
+      // 時刻の規則を変えるときは、add と同じ --at・--cron・--every-days・--every-weeks（と --anchor・--weekdays）
+      { name: 'at', value: text },
+      { name: 'cron', value: text },
+      { name: 'every-days', value: text },
+      { name: 'every-weeks', value: text },
+      { name: 'anchor', value: text },
+      { name: 'weekdays', value: text },
     ],
     access: 'write',
   },
@@ -113,9 +126,9 @@ const weekdaysOf = (list: string) =>
     return index
   })
 
-type RuleOptions = Partial<
-  Record<'at' | 'cron' | 'every-days' | 'every-weeks' | 'anchor' | 'weekdays', string | undefined>
->
+const ruleOptionNames = ['at', 'cron', 'every-days', 'every-weeks', 'anchor', 'weekdays'] as const
+
+type RuleOptions = Partial<Record<(typeof ruleOptionNames)[number], string | undefined>>
 
 const ruleInputOf = (options: RuleOptions) => {
   const { at, cron, 'every-days': days, 'every-weeks': weeks, anchor, weekdays } = options
@@ -175,7 +188,7 @@ export const scheduleHandlers = {
       ),
     ).catch(refusal)
     deps.out(`added schedule ${schedule.id}`)
-    for (const time of preview) deps.out(`next: ${new Date(time).toISOString()}`)
+    for (const time of preview) deps.out(`next: ${readableTime(time, zoneOf(schedule.rule))}`)
   },
   'schedule list': async ({ options, ctx: { deps, home } }) => {
     const rows = await withDb(
@@ -191,7 +204,7 @@ export const scheduleHandlers = {
           r.state + (r.endReason === null ? '' : `(${r.endReason})`),
           describeRule(r.rule),
           r.registrant + (r.registrantIsUser ? ' (user)' : ''),
-          r.nextAt?.toISOString() ?? '-',
+          r.nextAt === null ? '-' : readableTime(r.nextAt.getTime(), zoneOf(r.rule)),
           r.delivery,
           r.request,
         ].join('\t'),
@@ -199,17 +212,29 @@ export const scheduleHandlers = {
   },
   'schedule set': async ({ args: [id = ''], options, ctx: { deps, home } }) => {
     const { delivery, request, 'late-limit': lateLimit } = options
-    if (delivery === undefined && request === undefined && lateLimit === undefined)
-      throw new UserError('give at least one of --delivery, --request and --late-limit')
+    const ruleGiven = ruleOptionNames.some((name) => options[name] !== undefined)
+    if (delivery === undefined && request === undefined && lateLimit === undefined && !ruleGiven)
+      throw new UserError(
+        'give at least one of --delivery, --request, --late-limit and a time rule (--at, --cron, --every-days, --every-weeks)',
+      )
     if (request === '') throw new UserError('--request is empty')
     if (lateLimit !== undefined && !/^[1-9][0-9]*$/.test(lateLimit))
       throw new UserError('--late-limit is a number of minutes')
+    const now = Date.now()
+    const checked = ruleGiven ? validate(ruleInputOf(options), now, hostTimeZone()) : undefined
+    if (checked && !checked.ok) throw new UserError(checked.reason)
     const changed = await changeOf(home.path, (user) =>
-      setSchedule(idOf(id), user, {
-        ...((delivery === 'here' || delivery === 'new-post') && { delivery }),
-        ...(request !== undefined && { request }),
-        ...(lateLimit !== undefined && { lateLimitMs: Number(lateLimit) * 60_000 }),
-      }),
+      setSchedule(
+        idOf(id),
+        user,
+        {
+          ...((delivery === 'here' || delivery === 'new-post') && { delivery }),
+          ...(request !== undefined && { request }),
+          ...(lateLimit !== undefined && { lateLimitMs: Number(lateLimit) * 60_000 }),
+          ...(checked?.ok && { rule: checked.rule }),
+        },
+        now,
+      ),
     )
     deps.out(changed ? `changed schedule ${id}` : `schedule ${id} is unchanged`)
   },

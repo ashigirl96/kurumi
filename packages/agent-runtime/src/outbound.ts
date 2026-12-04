@@ -1,21 +1,8 @@
 import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'effect'
 
-import { scheduleCardOf } from './schedule-store.ts'
+import { type ScheduleCard, scheduleCardOf } from './schedule-store.ts'
 import type { ConversationId, TurnId } from './schema.ts'
 import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
-
-/** 登録メッセージの中身。送るときの DB の状態から作る */
-export type ScheduleCard = {
-  readonly scheduleId: number
-  readonly request: string
-  readonly rule: string
-  readonly times: readonly string[]
-  readonly delivery: 'here' | 'new-post'
-  readonly switchable: boolean
-  readonly state: 'active' | 'paused' | 'ended'
-  /** 書き直しのとき、最初の登録メッセージの ts。無ければ新しく投稿する */
-  readonly updateTs: string | undefined
-}
 
 export type OutboundToDeliver = {
   readonly id: number

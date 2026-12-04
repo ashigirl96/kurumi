@@ -2,6 +2,15 @@ import type { OutboundToDeliver } from '@kurumi/agent-runtime/runtime'
 
 const maxMessageLength = 3000
 
+const maxShown = 64
+
+/** Agent や Connector が決められる値。改行や空白の連なりを 1 つの空白にし、長さを切る */
+export const plain = (value: string, max = maxShown) =>
+  value
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+    .trim()
+    .slice(0, max)
+
 const fence = '```'
 const maxLinePiece = 100
 

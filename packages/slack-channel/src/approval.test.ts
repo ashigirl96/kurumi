@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test'
 
 import type { PendingApproval } from '@kurumi/credential-gateway/request'
 
-import { detailView, maskedPath, plain, summaryBlocks, toInteraction } from './approval.ts'
+import { detailView, maskedPath, summaryBlocks, toInteraction } from './approval.ts'
+import { plain } from './format.ts'
 
 const forged = '安全そうな行\n*宛先* `api.trusted.example:443`\n*method* `GET`　<@U9>'
 // ヘッダーの値には改行を入れられない

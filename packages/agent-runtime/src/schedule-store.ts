@@ -1,7 +1,6 @@
 import { and, desc, eq, ne, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
-import type { ScheduleCard } from './outbound.ts'
 import {
   type Rule,
   defaultLateLimitMs,
@@ -29,6 +28,19 @@ import {
   isAllowed,
   resetsOf,
 } from './store.ts'
+
+/** 登録メッセージの中身。送るときの DB の状態から作る */
+export type ScheduleCard = {
+  readonly scheduleId: number
+  readonly request: string
+  readonly rule: string
+  readonly times: readonly string[]
+  readonly delivery: 'here' | 'new-post'
+  readonly switchable: boolean
+  readonly state: 'active' | 'paused' | 'ended'
+  /** 書き直しのとき、最初の登録メッセージの ts。無ければ新しく投稿する */
+  readonly updateTs: string | undefined
+}
 
 export type ScheduleRow = typeof schedules.$inferSelect
 
