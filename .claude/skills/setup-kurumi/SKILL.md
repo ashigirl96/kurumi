@@ -48,11 +48,13 @@ disable-model-invocation: true
 ### 4. Slack の app（Kurumi の bot）
 
 1. `scripts/slack-manifest.sh <設定の項目> validate <表示名>`、通れば `create <表示名>`。manifest は `apps/host/src/slack-app.ts` の `slackManifest` で、Slack の公式 MCP の利用者の scope と戻り先 `http://127.0.0.1:53682/callback` も載せ、「Enable Slack MCP Server」も On にする（`settings.is_mcp_enabled`）。出た `app_id` を控える。表示名は本番 `kurumi`、開発 `kurumi-dev`。
-2. `bh/slack-install.py`（`APP=<app id> WORKSPACE=<名前> OUT=<0700 の dir>/bot`）が導入の「Allow」を押し、bot のトークンを受け取る。
-3. `bh/slack-app-token.py`（`APP=<app id> OUT=<dir>/app`）が `connections:write` の app-level のトークンを作って受け取る。API は無い。
+2. `scripts/slack-manifest.sh <設定の項目> install <app id> <0700 の dir>` が `apps.developerInstall`（Slack CLI が使う、文書に無い API）で導入し、bot のトークンを `<dir>/bot`、`connections:write` の app-level のトークンを `<dir>/app` に 0600 で書く。bot の scope は Slack に出させた app の manifest から取る。同じ app に流し直しても bot のトークンは変わらない。
+3. 任意: `scripts/slack-manifest.sh <設定の項目> icon <app id> <512×512 の png>`（`apps.icon.set`、これも文書に無い API）。断られても Agent の作成は止めない。
 4. `scripts/slack-store.sh <env>-slack-app-<workspace> env/<env> <app id> <dir>`。
 
 完了: `slack-store.sh` が `slack ok: team <team id>, bot user <id>` を出して項目を作る。
+
+`install` か `icon` が `unknown_method` などで断られたら、エラーの名前を出して止める。代わりの手順は、`https://api.slack.com/apps/<app id>/install-on-team` で利用者が導入し、Basic Information で `connections:write` の app-level のトークンを作って、`<dir>/bot` と `<dir>/app` に置くこと。
 
 ### 5. Google の OAuth Client（Personal mode）
 
