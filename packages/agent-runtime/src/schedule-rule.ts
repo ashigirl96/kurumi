@@ -63,6 +63,121 @@ export const readableTime = (ms: number, timeZone: string) => {
   return `${parts.year}-${parts.month}-${parts.day} (${parts.weekday}) ${parts.hour}:${parts.minute} ${timeZone}`
 }
 
+const weekdayNames = ['日', '月', '火', '水', '木', '金', '土']
+
+const wallParts = (ms: number, timeZone: string) =>
+  Object.fromEntries(
+    new Intl.DateTimeFormat('ja-JP', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+      .formatToParts(new Date(ms))
+      .map((p) => [p.type, p.value]),
+  )
+
+const clock = (hh: string | number, mm: string | number) =>
+  `${Number(hh)}:${String(mm).padStart(2, '0')}`
+
+export const absoluteTime = (ms: number, timeZone: string, now: number) => {
+  const t = wallParts(ms, timeZone)
+  const year = wallParts(now, timeZone).year
+  const zone = timeZone === hostTimeZone() ? '' : ` ${timeZone}`
+  const date = t.year === year ? `${t.month}/${t.day}` : `${t.year}/${t.month}/${t.day}`
+  return `${date} (${t.weekday}) ${clock(t.hour!, t.minute!)}${zone}`
+}
+
+const cronDays = (field: string): number[] | undefined => {
+  const days = new Set<number>()
+  for (const part of field.split(',')) {
+    const [from, to = from] = part.split('-')
+    if (!/^[0-7]$/.test(from ?? '') || !/^[0-7]$/.test(to ?? '')) return undefined
+    for (let d = Number(from); d <= Number(to); d++) days.add(d % 7)
+  }
+  return [...days].toSorted((a, b) => a - b)
+}
+
+const daysWords = (days: readonly number[]) => {
+  if (days.length === 7) return undefined
+  if (days.join() === '1,2,3,4,5') return '平日'
+  return days.map((d) => weekdayNames[d]).join('・')
+}
+
+const cronWords = (expression: string) => {
+  const [minuteField = '', hourField = '', dayField = '', monthField = '', weekdayField = ''] =
+    expression.trim().split(/\s+/)
+  if (!/^[0-9]{1,2}$/.test(minuteField) || !/^[0-9]{1,2}$/.test(hourField)) return undefined
+  const at = clock(hourField, minuteField)
+  if (monthField !== '*') return undefined
+  const anyDay = dayField === '*' || dayField === '?'
+  const anyWeekday = weekdayField === '*' || weekdayField === '?'
+  if (anyDay && anyWeekday) return `毎日 ${at}`
+  if (anyDay) {
+    const days = cronDays(weekdayField)
+    if (days === undefined) return undefined
+    const words = daysWords(days)
+    if (words === undefined) return `毎日 ${at}`
+    return words === '平日' ? `平日 ${at}` : `毎週 ${words}${days.length === 1 ? '曜' : ''} ${at}`
+  }
+  if (anyWeekday && /^[0-9]{1,2}$/.test(dayField)) return `毎月 ${Number(dayField)} 日 ${at}`
+  return undefined
+}
+
+const startNote = (anchor: string, timeZone: string, now: number) => {
+  const [year = '', month = '', day = ''] = anchor.split('-')
+  const date =
+    Number(year) === Number(wallParts(now, timeZone).year)
+      ? `${Number(month)}/${Number(day)}`
+      : `${Number(year)}/${Number(month)}/${Number(day)}`
+  return `${date} から`
+}
+
+const bracket = (notes: readonly string[]) => (notes.length === 0 ? '' : `（${notes.join('、')}）`)
+
+// 起点を何週も前へずらしても、毎日・毎週の規則の曜日は変わらない。それで最初の回が変わるなら、起点が最初の回を遅らせている
+const delayedStart = (rule: Every, createdAt: number) => {
+  const first = next(rule, createdAt)
+  const early = new Date((dayNumber(rule.anchor) - 7 * 1000) * day).toISOString().slice(0, 10)
+  return first !== undefined && first !== next({ ...rule, anchor: early }, createdAt)
+    ? formatInZone(first, rule.timeZone).slice(0, 10)
+    : undefined
+}
+
+/** 繰り返しは次の時刻を並べず、規則の言葉だけで書く。起点が回の並びを決めるか、最初の回を登録より後へ遅らせるときは、その日付を添える */
+export const ruleWords = (
+  rule: ScheduleRule,
+  now: number,
+  createdAt = now,
+): { readonly when: string; readonly unworded?: string } => {
+  const zone = rule.kind === 'once' || rule.timeZone === hostTimeZone() ? [] : [rule.timeZone]
+  if (rule.kind === 'once') return { when: absoluteTime(Date.parse(rule.at), zoneOf(rule), now) }
+  if (rule.kind === 'cron') {
+    const words = cronWords(rule.expression)
+    return words === undefined
+      ? { when: `決まった規則で繰り返し${bracket(zone)}`, unworded: rule.expression }
+      : { when: `${words}${bracket(zone)}` }
+  }
+  const [hh = '0', mm = '0'] = rule.at.split(':')
+  const at = clock(hh, mm)
+  const cycle = 'days' in rule.every ? rule.every.days : rule.every.weeks
+  const start = cycle === 1 ? delayedStart(rule, createdAt) : rule.anchor
+  const notes = start === undefined ? zone : [...zone, startNote(start, rule.timeZone, now)]
+  if ('days' in rule.every)
+    return {
+      when: `${rule.every.days === 1 ? '毎日' : `${rule.every.days} 日ごと`} ${at}${bracket(notes)}`,
+    }
+  const days = rule.weekdays ?? [weekdayOf(dayNumber(rule.anchor))]
+  const on = `${daysWords(days) ?? '毎日'}${days.length === 1 ? '曜' : ''}`
+  const every =
+    rule.every.weeks === 1 ? '毎週' : rule.every.weeks === 2 ? '隔週' : `${rule.every.weeks} 週ごと`
+  return { when: `${every} ${on} ${at}${bracket(notes)}` }
+}
+
 export const defaultLateLimitMs = (rule: ScheduleRule) => (rule.kind === 'once' ? 24 * hour : hour)
 
 const refuse = (reason: string): Validation => ({ ok: false, reason })

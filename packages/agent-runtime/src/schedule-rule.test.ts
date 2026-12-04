@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 
-import { type ScheduleRule, describeRule, next, preview, validate } from './schedule-rule.ts'
+import {
+  type ScheduleRule,
+  absoluteTime,
+  describeRule,
+  hostTimeZone,
+  next,
+  preview,
+  ruleWords,
+  validate,
+} from './schedule-rule.ts'
 
 const tokyo = 'Asia/Tokyo'
 const now = Date.parse('2026-12-04T00:00:00Z')
@@ -279,5 +288,118 @@ describe('validate refuses what #204 refuses', () => {
 
   test('refuses a time zone croner cannot read', () => {
     expect(validate({ kind: 'cron', expression: '0 9 * * *' }, now, 'Mars/Base').ok).toBe(false)
+  })
+})
+
+describe('absoluteTime', () => {
+  const zone = hostTimeZone()
+  const render = Date.parse('2026-12-04T03:00:00Z')
+
+  test('writes an absolute date with no relative word', () => {
+    const shown = absoluteTime(Date.parse('2026-12-11T03:00:00Z'), zone, render)
+    expect(shown).toMatch(/^12\/\d{1,2} \(.\) \d{1,2}:\d{2}$/)
+    expect(shown).not.toMatch(/今日|明日|あと/)
+  })
+
+  test('adds the year only when it differs from the render year', () => {
+    expect(absoluteTime(Date.parse('2027-06-05T03:00:00Z'), zone, render)).toMatch(/^2027\/6\/\d /)
+    expect(absoluteTime(Date.parse('2026-06-05T03:00:00Z'), zone, render)).toMatch(/^6\/\d /)
+  })
+
+  test('adds the zone only when it differs from the host zone', () => {
+    const other = zone === 'Asia/Tokyo' ? 'America/New_York' : 'Asia/Tokyo'
+    expect(absoluteTime(render, other, render)).toEndWith(` ${other}`)
+    expect(absoluteTime(render, zone, render)).not.toContain(zone)
+  })
+
+  test('reads the wall clock of the given zone', () => {
+    expect(absoluteTime(Date.parse('2026-12-04T12:54:00Z'), 'Asia/Tokyo', render)).toStartWith(
+      '12/4 (金) 21:54',
+    )
+  })
+})
+
+describe('ruleWords', () => {
+  const zone = hostTimeZone()
+  const words = (expression: string) => ruleWords({ kind: 'cron', expression, timeZone: zone }, now)
+  const every = (
+    step: { days: number } | { weeks: number },
+    weekdays?: number[],
+    over: { anchor?: string; timeZone?: string } = {},
+  ): ScheduleRule => ({
+    kind: 'every',
+    every: step,
+    at: '10:00',
+    anchor: '2026-12-08',
+    ...(weekdays && { weekdays }),
+    timeZone: zone,
+    ...over,
+  })
+
+  test('puts the common cron shapes into words', () => {
+    expect(words('0 9 * * *')).toEqual({ when: '毎日 9:00' })
+    expect(words('0 9 * * 1-5')).toEqual({ when: '平日 9:00' })
+    expect(words('30 8 * * 1,4')).toEqual({ when: '毎週 月・木 8:30' })
+    expect(words('30 8 * * 1')).toEqual({ when: '毎週 月曜 8:30' })
+    expect(words('0 10 1 * *')).toEqual({ when: '毎月 1 日 10:00' })
+  })
+
+  test('reads ? in the day fields like *', () => {
+    expect(words('0 9 ? * *')).toEqual({ when: '毎日 9:00' })
+    expect(words('0 9 * * ?')).toEqual({ when: '毎日 9:00' })
+    expect(words('30 8 ? * 1')).toEqual({ when: '毎週 月曜 8:30' })
+    expect(words('0 10 1 * ?')).toEqual({ when: '毎月 1 日 10:00' })
+  })
+
+  test('puts every rules into words', () => {
+    expect(ruleWords(every({ days: 1 }, undefined, { anchor: '2026-12-01' }), now)).toEqual({
+      when: '毎日 10:00',
+    })
+    expect(ruleWords(every({ days: 3 }), now)).toEqual({ when: '3 日ごと 10:00（12/8 から）' })
+    expect(ruleWords(every({ weeks: 2 }), now)).toEqual({ when: '隔週 火曜 10:00（12/8 から）' })
+    expect(ruleWords(every({ weeks: 3 }, [1, 4]), now)).toEqual({
+      when: '3 週ごと 月・木 10:00（12/8 から）',
+    })
+    expect(ruleWords(every({ weeks: 1 }, [1, 4], { anchor: '2026-12-01' }), now)).toEqual({
+      when: '毎週 月・木 10:00',
+    })
+  })
+
+  test('adds the first date of a daily or weekly rule whose start delays its first run past the registration', () => {
+    expect(ruleWords(every({ days: 1 }, undefined, { anchor: '2026-12-20' }), now).when).toBe(
+      '毎日 10:00（12/20 から）',
+    )
+    expect(ruleWords(every({ weeks: 1 }, [1, 4]), now).when).toBe('毎週 月・木 10:00（12/10 から）')
+    const later = Date.parse('2026-12-25T00:00:00Z')
+    expect(
+      ruleWords(every({ days: 1 }, undefined, { anchor: '2026-12-20' }), later, now).when,
+    ).toBe('毎日 10:00（12/20 から）')
+    expect(ruleWords(every({ days: 1 }, undefined, { anchor: '2026-12-04' }), now).when).toBe(
+      '毎日 10:00',
+    )
+  })
+
+  test('adds the start year of an every rule only when it differs from the render year', () => {
+    expect(ruleWords(every({ weeks: 2 }, undefined, { anchor: '2027-01-05' }), now).when).toBe(
+      '隔週 火曜 10:00（2027/1/5 から）',
+    )
+  })
+
+  test('keeps the expression only for a cron it cannot put into words', () => {
+    expect(words('*/15 * * * *')).toEqual({
+      when: '決まった規則で繰り返し',
+      unworded: '*/15 * * * *',
+    })
+    expect(words('0 9 L * *').unworded).toBe('0 9 L * *')
+  })
+
+  test('names the zone of a rule only when it differs from the host zone', () => {
+    const other = zone === 'Asia/Tokyo' ? 'America/New_York' : 'Asia/Tokyo'
+    expect(ruleWords({ kind: 'cron', expression: '0 9 * * *', timeZone: other }, now).when).toBe(
+      `毎日 9:00（${other}）`,
+    )
+    expect(ruleWords(every({ weeks: 2 }, undefined, { timeZone: other }), now).when).toBe(
+      `隔週 火曜 10:00（${other}、12/8 から）`,
+    )
   })
 })
