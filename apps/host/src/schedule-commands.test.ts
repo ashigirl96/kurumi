@@ -36,6 +36,8 @@ describe('kurumi schedule', () => {
       ...thread,
       '--request',
       '朝の要約',
+      '--summary',
+      '要約',
       '--cron',
       '0 9 * * *',
     ])
@@ -68,7 +70,19 @@ describe('kurumi schedule', () => {
   test('a one-off at a time with an offset has a 24 hour late limit and one next time', async () => {
     const db = await setup()
     const at = new Date(Date.now() + 3_600_000).toISOString()
-    const added = await h.run(['schedule', 'add', ...thread, '--request', '一度だけ', '--at', at])
+    const added = await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      '一度だけ',
+      '--summary',
+      '要約',
+      '--summary',
+      '要約',
+      '--at',
+      at,
+    ])
     expect(added.code).toBe(0)
     expect(added.out.split('\n').filter((l) => l.startsWith('next: '))).toHaveLength(1)
     expect(db.query('select late_limit_ms as late from schedules').get()).toEqual({
@@ -80,6 +94,8 @@ describe('kurumi schedule', () => {
       ...thread,
       '--request',
       'x',
+      '--summary',
+      '要約',
       '--cron',
       '* * * * *',
       '--late-limit',
@@ -100,6 +116,8 @@ describe('kurumi schedule', () => {
       ...thread,
       '--request',
       '隔週',
+      '--summary',
+      '要約',
       '--every-weeks',
       '2',
       '--at',
@@ -117,6 +135,8 @@ describe('kurumi schedule', () => {
       ...thread,
       '--request',
       '3 日',
+      '--summary',
+      '要約',
       '--every-days',
       '3',
       '--at',
@@ -148,7 +168,19 @@ describe('kurumi schedule', () => {
 
   test('pause, resume and remove change the state, and a second press changes nothing', async () => {
     const db = await setup()
-    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--summary',
+      '要約',
+      '--summary',
+      '要約',
+      '--cron',
+      '* * * * *',
+    ])
     const state = () =>
       db
         .query<{ state: string; reason: string | null; nextAt: number | null }, []>(
@@ -171,7 +203,19 @@ describe('kurumi schedule', () => {
 
   test('runs lists each occurrence with what became of it', async () => {
     const db = await setup()
-    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--summary',
+      '要約',
+      '--summary',
+      '要約',
+      '--cron',
+      '* * * * *',
+    ])
     const insert = (scheduledAt: number, outcome: string) =>
       db.run(
         'insert into occurrences (schedule_id, scheduled_at, recorded_at, outcome) values (1, ?, ?, ?)',
@@ -195,9 +239,22 @@ describe('kurumi schedule', () => {
 
   test('show prints the Wake Check and why each run failed, and says none for a schedule without one', async () => {
     const db = await setup()
-    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--summary',
+      '要約',
+      '--summary',
+      '要約',
+      '--cron',
+      '* * * * *',
+    ])
     expect((await h.run(['schedule', 'show', '1'])).out.split('\n')).toEqual([
       'schedule 1\tactive\tx',
+      'summary\t要約',
       'check\tnone',
     ])
     db.run('update schedules set "check" = ? where id = 1', [
@@ -222,6 +279,7 @@ describe('kurumi schedule', () => {
     ]
     expect((await h.run(['schedule', 'show', '1'])).out.split('\n')).toEqual([
       'schedule 1\tactive\tx',
+      'summary\t要約',
       'check\tConnection gh',
       '  const a = 1',
       '  return { wake: false }',
@@ -235,7 +293,7 @@ describe('kurumi schedule', () => {
   test('refuses what cannot be registered', async () => {
     const db = await setup()
     const add = (...rest: string[]) =>
-      h.run(['schedule', 'add', ...thread, '--request', 'x', ...rest])
+      h.run(['schedule', 'add', ...thread, '--request', 'x', '--summary', '要約', ...rest])
     expect((await add()).code).toBe(1)
     expect((await add('--cron', '* * * * *', '--at', '2099-01-01T00:00:00Z')).code).toBe(1)
     expect((await add('--cron', '0 0 9 * * *')).err).toContain('5 欄')
@@ -267,6 +325,8 @@ describe('kurumi schedule', () => {
           'C9',
           '--request',
           'x',
+          '--summary',
+          '要約',
           '--cron',
           '* * * * *',
         ])
@@ -278,7 +338,19 @@ describe('kurumi schedule', () => {
 
   test('set switches the delivery from the next occurrence, and a second switch changes nothing', async () => {
     const db = await setup()
-    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--summary',
+      '要約',
+      '--summary',
+      '要約',
+      '--cron',
+      '* * * * *',
+    ])
     const column = () =>
       db.query('select delivery, request, late_limit_ms as late from schedules').get()
     expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).out).toBe(
@@ -298,6 +370,8 @@ describe('kurumi schedule', () => {
           '1',
           '--request',
           'y',
+          '--summary',
+          '要約',
           '--late-limit',
           '5',
           '--delivery',
@@ -311,11 +385,25 @@ describe('kurumi schedule', () => {
 
   test('set refuses what cannot be changed', async () => {
     const db = await setup()
-    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--summary',
+      '要約',
+      '--summary',
+      '要約',
+      '--cron',
+      '* * * * *',
+    ])
     expect((await h.run(['schedule', 'set', '1'])).code).toBe(1)
     expect((await h.run(['schedule', 'set', '1', '--delivery', 'elsewhere'])).code).toBe(2)
     expect((await h.run(['schedule', 'set', '1', '--late-limit', 'soon'])).code).toBe(1)
-    expect((await h.run(['schedule', 'set', '1', '--request', ''])).code).toBe(1)
+    expect((await h.run(['schedule', 'set', '1', '--request', '', '--summary', '要約'])).code).toBe(
+      1,
+    )
     expect((await h.run(['schedule', 'set', '9', '--delivery', 'here'])).code).toBe(1)
     await h.run(['schedule', 'remove', '1'])
     expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).out).toBe(
@@ -334,6 +422,8 @@ describe('kurumi schedule', () => {
       ...thread,
       '--request',
       '朝の要約',
+      '--summary',
+      '要約',
       '--cron',
       '0 9 * * *',
     ])
@@ -348,7 +438,19 @@ describe('kurumi schedule', () => {
 
   test('set changes the rule, recomputes the next time and queues a rewrite of the registration message', async () => {
     const db = await setup()
-    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '0 9 * * *'])
+    await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--summary',
+      '要約',
+      '--summary',
+      '要約',
+      '--cron',
+      '0 9 * * *',
+    ])
     const before = db.query('select next_at as at from schedules').get()
     const set = await h.run(['schedule', 'set', '1', '--cron', '30 18 * * 1'])
     expect(set.out).toBe('changed schedule 1')
@@ -359,8 +461,8 @@ describe('kurumi schedule', () => {
     expect(
       db.query('select kind, schedule_id as id, state from outbound_messages order by id').all(),
     ).toEqual([
-      { kind: 'schedule', id: 1, state: 'pending' },
-      { kind: 'schedule', id: 1, state: 'pending' },
+      { kind: 'schedule', id: null, state: 'pending' },
+      { kind: 'schedule-refresh', id: 1, state: 'pending' },
     ])
     expect((await h.run(['schedule', 'set', '1', '--cron', '30 18 * * 1'])).out).toBe(
       'schedule 1 is unchanged',
@@ -371,7 +473,19 @@ describe('kurumi schedule', () => {
 
   test('a new rule without --late-limit takes the late limit of the new rule', async () => {
     const db = await setup()
-    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '0 9 * * *'])
+    await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--summary',
+      '要約',
+      '--summary',
+      '要約',
+      '--cron',
+      '0 9 * * *',
+    ])
     await h.run(['schedule', 'set', '1', '--late-limit', '5'])
     const lateLimit = () =>
       db.query<{ ms: number }, []>('select late_limit_ms as ms from schedules').get()!.ms
@@ -388,7 +502,19 @@ describe('kurumi schedule', () => {
   test('resume of a schedule of someone else counts the limit again', async () => {
     const db = await setup()
     for (let i = 0; i < 2; i += 1)
-      await h.run(['schedule', 'add', ...thread, '--request', '依頼', '--cron', '0 9 * * *'])
+      await h.run([
+        'schedule',
+        'add',
+        ...thread,
+        '--request',
+        '依頼',
+        '--summary',
+        '要約',
+        '--summary',
+        '要約',
+        '--cron',
+        '0 9 * * *',
+      ])
     db.run("update schedules set registrant = 'U2', registrant_is_user = 0, expires_at = ?", [
       Date.now() + 86_400_000,
     ])
@@ -411,6 +537,8 @@ describe('kurumi schedule', () => {
       'C1',
       '--request',
       'x',
+      '--summary',
+      '要約',
       '--cron',
       '* * * * *',
     ])
@@ -435,7 +563,19 @@ describe('kurumi schedule', () => {
   test('extend moves the expiry of a schedule of someone else, revives an expired one within the limit, and refuses a schedule without an expiry', async () => {
     const db = await setup()
     const add = () =>
-      h.run(['schedule', 'add', ...thread, '--request', '依頼', '--cron', '0 9 * * *'])
+      h.run([
+        'schedule',
+        'add',
+        ...thread,
+        '--request',
+        '依頼',
+        '--summary',
+        '要約',
+        '--summary',
+        '要約',
+        '--cron',
+        '0 9 * * *',
+      ])
     await add()
     expect((await h.run(['schedule', 'extend', '1'])).err).toContain('期限は無い')
     await add()

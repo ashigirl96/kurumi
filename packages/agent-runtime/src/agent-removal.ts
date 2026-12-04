@@ -11,6 +11,7 @@ import {
   occurrences,
   outboundMessages,
   outboundPosts,
+  scheduleCards,
   scheduleNotices,
   schedules,
   sessions,
@@ -48,6 +49,14 @@ export const deleteAgentRows = (agent: string) =>
         yield* tx
           .delete(gatewayRequests)
           .where(or(eq(gatewayRequests.agent, agent), inArray(gatewayRequests.turnId, turnIds)))
+        yield* tx
+          .delete(scheduleCards)
+          .where(
+            or(
+              inArray(scheduleCards.scheduleId, scheduleIds),
+              inArray(scheduleCards.turnId, turnIds),
+            ),
+          )
         yield* tx
           .delete(outboundPosts)
           .where(inArray(outboundPosts.conversationId, conversationIds))

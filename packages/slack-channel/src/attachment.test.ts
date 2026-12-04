@@ -103,7 +103,7 @@ const files = (dir: string, names: string[]) =>
 
 const message = (
   attachments: ReturnType<typeof files>,
-  overrides: Partial<OutboundToDeliver> = {},
+  overrides: Partial<Extract<OutboundToDeliver, { kind: 'final' }>> = {},
 ): OutboundToDeliver => ({
   id: 1,
   channel: 'slack',
@@ -114,6 +114,7 @@ const message = (
   kind: 'final',
   body: '',
   attachments,
+  cards: [],
   ...overrides,
 })
 

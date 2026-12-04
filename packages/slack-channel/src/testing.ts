@@ -132,6 +132,8 @@ export type FakeSlack = {
   }[]
   /** `files.getUploadURLExternal` から数えた番号が入ると、確定が失敗する */
   readonly failUploadAttempts: Set<number>
+  /** `chat.update` の呼び出しを 1 から数えた番号が入ると、その呼び出しは失敗し、記録されない */
+  readonly failUpdateAttempts: Set<number>
   readonly origin: string
   /** 読むメソッドの呼び出しの記録。`users.info U1` のように、メソッドと対象を並べる */
   readonly lookups: string[]
@@ -226,6 +228,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const downloads: FakeSlack['downloads'] = []
   const uploads: FakeSlack['uploads'] = []
   const failUploadAttempts = new Set<number>()
+  const failUpdateAttempts = new Set<number>()
+  let updateCount = 0
   const pendingUploads = new Map<string, { name: string; content: Uint8Array }>()
   let uploadCount = 0
   const sockets: ServerWebSocket<{ appToken: string }>[] = []
@@ -488,6 +492,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         return Response.json({ ok: true })
       }
       if (url.pathname === '/api/chat.update') {
+        if (failUpdateAttempts.has(++updateCount))
+          return Response.json({ ok: false, error: 'ratelimited' })
         updates.push({ ...Update.parse(await request.json()), token })
         return Response.json({ ok: true })
       }
@@ -547,6 +553,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     downloads,
     uploads,
     failUploadAttempts,
+    failUpdateAttempts,
     origin: `http://127.0.0.1:${listener.port}`,
     lookups,
     failPostAttempts,

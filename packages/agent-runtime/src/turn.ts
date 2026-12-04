@@ -55,6 +55,7 @@ import {
   findThreadRoot,
   isAllowed,
   isAwaitingHandoff,
+  insertFinalWithCards,
   insertOutbound,
   listHistory,
   listKeptInboundBefore,
@@ -891,10 +892,9 @@ const executeTurn = (
             const files = answerFiles.splice(0)
             const text = m.result ?? ''
             if (text !== '' || files.length > 0) {
-              const stored = yield* insertOutbound({
+              const stored = yield* insertFinalWithCards({
                 sessionId: session.id,
                 turnId,
-                kind: 'final',
                 body: text,
                 idempotencyKey: `final:${turnId}:${next.cliTurns}`,
                 ...(files.length > 0 && { attachments: files }),

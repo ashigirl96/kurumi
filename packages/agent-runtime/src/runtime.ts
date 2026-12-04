@@ -17,11 +17,18 @@ import {
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
 import { sweepOutbox } from './outbound-files.ts'
-import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
+import {
+  type Deliver,
+  type OutboundToDeliver,
+  Undeliverable,
+  footnoteSeparator,
+  makeOutbox,
+} from './outbound.ts'
 import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import type { RegistrationMessage, ScheduleLimits } from './schedule-store.ts'
+import type { Rewrite, ScheduleCard } from './schedule-card.ts'
+import type { ScheduleLimits } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
@@ -64,7 +71,7 @@ import {
 } from './turn.ts'
 import { finishCheck, recoverChecks, startCheck } from './wake-check.ts'
 
-export { Undeliverable }
+export { Undeliverable, footnoteSeparator }
 
 export type {
   AgentConfig,
@@ -74,7 +81,8 @@ export type {
   StopOutcome,
   WorkingIndicator,
   OutboundToDeliver,
-  RegistrationMessage,
+  Rewrite,
+  ScheduleCard,
   TurnGrant,
 }
 
@@ -284,6 +292,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       deliveryRetryDelay,
       config.deliveryTimeout,
       (agent) => agents.get(agent)?.dir,
+      config.schedule?.now ?? Date.now,
     )
 
     const totalTurnSlots = config.maxConcurrentTurns ?? defaultTurnSlots
@@ -717,9 +726,9 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.forkIn(scope),
     )
     yield* checkRequests('all')
-    // CLI が書いた登録メッセージの書き直しの行は、Host の外から送信の箱を起こせないので、ここで拾う。
-    yield* checkRequests('all').pipe(
-      Effect.andThen(outbox.notify),
+    // CLI は Host の外から送信の箱を起こせないので、CLI が積んだカードの行もここで拾う。
+    const sweepCliWrites = checkRequests('all').pipe(Effect.andThen(outbox.notify))
+    yield* sweepCliWrites.pipe(
       Effect.delay(config.requestInterval ?? requestCheckInterval),
       Effect.forever,
       Effect.forkIn(scope),

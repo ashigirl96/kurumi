@@ -18,7 +18,7 @@ import {
   resumeSchedule,
   stopFromNotice,
 } from './schedule-store.ts'
-import { occurrences, scheduleNotices, schedules } from './schema.ts'
+import { Summary, occurrences, scheduleNotices, schedules } from './schema.ts'
 import { AgentRuntimeDb, ensureParent, setAccess, setStyle } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
@@ -56,7 +56,11 @@ const creates = (count: number): Script => ({
     steps: [
       ...Array.from({ length: count }, (_, i) => ({
         ...createCall,
-        input: { request: `依頼 ${i}`, rule: { kind: 'cron', expression: '0 9 * * *' } },
+        input: {
+          request: `依頼 ${i}`,
+          summary: Summary(`要約`),
+          rule: { kind: 'cron', expression: '0 9 * * *' },
+        },
       })),
       { kind: 'say' as const, text: '了解' },
     ],
@@ -97,6 +101,7 @@ const register = (
       agent: 'test-agent',
       conversationId,
       request: `${registrant.id} の依頼`,
+      summary: Summary(`${registrant.id} の依頼の要約`),
       rule: rule(expression, now),
       registrant,
       limits: withLimits,
@@ -245,6 +250,7 @@ describe('全員に許した部屋で利用者以外が予定を作る', () => {
             agent: 'test-agent',
             conversationId: parent.id,
             request: 'x',
+            summary: Summary('x の要約'),
             rule: rule('* * * * *', now),
             registrant: bob,
           },
@@ -389,6 +395,10 @@ describe('期限', () => {
         ])
         expect(yield* outcomesOf(others.id)).toEqual([])
         expect(notified).toContain('test-agent')
+        yield* eventually(
+          'card expired',
+          Effect.sync(() => h.refreshes.some((r) => r.rewrites[0]?.cards[0]?.status === 'expired')),
+        )
       }),
     )
   })

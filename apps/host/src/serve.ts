@@ -11,11 +11,11 @@ import {
   type ScheduleConfig,
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
+import { lastPartCarries } from '@kurumi/agent-runtime/schedule-card'
 import {
   type ScheduleLimits,
   listUnannouncedNotices,
   markNoticeAnnounced,
-  scheduleOfPost,
   setSchedule,
   stopFromNotice,
   userActor,
@@ -33,7 +33,7 @@ import {
   slackChannelName,
 } from '@kurumi/slack-channel/deliver'
 import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
-import { scheduleActions } from '@kurumi/slack-channel/registration-message'
+import { scheduleActions } from '@kurumi/slack-channel/schedule-card'
 import { makeSlackScheduleNotices, stopAction } from '@kurumi/slack-channel/schedule-notice'
 import { makeSlackSchedulePress } from '@kurumi/slack-channel/schedule-press'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
@@ -220,7 +220,7 @@ export const serve = (options: ServeOptions) =>
         userId: options.slackUser,
         botToken,
         store: {
-          scheduleOf: (agent, room, ts) => inDb(scheduleOfPost(agent, room, ts)),
+          carries: (agent, room, ts, id) => inDb(lastPartCarries(agent, room, ts, id)),
           switchDelivery: (id, user, delivery) =>
             inDb(setSchedule(id, userActor(user), { delivery })),
         },

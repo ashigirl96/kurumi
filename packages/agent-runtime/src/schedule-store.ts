@@ -1,13 +1,13 @@
-import { and, asc, count, desc, eq, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
 import {
   type ScheduleRule,
+  absoluteTime,
   defaultLateLimitMs,
-  describeRule,
   next,
   preview,
-  readableTime,
+  ruleWords,
   zoneOf,
 } from './schedule-rule.ts'
 import {
@@ -16,12 +16,13 @@ import {
   inboundMessages,
   occurrences,
   outboundMessages,
-  outboundPosts,
+  scheduleCards,
   scheduleNotices,
   schedules,
   sessions,
   turns,
   type TurnId,
+  type Summary,
   type WakeCheck,
 } from './schema.ts'
 import { visibleTo } from './search.ts'
@@ -34,20 +35,6 @@ import {
   optionalThreadRoot,
   resetsOf,
 } from './store.ts'
-
-/** 登録メッセージの中身は、送るときの DB の状態から作る */
-export type RegistrationMessage = {
-  readonly scheduleId: number
-  readonly request: string
-  readonly rule: string
-  readonly times: readonly string[]
-  readonly delivery: 'here' | 'new-post'
-  readonly switchable: boolean
-  readonly state: 'active' | 'paused' | 'ended'
-  readonly checkConnection: string | undefined
-  /** 書き直しのとき、最初の登録メッセージの ts。無ければ新しく投稿する */
-  readonly updateTs: string | undefined
-}
 
 export type ScheduleRow = typeof schedules.$inferSelect
 
@@ -93,7 +80,7 @@ export const parentAccessOf = (tx: Transaction, conversationId: ConversationId) 
     return parent?.access ?? undefined
   })
 
-const isThreadsMainStream = (conversation: ConversationRow) =>
+export const isThreadsMainStream = (conversation: ConversationRow) =>
   conversation.threadRoot === '' &&
   conversation.kind === 'channel' &&
   conversation.style === 'threads'
@@ -189,6 +176,7 @@ export type NewSchedule = {
   readonly conversationId: ConversationId
   readonly registeredIn?: ConversationId
   readonly request: string
+  readonly summary: Summary
   readonly rule: ScheduleRule
   readonly delivery?: ScheduleRow['delivery']
   readonly lateLimitMs?: number
@@ -197,6 +185,37 @@ export type NewSchedule = {
   readonly limits?: ScheduleLimits
   readonly check?: WakeCheck
 }
+
+// 変更の後に呼び、エージェントが返事を書く時点の revision を置き場所に残す。付いた後の置き場所は変えない
+const placeCard = (tx: Transaction, scheduleId: number, turnId: TurnId) =>
+  tx
+    .insert(scheduleCards)
+    .values({
+      scheduleId,
+      turnId,
+      revision: sql`(select ${schedules.revision} from ${schedules} where ${schedules.id} = ${scheduleId})`,
+    })
+    .onConflictDoUpdate({
+      target: [scheduleCards.turnId, scheduleCards.scheduleId],
+      set: { revision: sql`excluded.revision` },
+      setWhere: isNull(scheduleCards.outboundId),
+    })
+
+const postCardNow = (tx: Transaction, scheduleId: number, sessionId: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* tx
+      .insert(outboundMessages)
+      .values({
+        sessionId,
+        turnId: null,
+        kind: 'schedule',
+        body: '',
+        idempotencyKey: `schedule-cards:new:${scheduleId}`,
+        state: 'pending',
+      })
+      .returning({ id: outboundMessages.id })
+    yield* tx.insert(scheduleCards).values({ scheduleId, outboundId: row!.id })
+  })
 
 export const registerSchedule = (input: NewSchedule, now: number) =>
   Effect.gen(function* () {
@@ -221,7 +240,6 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
           if ((yield* activeCountOf(tx, input.agent, registrant.id)) >= limits.active)
             return yield* overLimit(limits.active)
         }
-        const shown = preview(input.rule, now)
         const [schedule] = yield* tx
           .insert(schedules)
           .values({
@@ -230,6 +248,7 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
             registeredIn: input.registeredIn ?? null,
             delivery: input.delivery ?? 'here',
             request: input.request,
+            summary: input.summary,
             rule: input.rule,
             registrant: registrant.id,
             registrantName: registrant.name,
@@ -238,7 +257,6 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
             lateLimitMs: input.lateLimitMs ?? defaultLateLimitMs(input.rule),
             createdAt: new Date(now),
             check: input.check ?? null,
-            preview: shown,
             ...(limits && { expiresAt: new Date(now + limits.days * dayMs) }),
           })
           .returning()
@@ -246,67 +264,82 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
           yield* tx
             .insert(scheduleNotices)
             .values({ scheduleId: schedule!.id, kind: 'registered', eventAt: new Date(now) })
-        const session = yield* ensureActiveSession(tx, input.conversationId)
-        yield* enqueueCard(tx, schedule!.id, session.id, 0)
-        return { schedule: schedule!, preview: shown }
+        if ('turnId' in input.registrant)
+          yield* placeCard(tx, schedule!.id, input.registrant.turnId)
+        else
+          yield* postCardNow(
+            tx,
+            schedule!.id,
+            (yield* ensureActiveSession(tx, input.conversationId)).id,
+          )
+        return { schedule: schedule!, preview: preview(input.rule, now) }
       }),
     )
   })
 
-const enqueueCard = (tx: Transaction, scheduleId: number, sessionId: string, revision: number) =>
-  tx
-    .insert(outboundMessages)
-    .values({
-      sessionId,
-      turnId: null,
-      kind: 'schedule',
-      body: '',
-      scheduleId,
-      idempotencyKey: `schedule:${scheduleId}:${revision}`,
-      state: 'pending',
-    })
-    .onConflictDoNothing()
+export const refreshCards = (tx: Transaction, scheduleId: number) =>
+  Effect.gen(function* () {
+    const [bumped] = yield* tx
+      .update(schedules)
+      .set({ revision: sql`${schedules.revision} + 1` })
+      .where(eq(schedules.id, scheduleId))
+      .returning({ revision: schedules.revision, conversationId: schedules.conversationId })
+    const [placed] = yield* tx
+      .select({ id: scheduleCards.id })
+      .from(scheduleCards)
+      .where(
+        and(eq(scheduleCards.scheduleId, scheduleId), sql`${scheduleCards.outboundId} is not null`),
+      )
+      .limit(1)
+    if (!placed) return
+    const session = yield* ensureActiveSession(tx, bumped!.conversationId)
+    yield* tx
+      .insert(outboundMessages)
+      .values({
+        sessionId: session.id,
+        turnId: null,
+        kind: 'schedule-refresh',
+        body: '',
+        scheduleId,
+        idempotencyKey: `schedule-refresh:${scheduleId}:${bumped!.revision}`,
+        state: 'pending',
+      })
+      .onConflictDoNothing()
+  })
 
-export const endIfFinished = (tx: Transaction, scheduleId: number) =>
+const finishIfDone = (tx: Transaction, scheduleId: number) =>
   tx
     .update(schedules)
     .set({ state: 'ended', endReason: 'done' })
     .where(
       and(eq(schedules.id, scheduleId), eq(schedules.state, 'active'), isNull(schedules.nextAt)),
     )
+    .returning({ id: schedules.id })
 
-/** 走っている確認が、止められた・消された・変えられた予定の回を起こさないよう、予定の変更と同じ transaction で呼ぶ */
-export const stopChecks = (tx: Transaction, scheduleId: number) =>
+export const endIfFinished = (tx: Transaction, scheduleId: number) =>
+  Effect.gen(function* () {
+    if ((yield* finishIfDone(tx, scheduleId)).length > 0) yield* refreshCards(tx, scheduleId)
+  })
+
+const haltChecks = (tx: Transaction, scheduleId: number) =>
   Effect.gen(function* () {
     yield* tx
       .update(occurrences)
       .set({ outcome: 'stopped' })
       .where(and(eq(occurrences.scheduleId, scheduleId), eq(occurrences.outcome, 'checking')))
     // 止めた回の確認はもう終わりの書き込みができないので、最後の回だった予定はここで終える
-    yield* endIfFinished(tx, scheduleId)
+    yield* finishIfDone(tx, scheduleId)
   })
 
-/** 変更と同じ transaction で呼ぶ。最初の登録メッセージと同じ Session に積むので、書き直しが最初の投稿を追い越さない */
-const rewriteCard = (tx: Transaction, schedule: ScheduleRow) =>
+/** 走っている確認が、止められた・消された・変えられた予定の回を起こさないよう、予定の変更と同じ transaction で呼ぶ。カードも書き直す */
+export const afterScheduleChange = (tx: Transaction, scheduleId: number) =>
   Effect.gen(function* () {
-    yield* stopChecks(tx, schedule.id)
-    const [bumped] = yield* tx
-      .update(schedules)
-      .set({ revision: sql`${schedules.revision} + 1` })
-      .where(eq(schedules.id, schedule.id))
-      .returning({ revision: schedules.revision })
-    const [first] = yield* tx
-      .select({ sessionId: outboundMessages.sessionId })
-      .from(outboundMessages)
-      .where(
-        and(eq(outboundMessages.scheduleId, schedule.id), eq(outboundMessages.kind, 'schedule')),
-      )
-      .orderBy(outboundMessages.id)
-      .limit(1)
-    const sessionId =
-      first?.sessionId ?? (yield* ensureActiveSession(tx, schedule.conversationId)).id
-    yield* enqueueCard(tx, schedule.id, sessionId, bumped!.revision)
+    yield* haltChecks(tx, scheduleId)
+    yield* refreshCards(tx, scheduleId)
   })
+
+const touch = (tx: Transaction, scheduleId: number, who: Actor | TurnActor) =>
+  'turnId' in who ? placeCard(tx, scheduleId, who.turnId) : Effect.void
 
 type Change = 'pause' | 'resume' | 'remove'
 
@@ -358,7 +391,8 @@ const changeSchedule = (
         if (change === 'resume' && schedule.state === 'paused')
           yield* withinLimit(tx, schedule, limits)
         const changed = (yield* apply(tx, change, schedule, now)).length > 0
-        if (changed) yield* rewriteCard(tx, schedule)
+        if (changed) yield* afterScheduleChange(tx, schedule.id)
+        yield* touch(tx, id, who)
         return changed
       }),
     )
@@ -410,7 +444,7 @@ export const extendSchedule = (
           .update(schedules)
           .set({ state: 'active', endReason: null, nextAt: new Date(at), expiresAt })
           .where(eq(schedules.id, id))
-        yield* rewriteCard(tx, schedule)
+        yield* afterScheduleChange(tx, schedule.id)
         return true
       }),
     )
@@ -419,6 +453,7 @@ export const extendSchedule = (
 export type SchedulePatch = {
   readonly delivery?: ScheduleRow['delivery']
   readonly request?: string
+  readonly summary?: Summary
   readonly lateLimitMs?: number
   readonly rule?: ScheduleRule
 }
@@ -439,38 +474,44 @@ export const setSchedule = (
         if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
         if (!may('change', actor, schedule))
           return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
-        const { rule, lateLimitMs: given, ...rest } = patch
-        const ruleChanges =
-          rule !== undefined && JSON.stringify(rule) !== JSON.stringify(schedule.rule)
-        const lateLimitMs = given ?? (ruleChanges ? defaultLateLimitMs(rule) : undefined)
-        const differs = [
-          rest.delivery !== undefined && sql`${schedules.delivery} <> ${rest.delivery}`,
-          rest.request !== undefined && sql`${schedules.request} <> ${rest.request}`,
-          lateLimitMs !== undefined && sql`${schedules.lateLimitMs} <> ${lateLimitMs}`,
-          rule !== undefined && sql`${schedules.rule} <> ${JSON.stringify(rule)}`,
-        ].filter((c) => c !== false)
-        if (differs.length === 0) return false
-        const first = rule === undefined ? undefined : next(rule, now)
-        if (rule !== undefined && first === undefined)
-          return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
-        const changed = yield* tx
-          .update(schedules)
-          .set({
-            ...rest,
-            ...(lateLimitMs !== undefined && { lateLimitMs }),
-            ...(rule !== undefined && {
-              rule,
-              preview: preview(rule, now),
-              ...(schedule.state === 'active' && { nextAt: new Date(first!) }),
-            }),
-          })
-          .where(and(eq(schedules.id, id), sql`${schedules.state} <> 'ended'`, or(...differs)))
-          .returning({ id: schedules.id })
-        if (changed.length === 0) return false
-        yield* rewriteCard(tx, schedule)
-        return true
+        const changed = yield* patchSchedule(tx, schedule, patch, now)
+        yield* touch(tx, id, who)
+        return changed
       }),
     )
+  })
+
+const patchSchedule = (tx: Transaction, schedule: ScheduleRow, patch: SchedulePatch, now: number) =>
+  Effect.gen(function* () {
+    const { rule, lateLimitMs: given, ...rest } = patch
+    const ruleChanges = rule !== undefined && JSON.stringify(rule) !== JSON.stringify(schedule.rule)
+    const lateLimitMs = given ?? (ruleChanges ? defaultLateLimitMs(rule) : undefined)
+    const differs = [
+      rest.delivery !== undefined && sql`${schedules.delivery} <> ${rest.delivery}`,
+      rest.request !== undefined && sql`${schedules.request} <> ${rest.request}`,
+      rest.summary !== undefined && sql`${schedules.summary} <> ${rest.summary}`,
+      lateLimitMs !== undefined && sql`${schedules.lateLimitMs} <> ${lateLimitMs}`,
+      rule !== undefined && sql`${schedules.rule} <> ${JSON.stringify(rule)}`,
+    ].filter((c) => c !== false)
+    if (differs.length === 0) return false
+    const first = rule === undefined ? undefined : next(rule, now)
+    if (rule !== undefined && first === undefined)
+      return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
+    const changed = yield* tx
+      .update(schedules)
+      .set({
+        ...rest,
+        ...(lateLimitMs !== undefined && { lateLimitMs }),
+        ...(rule !== undefined && {
+          rule,
+          ...(schedule.state === 'active' && { nextAt: new Date(first!) }),
+        }),
+      })
+      .where(and(eq(schedules.id, schedule.id), sql`${schedules.state} <> 'ended'`, or(...differs)))
+      .returning({ id: schedules.id })
+    if (changed.length === 0) return false
+    yield* afterScheduleChange(tx, schedule.id)
+    return true
   })
 
 export const getSchedule = (id: number) =>
@@ -530,66 +571,6 @@ export const listOccurrences = (scheduleId: number, limit: number) =>
       .limit(limit)
   })
 
-/** 押された投稿が、この Agent の、この部屋の登録メッセージなら、その予定の id */
-export const scheduleOfPost = (agent: string, room: string, ts: string) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    const [row] = yield* db
-      .select({ id: schedules.id })
-      .from(outboundPosts)
-      .innerJoin(outboundMessages, eq(outboundMessages.id, outboundPosts.outboundId))
-      .innerJoin(schedules, eq(schedules.id, outboundMessages.scheduleId))
-      .innerJoin(conversations, eq(conversations.id, outboundPosts.conversationId))
-      .where(
-        and(
-          eq(outboundPosts.platformMessageId, ts),
-          eq(outboundMessages.kind, 'schedule'),
-          eq(conversations.room, room),
-          eq(conversations.agent, agent),
-          eq(schedules.agent, agent),
-          eq(schedules.conversationId, outboundPosts.conversationId),
-        ),
-      )
-    return row?.id
-  })
-
-/** 登録メッセージを送るときの中身。最初の登録メッセージの ts があれば、それを書き直す */
-export const scheduleCardOf = (outboundId: number, scheduleId: number) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    const [row] = yield* db
-      .select({ schedule: schedules, destination: conversations })
-      .from(schedules)
-      .innerJoin(conversations, eq(conversations.id, schedules.conversationId))
-      .where(eq(schedules.id, scheduleId))
-    const [first] = yield* db
-      .select({ ts: outboundPosts.platformMessageId })
-      .from(outboundPosts)
-      .innerJoin(outboundMessages, eq(outboundMessages.id, outboundPosts.outboundId))
-      .where(
-        and(
-          eq(outboundMessages.scheduleId, scheduleId),
-          eq(outboundMessages.kind, 'schedule'),
-          ne(outboundMessages.id, outboundId),
-        ),
-      )
-      .orderBy(outboundMessages.id, outboundPosts.id)
-      .limit(1)
-    const { schedule, destination } = row!
-    const zone = zoneOf(schedule.rule)
-    return {
-      scheduleId,
-      request: schedule.request,
-      rule: describeRule(schedule.rule),
-      times: (schedule.preview ?? []).map((t) => readableTime(t, zone)),
-      delivery: schedule.delivery,
-      switchable: !isThreadsMainStream(destination),
-      state: schedule.state,
-      checkConnection: schedule.check?.connection,
-      updateTs: first?.ts,
-    } satisfies RegistrationMessage
-  })
-
 /** 利用者はターンの会話から見える動いている予定を全部、それ以外の人は自分が登録した分だけ見える */
 export const listSchedulesForTurn = (turnId: TurnId) =>
   Effect.gen(function* () {
@@ -610,12 +591,12 @@ export type ScheduleNoticeRow = {
   readonly scheduleId: number
   readonly state: ScheduleRow['state']
   readonly registrant: string
-  readonly registrantName: string | null
+  readonly summary: Summary
   readonly request: string
-  readonly rule: string
+  readonly when: string
+  readonly unworded: string | undefined
   readonly room: string
   readonly threadRoot: string
-  /** 期限を、予定の規則の時刻帯で読める形にしたもの */
   readonly expires: string | null
 }
 
@@ -626,18 +607,23 @@ const noticeColumns = {
   threadRoot: conversations.threadRoot,
 }
 
-const noticeOf = ({
-  notice,
-  schedule,
-  room,
-  threadRoot,
-}: {
-  notice: typeof scheduleNotices.$inferSelect
-  schedule: ScheduleRow
-  room: string
-  threadRoot: string
-}) =>
-  ({
+const noticeOf = (
+  {
+    notice,
+    schedule,
+    room,
+    threadRoot,
+  }: {
+    notice: typeof scheduleNotices.$inferSelect
+    schedule: ScheduleRow
+    room: string
+    threadRoot: string
+  },
+  now: number,
+) => {
+  const zone = zoneOf(schedule.rule)
+  const { when, unworded } = ruleWords(schedule.rule, now, schedule.createdAt.getTime())
+  return {
     id: notice.id,
     kind: notice.kind,
     eventAt: notice.eventAt,
@@ -648,16 +634,16 @@ const noticeOf = ({
     scheduleId: schedule.id,
     state: schedule.state,
     registrant: schedule.registrant,
-    registrantName: schedule.registrantName,
+    summary: schedule.summary,
     request: schedule.request,
-    rule: describeRule(schedule.rule),
+    when,
+    unworded,
     room,
     threadRoot: optionalThreadRoot(threadRoot) ?? '',
     expires:
-      schedule.expiresAt === null
-        ? null
-        : readableTime(schedule.expiresAt.getTime(), zoneOf(schedule.rule)),
-  }) satisfies ScheduleNoticeRow
+      schedule.expiresAt === null ? null : absoluteTime(schedule.expiresAt.getTime(), zone, now),
+  } satisfies ScheduleNoticeRow
+}
 
 /** DM にまだ出していない知らせ。出し直しのたびに、出せていないものだけを返す */
 export const listUnannouncedNotices = (agent: string) =>
@@ -670,7 +656,7 @@ export const listUnannouncedNotices = (agent: string) =>
       .innerJoin(conversations, eq(conversations.id, schedules.conversationId))
       .where(and(eq(schedules.agent, agent), isNull(scheduleNotices.dmTs)))
       .orderBy(asc(scheduleNotices.id))
-    return rows.map(noticeOf)
+    return rows.map((row) => noticeOf(row, Date.now()))
   })
 
 export const markNoticeAnnounced = (id: number, room: string, ts: string) =>
@@ -714,16 +700,19 @@ export const stopFromNotice = (
           .set({ stoppedAt: new Date(now) })
           .where(eq(scheduleNotices.id, id))
         const paused = yield* apply(tx, 'pause', row.schedule, now)
-        if (paused.length > 0) yield* rewriteCard(tx, row.schedule)
+        if (paused.length > 0) yield* afterScheduleChange(tx, row.schedule.id)
         const [schedule] = yield* tx
           .select()
           .from(schedules)
           .where(eq(schedules.id, row.schedule.id))
-        return noticeOf({
-          ...row,
-          notice: { ...row.notice, stoppedAt: new Date(now) },
-          schedule: schedule!,
-        })
+        return noticeOf(
+          {
+            ...row,
+            notice: { ...row.notice, stoppedAt: new Date(now) },
+            schedule: schedule!,
+          },
+          now,
+        )
       }),
     )
   })

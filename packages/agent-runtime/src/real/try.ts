@@ -45,7 +45,13 @@ mkdirSync(stateDir, { recursive: true })
 const channel = 'terminal'
 const tty = process.stdout.isTTY
 const color = (code: number, text: string) => (tty ? `\x1b[${code}m${text}\x1b[0m` : text)
-const kindColor = { final: 32, progress: 36, notice: 33, schedule: 35 } as const
+const kindColor = {
+  final: 32,
+  progress: 36,
+  notice: 33,
+  schedule: 35,
+  'schedule-refresh': 35,
+} as const
 
 const rl = createInterface({ input: process.stdin, prompt: process.stdin.isTTY ? '> ' : '' })
 const show = (text: string) => {
@@ -78,7 +84,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 
 const deliver = (m: OutboundToDeliver) =>
   Effect.sync(() => {
-    show(color(kindColor[m.kind], `[${m.kind}]`) + ` ${m.body}`)
+    show(
+      color(kindColor[m.kind], `[${m.kind}]`) +
+        ` ${m.body}${m.kind === 'final' || m.kind === 'schedule' ? m.cards.map((c) => ` [${c.summary}]`).join('') : ''}`,
+    )
     return []
   })
 

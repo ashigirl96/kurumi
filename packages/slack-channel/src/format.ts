@@ -11,6 +11,10 @@ export const plain = (value: string, max = maxShown) =>
     .trim()
     .slice(0, max)
 
+/** Slack は空の plain_text を断り、その投稿が届かないので、整えて空になる値は代わりの文に替える */
+export const plainOr = (value: string, fallback: string, max = maxShown) =>
+  plain(value, max) || fallback
+
 const fence = '```'
 const maxLinePiece = 100
 
@@ -56,6 +60,12 @@ export const splitMessage = (text: string, limit = maxMessageLength): string[] =
   let length = 0
   let openFence: string | null = null
   let seeded = 0
+  // 長い行は limit からこの分を引いた長さに割るので、開き直す fence の行と閉じる fence は、その余白に収める。
+  const reserve = Math.min(maxLinePiece, limit / 2)
+  const fenceOf = (line: string) => {
+    const opener = line.trim()
+    return opener.length + fence.length + 2 > reserve ? fence : opener
+  }
 
   const closeCost = () => (openFence ? fence.length + 1 : 0)
   const flush = () => {
@@ -65,14 +75,12 @@ export const splitMessage = (text: string, limit = maxMessageLength): string[] =
     length = openFence ? openFence.length : 0
   }
 
-  for (const line of text
-    .split('\n')
-    .flatMap((l) => hardSplit(l, Math.floor(limit - Math.min(maxLinePiece, limit / 2))))) {
+  for (const line of text.split('\n').flatMap((l) => hardSplit(l, Math.floor(limit - reserve)))) {
     const added = line.length + (lines.length > 0 ? 1 : 0)
     if (lines.length > seeded && length + added + closeCost() > limit) flush()
     length += line.length + (lines.length > 0 ? 1 : 0)
     lines.push(line)
-    if (line.trimStart().startsWith(fence)) openFence = openFence ? null : line.trim()
+    if (line.trimStart().startsWith(fence)) openFence = openFence ? null : fenceOf(line)
   }
   if (lines.length > seeded || chunks.length === 0) {
     chunks.push(lines.join('\n'))
@@ -85,6 +93,7 @@ const decorations: Record<OutboundToDeliver['kind'], (mrkdwn: string) => string>
   progress: (mrkdwn) => `:hourglass_flowing_sand: ${mrkdwn}`,
   notice: (mrkdwn) => mrkdwn,
   schedule: (mrkdwn) => mrkdwn,
+  'schedule-refresh': (mrkdwn) => mrkdwn,
 }
 
 export const renderOutbound = (message: Pick<OutboundToDeliver, 'kind' | 'body'>): string[] =>

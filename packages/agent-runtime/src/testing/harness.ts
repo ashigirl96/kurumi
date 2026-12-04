@@ -13,6 +13,7 @@ import {
   type AgentConfig,
   type InboundInput,
   type OutboundToDeliver,
+  type ScheduleCard,
   Runtime,
   type RuntimeConfig,
   type TurnGrant,
@@ -74,6 +75,11 @@ export const send = (text: string, extra: { id?: string; dropMeta?: boolean } = 
 
 export type Harness = ReturnType<typeof harness>
 
+/** 返事・途中経過・知らせ。カードは返事だけが持つ */
+type Delivered = Exclude<OutboundToDeliver, { kind: 'schedule' | 'schedule-refresh' }> & {
+  readonly cards: readonly ScheduleCard[]
+}
+
 export const harness = (
   scriptFor: (n: number) => Script,
   overrides: Partial<RuntimeConfig> & {
@@ -86,8 +92,9 @@ export const harness = (
   const sandbox = fakeSandbox(scriptFor)
   const agentsDir = mkdtempSync(join(tmpdir(), 'kurumi-runtime-'))
   sandboxes.push({ sandbox, agentsDir })
-  const delivered: OutboundToDeliver[] = []
-  const cards: OutboundToDeliver[] = []
+  const delivered: Delivered[] = []
+  const cards: Extract<OutboundToDeliver, { kind: 'schedule' }>[] = []
+  const refreshes: Extract<OutboundToDeliver, { kind: 'schedule-refresh' }>[] = []
   const { deliver, register, agentName = 'test-agent', agent, ...rest } = overrides
   const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => {
     mkdirSync(agentConfigDir(join(agentsDir, name)), { recursive: true })
@@ -118,9 +125,11 @@ export const harness = (
         deliver ??
         ((m) =>
           Effect.sync(() => {
-            // 登録メッセージとその書き直しは返事ではないので、別に溜める。
-            ;(m.kind === 'schedule' ? cards : delivered).push(m)
-            if (m.schedule?.updateTs !== undefined) return []
+            if (m.kind === 'schedule') cards.push(m)
+            else if (m.kind === 'schedule-refresh') {
+              refreshes.push(m)
+              return []
+            } else delivered.push({ cards: [], ...m })
             // 本物の配達と同じく、投稿ごとに違う ts を返す。
             return [`${m.id}.000100`]
           })),
@@ -137,7 +146,15 @@ export const harness = (
     checkSlots: Semaphore.makeUnsafe(2),
     ...rest,
   }
-  return { sandbox, delivered, cards, gateway, config, agentDir: config.agents[agentName]!.dir }
+  return {
+    sandbox,
+    delivered,
+    cards,
+    refreshes,
+    gateway,
+    config,
+    agentDir: config.agents[agentName]!.dir,
+  }
 }
 
 export const timelineDm = (room = 'c1', agent = 'test-agent') =>

@@ -1,13 +1,19 @@
 import { and, desc, eq, inArray, isNotNull, isNull, lt } from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import { type CheckJob, type CheckVerdict, failureText } from './check-verdict.ts'
+import {
+  type CheckFailure,
+  type CheckJob,
+  type CheckVerdict,
+  failureReason,
+  failureText,
+} from './check-verdict.ts'
+import { footnoteSeparator } from './outbound.ts'
+import { absoluteTime, zoneOf } from './schedule-rule.ts'
 import { type ScheduleRow, endIfFinished, ensureActiveSession } from './schedule-store.ts'
 import { decide, deliverWake } from './schedule-sweep.ts'
 import { occurrences, outboundMessages, schedules } from './schema.ts'
 import { AgentRuntimeDb, type Transaction } from './store.ts'
-
-const headLength = 40
 
 const checkingRow = (tx: Transaction, occurrenceId: number, unstarted = false) =>
   tx
@@ -73,7 +79,8 @@ const noticeFirstFailure = (
   tx: Transaction,
   schedule: ScheduleRow,
   occurrence: typeof occurrences.$inferSelect,
-  failure: string,
+  failure: CheckFailure,
+  now: number,
 ) =>
   Effect.gen(function* () {
     const [previous] = yield* tx
@@ -90,15 +97,22 @@ const noticeFirstFailure = (
       .limit(1)
     if (previous?.result === 'failed') return false
     const session = yield* ensureActiveSession(tx, schedule.conversationId)
-    const first = schedule.request.split('\n')[0]!
-    const head = first.length > headLength ? `${first.slice(0, headLength)}…` : first
+    const nextAt = schedule.state === 'active' ? schedule.nextAt : null
     yield* tx
       .insert(outboundMessages)
       .values({
         sessionId: session.id,
         turnId: null,
         kind: 'notice',
-        body: `予定 ${schedule.id}「${head}」の起こす前の確認が失敗したので、起こしませんでした（${failure}）。成功するまでは、同じ知らせを繰り返しません。理由は \`kurumi schedule show ${schedule.id}\` で見られます。`,
+        body: [
+          `*「${schedule.summary}」の予定を起こせませんでした*`,
+          `起こす前の確認が失敗しました。理由: ${failureReason(failure)}。`,
+          nextAt === null
+            ? 'この予定に、次の回はありません。'
+            : `次に確かめるのは ${absoluteTime(nextAt.getTime(), zoneOf(schedule.rule), now)} です。`,
+          '成功するまでは、同じ知らせを繰り返しません。',
+          `${footnoteSeparator}kurumi schedule show ${schedule.id}`,
+        ].join('\n'),
         idempotencyKey: `check-failed:${occurrence.id}`,
         state: 'pending',
       })
@@ -115,7 +129,7 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
         const [row] = yield* checkingRow(tx, occurrenceId)
         if (!row) return undefined
         const { occurrence, schedule } = row
-        const failure = verdict.kind === 'failed' ? failureText(verdict.failure) : null
+        const failure = verdict.kind === 'failed' ? verdict.failure : null
         const outcome =
           verdict.kind === 'wake'
             ? yield* decide(tx, schedule, occurrence.scheduledAt.getTime(), now, false)
@@ -128,7 +142,7 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
             outcome,
             checkResult: verdict.kind,
             checkNote: verdict.kind === 'wake' ? (verdict.note ?? null) : null,
-            checkFailure: failure,
+            checkFailure: failure === null ? null : failureText(failure),
           })
           .where(and(eq(occurrences.id, occurrenceId), eq(occurrences.outcome, 'checking')))
           .returning({ id: occurrences.id })
@@ -136,7 +150,7 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
         const target =
           outcome === 'woke' ? yield* deliverWake(tx, schedule, occurrenceId, now) : undefined
         const told =
-          failure !== null && (yield* noticeFirstFailure(tx, schedule, occurrence, failure))
+          failure !== null && (yield* noticeFirstFailure(tx, schedule, occurrence, failure, now))
         yield* endIfFinished(tx, schedule.id)
         return { target, outbound: told }
       }),

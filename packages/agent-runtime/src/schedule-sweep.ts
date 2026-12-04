@@ -8,7 +8,8 @@ import {
   effectiveDelivery,
   ensureActiveSession,
   parentAccessOf,
-  stopChecks,
+  refreshCards,
+  afterScheduleChange,
 } from './schedule-store.ts'
 import {
   type ConversationId,
@@ -69,7 +70,7 @@ const sweepOne = (id: number, now: number) =>
             .insert(scheduleNotices)
             .values({ scheduleId: id, kind: 'expired', eventAt: expiresAt })
             .onConflictDoNothing()
-          yield* stopChecks(tx, id)
+          yield* afterScheduleChange(tx, id)
           return { target: undefined, noticeAgent: schedule.agent, checks: [] }
         }
         if (
@@ -119,6 +120,7 @@ const sweepOne = (id: number, now: number) =>
             ? yield* deliverWake(tx, schedule, occurrence.id, now)
             : undefined
         // once の予定を確認の間も止めたり消したりできるよう、確認が終わるまで予定を終えない
+        const finishing = at === undefined && !checking
         yield* tx
           .update(schedules)
           .set(
@@ -129,6 +131,7 @@ const sweepOne = (id: number, now: number) =>
                 : { state: 'ended', endReason: 'done', nextAt: null },
           )
           .where(eq(schedules.id, id))
+        if (finishing) yield* refreshCards(tx, id)
         return {
           target,
           noticeAgent: undefined,

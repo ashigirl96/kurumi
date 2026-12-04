@@ -1,40 +1,52 @@
 import type { ScheduleNoticeRow } from '@kurumi/agent-runtime/schedule-store'
 import { Effect, Semaphore } from 'effect'
 
-import { type Interaction, inline } from './approval.ts'
+import type { Interaction } from './approval.ts'
 import { type Token, callSlack, defaultApiBase } from './deliver.ts'
-import { plain } from './format.ts'
+import { plain, plainOr } from './format.ts'
 
 export const stopAction = 'schedule:stop'
 
 const noticeValue = (id: number) => `schedule:notice:${id}`
 
+const plainText = (text: string) => ({ type: 'plain_text', text, emoji: false })
+
+const whereOf = (row: ScheduleNoticeRow) =>
+  row.threadRoot ? `<#${row.room}> のスレッドで` : `<#${row.room}> で`
+
 // Slack の 1 つの文は 3000 字まで
 const preview = 2_900
 
-// cron の * を書式として読ませないため、規則はコードの範囲に入れる。
-const codeSpan = (value: string) =>
-  `\`${plain(value).replace(/`/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}\``
-
-const plainText = (text: string) => ({ type: 'plain_text', text, emoji: false })
-
 const untrustedText = (body: string) => {
-  const shown = plain(body, preview + 1)
+  const shown = plainOr(body, '（依頼の文がありません）', preview + 1)
   return plainText(shown.length > preview ? `${shown.slice(0, preview)}…` : shown)
 }
 
-const whereOf = (row: ScheduleNoticeRow) => `<#${row.room}>${row.threadRoot ? ' のスレッド' : ''}`
-
+/** 利用者が確かめるのは依頼の文なので、省かずに出す。要約はエージェントが書いた値なので、その上の見出しに添えるだけにする */
 const detailBlocks = (row: ScheduleNoticeRow) => [
   {
-    type: 'section',
-    text: {
-      type: 'mrkdwn',
-      text: `*登録した人* <@${row.registrant}>　*会話* ${whereOf(row)}　*予定の番号* ${row.scheduleId}\n*時刻の規則* ${codeSpan(row.rule)}${row.expires === null ? '' : `　*期限* ${inline(row.expires)}`}`,
-    },
+    type: 'context',
+    elements: [plainText(`要約: ${plainOr(row.summary, '（要約がありません）', 200)}`)],
   },
   { type: 'section', text: untrustedText(row.request) },
+  {
+    type: 'context',
+    elements: [
+      plainText(
+        [
+          row.when,
+          ...(row.expires === null ? [] : [`期限 ${row.expires}`]),
+          ...(row.unworded === undefined ? [] : [`詳しい規則 ${plain(row.unworded, 200)}`]),
+        ].join('　'),
+      ),
+    ],
+  },
 ]
+
+const commandLine = (...commands: string[]) => ({
+  type: 'context',
+  elements: [{ type: 'mrkdwn', text: commands.map((c) => `\`${c}\``).join('　') }],
+})
 
 const noticeBlocks = (row: ScheduleNoticeRow) =>
   row.kind === 'registered'
@@ -43,7 +55,14 @@ const noticeBlocks = (row: ScheduleNoticeRow) =>
           type: 'section',
           text: {
             type: 'mrkdwn',
-            text: `:calendar: *利用者以外が予定を登録しました*\nAgent \`${inline(row.agent)}\` の予定です。確認は待たずに動いています。`,
+            text: `:calendar: *<@${row.registrant}> さんが ${whereOf(row)}予定を作りました*`,
+          },
+        },
+        {
+          type: 'section',
+          text: {
+            type: 'mrkdwn',
+            text: 'あなた以外の人が登録した予定です。あなたの確認を待たずに動いています。',
           },
         },
         ...detailBlocks(row),
@@ -63,22 +82,27 @@ const noticeBlocks = (row: ScheduleNoticeRow) =>
               },
             ]
           : []),
+        commandLine(
+          `kurumi schedule show ${row.scheduleId}`,
+          `kurumi schedule pause ${row.scheduleId}`,
+        ),
       ]
     : [
         {
           type: 'section',
           text: {
             type: 'mrkdwn',
-            text: `:hourglass: *予定の期限が切れました*\nAgent \`${inline(row.agent)}\` の予定を終了にしました。続けるには \`kurumi schedule extend ${row.scheduleId}\` を流してください。`,
+            text: `:hourglass: *<@${row.registrant}> さんが ${whereOf(row)}作った予定の期限が切れました*`,
           },
         },
         ...detailBlocks(row),
+        commandLine(`kurumi schedule extend ${row.scheduleId}`),
       ]
 
 const noticeText = (row: ScheduleNoticeRow) =>
   row.kind === 'registered'
-    ? `利用者以外が予定を登録しました: ${plain(row.agent)}`
-    : `予定の期限が切れました: ${plain(row.agent)}`
+    ? `予定が作られました: ${plain(row.summary, 80)}`
+    : `予定の期限が切れました: ${plain(row.summary, 80)}`
 
 type NoticeStore = {
   readonly unannounced: (agent: string) => Effect.Effect<readonly ScheduleNoticeRow[], unknown>
@@ -114,15 +138,18 @@ export const makeSlackScheduleNotices = (options: SlackScheduleNoticeOptions) =>
           const token = options.botToken(agent)
           if (!token) return
           for (const row of yield* options.store.unannounced(agent)) {
-            const posted = yield* call(token, 'chat.postMessage', {
-              channel: yield* options.userId,
-              text: noticeText(row),
-              blocks: noticeBlocks(row),
-              unfurl_links: false,
-              unfurl_media: false,
-            })
-            if (posted.ts !== undefined && posted.channel !== undefined)
-              yield* options.store.announced(row.id, posted.channel, posted.ts)
+            // 1 行の投稿の失敗が、後ろの知らせを止めない。出せなかった行は、次の announce が出し直す。
+            yield* Effect.gen(function* () {
+              const posted = yield* call(token, 'chat.postMessage', {
+                channel: yield* options.userId,
+                text: noticeText(row),
+                blocks: noticeBlocks(row),
+                unfurl_links: false,
+                unfurl_media: false,
+              })
+              if (posted.ts !== undefined && posted.channel !== undefined)
+                yield* options.store.announced(row.id, posted.channel, posted.ts)
+            }).pipe(Effect.catch((error) => note('schedule-notice-failed', agent, error)))
           }
         }),
       )
@@ -153,12 +180,16 @@ export const makeSlackScheduleNotices = (options: SlackScheduleNoticeOptions) =>
         options.log({ event: 'schedule-notice-rejected', detail: `${i.actionId} by ${i.user}` })
         return
       }
-      const text = `:no_entry: 予定 ${row.scheduleId} を止めました。次の回から流れません。再開するには \`kurumi schedule resume ${row.scheduleId}\` を流してください。`
+      const text = ':no_entry: 予定を止めました。次の回から流れません。'
       yield* call(token, 'chat.update', {
         channel: i.channel,
         ts: i.messageTs,
         text,
-        blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }, ...detailBlocks(row)],
+        blocks: [
+          { type: 'section', text: { type: 'mrkdwn', text } },
+          ...detailBlocks(row),
+          commandLine(`kurumi schedule resume ${row.scheduleId}`),
+        ],
       })
     }).pipe(Effect.catch((error) => note('schedule-notice-failed', agent, error)))
 

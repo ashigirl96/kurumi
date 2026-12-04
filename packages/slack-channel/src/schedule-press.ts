@@ -2,7 +2,7 @@ import { Effect } from 'effect'
 
 import type { Interaction } from './approval.ts'
 import { type Token, callSlack, defaultApiBase } from './deliver.ts'
-import { scheduleActions } from './registration-message.ts'
+import { scheduleActions } from './schedule-card.ts'
 
 type Delivery = 'here' | 'new-post'
 
@@ -12,12 +12,12 @@ const deliveryOf: Record<string, Delivery> = {
 }
 
 type ScheduleStore = {
-  /** 押された投稿が、この Agent の、この部屋の登録メッセージなら、その予定の id */
-  readonly scheduleOf: (
+  readonly carries: (
     agent: string,
     room: string,
     ts: string,
-  ) => Effect.Effect<number | undefined, unknown>
+    id: number,
+  ) => Effect.Effect<boolean, unknown>
   readonly switchDelivery: (
     id: number,
     user: string,
@@ -46,9 +46,8 @@ export const makeSlackSchedulePress = (options: SlackSchedulePressOptions) => {
         options.log({ event: 'schedule-press-rejected', detail: `${i.actionId} by ${i.user}` })
         return
       }
-      // 値は偽れるので、押された投稿が、この部屋のこの Agent の、その予定の登録メッセージかを、送信の記録で確かめる。
-      const found = yield* options.store.scheduleOf(agent, i.channel, i.messageTs)
-      if (found !== Number(id)) {
+      // 値は偽れるので、押された投稿が、この部屋のこの Agent の、その予定の切り替えのボタンを持つ投稿かを、送信の記録で確かめる。
+      if (!(yield* options.store.carries(agent, i.channel, i.messageTs, Number(id)))) {
         options.log({ event: 'schedule-press-rejected', detail: `${i.actionId} by ${i.user}` })
         return
       }
@@ -63,7 +62,7 @@ export const makeSlackSchedulePress = (options: SlackSchedulePressOptions) => {
         )
         return
       }
-      yield* options.store.switchDelivery(found, i.user, delivery)
+      yield* options.store.switchDelivery(Number(id), i.user, delivery)
     }).pipe(
       Effect.catch((error) =>
         Effect.sync(() =>

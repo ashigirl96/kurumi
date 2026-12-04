@@ -4,10 +4,18 @@ import { asc } from 'drizzle-orm'
 import { Effect, Semaphore } from 'effect'
 
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
+import { footnoteSeparator } from './outbound.ts'
 import { type ScheduleRule, validate } from './schedule-rule.ts'
 import { pauseSchedule, registerSchedule, removeSchedule, setSchedule } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
-import { type WakeCheck, gatewayRequests, occurrences, schedules, turns } from './schema.ts'
+import {
+  Summary,
+  type WakeCheck,
+  gatewayRequests,
+  occurrences,
+  schedules,
+  turns,
+} from './schema.ts'
 import { AgentRuntimeDb, ensureParent, openRequest, setAccess } from './store.ts'
 import {
   allInbound,
@@ -65,6 +73,7 @@ const register = (
         agent: 'test-agent',
         conversationId: parent.id,
         request: '新しい issue を見て',
+        summary: Summary('新しい issue をお知らせします'),
         rule,
         registrant: user,
         delivery: over.delivery,
@@ -210,9 +219,14 @@ describe('Wake Check の結果で、予定の回がエージェントを起こ�
         ])
         const notices = yield* failureNotices
         expect(notices.map((n) => n.idempotencyKey)).toEqual(['check-failed:1', 'check-failed:4'])
-        expect(notices[0]?.body).toContain('新しい issue を見て')
-        expect(notices[0]?.body).toContain('upstream:503')
-        expect(notices[1]?.body).toContain('threw')
+        const [headline, footnote] = notices[0]!.body.split(footnoteSeparator)
+        expect(headline).toContain('新しい issue をお知らせします')
+        expect(headline).toContain('接続先がエラーを返しました')
+        expect(headline).toContain('次に確かめるのは 12/4 (金) 9:02')
+        expect(headline).not.toMatch(/upstream|503|cron/)
+        expect(footnote).toBe('kurumi schedule show 1')
+        expect(notices[1]?.body).toContain('確認の本文が途中で止まりました')
+        expect(notices[1]?.body).not.toContain('threw')
         expect(JSON.stringify(notices)).not.toContain('secret-token-in-the-message')
       }),
     )
@@ -620,6 +634,7 @@ describe('起こせなかった回の since', () => {
           agent: 'test-agent',
           conversationId: parent.id,
           request: '他の人の依頼',
+          summary: Summary('他の人の依頼'),
           rule: everyMinute(clock.ms),
           registrant: 'other',
           registrantName: '他の人',

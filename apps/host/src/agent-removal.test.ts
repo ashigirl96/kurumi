@@ -11,7 +11,9 @@ import {
   occurrences,
   outboundMessages,
   outboundPosts,
+  scheduleCards,
   scheduleNotices,
+  Summary,
   schedules,
   sessions,
   toolCalls,
@@ -64,6 +66,7 @@ const populate = (agent: string) =>
         agent,
         conversationId: parent!.id,
         request: 'r',
+        summary: Summary('r'),
         rule: { kind: 'once', at: '2030-01-01T00:00:00Z' },
         registrant: 'U1',
         registrantIsUser: true,
@@ -102,6 +105,9 @@ const populate = (agent: string) =>
     yield* db
       .insert(outboundPosts)
       .values({ outboundId: outbound!.id, conversationId: parent!.id, platformMessageId: '2.2' })
+    yield* db
+      .insert(scheduleCards)
+      .values({ scheduleId: schedule!.id, turnId, outboundId: outbound!.id })
     yield* db.insert(toolCalls).values({
       toolUseId: `t-${agent}`,
       turnId,
@@ -145,6 +151,7 @@ const tables = [
   sessions,
   turns,
   schedules,
+  scheduleCards,
   occurrences,
   scheduleNotices,
   inboundMessages,
@@ -176,7 +183,7 @@ test('deleteAgentRows removes every row of one agent, leaves the other agent who
       return { before, after, left: left.map((r) => [r.agent, r.kind, r.handledAt] as const) }
     }),
   )
-  expect(counts.before).toEqual([4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4])
-  expect(counts.after).toEqual([2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3])
+  expect(counts.before).toEqual([4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4])
+  expect(counts.after).toEqual([2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3])
   expect(counts.left.filter(([agent]) => agent === 'work')).toEqual([['work', 'stop', null]])
 })
