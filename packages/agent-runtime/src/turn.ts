@@ -1,5 +1,4 @@
-import { mkdirSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/claude-agent-sdk'
@@ -681,16 +680,18 @@ const executeTurn = (
 
     // 置き場はコンテナの mount 元なので、先に作る。ターンが受け取った受信の添付は、ここにだけあり、ターンの終わりに消える。
     const attachmentsDir = join(attachmentsRoot(deps.agent.dir), String(turnId))
-    // 同期で作る。生の受信の押し込みを受ける準備が整うまでの道に、fs の待ちを挟まないため。
+    // 作るのも消すのも同期にする。ターンの始まりと終わりに fs の待ちを挟むと、押し込みと配達の記録との順序がずれる。
     mkdirSync(attachmentsDir, { recursive: true })
     yield* Effect.addFinalizer(() =>
-      Effect.promise(() => rm(attachmentsDir, { recursive: true, force: true })),
+      Effect.sync(() => rmSync(attachmentsDir, { recursive: true, force: true })),
     )
     const staging: AttachmentStaging = { dir: attachmentsDir, fetchers: deps.attachments }
     // 答えに付ける添付。答えの行ができるまでは、このターンが持ち主で、答えが出ないまま終わるなら消す。
     const answerFiles: OutboundAttachment[] = []
     yield* Effect.addFinalizer(() =>
-      Effect.promise(() => removeStaged(deps.agent.dir, answerFiles.splice(0))),
+      answerFiles.length === 0
+        ? Effect.void
+        : Effect.promise(() => removeStaged(deps.agent.dir, answerFiles.splice(0))),
     )
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,

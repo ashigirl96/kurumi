@@ -34,4 +34,5 @@ CI の `test` のジョブは、root の `test-timings.json`（ファイルご�
 | 名前とホスト名の正規表現は `packages/connections/src/names.ts`（`@kurumi/connections/names`）の `nameRule`・`hostRule` を読む。同じ規則を写して書かない | 判断。写しを見つけたら消して `names.ts` を読む |
 | 承認を待つ呼び出しの内側の時間切れ（Bash の上限など）は、`approvalTimeout` より長くする | `sandbox.test.ts` の `lets a Bash call outlive the approval it waits for` |
 | テストは、確かめる状態（DB の行など）が書かれるのを `until` で待ってから読む。偽の Slack の数や `Bun.sleep` を待っても、Host の書き込みは終わっていない | 判断 |
+| ターンの始まりと終わり（`executeTurn` の準備と finalizer）に、fs の非同期の待ち（`fs/promises`・`Effect.promise`）を足さない。同期の API で書く。待ちが挟まると、途中の受信の押し込みと配達の記録との順序がずれる | `schedule.test.ts` の `最初の投稿の配達の記録の途中で落ちたら…` と `schedule-tools.test.ts` の 2 人の発言を含むターンの試験が、数回に 1 回の時間切れで落ちる |
 | PR を出す前と、PR に commit を足したら、macOS の手元で `sh scripts/check-test.sh` を流す。Host の結合試験（`host-startup.test.ts`・`install.test.ts` など）は `lockSupported` が偽の Linux では飛ばされ、CI の `macos` のジョブは main への push でしか流れない。`bun run test` は試験のファイルを 1 本ずつ流すので、手元では使わない。`check:linux` と一緒に流すときは `bun run --parallel --no-exit-on-error check:linux 'sh scripts/check-test.sh'` で並べる | 判断。main で `macos` が落ちたら、その commit を直す PR を先に出す |
