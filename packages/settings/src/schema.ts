@@ -19,6 +19,9 @@ const oneOf = (name: string, column: AnySQLiteColumn, values: readonly string[])
 
 const timestamp = (name: string) => integer(name, { mode: 'timestamp_ms' })
 
+export const defaultScheduleLimit = 3
+export const defaultScheduleDays = 30
+
 // 設定の列は NULL を許し、足りないことはホストの起動で見つける。
 export const agents = sqliteTable('agents', {
   name: text().primaryKey(),
@@ -27,6 +30,9 @@ export const agents = sqliteTable('agents', {
   gitEmail: text('git_email'),
   // CHECK を足すと表の作り直しになるので、値の集合は型でだけ縛る。
   egress: text({ enum: egressPolicies }).notNull().default('restricted'),
+  // 利用者以外が登録できる、1 人あたりの有効な予定の数と期限（日）。
+  scheduleLimit: integer('schedule_limit').notNull().default(defaultScheduleLimit),
+  scheduleDays: integer('schedule_days').notNull().default(defaultScheduleDays),
 })
 
 // Agent の Channel が使う Slack の app の Connection。受信の宛先は届いた app で決まるので、1 つの app は 1 つの Agent にだけ属する。

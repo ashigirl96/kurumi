@@ -4,7 +4,15 @@ import { Context, Effect, Layer } from 'effect'
 import type { SqlError } from 'effect/sql'
 
 import * as schema from './schema.ts'
-import { agents, channels, defaultOccurrenceSlots, homeSettings, slackUser } from './schema.ts'
+import {
+  agents,
+  channels,
+  defaultOccurrenceSlots,
+  defaultScheduleDays,
+  defaultScheduleLimit,
+  homeSettings,
+  slackUser,
+} from './schema.ts'
 
 const relations = defineRelations(schema)
 
@@ -16,7 +24,10 @@ export class SettingsDb extends Context.Service<
 }
 
 export type AgentSettings = Partial<
-  Pick<typeof agents.$inferInsert, 'model' | 'gitName' | 'gitEmail' | 'egress'>
+  Pick<
+    typeof agents.$inferInsert,
+    'model' | 'gitName' | 'gitEmail' | 'egress' | 'scheduleLimit' | 'scheduleDays'
+  >
 >
 
 export const ensureAgent = (name: string) =>
@@ -35,6 +46,16 @@ export const updateAgent = (name: string, settings: AgentSettings) =>
     const db = yield* SettingsDb
     if (Object.keys(settings).length > 0)
       yield* db.update(agents).set(settings).where(eq(agents.name, name))
+  })
+
+export const getAgentScheduleLimits = (name: string) =>
+  Effect.gen(function* () {
+    const db = yield* SettingsDb
+    const [row] = yield* db.select().from(agents).where(eq(agents.name, name))
+    return {
+      active: row?.scheduleLimit ?? defaultScheduleLimit,
+      days: row?.scheduleDays ?? defaultScheduleDays,
+    }
   })
 
 export const setChannel = (agent: string, connectionId: string) =>

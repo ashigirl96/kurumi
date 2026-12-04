@@ -159,6 +159,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
       deps.out(`agent ${a.name}`)
       deps.out(`  model: ${a.model ?? '-'}`)
       deps.out(`  git: ${a.gitName ?? '-'} <${a.gitEmail ?? '-'}>`)
+      deps.out(`  schedules by others: ${a.scheduleLimit} each, ${a.scheduleDays} days`)
       for (const c of channels.filter((x) => x.agent === a.name))
         deps.out(
           `  slack app: ${connections.get(c.connectionId) ?? `${c.connectionId} (not in the store)`}`,
@@ -199,6 +200,12 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     requireDb(home.path)
     const agent = options.agent ?? defaultAgent
     if (!nameRule.test(agent)) throw new UserError(`invalid agent name ${agent}`)
+    const wholeNumbers = ['schedule-limit', 'schedule-days'] as const
+    for (const name of wholeNumbers) {
+      const value = options[name]
+      if (value !== undefined && !/^[1-9][0-9]*$/.test(value))
+        throw new UserError(`--${name} is a whole number of 1 or more`)
+    }
     const slackApp = options['slack-app']
     const noSlackApp = options['no-slack-app'] !== undefined
     if (slackApp !== undefined && noSlackApp)
@@ -240,6 +247,12 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
                 ...(options.model !== undefined && { model: options.model }),
                 ...(options['git-name'] !== undefined && { gitName: options['git-name'] }),
                 ...(options['git-email'] !== undefined && { gitEmail: options['git-email'] }),
+                ...(options['schedule-limit'] !== undefined && {
+                  scheduleLimit: Number(options['schedule-limit']),
+                }),
+                ...(options['schedule-days'] !== undefined && {
+                  scheduleDays: Number(options['schedule-days']),
+                }),
               })
               if (connection) yield* setChannel(agent, connection.id)
               if (noSlackApp) yield* removeChannel(agent)

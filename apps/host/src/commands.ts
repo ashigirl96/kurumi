@@ -47,6 +47,9 @@ export const commands = {
       { name: 'model', value: text },
       { name: 'git-name', value: text },
       { name: 'git-email', value: text },
+      // 利用者以外が登録できる、1 人あたりの有効な予定の数と期限（日）。動いている Host には次の登録から効く
+      { name: 'schedule-limit', value: text },
+      { name: 'schedule-days', value: text },
       { name: 'slack-app', value: { kind: 'connection' } },
       { name: 'no-slack-app', value: 'flag' },
     ],
