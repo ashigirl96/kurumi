@@ -590,17 +590,25 @@ export const listUnfinishedTurns = Effect.gen(function* () {
       channel: conversations.channel,
       agent: conversations.agent,
       room: conversations.room,
+      threadRoot: conversations.threadRoot,
     })
     .from(turns)
     .leftJoin(sessions, eq(sessions.id, turns.sessionId))
     .leftJoin(conversations, eq(conversations.id, sessions.conversationId))
     .where(inArray(turns.state, unfinishedTurnStates))
-  return rows.map(({ turn, channel, agent, room }) => ({
+  return rows.map(({ turn, channel, agent, room, threadRoot }) => ({
     ...turn,
     indicator:
       turn.indicatorAnchor === null || channel === null || agent === null || room === null
         ? undefined
         : { channel, agent, room, anchor: turn.indicatorAnchor },
+    draft:
+      turn.draftMessageId === null || channel === null || agent === null || room === null
+        ? undefined
+        : {
+            target: { channel, agent, room, threadRoot: optionalThreadRoot(threadRoot ?? '') },
+            id: turn.draftMessageId,
+          },
   }))
 })
 
@@ -965,18 +973,31 @@ export const listKeptInboundBefore = (conversationId: ConversationId, beforeId: 
 
 export type NewOutbound = Pick<
   typeof outboundMessages.$inferInsert,
-  'sessionId' | 'turnId' | 'kind' | 'body' | 'idempotencyKey'
+  'sessionId' | 'turnId' | 'kind' | 'body' | 'idempotencyKey' | 'draftMessageId'
 >
 
+/** Draft Reply を渡す行は、ターンが覚えている Draft Reply の id を同じトランザクションで下ろす */
 export const insertOutbound = (message: NewOutbound) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
-    const stored = yield* db
-      .insert(outboundMessages)
-      .values({ ...message, state: 'pending' })
-      .onConflictDoNothing()
-      .returning({ id: outboundMessages.id })
-    return stored.length > 0
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const stored = yield* tx
+          .insert(outboundMessages)
+          .values({ ...message, state: 'pending' })
+          .onConflictDoNothing()
+          .returning({ id: outboundMessages.id })
+        if (stored.length > 0 && message.draftMessageId != null && message.turnId != null)
+          yield* tx.update(turns).set({ draftMessageId: null }).where(eq(turns.id, message.turnId))
+        return stored.length > 0
+      }),
+    )
+  })
+
+export const setTurnDraft = (turnId: TurnId, draftMessageId: string | null) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db.update(turns).set({ draftMessageId }).where(eq(turns.id, turnId))
   })
 
 /** 数えて入れるまでを 1 つのトランザクションで行うので、並んだ呼び出しでも上限を超えない。同じ冪等キーの再送は数えない。 */
@@ -1172,6 +1193,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
         kind: outboundMessages.kind,
         body: outboundMessages.body,
         scheduleId: outboundMessages.scheduleId,
+        draftMessageId: outboundMessages.draftMessageId,
       })
       .from(outboundMessages)
       .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
@@ -1191,7 +1213,11 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
       .where(and(eq(outboundMessages.id, next.id), eq(outboundMessages.state, 'pending')))
       .returning({ id: outboundMessages.id })
     return claimed.length === 1
-      ? { ...next, threadRoot: optionalThreadRoot(next.threadRoot) }
+      ? {
+          ...next,
+          threadRoot: optionalThreadRoot(next.threadRoot),
+          draftMessageId: next.draftMessageId ?? undefined,
+        }
       : undefined
   })
 

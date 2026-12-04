@@ -88,6 +88,8 @@ export const turns = sqliteTable(
     // 整理のターンは受信を持たず、チャットに何も出さない。CHECK を足すと表の作り直しになるので、値の集合は型でだけ縛る。
     maintenance: text({ enum: maintenanceReasons }),
     indicatorAnchor: text('indicator_anchor'),
+    // 終わっていないターンの、チャットに出ている Draft Reply。落ちた後の Recovery が消す。
+    draftMessageId: text('draft_message_id'),
   },
   (t) => [oneOf('turns_state_check', t.state, turnStates)],
 )
@@ -388,6 +390,8 @@ export const outboundMessages = sqliteTable(
     idempotencyKey: text('idempotency_key').notNull().unique(),
     // kind が 'schedule' の行（登録メッセージと書き直し）だけが持つ。
     scheduleId: integer('schedule_id').references(() => schedules.id),
+    // final の行は、最初の部分を新しく投稿せず、この Draft Reply の発言を書き換えて送る。
+    draftMessageId: text('draft_message_id'),
     state: text({ enum: outboundStates }).notNull(),
     createdAt: timestamp('created_at')
       .notNull()

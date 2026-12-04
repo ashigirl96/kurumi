@@ -17,6 +17,8 @@ export type OutboundToDeliver = {
   readonly kind: 'final' | 'progress' | 'notice' | 'schedule'
   readonly body: string
   readonly schedule?: RegistrationMessage
+  /** final の行が、最初の部分として書き換える Draft Reply の発言 */
+  readonly draftMessageId?: string | undefined
 }
 
 /** 送り直しても届かないので、行を failed で終えて送り直さない */
