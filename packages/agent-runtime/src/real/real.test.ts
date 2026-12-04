@@ -33,8 +33,9 @@ import {
   allTurns,
   inbound as fakeInbound,
   pathsOf,
-  run,
+  run as runHarness,
   stopConversation,
+  timelineDm,
 } from '../testing/harness.ts'
 import { prepareConnectorCheck } from './connector-isolation.ts'
 import { type RealStack, realAgent, startRealStack } from './stack.ts'
@@ -59,6 +60,10 @@ import {
 // ゲートウェイは realAgent にだけ資格情報を差し込むので、受信もその Agent で受ける。
 const inbound: typeof fakeInbound = (body, overrides) =>
   fakeInbound(body, { agent: realAgent, ...overrides })
+
+// 試験は DM の本流で続けて話し、押し込み・停止・resume を確かめるので、既定の threads ではなく timeline にする。
+const run: typeof runHarness = (h, body, transformer) =>
+  runHarness(h, Effect.andThen(timelineDm('c1', realAgent), body), transformer)
 
 const mention = (body: string, platformMessageId: string) =>
   inbound(`<@UBOT> ${body}`, {
