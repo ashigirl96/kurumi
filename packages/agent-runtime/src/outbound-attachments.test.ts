@@ -57,6 +57,13 @@ const readingDeliver = () => {
 const outboxFolders = (h: Harness) =>
   existsSync(outboxRoot(h.agentDir)) ? readdirSync(outboxRoot(h.agentDir)) : []
 
+/** 置き場は、届いた記録の後に消える。記録を待っただけで読むと、消える前に読む */
+const outboxEmptied = (h: Harness) =>
+  eventually(
+    'outbox emptied',
+    Effect.sync(() => outboxFolders(h).length === 0),
+  )
+
 const script = (...steps: Step[]): Script => ({
   first: { steps: [...steps] },
 })
@@ -79,6 +86,7 @@ describe('送るファイル', () => {
         yield* runtime.receive(inbound('作って'))
         yield* eventually('turn completed', turnsEnded(1))
         yield* deliveredRows(1)
+        yield* outboxEmptied(h)
       }),
     )
     expect(seen).toEqual([
@@ -133,6 +141,7 @@ describe('送るファイル', () => {
         yield* runtime.receive(inbound('始めて'))
         yield* eventually('turn completed', turnsEnded(1))
         yield* deliveredRows(2)
+        yield* outboxEmptied(h)
       }),
     )
     expect(seen).toEqual([
@@ -216,10 +225,7 @@ describe('送るファイル', () => {
           'given up',
           Effect.map(allOutbound, (rows) => rows.length === 1 && rows[0]!.state === 'failed'),
         )
-        yield* eventually(
-          'removed',
-          Effect.sync(() => outboxFolders(h).length === 0),
-        )
+        yield* outboxEmptied(h)
       }),
     )
   })
@@ -245,6 +251,7 @@ describe('送るファイル', () => {
         yield* runtime.receive(inbound('送って'))
         yield* eventually('turn completed', turnsEnded(1))
         yield* deliveredRows(1)
+        yield* outboxEmptied(h)
       }),
     )
     expect(seen.map((m) => m.files.map((f) => f.content))).toEqual([['z']])
@@ -350,7 +357,7 @@ describe('送るファイル', () => {
             attachments: [{ name: 'wait.txt', type: 'text/plain', staged: 'pending/wait.txt' }],
           })
         }).pipe(Effect.provide(db))
-        yield* boot(deliveredRows(1))
+        yield* boot(Effect.andThen(deliveredRows(1), outboxEmptied(h)))
       }),
     )
     expect(seen).toEqual([
