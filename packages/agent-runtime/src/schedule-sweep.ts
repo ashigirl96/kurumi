@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, lte, ne, or } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { next } from './schedule-rule.ts'
@@ -10,6 +10,7 @@ import {
   parentAccessOf,
 } from './schedule-store.ts'
 import {
+  type ConversationId,
   conversations,
   inboundMessages,
   occurrences,
@@ -17,7 +18,7 @@ import {
   scheduleNotices,
   schedules,
 } from './schema.ts'
-import { AgentRuntimeDb, type Transaction, isAllowed, resetsOf } from './store.ts'
+import { AgentRuntimeDb, type Transaction, isAllowed, resetsOf, upsertThread } from './store.ts'
 
 type Outcome = (typeof occurrences.$inferInsert)['outcome']
 
@@ -132,20 +133,13 @@ const sweepOne = (id: number, now: number) =>
               .where(eq(occurrences.id, occurrence.id))
             outbound = true
           } else {
-            target = yield* ensureActiveSession(tx, schedule.conversationId)
-            yield* tx.insert(inboundMessages).values({
-              conversationId: schedule.conversationId,
-              platformMessageId: `occurrence:${occurrence.id}`,
-              sender: schedule.registrant,
-              senderName: schedule.registrantName,
-              fromUser: schedule.registrantIsUser,
-              mentioned: true,
-              wakes: true,
-              body: schedule.request,
-              receivedAt: new Date(now),
-              occurrenceId: occurrence.id,
-              afterReset: resetsOf(schedule.conversationId),
-            })
+            target = yield* wakeOccurrence(
+              tx,
+              schedule,
+              occurrence.id,
+              schedule.conversationId,
+              now,
+            )
           }
         }
         yield* tx
@@ -159,6 +153,65 @@ const sweepOne = (id: number, now: number) =>
         return { target, outbound, noticeAgent: undefined }
       }),
     )
+  })
+
+/** 予定の回の起こす行を、届け先の会話の動いている Session（無ければ作る）に書き、その Session を返す */
+const wakeOccurrence = (
+  tx: Transaction,
+  schedule: ScheduleRow,
+  occurrenceId: number,
+  conversationId: ConversationId,
+  receivedAt: number,
+) =>
+  Effect.gen(function* () {
+    const session = yield* ensureActiveSession(tx, conversationId)
+    yield* tx.insert(inboundMessages).values({
+      conversationId,
+      platformMessageId: `occurrence:${occurrenceId}`,
+      sender: schedule.registrant,
+      senderName: schedule.registrantName,
+      fromUser: schedule.registrantIsUser,
+      mentioned: true,
+      wakes: true,
+      body: schedule.request,
+      receivedAt: new Date(receivedAt),
+      occurrenceId,
+      afterReset: resetsOf(conversationId),
+    })
+    return session
+  })
+
+/** new-post の根の配達の記録と同じ transaction で、根の下のスレッドに予定の回の起こす行を書き、起こす Session を返す */
+export const continueOccurrence = (tx: Transaction, rootOutboundId: number, rootTs: string) =>
+  Effect.gen(function* () {
+    const [row] = yield* tx
+      .select({
+        occurrence: occurrences,
+        schedule: schedules,
+        followed: sql<number>`exists (select 1 from inbound_messages where occurrence_id = ${occurrences.id})`,
+      })
+      .from(occurrences)
+      .innerJoin(schedules, eq(schedules.id, occurrences.scheduleId))
+      .where(and(eq(occurrences.rootOutboundId, rootOutboundId), eq(occurrences.outcome, 'woke')))
+    if (!row || row.followed) return undefined
+    const { occurrence, schedule } = row
+    if (!isAllowed(yield* parentAccessOf(tx, schedule.conversationId), schedule.registrantIsUser)) {
+      yield* tx
+        .update(occurrences)
+        .set({ outcome: 'access' })
+        .where(eq(occurrences.id, occurrence.id))
+      return undefined
+    }
+    const [destination] = yield* tx
+      .select()
+      .from(conversations)
+      .where(eq(conversations.id, schedule.conversationId))
+    const [parent] = yield* tx
+      .select()
+      .from(conversations)
+      .where(eq(conversations.id, destination!.parentId ?? destination!.id))
+    const thread = yield* upsertThread(tx, parent!, rootTs, 'agent')
+    return yield* wakeOccurrence(tx, schedule, occurrence.id, thread.id, Date.now())
   })
 
 const decide = (tx: Transaction, schedule: ScheduleRow, last: number, now: number) =>

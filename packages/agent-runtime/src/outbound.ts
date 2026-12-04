@@ -1,6 +1,7 @@
 import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'effect'
 
 import { type ScheduleCard, scheduleCardOf } from './schedule-store.ts'
+import { continueOccurrence } from './schedule-sweep.ts'
 import type { ConversationId, TurnId } from './schema.ts'
 import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
 
@@ -69,7 +70,7 @@ export const makeOutbox = (
       // 配達し直しも取りこぼしもしないよう、記録だけをやり直す。
       const gaveUp = undeliverable(exit)
       const record = Exit.isSuccess(exit)
-        ? markDelivered(next, exit.value).pipe(
+        ? markDelivered(next, exit.value, (tx, ts) => continueOccurrence(tx, next.id, ts)).pipe(
             Effect.flatMap((target) => (target ? woke(target) : Effect.void)),
           )
         : gaveUp
