@@ -90,6 +90,60 @@ describe('kurumi schedule', () => {
     db.close()
   })
 
+  test('every-weeks with weekdays and every-days register every rules in the Host time zone', async () => {
+    const db = await setup()
+    const weekly = await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      '隔週',
+      '--every-weeks',
+      '2',
+      '--at',
+      '09:00',
+      '--anchor',
+      '2026-12-07',
+      '--weekdays',
+      'mon,wed',
+    ])
+    expect(weekly.code).toBe(0)
+    expect(weekly.out.split('\n').filter((l) => l.startsWith('next: '))).toHaveLength(3)
+    const daily = await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      '3 日',
+      '--every-days',
+      '3',
+      '--at',
+      '07:30',
+      '--anchor',
+      '2026-12-05',
+    ])
+    expect(daily.code).toBe(0)
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    expect(
+      db
+        .query<{ rule: string }, []>('select rule from schedules order by id')
+        .all()
+        .map((r) => JSON.parse(r.rule)),
+    ).toEqual([
+      {
+        kind: 'every',
+        every: { weeks: 2 },
+        at: '09:00',
+        anchor: '2026-12-07',
+        weekdays: [1, 3],
+        timeZone,
+      },
+      { kind: 'every', every: { days: 3 }, at: '07:30', anchor: '2026-12-05', timeZone },
+    ])
+    expect((await h.run(['schedule', 'list'])).out).toContain('2 週ごとの 月・水 09:00')
+    db.close()
+  })
+
   test('pause, resume and remove change the state, and a second press changes nothing', async () => {
     const db = await setup()
     await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
@@ -143,6 +197,23 @@ describe('kurumi schedule', () => {
     expect((await add('--cron', '0 0 9 * * *')).err).toContain('5 欄')
     expect((await add('--at', '2020-01-01T00:00:00Z')).err).toContain('過去')
     expect((await add('--cron', '* * * * *', '--late-limit', 'soon')).code).toBe(1)
+    const every = ['--at', '09:00', '--anchor', '2026-12-07']
+    expect((await add('--every-days', '0', ...every)).err).toContain('1 から 366')
+    expect((await add('--every-days', '367', ...every)).code).toBe(1)
+    expect(
+      (await add('--every-days', '3', '--at', '09:00', '--anchor', '2026-02-30')).err,
+    ).toContain('実在')
+    expect((await add('--every-days', '3', ...every, '--weekdays', 'mon')).err).toContain(
+      'weeks のとき',
+    )
+    expect((await add('--every-weeks', '2', ...every, '--weekdays', 'funday')).err).toContain(
+      'funday',
+    )
+    expect((await add('--every-days', '3', '--every-weeks', '2', ...every)).code).toBe(1)
+    expect((await add('--every-days', '3', '--cron', '* * * * *', ...every)).code).toBe(1)
+    expect((await add('--every-days', '3', '--anchor', '2026-12-07')).err).toContain('--at')
+    expect((await add('--every-days', '3', '--at', '09:00')).err).toContain('--anchor')
+    expect((await add('--cron', '* * * * *', '--anchor', '2026-12-07')).code).toBe(1)
     expect(
       (
         await h.run([
