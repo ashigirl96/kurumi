@@ -14,7 +14,6 @@ export type ConnectorLimits = {
 const defaultLimits: ConnectorLimits = { readyMs: 15_000, computeMs: 60_000 }
 
 export type ConnectorKey = {
-  /** Turn と確認の持ち主が同じ表に載るので、種類を頭に付けた文字列で分ける（`turn:12`、`check:…`） */
   readonly owner: string
   readonly connectionId: string
   readonly connector: ConnectorRef
@@ -193,7 +192,6 @@ export const makeConnectors = (
       readonly input: unknown
     } & (
       | { readonly action: string; readonly files?: readonly WireFile[] }
-      /** Action の名前の代わりに、本文を流す。Wake Check だけが使う */
       | { readonly script: string }
     ),
     request: (raw: unknown) => Promise<HostReply>,

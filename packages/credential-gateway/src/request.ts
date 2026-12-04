@@ -15,7 +15,6 @@ import { Data, type Effect } from 'effect'
 
 export type Route = 'cli' | 'connector' | 'mcp'
 
-/** 要求の持ち主。Turn か、Turn を持たない予定の回の確認のどちらか一方だけ */
 export type Owner =
   | { readonly turnId: number; readonly occurrenceId?: undefined }
   | { readonly occurrenceId: number; readonly turnId?: undefined }
@@ -26,14 +25,10 @@ export type TurnRef = Owner & {
   readonly agent: string
   /** 会話のある Turn。承認を利用者に尋ねられるのは、この Turn だけ */
   readonly interactive: boolean
-  /** 登録の前の試し。判断と承認の扱いは本物と同じで、送る直前に GET と HEAD のほかを断る */
+  /** 登録の前の試しで、判断と承認は本物と同じにし、送る直前に GET と HEAD のほかを断る */
   readonly trial?: boolean
 }
 
-/**
- * Wake Check の登録の持ち主。Turn の token とは別の表（`registerCheck`）に置くので、プロキシの認証には通らず、
- * Host が受け取った `EntranceContext` だけで使える。`trial` は登録の前の試しで、持ち主は登録しているターン
- */
 export type CheckOwner =
   | { readonly kind: 'occurrence'; readonly occurrenceId: number }
   | { readonly kind: 'trial'; readonly turnId: number }
@@ -41,7 +36,7 @@ export type CheckOwner =
 export const ownerOf = (o: Owner): Owner =>
   o.turnId === undefined ? { occurrenceId: o.occurrenceId } : { turnId: o.turnId }
 
-/** Connector Sandbox の表の鍵。Turn と確認の持ち主が、番号だけでは重ならないよう種類を頭に付ける */
+/** Turn と予定の回の番号が重ならないよう、種類を頭に付ける */
 export const ownerKey = (o: Owner) =>
   o.turnId === undefined ? `occurrence:${o.occurrenceId}` : `turn:${o.turnId}`
 

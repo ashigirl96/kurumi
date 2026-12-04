@@ -54,10 +54,7 @@ export type CredentialGateway = {
     /** 会話のある Turn。省けば false（承認を尋ねない） */
     interactive?: boolean
   }): Effect.Effect<void>
-  /**
-   * Wake Check の登録。token はプロキシの認証に通らず、返した文脈だけが呼び出しを開ける（HTTP の入口を通らない）。
-   * 承認は尋ねない。`revoke` が、開いた呼び出しと文脈の `scope` を閉じる
-   */
+  /** token はプロキシの認証に通らず、返した文脈だけが呼び出しを開ける。承認は尋ねず、`revoke` が文脈の `scope` まで閉じる */
   registerCheck(grant: {
     token: string
     agent: string

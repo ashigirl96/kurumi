@@ -36,7 +36,7 @@ const engine: Engine = {
   list: async () => Object.keys(script.actions).map((action) => ({ action, description: action })),
   describe: async (action) =>
     action in script.actions ? { action, description: action, input: {}, output: null } : undefined,
-  // 本文は、Host に要求を頼む関数 `request` と `input` が見える関数の本体。本物の Codemode の Action と同じく、断られると投げる
+  // 本物の Codemode の Action と同じく、断られた要求は投げる
   run: async (body, input, io) => {
     if (!isConstructor(asyncFunction)) throw new Error('no async function constructor')
     return await new asyncFunction('input', 'request', body)(input, async (request: unknown) => {

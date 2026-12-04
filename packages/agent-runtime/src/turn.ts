@@ -332,7 +332,6 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
       }),
       text: row.body,
     })
-    // note は上流の応答から作られうるので、受信の本文（利用者の依頼）には足さず、外部のデータだと見出しを付けて別に渡す
     return occurrence?.checkNote
       ? `${prompt}\n\n${checkNoteHeading}\n${JSON.stringify(occurrence.checkNote)}`
       : prompt

@@ -4,7 +4,7 @@ import type { RegistrationMessage } from '@kurumi/agent-runtime/runtime'
 
 import { registrationBlocks } from './registration-message.ts'
 
-const card = (check: string | undefined): RegistrationMessage => ({
+const card = (checkConnection: string | undefined): RegistrationMessage => ({
   scheduleId: 1,
   request: '新しい issue を見て',
   rule: '毎日 9:00',
@@ -12,7 +12,7 @@ const card = (check: string | undefined): RegistrationMessage => ({
   delivery: 'here',
   switchable: true,
   state: 'active',
-  check,
+  checkConnection,
   updateTs: undefined,
 })
 

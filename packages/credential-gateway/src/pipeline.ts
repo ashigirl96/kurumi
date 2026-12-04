@@ -299,7 +299,6 @@ export const handle =
         if (!recorded) return yield* settle(internal)
       }
 
-      // 試しは、予定の回で許される判断までは確かめ、書き込みは送らない
       if (turn.trial && judged.method !== 'GET' && judged.method !== 'HEAD')
         return yield* settle(
           refusal(

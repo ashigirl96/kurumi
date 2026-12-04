@@ -56,7 +56,6 @@ const reply = (message: string, isError = false) => ({
 const timesOf = (rule: ScheduleRule, times: readonly number[]) =>
   times.map((t) => readableTime(t, zoneOf(rule))).join(', ')
 
-/** 予定の行に置く大きさの上限 */
 const maxScriptBytes = 16 * 1024
 
 const checkDescription =
@@ -95,7 +94,6 @@ const trialFailure = (verdict: Extract<CheckVerdict, { kind: 'failed' }>) => {
   return [
     `The check failed in the registration trial (${text}), so no schedule was registered. ${hint}`.trim(),
     'Fix the script and call schedule_create again.',
-    // 投げた文は上流のデータを含みうるので、地の文に混ぜず、見出しの下に別に置く
     ...(failure.kind === 'threw'
       ? ['The script threw this:', checkNoteHeading, JSON.stringify(failure.message)]
       : []),
@@ -110,7 +108,6 @@ type ScheduleTurn = {
   readonly notifyOutbound: Effect.Effect<void>
   readonly limits: Effect.Effect<ScheduleLimits>
   readonly notifyNotice: Effect.Effect<void>
-  /** 登録の前の試し。無ければ確認は流せず、登録は断る */
   readonly runCheck: ((job: CheckJob) => Promise<CheckVerdict>) | undefined
   readonly run: <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) => Promise<A>
 }
@@ -156,7 +153,6 @@ export const scheduleTools = (turn: ScheduleTurn) => {
             turn.runCheck?.(job) ??
             Promise.resolve<CheckVerdict>({ kind: 'failed', failure: { kind: 'sandbox-failed' } })
           ).catch((): CheckVerdict => ({ kind: 'failed', failure: { kind: 'sandbox-failed' } }))
-          // 書き込みの手前まで確かめられたなら、最初の書き込みは送らずに通す
           const stoppedAtWrite =
             trial.kind === 'failed' &&
             trial.failure.kind === 'refused' &&

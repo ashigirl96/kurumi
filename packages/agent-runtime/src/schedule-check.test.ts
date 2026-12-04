@@ -88,7 +88,6 @@ const failureNotices = Effect.map(allOutbound, (rows) =>
   rows.filter((r) => r.idempotencyKey.startsWith('check-failed:')),
 )
 
-/** 呼ばれた順に、渡した値を 1 つずつ返す。足りなければ最後の値を返す */
 const verdicts = (...queue: CheckVerdict[]) => {
   const jobs: CheckJob[] = []
   return {
@@ -432,7 +431,7 @@ describe('確認の間の予定の回', () => {
           'settled',
           Effect.map(outcomes, (o) => !o.includes('checking')),
         )
-        // 時計を進めたので、見回りは 00:02 と 00:03 の回も記録する。この試験が見るのは 00:01 の 3 つ
+        // 時計を進めたので見回りは 00:02 と 00:03 の回も記録するが、見るのは 00:01 の回だけ
         const first = (yield* allOccurrences).filter(
           (r) => r.scheduledAt.toISOString() === '2026-12-04T00:01:00.000Z',
         )
@@ -464,7 +463,7 @@ describe('確認の間の予定の回', () => {
           },
         )
         clock.ms = at('00:01:00')
-        // 確認が流れ始めた後で時計を進める。始める前に進めると、遅れは始める時に見つかる
+        // 始める前に進めると遅れは始める時に見つかるので、確認が流れ始めた後で時計を進める
         yield* Effect.promise(() => reached.promise)
         clock.ms = at('00:03:00')
         gate.resolve()

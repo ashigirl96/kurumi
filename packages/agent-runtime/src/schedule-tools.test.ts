@@ -417,7 +417,6 @@ describe('Wake Check を添えた予定の登録', () => {
         ])
         const [result] = yield* results(h)
         expect(result!.isError).toBe(false)
-        // note は上流のデータから作られうるので、写さずに長さだけを返す
         expect(result!.text).toContain(
           'Check trial returned { wake: true } with a note of 3 characters',
         )
@@ -554,7 +553,7 @@ describe('Wake Check を添えた予定の登録', () => {
       }),
     )
     expect(trial.jobs).toEqual([])
-    expect(h.cards[0]?.schedule?.check).toBeUndefined()
+    expect(h.cards[0]?.schedule?.checkConnection).toBeUndefined()
   })
 
   test('check を添えた予定の登録メッセージに、確認の Connection の名前が入る', async () => {
@@ -570,6 +569,6 @@ describe('Wake Check を添えた予定の登録', () => {
         )
       }),
     )
-    expect(h.cards[0]?.schedule?.check).toBe('gh')
+    expect(h.cards[0]?.schedule?.checkConnection).toBe('gh')
   })
 })

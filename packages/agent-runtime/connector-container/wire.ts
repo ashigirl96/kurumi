@@ -21,7 +21,7 @@ export type Engine = {
     action: string,
   ): Promise<{ action: string; description: string; input: unknown; output: unknown } | undefined>
   invoke(action: string, input: unknown, io: Io): Promise<unknown>
-  /** Action の名前の代わりに、本文を流す。本文の中で `input` が読める */
+  /** 本文の中で `input` が読める */
   run(script: string, input: unknown, io: Io): Promise<unknown>
 }
 

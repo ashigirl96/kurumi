@@ -11,18 +11,14 @@ import { z } from 'zod'
 export type CheckRunnerDeps = {
   readonly gateway: Pick<CredentialGateway, 'registerCheck' | 'revoke'>
   readonly connectors: Connectors
-  /** `entrance.ts` と同じ。その Agent の Assignment にある Connection だけ */
   readonly assigned: (agent: string, name: string) => Promise<Connection | undefined>
-  /** 外から足した Connector の木が pin と合わなければ投げる */
   readonly verifyPin: (ref: ConnectorRef) => void
-  /** 確認の全体の時間。既定は 30 秒で、試験だけが縮める */
   readonly timeoutMs?: number
 }
 
 const defaultTimeoutMs = 30_000
 const maxThrownChars = 200
 
-// 本文は `{ wake: false }` か `{ wake: true, note? }` だけを返せる。`return` を書き忘れた本文は null になり、ここで断る
 const maxNoteBytes = 4096
 const Result = z.union([
   z.strictObject({ wake: z.literal(false) }),
@@ -37,7 +33,7 @@ const Result = z.union([
 
 const failed = (failure: CheckFailure): CheckVerdict => ({ kind: 'failed', failure })
 
-/** Host が見た事実を先に使い、本文の値は最後に見る。そうしないと、本文が失敗を捕まえて見送ると、上流が落ちている間の出来事を見落とす */
+/** 本文が失敗を捕まえて見送っても上流の障害を見落とさないよう、Host が見た事実を本文の値より先に使う */
 export const makeCheckRunner =
   (deps: CheckRunnerDeps) =>
   async (job: CheckJob): Promise<CheckVerdict> => {
@@ -117,7 +113,6 @@ export const makeCheckRunner =
         ? { kind: 'wake', ...(result.data.note !== undefined && { note: result.data.note }) }
         : { kind: 'quiet' }
     } finally {
-      // 取り消しが、開いた呼び出しと Connector Sandbox を閉じる
       await Effect.runPromise(deps.gateway.revoke(token))
     }
   }

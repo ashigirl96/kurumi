@@ -49,7 +49,6 @@ export type ServeOptions = {
   readonly slackUser: Effect.Effect<string, Error>
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
-  /** 予定の回でエージェントを起こす前の確認を流す */
   readonly runCheck: (job: CheckJob) => Promise<CheckVerdict>
   /** ボタンの押下。承認依頼の答えを受ける */
   readonly interact?: (interaction: Interaction | Submission) => Effect.Effect<InteractReply>

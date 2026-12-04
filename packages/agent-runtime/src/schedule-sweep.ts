@@ -31,7 +31,6 @@ type Outcome = (typeof occurrences.$inferInsert)['outcome']
 
 const batch = 500
 
-/** 確認の途中（checking）の回も、走っている回に数える */
 const previousIsRunning = (tx: Transaction, scheduleId: number) =>
   tx
     .select({ id: occurrences.id })
@@ -139,7 +138,6 @@ const sweepOne = (id: number, now: number) =>
     )
   })
 
-/** here は届け先の会話で、new-post は回ごとの根がまだ無いスレッドで起こす。見回りと確認の終わりが同じ形で書く */
 export const deliverWake = (
   tx: Transaction,
   schedule: ScheduleRow,
@@ -188,7 +186,7 @@ const wakeOccurrence = (
     return session
   })
 
-/** 確認の終わりは、自分が checking の回なので、重なりの規則を外して決める */
+/** checking の回の結果を決めるときは、その回自身を重なりに数えないよう overlapRule を外す */
 export const decide = (
   tx: Transaction,
   schedule: ScheduleRow,

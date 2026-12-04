@@ -9,7 +9,6 @@ import { AgentRuntimeDb, type Transaction } from './store.ts'
 
 const headLength = 40
 
-/** 確認が終わった予定は、ここで初めて終える。確認のある予定は、掃き出しでは最後の回でも終えない */
 const endIfFinished = (tx: Transaction, scheduleId: number) =>
   tx
     .update(schedules)
@@ -31,10 +30,7 @@ const checkingRow = (tx: Transaction, occurrenceId: number, unstarted = false) =
       ),
     )
 
-/**
- * 確認を始める。始めた印は Connector Sandbox を起こす前に書く。外への要求が 1 つでも出た確認は必ず印を持ち、
- * 印のある確認は流し直さないので、1 つの回の書き込みは多くても 1 回になる。順番を待つ間に遅れの上限を過ぎた回は、流さずに late にする
- */
+/** 外への要求を出した確認を流し直さないよう、始めた印は Connector Sandbox を起こす前に書く */
 export const startCheck = (occurrenceId: number, now: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -81,7 +77,6 @@ export const startCheck = (occurrenceId: number, now: number) =>
     )
   })
 
-/** 成功の後の最初の失敗だけ、届け先の会話に知らせる。続く失敗は黙る。文には失敗の種類だけを入れ、本文の投げた文は入れない */
 const noticeFirstFailure = (
   tx: Transaction,
   schedule: ScheduleRow,
@@ -119,10 +114,7 @@ const noticeFirstFailure = (
     return true
   })
 
-/**
- * 確認の結果を書く。回が checking のままのときだけ書くので、止められた・消された・変えられた回、すでに終わった回は何もしない。
- * 起こすなら、遅れと利用許可を、起こす行を書く transaction の中で見直す
- */
+/** 確認の間に止められた・消された・変えられた回を起こさないよう、回が checking のままのときだけ書く */
 export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -159,10 +151,7 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
     )
   })
 
-/**
- * 起動のたびに、前の Host が残した checking の回を片付ける。始めた印のある回は、外への要求が出たか分からないので、流し直さずに interrupted で失敗にする。
- * 印の無い回は、流す回として返す
- */
+/** 始めた印のある回は外への要求が出たか分からないので、流し直さずに interrupted で失敗にする */
 export const recoverChecks = (now: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb

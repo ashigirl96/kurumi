@@ -136,7 +136,7 @@ export type RuntimeConfig = {
   readonly scheduleLimits?: (agent: string) => Effect.Effect<ScheduleLimits>
   /** 利用者の DM に出していない予定の知らせがあるとき、その Agent で呼ぶ */
   readonly onScheduleNotice?: (agent: string) => Effect.Effect<void>
-  /** 予定の回でエージェントを起こす前の確認（Wake Check）を流す。無ければ確認は sandbox-failed で終わる。返す値は失敗しない。落ちた Promise は sandbox-failed にする */
+  /** 無いときと、Promise が落ちたときは sandbox-failed とみなす */
   readonly runCheck?: (job: CheckJob) => Promise<CheckVerdict>
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
@@ -155,7 +155,7 @@ const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
 const defaultOccurrenceSlots = 2
-/** 確認ごとにメモリを持つコンテナを起こすので、同時に流す数は決めて持つ。予定の回の枠（ターンの枠）は使わない */
+/** 確認ごとにコンテナを起こすので、同時に流す数を絞る */
 const checkSlots = 2
 const unrunCheck: CheckVerdict = { kind: 'failed', failure: { kind: 'sandbox-failed' } }
 
@@ -590,7 +590,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.provideService(AgentRuntimeDb, db),
     )
     const scheduleNow = turnDeps.scheduleNow
-    // 確認は外への要求を待つので、見回りは待たずに別の fiber に流す。待つ確認は枠で数える
+    // 確認は外への要求を待つので、見回りを止めないよう別の fiber で流す
     const checkSlot = yield* Semaphore.make(checkSlots)
     const runOneCheck = (occurrenceId: number) =>
       Effect.gen(function* () {
@@ -620,7 +620,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         (id) => checkSlot.withPermits(1)(runOneCheck(id)).pipe(Effect.forkIn(scope)),
         { discard: true },
       )
-    // 前の Host が残した確認は、始めていたものを失敗にし、始めていないものを流す。最初の見回りより前に済ませる。
+    // この Host の見回りが始めた確認を前の Host の残りと取り違えないよう、最初の見回りより前に片付ける
     const recoverWakeChecks = Effect.gen(function* () {
       const recovered = yield* recoverChecks(scheduleNow())
       if (recovered.outbound) yield* outbox.notify

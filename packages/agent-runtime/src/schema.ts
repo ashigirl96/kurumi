@@ -84,10 +84,9 @@ export type BranchSpec = BranchPoint & {
   readonly handoff?: string
 }
 
-/** 予定の回でエージェントを起こす前に、Connector Sandbox で流す確認。Connection は流すたびに Assignment で引き直す */
+/** Connection は名前で持ち、流すたびに Assignment で引き直す */
 export type WakeCheck = {
   readonly connection: string
-  /** Code Mode の本文。16 KiB まで */
   readonly script: string
 }
 
@@ -212,7 +211,6 @@ export const schedules = sqliteTable(
     revision: integer().notNull().default(0),
     // 利用者以外が登録した予定だけに持つ。
     expiresAt: timestamp('expires_at'),
-    // 確認の無い予定は null。
     check: text({ mode: 'json' }).$type<WakeCheck>(),
   },
   (t) => [
@@ -256,11 +254,10 @@ export const occurrences = sqliteTable(
     scheduledAt: timestamp('scheduled_at').notNull(),
     recordedAt: timestamp('recorded_at').notNull(),
     outcome: text({ enum: occurrenceOutcomes }).notNull(),
-    // 確認の無い予定は、ここから下がすべて null。確認の結果は outcome と分けて持つ（late と access は確認を流さない回にも付くので、outcome からは確認が成功した回を引けず、次の回の since を決められない）。
+    // 確認が成功した回を outcome から引けない（late と access は確認を流さない回にも付く）ので、結果は outcome と分けて持つ。
     checkStartedAt: timestamp('check_started_at'),
     checkResult: text('check_result', { enum: checkResults }),
     checkNote: text('check_note'),
-    // `kind` か `kind:detail`。例は refused:denied、upstream:503。
     checkFailure: text('check_failure'),
   },
   (t) => [
@@ -346,7 +343,7 @@ export const gatewayRequests = sqliteTable(
   'gateway_requests',
   {
     id: integer().primaryKey({ autoIncrement: true }),
-    // Turn の要求は turn_id、予定の回の確認の要求は occurrence_id のどちらか一方だけを持つ。登録の前の試しは、登録しているターンの turn_id に付く。
+    // 登録の前の試しの要求は、登録しているターンの turn_id に付く。
     turnId: integer('turn_id')
       .$type<TurnId>()
       .references(() => turns.id),
