@@ -105,7 +105,7 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     expect(runs.out).toContain('woke\tanswered')
   })
 
-  test('switching to new-post posts a root in the main stream each time and answers in the thread under it', async () => {
+  test('switching to new-post posts only the answer as a new main-stream post each time, and a reply in its thread continues there', async () => {
     await setupBase()
     await createHome()
     const clockFile = join(h.dir, 'schedule-clock')
@@ -128,25 +128,37 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     ])
     expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
     setClock(Date.now() + 61_000)
-    await until('first reply in thread', () => posts().length === 3)
+    await until('first occurrence answered', () => answeredOccurrences() === 1)
     setClock(Date.now() + 122_000)
-    await until('second reply in thread', () => posts().length === 5)
+    await until('second occurrence answered', () => answeredOccurrences() === 2)
+    await until('both answers posted', () => posts().length >= 3)
 
-    const [root1, reply1, root2, reply2] = posts().slice(1)
-    expect([root1, root2].map((p) => [p?.channel, p?.thread_ts])).toEqual([
-      ['D1', undefined],
-      ['D1', undefined],
+    expect(posts().filter((p) => p.text.includes('朝の要約'))).toEqual([])
+    const [answer1, answer2] = posts().slice(1)
+    expect([answer1, answer2].map((p) => [p?.channel, p?.thread_ts, p?.text])).toEqual([
+      ['D1', undefined, '返事'],
+      ['D1', undefined, '返事'],
     ])
-    expect(reply1?.thread_ts).toBe(root1?.ts)
-    expect(reply2?.thread_ts).toBe(root2?.ts)
-    expect(reply1?.thread_ts).not.toBe(reply2?.thread_ts)
+    const reply = dm('e2', 'D1', '9.1')
+    h.slack.send({
+      ...reply,
+      payload: { event: { ...reply.payload.event, thread_ts: answer1!.ts } },
+    })
+    await until('reply in the thread', () => posts().length === 4)
+    expect(posts()[3]).toMatchObject({ channel: 'D1', thread_ts: answer1!.ts, text: '返事' })
     expect(
       query(
-        'select count(*) as n from conversations where parent_id is not null and thread_root in (select platform_message_id from outbound_posts)',
+        `select c.thread_root as root, count(s.id) as n from conversations c join sessions s on s.conversation_id = c.id where c.thread_root in ('${answer1!.ts}', '${answer2!.ts}') group by c.id order by c.id`,
       ),
-    ).toEqual([{ n: 2 }])
-    await until('an occurrence answered', () => answeredOccurrences() > 0)
-    expect((await h.run(['schedule', 'runs', '1'])).out).toContain('woke\tanswered')
+    ).toEqual([
+      { root: answer1!.ts, n: 1 },
+      { root: answer2!.ts, n: 1 },
+    ])
+    expect(
+      query(
+        "select c.thread_root as root from inbound_messages i join conversations c on c.id = i.conversation_id where i.platform_message_id = '9.1'",
+      ),
+    ).toEqual([{ root: answer1!.ts }])
   })
 
   test('shows the working indicator on a thread occurrence, and stopping from it posts the interruption notice', async () => {
