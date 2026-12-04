@@ -2,20 +2,12 @@ import { and, desc, eq, inArray, isNotNull, isNull, lt } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { type CheckJob, type CheckVerdict, failureText } from './check-verdict.ts'
-import { type ScheduleRow, ensureActiveSession } from './schedule-store.ts'
+import { type ScheduleRow, endIfFinished, ensureActiveSession } from './schedule-store.ts'
 import { decide, deliverWake } from './schedule-sweep.ts'
 import { occurrences, outboundMessages, schedules } from './schema.ts'
 import { AgentRuntimeDb, type Transaction } from './store.ts'
 
 const headLength = 40
-
-const endIfFinished = (tx: Transaction, scheduleId: number) =>
-  tx
-    .update(schedules)
-    .set({ state: 'ended', endReason: 'done' })
-    .where(
-      and(eq(schedules.id, scheduleId), eq(schedules.state, 'active'), isNull(schedules.nextAt)),
-    )
 
 const checkingRow = (tx: Transaction, occurrenceId: number, unstarted = false) =>
   tx

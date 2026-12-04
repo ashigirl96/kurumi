@@ -403,6 +403,34 @@ describe('確認の間の予定の回', () => {
     )
   })
 
+  test('once の予定の中身を、確認が走っている間に変えると、その回は stopped になり、次の時刻の無い予定は done で終わる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const gate = Promise.withResolvers<void>()
+    const h = harness(() => say('はい'), {
+      schedule,
+      runCheck: async () => (await gate.promise, { kind: 'wake' }),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const once = yield* register(
+          ruleOf({ kind: 'once', at: '2026-12-04T09:01:00+09:00' }, clock.ms),
+          clock.ms,
+        )
+        clock.ms = at('00:01:00')
+        yield* eventually('checking', occurrencesAre(['checking']))
+        expect(yield* setSchedule(once.id, user, { request: '別の依頼' }, clock.ms)).toBe(true)
+        const db = yield* AgentRuntimeDb
+        const [row] = yield* db.select().from(schedules)
+        expect([row?.state, row?.endReason, row?.nextAt]).toEqual(['ended', 'done', null])
+        gate.resolve()
+        yield* Effect.sleep('200 millis')
+        expect(yield* outcomes).toEqual(['stopped'])
+        expect(yield* allTurns).toEqual([])
+      }),
+    )
+  })
+
   test('順番を待つ間に遅れの上限を過ぎた確認は、流さずに late にする', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const gate = Promise.withResolvers<void>()

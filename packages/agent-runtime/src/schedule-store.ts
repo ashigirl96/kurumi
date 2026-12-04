@@ -267,12 +267,24 @@ const enqueueCard = (tx: Transaction, scheduleId: number, sessionId: string, rev
     })
     .onConflictDoNothing()
 
+export const endIfFinished = (tx: Transaction, scheduleId: number) =>
+  tx
+    .update(schedules)
+    .set({ state: 'ended', endReason: 'done' })
+    .where(
+      and(eq(schedules.id, scheduleId), eq(schedules.state, 'active'), isNull(schedules.nextAt)),
+    )
+
 /** 走っている確認が、止められた・消された・変えられた予定の回を起こさないよう、予定の変更と同じ transaction で呼ぶ */
 export const stopChecks = (tx: Transaction, scheduleId: number) =>
-  tx
-    .update(occurrences)
-    .set({ outcome: 'stopped' })
-    .where(and(eq(occurrences.scheduleId, scheduleId), eq(occurrences.outcome, 'checking')))
+  Effect.gen(function* () {
+    yield* tx
+      .update(occurrences)
+      .set({ outcome: 'stopped' })
+      .where(and(eq(occurrences.scheduleId, scheduleId), eq(occurrences.outcome, 'checking')))
+    // 止めた回の確認はもう終わりの書き込みができないので、最後の回だった予定はここで終える
+    yield* endIfFinished(tx, scheduleId)
+  })
 
 /** 変更と同じ transaction で呼ぶ。最初の登録メッセージと同じ Session に積むので、書き直しが最初の投稿を追い越さない */
 const rewriteCard = (tx: Transaction, schedule: ScheduleRow) =>
