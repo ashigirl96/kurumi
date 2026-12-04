@@ -8,9 +8,11 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   serve                                   fake Slack + control server (up.sh starts it)
   status                                  open connections and counts
   dm <text> [--user U1]                   DM to the bot (channel D1)
+  apps                                    apps made through the API (slack create-app, agent create): id, name, deleted, icon bytes, token count
   mention <channel> <text> [--user U1]    channel message that mentions the bot
   say <channel> <text> [--user U1]        channel message without a mention
-                                          dm, mention and say take [--thread <root ts>] to reply in a thread
+                                          dm, mention and say take [--thread <root ts>] to reply in a thread,
+                                          and [--app <app id>] to send to that app's Socket Mode connection (default: the last one)
   posts [--since N]                       chat.postMessage bodies (with blocks when present), one JSON per line
   ephemerals                              chat.postEphemeral bodies
   statuses                                agents.sessions.setStatus bodies (the Working Indicator)
@@ -48,8 +50,10 @@ if (command === 'serve') {
   const evidence = join(runDir, 'evidence', 'slack.jsonl')
   const record = (kind: string, body: unknown) =>
     appendFileSync(evidence, `${JSON.stringify({ time: new Date().toISOString(), kind, body })}\n`)
+  const appOf = (token: string) => [...slack.apps.values()].find((a) => a.botToken === token)?.id
   const posts = () =>
     slack.posts.map((p) => ({
+      app: appOf(p.token),
       channel: p.channel,
       ts: p.ts,
       thread_ts: p.thread_ts,
@@ -112,6 +116,18 @@ if (command === 'serve') {
           ]),
         )
       if (url.pathname === '/posts') return new Response(lines(posts().slice(since)))
+      if (url.pathname === '/apps')
+        return new Response(
+          lines(
+            [...slack.apps.values()].map((a) => ({
+              id: a.id,
+              name: a.name,
+              deleted: a.deleted,
+              icon: a.icon,
+              tokens: a.appTokens.length,
+            })),
+          ),
+        )
       if (url.pathname === '/match') {
         const pattern = new RegExp(url.searchParams.get('pattern') ?? '.', 'i')
         return new Response(
@@ -164,7 +180,8 @@ if (command === 'serve') {
         const envelope: unknown = await request.json()
         const sent = { ...Object(envelope), envelope_id: `verify-${seq}` }
         record('sent', sent)
-        slack.send(sent)
+        const app = slack.apps.get(url.searchParams.get('app') ?? '')
+        slack.send(sent, app?.appTokens.at(-1))
         return new Response(lines([{ envelope_id: sent.envelope_id }]))
       }
       return new Response('not found', { status: 404 })
@@ -188,7 +205,8 @@ if (command === 'serve') {
     }
     process.stdout.write(await r.text())
   }
-  const send = (envelope: unknown) => post('/send', envelope)
+  const app = flag('app', '') || undefined
+  const send = (envelope: unknown) => post(`/send${app ? `?app=${app}` : ''}`, envelope)
   const message = (channel: string, text: string, user: string, kind: 'im' | 'channel') =>
     send({
       type: 'events_api',
@@ -211,11 +229,12 @@ if (command === 'serve') {
   else if (command === 'dm') await message('D1', rest.join(' '), user, 'im')
   else if (command === 'mention') {
     const [channel = 'C1', ...words] = rest
-    await message(channel, `<@UBOT1> ${words.join(' ')}`, user, 'channel')
+    await message(channel, `<@${app ? `UB-${app}` : 'UBOT1'}> ${words.join(' ')}`, user, 'channel')
   } else if (command === 'say') {
     const [channel = 'C1', ...words] = rest
     await message(channel, words.join(' '), user, 'channel')
   } else if (command === 'posts') process.stdout.write(await get(`/posts?since=${since}`))
+  else if (command === 'apps') process.stdout.write(await get('/apps'))
   else if (command === 'ephemerals') process.stdout.write(await get('/ephemerals'))
   else if (command === 'statuses') process.stdout.write(await get('/statuses'))
   else if (command === 'buttons') process.stdout.write(await get(`/buttons?since=${since}`))
