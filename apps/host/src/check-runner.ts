@@ -69,12 +69,15 @@ export const makeCheckRunner =
       const call = opened.success
 
       let refusal: string | undefined
+      let wrote = false
       let unknown = false
       let upstream: number | undefined
       const request = async (raw: unknown): Promise<HostReply> => {
         const reply = await Effect.runPromise(call.submit(raw))
-        if (reply.kind === 'refused') refusal = reply.refusal.kind
-        else if (reply.kind === 'unknown') unknown = true
+        if (reply.kind === 'refused') {
+          if (reply.refusal.kind === 'trial-write') wrote = true
+          else refusal = reply.refusal.kind
+        } else if (reply.kind === 'unknown') unknown = true
         else if (reply.status >= 500 || reply.status === 429) upstream = reply.status
         return reply
       }
@@ -100,6 +103,8 @@ export const makeCheckRunner =
       if (refusal !== undefined) return failed({ kind: 'refused', refusal })
       if (unknown) return failed({ kind: 'unknown' })
       if (upstream !== undefined) return failed({ kind: 'upstream', status: upstream })
+      // 書き込みで止めた印は「そこまで確かめた」ことなので、その前に見た失敗があればそちらが勝つ
+      if (wrote) return failed({ kind: 'refused', refusal: 'trial-write' })
       if (outcome === 'timeout') return failed({ kind: 'timeout' })
       if (outcome.kind === 'sandbox-failed') return failed({ kind: 'sandbox-failed' })
       if (!outcome.ok)

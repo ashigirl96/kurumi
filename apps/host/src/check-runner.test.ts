@@ -156,8 +156,8 @@ const until = async (what: string, ok: () => boolean) => {
   if (!ok()) throw new Error(`timed out: ${what}`)
 }
 
-const catches = (path: string) =>
-  `try { await request(${at(path)}) } catch (e) {} return { wake: false }`
+const tries = (path: string) => `try { await request(${at(path)}) } catch (e) {}`
+const catches = (path: string) => `${tries(path)} return { wake: false }`
 const trial = (script: string) => job(script, { owner: { kind: 'trial', turnId: 5 } })
 
 describe('check runner', () => {
@@ -302,6 +302,28 @@ describe('check runner', () => {
           [5, undefined, 'POST'],
         ],
       )
+    })
+
+    test.each([
+      ['an upstream 503', 'down', failure('upstream', { status: 503 })],
+      ['an upstream 429', 'limited', failure('upstream', { status: 429 })],
+      ['an unknown result', 'hangup', failure('unknown')],
+    ])('a read with %s before the first write is not verified', async (_name, path, expected) => {
+      const script = `${tries(path)} await request(${at('issues', 'POST')}); return { wake: false }`
+      expect(await run(trial(script))).toEqual(expected)
+      expect(upstream.requests.map((r) => r.method)).toEqual(['GET'])
+    })
+
+    test('a refused read before the first write is not verified', async () => {
+      ports.state.assignments.splice(0, 1, {
+        agent: 'a',
+        connectionId: 'c1',
+        rules: [{ decision: 'allow', method: 'POST', path: '/issues' }],
+        defaultDecision: 'deny',
+      })
+      const script = `${tries('x')} await request(${at('issues', 'POST')}); return { wake: false }`
+      expect(await run(trial(script))).toEqual(failure('refused', { refusal: 'denied' }))
+      expect(upstream.requests).toEqual([])
     })
 
     test('a script that ends before any write is quiet or wakes', async () => {
