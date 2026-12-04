@@ -109,6 +109,7 @@ describe.skipIf(!lockSupported)('a running host follows the agents in the DB', (
     await h.run(['agent', 'set', '--agent', 'work', '--no-slack-app'])
     await wait('work socket closed', () => h.slack.openConnections() === 1)
     await wait('work turn stopped', () => turnsOf().some((t) => t.state === 'interrupted'))
+    await wait('interrupt notice posted', () => h.slack.posts.length > 0)
     expect(turnsOf()).toEqual([
       { agent: 'kurumi', state: 'running' },
       { agent: 'work', state: 'interrupted' },
