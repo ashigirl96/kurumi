@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { join } from 'node:path'
+import { mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import {
   addConnections,
@@ -11,7 +12,8 @@ import {
   serveHost,
   until,
 } from './host-test-kit.ts'
-import { lockSupported } from './lock.ts'
+import { lockSupported, release, tryLock } from './lock.ts'
+import { slackLockPath } from './paths.ts'
 import { diffAgents } from './running-agents.ts'
 import type { AgentSettings, WantedAgents } from './startup.ts'
 
@@ -165,6 +167,23 @@ describe.skipIf(!lockSupported)('a running host follows the agents in the DB', (
       await h.run(['assignment', 'add', name, '--agent', 'work', '--cli', '--allow'])
     await wait('work connected', () => h.slack.openConnections() === 2)
     expect(logs('agent-rejected', 'work')).toHaveLength(2)
+  })
+
+  test('an agent whose Slack app another host holds is logged, and runs once the app is free', async () => {
+    const { logs } = await startHost()
+    await addApp('app-work', 'B2')
+    const lock = slackLockPath(h.places.locks, 'T1-B2')
+    mkdirSync(dirname(lock), { recursive: true })
+    const held = tryLock(lock)!
+    await configureAgent('work', 'app-work')
+    await wait('lock refusal logged', () => logs('agent-rejected', 'work').length === 1)
+    expect(logs('agent-rejected', 'work')[0]!.reason).toBe(
+      'Slack app app-work is already used by another running host',
+    )
+    expect(h.slack.openConnections()).toBe(1)
+
+    release(held)
+    await wait('work connected', () => h.slack.openConnections() === 2)
   })
 
   test('a running agent that stops meeting the checks keeps running, so changing its model connection does not stop its turns', async () => {
