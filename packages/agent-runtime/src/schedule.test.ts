@@ -46,6 +46,9 @@ const cronRule = (expression: string, now: number): Rule => {
 }
 
 const register = (now: number, expression = '* * * * *', request = '今日の予定をまとめて') =>
+  registerRule(cronRule(expression, now), now, request)
+
+const registerRule = (rule: Rule, now: number, request = '今日の予定をまとめて') =>
   Effect.gen(function* () {
     const parent = yield* ensureParent({
       channel: 'chat',
@@ -59,7 +62,7 @@ const register = (now: number, expression = '* * * * *', request = '今日の予
         agent: 'test-agent',
         conversationId: parent.id,
         request,
-        rule: cronRule(expression, now),
+        rule,
         registrant,
       },
       now,
@@ -345,6 +348,77 @@ describe('落ちても同じ回は 1 度だけ流れ、欠けない', () => {
           ),
         )
         expect(yield* outcomes.pipe(Effect.provide(db))).toEqual(['woke', 'woke'])
+      }),
+    )
+  })
+})
+
+const everyRule = (input: object, now: number): Rule => {
+  const result = validate({ kind: 'every', ...input }, now, 'Asia/Tokyo')
+  if (!result.ok) throw new Error(result.reason)
+  return result.rule
+}
+
+describe('起点からの N 日・N 週の予定', () => {
+  const nextAt = Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db.select().from(schedules)
+    return row?.nextAt?.toISOString()
+  })
+
+  test('隔週の予定は、Host を起こし直しても起点の週から 2 週ごとにだけ流れる', async () => {
+    const start = Date.parse('2026-12-04T00:00:00Z')
+    const { clock, schedule } = clockOf(start)
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        const rule = everyRule(
+          { every: { weeks: 2 }, at: '09:00', anchor: '2026-12-07', timeZone: 'Asia/Tokyo' },
+          start,
+        )
+        yield* registerRule(rule, start).pipe(Effect.provide(db))
+        expect(yield* nextAt.pipe(Effect.provide(db))).toBe('2026-12-07T00:00:00.000Z')
+        clock.ms = Date.parse('2026-12-07T00:00:10Z')
+        yield* boot(eventually('first turn', turnsEnded(1)))
+        expect(yield* nextAt.pipe(Effect.provide(db))).toBe('2026-12-21T00:00:00.000Z')
+        // 起こし直し。間の月曜（12-14）には流れない
+        clock.ms = Date.parse('2026-12-14T00:00:10Z')
+        yield* boot(Effect.sleep('150 millis'))
+        expect(yield* outcomes.pipe(Effect.provide(db))).toEqual(['woke'])
+        clock.ms = Date.parse('2026-12-21T00:00:10Z')
+        yield* boot(eventually('second turn', turnsEnded(2)))
+        const rows = yield* allOccurrences.pipe(Effect.provide(db))
+        expect(rows.map((r) => r.scheduledAt.toISOString())).toEqual([
+          '2026-12-07T00:00:00.000Z',
+          '2026-12-21T00:00:00.000Z',
+        ])
+        expect(yield* nextAt.pipe(Effect.provide(db))).toBe('2027-01-04T00:00:00.000Z')
+      }),
+    )
+  })
+
+  test('3 日ごとの予定は、月をまたいでも起点から 3 日ごとに流れる', async () => {
+    const start = Date.parse('2026-02-24T00:00:00Z')
+    const { clock, schedule } = clockOf(start)
+    const h = harness(() => say('はい'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const rule = everyRule(
+          { every: { days: 3 }, at: '09:00', anchor: '2026-01-30', timeZone: 'Asia/Tokyo' },
+          start,
+        )
+        yield* registerRule(rule, start)
+        for (const [i, day] of ['2026-02-26', '2026-03-01', '2026-03-04'].entries()) {
+          clock.ms = Date.parse(`${day}T00:00:10Z`)
+          yield* eventually(`turn ${i + 1}`, turnsEnded(i + 1))
+        }
+        const rows = yield* allOccurrences
+        expect(rows.map((r) => r.scheduledAt.toISOString().slice(0, 10))).toEqual([
+          '2026-02-26',
+          '2026-03-01',
+          '2026-03-04',
+        ])
       }),
     )
   })
