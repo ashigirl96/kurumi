@@ -10,13 +10,7 @@ import {
 import { addControlRequest } from '@kurumi/agent-runtime/control-store'
 import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
 import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
-import {
-  findSession,
-  findThread,
-  listAccess,
-  setAccess,
-  setStyle,
-} from '@kurumi/agent-runtime/store'
+import { findSession, listAccess, setAccess, setStyle } from '@kurumi/agent-runtime/store'
 import { nameRule } from '@kurumi/connections/names'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
 import {
@@ -38,6 +32,7 @@ import { zshScript } from './completion.ts'
 import { connectionHandlers } from './connection-commands.ts'
 import { connectionNames, migrateStore, withStore } from './connection-store.ts'
 import { connectorHandlers } from './connector-commands.ts'
+import { describeConversation, existingAgent, findConversation } from './conversation-lookup.ts'
 import { egressHandlers, egressLimits } from './egress-commands.ts'
 import {
   defaultAgent,
@@ -57,6 +52,7 @@ import { oauthHandlers } from './oauth-commands.ts'
 import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
 import { ruleHandlers } from './rule-commands.ts'
+import { scheduleHandlers } from './schedule-commands.ts'
 import { createAppUrl } from './slack-app.ts'
 import { realSystem } from './system.ts'
 import { holdUpdateLock } from './update-lock.ts'
@@ -145,34 +141,6 @@ const flagsOf = (options: Record<string, string | undefined>): InstallFlags => (
   rebuildImage: options['rebuild-image'] === 'true',
 })
 
-const existingAgent = async (home: string, name: string | undefined) => {
-  const agent = name ?? defaultAgent
-  if (!(await readSettings(home)).agents.some((a) => a.name === agent))
-    throw new UserError(`no agent named ${agent}`)
-  return agent
-}
-
-const describeConversation = (options: { conversation?: string; thread?: string }) =>
-  options.thread === undefined
-    ? `conversation ${options.conversation}`
-    : `thread ${options.thread} of conversation ${options.conversation}`
-
-const findConversation = async (
-  home: string,
-  options: { agent?: string; conversation?: string; thread?: string },
-) => {
-  const agent = await existingAgent(home, options.agent)
-  const conversation = await withDb(
-    home,
-    findThread(
-      { channel: slackChannelName, agent, room: options.conversation ?? '' },
-      options.thread ?? '',
-    ),
-  )
-  if (!conversation) throw new UserError(`no ${describeConversation(options)} of agent ${agent}`)
-  return { agent, conversation }
-}
-
 const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...connectionHandlers,
   ...connectorHandlers,
@@ -180,6 +148,7 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   ...assignmentHandlers,
   ...ruleHandlers,
   ...egressHandlers,
+  ...scheduleHandlers,
   show: async ({ ctx: { deps, home } }) => {
     const { agents, channels, egressHosts, slackUser, assignments } = await readSettings(home.path)
     deps.out(`host: ${lockSupported && isRunning(home.path) ? 'running' : 'stopped'}`)

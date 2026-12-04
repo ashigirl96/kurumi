@@ -1,0 +1,191 @@
+import { Database } from 'bun:sqlite'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
+
+import { harness } from './cli-harness.ts'
+
+let h: ReturnType<typeof harness>
+beforeEach(() => void (h = harness()))
+afterEach(() => h.cleanup())
+
+const thread = ['--conversation', 'C1', '--thread', '1.1']
+
+const setup = async () => {
+  await h.run(['migrate'])
+  await h.run(['set', '--slack-user', 'U1'])
+  await h.run(['access', 'set', '--conversation', 'C1', '--access', 'user'])
+  const db = new Database(join(h.home, 'kurumi.db'))
+  const parent = db
+    .query<{ id: number }, []>("select id from conversations where room = 'C1'")
+    .get()!.id
+  db.run(
+    "INSERT INTO conversations (channel, agent, room, thread_root, parent_id, kind, style, created_by) VALUES ('slack', 'kurumi', 'C1', '1.1', ?, 'channel', null, 'mention')",
+    [parent],
+  )
+  return db
+}
+
+describe('kurumi schedule', () => {
+  test('add registers an active schedule for the thread, owned by the user, and shows the next times', async () => {
+    const db = await setup()
+    const added = await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      '朝の要約',
+      '--cron',
+      '0 9 * * *',
+    ])
+    expect(added.code).toBe(0)
+    expect(added.out.split('\n')[0]).toBe('added schedule 1')
+    expect(added.out.split('\n').filter((l) => l.startsWith('next: '))).toHaveLength(3)
+    expect(
+      db
+        .query(
+          'select agent, request, registrant, registrant_is_user as isUser, state, delivery, late_limit_ms as late from schedules',
+        )
+        .all(),
+    ).toEqual([
+      {
+        agent: 'kurumi',
+        request: '朝の要約',
+        registrant: 'U1',
+        isUser: 1,
+        state: 'active',
+        delivery: 'here',
+        late: 3_600_000,
+      },
+    ])
+    const listed = await h.run(['schedule', 'list'])
+    expect(listed.out.split('\t').slice(0, 4)).toEqual(['1', 'kurumi', 'C1/1.1', 'active'])
+    expect(listed.out).toContain('朝の要約')
+    db.close()
+  })
+
+  test('a one-off at a time with an offset has a 24 hour late limit and one next time', async () => {
+    const db = await setup()
+    const at = new Date(Date.now() + 3_600_000).toISOString()
+    const added = await h.run(['schedule', 'add', ...thread, '--request', '一度だけ', '--at', at])
+    expect(added.code).toBe(0)
+    expect(added.out.split('\n').filter((l) => l.startsWith('next: '))).toHaveLength(1)
+    expect(db.query('select late_limit_ms as late from schedules').get()).toEqual({
+      late: 86_400_000,
+    })
+    const late = await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--cron',
+      '* * * * *',
+      '--late-limit',
+      '5',
+    ])
+    expect(late.code).toBe(0)
+    expect(db.query('select late_limit_ms as late from schedules where id = 2').get()).toEqual({
+      late: 300_000,
+    })
+    db.close()
+  })
+
+  test('pause, resume and remove change the state, and a second press changes nothing', async () => {
+    const db = await setup()
+    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    const state = () =>
+      db
+        .query<{ state: string; reason: string | null; nextAt: number | null }, []>(
+          'select state, end_reason as reason, next_at as nextAt from schedules',
+        )
+        .get()!
+    expect((await h.run(['schedule', 'pause', '1'])).out).toBe('paused schedule 1')
+    expect(state().state).toBe('paused')
+    expect((await h.run(['schedule', 'pause', '1'])).out).toBe('schedule 1 is not active')
+    expect((await h.run(['schedule', 'resume', '1'])).out).toBe('resumed schedule 1')
+    expect(state().state).toBe('active')
+    expect(state().nextAt).toBeGreaterThan(Date.now())
+    expect((await h.run(['schedule', 'remove', '1'])).out).toBe('removed schedule 1')
+    expect(state()).toMatchObject({ state: 'ended', reason: 'removed', nextAt: null })
+    expect((await h.run(['schedule', 'remove', '1'])).out).toBe('schedule 1 is already removed')
+    expect((await h.run(['schedule', 'pause', '9'])).code).toBe(1)
+    db.close()
+  })
+
+  test('runs lists each occurrence with what became of it', async () => {
+    const db = await setup()
+    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    const insert = (scheduledAt: number, outcome: string) =>
+      db.run(
+        'insert into occurrences (schedule_id, scheduled_at, recorded_at, outcome) values (1, ?, ?, ?)',
+        [scheduledAt, scheduledAt, outcome],
+      )
+    insert(Date.parse('2026-12-04T00:01:00Z'), 'late')
+    insert(Date.parse('2026-12-04T00:02:00Z'), 'overlap')
+    insert(Date.parse('2026-12-04T00:03:00Z'), 'woke')
+    db.run(
+      "insert into inbound_messages (conversation_id, platform_message_id, sender, mentioned, body, received_at, outcome, occurrence_id) select conversation_id, 'occurrence:3', 'U1', 1, 'x', 0, 'answered', 3 from schedules",
+    )
+    expect((await h.run(['schedule', 'runs', '1'])).out.split('\n')).toEqual([
+      '2026-12-04T00:03:00.000Z\twoke\tanswered',
+      '2026-12-04T00:02:00.000Z\tskipped\tprevious run still going',
+      '2026-12-04T00:01:00.000Z\tskipped\tlate',
+    ])
+    db.close()
+  })
+
+  test('refuses what cannot be registered', async () => {
+    const db = await setup()
+    const add = (...rest: string[]) =>
+      h.run(['schedule', 'add', ...thread, '--request', 'x', ...rest])
+    expect((await add()).code).toBe(1)
+    expect((await add('--cron', '* * * * *', '--at', '2099-01-01T00:00:00Z')).code).toBe(1)
+    expect((await add('--cron', '0 0 9 * * *')).err).toContain('5 欄')
+    expect((await add('--at', '2020-01-01T00:00:00Z')).err).toContain('過去')
+    expect((await add('--cron', '* * * * *', '--late-limit', 'soon')).code).toBe(1)
+    const main = await h.run([
+      'schedule',
+      'add',
+      '--conversation',
+      'C1',
+      '--request',
+      'x',
+      '--cron',
+      '* * * * *',
+    ])
+    expect(main.code).toBe(1)
+    expect(main.err).toContain('スレッド')
+    expect(
+      (
+        await h.run([
+          'schedule',
+          'add',
+          '--conversation',
+          'C9',
+          '--request',
+          'x',
+          '--cron',
+          '* * * * *',
+        ])
+      ).code,
+    ).toBe(1)
+    expect(db.query('select count(*) as n from schedules').get()).toEqual({ n: 0 })
+    db.close()
+  })
+
+  test('add needs the user to be set', async () => {
+    await h.run(['migrate'])
+    const added = await h.run([
+      'schedule',
+      'add',
+      '--conversation',
+      'C1',
+      '--request',
+      'x',
+      '--cron',
+      '* * * * *',
+    ])
+    expect(added.code).toBe(1)
+    expect(added.err).toContain('--slack-user')
+  })
+})

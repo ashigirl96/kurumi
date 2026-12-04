@@ -3,7 +3,11 @@ import {
   listUnannounced,
   markAnnounced,
 } from '@kurumi/agent-runtime/access-requests'
-import { type CredentialGatewayPort, Runtime } from '@kurumi/agent-runtime/runtime'
+import {
+  type CredentialGatewayPort,
+  Runtime,
+  type ScheduleConfig,
+} from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
@@ -34,6 +38,8 @@ export type ServeOptions = {
   readonly credentialGateway: CredentialGatewayPort
   /** ボタンの押下。承認依頼の答えを受ける */
   readonly interact?: (interaction: Interaction | Submission) => Effect.Effect<InteractReply>
+  /** 予定の見回りの時計。試験だけが渡す */
+  readonly schedule?: ScheduleConfig
   readonly slackApiBase: string
   readonly log: (entry: object) => void
 }
@@ -114,6 +120,7 @@ export const serve = (options: ServeOptions) =>
       },
       credentialGateway: options.credentialGateway,
       maintenance: { nightHour: memoryNightHour },
+      ...(options.schedule && { schedule: options.schedule }),
     })
     yield* Effect.gen(function* () {
       const runtime = yield* Runtime

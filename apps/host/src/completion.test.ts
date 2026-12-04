@@ -97,7 +97,7 @@ describe('real entry', () => {
   })
 
   test('still completes commands when there is no home', async () => {
-    expect((await run('s')).lines.toSorted()).toEqual(['set', 'show', 'slack', 'style'])
+    expect((await run('s')).lines.toSorted()).toEqual(['schedule', 'set', 'show', 'slack', 'style'])
     expect(await run('connection', 'remove', '')).toEqual({ code: 0, lines: [] })
   })
 })

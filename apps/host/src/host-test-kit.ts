@@ -99,7 +99,11 @@ const serveFixture = join(import.meta.dir, 'fixtures/serve-host.ts')
 
 export const serveHost = (
   script: 'reply' | 'parked' = 'reply',
-  extra: { steps?: unknown[][]; upstreams?: Record<string, string> } = {},
+  extra: {
+    steps?: unknown[][]
+    upstreams?: Record<string, string>
+    schedule?: { clockFile: string; intervalMs: number }
+  } = {},
   config: object = hostConfig(),
 ) => {
   const child = Bun.spawn(

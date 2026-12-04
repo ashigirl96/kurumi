@@ -5,6 +5,7 @@ import { connectorCommands } from './connector-commands.ts'
 import { egressCommands } from './egress-commands.ts'
 import { oauthCommands } from './oauth-commands.ts'
 import { ruleCommands } from './rule-commands.ts'
+import { scheduleCommands } from './schedule-commands.ts'
 
 export type { CommandSpec } from './command-spec.ts'
 
@@ -26,6 +27,7 @@ export const commands = {
   ...assignmentCommands,
   ...ruleCommands,
   ...egressCommands,
+  ...scheduleCommands,
   show: { words: ['show'], args: [], options: [], access: 'read' },
   set: {
     words: ['set'],
