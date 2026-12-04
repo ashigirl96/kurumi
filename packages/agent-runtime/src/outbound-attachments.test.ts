@@ -18,7 +18,7 @@ import {
   disposeSandboxes,
   eventually,
   harness,
-  recordingTs,
+  deliverAndRecord,
   inbound,
   onSharedDb,
   run,
@@ -38,7 +38,7 @@ const make = (path: string, content: string) =>
 /** 配達の時点で、付いたファイルの中身を読んで残す */
 const readingDeliver = () => {
   const seen: { body: string; files: { name: string; type: string; content: string }[] }[] = []
-  const deliver = recordingTs((m) =>
+  const deliver = deliverAndRecord((m) =>
     Effect.sync(() => {
       seen.push({
         body: m.body,

@@ -14,7 +14,7 @@ import {
   doneStep,
   eventually,
   harness,
-  recordingTs,
+  deliverAndRecord,
   timelineDm,
   inbound,
   run,
@@ -179,7 +179,7 @@ describe('Runtime', () => {
   test('配達関数が返した ts は、送信メッセージの部分ごとに、その会話の行と共に残り、届かなかった配達の分は残らない', async () => {
     let attempts = 0
     const h = harness(() => ({ first: { steps: [send('途中経過'), doneStep] } }), {
-      deliver: recordingTs((m) =>
+      deliver: deliverAndRecord((m) =>
         Effect.suspend(() => {
           attempts++
           return attempts === 1

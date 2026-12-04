@@ -84,7 +84,7 @@ type Delivered = Exclude<OutboundToDeliver, { kind: 'schedule' | 'schedule-refre
 }
 
 /** 返した ts を、部分の順に 1 つずつ記録して届いたことにする配達 */
-export const recordingTs =
+export const deliverAndRecord =
   (post: (message: OutboundToDeliver) => Effect.Effect<readonly string[], unknown>): Deliver =>
   (message, _progress, record) =>
     post(message).pipe(
@@ -126,7 +126,7 @@ export const harness = (
   const port: ChannelPort = {
     deliver:
       deliver ??
-      recordingTs((m) =>
+      deliverAndRecord((m) =>
         Effect.sync(() => {
           if (m.kind === 'schedule') cards.push(m)
           else if (m.kind === 'schedule-refresh') {

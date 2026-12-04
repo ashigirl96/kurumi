@@ -687,28 +687,32 @@ describe('makeSlackDeliver', () => {
     ])
   })
 
-  test('投稿した発言の ts を、分けた部分の順に返す', async () => {
+  test('分けた部分を順に投稿し、投稿ごとに、部分の番号と Slack の ts を 1 回ずつ記録する', async () => {
     const slack = fakeSlack()
     closers.push(() => slack.stop())
-    const ts = await Effect.runPromise(
-      withLedger(
-        makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase }),
-      )({
-        id: 1,
-        channel: 'slack',
-        room: dm,
-        agent: 'personal',
-        sessionId: 's',
-        turnId: null,
-        attachments: [],
-        cards: [],
-        kind: 'final',
-        body: longBody,
-      }),
+    const receipts: unknown[] = []
+    await Effect.runPromise(
+      makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })(
+        {
+          id: 1,
+          channel: 'slack',
+          room: dm,
+          agent: 'personal',
+          sessionId: 's',
+          turnId: null,
+          attachments: [],
+          cards: [],
+          kind: 'final',
+          body: longBody,
+        },
+        { posts: [], files: 0 },
+        (receipt) => Effect.sync(() => void receipts.push(receipt)),
+      ),
     )
-    expect(ts.length).toBeGreaterThan(1)
-    expect(new Set(ts).size).toBe(ts.length)
-    expect(ts).toEqual(slack.posts.map((p) => p.ts))
+    expect(receipts.length).toBeGreaterThan(1)
+    expect(receipts).toEqual(
+      slack.posts.map((p, index) => ({ kind: 'post', index, platformMessageId: p.ts })),
+    )
   })
 
   test('bot が外された会話への投稿は Undeliverable で失敗し、ほかの失敗はそうならない', async () => {

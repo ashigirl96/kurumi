@@ -32,7 +32,7 @@ import {
   eventually,
   firstPrompt,
   harness,
-  recordingTs,
+  deliverAndRecord,
   inbound,
   onSharedDb,
   parked,
@@ -723,7 +723,7 @@ describe('new-post の回の答えが届いてから記録されるまでに、�
     let runtime: typeof Runtime.Service | undefined
     const h = harness((n) => say(n === 0 ? 'まとめました' : '返信に答えます'), {
       schedule,
-      deliver: recordingTs((m) =>
+      deliver: deliverAndRecord((m) =>
         Effect.gen(function* () {
           const ts = `${m.id}.000100`
           if (m.kind === 'schedule') return [ts]
@@ -888,7 +888,7 @@ describe('new-post の回の最初の投稿の配達の前後で落ちても、�
     const answers: OutboundToDeliver[] = []
     const h = harness(() => say('はい'), {
       schedule,
-      deliver: recordingTs((m) =>
+      deliver: deliverAndRecord((m) =>
         m.kind === 'schedule'
           ? Effect.succeed([`${m.id}.000100`])
           : Effect.promise(() => gate.promise).pipe(
@@ -1159,7 +1159,7 @@ describe('予定のカードと書き直し', () => {
     const crash = { armed: false, reached: false }
     const h: ReturnType<typeof harness> = harness(() => say('はい'), {
       schedule,
-      deliver: recordingTs((m) =>
+      deliver: deliverAndRecord((m) =>
         m.kind === 'schedule-refresh' && crash.armed
           ? Effect.sync(() => void (crash.reached = true)).pipe(Effect.andThen(Effect.never))
           : Effect.sync(() => {

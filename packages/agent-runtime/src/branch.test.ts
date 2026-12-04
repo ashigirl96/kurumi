@@ -23,7 +23,7 @@ import {
   eventually,
   firstPrompt,
   harness,
-  recordingTs,
+  deliverAndRecord,
   timelineDm,
   inbound,
   inherited,
@@ -103,7 +103,7 @@ describe('エージェントが決める分岐', () => {
     const delivered: string[] = []
     const parentReply = Effect.runSync(Deferred.make<void>())
     const h = harness(turnScripts({ 0: branching() }), {
-      deliver: recordingTs((m) =>
+      deliver: deliverAndRecord((m) =>
         (m.threadRoot === undefined ? Deferred.await(parentReply) : Effect.void).pipe(
           Effect.andThen(Effect.sync(() => void delivered.push(m.body))),
           Effect.as([`${m.id}.000100`]),
