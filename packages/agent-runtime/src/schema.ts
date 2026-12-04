@@ -289,6 +289,7 @@ export type HeldMention = {
   readonly conversationKind: (typeof conversationKinds)[number]
   readonly conversationName: string
   readonly body: string
+  readonly attachments?: readonly AttachmentRef[]
   readonly receivedAtMs: number
 }
 

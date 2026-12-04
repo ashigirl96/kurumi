@@ -8,7 +8,7 @@ import { type SqlClient, Statement } from 'effect/sql'
 import { z } from 'zod'
 
 import { addControlRequest } from '../control-store.ts'
-import { type SessionKey, agentConfigDir, sessionPaths } from '../paths.ts'
+import { type SessionKey, agentConfigDir, attachmentsRoot, sessionPaths } from '../paths.ts'
 import {
   type AgentConfig,
   type InboundInput,
@@ -248,10 +248,15 @@ export const allInbound = Effect.gen(function* () {
   return yield* db.select().from(inboundMessages)
 })
 
-export const pathsOf = (h: Harness, session: SessionKey) => ({
-  ...sessionPaths(h.agentDir, session),
-  agentConfigDir: agentConfigDir(h.agentDir),
-})
+export const pathsOf = (h: Harness, session: SessionKey) => {
+  const attachmentsDir = join(attachmentsRoot(h.agentDir), 'direct')
+  mkdirSync(attachmentsDir, { recursive: true })
+  return {
+    ...sessionPaths(h.agentDir, session),
+    agentConfigDir: agentConfigDir(h.agentDir),
+    attachmentsDir,
+  }
+}
 
 export const allConversations = Effect.gen(function* () {
   const db = yield* AgentRuntimeDb

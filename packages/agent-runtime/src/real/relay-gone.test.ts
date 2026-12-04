@@ -32,6 +32,7 @@ const turn = (name: string) => ({
   token: 't',
   git: { name: 'Kurumi', email: 'kurumi@example.invalid' },
   agentConfigDir: '',
+  attachmentsDir: '',
 })
 const attached = (network: string) =>
   docker('network', 'inspect', '--format', '{{range .Containers}}{{.Name}} {{end}}', network)

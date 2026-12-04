@@ -42,6 +42,20 @@ export type FetchAttachment = (
   maxBytes: number,
 ) => Effect.Effect<void, unknown>
 
+/** 受信・送信とも 1 ファイルの上限。設定にしない */
+export const maxAttachmentBytes = 25 * 1024 * 1024
+
+/** コンテナの中のパスにそのまま使える名前にする。区切りと先頭の点を落とし、長さを切る */
+export const safeFileName = (name: string) => {
+  const base = name.split(/[\\/]/).pop() ?? ''
+  const cleaned = base
+    .replace(/[^\p{L}\p{N}._ -]/gu, '_')
+    .replace(/^\.+/, '')
+    .slice(-100)
+    .trim()
+  return cleaned === '' ? 'file' : cleaned
+}
+
 export class TooLarge extends Error {}
 
 /** `maxBytes` を超えた時点で読むのを止め、書きかけのファイルを消して TooLarge で失敗する */

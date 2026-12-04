@@ -1172,7 +1172,9 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
         workspaceDir: join(h.agentDir, 'work'),
         homeDir: join(h.agentDir, 'home'),
         agentConfigDir: join(h.agentDir, 'config'),
+        attachmentsDir: join(h.agentDir, 'attachments'),
       }
+      mkdirSync(dirs.attachmentsDir)
       mkdirSync(dirs.configDir)
       mkdirSync(dirs.workspaceDir)
       mkdirSync(dirs.homeDir)

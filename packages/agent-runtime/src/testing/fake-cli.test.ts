@@ -38,6 +38,7 @@ const makeTurn = (): TurnSandbox => {
     workspaceDir: join(root, 'work'),
     homeDir: join(root, 'home'),
     agentConfigDir: join(root, 'agent-config'),
+    attachmentsDir: join(root, 'attachments'),
     token: 'x',
     git: { name: 'Kurumi', email: 'kurumi@example.com' },
   }

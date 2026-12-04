@@ -1,13 +1,18 @@
+import { mkdirSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/claude-agent-sdk'
 import { eq } from 'drizzle-orm'
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
+import type { FetchAttachment } from './attachments.ts'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
-import { agentConfigDir, sessionPaths } from './paths.ts'
+import { agentConfigDir, attachmentsRoot, sessionPaths } from './paths.ts'
 import {
   type GitIdentity,
   type Sandbox,
@@ -58,6 +63,7 @@ import {
   transitionTurn,
 } from './store.ts'
 import { transcriptHolds } from './transcript.ts'
+import { type AttachmentStaging, stageAttachments } from './turn-attachments.ts'
 
 export type TurnGrant = {
   readonly token: string
@@ -98,6 +104,7 @@ export type TurnDeps = {
   readonly policy: Policy
   readonly indicators: Readonly<Record<string, WorkingIndicator>>
   readonly indicatorRefreshInterval: Duration.Input
+  readonly attachments: Readonly<Record<string, FetchAttachment>>
 }
 
 export type TurnControl = {
@@ -304,9 +311,15 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
 }
 
 // 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
-const promptOf = (conversation: ConversationRow, row: InboundRow) =>
+const promptOf = (conversation: ConversationRow, row: InboundRow, staging: AttachmentStaging) =>
   Effect.gen(function* () {
     const { humans, access } = yield* conversationFacts(conversation)
+    const attachments = yield* stageAttachments(
+      staging,
+      conversation.channel,
+      row,
+      isAllowed(access, row.fromUser),
+    )
     const occurrence = row.occurrenceId === null ? undefined : yield* occurrenceOf(row.occurrenceId)
     const prompt = JSON.stringify({
       self: { name: conversation.agent },
@@ -330,6 +343,7 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
           registrant: { name: row.senderName, id: row.sender, isUser: row.fromUser },
         },
       }),
+      ...(attachments.length > 0 && { attachments }),
       text: row.body,
     })
     return occurrence?.checkNote
@@ -660,8 +674,17 @@ const executeTurn = (
       Effect.forkScoped,
     )
 
+    // 置き場はコンテナの mount 元なので、先に作る。ターンが受け取った受信の添付は、ここにだけあり、ターンの終わりに消える。
+    const attachmentsDir = join(attachmentsRoot(deps.agent.dir), String(turnId))
+    // 同期で作る。生の受信の押し込みを受ける準備が整うまでの道に、fs の待ちを挟まないため。
+    mkdirSync(attachmentsDir, { recursive: true })
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(() => rm(attachmentsDir, { recursive: true, force: true })),
+    )
+    const staging: AttachmentStaging = { dir: attachmentsDir, fetchers: deps.attachments }
     const sandboxTurn: TurnSandbox = {
       name: `kurumi-turn-${crypto.randomUUID()}`,
+      attachmentsDir,
       ...sessionPaths(deps.agent.dir, session),
       ...(consolidation === undefined ? {} : { workspaceDir: consolidation.workspaceDir }),
       agentConfigDir: agentConfigDir(deps.agent.dir),
@@ -701,7 +724,9 @@ const executeTurn = (
     const turnOver = yield* Deferred.make<void>()
     const gateClosed = yield* Deferred.make<TurnEnd>()
     const { access } = yield* conversationFacts(session.conversation)
-    const prompts = yield* Effect.forEach(inbound, (row) => promptOf(session.conversation, row))
+    const prompts = yield* Effect.forEach(inbound, (row) =>
+      promptOf(session.conversation, row, staging),
+    )
     const input = userInput({
       type: 'user',
       message: {
@@ -759,7 +784,7 @@ const executeTurn = (
           const bundle = [...kept, row]
           // 受け入れた印を立てた後で失敗すると、ターンが閉じなくなるので、先に作る。
           const pushedPrompts = yield* Effect.forEach(bundle, (r) =>
-            promptOf(session.conversation, r),
+            promptOf(session.conversation, r, staging),
           )
           const uuid = crypto.randomUUID()
           const taken = yield* Ref.modify(progress, (p) =>

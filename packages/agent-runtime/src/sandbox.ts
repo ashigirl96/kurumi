@@ -23,6 +23,8 @@ export type TurnSandbox = {
   readonly workspaceDir: string
   readonly homeDir: string
   readonly agentConfigDir: string
+  /** このターンが受け取る受信の添付ファイルの置き場。コンテナには `/attachments` に読み取り専用で mount する */
+  readonly attachmentsDir: string
   readonly token: string
   readonly git: GitIdentity
 }
@@ -61,6 +63,8 @@ export interface Sandbox {
 const containerCaBundle = '/etc/kurumi/ca.pem'
 
 export const containerAgentConfigDir = '/agent-config'
+
+export const containerAttachmentsDir = '/attachments'
 
 /** ルートは読み取り専用なので、イメージに焼いた記憶のプラグインはエージェントが書き換えられない */
 export const containerMemoryPluginDir = '/opt/kurumi/memory-plugin'
@@ -176,6 +180,8 @@ export const dockerRunArgs = (
     `${turn.homeDir}:${containerHome}`,
     '-v',
     `${turn.agentConfigDir}:${containerAgentConfigDir}:ro`,
+    '-v',
+    `${turn.attachmentsDir}:${containerAttachmentsDir}:ro`,
     '-v',
     `${config.caBundlePath}:${containerCaBundle}:ro`,
     '-w',

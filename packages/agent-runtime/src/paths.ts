@@ -45,4 +45,7 @@ export const moveConversationDirs = async (agentDir: string) => {
   await removeIfEmpty(legacy)
 }
 
+/** ターンごとの受信の添付ファイルの置き場の親。ターンの終わりと、起動時に消す */
+export const attachmentsRoot = (agentDir: string) => join(agentDir, 'turn-attachments')
+
 export const agentConfigDir = (agentDir: string) => join(agentDir, 'config')

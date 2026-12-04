@@ -1,9 +1,9 @@
-import { existsSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
 import { holdFirstMention } from './access-requests.ts'
-import type { AttachmentRef } from './attachments.ts'
+import type { AttachmentRef, FetchAttachment } from './attachments.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
@@ -17,7 +17,7 @@ import {
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
 import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
-import { moveConversationDirs, sessionPaths } from './paths.ts'
+import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
 import type { RegistrationMessage, ScheduleLimits } from './schedule-store.ts'
@@ -151,6 +151,8 @@ export type RuntimeConfig = {
   /** 確認ごとにコンテナを起こすので、同時に流す数を Host 全体で絞る。予定の回の確認と登録の前の試しが同じ枠を取り合う。無いときは絞らない */
   readonly checkSlots?: Semaphore.Semaphore
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
+  /** チャンネルごとの、受信の添付ファイルの取り込み口。無いチャンネルの添付は、取り込めない理由つきで見せる */
+  readonly attachments?: Readonly<Record<string, FetchAttachment>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
 }
@@ -299,6 +301,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
       indicators: config.indicators ?? {},
+      attachments: config.attachments ?? {},
       indicatorRefreshInterval: config.indicatorRefreshInterval ?? defaultIndicatorRefreshInterval,
     }
 
@@ -606,8 +609,11 @@ const makeRuntime = (config: RuntimeConfig) =>
       }).pipe(Effect.provideService(AgentRuntimeDb, db))
 
     // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
-    for (const agent of Object.values(config.agents))
+    // 起動時に走っているターンは無いので、前の Host が残した受信の添付ファイルは誰のものでもない。
+    for (const agent of Object.values(config.agents)) {
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
+      rmSync(attachmentsRoot(agent.dir), { recursive: true, force: true })
+    }
     const checkRequests = (kinds: RequestKinds) =>
       control.handleRequests(kinds).pipe(
         Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
