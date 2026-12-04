@@ -1,6 +1,7 @@
 import { type Duration, Effect } from 'effect'
 
-import { type ConversationRow, type InboundRow, optionalThreadRoot } from './store.ts'
+import { postTarget, placeOf } from './conversation-place.ts'
+import { type ConversationRow, type InboundRow } from './store.ts'
 
 export type IndicatorTarget = {
   readonly channel: string
@@ -37,7 +38,7 @@ export const indicatorAnchorOf = (
   inbound.length === 0
     ? undefined
     : conversation.threadRoot !== ''
-      ? optionalThreadRoot(conversation.threadRoot)
+      ? postTarget(placeOf(conversation.threadRoot))
       : // 予定の回には、本流に付ける発言が無い。
         (
           inbound.findLast((row) => row.wakes && !row.occurrenceId) ??

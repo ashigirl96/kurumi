@@ -1,6 +1,7 @@
 import { and, eq, isNotNull, isNull, lte, ne, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
+import { threadRootColumn } from './conversation-place.ts'
 import { next } from './schedule-rule.ts'
 import {
   type ScheduleRow,
@@ -19,14 +20,7 @@ import {
   scheduleNotices,
   schedules,
 } from './schema.ts'
-import {
-  AgentRuntimeDb,
-  type Transaction,
-  isAllowed,
-  resetsOf,
-  unrootedThreadRoot,
-  upsertThread,
-} from './store.ts'
+import { AgentRuntimeDb, type Transaction, isAllowed, resetsOf, upsertThread } from './store.ts'
 
 type Outcome = (typeof occurrences.$inferInsert)['outcome']
 
@@ -158,7 +152,12 @@ export const deliverWake = (
         .select()
         .from(conversations)
         .where(eq(conversations.id, destination!.parentId ?? destination!.id))
-      const thread = yield* upsertThread(tx, parent!, unrootedThreadRoot(occurrenceId), 'agent')
+      const thread = yield* upsertThread(
+        tx,
+        parent!,
+        threadRootColumn({ kind: 'unrooted', occurrenceId }),
+        'agent',
+      )
       conversationId = thread.id
     }
     return yield* wakeOccurrence(tx, schedule, occurrenceId, conversationId, now)

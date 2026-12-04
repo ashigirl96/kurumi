@@ -1,6 +1,7 @@
 import { and, asc, count, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
+import { postTarget, placeOf } from './conversation-place.ts'
 import {
   type ScheduleRule,
   absoluteTime,
@@ -32,7 +33,6 @@ import {
   type ConversationRow,
   type Transaction,
   isAllowed,
-  optionalThreadRoot,
   resetsOf,
 } from './store.ts'
 
@@ -546,7 +546,7 @@ export const listSchedules = (
     return rows.map(({ schedule, room, threadRoot }) => ({
       ...schedule,
       room,
-      threadRoot: optionalThreadRoot(threadRoot) ?? '',
+      threadRoot: postTarget(placeOf(threadRoot)) ?? '',
     }))
   })
 
@@ -639,7 +639,7 @@ const noticeOf = (
     when,
     unworded,
     room,
-    threadRoot: optionalThreadRoot(threadRoot) ?? '',
+    threadRoot: postTarget(placeOf(threadRoot)) ?? '',
     expires:
       schedule.expiresAt === null ? null : absoluteTime(schedule.expiresAt.getTime(), zone, now),
   } satisfies ScheduleNoticeRow

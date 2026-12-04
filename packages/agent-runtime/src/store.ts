@@ -27,6 +27,7 @@ import { type AnySQLiteColumn, alias } from 'drizzle-orm/sqlite-core'
 import { Context, Data, Effect, Layer } from 'effect'
 
 import type { AttachmentRef, OutboundAttachment } from './attachments.ts'
+import { placeOf, postTarget, unrootedColumnPattern } from './conversation-place.ts'
 import * as schema from './schema.ts'
 import {
   type ConversationId,
@@ -181,18 +182,6 @@ export const conversationFacts = (conversation: ConversationRow) =>
         : yield* db.select().from(conversations).where(eq(conversations.id, conversation.parentId))
     return { humans: counted!.humans, access: owner?.access ?? null }
   })
-
-// 回の受信の id（`occurrence:<id>`）と同じ文字列にすると、根と受信を突き合わせる問い合わせに当たる。
-const unrootedPrefix = 'unrooted:'
-
-/** new-post の回のスレッドは、最初の投稿が届くまでこの仮の根を持つ。Slack の ts は `unrooted:` を含まない */
-export const unrootedThreadRoot = (occurrenceId: number) => `${unrootedPrefix}${occurrenceId}`
-
-export const isUnrooted = (threadRoot: string) => threadRoot.startsWith(unrootedPrefix)
-
-/** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す。根がまだ無いスレッドも同じ */
-export const optionalThreadRoot = (threadRoot: string) =>
-  threadRoot === '' || isUnrooted(threadRoot) ? undefined : threadRoot
 
 export type Transaction = Parameters<
   Parameters<Effect.Success<typeof AgentRuntimeDb>['transaction']>[0]
@@ -1259,7 +1248,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
       .where(and(eq(outboundMessages.id, next.id), eq(outboundMessages.state, 'pending')))
       .returning({ id: outboundMessages.id })
     return claimed.length === 1
-      ? { ...next, threadRoot: optionalThreadRoot(next.threadRoot) }
+      ? { ...next, threadRoot: postTarget(placeOf(next.threadRoot)) }
       : undefined
   })
 
@@ -1317,7 +1306,7 @@ const recordPosts = (
       .where(
         and(
           eq(conversations.id, message.conversationId),
-          like(conversations.threadRoot, `${unrootedPrefix}%`),
+          like(conversations.threadRoot, unrootedColumnPattern),
           // 記録より先にそのスレッドへの返信が届くと、返信がその根の会話を作っている。根は付けず、返信はその会話で答える。
           notExists(
             tx

@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 
 import { Effect } from 'effect'
 
+import { threadRootColumn } from './conversation-place.ts'
 import { indicatorAnchorOf } from './indicator.ts'
 import type { IndicatorStop, IndicatorTarget, WorkingIndicator } from './indicator.ts'
 import { sessionPaths } from './paths.ts'
@@ -14,7 +15,6 @@ import {
   setAccess,
   setStyle,
   transitionTurn,
-  unrootedThreadRoot,
 } from './store.ts'
 import {
   allTurns,
@@ -96,7 +96,11 @@ describe('Working Indicator の付け先', () => {
   test('予定の回は、本流と、最初の投稿がまだ無い new-post のスレッドには付ける発言が無いので付けず、スレッドでは根に付ける', () => {
     const occurrence = { platformMessageId: 'occurrence:1', wakes: true, occurrenceId: 1 }
     expect(indicatorAnchorOf({ threadRoot: '' }, [occurrence])).toBeUndefined()
-    expect(indicatorAnchorOf({ threadRoot: unrootedThreadRoot(1) }, [occurrence])).toBeUndefined()
+    expect(
+      indicatorAnchorOf({ threadRoot: threadRootColumn({ kind: 'unrooted', occurrenceId: 1 }) }, [
+        occurrence,
+      ]),
+    ).toBeUndefined()
     expect(indicatorAnchorOf({ threadRoot: '1.0' }, [occurrence])).toBe('1.0')
   })
 })
