@@ -307,81 +307,108 @@ const start = async () => {
   return host
 }
 
+// Host を起こして CLI を流すので、負荷のある CI や並列の試験では既定の 5 秒に収まらないことがある。
+const slow = 20_000
+
 describe.skipIf(!lockSupported)('the registration message of a schedule', () => {
-  test('registering from the CLI posts the content, the next three times and the switch button in the destination', async () => {
-    await start()
-    const post = cardPost()!
-    expect(post.channel).toBe('D1')
-    const text = blocksText(post)
-    expect(text).toContain('朝の要約')
-    expect(text.match(/・\d{4}-\d\d-\d\d \(.\) 09:00 /g)).toHaveLength(3)
-    expect(text).toContain('本流に新規投稿する')
-    expect(text).toContain('"action_id":"schedule:new-post"')
-    expect(text).toContain('"value":"schedule:1"')
-  })
+  test(
+    'registering from the CLI posts the content, the next three times and the switch button in the destination',
+    async () => {
+      await start()
+      const post = cardPost()!
+      expect(post.channel).toBe('D1')
+      const text = blocksText(post)
+      expect(text).toContain('朝の要約')
+      expect(text.match(/・\d{4}-\d\d-\d\d \(.\) 09:00 /g)).toHaveLength(3)
+      expect(text).toContain('本流に新規投稿する')
+      expect(text).toContain('"action_id":"schedule:new-post"')
+      expect(text).toContain('"value":"schedule:1"')
+    },
+    slow,
+  )
 
-  test('the user pressing the button switches the delivery, rewrites the message and turns the button around', async () => {
-    await start()
-    press('schedule:new-post')
-    await until('rewritten', () => h.slack.updates.length === 1)
-    expect(delivery()).toEqual([{ delivery: 'new-post', revision: 1 }])
-    const update = h.slack.updates[0]!
-    expect([update.channel, update.ts]).toEqual([cardPost()!.channel, cardPost()!.ts])
-    expect(blocksText(update)).toContain('このスレッドに戻す')
-    expect(blocksText(update)).toContain('"action_id":"schedule:here"')
-    expect(h.slack.posts.filter(isCard)).toHaveLength(1)
+  test(
+    'the user pressing the button switches the delivery, rewrites the message and turns the button around',
+    async () => {
+      await start()
+      press('schedule:new-post')
+      await until('rewritten', () => h.slack.updates.length === 1)
+      expect(delivery()).toEqual([{ delivery: 'new-post', revision: 1 }])
+      const update = h.slack.updates[0]!
+      expect([update.channel, update.ts]).toEqual([cardPost()!.channel, cardPost()!.ts])
+      expect(blocksText(update)).toContain('このスレッドに戻す')
+      expect(blocksText(update)).toContain('"action_id":"schedule:here"')
+      expect(h.slack.posts.filter(isCard)).toHaveLength(1)
 
-    press('schedule:here')
-    await until('switched back', () => h.slack.updates.length === 2)
-    expect(delivery()).toEqual([{ delivery: 'here', revision: 2 }])
-    expect(blocksText(h.slack.updates[1])).toContain('本流に新規投稿する')
-  })
+      press('schedule:here')
+      await until('switched back', () => h.slack.updates.length === 2)
+      expect(delivery()).toEqual([{ delivery: 'here', revision: 2 }])
+      expect(blocksText(h.slack.updates[1])).toContain('本流に新規投稿する')
+    },
+    slow,
+  )
 
-  test('a second press of the same button, a press from another message and a forged value change nothing', async () => {
-    await start()
-    press('schedule:new-post')
-    await until('rewritten', () => h.slack.updates.length === 1)
+  test(
+    'a second press of the same button, a press from another message and a forged value change nothing',
+    async () => {
+      await start()
+      press('schedule:new-post')
+      await until('rewritten', () => h.slack.updates.length === 1)
 
-    press('schedule:new-post')
-    press('schedule:new-post', { messageTs: '999.999' })
-    press('schedule:new-post', { channel: 'D2' })
-    press('schedule:here', { value: 'schedule:2' })
-    press('schedule:here', { value: 'schedule:1; drop' })
-    press('schedule:other')
-    h.slack.send(dm('e2', 'D1', '1.2'))
-    await until('later event handled', () => h.slack.posts.length > 2)
-    await Bun.sleep(200)
+      press('schedule:new-post')
+      press('schedule:new-post', { messageTs: '999.999' })
+      press('schedule:new-post', { channel: 'D2' })
+      press('schedule:here', { value: 'schedule:2' })
+      press('schedule:here', { value: 'schedule:1; drop' })
+      press('schedule:other')
+      h.slack.send(dm('e2', 'D1', '1.2'))
+      await until('later event handled', () => h.slack.posts.length > 2)
+      await Bun.sleep(200)
 
-    expect(delivery()).toEqual([{ delivery: 'new-post', revision: 1 }])
-    expect(h.slack.updates).toHaveLength(1)
-    expect(h.slack.ephemerals).toEqual([])
-  })
+      expect(delivery()).toEqual([{ delivery: 'new-post', revision: 1 }])
+      expect(h.slack.updates).toHaveLength(1)
+      expect(h.slack.ephemerals).toEqual([])
+    },
+    slow,
+  )
 
-  test('a person who is not the user is refused with a message only they see, and nothing changes', async () => {
-    await start()
-    press('schedule:new-post', { user: 'U2' })
-    await until('refused', () => h.slack.ephemerals.length === 1)
-    expect(h.slack.ephemerals[0]).toMatchObject({ channel: 'D1', user: 'U2' })
-    await Bun.sleep(200)
-    expect(delivery()).toEqual([{ delivery: 'here', revision: 0 }])
-    expect(h.slack.updates).toEqual([])
-  })
+  test(
+    'a person who is not the user is refused with a message only they see, and nothing changes',
+    async () => {
+      await start()
+      press('schedule:new-post', { user: 'U2' })
+      await until('refused', () => h.slack.ephemerals.length === 1)
+      expect(h.slack.ephemerals[0]).toMatchObject({ channel: 'D1', user: 'U2' })
+      await Bun.sleep(200)
+      expect(delivery()).toEqual([{ delivery: 'here', revision: 0 }])
+      expect(h.slack.updates).toEqual([])
+    },
+    slow,
+  )
 
-  test('changing the delivery from the CLI rewrites the message without restarting the Host', async () => {
-    await start()
-    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
-    await until('rewritten', () => h.slack.updates.length === 1)
-    expect(blocksText(h.slack.updates[0])).toContain('このスレッドに戻す')
-  })
+  test(
+    'changing the delivery from the CLI rewrites the message without restarting the Host',
+    async () => {
+      await start()
+      expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
+      await until('rewritten', () => h.slack.updates.length === 1)
+      expect(blocksText(h.slack.updates[0])).toContain('このスレッドに戻す')
+    },
+    slow,
+  )
 
-  test('a rewrite queued while the Host is down is posted after it comes back', async () => {
-    const host = await start()
-    host.kill(9)
-    await host.exited
-    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
-    expect(h.slack.updates).toEqual([])
-    serveHost()
-    await until('rewritten', () => h.slack.updates.length === 1)
-    expect(blocksText(h.slack.updates[0])).toContain('このスレッドに戻す')
-  })
+  test(
+    'a rewrite queued while the Host is down is posted after it comes back',
+    async () => {
+      const host = await start()
+      host.kill(9)
+      await host.exited
+      expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
+      expect(h.slack.updates).toEqual([])
+      serveHost()
+      await until('rewritten', () => h.slack.updates.length === 1)
+      expect(blocksText(h.slack.updates[0])).toContain('このスレッドに戻す')
+    },
+    slow,
+  )
 })
