@@ -87,27 +87,6 @@ cli assignment add verify-model --cli --allow
 if [ "$github" = real ]; then cli assignment add verify-github --cli --allow; fi
 cli set --slack-user "$slack_user"
 
-(
-  cd "$repo"
-  KURUMI_HOME="$run/home" KURUMI_USER_HOME="$run/user" \
-    nohup bun --no-env-file apps/host/src/main.ts >"$run/evidence/host.log" 2>&1 &
-  echo $! >"$run/host.pid"
-)
-
-i=0
-until grep -q '"event":"connected"' "$run/evidence/host.log" 2>/dev/null; do
-  if ! kill -0 "$(cat "$run/host.pid")" 2>/dev/null; then
-    echo "host exited before connecting:" >&2
-    tail -20 "$run/evidence/host.log" >&2
-    exit 1
-  fi
-  i=$((i + 1)); [ $i -gt 240 ] && { echo "host did not connect in 60s" >&2; exit 1; }
-  sleep 0.25
-done
-if [ "$slack" = real ] &&
-  ! /usr/sbin/lsof -t "$shared_slack_locks"/slack-*.lock 2>/dev/null | grep -qx "$(cat "$run/host.pid")"; then
-  echo "host holds no Slack app lock in $shared_slack_locks: the Host's lock dir moved, update up.sh" >&2
-  exit 1
-fi
+sh "$repo/.claude/skills/verify-kurumi/scripts/start-host.sh" "$run"
 echo "ready: host pid $(cat "$run/host.pid"), github=$github, slack=$slack, model=$model"
 echo "RUN=$run"

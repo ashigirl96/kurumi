@@ -50,6 +50,8 @@ const field = (o: unknown, key: string): unknown =>
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
 const lines = (items: readonly unknown[]) => items.map((i) => `${JSON.stringify(i)}\n`).join('')
 const ts = () => `${Date.now() / 1000}`
+const noConnection = (appToken: string | undefined) =>
+  new Response(`no open Socket Mode connection for app ${appToken ?? '(any)'}`, { status: 404 })
 
 if (command === 'serve') {
   const slack = fakeSlack()
@@ -240,16 +242,16 @@ if (command === 'serve') {
             value: arg('value'),
             triggerId: `verify-trigger-${seq}`,
           }
+          if (!slack.sendAction(action, appToken)) return noConnection(appToken)
           record('press', action)
-          slack.sendAction(action, appToken)
           return new Response(lines([action]))
         }
         const index = Number(arg('view') || '-1')
         const view = Number.isInteger(index) ? slack.views.at(index) : undefined
         if (!view) return new Response('no such view', { status: 404 })
         const submit = { user, view: view.view, selected: arg('selected') }
+        if (!slack.sendSubmit(submit, appToken)) return noConnection(appToken)
         record('submit', submit)
-        slack.sendSubmit(submit, appToken)
         return new Response(
           lines([{ user, trigger_id: view.trigger_id, selected: submit.selected }]),
         )
@@ -260,8 +262,9 @@ if (command === 'serve') {
         seq += 1
         const envelope: unknown = await request.json()
         const sent = { ...Object(envelope), envelope_id: `verify-${seq}` }
+        const appToken = appTokenOf(url.searchParams.get('app'))
+        if (!slack.send(sent, appToken)) return noConnection(appToken)
         record('sent', sent)
-        slack.send(sent, appTokenOf(url.searchParams.get('app')))
         return new Response(lines([{ envelope_id: sent.envelope_id }]))
       }
       return new Response('not found', { status: 404 })

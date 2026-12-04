@@ -50,8 +50,9 @@ test('fakeSlack は、閉じた Socket Mode の接続でなく、開いている
       second.ws.addEventListener('close', closed)
       second.ws.close()
     })
+    expect(slack.send({ type: 'lost' }, 'xapp-b')).toBe(false)
     const received = first.next()
-    slack.send({ type: 'ping' })
+    expect(slack.send({ type: 'ping' })).toBe(true)
     expect(await received).toEqual({ type: 'ping' })
     first.ws.close()
   } finally {

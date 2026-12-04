@@ -96,7 +96,8 @@ bun $S "$RUN" release                          # 止めた呼び出しに 503 �
 - 送った時点で接続が無ければ `no open Socket Mode connection` で落ちる。そのときは doctor を流す。
 - 返事を確かめやすいよう、モデルには決まった 1 語を答えさせる。haiku で 1 ターンは 2〜10 秒ほど。
 - 複数の部分に分かれる長い答えを確かめるときは、`up.sh --model sonnet` で起こす。haiku は長い答えを縮めて返し、分割が起きない。
-- 配達の途中で Host が落ちる場面は、`hold` で後の部分を止め、`kill -9` で Host を落とし、`release` してから Host を起こし直す。止めた呼び出しと捨てた呼び出しは `slack.jsonl` に `hold`・`dropped` として残る。
+- 配達の途中で Host が落ちる場面は、`hold` で後の部分を止め、`kill -9 "$(cat "$RUN/host.pid")"` で Host を落とし、`release` してから `sh .claude/skills/verify-kurumi/scripts/start-host.sh "$RUN"` で起こし直す。`start-host.sh` は偽の Slack の宛先を Host に渡し、`host.pid` を書き換えるので、`down.sh` が起こし直した Host も止める。止めた呼び出しと捨てた呼び出しは `slack.jsonl` に `hold`・`dropped` として残る。
+- `--app` に当たる接続が無いと、送る操作は `no open Socket Mode connection for app ...` で落ちる。
 
 状態は Kurumi Home の DB（`$RUN/home/kurumi.db`）で見る。Host が動いている間も読める。
 
@@ -148,6 +149,7 @@ sh .claude/skills/verify-kurumi/scripts/down.sh "$RUN"
 | `scripts/up.sh` | `sh up.sh [--github real] [--slack real] [--model <name>]`。最後の行が `RUN=<run-dir>` |
 | `scripts/doctor.sh` | `sh doctor.sh "$RUN"` |
 | `scripts/slack.ts` | `bun slack.ts "$RUN" <command>`。引数なしで使い方を出す |
+| `scripts/start-host.sh` | `sh start-host.sh "$RUN"`。その run の Host を裏に起こし、Slack に繋がるまで待つ。`up.sh` も使う |
 | `scripts/down.sh` | `sh down.sh "$RUN"` |
 
 ## この方法で確かめられないもの
