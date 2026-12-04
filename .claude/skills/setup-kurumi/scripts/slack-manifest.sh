@@ -5,6 +5,8 @@
 #        slack-manifest.sh <config item> icon <app id> <png>      512x512 image
 # Calls Slack's App Manifest API with the App Configuration Token stored in the vault Kurumi.
 # The token lives 12 hours; when Slack says it expired, it is rotated with the refresh token and written back.
+# Rotation runs under one lock per config item: tooling.tokens.rotate kills the old refresh token, so a second
+# run that rotated too would write back a dead pair. Inside the lock, a token another run already rotated is reused.
 set -eu
 [ $# -ge 3 ] || { echo "usage: slack-manifest.sh <config item> validate|create|delete|export|update|install|icon <app name|app id> [dir|png]" >&2; exit 2; }
 item=$1 action=$2 arg=$3 extra=${4:-}
@@ -23,15 +25,20 @@ call() { # method, then curl data args
   curl -s "https://slack.com/api/$method" -H "Authorization: Bearer $token" "$@"
 }
 
+stale() { case $(printf %s "$1" | jq -r '.error // ""') in token_expired|invalid_auth) return 0 ;; esac; return 1; }
+
 api() {
   out=$(call "$@")
-  case $(printf %s "$out" | jq -r '.error // ""') in
-    token_expired|invalid_auth) rotate; out=$(call "$@") ;;
-  esac
+  if stale "$out"; then
+    lockf -k "${TMPDIR:-/tmp}/slack-manifest-$item.lock" sh "$0" "$item" refresh-if-stale -
+    out=$(call "$@")
+  fi
   printf '%s\n' "$out"
 }
 
 case $action in
+  refresh-if-stale)
+    ! stale "$(call apps.manifest.validate --data-urlencode 'manifest={}')" || rotate ;;
   validate|create)
     manifest=$(bun "$here/slack-manifest.ts" "$arg")
     api "apps.manifest.$action" --data-urlencode "manifest=$manifest" | jq '{ok, error, errors, app_id, oauth_authorize_url}' ;;
