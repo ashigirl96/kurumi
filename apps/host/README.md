@@ -176,7 +176,7 @@ Slack の app は Agent ごとに作る。1 つの app は 1 つの Agent にだ
 kurumi slack create-app --agent kurumi --name "Kurumi"
 ```
 
-Slack の設定トークン（App Configuration Token）が Kurumi Home に無いと、Slack の作成の画面が、その Agent の設定を埋めた状態でブラウザに開く。開く URL は標準出力にも出る。`--agent` を省くと既定の Agent の `kurumi`、`--name`（app の表示名）を省くと Agent の名前になる。設定の中身は `src/slack-app.ts` の `slackManifest` にある。以下の 1〜4 は、この画面から作ったときの手順である。
+Slack の設定トークン（App Configuration Token）が Kurumi Home に無いと、Slack の作成の画面が、その Agent の設定を埋めた状態でブラウザに開く。開く URL は標準出力にも出る。`--agent` を省くと既定の Agent の `kurumi`、`--name`（app の表示名）を省くと Agent の名前になる。設定の中身は `packages/slack-channel/src/channel.ts` の `slackManifest` にある。以下の 1〜4 は、この画面から作ったときの手順である。
 
 ### 設定トークンで作る
 

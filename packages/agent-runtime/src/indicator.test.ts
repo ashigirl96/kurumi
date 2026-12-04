@@ -60,7 +60,7 @@ const withIndicator = (
   script: Parameters<typeof harness>[0],
   fake: ReturnType<typeof fakeIndicator>,
   overrides: Parameters<typeof harness>[1] = {},
-) => harness(script, { indicators: { chat: fake.indicator }, ...overrides })
+) => harness(script, { indicator: fake.indicator, ...overrides })
 
 const shownTimes = (calls: readonly Call[]) => calls.filter(([kind]) => kind === 'show').length
 const cleared = (fake: ReturnType<typeof fakeIndicator>) =>
@@ -319,8 +319,7 @@ describe('ターンの間の Working Indicator', () => {
   })
 
   test('チャンネルに表示の出し入れが無ければ、何も出さずに答える', async () => {
-    const fake = fakeIndicator()
-    const h = harness(() => say('答え'), { indicators: { other: fake.indicator } })
+    const h = harness(() => say('答え'))
     await run(
       h,
       Effect.gen(function* () {
@@ -330,7 +329,6 @@ describe('ターンの間の Working Indicator', () => {
         expect((yield* allTurns)[0]?.indicatorAnchor).toBeNull()
       }),
     )
-    expect(fake.calls).toEqual([])
   })
 })
 

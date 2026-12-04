@@ -6,6 +6,7 @@
     "./access-request": "./src/access-request.ts",
     "./approval": "./src/approval.ts",
     "./attachment": "./src/attachment.ts",
+    "./channel": "./src/channel.ts",
     "./create-agent": "./src/create-agent.ts",
     "./deliver": "./src/deliver.ts",
     "./indicator": "./src/indicator.ts",
@@ -17,6 +18,7 @@
   },
   "dependencies": {
     "@kurumi/agent-runtime": "workspace:*",
+    "@kurumi/connections": "workspace:*",
     "@kurumi/credential-gateway": "workspace:*",
     "effect": "catalog:",
     "zod": "catalog:"

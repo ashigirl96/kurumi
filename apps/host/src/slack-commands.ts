@@ -6,6 +6,7 @@ import {
   putSlackConfig,
   removeSlackConfig,
 } from '@kurumi/connections/slack-config'
+import { createAppUrl } from '@kurumi/slack-channel/channel'
 
 import { parseSecret } from './candidate-input.ts'
 import type { Handler } from './cli-types.ts'
@@ -14,7 +15,6 @@ import { withStoreRun } from './connection-store.ts'
 import { defaultAgent, requireDb } from './home-db.ts'
 import { connectionsDbPath } from './paths.ts'
 import { configTeam, rotateConfig, SlackApiError } from './slack-api.ts'
-import { createAppUrl } from './slack-app.ts'
 import { createSlackApp, updateSlackApps } from './slack-provision.ts'
 import { UserError } from './user-error.ts'
 

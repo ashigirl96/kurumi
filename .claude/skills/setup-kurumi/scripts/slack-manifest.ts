@@ -1,4 +1,4 @@
-import { slackManifest } from '../../../../apps/host/src/slack-app.ts'
+import { slackManifest } from '../../../../packages/slack-channel/src/channel.ts'
 
 const [name] = process.argv.slice(2)
 if (!name) throw new Error('usage: bun slack-manifest.ts <app name>')

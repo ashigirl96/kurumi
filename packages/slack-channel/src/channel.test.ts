@@ -9,6 +9,7 @@ import {
 } from '@kurumi/agent-runtime/runtime'
 import { Effect, Exit, Scope } from 'effect'
 
+import { makeSlackChannel } from './channel.ts'
 import { makeSlackDeliver } from './deliver.ts'
 import { makeSlackIndicator } from './indicator.ts'
 import { type SlackLog, connectSocketMode } from './socket-mode.ts'
@@ -755,5 +756,36 @@ describe('agent_session_stopped', () => {
     rig.slack.sendStop({ envelopeId: 's1', channel: dm, user: me, threadTs: '1.1' })
     await until(() => rig.slack.acks.length === 1)
     expect(rig.logs.some((l) => l.event === 'stop-failed')).toBe(true)
+  })
+})
+
+describe('makeSlackChannel', () => {
+  test('1 つの app の 3 つの口が、同じ bot token で Slack を呼ぶ', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const port = makeSlackChannel(
+      { appToken: Effect.succeed('xapp-test'), botToken: Effect.succeed('xoxb-test') },
+      { apiBase: slack.apiBase },
+    )
+    await Effect.runPromise(
+      port.deliver({
+        id: 1,
+        channel: 'slack',
+        room: dm,
+        agent: 'personal',
+        sessionId: 's',
+        turnId: null,
+        attachments: [],
+        cards: [],
+        kind: 'final',
+        body: 'こんにちは',
+      }),
+    )
+    await Effect.runPromise(
+      port.indicator!.show({ channel: 'slack', agent: 'personal', room: dm, anchor: '1.1' }),
+    )
+    expect(slack.posts.map((p) => p.token)).toEqual(['xoxb-test'])
+    expect(slack.statuses.map((s) => s.token)).toEqual(['xoxb-test'])
+    expect(port.fetchAttachment).toBeDefined()
   })
 })

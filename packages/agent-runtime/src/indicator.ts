@@ -27,13 +27,8 @@ const bestEffort = (what: string, effect: Effect.Effect<void, unknown>) =>
     Effect.catch((error) => Effect.logWarning(`working indicator ${what} failed`, error)),
   )
 
-export const clearIndicator = (
-  indicators: Readonly<Record<string, WorkingIndicator>>,
-  target: IndicatorTarget,
-) => {
-  const indicator = indicators[target.channel]
-  return indicator ? bestEffort('clear', indicator.clear(target)) : Effect.void
-}
+export const clearIndicator = (indicator: WorkingIndicator | undefined, target: IndicatorTarget) =>
+  indicator ? bestEffort('clear', indicator.clear(target)) : Effect.void
 
 export const withIndicator = <A, E, R>(
   indicator: WorkingIndicator,

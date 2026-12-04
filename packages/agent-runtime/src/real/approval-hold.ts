@@ -194,9 +194,15 @@ try {
     program.pipe(
       Effect.provide(
         Runtime.layer({
-          agents: { [realAgent]: { dir: join(stateDir, 'data'), model, git: realGit } },
+          agents: {
+            [realAgent]: {
+              dir: join(stateDir, 'data'),
+              model,
+              git: realGit,
+              channels: { terminal: { deliver } },
+            },
+          },
           sandbox: dockerSandbox(stack.dockerConfig),
-          channels: { terminal: deliver },
           credentialGateway: stack.gateway,
         }).pipe(Layer.provideMerge(sqliteDbLayer(join(stateDir, 'try.db')))),
       ),

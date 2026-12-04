@@ -47,7 +47,7 @@ disable-model-invocation: true
 
 ### 4. Slack の app（Kurumi の bot）
 
-1. `scripts/slack-manifest.sh <設定の項目> validate <表示名>`、通れば `create <表示名>`。manifest は `apps/host/src/slack-app.ts` の `slackManifest` で、Slack の公式 MCP の利用者の scope と戻り先 `http://127.0.0.1:53682/callback` も載せ、「Enable Slack MCP Server」も On にする（`settings.is_mcp_enabled`）。出た `app_id` を控える。表示名は本番 `kurumi`、開発 `kurumi-dev`。
+1. `scripts/slack-manifest.sh <設定の項目> validate <表示名>`、通れば `create <表示名>`。manifest は `packages/slack-channel/src/channel.ts` の `slackManifest` で、Slack の公式 MCP の利用者の scope と戻り先 `http://127.0.0.1:53682/callback` も載せ、「Enable Slack MCP Server」も On にする（`settings.is_mcp_enabled`）。出た `app_id` を控える。表示名は本番 `kurumi`、開発 `kurumi-dev`。
 2. `scripts/slack-manifest.sh <設定の項目> install <app id> <0700 の dir>` が `apps.developerInstall`（Slack CLI が使う、文書に無い API）で導入し、bot のトークンを `<dir>/bot`、`connections:write` の app-level のトークンを `<dir>/app` に 0600 で書く。bot の scope は Slack に出させた app の manifest から取る。同じ app に流し直しても bot のトークンは変わらない。
 3. 任意: `scripts/slack-manifest.sh <設定の項目> icon <app id> <512×512 の png>`（`apps.icon.set`、これも文書に無い API）。断られても Agent の作成は止めない。
 4. `scripts/slack-store.sh <env>-slack-app-<workspace> env/<env> <app id> <dir>`。

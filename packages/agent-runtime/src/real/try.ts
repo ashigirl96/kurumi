@@ -145,9 +145,15 @@ const program = Effect.gen(function* () {
 })
 
 const config = {
-  agents: { [realAgent]: { dir: join(stateDir, 'data'), model, git: realGit } },
+  agents: {
+    [realAgent]: {
+      dir: join(stateDir, 'data'),
+      model,
+      git: realGit,
+      channels: { [channel]: { deliver } },
+    },
+  },
   sandbox: dockerSandbox(stack.dockerConfig),
-  channels: { [channel]: deliver },
   credentialGateway: stack.gateway,
 }
 

@@ -7,6 +7,7 @@ import { Effect, Layer, Semaphore } from 'effect'
 import { type SqlClient, Statement } from 'effect/sql'
 import { z } from 'zod'
 
+import type { ChannelPort } from '../channel.ts'
 import { addControlRequest } from '../control-store.ts'
 import { placeOf } from '../conversation-place.ts'
 import { type SessionKey, agentConfigDir, attachmentsRoot, sessionPaths } from '../paths.ts'
@@ -84,7 +85,9 @@ type Delivered = Exclude<OutboundToDeliver, { kind: 'schedule' | 'schedule-refre
 export const harness = (
   scriptFor: (n: number) => Script,
   overrides: Partial<RuntimeConfig> & {
-    deliver?: RuntimeConfig['channels'][string]
+    deliver?: ChannelPort['deliver']
+    indicator?: ChannelPort['indicator']
+    fetchAttachment?: ChannelPort['fetchAttachment']
     register?: (grant: TurnGrant) => Effect.Effect<void>
     agentName?: string
     agent?: Partial<AgentConfig>
@@ -96,12 +99,37 @@ export const harness = (
   const delivered: Delivered[] = []
   const cards: Extract<OutboundToDeliver, { kind: 'schedule' }>[] = []
   const refreshes: Extract<OutboundToDeliver, { kind: 'schedule-refresh' }>[] = []
-  const { deliver, register, agentName = 'test-agent', agent, ...rest } = overrides
+  const {
+    deliver,
+    indicator,
+    fetchAttachment,
+    register,
+    agentName = 'test-agent',
+    agent,
+    ...rest
+  } = overrides
+  const port: ChannelPort = {
+    deliver:
+      deliver ??
+      ((m) =>
+        Effect.sync(() => {
+          if (m.kind === 'schedule') cards.push(m)
+          else if (m.kind === 'schedule-refresh') {
+            refreshes.push(m)
+            return []
+          } else delivered.push({ cards: [], ...m })
+          // 本物の配達と同じく、投稿ごとに違う ts を返す。
+          return [`${m.id}.000100`]
+        })),
+    ...(indicator && { indicator }),
+    ...(fetchAttachment && { fetchAttachment }),
+  }
   const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => {
     mkdirSync(agentConfigDir(join(agentsDir, name)), { recursive: true })
     return {
       dir: join(agentsDir, name),
       git: { name: `Agent ${name}`, email: `${name}@example.com` },
+      channels: { chat: port },
       ...settings,
     }
   }
@@ -121,20 +149,6 @@ export const harness = (
       b: agentNamed('b', { model: 'model-b' }),
     },
     sandbox,
-    channels: {
-      chat:
-        deliver ??
-        ((m) =>
-          Effect.sync(() => {
-            if (m.kind === 'schedule') cards.push(m)
-            else if (m.kind === 'schedule-refresh') {
-              refreshes.push(m)
-              return []
-            } else delivered.push({ cards: [], ...m })
-            // 本物の配達と同じく、投稿ごとに違う ts を返す。
-            return [`${m.id}.000100`]
-          })),
-    },
     credentialGateway: {
       register: (grant) =>
         Effect.sync(() => void gateway.registered.push(grant)).pipe(

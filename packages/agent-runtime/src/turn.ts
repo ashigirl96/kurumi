@@ -5,15 +5,12 @@ import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/cla
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
-import {
-  type FetchAttachment,
-  type OutboundAttachment,
-  maxAttachmentsPerMessage,
-} from './attachments.ts'
+import { type OutboundAttachment, maxAttachmentsPerMessage } from './attachments.ts'
+import type { ChannelPort } from './channel.ts'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
 import { postTarget } from './conversation-place.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
-import { type WorkingIndicator, withIndicator } from './indicator.ts'
+import { withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
 import { removeStaged, stageOutbound } from './outbound-files.ts'
 import { agentConfigDir, attachmentsRoot, sessionPaths } from './paths.ts'
@@ -90,6 +87,8 @@ export type AgentConfig = {
   readonly dir: string
   readonly model?: string
   readonly git: GitIdentity
+  /** 鍵は conversations.channel の値 */
+  readonly channels: Readonly<Record<string, ChannelPort>>
 }
 
 export type TurnDeps = {
@@ -103,9 +102,7 @@ export type TurnDeps = {
   readonly runCheck: ((job: CheckJob) => Promise<CheckVerdict>) | undefined
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
-  readonly indicators: Readonly<Record<string, WorkingIndicator>>
   readonly indicatorRefreshInterval: Duration.Input
-  readonly attachments: Readonly<Record<string, FetchAttachment>>
 }
 
 export type TurnControl = {
@@ -504,7 +501,7 @@ export const runTurn = (
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
   Effect.gen(function* () {
     const inbound = inboundOf(input)
-    const indicator = deps.indicators[session.conversation.channel]
+    const indicator = deps.agent.channels[session.conversation.channel]?.indicator
     const anchor = indicator && planTurn(input, session.conversation.place).indicatorAnchor
     const turnId = yield* createTurn({
       sessionId: session.id,
@@ -676,7 +673,7 @@ const executeTurn = (
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => rmSync(attachmentsDir, { recursive: true, force: true })),
     )
-    const staging: AttachmentStaging = { dir: attachmentsDir, fetchers: deps.attachments }
+    const staging: AttachmentStaging = { dir: attachmentsDir, channels: deps.agent.channels }
     // 答えに付ける添付。答えの行ができるまでは、このターンが持ち主で、答えが出ないまま終わるなら消す。
     const answerFiles: OutboundAttachment[] = []
     yield* Effect.addFinalizer(() =>
