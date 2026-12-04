@@ -27,6 +27,32 @@ const query = (sql: string) => {
   }
 }
 
+const parkedSecondTurn = [
+  [{ kind: 'say', text: '返事' }],
+  [
+    { kind: 'park', name: 'hold' },
+    { kind: 'say', text: '返事' },
+  ],
+]
+
+const startWithClock = async (steps: unknown[][]) => {
+  await setupBase()
+  await createHome()
+  const clockFile = join(h.dir, 'schedule-clock')
+  const setClock = (ms: number) => writeFileSync(clockFile, String(ms))
+  setClock(Date.now())
+  serveHost('reply', { schedule: { clockFile, intervalMs: 50 }, steps })
+  await until('connected', () => h.slack.openConnections() === 1)
+  h.slack.send(dm('e1', 'D1', '1.1'))
+  await until('first reply', () => h.slack.posts.length === 1)
+  await until('first indicator cleared', () => h.slack.statuses.at(-1)?.status === 'active')
+  return setClock
+}
+
+const interruptedNotices = () => h.slack.posts.filter((p) => p.text === '作業を中断しました。')
+
+const running = () => query("select id from turns where state = 'running'").length
+
 describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running Host', () => {
   test('wakes the agent in the thread each time the Host clock reaches a due time', async () => {
     await setupBase()
@@ -69,30 +95,6 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     const runs = await h.run(['schedule', 'runs', '1'])
     expect(runs.out).toContain('woke\tanswered')
   })
-
-  const parkedSecondTurn = [
-    [{ kind: 'say', text: '返事' }],
-    [
-      { kind: 'park', name: 'hold' },
-      { kind: 'say', text: '返事' },
-    ],
-  ]
-
-  const startWithClock = async (steps: unknown[][]) => {
-    await setupBase()
-    await createHome()
-    const clockFile = join(h.dir, 'schedule-clock')
-    const setClock = (ms: number) => writeFileSync(clockFile, String(ms))
-    setClock(Date.now())
-    serveHost('reply', { schedule: { clockFile, intervalMs: 50 }, steps })
-    await until('connected', () => h.slack.openConnections() === 1)
-    h.slack.send(dm('e1', 'D1', '1.1'))
-    await until('first reply', () => h.slack.posts.length === 1)
-    await until('first indicator cleared', () => h.slack.statuses.at(-1)?.status === 'active')
-    return setClock
-  }
-
-  const interruptedNotices = () => h.slack.posts.filter((p) => p.text === '作業を中断しました。')
 
   test('shows the working indicator on a thread occurrence, and stopping from it posts the interruption notice', async () => {
     const setClock = await startWithClock(parkedSecondTurn)
@@ -204,7 +206,6 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
         ).code,
       ).toBe(0)
     }
-    const running = () => query("select id from turns where state = 'running'").length
     setClock(Date.now() + 61_000)
     await until('one occurrence turn runs', () => running() === 1)
     await Bun.sleep(400)

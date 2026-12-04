@@ -253,6 +253,16 @@ const toNewInbound = (message: InboundInput, conversationId: ConversationId) => 
   receivedAt: message.receivedAt,
 })
 
+const waitsForOccurrence = (target: SessionTarget) =>
+  Effect.gen(function* () {
+    const session = yield* getSession(target.id)
+    if (session?.status !== 'active') return false
+    const access = (yield* findParent(session.conversation))?.access ?? undefined
+    return (yield* listUnassignedInbound(session.conversationId, access)).some(
+      (r) => r.occurrenceId !== null,
+    )
+  })
+
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -320,16 +330,6 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const occurrenceSlots = config.occurrenceSlots ?? Effect.succeed(defaultOccurrenceSlots)
     let runningOccurrences = 0
-
-    const waitsForOccurrence = (target: SessionTarget) =>
-      Effect.gen(function* () {
-        const session = yield* getSession(target.id)
-        if (session?.status !== 'active') return false
-        const access = (yield* findParent(session.conversation))?.access ?? undefined
-        return (yield* listUnassignedInbound(session.conversationId, access)).some(
-          (r) => r.occurrenceId !== null,
-        )
-      })
 
     const processSessionOnce = (
       target: SessionTarget,

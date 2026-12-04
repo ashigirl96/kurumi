@@ -126,6 +126,7 @@ beforeEach(() => {
   h = setup()
 })
 
+const messageOf = (o: Outcome) => (o.kind === 'refused' ? o.refusal.message : '')
 const refusalOf = (o: Outcome) => (o.kind === 'refused' ? o.refusal.kind : o.kind)
 
 const approveAfter = async (change: () => void) => {
@@ -238,7 +239,6 @@ describe('approval request', () => {
   })
 
   test('a Turn that cannot ask does not point to kurumi rule add, on any route; one that can keeps it', async () => {
-    const messageOf = (o: Outcome) => (o.kind === 'refused' ? o.refusal.message : '')
     for (const route of ['connector', 'cli'] as const)
       expect(messageOf(await h.run({ turn: turn({ interactive: false }), route }))).not.toContain(
         'kurumi rule add',
