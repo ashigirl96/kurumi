@@ -44,6 +44,8 @@ export type RegistrationMessage = {
   readonly delivery: 'here' | 'new-post'
   readonly switchable: boolean
   readonly state: 'active' | 'paused' | 'ended'
+  /** 起こす前の確認（Wake Check）が使う Connection の名前。確認の無い予定は undefined */
+  readonly check: string | undefined
   /** 書き直しのとき、最初の登録メッセージの ts。無ければ新しく投稿する */
   readonly updateTs: string | undefined
 }
@@ -509,6 +511,7 @@ export const listOccurrences = (scheduleId: number, limit: number) =>
         outcome: occurrences.outcome,
         turnId: inboundMessages.turnId,
         inboundOutcome: inboundMessages.outcome,
+        checkFailure: occurrences.checkFailure,
       })
       .from(occurrences)
       .leftJoin(inboundMessages, eq(inboundMessages.occurrenceId, occurrences.id))
@@ -572,6 +575,7 @@ export const scheduleCardOf = (outboundId: number, scheduleId: number) =>
       delivery: schedule.delivery,
       switchable: !isThreadsMainStream(destination),
       state: schedule.state,
+      check: schedule.check?.connection,
       updateTs: first?.ts,
     } satisfies RegistrationMessage
   })

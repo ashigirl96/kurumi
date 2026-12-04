@@ -268,6 +268,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       scheduleNow: config.schedule?.now ?? Date.now,
       scheduleLimits: config.scheduleLimits ?? (() => Effect.succeed(defaultScheduleLimits)),
       scheduleNotice: config.onScheduleNotice ?? (() => Effect.void),
+      runCheck: config.runCheck,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),

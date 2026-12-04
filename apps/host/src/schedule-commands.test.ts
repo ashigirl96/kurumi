@@ -193,6 +193,45 @@ describe('kurumi schedule', () => {
     db.close()
   })
 
+  test('show prints the Wake Check and why each run failed, and says none for a schedule without one', async () => {
+    const db = await setup()
+    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '* * * * *'])
+    expect((await h.run(['schedule', 'show', '1'])).out.split('\n')).toEqual([
+      'schedule 1\tactive\tx',
+      'check\tnone',
+    ])
+    db.run('update schedules set "check" = ? where id = 1', [
+      JSON.stringify({ connection: 'gh', script: 'const a = 1\nreturn { wake: false }' }),
+    ])
+    const insert = (minute: string, outcome: string, failure: string | null = null) =>
+      db.run(
+        'insert into occurrences (schedule_id, scheduled_at, recorded_at, outcome, check_failure) values (1, ?, ?, ?, ?)',
+        [Date.parse(`2026-12-04T00:${minute}:00Z`), 0, outcome, failure],
+      )
+    insert('01', 'quiet')
+    insert('02', 'check-failed', 'upstream:503')
+    insert('03', 'stopped')
+    insert('04', 'checking')
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const shown = (minute: string) => readableTime(Date.parse(`2026-12-04T00:${minute}:00Z`), zone)
+    const runs = [
+      `${shown('04')}\tchecking`,
+      `${shown('03')}\tskipped\tstopped while the check ran`,
+      `${shown('02')}\tskipped\tcheck failed\tupstream:503`,
+      `${shown('01')}\tskipped\tthe check said not to wake`,
+    ]
+    expect((await h.run(['schedule', 'show', '1'])).out.split('\n')).toEqual([
+      'schedule 1\tactive\tx',
+      'check\tConnection gh',
+      '  const a = 1',
+      '  return { wake: false }',
+      ...runs,
+    ])
+    expect((await h.run(['schedule', 'runs', '1'])).out.split('\n')).toEqual(runs)
+    expect((await h.run(['schedule', 'show', '9'])).code).toBe(1)
+    db.close()
+  })
+
   test('refuses what cannot be registered', async () => {
     const db = await setup()
     const add = (...rest: string[]) =>

@@ -111,6 +111,12 @@ export const scheduleCommands = {
     options: [],
     access: 'read',
   },
+  'schedule show': {
+    words: ['schedule', 'show'],
+    args: [{ name: 'id', value: text }],
+    options: [],
+    access: 'read',
+  },
 } as const satisfies Record<string, CommandSpec>
 
 const idOf = (id: string) => positiveInt(id, `${id} is not a schedule id`)
@@ -170,11 +176,16 @@ const ruleInputOf = (options: RuleOptions) => {
   }
 }
 
-const rowOf = (outcome: string, inboundOutcome: string | null) => {
+const rowOf = (outcome: string, inboundOutcome: string | null, checkFailure: string | null) => {
   if (outcome === 'woke') return `woke\t${inboundOutcome ?? 'waiting'}`
   if (outcome === 'late') return 'skipped\tlate'
   if (outcome === 'overlap') return 'skipped\tprevious run still going'
   if (outcome === 'access') return 'skipped\tnot allowed in the conversation'
+  if (outcome === 'checking') return 'checking'
+  if (outcome === 'quiet') return 'skipped\tthe check said not to wake'
+  if (outcome === 'stopped') return 'skipped\tstopped while the check ran'
+  if (outcome === 'check-failed')
+    return `skipped\tcheck failed${checkFailure === null ? '' : `\t${checkFailure}`}`
   return `skipped\t${outcome}`
 }
 
@@ -295,21 +306,41 @@ export const scheduleHandlers = {
     deps.out(extended ? `extended schedule ${id}` : `schedule ${id} is unchanged`)
   },
   'schedule runs': async ({ args: [id = ''], ctx: { deps, home } }) => {
-    const scheduleId = idOf(id)
-    const { schedule, rows } = await withDb(
-      home.path,
-      Effect.all({
-        schedule: getSchedule(scheduleId),
-        rows: listOccurrences(scheduleId, occurrencesShown),
-      }),
-    ).catch(refusal)
-    const zone = zoneOf(schedule.rule)
-    for (const r of rows)
-      deps.out(
-        `${readableTime(r.scheduledAt.getTime(), zone)}\t${rowOf(r.outcome, r.inboundOutcome)}`,
-      )
+    const { schedule, rows } = await occurrencesOf(home.path, idOf(id))
+    printRuns(deps.out, schedule, rows)
+  },
+  'schedule show': async ({ args: [id = ''], ctx: { deps, home } }) => {
+    const { schedule, rows } = await occurrencesOf(home.path, idOf(id))
+    deps.out(`schedule ${schedule.id}\t${schedule.state}\t${schedule.request}`)
+    if (schedule.check === null) deps.out('check\tnone')
+    else {
+      deps.out(`check\tConnection ${schedule.check.connection}`)
+      for (const line of schedule.check.script.split('\n')) deps.out(`  ${line}`)
+    }
+    printRuns(deps.out, schedule, rows)
   },
 } satisfies Record<string, Handler>
+
+const occurrencesOf = (home: string, scheduleId: number) =>
+  withDb(
+    home,
+    Effect.all({
+      schedule: getSchedule(scheduleId),
+      rows: listOccurrences(scheduleId, occurrencesShown),
+    }),
+  ).catch(refusal)
+
+const printRuns = (
+  out: (line: string) => void,
+  schedule: Awaited<ReturnType<typeof occurrencesOf>>['schedule'],
+  rows: Awaited<ReturnType<typeof occurrencesOf>>['rows'],
+) => {
+  const zone = zoneOf(schedule.rule)
+  for (const r of rows)
+    out(
+      `${readableTime(r.scheduledAt.getTime(), zone)}\t${rowOf(r.outcome, r.inboundOutcome, r.checkFailure)}`,
+    )
+}
 
 const changeOf = async <E>(
   home: string,
