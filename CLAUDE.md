@@ -31,7 +31,7 @@ CI の `test` のジョブは、root の `test-timings.json`（ファイルご�
 | PR を開く前と、CI だけが落ちたときに `bun run check:linux` を流す。macOS の `bun run check` では、Linux でだけ出る失敗が見えない | 判断。`scripts/check-linux.sh` が CI と同じ版の Bun のコンテナで `bun run check` を流す |
 | PR に commit を足したら、本文の Evidence、残した危険、積み方の説明を読み直す | 判断 |
 | root の `README.md` には一言の紹介と構成の図（mermaid）だけを、英語で置く。使い方・手順・設定の説明は `apps/host/README.md` に書く | 判断 |
-| 名前とホスト名の正規表現は `packages/connections/src/names.ts`（`@kurumi/connections/names`）の `nameRule`・`hostRule` を読む。同じ規則を写して書かない | 判断。写しを見つけたら消して `names.ts` を読む |
+| 名前・ホスト名・ヘッダー名の正規表現は `packages/connections/src/names.ts`（`@kurumi/connections/names`）の `nameRule`・`hostRule`・`headerRule` を読む。同じ規則を写して書かない。新しい規則も `names.ts` に足す | `scripts/check-name-rules.sh`（`bun run check:static`）が、`names.ts` の正規表現と同じ文字列を `apps`・`packages` の `.ts` から探して落とす |
 | 承認を待つ呼び出しの内側の時間切れ（Bash の上限など）は、`approvalTimeout` より長くする | `sandbox.test.ts` の `lets a Bash call outlive the approval it waits for` |
 | テストは、確かめる状態（DB の行など）が書かれるのを `until` で待ってから読む。偽の Slack の数や `Bun.sleep` を待っても、Host の書き込みは終わっていない | 判断 |
 | ターンの始まりと終わり（`executeTurn` の準備と finalizer）に、fs の非同期の待ち（`fs/promises`・`Effect.promise`）を足さない。同期の API で書く。待ちが挟まると、途中の受信の押し込みと配達の記録との順序がずれる | `schedule.test.ts` の `最初の投稿の配達の記録の途中で落ちたら…` と `schedule-tools.test.ts` の 2 人の発言を含むターンの試験が、数回に 1 回の時間切れで落ちる |

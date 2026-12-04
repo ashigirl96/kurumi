@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 
 import { candidateNames, findCandidate } from '@kurumi/connections/candidates'
 import type { Attachment, Connection, HostPort } from '@kurumi/connections/model'
-import { hostRule, nameRule } from '@kurumi/connections/names'
+import { headerRule, hostRule, nameRule } from '@kurumi/connections/names'
 import { listOAuthClients } from '@kurumi/connections/oauth-store'
 import {
   ConnectionStore,
@@ -84,8 +84,6 @@ export const connectionCommands = {
     access: 'write',
   },
 } as const satisfies Record<string, CommandSpec>
-
-const headerRule = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 const parseDestination = (raw: string): HostPort => {
   const [host = '', port, ...rest] = raw.trim().toLowerCase().split(':')

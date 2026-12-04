@@ -11,7 +11,7 @@ import {
   isMethod,
   overrideHeaders,
 } from './model.ts'
-import { hostRule } from './names.ts'
+import { headerRule, hostRule } from './names.ts'
 
 /**
  * Connector Sandbox が `codemode.ts declare` で出す、Kurumi の形の宣言。
@@ -59,7 +59,6 @@ const Declaration = z.strictObject({
 })
 type Declaration = z.infer<typeof Declaration>
 
-const headerRule = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const basePathRule = /^\/([A-Za-z0-9._~-]+\/)*$/
 
 // Credential を運ぶ、hop-by-hop、method や path を上書きする、付け方を決めるヘッダーは、Connector に許さない。
