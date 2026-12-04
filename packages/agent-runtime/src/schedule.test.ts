@@ -6,7 +6,7 @@ import { Statement } from 'effect/sql'
 
 import { placeOf } from './conversation-place.ts'
 import type { OutboundToDeliver } from './outbound.ts'
-import { Runtime } from './runtime.ts'
+import { Runtime, Undeliverable } from './runtime.ts'
 import { type ScheduleRule, validate } from './schedule-rule.ts'
 import {
   ScheduleRefused,
@@ -783,6 +783,65 @@ describe('new-post の回の答えの 1 つ目の部分を記録した時点で'
       }),
     )
   })
+})
+
+describe('new-post の回の答えの 2 つ目以降の部分が届かなくても', () => {
+  const firstPart = 'ANSWER.1'
+
+  const replyToFirstPart = async (failure: Effect.Effect<void, unknown>) => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const replies: OutboundToDeliver[] = []
+    let answerAttempts = 0
+    const h = harness((n) => say(n === 0 ? 'はい' : '返信に答えます'), {
+      schedule,
+      deliver: (m, _progress, record) => {
+        if (m.kind === 'schedule-refresh') return Effect.void
+        if (m.kind !== 'schedule' && m.body === 'はい') {
+          // 1 つ目の部分だけを記録し、続きの部分で失敗する。送り直しは続きから出る。
+          return answerAttempts++ === 0
+            ? record({ kind: 'post', index: 0, platformMessageId: firstPart }).pipe(
+                Effect.andThen(failure),
+              )
+            : Effect.void
+        }
+        if (m.kind !== 'schedule') replies.push(m)
+        return record({ kind: 'post', index: 0, platformMessageId: `${m.id}.000100` })
+      },
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post')
+        clock.ms = at('00:01:00')
+        yield* eventually(
+          'first part is the root',
+          Effect.map(allConversations, (rows) =>
+            rows.some((c) => c.parentId !== null && c.threadRoot === firstPart),
+          ),
+        )
+        yield* eventually('turn done', turnsEnded(1))
+        expect((yield* allOutbound).find((o) => o.body === 'はい')?.state).not.toBe('delivered')
+        yield* runtime.receive(inbound('続けて', { threadRoot: firstPart }))
+        yield* eventually(
+          'reply answered',
+          Effect.sync(() => replies.length === 1),
+        )
+        const thread = (yield* allConversations).find((c) => c.threadRoot === firstPart)!
+        const sessions = (yield* allSessions).filter((s) => s.conversationId === thread.id)
+        expect(sessions).toHaveLength(1)
+        expect((yield* allTurns).filter((t) => t.sessionId === sessions[0]!.id)).toHaveLength(2)
+      }),
+    )
+    expect(replies[0]).toMatchObject({ threadRoot: firstPart, body: '返信に答えます' })
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true])
+  }
+
+  test('配達が 1 度失敗している間も、1 つ目の部分のスレッドへの返信は予定の回の Session が答える', () =>
+    replyToFirstPart(Effect.fail(new Error('続きが届かない'))))
+
+  test('配達が Undeliverable で諦められた後も、1 つ目の部分のスレッドへの返信は予定の回の Session が答える', () =>
+    replyToFirstPart(Effect.fail(new Undeliverable({ reason: 'not_in_channel' }))))
 })
 
 describe('new-post の回の最初の投稿の配達の前後で落ちても、スレッド・Session・ターンは回ごとに 1 つ', () => {
