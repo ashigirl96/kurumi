@@ -61,7 +61,7 @@ export const breakSchema = (file: string, kind: (typeof schemaBreaks)[number]) =
   const db = new Database(file)
   if (kind === 'pending')
     db.run(
-      'DROP TABLE cli_routes; DROP TABLE rules; DROP TABLE assignments; DROP TABLE egress_hosts; DROP TABLE channels; DROP TABLE agents; DROP TABLE slack_connection; DELETE FROM __drizzle_migrations_instance',
+      'DROP TABLE cli_routes; DROP TABLE rules; DROP TABLE assignments; DROP TABLE egress_hosts; DROP TABLE channels; DROP TABLE agents; DROP TABLE slack_connection; DROP TABLE home_settings; DELETE FROM __drizzle_migrations_instance',
     )
   else if (kind === 'unknown')
     db.run(

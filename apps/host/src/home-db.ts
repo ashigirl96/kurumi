@@ -16,6 +16,7 @@ import { listEgressHosts } from '@kurumi/settings/egress'
 import {
   SettingsDb,
   ensureAgent,
+  getOccurrenceSlots,
   getSlackUser,
   listAgents,
   listChannels,
@@ -97,6 +98,7 @@ export const readSettings = (home: string) =>
       channels: listChannels,
       egressHosts: listEgressHosts,
       slackUser: getSlackUser,
+      occurrenceSlots: getOccurrenceSlots,
       assignments: listAssignments,
     }),
   )

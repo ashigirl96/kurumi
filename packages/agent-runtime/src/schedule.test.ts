@@ -56,20 +56,22 @@ const register = (
   now: number,
   expression = '* * * * *',
   request = '今日の予定をまとめて',
+  room = 'c1',
   delivery?: 'here' | 'new-post',
-) => registerRule(cronRule(expression, now), now, request, delivery)
+) => registerRule(cronRule(expression, now), now, request, room, delivery)
 
 const registerRule = (
   rule: Rule,
   now: number,
   request = '今日の予定をまとめて',
+  room = 'c1',
   delivery?: 'here' | 'new-post',
 ) =>
   Effect.gen(function* () {
     const parent = yield* ensureParent({
       channel: 'chat',
       agent: 'test-agent',
-      room: 'c1',
+      room,
       kind: 'dm',
       name: '利用者',
     })
@@ -441,6 +443,64 @@ describe('起点からの N 日・N 週の予定', () => {
   })
 })
 
+describe('予定の回の枠', () => {
+  const rooms = ['r1', 'r2', 'r3']
+  const startThree = (h: ReturnType<typeof harness>, clock: { ms: number }) =>
+    Effect.gen(function* () {
+      for (const room of rooms) yield* register(clock.ms, '* * * * *', '依頼', room)
+      clock.ms = at('00:01:00')
+      yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+      yield* Effect.promise(() => h.sandbox.gate(1).reached('hold'))
+      yield* Effect.sleep('200 millis')
+    })
+
+  test('予定の回のターンが 2 つ動いている間、3 つ目は待ち、生の受信はすぐ始まる。枠が空けば 3 つ目が始まる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness((n) => (n < 4 ? parked() : say('はい')), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* startThree(h, clock)
+        expect(h.sandbox.spawns).toHaveLength(2)
+        expect(yield* outcomes).toEqual(['woke', 'woke', 'woke'])
+
+        yield* (yield* Runtime).receive(inbound('生の受信', { room: 'live' }))
+        yield* Effect.promise(() => h.sandbox.gate(2).reached('hold'))
+        expect(h.sandbox.spawns).toHaveLength(3)
+        expect(h.sandbox.received(2)).toBeDefined()
+        expect(JSON.stringify(h.sandbox.received(2))).toContain('生の受信')
+
+        h.sandbox.gate(0).release('hold')
+        yield* Effect.promise(() => h.sandbox.gate(3).reached('hold'))
+        expect(JSON.stringify(h.sandbox.received(3))).toContain('occurrence')
+        for (const n of [1, 2, 3]) h.sandbox.gate(n).release('hold')
+        yield* eventually('all four turns done', turnsEnded(4))
+      }),
+    )
+  })
+
+  test('設定で枠の数を変えると、次の見回りで待っていた回が始まる（見回りは試験では 20ms ごと）', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const slots = { value: 2 }
+    const h = harness((n) => (n < 3 ? parked() : say('はい')), {
+      schedule,
+      occurrenceSlots: Effect.sync(() => slots.value),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* startThree(h, clock)
+        expect(h.sandbox.spawns).toHaveLength(2)
+        slots.value = 3
+        yield* Effect.promise(() => h.sandbox.gate(2).reached('hold'))
+        expect(h.sandbox.spawns).toHaveLength(3)
+        for (const n of [0, 1, 2]) h.sandbox.gate(n).release('hold')
+        yield* eventually('turns done', turnsEnded(3))
+      }),
+    )
+  })
+})
+
 describe('listOccurrences', () => {
   test('回ごとの結果と、起こした受信の結果を返す', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
@@ -497,7 +557,7 @@ describe('new-post で届ける予定', () => {
     await run(
       h,
       Effect.gen(function* () {
-        yield* register(clock.ms, '* * * * *', '今日の予定をまとめて', 'new-post')
+        yield* register(clock.ms, '* * * * *', '今日の予定をまとめて', 'c1', 'new-post')
         clock.ms = at('00:01:00')
         yield* eventually('turn', turnsEnded(1))
         clock.ms = at('00:02:00')
@@ -616,7 +676,7 @@ describe('new-post の根が配達の途中の間', () => {
     await run(
       h,
       Effect.gen(function* () {
-        yield* register(clock.ms, '* * * * *', '依頼', 'new-post')
+        yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post')
         clock.ms = at('00:01:00')
         yield* eventually(
           'root queued',
@@ -654,7 +714,7 @@ describe('new-post の根の配達の前後で落ちても、スレッド・Sess
     const pause = pauseStatement((sql) => sql.startsWith('insert into "outbound_posts"'))
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
-        yield* register(clock.ms, '* * * * *', '依頼', 'new-post').pipe(Effect.provide(db))
+        yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post').pipe(Effect.provide(db))
         yield* boot(
           Effect.gen(function* () {
             pause.arm()
@@ -679,7 +739,7 @@ describe('new-post の根の配達の前後で落ちても、スレッド・Sess
     const pause = pauseStatement((sql) => sql.startsWith('insert into "turns"'))
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
-        yield* register(clock.ms, '* * * * *', '依頼', 'new-post').pipe(Effect.provide(db))
+        yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post').pipe(Effect.provide(db))
         yield* boot(
           Effect.gen(function* () {
             pause.arm()
@@ -706,7 +766,7 @@ describe('new-post の根の配達の前後で落ちても、スレッド・Sess
     const pause = pauseStatement((sql) => sql.startsWith('update "outbound_messages"'))
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
-        yield* register(clock.ms, '* * * * *', '依頼', 'new-post').pipe(Effect.provide(db))
+        yield* register(clock.ms, '* * * * *', '依頼', 'c1', 'new-post').pipe(Effect.provide(db))
         yield* boot(
           Effect.gen(function* () {
             pause.arm()

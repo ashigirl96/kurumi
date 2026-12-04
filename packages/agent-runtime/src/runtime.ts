@@ -124,6 +124,8 @@ export type RuntimeConfig = {
   readonly deliveryTimeout?: Duration.Input
   /** 管理の CLI が DB に書いた要求と利用許可を読み直す間隔。既定は 1 秒 */
   readonly requestInterval?: Duration.Input
+  /** 予定の回のターンが同時に動ける数。使うたびに読む。既定は 2 */
+  readonly occurrenceSlots?: Effect.Effect<number>
   readonly maintenance?: MaintenanceConfig
   readonly schedule?: ScheduleConfig
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
@@ -142,6 +144,7 @@ const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
+const defaultOccurrenceSlots = 2
 
 /** 起こす（ターンを始めるか、走っているターンに押し込む）、残す（会話履歴に残すだけ）、捨てる（保存しない） */
 type Delivery = 'wake' | 'keep' | 'drop'
@@ -219,6 +222,16 @@ const toNewInbound = (message: InboundInput, conversationId: ConversationId) => 
   receivedAt: message.receivedAt,
 })
 
+const waitsForOccurrence = (target: SessionTarget) =>
+  Effect.gen(function* () {
+    const session = yield* getSession(target.id)
+    if (session?.status !== 'active') return false
+    const access = (yield* findParent(session.conversation))?.access ?? undefined
+    return (yield* listUnassignedInbound(session.conversationId, access)).some(
+      (r) => r.occurrenceId !== null,
+    )
+  })
+
 const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -289,71 +302,96 @@ const makeRuntime = (config: RuntimeConfig) =>
         }
       })
 
-    const processSessionOnce = (target: SessionTarget) => {
+    const occurrenceSlots = config.occurrenceSlots ?? Effect.succeed(defaultOccurrenceSlots)
+    let runningOccurrences = 0
+
+    const processSessionOnce = (
+      target: SessionTarget,
+    ): Effect.Effect<SessionTarget | undefined, StoreError, AgentRuntimeDb> => {
       const key = target.conversationId
+      // 予定の回の枠が空かずに待つとき、会話のロックも全体の枠も握らずに戻る。行は未割り当てのまま残り、枠が空くか見回りが来たときに拾われる。
       return lockOf(key).withPermit(
-        takingSlot(
-          Effect.gen(function* () {
-            const session = yield* getSession(target.id)
-            if (session?.status === 'ended') {
-              const current = yield* findSession(target.conversationId)
-              return current?.status === 'active' ? current : undefined
-            }
-            if (session?.status !== 'active') return undefined
-            const agent = config.agents[session.conversation.agent]
-            if (!agent) {
-              yield* Effect.logWarning(
-                `no agent named ${session.conversation.agent}; its turns wait`,
-              )
-              return undefined
-            }
-            // 止める合図を読む前に置くので、読む間に届いた停止もこのターンに届く。
-            const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
-              function* () {
-                if (control.isHeldForReset(session.conversationId)) return
-                const access = (yield* findParent(session.conversation))?.access ?? undefined
-                const turnControl: ActiveTurn = {
-                  stop: yield* Deferred.make<'stopped' | 'timeout'>(),
-                  accept: undefined,
-                  parentId: session.conversation.parentId ?? session.conversationId,
-                  agent: session.conversation.agent,
-                  admittedAccess: access,
-                }
-                activeTurns.set(key, turnControl)
-                const waiting = yield* listUnassignedInbound(session.conversationId, access)
-                // 分岐した子の最初のターンは、利用者の受信を待たずに、Handoff だけで始める。
-                if (
-                  waiting.length === 0 &&
-                  !(yield* listSessionsAwaitingHandoff).some((s) => s.id === session.id)
-                )
-                  return
-                // 読む間に停止が届いたら、受信の取り消しと Handoff の消化が済んだ後の状態を、新しい合図で読み直す。
-                if (yield* Deferred.isDone(turnControl.stop)) {
-                  yield* startTurn
-                  return
-                }
-                if ((yield* getSession(session.id))?.status !== 'active') return
-                // 見回りは Session の行だけを作るので、置き場所はここで作る。ある置き場所には触れない。生の受信の道に fs の待ちを挟むと、押し込みが間に合わなくなる。
-                if (!existsSync(sessionPaths(agent.dir, session).workspaceDir))
-                  yield* makeSessionDirs(agent, session)
-                yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl)
-                for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
-                // 復旧は会話ごとに 1 回しか起こさないので、ターンの間に残った起こす行はここで読み直す。ロックと枠を返してから選び直すため、kick に回す。
-                const after = (yield* findParent(session.conversation))?.access ?? undefined
-                if ((yield* listUnassignedInbound(session.conversationId, after)).length > 0)
-                  yield* kick(session)
-                // CLI が会話を見つけられなかったターンは何も実行しておらず、受信は戻されている。次のターンは必ず組み直すので、1 回で終わる。
-                if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* startTurn
-              },
-            )
-            // 読んでから割り当てるまでに停止が受信を取り消したら、新しい合図で読み直す。
-            yield* startTurn.pipe(
-              Effect.catchTag('InboundNotAssignable', () => startTurn),
-              Effect.ensuring(Effect.sync(() => activeTurns.delete(key))),
-            )
+        Effect.gen(function* () {
+          const occurrence = yield* waitsForOccurrence(target)
+          if (occurrence) {
+            if (runningOccurrences >= (yield* occurrenceSlots)) return undefined
+            runningOccurrences++
+          }
+          return yield* turnInSlot(target).pipe(
+            Effect.ensuring(
+              occurrence
+                ? Effect.suspend(() => {
+                    runningOccurrences--
+                    return kickUnassigned
+                  })
+                : Effect.void,
+            ),
+          )
+        }),
+      )
+    }
+
+    const turnInSlot = (target: SessionTarget) => {
+      const key = target.conversationId
+      return takingSlot(
+        Effect.gen(function* () {
+          const session = yield* getSession(target.id)
+          if (session?.status === 'ended') {
+            const current = yield* findSession(target.conversationId)
+            return current?.status === 'active' ? current : undefined
+          }
+          if (session?.status !== 'active') return undefined
+          const agent = config.agents[session.conversation.agent]
+          if (!agent) {
+            yield* Effect.logWarning(`no agent named ${session.conversation.agent}; its turns wait`)
             return undefined
-          }),
-        ),
+          }
+          // 止める合図を読む前に置くので、読む間に届いた停止もこのターンに届く。
+          const startTurn: Effect.Effect<void, StoreError, AgentRuntimeDb> = Effect.gen(
+            function* () {
+              if (control.isHeldForReset(session.conversationId)) return
+              const access = (yield* findParent(session.conversation))?.access ?? undefined
+              const turnControl: ActiveTurn = {
+                stop: yield* Deferred.make<'stopped' | 'timeout'>(),
+                accept: undefined,
+                parentId: session.conversation.parentId ?? session.conversationId,
+                agent: session.conversation.agent,
+                admittedAccess: access,
+              }
+              activeTurns.set(key, turnControl)
+              const waiting = yield* listUnassignedInbound(session.conversationId, access)
+              // 分岐した子の最初のターンは、利用者の受信を待たずに、Handoff だけで始める。
+              if (
+                waiting.length === 0 &&
+                !(yield* listSessionsAwaitingHandoff).some((s) => s.id === session.id)
+              )
+                return
+              // 読む間に停止が届いたら、受信の取り消しと Handoff の消化が済んだ後の状態を、新しい合図で読み直す。
+              if (yield* Deferred.isDone(turnControl.stop)) {
+                yield* startTurn
+                return
+              }
+              if ((yield* getSession(session.id))?.status !== 'active') return
+              // 見回りは Session の行だけを作るので、置き場所はここで作る。ある置き場所には触れない。生の受信の道に fs の待ちを挟むと、押し込みが間に合わなくなる。
+              if (!existsSync(sessionPaths(agent.dir, session).workspaceDir))
+                yield* makeSessionDirs(agent, session)
+              yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl)
+              for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
+              // 復旧は会話ごとに 1 回しか起こさないので、ターンの間に残った起こす行はここで読み直す。ロックと枠を返してから選び直すため、kick に回す。
+              const after = (yield* findParent(session.conversation))?.access ?? undefined
+              if ((yield* listUnassignedInbound(session.conversationId, after)).length > 0)
+                yield* kick(session)
+              // CLI が会話を見つけられなかったターンは何も実行しておらず、受信は戻されている。次のターンは必ず組み直すので、1 回で終わる。
+              if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* startTurn
+            },
+          )
+          // 読んでから割り当てるまでに停止が受信を取り消したら、新しい合図で読み直す。
+          yield* startTurn.pipe(
+            Effect.catchTag('InboundNotAssignable', () => startTurn),
+            Effect.ensuring(Effect.sync(() => activeTurns.delete(key))),
+          )
+          return undefined
+        }),
       )
     }
 
@@ -372,6 +410,12 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.forkIn(scope),
         Effect.asVoid,
       )
+
+    const kickUnassigned = listSessionsWithUnassignedInbound.pipe(
+      Effect.flatMap((targets) => Effect.forEach(targets, kick)),
+      Effect.catchCause((cause) => Effect.logError('kick of waiting sessions failed', cause)),
+      Effect.provideService(AgentRuntimeDb, db),
+    )
 
     const ensureSession = (conversation: ConversationRow, opening?: NewInboundMessage) =>
       Effect.gen(function* () {

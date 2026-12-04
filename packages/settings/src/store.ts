@@ -4,7 +4,7 @@ import { Context, Effect, Layer } from 'effect'
 import type { SqlError } from 'effect/sql'
 
 import * as schema from './schema.ts'
-import { agents, channels, slackUser } from './schema.ts'
+import { agents, channels, defaultOccurrenceSlots, homeSettings, slackUser } from './schema.ts'
 
 const relations = defineRelations(schema)
 
@@ -69,6 +69,20 @@ export const setSlackUser = (userId: string) =>
 export const getSlackUser = Effect.gen(function* () {
   const db = yield* SettingsDb
   return (yield* db.select().from(slackUser))[0]?.userId
+})
+
+export const setOccurrenceSlots = (slots: number) =>
+  Effect.gen(function* () {
+    const db = yield* SettingsDb
+    yield* db
+      .insert(homeSettings)
+      .values({ id: 1, occurrenceSlots: slots })
+      .onConflictDoUpdate({ target: homeSettings.id, set: { occurrenceSlots: slots } })
+  })
+
+export const getOccurrenceSlots = Effect.gen(function* () {
+  const db = yield* SettingsDb
+  return (yield* db.select().from(homeSettings))[0]?.occurrenceSlots ?? defaultOccurrenceSlots
 })
 
 type DbError = Effect.Error<ReturnType<typeof ensureAgent>> | SqlError.SqlError

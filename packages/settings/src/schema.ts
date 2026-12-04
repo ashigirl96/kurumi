@@ -47,6 +47,20 @@ export const slackUser = sqliteTable(
   (t) => [check('slack_connection_single_row', sql`${t.id} = 1`)],
 )
 
+export const defaultOccurrenceSlots = 2
+
+export const homeSettings = sqliteTable(
+  'home_settings',
+  {
+    id: integer().primaryKey(),
+    occurrenceSlots: integer('occurrence_slots').notNull().default(defaultOccurrenceSlots),
+  },
+  (t) => [
+    check('home_settings_single_row', sql`${t.id} = 1`),
+    check('home_settings_slots_positive', sql`${t.occurrenceSlots} >= 1`),
+  ],
+)
+
 export const assignments = sqliteTable(
   'assignments',
   {

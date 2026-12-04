@@ -39,6 +39,7 @@ export type ServeOptions = {
   /** ボタンの押下。承認依頼の答えを受ける */
   readonly interact?: (interaction: Interaction | Submission) => Effect.Effect<InteractReply>
   /** 予定の見回りの時計。試験だけが渡す */
+  readonly occurrenceSlots: Effect.Effect<number>
   readonly schedule?: ScheduleConfig
   readonly slackApiBase: string
   readonly log: (entry: object) => void
@@ -119,6 +120,7 @@ export const serve = (options: ServeOptions) =>
         },
       },
       credentialGateway: options.credentialGateway,
+      occurrenceSlots: options.occurrenceSlots,
       maintenance: { nightHour: memoryNightHour },
       ...(options.schedule && { schedule: options.schedule }),
     })

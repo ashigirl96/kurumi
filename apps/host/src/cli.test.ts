@@ -60,6 +60,21 @@ describe('agent set and set', () => {
     expect(shown).toContain('slack user: U1')
   })
 
+  test('sets the occurrence slots alone, shows them, and refuses a value below 1 or no option', async () => {
+    await register()
+    await create()
+    expect((await h.run(['show'])).out).toContain('occurrence slots: 2')
+    expect((await h.run(['set', '--occurrence-slots', '4'])).code).toBe(0)
+    const shown = (await h.run(['show'])).out
+    expect(shown).toContain('occurrence slots: 4')
+    expect(shown).toContain('slack user: -')
+    for (const bad of ['0', '-1', '1.5', 'x']) {
+      expect((await h.run(['set', '--occurrence-slots', bad])).code).not.toBe(0)
+    }
+    expect((await h.run(['set'])).code).toBe(1)
+    expect((await h.run(['show'])).out).toContain('occurrence slots: 4')
+  })
+
   test('rejects unknown credentials and credentials of the wrong kind', async () => {
     await register()
     await create()
@@ -242,7 +257,6 @@ describe('command table', () => {
     expect(rule.code).toBe(2)
     expect(rule.err).toContain('--decision is required')
     expect((await h.run(['connection', 'add', 'x', '--from', 'other'])).code).toBe(2)
-    expect((await h.run(['set'])).code).toBe(2)
     expect((await h.run(['show', '--all'])).code).toBe(2)
   })
 })
