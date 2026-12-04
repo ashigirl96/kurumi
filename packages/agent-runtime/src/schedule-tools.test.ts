@@ -556,6 +556,29 @@ describe('Wake Check を添えた予定の登録', () => {
     expect(h.cards[0]?.schedule?.checkConnection).toBeUndefined()
   })
 
+  test('同時に登録する確認の試しは、確認の枠を 2 つで分け合う', async () => {
+    let running = 0
+    let peak = 0
+    const { h } = setup(create(), at('00:00:30'), {
+      runCheck: async () => {
+        peak = Math.max(peak, ++running)
+        await Bun.sleep(300)
+        running--
+        return { kind: 'quiet' }
+      },
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        for (const room of ['c1', 'c2', 'c3']) yield* runtime.receive(inbound('毎朝見て', { room }))
+        yield* eventually('three turns', turnsEnded(3))
+        expect(yield* allSchedules).toHaveLength(3)
+        expect(peak).toBeLessThanOrEqual(2)
+      }),
+    )
+  })
+
   test('check を添えた予定の登録メッセージに、確認の Connection の名前が入る', async () => {
     const { h } = setup(create(), at('00:00:30'), { runCheck: async () => ({ kind: 'quiet' }) })
     await run(

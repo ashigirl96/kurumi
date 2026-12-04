@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
 import { asc } from 'drizzle-orm'
-import { Effect } from 'effect'
+import { Effect, Semaphore } from 'effect'
 
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { type ScheduleRule, validate } from './schedule-rule.ts'
@@ -427,6 +427,28 @@ describe('確認の間の予定の回', () => {
         yield* Effect.sleep('200 millis')
         expect(yield* outcomes).toEqual(['stopped'])
         expect(yield* allTurns).toEqual([])
+      }),
+    )
+  })
+
+  test('確認の枠が空くまで、予定の回は確認を始めた印を書かず、空いてから流す', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checkSlots = Semaphore.makeUnsafe(2)
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck, checkSlots })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* checkSlots.take(2)
+        yield* register(everyMinute(clock.ms), clock.ms)
+        clock.ms = at('00:01:00')
+        yield* eventually('checking', occurrencesAre(['checking']))
+        yield* Effect.sleep('200 millis')
+        expect(checks.jobs).toEqual([])
+        expect((yield* allOccurrences)[0]?.checkStartedAt).toBeNull()
+        yield* checkSlots.release(2)
+        yield* eventually('quiet', occurrencesAre(['quiet']))
+        expect(checks.jobs).toHaveLength(1)
       }),
     )
   })

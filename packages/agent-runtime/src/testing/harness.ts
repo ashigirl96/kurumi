@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { eq } from 'drizzle-orm'
-import { Effect, Layer } from 'effect'
+import { Effect, Layer, Semaphore } from 'effect'
 import { type SqlClient, Statement } from 'effect/sql'
 import { z } from 'zod'
 
@@ -134,6 +134,7 @@ export const harness = (
         Effect.sync(() => void (gateway.revoked.push(token), gateway.order.push('revoke'))),
     },
     requestInterval: '20 millis',
+    checkSlots: Semaphore.makeUnsafe(2),
     ...rest,
   }
   return { sandbox, delivered, cards, gateway, config, agentDir: config.agents[agentName]!.dir }

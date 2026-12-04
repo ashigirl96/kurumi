@@ -138,6 +138,8 @@ export type RuntimeConfig = {
   readonly onScheduleNotice?: (agent: string) => Effect.Effect<void>
   /** 無いときと、Promise が落ちたときは sandbox-failed とみなす */
   readonly runCheck?: (job: CheckJob) => Promise<CheckVerdict>
+  /** 確認ごとにコンテナを起こすので、同時に流す数を Host 全体で絞る。予定の回の確認と登録の前の試しが同じ枠を取り合う。無いときは絞らない */
+  readonly checkSlots?: Semaphore.Semaphore
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
@@ -155,8 +157,6 @@ const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
 const defaultOccurrenceSlots = 2
-/** 確認ごとにコンテナを起こすので、同時に流す数を絞る */
-const checkSlots = 2
 const unrunCheck: CheckVerdict = { kind: 'failed', failure: { kind: 'sandbox-failed' } }
 
 export const defaultTurnSlots = 3
@@ -261,6 +261,13 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const threadLock = makeKeyedLock()
 
+    const withCheckSlot = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      config.checkSlots?.withPermits(1)(effect) ?? effect
+    const { runCheck } = config
+    const runTrial =
+      runCheck &&
+      ((job: CheckJob) => Effect.runPromise(withCheckSlot(Effect.promise(() => runCheck(job)))))
+
     const turnDeps = {
       sandbox: config.sandbox,
       credentialGateway: config.credentialGateway,
@@ -268,7 +275,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       scheduleNow: config.schedule?.now ?? Date.now,
       scheduleLimits: config.scheduleLimits ?? (() => Effect.succeed(defaultScheduleLimits)),
       scheduleNotice: config.onScheduleNotice ?? (() => Effect.void),
-      runCheck: config.runCheck,
+      runCheck: runTrial,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
@@ -590,15 +597,11 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.provideService(AgentRuntimeDb, db),
     )
     const scheduleNow = turnDeps.scheduleNow
-    // 確認は外への要求を待つので、見回りを止めないよう別の fiber で流す
-    const checkSlot = yield* Semaphore.make(checkSlots)
     const runOneCheck = (occurrenceId: number) =>
       Effect.gen(function* () {
         const job = yield* startCheck(occurrenceId, scheduleNow())
         if (!job) return
-        const verdict = yield* Effect.tryPromise(
-          async () => config.runCheck?.(job) ?? unrunCheck,
-        ).pipe(
+        const verdict = yield* Effect.tryPromise(async () => runCheck?.(job) ?? unrunCheck).pipe(
           Effect.catch((error) =>
             Effect.logError(`wake check of occurrence ${occurrenceId} threw`, error).pipe(
               Effect.as(unrunCheck),
@@ -614,10 +617,11 @@ const makeRuntime = (config: RuntimeConfig) =>
         ),
         Effect.provideService(AgentRuntimeDb, db),
       )
+    // 確認は外への要求を待つので、見回りを止めないよう別の fiber で流す
     const queueChecks = (occurrenceIds: readonly number[]) =>
       Effect.forEach(
         occurrenceIds,
-        (id) => checkSlot.withPermits(1)(runOneCheck(id)).pipe(Effect.forkIn(scope)),
+        (id) => withCheckSlot(runOneCheck(id)).pipe(Effect.forkIn(scope)),
         { discard: true },
       )
     // この Host の見回りが始めた確認を前の Host の残りと取り違えないよう、最初の見回りより前に片付ける

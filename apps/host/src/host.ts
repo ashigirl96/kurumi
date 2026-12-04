@@ -19,7 +19,7 @@ import { listAssignments } from '@kurumi/settings/assignment'
 import { SettingsDb } from '@kurumi/settings/store'
 import { makeSlackApprovals } from '@kurumi/slack-channel/approval'
 import { type Token, callSlack } from '@kurumi/slack-channel/deliver'
-import { Duration, Effect, Layer, type Scope } from 'effect'
+import { Duration, Effect, Layer, type Scope, Semaphore } from 'effect'
 
 import { makeApprovalRules } from './approval-rules.ts'
 import { makeCheckRunner } from './check-runner.ts'
@@ -40,6 +40,9 @@ import {
   slackUserOf,
   startupHead,
 } from './startup.ts'
+
+/** 確認ごとにコンテナを起こすので、予定の回の確認と登録の前の試しを合わせて、同時に流す数を絞る */
+const maxConcurrentChecks = 2
 
 const mountOf = (mount: string | undefined) => (mount === undefined ? {} : { mount })
 
@@ -222,6 +225,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       })
       connectorSandbox = wired.connectors
       const sandbox = wired.sandbox
+      const checkSlots = yield* Semaphore.make(maxConcurrentChecks)
       yield* serve({
         home: home.path,
         settings,
@@ -236,6 +240,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
           assigned,
           verifyPin: (ref) => void pinnedTree(home.path, ref),
         }),
+        checkSlots,
         interact: slackApprovals.interact,
         ...(options.schedule && { schedule: options.schedule }),
         slackApiBase: options.slackApiBase,
