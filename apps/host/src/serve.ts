@@ -139,17 +139,13 @@ export const serve = (options: ServeOptions) =>
       sandbox: options.sandbox,
       channels: {
         [slackChannelName]: (message) =>
-          delivers.get(message.agent)?.(message) ??
-          Effect.fail(new Error(`agent ${message.agent} has no Slack app`)),
+          delivers.get(message.agent)?.(message) ?? noSlackApp(message.agent),
       },
       indicators: {
         [slackChannelName]: {
-          show: (target) =>
-            indicators.get(target.agent)?.show(target) ??
-            Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
+          show: (target) => indicators.get(target.agent)?.show(target) ?? noSlackApp(target.agent),
           clear: (target) =>
-            indicators.get(target.agent)?.clear(target) ??
-            Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
+            indicators.get(target.agent)?.clear(target) ?? noSlackApp(target.agent),
         },
       },
       drafts: {
