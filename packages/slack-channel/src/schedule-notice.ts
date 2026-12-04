@@ -126,17 +126,19 @@ export const makeSlackScheduleNotices = (options: SlackScheduleNoticeOptions) =>
 
   const press = (i: Interaction, agent: string): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const user = yield* options.userId.pipe(Effect.option)
       const id = /^schedule:notice:([1-9][0-9]*)$/.exec(i.value)?.[1]
       const token = options.botToken(agent)
-      if (
-        user._tag !== 'Some' ||
-        user.value !== i.user ||
-        i.actionId !== stopAction ||
-        id === undefined ||
-        !token
-      ) {
+      if (i.actionId !== stopAction || id === undefined || !token) {
         options.log({ event: 'schedule-notice-rejected', detail: `${i.actionId} by ${i.user}` })
+        return
+      }
+      const user = yield* options.userId.pipe(Effect.option)
+      if (user._tag !== 'Some' || user.value !== i.user) {
+        yield* call(token, 'chat.postEphemeral', {
+          channel: i.channel,
+          user: i.user,
+          text: '予定を止められるのは、利用者だけです。',
+        })
         return
       }
       const row = yield* options.store.stop(agent, Number(id), {

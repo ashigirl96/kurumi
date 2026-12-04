@@ -124,13 +124,15 @@ describe.skipIf(!lockSupported)('a schedule a person other than the user registe
   )
 
   test(
-    'is not stopped by a press from someone else, from another message, or with a forged value',
+    'is not stopped by a press from someone else, who is told so only, from another message, or with a forged value',
     async () => {
       await start()
       h.slack.send(mention('1.1', 'U2'))
       await until('notice recorded', () => noticeRecorded().length === 1)
 
       press('U2')
+      await until('refused', () => h.slack.ephemerals.length === 1)
+      expect(h.slack.ephemerals[0]).toMatchObject({ channel: 'D1', user: 'U2' })
       press('U1', { messageTs: '999.999' })
       press('U1', { channel: 'D2' })
       const post = dmNotice('schedule:stop')!
