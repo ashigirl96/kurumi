@@ -28,10 +28,16 @@ export const scheduleCommands = {
       { name: 'conversation', value: text, required: true },
       { name: 'thread', value: text },
       { name: 'request', value: text, required: true },
-      // 時差付きの ISO の日時。1 回だけ流す
+      // 時差付きの ISO の日時で 1 回だけ流す。--every-days と --every-weeks では HH:MM
       { name: 'at', value: text },
       // 分・時・日・月・曜日の 5 欄
       { name: 'cron', value: text },
+      { name: 'every-days', value: text },
+      { name: 'every-weeks', value: text },
+      // --every-days と --every-weeks の起点の日付 YYYY-MM-DD
+      { name: 'anchor', value: text },
+      // --every-weeks の曜日。mon,wed のようにコンマで区切る。既定は起点の曜日
+      { name: 'weekdays', value: text },
       // 遅れの上限（分）。既定は繰り返し 1 時間、1 回限り 24 時間
       { name: 'late-limit', value: text },
     ],
@@ -86,6 +92,44 @@ const userOf = (home: string) =>
     return { id, name: null, isUser: true } as const
   })
 
+const weekdayNames = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
+
+const weekdaysOf = (list: string) =>
+  list.split(',').map((name) => {
+    const index = weekdayNames.indexOf(name.trim().toLowerCase())
+    if (index < 0) throw new UserError(`${name} is not a weekday; use ${weekdayNames.join(',')}`)
+    return index
+  })
+
+type RuleOptions = Partial<
+  Record<'at' | 'cron' | 'every-days' | 'every-weeks' | 'anchor' | 'weekdays', string | undefined>
+>
+
+const ruleInputOf = (options: RuleOptions) => {
+  const { at, cron, 'every-days': days, 'every-weeks': weeks, anchor, weekdays } = options
+  const every = days ?? weeks
+  const kinds = [every === undefined ? at : undefined, cron, days, weeks].filter(
+    (v) => v !== undefined,
+  )
+  if (kinds.length !== 1)
+    throw new UserError('give exactly one of --at, --cron, --every-days and --every-weeks')
+  if (every === undefined) {
+    if (anchor !== undefined || weekdays !== undefined)
+      throw new UserError('--anchor and --weekdays go with --every-days or --every-weeks')
+    return cron === undefined ? { kind: 'once', at } : { kind: 'cron', expression: cron }
+  }
+  if (at === undefined) throw new UserError('--every-days and --every-weeks need --at HH:MM')
+  if (anchor === undefined)
+    throw new UserError('--every-days and --every-weeks need --anchor YYYY-MM-DD')
+  return {
+    kind: 'every',
+    every: days === undefined ? { weeks: Number(weeks) } : { days: Number(days) },
+    at,
+    anchor,
+    ...(weekdays !== undefined && { weekdays: weekdaysOf(weekdays) }),
+  }
+}
+
 const rowOf = (outcome: string, inboundOutcome: string | null) => {
   if (outcome === 'woke') return `woke\t${inboundOutcome ?? 'waiting'}`
   if (outcome === 'late') return 'skipped\tlate'
@@ -98,15 +142,9 @@ export const scheduleHandlers = {
   'schedule add': async ({ options, ctx: { deps, home } }) => {
     const registrant = await userOf(home.path)
     const { agent, conversation } = await findConversation(home.path, options)
-    const { at, cron, 'late-limit': lateLimit } = options
-    if ((at === undefined) === (cron === undefined))
-      throw new UserError('give exactly one of --at and --cron')
+    const { 'late-limit': lateLimit } = options
     const now = Date.now()
-    const checked = validate(
-      at === undefined ? { kind: 'cron', expression: cron } : { kind: 'once', at },
-      now,
-      hostTimeZone(),
-    )
+    const checked = validate(ruleInputOf(options), now, hostTimeZone())
     if (!checked.ok) throw new UserError(checked.reason)
     if (lateLimit !== undefined && !/^[1-9][0-9]*$/.test(lateLimit))
       throw new UserError('--late-limit is a number of minutes')
