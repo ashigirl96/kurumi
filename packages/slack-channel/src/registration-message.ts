@@ -23,7 +23,7 @@ const stateNote = { active: '', paused: '（一時停止中）', ended: '（終�
 
 const deliveryText = {
   here: '届け方: この会話に続けて答える',
-  'new-post': '届け方: 回ごとに本流へ新規投稿し、そのスレッドで答える',
+  'new-post': '届け方: 回ごとに答えを本流へ新規投稿する',
 } as const
 
 /** 依頼の文は誰かが書いた値なので、書式と参照が働かない plain_text で出す */

@@ -239,12 +239,7 @@ const makeRuntime = (config: RuntimeConfig) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const scope = yield* Effect.scope
-    const outbox = yield* makeOutbox(
-      config.channels,
-      deliveryRetryDelay,
-      config.deliveryTimeout,
-      (target) => kick(target),
-    )
+    const outbox = yield* makeOutbox(config.channels, deliveryRetryDelay, config.deliveryTimeout)
 
     const totalTurnSlots = config.maxConcurrentTurns ?? defaultTurnSlots
     const turnSlots = yield* Semaphore.make(totalTurnSlots)
@@ -590,7 +585,6 @@ const makeRuntime = (config: RuntimeConfig) =>
     const checkSchedules = Effect.gen(function* () {
       const swept = yield* sweepSchedules(scheduleNow())
       for (const target of swept.targets) yield* kick(target)
-      if (swept.outbound) yield* outbox.notify
       for (const agent of swept.noticeAgents) yield* turnDeps.scheduleNotice(agent)
       // 見回りの commit の後で落ちた分と、予定の回の枠を待っていた分を拾う。
       yield* kickUnassigned

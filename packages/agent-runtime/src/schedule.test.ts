@@ -4,6 +4,7 @@ import { asc } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { Statement } from 'effect/sql'
 
+import type { OutboundToDeliver } from './outbound.ts'
 import { Runtime } from './runtime.ts'
 import { type ScheduleRule, validate } from './schedule-rule.ts'
 import {
@@ -25,6 +26,7 @@ import {
   allTurns,
   disposeSandboxes,
   eventually,
+  firstPrompt,
   harness,
   inbound,
   onSharedDb,
@@ -615,6 +617,8 @@ describe('new-post で届ける予定', () => {
       [root1, '続きです'],
     ])
     expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, false, true])
+    // 最初の投稿の前の仮の根は、エージェントに見せない。
+    expect(firstPrompt(h, 0)).not.toContain('occurrence:')
   })
 
   test('threads 型の部屋の本流が届け先なら、here でも依頼を出さずに答えを本流へ新しく投稿する', async () => {
@@ -729,7 +733,18 @@ describe('new-post の回の最初の投稿の配達の前後で落ちても、�
 
   test('最初の投稿の配達の記録の途中で落ちたら、記録は巻き戻り、送り直した投稿がスレッドの根になる', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
-    const h = harness(() => say('はい'), { schedule })
+    // 記録を止めている間にターンの後始末が DB を待たないよう、ターンが終わるまで答えの配達を待たせる。
+    const gate = Promise.withResolvers<void>()
+    const answers: OutboundToDeliver[] = []
+    const h = harness(() => say('はい'), {
+      schedule,
+      deliver: (m) =>
+        m.kind === 'schedule'
+          ? Effect.succeed([`${m.id}.000100`])
+          : Effect.promise(() => gate.promise).pipe(
+              Effect.map(() => (answers.push(m), [`${m.id}.000100`])),
+            ),
+    })
     const pause = pauseStatement((sql) => sql.startsWith('insert into "outbound_posts"'))
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
@@ -737,8 +752,10 @@ describe('new-post の回の最初の投稿の配達の前後で落ちても、�
         yield* boot(
           Effect.gen(function* () {
             yield* cardDelivered
-            pause.arm()
             clock.ms = at('00:01:00')
+            yield* eventually('turn done', turnsEnded(1))
+            pause.arm()
+            gate.resolve()
             yield* Effect.promise(() => pause.reached)
           }),
         ).pipe(Effect.provideService(Statement.CurrentTransformer, pause.transformer))
@@ -746,7 +763,7 @@ describe('new-post の回の最初の投稿の配達の前後で落ちても、�
         yield* boot(settle)
       }),
     )
-    expect(h.delivered.map((m) => [m.threadRoot, m.body])).toEqual([
+    expect(answers.map((m) => [m.threadRoot, m.body])).toEqual([
       [undefined, 'はい'],
       [undefined, 'はい'],
     ])

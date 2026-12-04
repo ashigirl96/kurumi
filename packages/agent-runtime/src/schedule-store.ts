@@ -30,6 +30,7 @@ import {
   type ConversationRow,
   type Transaction,
   isAllowed,
+  optionalThreadRoot,
   resetsOf,
 } from './store.ts'
 
@@ -95,7 +96,7 @@ const isThreadsMainStream = (conversation: ConversationRow) =>
   conversation.kind === 'channel' &&
   conversation.style === 'threads'
 
-/** 本流のメンションの無い発言は読まれないので、threads 型の部屋の本流では、here でも本流に根を出して続きをスレッドで答える */
+/** 本流のメンションの無い発言は読まれないので、threads 型の部屋の本流では、here でも答えを本流へ新しく投稿し、続きをそのスレッドで受ける */
 export const effectiveDelivery = (schedule: ScheduleRow, destination: ConversationRow) =>
   isThreadsMainStream(destination) ? 'new-post' : schedule.delivery
 
@@ -477,7 +478,11 @@ export const listSchedules = (
         ),
       )
       .orderBy(schedules.id)
-    return rows.map(({ schedule, room, threadRoot }) => ({ ...schedule, room, threadRoot }))
+    return rows.map(({ schedule, room, threadRoot }) => ({
+      ...schedule,
+      room,
+      threadRoot: optionalThreadRoot(threadRoot) ?? '',
+    }))
   })
 
 /** `woke` は起こす行を書いたことだけを表す。答え終えたかは、受信の行の結果で見る */
@@ -621,7 +626,7 @@ const noticeOf = ({
     request: schedule.request,
     rule: describeRule(schedule.rule),
     room,
-    threadRoot,
+    threadRoot: optionalThreadRoot(threadRoot) ?? '',
     expires:
       schedule.expiresAt === null
         ? null

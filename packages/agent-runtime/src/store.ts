@@ -11,6 +11,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   lt,
   lte,
   ne,
@@ -176,9 +177,14 @@ export const conversationFacts = (conversation: ConversationRow) =>
     return { humans: counted!.humans, access: owner?.access ?? null }
   })
 
-/** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す */
+const unrootedPrefix = 'occurrence:'
+
+/** new-post の回のスレッドは、最初の投稿が届くまでこの仮の根を持つ。Slack の ts は `occurrence:` を含まない */
+export const unrootedThreadRoot = (occurrenceId: number) => `${unrootedPrefix}${occurrenceId}`
+
+/** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す。根がまだ無いスレッドも同じ */
 export const optionalThreadRoot = (threadRoot: string) =>
-  threadRoot === '' ? undefined : threadRoot
+  threadRoot === '' || threadRoot.startsWith(unrootedPrefix) ? undefined : threadRoot
 
 export type Transaction = Parameters<
   Parameters<Effect.Success<typeof AgentRuntimeDb>['transaction']>[0]
@@ -1212,11 +1218,13 @@ const moveOutbound = (id: number, from: 'sending', to: 'pending' | 'failed') =>
       .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, from)))
   })
 
-/** 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す */
-export const markDelivered = <A, E>(
+/**
+ * 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す。
+ * 根がまだ無いスレッドは、最初に届いた投稿を根にする。同じ transaction なので、届いた投稿の記録と根は離れない。
+ */
+export const markDelivered = (
   message: { readonly id: number; readonly conversationId: ConversationId },
   posts: readonly string[],
-  follow: (tx: Transaction, firstPost: string) => Effect.Effect<A | undefined, E>,
 ) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -1226,7 +1234,7 @@ export const markDelivered = <A, E>(
           .update(outboundMessages)
           .set({ state: 'delivered' })
           .where(and(eq(outboundMessages.id, message.id), eq(outboundMessages.state, 'sending')))
-        if (posts.length === 0) return undefined
+        if (posts.length === 0) return
         yield* tx
           .insert(outboundPosts)
           .values(
@@ -1237,7 +1245,15 @@ export const markDelivered = <A, E>(
             })),
           )
           .onConflictDoNothing()
-        return yield* follow(tx, posts[0]!)
+        yield* tx
+          .update(conversations)
+          .set({ threadRoot: posts[0]! })
+          .where(
+            and(
+              eq(conversations.id, message.conversationId),
+              like(conversations.threadRoot, `${unrootedPrefix}%`),
+            ),
+          )
       }),
     )
   })
