@@ -1,4 +1,4 @@
-// 本物の Docker で、ホストが動いたまま中継が消えても、次のターンが繋がることを確かめる。秘密は使わない。
+// 本物の Docker で、ターンのネットワークと中継の扱いを確かめる。秘密は使わない。
 // KURUMI_REAL_CHECKS=1 のときだけ流れる。
 import { afterAll, describe, expect, test } from 'bun:test'
 
@@ -16,12 +16,13 @@ const relay: RelayConfig = {
   label: 'kurumi.relay=real-gone',
   user: `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
 }
+const agentLabel = 'kurumi.agent=real-gone'
 const sandbox = dockerSandbox({
   image: agentImageTag(),
   relay: { name: relay.name, port: relay.port, start: startRelay(relay) },
   caBundlePath: '/dev/null',
   user: relay.user,
-  label: 'kurumi.agent=real-gone',
+  label: agentLabel,
 })
 const turn = (name: string) => ({
   name,
@@ -65,5 +66,36 @@ describe.skipIf(!realChecksEnabled)('ホストが動いたまま中継が消え�
     )
     for (const t of turns) expect(await attached(t.name)).toContain(relay.name)
     for (const t of turns) await Effect.runPromise(sandbox.dispose(t))
+  }, 30_000)
+
+  test('--rm の削除と重なった後片付けが、ターンのネットワークを消す', async () => {
+    const t = turn('kurumi-real-gone-overlap')
+    await Effect.runPromise(sandbox.createNetwork(t))
+    await docker(
+      'run',
+      '-d',
+      '--rm',
+      '--name',
+      t.name,
+      '--label',
+      agentLabel,
+      '--network',
+      t.name,
+      '--entrypoint',
+      'sleep',
+      agentImageTag(),
+      '300',
+    )
+    const daemonRemoval = docker('rm', '-f', t.name)
+    // daemon は最初の rm を受けた時点で削除中の印を立てるので、少し遅れて送る rm が削除中に届く
+    await Bun.sleep(50)
+    // dispose と同時に送った素の rm が断られれば、dispose の rm も削除の最中に届いている
+    const [probe] = await Promise.all([
+      docker('rm', '-f', t.name).then(() => 'removed', String),
+      Effect.runPromise(sandbox.dispose(t)),
+    ])
+    await daemonRemoval
+    expect(probe).toContain('already in progress')
+    expect(await docker('network', 'ls', '-q', '--filter', `name=^${t.name}$`)).toBe('')
   }, 30_000)
 })

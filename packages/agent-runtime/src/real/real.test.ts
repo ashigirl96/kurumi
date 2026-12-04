@@ -23,7 +23,12 @@ import { connectorImageTag } from '../connector-sandbox.ts'
 import { agentConfigDir } from '../paths.ts'
 import { stopRelay } from '../relay.ts'
 import { Runtime } from '../runtime.ts'
-import { containerAgentConfigDir, containerMemoryPluginDir, dockerSandbox } from '../sandbox.ts'
+import {
+  containerAgentConfigDir,
+  containerMemoryPluginDir,
+  dockerSandbox,
+  removeContainers,
+} from '../sandbox.ts'
 import { setAccess } from '../store.ts'
 import {
   allInbound,
@@ -307,7 +312,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
 
   afterEach(async () => {
     const ids = await agentContainers()
-    if (ids.length > 0) await docker('rm', '-f', ...ids)
+    if (ids.length > 0) await Effect.runPromise(removeContainers(...ids))
   })
 
   afterAll(async () => {
