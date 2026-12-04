@@ -6,6 +6,7 @@
     "./access-request": "./src/access-request.ts",
     "./approval": "./src/approval.ts",
     "./attachment": "./src/attachment.ts",
+    "./create-agent": "./src/create-agent.ts",
     "./deliver": "./src/deliver.ts",
     "./indicator": "./src/indicator.ts",
     "./registration-message": "./src/registration-message.ts",

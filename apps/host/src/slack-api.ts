@@ -99,6 +99,31 @@ export const installApp = async (
   return { botToken: field(tokens, 'bot'), appToken: field(tokens, 'app_level') }
 }
 
+/** app の今の manifest。当て直すときは、これに足して返す */
+export const exportManifest = async (doFetch: VerifyFetch, token: string, appId: string) =>
+  z
+    .record(z.string(), z.unknown())
+    .parse(
+      Reflect.get(
+        await form(doFetch, 'apps.manifest.export', token, { app_id: appId }),
+        'manifest',
+      ),
+    )
+
+/** manifest は全部を置き換える。返すのは、scope が変わって入れ直しが要るか */
+export const updateManifest = async (
+  doFetch: VerifyFetch,
+  token: string,
+  appId: string,
+  manifest: object,
+) => {
+  const reply = await form(doFetch, 'apps.manifest.update', token, {
+    app_id: appId,
+    manifest: JSON.stringify(manifest),
+  })
+  return Reflect.get(reply, 'permissions_updated') === true
+}
+
 /**
  * `refused` は `no_permission`。消した後の app にも、見えない workspace の app にも、Slack はこれを返す（前者は確かめた）。
  * 流し直しで残りを進めるため、呼び出し側が、app が本当に消えたかを別に確かめて決める

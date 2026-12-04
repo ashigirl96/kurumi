@@ -17,8 +17,9 @@ import { type Token, callSlack } from '@kurumi/slack-channel/deliver'
 import { Duration, Effect, Layer, type Scope, Semaphore } from 'effect'
 
 import { makeApprovalRules } from './approval-rules.ts'
+import { routeSlack } from './candidate-input.ts'
 import { makeCheckRunner } from './check-runner.ts'
-import { storeLayer } from './connection-store.ts'
+import { type Run, storeLayer } from './connection-store.ts'
 import { pinnedTree } from './connector-store.ts'
 import { dbLayer } from './db.ts'
 import { makeEntrance } from './entrance.ts'
@@ -28,6 +29,7 @@ import type { KurumiHome, Origin, Places } from './home.ts'
 import { caDir, dbPath } from './paths.ts'
 import type { RunningAgents } from './running-agents.ts'
 import { serve } from './serve.ts'
+import { makeSlackCreateAgent } from './slack-create-agent.ts'
 import {
   checkAgentConnections,
   lockSlackApp,
@@ -156,6 +158,8 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         },
         options.connectorLimits,
       )
+      const run: Run = (effect) =>
+        Effect.runPromise(effect.pipe(Effect.provideService(ConnectionStore, connectionStore)))
       const asStores = <A, E>(e: Effect.Effect<A, E, ConnectionStore | SettingsDb>) =>
         Effect.runPromise(
           e.pipe(
@@ -223,6 +227,15 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
             Effect.provideService(ConnectionStore, connectionStore),
           ),
         slackUser,
+        createAgent: makeSlackCreateAgent({
+          apiBase: options.slackApiBase,
+          home,
+          run,
+          fetch: routeSlack(options.slackApiBase, fetch),
+          userId: slackUser,
+          running,
+          log,
+        }),
         occurrenceSlots: occurrenceSlotsOf(settingsDb),
         scheduleLimits: scheduleLimitsOf(settingsDb),
         sandbox,

@@ -24,6 +24,8 @@ const usage = `usage: bun slack.ts <run-dir> <command>
   press <channel> <ts> <action_id> <value> [--user U1]  press a button (block_actions)
   views                                   views.open bodies (modals), one JSON per line
   submit <option value> [--view N] [--user U1]  submit modal N (default: the last) with that option
+  shortcut [--user U1]                    press the global shortcut "Agent を作る" (callback_id create_agent) on an app (see --app)
+  create-agent <name> [--from kurumi] [--user U1]  submit its modal with that name; the answer to the modal is the ack line in evidence/slack.jsonl
   updates                                 chat.update bodies (rewritten posts, with blocks when present)
   wait <regex> [--since N] [--timeout 240]  wait for a post whose text matches`
 
@@ -306,6 +308,40 @@ if (command === 'serve') {
       process.exit(2)
     }
     await post('/submit', { selected: rest[0], view, user })
+  } else if (command === 'shortcut') {
+    await send({
+      type: 'interactive',
+      payload: {
+        type: 'shortcut',
+        callback_id: 'create_agent',
+        user: { id: user },
+        trigger_id: `verify-trigger-${ts()}`,
+      },
+    })
+  } else if (command === 'create-agent') {
+    const from = flag('from', 'kurumi')
+    if (rest[0] === undefined) {
+      console.error(usage)
+      process.exit(2)
+    }
+    await send({
+      type: 'interactive',
+      payload: {
+        type: 'view_submission',
+        user: { id: user },
+        view: {
+          callback_id: 'create_agent',
+          state: {
+            values: {
+              agent_name: { agent_name: { type: 'plain_text_input', value: rest[0] } },
+              agent_from: {
+                agent_from: { type: 'static_select', selected_option: { value: from } },
+              },
+            },
+          },
+        },
+      },
+    })
   } else if (command === 'stop') {
     const [channel = 'D1', anchor] = rest
     if (!anchor) {

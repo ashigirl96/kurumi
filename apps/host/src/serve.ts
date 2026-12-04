@@ -25,6 +25,7 @@ import { ConnectionStore, readCredential } from '@kurumi/connections/store'
 import { makeSlackAccessRequests } from '@kurumi/slack-channel/access-request'
 import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
 import { makeSlackFetchAttachment } from '@kurumi/slack-channel/attachment'
+import type { CreateAgentPort } from '@kurumi/slack-channel/create-agent'
 import {
   type Token,
   callSlack,
@@ -70,6 +71,8 @@ export type ServeOptions = {
   readonly checkSlots: Semaphore.Semaphore
   /** ボタンの押下。承認依頼の答えを受ける */
   readonly interact?: (interaction: Interaction | Submission) => Effect.Effect<InteractReply>
+  /** Agent を作るショートカットとモーダル。無ければ、その操作は何もしない */
+  readonly createAgent?: CreateAgentPort
   /** 予定の回のターンが同時に動ける数。設定を使うたびに読む */
   readonly occurrenceSlots: Effect.Effect<number>
   /** 利用者以外の予定の上限と期限。Agent の設定を使うたびに読む */
@@ -281,8 +284,17 @@ export const serve = (options: ServeOptions) =>
                   ),
               stop: runtime.stopFromIndicator,
               interact: (interaction, redeliver) => {
-                if ('kind' in interaction)
+                if ('kind' in interaction) {
+                  if (interaction.kind === 'create-agent-open')
+                    return (options.createAgent?.open(interaction, agent) ?? Effect.void).pipe(
+                      Effect.as(undefined),
+                    )
+                  if (interaction.kind === 'create-agent-submit')
+                    return (
+                      options.createAgent?.submit(interaction, agent) ?? Effect.succeed(undefined)
+                    )
                   return options.interact?.(interaction) ?? Effect.succeed(undefined)
+                }
                 if (interaction.actionId.startsWith('access:'))
                   return accessRequests
                     .press(interaction, agent, redeliver)

@@ -21,6 +21,23 @@ const Update = z.object({
   text: z.string(),
   blocks: z.array(z.looseObject({ type: z.string() })).optional(),
 })
+const Manifest = z.looseObject({
+  display_information: z.looseObject({ name: z.string().min(1) }),
+  features: z.looseObject({ shortcuts: z.array(z.looseObject({})).optional() }).optional(),
+  oauth_config: z
+    .looseObject({ scopes: z.looseObject({ bot: z.array(z.string()).optional() }).optional() })
+    .optional(),
+})
+
+/** 本物の Slack と同じく、ショートカットは `commands` の bot scope が無い manifest を断る */
+const manifestError = (manifest: z.infer<typeof Manifest>) =>
+  (manifest.features?.shortcuts?.length ?? 0) > 0 &&
+  !manifest.oauth_config?.scopes?.bot?.includes('commands')
+    ? 'invalid_manifest'
+    : undefined
+
+const botScopesOf = (manifest: z.infer<typeof Manifest>) =>
+  JSON.stringify(manifest.oauth_config?.scopes?.bot ?? [])
 const ViewOpen = z.object({ trigger_id: z.string(), view: z.looseObject({ type: z.string() }) })
 const SessionStatus = z.object({
   channel_id: z.string(),
@@ -61,6 +78,8 @@ type FakeApp = {
   readonly appTokens: string[]
   /** `apps.icon.set` で受けた画像の大きさ（バイト） */
   icon?: number
+  /** `apps.manifest.create` と `apps.manifest.update` で受けた manifest */
+  manifest: Record<string, unknown>
   deleted: boolean
 }
 
@@ -135,6 +154,20 @@ export type FakeSlack = {
       channel: string
       messageTs: string
       triggerId?: string
+    },
+    appToken?: string,
+  ) => void
+  /** グローバルショートカットの押下（Socket Mode の `interactive` の封筒） */
+  readonly sendShortcut: (
+    shortcut: { user: string; callbackId: string; triggerId?: string },
+    appToken?: string,
+  ) => void
+  /** モーダルの確定（`view_submission`）。`values` は、ブロックの id、操作の id の順に、入力の値を並べる */
+  readonly sendViewSubmit: (
+    submit: {
+      user: string
+      callbackId: string
+      values: Record<string, Record<string, Record<string, unknown>>>
     },
     appToken?: string,
   ) => void
@@ -257,6 +290,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       if (
         url.pathname === '/api/apps.manifest.create' ||
         url.pathname === '/api/apps.manifest.delete' ||
+        url.pathname === '/api/apps.manifest.export' ||
+        url.pathname === '/api/apps.manifest.update' ||
         url.pathname === '/api/apps.developerInstall' ||
         url.pathname === '/api/apps.icon.set' ||
         (url.pathname === '/api/auth.test' && token.startsWith('xoxe.'))
@@ -278,10 +313,9 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           const manifest: unknown = JSON.parse(
             typeof body.manifest === 'string' ? body.manifest : 'null',
           )
-          const name = z
-            .object({ display_information: z.object({ name: z.string().min(1) }) })
-            .safeParse(manifest)
-          if (!name.success) return Response.json({ ok: false, error: 'invalid_manifest' })
+          const name = Manifest.safeParse(manifest)
+          if (!name.success || manifestError(name.data))
+            return Response.json({ ok: false, error: 'invalid_manifest' })
           const id = `A${(appCount += 1)}`
           const created = name.data.display_information.name
           apps.set(id, {
@@ -289,6 +323,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
             name: created,
             botToken: `xoxb-1-${id}`,
             appTokens: [],
+            manifest: name.data,
             deleted: false,
           })
           provisioned.push(`${method} ${created}`)
@@ -301,6 +336,19 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         if (method === 'apps.manifest.delete') {
           app.deleted = true
           return Response.json({ ok: true })
+        }
+        if (method === 'apps.manifest.export')
+          return Response.json({ ok: true, manifest: app.manifest })
+        if (method === 'apps.manifest.update') {
+          const updated = Manifest.safeParse(
+            JSON.parse(typeof body.manifest === 'string' ? body.manifest : 'null'),
+          )
+          if (!updated.success || manifestError(updated.data))
+            return Response.json({ ok: false, error: 'invalid_manifest' })
+          const scopesChanged =
+            botScopesOf(updated.data) !== botScopesOf(Manifest.parse(app.manifest))
+          app.manifest = updated.data
+          return Response.json({ ok: true, permissions_updated: scopesChanged })
         }
         if (method === 'apps.icon.set') {
           app.icon = body.file instanceof Blob ? body.file.size : 0
@@ -565,6 +613,35 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
                   },
                 },
               },
+            },
+          }),
+        ),
+    sendShortcut: (shortcut, appToken) =>
+      sockets
+        .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
+        ?.send(
+          JSON.stringify({
+            type: 'interactive',
+            envelope_id: `act-${(actions += 1)}`,
+            payload: {
+              type: 'shortcut',
+              callback_id: shortcut.callbackId,
+              user: { id: shortcut.user },
+              trigger_id: shortcut.triggerId ?? 'trigger-1',
+            },
+          }),
+        ),
+    sendViewSubmit: (submit, appToken) =>
+      sockets
+        .findLast((ws) => appToken === undefined || ws.data.appToken === appToken)
+        ?.send(
+          JSON.stringify({
+            type: 'interactive',
+            envelope_id: `act-${(actions += 1)}`,
+            payload: {
+              type: 'view_submission',
+              user: { id: submit.user },
+              view: { callback_id: submit.callbackId, state: { values: submit.values } },
             },
           }),
         ),
