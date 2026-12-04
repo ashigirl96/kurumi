@@ -122,6 +122,7 @@ export const serveHost = (
     steps?: unknown[][]
     upstreams?: Record<string, string>
     schedule?: { clockFile: string; intervalMs: number }
+    root?: string
   } = {},
   config: object = hostConfig(),
 ) => {

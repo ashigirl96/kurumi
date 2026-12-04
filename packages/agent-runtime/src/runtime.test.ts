@@ -1226,8 +1226,14 @@ describe('Runtime', () => {
             'stale stop handled',
             Effect.map(listPendingControlRequests, (rows) => rows.every((r) => r.id !== stale.id)),
           )
-          yield* Effect.sleep('100 millis')
-          expect((yield* allTurns).map((t) => t.state)).toEqual(['running'])
+          h.sandbox.gate(0).release('hold')
+          yield* eventually(
+            'turn ended',
+            Effect.map(allTurns, (turns) =>
+              turns.every((t) => t.state === 'completed' || t.state === 'interrupted'),
+            ),
+          )
+          expect((yield* allTurns).map((t) => t.state)).toEqual(['completed'])
           expect((yield* allInbound).map((m) => m.outcome)).not.toContain('interrupted')
         }),
       )

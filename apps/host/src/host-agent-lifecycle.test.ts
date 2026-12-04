@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { join } from 'node:path'
+import { readdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import {
   addConnections,
@@ -32,13 +33,19 @@ const turnStates = (agent: string) =>
     `select t.state from turns t join sessions s on s.id = t.session_id join conversations c on c.id = s.conversation_id where c.agent = '${agent}' order by t.id`,
   ).map((r) => r.state)
 
+const sandboxRoot = () => join(dirname(h.home), 'fake-sandbox')
+const releaseParkedTurns = () => {
+  for (const turn of readdirSync(sandboxRoot()))
+    writeFileSync(join(sandboxRoot(), turn, 'hold.go'), '')
+}
+
 const startHost = async (script: 'reply' | 'parked') => {
   await addConnections()
   await register('app-a', { teamId: 'T1', botId: 'B1' })
   await h.run(['migrate'])
   await configureHome('app-a')
   expect((await h.run(['slack', 'config', 'set'], [h.slack.configToken.access])).code).toBe(0)
-  serveHost(script)
+  serveHost(script, { root: sandboxRoot() })
   await until('kurumi connected', () => h.slack.openConnections() === 1)
 }
 
@@ -62,6 +69,31 @@ describe.skipIf(!lockSupported)('agent create and remove against a running host'
     expect(app.deleted).toBe(true)
   })
 
+  test('a created agent downloads a file attached to its DM with its own bot token', async () => {
+    await startHost('reply')
+    expect((await h.run(['agent', 'create', 'second'])).code).toBe(0)
+    await until('second connected', () => h.slack.openConnections() === 2)
+    h.slack.files.set('F1', { name: 'a.txt', mimetype: 'text/plain', content: 'hello' })
+
+    const app = liveApp()
+    const event = dm('e1', 'D-SECOND', '1.1')
+    h.slack.send(
+      {
+        ...event,
+        payload: {
+          event: {
+            ...event.payload.event,
+            subtype: 'file_share',
+            files: [{ id: 'F1', name: 'a.txt', mimetype: 'text/plain', size: 5 }],
+          },
+        },
+      },
+      app.appTokens[0],
+    )
+    await until('second replied', () => h.slack.posts.length === 1)
+    expect(h.slack.downloads).toEqual([{ id: 'F1', token: app.botToken }])
+  })
+
   test('removing an agent and creating one of the same name at once does not let the old stop hit the new first turn', async () => {
     await startHost('parked')
     expect((await h.run(['agent', 'create', 'second'])).code).toBe(0)
@@ -81,7 +113,11 @@ describe.skipIf(!lockSupported)('agent create and remove against a running host'
       'no stop request is left',
       () => query('select id from control_requests where handled_at is null').length === 0,
     )
-    await Bun.sleep(200)
-    expect(turnStates('second')).toEqual(['running'])
+    // 新しいターンの偽の CLI が合図の置き場を作る前に放しても届かないので、終わるまで放し直す。
+    await until('new turn ended', () => {
+      releaseParkedTurns()
+      return turnStates('second').every((s) => s === 'completed' || s === 'interrupted')
+    })
+    expect(turnStates('second')).toEqual(['completed'])
   }, 20_000)
 })
