@@ -40,8 +40,6 @@ export type FetchAttachment = (
   ref: AttachmentRef,
   dest: string,
   maxBytes: number,
-  /** 受け取った Agent。チャンネルは Agent ごとに別の app を持つ */
-  agent: string,
 ) => Effect.Effect<void, unknown>
 
 export const maxAttachmentBytes = 25 * 1024 * 1024

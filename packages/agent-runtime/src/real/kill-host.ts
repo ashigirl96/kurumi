@@ -18,9 +18,15 @@ const stack = await startRealStack({
 })
 
 const runtime = Runtime.layer({
-  agents: { [realAgent]: { dir: dataDir, model: 'haiku', git: realGit } },
+  agents: {
+    [realAgent]: {
+      dir: dataDir,
+      model: 'haiku',
+      git: realGit,
+      channels: { chat: { deliver: () => Effect.succeed([]) } },
+    },
+  },
   sandbox: dockerSandbox(stack.dockerConfig),
-  channels: { chat: () => Effect.succeed([]) },
   credentialGateway: stack.gateway,
   policy: ({ toolName }) => {
     if (toolName === 'Bash') process.kill(process.pid, 'SIGKILL')

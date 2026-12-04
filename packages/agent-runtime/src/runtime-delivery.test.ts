@@ -25,6 +25,37 @@ import {
 afterEach(disposeSandboxes)
 
 describe('Runtime', () => {
+  test('配達は、受け取った Agent の Channel の口を通り、設定を置き換えると次の配達から変わる', async () => {
+    const h = harness((n) => say(`答え ${n}`))
+    const sent: string[] = []
+    const portFor = (label: string) => ({
+      deliver: (m: { body: string }) => Effect.sync(() => (sent.push(`${label}:${m.body}`), [])),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* timelineDm('c1', 'a')
+        yield* timelineDm('c1', 'b')
+        const runtime = yield* Runtime
+        yield* runtime.setAgent('a', { ...h.config.agents.a!, channels: { chat: portFor('a1') } })
+        yield* runtime.setAgent('b', { ...h.config.agents.b!, channels: { chat: portFor('b1') } })
+        yield* runtime.receive(inbound('一', { agent: 'a' }))
+        yield* runtime.receive(inbound('二', { agent: 'b' }))
+        yield* eventually(
+          'both delivered',
+          Effect.sync(() => sent.length === 2),
+        )
+        yield* runtime.setAgent('a', { ...h.config.agents.a!, channels: { chat: portFor('a2') } })
+        yield* runtime.receive(inbound('三', { agent: 'a' }))
+        yield* eventually(
+          'third delivered',
+          Effect.sync(() => sent.length === 3),
+        )
+      }),
+    )
+    expect(sent.toSorted()).toEqual(['a1:答え 0', 'a2:答え 2', 'b1:答え 1'])
+  })
+
   test('配達関数が届けられないと答えた行は、送り直さずに failed で終え、Session は続く', async () => {
     let attempts = 0
     const h = harness((n) => say(`答え ${n}`), {

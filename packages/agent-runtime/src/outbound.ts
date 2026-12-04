@@ -78,7 +78,7 @@ const toDeliver = (
   })
 
 export const makeOutbox = (
-  channels: Readonly<Record<string, Deliver>>,
+  deliverOf: (agent: string, channel: string) => Deliver | undefined,
   retryDelay: Duration.Input,
   deliverTimeout: Duration.Input = '60 seconds',
   agentDirOf: (agent: string) => string | undefined = () => undefined,
@@ -101,7 +101,7 @@ export const makeOutbox = (
           : Effect.raceFirst(Queue.take(wake), Effect.sleep(retryDelay))
         return
       }
-      const deliver = channels[next.channel]
+      const deliver = deliverOf(next.agent, next.channel)
       const exit = yield* (
         deliver
           ? Effect.gen(function* () {

@@ -44,13 +44,8 @@ export const indicatorAnchorOf = (
           inbound.findLast((row) => !row.occurrenceId)
         )?.platformMessageId
 
-export const clearIndicator = (
-  indicators: Readonly<Record<string, WorkingIndicator>>,
-  target: IndicatorTarget,
-) => {
-  const indicator = indicators[target.channel]
-  return indicator ? bestEffort('clear', indicator.clear(target)) : Effect.void
-}
+export const clearIndicator = (indicator: WorkingIndicator | undefined, target: IndicatorTarget) =>
+  indicator ? bestEffort('clear', indicator.clear(target)) : Effect.void
 
 export const withIndicator = <A, E, R>(
   indicator: WorkingIndicator,

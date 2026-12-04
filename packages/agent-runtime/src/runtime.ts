@@ -3,7 +3,8 @@ import { existsSync, rmSync } from 'node:fs'
 import { Context, Deferred, Duration, Effect, Layer, Option, Schedule, Semaphore } from 'effect'
 
 import { holdFirstMention } from './access-requests.ts'
-import type { AttachmentRef, FetchAttachment } from './attachments.ts'
+import type { AttachmentRef } from './attachments.ts'
+import type { ChannelPort } from './channel.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
@@ -75,6 +76,7 @@ export { Undeliverable, footnoteSeparator }
 
 export type {
   AgentConfig,
+  ChannelPort,
   CredentialGatewayPort,
   Deliver,
   IndicatorStop,
@@ -139,7 +141,6 @@ export type RuntimeConfig = {
   /** 起動の時点で動かす Agent。動いている間の足し引きは `setAgent` と `removeAgent` で行う */
   readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
-  readonly channels: Readonly<Record<string, Deliver>>
   readonly policy?: Policy
   readonly credentialGateway: CredentialGatewayPort
   /** 既定は defaultTurnSlots */
@@ -162,9 +163,6 @@ export type RuntimeConfig = {
   readonly runCheck?: (job: CheckJob) => Promise<CheckVerdict>
   /** 確認ごとにコンテナを起こすので、同時に流す数を Host 全体で絞る。予定の回の確認と登録の前の試しが同じ枠を取り合う。無いときは絞らない */
   readonly checkSlots?: Semaphore.Semaphore
-  readonly indicators?: Readonly<Record<string, WorkingIndicator>>
-  /** チャンネルごとの、受信の添付ファイルの取り込み口。無いチャンネルの添付は、取り込めない理由つきで見せる */
-  readonly attachments?: Readonly<Record<string, FetchAttachment>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
 }
@@ -287,8 +285,12 @@ const makeRuntime = (config: RuntimeConfig) =>
     const db = yield* AgentRuntimeDb
     const scope = yield* Effect.scope
     const agents = new Map(Object.entries(config.agents))
+    // 外す Agent の止めたターンが、外し終わるまで配達と表示を使えるよう、外している間も残す。
+    const leaving = new Map<string, AgentConfig>()
+    const portOf = (agent: string, channel: string): ChannelPort | undefined =>
+      (agents.get(agent) ?? leaving.get(agent))?.channels[channel]
     const outbox = yield* makeOutbox(
-      config.channels,
+      (agent, channel) => portOf(agent, channel)?.deliver,
       deliveryRetryDelay,
       config.deliveryTimeout,
       (agent) => agents.get(agent)?.dir,
@@ -326,8 +328,6 @@ const makeRuntime = (config: RuntimeConfig) =>
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
-      indicators: config.indicators ?? {},
-      attachments: config.attachments ?? {},
       indicatorRefreshInterval: config.indicatorRefreshInterval ?? defaultIndicatorRefreshInterval,
     }
 
@@ -624,7 +624,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.gen(function* () {
         const turn = yield* findIndicatedTurn(request)
         if (!turn) {
-          yield* clearIndicator(config.indicators ?? {}, request)
+          yield* clearIndicator(portOf(request.agent, request.channel)?.indicator, request)
           return 'no-turn' as const
         }
         if (!isAllowed(turn.access, request.fromUser)) return 'not-allowed' as const
@@ -710,7 +710,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     const wakeSessions = yield* recover(
       config.sandbox,
       maintenance.discardSession,
-      config.indicators,
+      (target) => portOf(target.agent, target.channel)?.indicator,
     ).pipe(Effect.provideService(AgentRuntimeDb, db), Effect.orDie)
     // 届けるのを待つ行が参照しない送信の置き場は、前の Host が残したもの。
     const stagedInUse = yield* listLiveStagedFolders.pipe(
@@ -759,7 +759,11 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     // 外してから止めるので、止める間に予定の回や整理が、この Agent のターンを新しく始めない。
     const removeAgent = (name: string) =>
-      Effect.sync(() => agents.delete(name)).pipe(
+      Effect.sync(() => {
+        const current = agents.get(name)
+        if (current) leaving.set(name, current)
+        agents.delete(name)
+      }).pipe(
         Effect.andThen(control.stopAgent(name)),
         Effect.andThen(
           Effect.gen(function* () {
@@ -774,6 +778,7 @@ const makeRuntime = (config: RuntimeConfig) =>
             Effect.ignore,
           ),
         ),
+        Effect.ensuring(Effect.sync(() => void leaving.delete(name))),
         Effect.provideService(AgentRuntimeDb, db),
       )
 
