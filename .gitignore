@@ -5,3 +5,7 @@ node_modules/
 .DS_Store
 .kurumi/
 **/.claude/worktrees/
+
+*.bak
+*.orig
+*.rej
