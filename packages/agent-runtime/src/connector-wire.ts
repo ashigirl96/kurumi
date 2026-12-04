@@ -31,6 +31,12 @@ const ToSandbox = z.discriminatedUnion('t', [
     files: z.array(WireFile),
   }),
   z.strictObject({
+    t: z.literal('run'),
+    call: z.string(),
+    script: z.string(),
+    input: z.unknown(),
+  }),
+  z.strictObject({
     t: z.literal('reply'),
     call: z.string(),
     seq: z.number().int(),

@@ -78,7 +78,7 @@ export const prepareConnectorCheck = async (
     }
     const call = opened.success
     const outcome = await connectors.call(
-      { turnId: ctx.turn.turnId, connectionId: connectorId, connector: ref },
+      { owner: `turn:${ctx.turn.turnId}`, connectionId: connectorId, connector: ref },
       ctx.scope,
       { id: call.id, action: body.action, input: body.input },
       (raw) => Effect.runPromise(call.submit(raw)),

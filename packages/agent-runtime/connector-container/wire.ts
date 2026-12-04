@@ -13,16 +13,16 @@ type Reply =
 type WireFile = { name: string; mediaType: string; base64: string }
 type Listed = readonly { action: string; description: string }[]
 
+type Io = { call: string; outDir: string; request: (r: unknown) => Promise<Reply> }
+
 export type Engine = {
   list(): Promise<Listed>
   describe(
     action: string,
   ): Promise<{ action: string; description: string; input: unknown; output: unknown } | undefined>
-  invoke(
-    action: string,
-    input: unknown,
-    io: { call: string; outDir: string; request: (r: unknown) => Promise<Reply> },
-  ): Promise<unknown>
+  invoke(action: string, input: unknown, io: Io): Promise<unknown>
+  /** Action の名前の代わりに、本文を流す。本文の中で `input` が読める */
+  run(script: string, input: unknown, io: Io): Promise<unknown>
 }
 
 // 標準出力は口の手順の行だけに使う
@@ -69,7 +69,10 @@ export const run = async (engine: Engine): Promise<void> => {
   const waiting = new Map<string, (reply: Reply) => void>()
   let queue: Promise<void> = Promise.resolve()
 
-  const call = async (id: string, action: string, input: unknown, files: WireFile[]) => {
+  const call = async (
+    id: string,
+    job: { action: string; input: unknown; files: WireFile[] } | { script: string; input: unknown },
+  ) => {
     let seq = 0
     const dir = `/tmp/calls/${id}`
     const request = (r: unknown) =>
@@ -81,12 +84,18 @@ export const run = async (engine: Engine): Promise<void> => {
     try {
       mkdirSync(`${dir}/in`, { recursive: true })
       mkdirSync(`${dir}/out`, { recursive: true })
-      for (const f of files) writeFileSync(`${dir}/in/${f.name}`, Buffer.from(f.base64, 'base64'))
-      const value = await engine.invoke(
-        action,
-        withPaths(input, `${dir}/in`, new Set(files.map((f) => f.name))),
-        { call: id, outDir: `${dir}/out`, request },
-      )
+      const io = { call: id, outDir: `${dir}/out`, request }
+      let value: unknown
+      if ('script' in job) value = await engine.run(job.script, job.input, io)
+      else {
+        for (const f of job.files)
+          writeFileSync(`${dir}/in/${f.name}`, Buffer.from(f.base64, 'base64'))
+        value = await engine.invoke(
+          job.action,
+          withPaths(job.input, `${dir}/in`, new Set(job.files.map((f) => f.name))),
+          io,
+        )
+      }
       send({
         t: 'done',
         call: id,
@@ -125,7 +134,15 @@ export const run = async (engine: Engine): Promise<void> => {
       const id = m['call']
       const action = m['action']
       const files = Array.isArray(m['files']) ? (m['files'] as WireFile[]) : []
-      queue = queue.then(() => call(id, action, m['input'], files))
+      queue = queue.then(() => call(id, { action, input: m['input'], files }))
+    } else if (
+      m['t'] === 'run' &&
+      typeof m['call'] === 'string' &&
+      typeof m['script'] === 'string'
+    ) {
+      const id = m['call']
+      const script = m['script']
+      queue = queue.then(() => call(id, { script, input: m['input'] }))
     } else if (m['t'] === 'list') {
       queue = queue.then(async () => {
         send({ t: 'listed', actions: await engine.list() })

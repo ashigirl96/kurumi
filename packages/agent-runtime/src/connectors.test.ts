@@ -16,7 +16,11 @@ const ok: HostReply = {
 }
 const get = { target: 'api', method: 'GET', path: 'x', headers: {} }
 
-const key = (connectionId = 'c1', turnId = 1) => ({ turnId, connectionId, connector: github })
+const key = (connectionId = 'c1', turnId = 1) => ({
+  owner: `turn:${turnId}`,
+  connectionId,
+  connector: github,
+})
 
 const setup = (actions: Script['actions'], limits = { readyMs: 5_000, computeMs: 5_000 }) => {
   const sandbox = fakeConnectorSandbox(() => ({ actions }))
@@ -36,6 +40,14 @@ const setup = (actions: Script['actions'], limits = { readyMs: 5_000, computeMs:
     close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
   }
 }
+
+const runScript = (t: ReturnType<typeof setup>, body: string, input: unknown = {}, answerMs = 0) =>
+  t.connectors.call(
+    t.key(),
+    t.scope,
+    { id: 'run-1', script: body, input },
+    async () => (await Bun.sleep(answerMs), ok),
+  )
 
 describe('connectors', () => {
   test('runs a call and gives the connector the reply Host built', async () => {
@@ -142,13 +154,70 @@ describe('connectors', () => {
     const connectors = makeConnectors(sandbox, { readyMs: 5_000, computeMs: 150 })
     const scope = Scope.makeUnsafe()
     const out = await connectors.call(
-      { turnId: 1, connectionId: 'c1', connector: github },
+      { owner: 'turn:1', connectionId: 'c1', connector: github },
       scope,
       { id: '1', action: 'a', input: {} },
       async () => (await Bun.sleep(400), ok),
     )
     expect(out.kind).toBe('done')
     await Effect.runPromise(Scope.close(scope, Exit.void))
+  })
+
+  describe('a script instead of an action', () => {
+    test('reads the input and asks the host for each request', async () => {
+      const t = setup({})
+      const out = await runScript(
+        t,
+        `const a = await request(${JSON.stringify(get)}); return { since: input.since, body: a.body }`,
+        { since: '2026-12-04T00:00:00.000Z' },
+      )
+      expect(out).toEqual({
+        kind: 'done',
+        ok: true,
+        value: { since: '2026-12-04T00:00:00.000Z', body: 'hello' },
+        files: [],
+      })
+      expect(t.sandbox.alive()).toBe(1)
+      await t.close()
+    })
+
+    test('reports a thrown script as done, not as a broken sandbox', async () => {
+      const t = setup({})
+      expect(await runScript(t, `throw new Error('boom')`)).toEqual({
+        kind: 'done',
+        ok: false,
+        error: 'boom',
+      })
+      expect(t.sandbox.alive()).toBe(1)
+      await t.close()
+    })
+
+    test('throws the sandbox away when the script asks for two requests at once', async () => {
+      const t = setup({})
+      const out = await runScript(
+        t,
+        `await Promise.all([request(${JSON.stringify(get)}), request(${JSON.stringify(get)})]); return { wake: false }`,
+        {},
+        100,
+      )
+      expect(out.kind).toBe('sandbox-failed')
+      expect(t.sandbox.alive()).toBe(0)
+      await t.close()
+    })
+
+    test('an MCP sandbox refuses a script', async () => {
+      const sandbox = fakeConnectorSandbox(() => ({ actions: {} }))
+      const connectors = makeConnectors(sandbox, { readyMs: 5_000, computeMs: 5_000 })
+      const scope = Scope.makeUnsafe()
+      const out = await connectors.call(
+        { owner: 'turn:1', connectionId: 'm1', connector: { name: 'mcp', origin: 'mcp' } },
+        scope,
+        { id: 'run-1', script: 'return { wake: true }', input: {} },
+        async () => ok,
+      )
+      expect(out).toMatchObject({ kind: 'done', ok: false })
+      await Effect.runPromise(Scope.close(scope, Exit.void))
+    })
   })
 
   test('lists and describes the actions it has', async () => {

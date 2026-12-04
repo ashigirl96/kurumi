@@ -105,3 +105,4 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 | `isolation-check.ts` | 隔離の確認の script（`isolation-check.md`） |
 | `connector-hold.test.ts` | 本物の Connector Sandbox が、Host の持つ要求の答えを 70 秒待っても打ち切らない（承認待ちの代わり）。Docker と Connector のイメージだけを使い、`KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/connector-hold.test.ts` で流す |
 | `connector-files.test.ts` | 本物の Connector Sandbox で、外から足した Connector の action が、渡したファイルを path で読み、`ctx.outputDir` に書いたファイルが呼び出しの結果に付く。Docker と Connector のイメージだけを使い、`KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/connector-files.test.ts` で流す |
+| `connector-script.test.ts` | 本物の Connector Sandbox で、Wake Check の本文が Code Mode の本文として流れる。`input` を読み、Action を関数として呼び、返した値がそのまま返る。`return` の無い本文は値が null、投げた本文は done の失敗、Action を並べて呼ぶ本文は Connector Sandbox ごと捨てられる。Docker と Connector のイメージだけを使い、`KURUMI_REAL_CHECKS=1 bun test packages/agent-runtime/src/real/connector-script.test.ts` で流す |

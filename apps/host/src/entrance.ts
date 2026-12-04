@@ -197,7 +197,7 @@ const keyOf = (ctx: EntranceContext, connection: Connection) => {
   const connector = refOf(connection)
   return (
     connector && {
-      turnId: ctx.turn.turnId,
+      owner: `turn:${ctx.turn.turnId}`,
       connectionId: connection.id,
       connector,
     }
@@ -260,7 +260,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     signal.addEventListener('abort', () => void Effect.runPromise(opening.close), { once: true })
     try {
       const outcome = await deps.connectors.call(
-        { turnId: ctx.turn.turnId, connectionId: connection.id, connector },
+        { owner: `turn:${ctx.turn.turnId}`, connectionId: connection.id, connector },
         ctx.scope,
         { id: opening.id, action, input, files },
         (request) => Effect.runPromise(opening.submit(request), { signal }),

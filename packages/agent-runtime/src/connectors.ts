@@ -14,7 +14,8 @@ export type ConnectorLimits = {
 const defaultLimits: ConnectorLimits = { readyMs: 15_000, computeMs: 60_000 }
 
 export type ConnectorKey = {
-  readonly turnId: number
+  /** Turn と確認の持ち主が同じ表に載るので、種類を頭に付けた文字列で分ける（`turn:12`、`check:…`） */
+  readonly owner: string
   readonly connectionId: string
   readonly connector: ConnectorRef
 }
@@ -67,10 +68,10 @@ type Session = {
 }
 
 const keyOf = (k: ConnectorKey) =>
-  `${k.turnId}\0${k.connectionId}\0${k.connector.name}\0${k.connector.origin === 'added' ? k.connector.digest : ''}`
+  `${k.owner}\0${k.connectionId}\0${k.connector.name}\0${k.connector.origin === 'added' ? k.connector.digest : ''}`
 
 /**
- * Turn × Connection × Connector ごとの Connector Sandbox の表。最初の呼び出しで作り、Turn の Scope が閉じると捨てる。
+ * 持ち主 × Connection × Connector ごとの Connector Sandbox の表。最初の呼び出しで作り、持ち主の Scope が閉じると捨てる。
  * Docker は `ConnectorSandbox` の向こうにあり、この表は口の手順（`connector-wire.ts`）だけを知る。
  */
 export const makeConnectors = (
@@ -189,10 +190,12 @@ export const makeConnectors = (
     scope: Scope.Scope,
     spec: {
       readonly id: string
-      readonly action: string
       readonly input: unknown
-      readonly files?: readonly WireFile[]
-    },
+    } & (
+      | { readonly action: string; readonly files?: readonly WireFile[] }
+      /** Action の名前の代わりに、本文を流す。Wake Check だけが使う */
+      | { readonly script: string }
+    ),
     request: (raw: unknown) => Promise<HostReply>,
   ): Promise<CallOutcome> =>
     sessionFor(key, scope).then((session) => {
@@ -228,13 +231,17 @@ export const makeConnectors = (
           })
           arm()
           session.process.send(
-            JSON.stringify({
-              t: 'call',
-              call: spec.id,
-              action: spec.action,
-              input: spec.input ?? null,
-              files: spec.files ?? [],
-            }),
+            JSON.stringify(
+              'script' in spec
+                ? { t: 'run', call: spec.id, script: spec.script, input: spec.input ?? null }
+                : {
+                    t: 'call',
+                    call: spec.id,
+                    action: spec.action,
+                    input: spec.input ?? null,
+                    files: spec.files ?? [],
+                  },
+            ),
           )
         })
       }

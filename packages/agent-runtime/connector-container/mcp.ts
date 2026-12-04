@@ -93,6 +93,9 @@ const open = async (io: Io) => {
 const engine: Engine = {
   list: async () => [],
   describe: async () => undefined,
+  run: async () => {
+    throw new Error('an MCP server runs no script')
+  },
   invoke: async (action, input, io) => {
     const { rpc, tools } = await open(io)
     const listed = await tools()

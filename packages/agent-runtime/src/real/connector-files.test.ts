@@ -56,7 +56,7 @@ describe.skipIf(!realChecksEnabled)('本物の Connector Sandbox がファイル
     const scope = Scope.makeUnsafe()
     try {
       const outcome = await connectors.call(
-        { turnId: 1, connectionId: 'c-files', connector: shout },
+        { owner: 'turn:1', connectionId: 'c-files', connector: shout },
         scope,
         {
           id: 'files-1',
