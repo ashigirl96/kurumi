@@ -2,7 +2,13 @@ import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { type CheckJob, type CheckVerdict, checkNoteHeading, failureText } from './check-verdict.ts'
+import {
+  type CheckFailure,
+  type CheckJob,
+  type CheckVerdict,
+  checkNoteHeading,
+  failureText,
+} from './check-verdict.ts'
 import {
   type ScheduleRule,
   describeRule,
@@ -66,7 +72,7 @@ const CheckInput = z.object({
   script: z.string().min(1).describe('The Code Mode script body, up to 16 KiB'),
 })
 
-const checkFailureHints: Readonly<Record<string, string>> = {
+const checkFailureHints: Readonly<Partial<Record<CheckFailure['kind'], string>>> = {
   'bad-result':
     'The script must return exactly { wake: false } or { wake: true, note } (note a string of up to 4 KiB). A missing return is a failure.',
   'sandbox-failed':
