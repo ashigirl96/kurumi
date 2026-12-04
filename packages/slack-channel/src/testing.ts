@@ -256,7 +256,9 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           return Response.json({ ok: true, app_id: id })
         }
         provisioned.push(`${method} ${appId}`)
-        if (!app || app.deleted) return Response.json({ ok: false, error: 'app_not_found' })
+        if (!app) return Response.json({ ok: false, error: 'app_not_found' })
+        // 本物の Slack は、消した後の app に `no_permission` を返す。
+        if (app.deleted) return Response.json({ ok: false, error: 'no_permission' })
         if (method === 'apps.manifest.delete') {
           app.deleted = true
           return Response.json({ ok: true })

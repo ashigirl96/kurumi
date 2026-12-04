@@ -99,12 +99,13 @@ export const installApp = async (
   return { botToken: field(tokens, 'bot'), appToken: field(tokens, 'app_level') }
 }
 
-/** 消えている app は、消えたものとして扱う */
+/** 消した後の app は、Slack が `no_permission` を返す（確かめた）。流し直しで残りを進めるため、これと `app_not_found` を消えたものとして扱う */
 export const deleteApp = (doFetch: VerifyFetch, token: string, appId: string) =>
   form(doFetch, 'apps.manifest.delete', token, { app_id: appId }).then(
     () => 'deleted' as const,
     (e: unknown) => {
-      if (e instanceof SlackApiError && e.code === 'app_not_found') return 'gone' as const
+      if (e instanceof SlackApiError && (e.code === 'no_permission' || e.code === 'app_not_found'))
+        return 'gone' as const
       throw e
     },
   )
