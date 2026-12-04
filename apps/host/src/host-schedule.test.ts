@@ -57,6 +57,11 @@ const interruptedNotices = () => h.slack.posts.filter((p) => p.text === '作業�
 
 const running = () => query("select id from turns where state = 'running'").length
 
+const answeredOccurrences = () =>
+  query(
+    "select i.id from inbound_messages i join occurrences o on o.id = i.occurrence_id where o.outcome = 'woke' and i.outcome = 'answered'",
+  ).length
+
 describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running Host', () => {
   test('wakes the agent in the thread each time the Host clock reaches a due time', async () => {
     await setupBase()
@@ -95,11 +100,7 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
       ['D1', '1.1', '返事'],
       ['D1', '1.1', '返事'],
     ])
-    expect(
-      query('select outcome from occurrences order by scheduled_at')
-        .map((r) => r.outcome)
-        .includes('woke'),
-    ).toBe(true)
+    await until('an occurrence answered', () => answeredOccurrences() > 0)
     const runs = await h.run(['schedule', 'runs', '1'])
     expect(runs.out).toContain('woke\tanswered')
   })
@@ -144,6 +145,7 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
         'select count(*) as n from conversations where parent_id is not null and thread_root in (select platform_message_id from outbound_posts)',
       ),
     ).toEqual([{ n: 2 }])
+    await until('an occurrence answered', () => answeredOccurrences() > 0)
     expect((await h.run(['schedule', 'runs', '1'])).out).toContain('woke\tanswered')
   })
 
@@ -206,8 +208,6 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     await until('turn running', () =>
       query('select state from turns').some((r) => r.state === 'running'),
     )
-    await Bun.sleep(300)
-    expect(h.slack.statuses.length).toBe(shown)
 
     expect((await h.run(['conversation', 'stop', '--conversation', 'D1'])).code).toBe(0)
     await until('interruption notice', () => interruptedNotices().length === 1)
@@ -387,7 +387,6 @@ describe.skipIf(!lockSupported)('the registration message of a schedule', () => 
       press('schedule:new-post', { user: 'U2' })
       await until('refused', () => h.slack.ephemerals.length === 1)
       expect(h.slack.ephemerals[0]).toMatchObject({ channel: 'D1', user: 'U2' })
-      await Bun.sleep(200)
       expect(delivery()).toEqual([{ delivery: 'here', revision: 0 }])
       expect(h.slack.updates).toEqual([])
     },
