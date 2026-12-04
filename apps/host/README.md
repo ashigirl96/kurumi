@@ -197,6 +197,23 @@ kurumi slack create-app --agent work [--name <表示名>] [--icon <png>]
 - `apps.developerInstall` と `apps.icon.set` は Slack の文書に無い API で、予告なく変わりうる。`apps.developerInstall` が `unknown_method`・`not_allowed` などで断られたら、その名前と、手で続ける手順（app は作って記録してある）を出して止まる。ブラウザで作るには、`kurumi slack config remove` で設定トークンを外すと、`slack create-app` が URL を出す。
 - 動いている Host は、作った app を数秒で効かせる（「動いている Host の Agent の足し引き」）。止まっている Host は、起動時に効かせる。
 
+### Slack から Agent を作る
+
+Kurumi が作る app の manifest には、グローバルショートカット「Agent を作る」（`callback_id` は `create_agent`）が入る。押せるのは `kurumi set --slack-user` の利用者だけで、ほかの人には、使えないことを本人にだけ見えるモーダルで伝える（グローバルショートカットには会話が無く、`chat.postEphemeral` を使えない）。
+
+1. 押すと、受けた app の bot が `views.open` で、名前と写し元の Agent（既定は、ショートカットを受けた app の Agent）のモーダルを開く。Kurumi Home に設定トークンが無いときは、`kurumi slack config set` を案内するモーダルだけを開く。
+2. 確定すると、Host が名前を確かめる。`nameRule`（`@kurumi/connections/names`）に合わない名前、もうある名前、無い写し元は、欄に `response_action: errors` で返し、モーダルを閉じない。
+3. 通れば、Slack への答え（3 秒以内）を返してモーダルを閉じ、その後で Host が `kurumi agent create` と同じ手順（`createAgent`）を Host の中で流す。Host を再起動しない。動いている Host が数秒で新しい Agent を動かし始めたら、新しい bot から利用者に DM が届く。その DM に返事を書くと、新しい Agent が答える。
+4. 途中で失敗したら、ショートカットを受けた bot から利用者へ DM が届き、失敗した手順（`agent`・`record`・`connect`・`link`）と、続きを進める CLI のコマンド（`kurumi agent create <名前>`）が書いてある。同じコマンドを流し直すと、記録の app から続く。60 秒たっても Host が動かし始めないときも、同じ bot から DM が届く（理由は Host のログの `agent-rejected`）。
+
+すでにある app にショートカットを足すには、設定トークンを置いて、次を流す。
+
+```sh
+kurumi slack update-app [--agent <name>]
+```
+
+`slack_apps` に記録のある app（`slack create-app` と `agent create` が作った app）ごとに、`apps.manifest.export` で今の manifest を取り、ショートカットだけを足して `apps.manifest.update` で当て直す。表示名など、ほかの設定は変えない。scope は変わらないので、入れ直しは要らない。もう入っている app は変えない。1 つの app が失敗しても、ほかの app は進め、最後に失敗した数で終わる。記録の無い app（URL から手で作った app など）には使えないので、Slack の app の設定の `Interactivity & Shortcuts` で、`callback_id` が `create_agent` のグローバルショートカットを足す。Slack からの削除は扱わない（`kurumi agent remove`）。
+
 - Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
 - Slack にスラッシュコマンドは無い。停止とやり直しは管理の CLI で行う。`kurumi conversation stop --conversation <部屋> [--thread <ts>]` は、その会話 1 つのターンと待ちの受信を止める。`kurumi agent stop` は Agent のすべての会話のターンを止める。`kurumi conversation reset --conversation <部屋> [--thread <ts>]` は、その会話の Session だけを新しくし、スレッドの Session には触れない（`--agent` を省くと `kurumi`）。CLI は要求の行を DB に書き、動いている Host が 1 秒以内に読んで実行する。Host が止まっていれば、次の起動で実行する。
@@ -574,7 +591,7 @@ CLI のコマンドは、Kurumi Home への触り方で 3 つに分かれる。
 
 | 種類 | コマンド | 更新との関係 |
 | --- | --- | --- |
-| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`discard-credentials`、`set`、`agent set`・`create`・`remove`、`slack config set`・`remove`、`slack create-app`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
+| 状態を変える | `connection add`・`replace`・`stop`・`resume`・`remove`・`discard-credentials`、`set`、`agent set`・`create`・`remove`、`slack config set`・`remove`、`slack create-app`・`update-app`、`migrate`、`launch-agent install`・`remove` | 操作の始めから終わりまで `update.lock` を共有で持つ |
 | 読むだけ | `connection list`、`slack config show`、`show` | ロックを取らず、いつでも動く |
 | Kurumi Home を開かない | `update`、`image prepare`、`completion zsh` | 関係しない |
 
