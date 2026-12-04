@@ -1,3 +1,4 @@
+import type { ChannelInbox } from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 
 import type { Interaction } from './approval.ts'
@@ -11,26 +12,12 @@ const deliveryOf: Record<string, Delivery> = {
   [scheduleActions.here]: 'here',
 }
 
-type ScheduleStore = {
-  readonly carries: (
-    agent: string,
-    room: string,
-    ts: string,
-    id: number,
-  ) => Effect.Effect<boolean, unknown>
-  readonly switchDelivery: (
-    id: number,
-    user: string,
-    delivery: Delivery,
-  ) => Effect.Effect<unknown, unknown>
-}
-
 export type SlackSchedulePressOptions = {
   readonly apiBase?: string
   /** 設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly botToken: (agent: string) => Token | undefined
-  readonly store: ScheduleStore
+  readonly store: ChannelInbox['schedulePosts']
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
 }
 

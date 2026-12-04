@@ -1,6 +1,6 @@
 import type { AccessAnswer, AccessRequestRow } from '@kurumi/agent-runtime/access-requests'
 import { heldInput } from '@kurumi/agent-runtime/access-requests'
-import type { InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
+import type { ChannelInbox, InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
 import { Effect, Semaphore } from 'effect'
 
 import { type Interaction, inline } from './approval.ts'
@@ -138,23 +138,12 @@ const retryBlocks = (row: Answered) => [
   },
 ]
 
-type AccessRequestStore = {
-  readonly unannounced: (agent: string) => Effect.Effect<readonly AccessRequestRow[], unknown>
-  readonly announced: (id: number, dmTs: string) => Effect.Effect<void, unknown>
-  readonly answer: (
-    agent: string,
-    id: number,
-    answer: AccessAnswer,
-    by: string,
-  ) => Effect.Effect<AccessRequestRow | undefined, unknown>
-}
-
 export type SlackAccessRequestOptions = {
   readonly apiBase?: string
   /** Instance の利用者。依頼はこの人と app の DM に出す。設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly botToken: (agent: string) => Token | undefined
-  readonly store: AccessRequestStore
+  readonly store: ChannelInbox['accessRequests']
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
 }
 

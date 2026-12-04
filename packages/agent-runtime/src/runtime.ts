@@ -1,8 +1,18 @@
 import { existsSync, rmSync } from 'node:fs'
 
-import { Context, Deferred, Duration, Effect, Layer, Option, Schedule, Semaphore } from 'effect'
+import {
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Schedule,
+  type Scope,
+  Semaphore,
+} from 'effect'
 
-import { holdFirstMention } from './access-requests.ts'
+import { type AccessAnswer, type AccessRequestRow, holdFirstMention } from './access-requests.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { ChannelPort } from './channel.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
@@ -29,7 +39,7 @@ import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
 import type { Rewrite, ScheduleCard } from './schedule-card.ts'
-import type { ScheduleLimits } from './schedule-store.ts'
+import type { ScheduleLimits, ScheduleNoticeRow } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
@@ -784,6 +794,49 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     return { receive, stopFromIndicator, setAgent, removeAgent } satisfies RuntimeApi
   })
+
+/** Channel から Runtime への口。保存の関数は Agent を引数に取り、Channel は自分の Agent の名前で呼ぶ */
+export type ChannelInbox = {
+  readonly receive: RuntimeApi['receive']
+  readonly stopFromIndicator: RuntimeApi['stopFromIndicator']
+  readonly accessRequests: {
+    readonly unannounced: (agent: string) => Effect.Effect<readonly AccessRequestRow[], unknown>
+    readonly announced: (id: number, dmTs: string) => Effect.Effect<void, unknown>
+    readonly answer: (
+      agent: string,
+      id: number,
+      answer: AccessAnswer,
+      by: string,
+    ) => Effect.Effect<AccessRequestRow | undefined, unknown>
+  }
+  readonly scheduleNotices: {
+    readonly unannounced: (agent: string) => Effect.Effect<readonly ScheduleNoticeRow[], unknown>
+    readonly announced: (id: number, room: string, ts: string) => Effect.Effect<void, unknown>
+    readonly stop: (
+      agent: string,
+      id: number,
+      dm: { readonly room: string; readonly ts: string },
+    ) => Effect.Effect<ScheduleNoticeRow | undefined, unknown>
+    /** 新しい予定の知らせが出たときに、`announce` を呼ぶ。scope を閉じると外れる */
+    readonly onNotice: (
+      agent: string,
+      announce: Effect.Effect<void>,
+    ) => Effect.Effect<void, never, Scope.Scope>
+  }
+  readonly schedulePosts: {
+    readonly carries: (
+      agent: string,
+      room: string,
+      ts: string,
+      id: number,
+    ) => Effect.Effect<boolean, unknown>
+    readonly switchDelivery: (
+      id: number,
+      user: string,
+      delivery: 'here' | 'new-post',
+    ) => Effect.Effect<unknown, unknown>
+  }
+}
 
 export class Runtime extends Context.Service<Runtime, RuntimeApi>()(
   '@kurumi/agent-runtime/Runtime',

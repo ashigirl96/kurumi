@@ -1,12 +1,18 @@
-import type { ChannelPort } from '@kurumi/agent-runtime/runtime'
+import type { ChannelInbox, ChannelPort } from '@kurumi/agent-runtime/runtime'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
-import { Effect } from 'effect'
+import { Effect, type Scope } from 'effect'
 import { z } from 'zod'
 
+import { makeSlackAccessRequests } from './access-request.ts'
+import type { InteractReply, Interaction, Submission } from './approval.ts'
 import { makeSlackFetchAttachment } from './attachment.ts'
-import { createAgentId } from './create-agent.ts'
+import { type CreateAgentOpen, type CreateAgentSubmit, createAgentId } from './create-agent.ts'
 import { type SlackApiOptions, type Token, makeSlackDeliver } from './deliver.ts'
 import { makeSlackIndicator } from './indicator.ts'
+import { scheduleActions } from './schedule-card.ts'
+import { makeSlackScheduleNotices, stopAction } from './schedule-notice.ts'
+import { makeSlackSchedulePress } from './schedule-press.ts'
+import { connectSocketMode } from './socket-mode.ts'
 
 /** Agent の Slack の app。値は使うたびに保管から読むので、置き換えと停止は次の呼び出しから効く */
 export type SlackApp = { readonly appToken: Token; readonly botToken: Token }
@@ -37,6 +43,88 @@ export const makeSlackChannel = (app: SlackApp, env: SlackApiOptions): ChannelPo
     fetchAttachment: makeSlackFetchAttachment(options),
   }
 }
+
+type SlackChannelEnv = SlackApiOptions & {
+  /** Instance の利用者。設定は動いている間に変わるので、使うたびに読む */
+  readonly userId: Effect.Effect<string, Error>
+  readonly log: (entry: object) => void
+}
+
+export type SlackChannelRun = SlackChannelEnv & {
+  readonly agent: string
+  readonly botUserId: string
+  /** この Channel が扱わない押下と操作（承認の答え、Agent を作るショートカット）。Kurumi Home 全体で 1 つの持ち主が受ける */
+  readonly interact: (
+    interaction: Interaction | Submission | CreateAgentOpen | CreateAgentSubmit,
+  ) => Effect.Effect<InteractReply, unknown>
+}
+
+/**
+ * Agent の Slack の app の受信を始める。Socket Mode の接続と、利用許可の依頼・予定の知らせの案内は、呼び出した scope が持つ。
+ * 閉じるのは Agent ごとなので、1 つの app の停止は、別の Agent の app に及ばない。
+ */
+export const runSlackChannel = (
+  app: SlackApp,
+  env: SlackChannelRun,
+  inbox: ChannelInbox,
+): Effect.Effect<void, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const { agent } = env
+    const options = {
+      apiBase: env.apiBase,
+      userId: env.userId,
+      botToken: () => app.botToken,
+      log: env.log,
+    }
+    const accessRequests = makeSlackAccessRequests({
+      ...options,
+      store: inbox.accessRequests,
+    })
+    const scheduleNotices = makeSlackScheduleNotices({
+      ...options,
+      store: inbox.scheduleNotices,
+    })
+    const schedulePress = makeSlackSchedulePress({
+      ...options,
+      store: inbox.schedulePosts,
+    })
+    const schedulePresses: Record<string, typeof schedulePress.press> = {
+      [stopAction]: scheduleNotices.press,
+      [scheduleActions['new-post']]: schedulePress.press,
+      [scheduleActions.here]: schedulePress.press,
+    }
+    yield* connectSocketMode({
+      appToken: app.appToken,
+      botToken: app.botToken,
+      botUserId: env.botUserId,
+      apiBase: env.apiBase,
+      userId: env.userId,
+      agent,
+      receive: (input) =>
+        inbox
+          .receive(input)
+          .pipe(
+            Effect.tap((outcome) =>
+              outcome === 'access-requested'
+                ? Effect.forkDetach(accessRequests.announce(agent))
+                : Effect.void,
+            ),
+          ),
+      stop: inbox.stopFromIndicator,
+      interact: (interaction, redeliver) => {
+        if ('kind' in interaction) return env.interact(interaction)
+        if (interaction.actionId.startsWith('access:'))
+          return accessRequests.press(interaction, agent, redeliver).pipe(Effect.as(undefined))
+        const pressSchedule = schedulePresses[interaction.actionId]
+        if (pressSchedule) return pressSchedule(interaction, agent).pipe(Effect.as(undefined))
+        return env.interact(interaction)
+      },
+      log: (entry) => env.log({ ...entry, agent }),
+    })
+    yield* inbox.scheduleNotices.onNotice(agent, scheduleNotices.announce(agent))
+    yield* Effect.forkScoped(accessRequests.announce(agent))
+    yield* Effect.forkScoped(scheduleNotices.announce(agent))
+  })
 
 /** 名前は 24 字、説明は 150 字まで */
 const commandsScope = 'commands'
