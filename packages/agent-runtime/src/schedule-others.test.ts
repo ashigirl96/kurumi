@@ -12,8 +12,10 @@ import {
   extendSchedule,
   listUnannouncedNotices,
   markNoticeAnnounced,
+  pauseSchedule,
   registerSchedule,
   removeSchedule,
+  resumeSchedule,
   stopFromNotice,
 } from './schedule-store.ts'
 import { occurrences, scheduleNotices, schedules } from './schema.ts'
@@ -204,6 +206,28 @@ describe('全員に許した部屋で利用者以外が予定を作る', () => {
     )
   })
 
+  test('止めた予定は上限に数えず、再開するときに上限を数え直す', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        const parent = yield* sharedChannel
+        const now = at('00:00:30')
+        const first = (yield* register(parent.id, bob, now)).schedule
+        yield* register(parent.id, bob, now)
+        yield* register(parent.id, bob, now)
+        expect(yield* pauseSchedule(first.id, user, now)).toBe(true)
+        yield* register(parent.id, bob, now)
+        expect(yield* resumeSchedule(first.id, user, now, limits).pipe(Effect.flip)).toMatchObject({
+          reason: expect.stringContaining('3 件'),
+        })
+        expect((yield* allSchedules)[0]!.state).toBe('paused')
+        expect(yield* resumeSchedule(first.id, user, now, { active: 4, days: 30 })).toBe(true)
+        expect((yield* allSchedules)[0]!.state).toBe('active')
+      }),
+    )
+  })
+
   test('利用者のみの部屋での登録と、上限を渡されない登録は断られる。利用者の登録は上限に掛からない', async () => {
     const h = harness(() => say('はい'))
     await run(
@@ -323,6 +347,26 @@ describe('期限', () => {
         ])
         expect(yield* outcomesOf(others.id)).toEqual([])
         expect(notified).toContain('test-agent')
+      }),
+    )
+  })
+
+  test('止めている予定も、期限を過ぎれば終了にして利用者の DM に知らせる行を積む', async () => {
+    await withClock((clock) =>
+      Effect.gen(function* () {
+        const parent = yield* sharedChannel
+        const others = (yield* register(parent.id, bob, clock.ms, '* * * * *', {
+          active: 3,
+          days: 1,
+        })).schedule
+        yield* pauseSchedule(others.id, user, clock.ms)
+        clock.ms += day + 30_000
+        yield* eventually(
+          'ended',
+          Effect.map(allSchedules, (rows) => rows[0]!.state === 'ended'),
+        )
+        expect((yield* allSchedules)[0]).toMatchObject({ endReason: 'expired', nextAt: null })
+        expect((yield* allNotices).map((n) => n.kind)).toEqual(['registered', 'expired'])
       }),
     )
   })

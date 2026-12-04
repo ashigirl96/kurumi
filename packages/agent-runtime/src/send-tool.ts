@@ -279,7 +279,7 @@ const scheduleTools = (turn: ScheduleTurn) => {
               now,
             )
             if (state === 'paused') yield* pauseSchedule(id, who, now)
-            if (state === 'active') yield* resumeSchedule(id, who, now)
+            if (state === 'active') yield* resumeSchedule(id, who, now, yield* turn.limits)
           }),
         )
         if (done && 'refusal' in done) return reply(done.refusal, true)

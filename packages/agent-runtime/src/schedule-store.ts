@@ -54,6 +54,9 @@ export type Actor = {
   readonly isUser: boolean
 }
 
+/** 設定済みの利用者。CLI と DM のボタンは名前を知らない */
+export const userActor = (id: string): Actor => ({ id, name: null, isUser: true })
+
 export class ScheduleRefused extends Data.TaggedError('ScheduleRefused')<{
   readonly reason: string
 }> {}
@@ -159,14 +162,22 @@ const activeCountOf = (tx: Transaction, agent: string, registrant: string) =>
       and(
         eq(schedules.agent, agent),
         eq(schedules.registrant, registrant),
-        ne(schedules.state, 'ended'),
+        eq(schedules.state, 'active'),
       ),
     )
     .pipe(Effect.map(([row]) => row!.n))
 
 const overLimit = (limit: number) =>
   new ScheduleRefused({
-    reason: `有効な予定は 1 人 ${limit} 件まで。上限に達しているので、既存の予定を消すか、期限が切れてから登録し直す`,
+    reason: `有効な予定は 1 人 ${limit} 件まで。上限に達しているので、既存の予定を止めるか消すか、期限が切れてから登録し直す`,
+  })
+
+const withinLimit = (tx: Transaction, schedule: ScheduleRow, limits: ScheduleLimits | undefined) =>
+  Effect.gen(function* () {
+    if (schedule.registrantIsUser) return
+    if (!limits) yield* new ScheduleRefused({ reason: '利用者以外の予定の上限が無い' })
+    else if ((yield* activeCountOf(tx, schedule.agent, schedule.registrant)) >= limits.active)
+      yield* overLimit(limits.active)
   })
 
 export type NewSchedule = {
@@ -302,7 +313,13 @@ const apply = (tx: Transaction, change: Change, schedule: ScheduleRow, now: numb
 }
 
 /** 変わったときだけ true。二度押しや終わった予定は何も変えない */
-const changeSchedule = (change: Change, id: number, who: Actor | TurnActor, now: number) =>
+const changeSchedule = (
+  change: Change,
+  id: number,
+  who: Actor | TurnActor,
+  now: number,
+  limits?: ScheduleLimits,
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
@@ -312,6 +329,8 @@ const changeSchedule = (change: Change, id: number, who: Actor | TurnActor, now:
         if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
         if (!may(change === 'remove' ? 'remove' : 'change', actor, schedule))
           return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
+        if (change === 'resume' && schedule.state === 'paused')
+          yield* withinLimit(tx, schedule, limits)
         const changed = (yield* apply(tx, change, schedule, now)).length > 0
         if (changed) yield* rewriteCard(tx, schedule)
         return changed
@@ -321,8 +340,13 @@ const changeSchedule = (change: Change, id: number, who: Actor | TurnActor, now:
 
 export const pauseSchedule = (id: number, actor: Actor | TurnActor, now: number) =>
   changeSchedule('pause', id, actor, now)
-export const resumeSchedule = (id: number, actor: Actor | TurnActor, now: number) =>
-  changeSchedule('resume', id, actor, now)
+/** 利用者以外の予定は、limits で上限を数え直す */
+export const resumeSchedule = (
+  id: number,
+  actor: Actor | TurnActor,
+  now: number,
+  limits?: ScheduleLimits,
+) => changeSchedule('resume', id, actor, now, limits)
 export const removeSchedule = (id: number, actor: Actor | TurnActor, now: number) =>
   changeSchedule('remove', id, actor, now)
 
@@ -353,8 +377,7 @@ export const extendSchedule = (
           yield* tx.update(schedules).set({ expiresAt }).where(eq(schedules.id, id))
           return true
         }
-        if ((yield* activeCountOf(tx, schedule.agent, schedule.registrant)) >= extension.limit)
-          return yield* overLimit(extension.limit)
+        yield* withinLimit(tx, schedule, { active: extension.limit, days: extension.days })
         const at = next(schedule.rule, now)
         if (at === undefined) return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
         yield* tx
@@ -374,7 +397,7 @@ export type SchedulePatch = {
   readonly rule?: Rule
 }
 
-/** 次の回から効く。値が変わったときだけ true。二度押しや終わった予定は何も変えない。規則を変えると、次の時刻と次の 3 回を now より後から求め直す */
+/** 次の回から効く。値が変わったときだけ true。二度押しや終わった予定は何も変えない。規則を変えると、次の時刻と次の 3 回を now より後から求め直し、遅れの上限を渡されなければ新しい規則の既定にする */
 export const setSchedule = (
   id: number,
   who: Actor | TurnActor,
@@ -390,14 +413,17 @@ export const setSchedule = (
         if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
         if (!may('change', actor, schedule))
           return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
+        const { rule, lateLimitMs: given, ...rest } = patch
+        const ruleChanges =
+          rule !== undefined && JSON.stringify(rule) !== JSON.stringify(schedule.rule)
+        const lateLimitMs = given ?? (ruleChanges ? defaultLateLimitMs(rule) : undefined)
         const differs = [
-          patch.delivery !== undefined && sql`${schedules.delivery} <> ${patch.delivery}`,
-          patch.request !== undefined && sql`${schedules.request} <> ${patch.request}`,
-          patch.lateLimitMs !== undefined && sql`${schedules.lateLimitMs} <> ${patch.lateLimitMs}`,
-          patch.rule !== undefined && sql`${schedules.rule} <> ${JSON.stringify(patch.rule)}`,
+          rest.delivery !== undefined && sql`${schedules.delivery} <> ${rest.delivery}`,
+          rest.request !== undefined && sql`${schedules.request} <> ${rest.request}`,
+          lateLimitMs !== undefined && sql`${schedules.lateLimitMs} <> ${lateLimitMs}`,
+          rule !== undefined && sql`${schedules.rule} <> ${JSON.stringify(rule)}`,
         ].filter((c) => c !== false)
         if (differs.length === 0) return false
-        const { rule, ...rest } = patch
         const first = rule === undefined ? undefined : next(rule, now)
         if (rule !== undefined && first === undefined)
           return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
@@ -405,6 +431,7 @@ export const setSchedule = (
           .update(schedules)
           .set({
             ...rest,
+            ...(lateLimitMs !== undefined && { lateLimitMs }),
             ...(rule !== undefined && {
               rule,
               preview: preview(rule, now),
@@ -418,6 +445,14 @@ export const setSchedule = (
         return true
       }),
     )
+  })
+
+export const getSchedule = (id: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [schedule] = yield* db.select().from(schedules).where(eq(schedules.id, id))
+    if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
+    return schedule
   })
 
 /** 届け先の部屋とスレッドの根を添える。親の会話の根は '' */

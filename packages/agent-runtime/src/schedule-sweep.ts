@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lte, ne, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { next } from './schedule-rule.ts'
@@ -51,7 +51,7 @@ const sweepOne = (id: number, now: number) =>
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         const [schedule] = yield* tx.select().from(schedules).where(eq(schedules.id, id))
-        if (!schedule || schedule.state !== 'active') return undefined
+        if (!schedule || schedule.state === 'ended') return undefined
         const expiresAt = schedule.expiresAt
         if (expiresAt !== null && expiresAt.getTime() <= now) {
           yield* tx
@@ -64,7 +64,12 @@ const sweepOne = (id: number, now: number) =>
             .onConflictDoNothing()
           return { target: undefined, outbound: false, noticeAgent: schedule.agent }
         }
-        if (schedule.nextAt === null || schedule.nextAt.getTime() > now) return undefined
+        if (
+          schedule.state !== 'active' ||
+          schedule.nextAt === null ||
+          schedule.nextAt.getTime() > now
+        )
+          return undefined
         const due: number[] = []
         let at: number | undefined = schedule.nextAt.getTime()
         while (at !== undefined && at <= now) {
@@ -173,12 +178,9 @@ export const sweepSchedules = (now: number) =>
       .select({ id: schedules.id })
       .from(schedules)
       .where(
-        and(
-          eq(schedules.state, 'active'),
-          or(
-            and(isNotNull(schedules.nextAt), lte(schedules.nextAt, new Date(now))),
-            and(isNotNull(schedules.expiresAt), lte(schedules.expiresAt, new Date(now))),
-          ),
+        or(
+          and(eq(schedules.state, 'active'), lte(schedules.nextAt, new Date(now))),
+          and(ne(schedules.state, 'ended'), lte(schedules.expiresAt, new Date(now))),
         ),
       )
       .orderBy(schedules.nextAt, schedules.id)
