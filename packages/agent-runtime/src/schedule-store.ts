@@ -19,6 +19,8 @@ import {
   outboundPosts,
   schedules,
   sessions,
+  turns,
+  type TurnId,
 } from './schema.ts'
 import { newSessionRow } from './session-setup.ts'
 import {
@@ -91,6 +93,42 @@ const isThreadsMainStream = (conversation: ConversationRow) =>
 export const effectiveDelivery = (schedule: ScheduleRow, destination: ConversationRow) =>
   isThreadsMainStream(destination) ? 'new-post' : schedule.delivery
 
+/** 登録した人を、道具を呼んだターンに割り当てた全部の行（残しただけの発言を含む）から Host が決める */
+export type TurnActor = { readonly turnId: TurnId }
+
+export const registrantOfTurn = (tx: Transaction, turnId: TurnId) =>
+  Effect.gen(function* () {
+    const [turn] = yield* tx.select({ state: turns.state }).from(turns).where(eq(turns.id, turnId))
+    if (turn?.state !== 'running')
+      return yield* new ScheduleRefused({ reason: 'このターンは動いていない' })
+    const rows = yield* tx
+      .select({
+        sender: inboundMessages.sender,
+        name: inboundMessages.senderName,
+        fromUser: inboundMessages.fromUser,
+        occurrenceId: inboundMessages.occurrenceId,
+      })
+      .from(inboundMessages)
+      .where(eq(inboundMessages.turnId, turnId))
+    if (rows.length === 0)
+      return yield* new ScheduleRefused({ reason: '受信の無いターンでは、誰の頼みか決められない' })
+    if (rows.some((r) => r.occurrenceId !== null))
+      return yield* new ScheduleRefused({ reason: '予定の回のターンでは、予定を扱えない' })
+    if (new Set(rows.map((r) => r.sender)).size > 1)
+      return yield* new ScheduleRefused({
+        reason: '複数の人の発言を含むターンでは、誰の頼みか決められない',
+      })
+    const [first] = rows
+    return {
+      id: first!.sender,
+      name: first!.name,
+      isUser: rows.every((r) => r.fromUser),
+    } satisfies Actor
+  })
+
+const actorOf = (tx: Transaction, who: Actor | TurnActor) =>
+  'turnId' in who ? registrantOfTurn(tx, who.turnId) : Effect.succeed(who)
+
 const may = (op: 'change' | 'remove', actor: Actor, schedule: ScheduleRow) =>
   actor.isUser || (op === 'remove' && actor.id === schedule.registrant)
 
@@ -102,7 +140,7 @@ export type NewSchedule = {
   readonly rule: Rule
   readonly delivery?: ScheduleRow['delivery']
   readonly lateLimitMs?: number
-  readonly registrant: Actor
+  readonly registrant: Actor | TurnActor
 }
 
 export const registerSchedule = (input: NewSchedule, now: number) =>
@@ -116,10 +154,11 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
           .where(eq(conversations.id, input.conversationId))
         if (!conversation || conversation.agent !== input.agent)
           return yield* new ScheduleRefused({ reason: '届け先の会話が見つからない' })
-        if (!input.registrant.isUser)
+        const registrant = yield* actorOf(tx, input.registrant)
+        if (!registrant.isUser)
           return yield* new ScheduleRefused({ reason: '利用者以外の登録はまだ開いていない' })
         const access = yield* parentAccessOf(tx, input.conversationId)
-        if (!isAllowed(access, input.registrant.isUser))
+        if (!isAllowed(access, registrant.isUser))
           return yield* new ScheduleRefused({ reason: '届け先の会話は許可されていない' })
         const first = next(input.rule, now)
         if (first === undefined) return yield* new ScheduleRefused({ reason: '次の時刻が無い' })
@@ -133,9 +172,9 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
             delivery: input.delivery ?? 'here',
             request: input.request,
             rule: input.rule,
-            registrant: input.registrant.id,
-            registrantName: input.registrant.name,
-            registrantIsUser: input.registrant.isUser,
+            registrant: registrant.id,
+            registrantName: registrant.name,
+            registrantIsUser: registrant.isUser,
             nextAt: new Date(first),
             lateLimitMs: input.lateLimitMs ?? defaultLateLimitMs(input.rule),
             createdAt: new Date(now),
@@ -215,12 +254,13 @@ const apply = (tx: Transaction, change: Change, schedule: ScheduleRow, now: numb
 }
 
 /** 変わったときだけ true。二度押しや終わった予定は何も変えない */
-const changeSchedule = (change: Change, id: number, actor: Actor, now: number) =>
+const changeSchedule = (change: Change, id: number, who: Actor | TurnActor, now: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         const [schedule] = yield* tx.select().from(schedules).where(eq(schedules.id, id))
+        const actor = yield* actorOf(tx, who)
         if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
         if (!may(change === 'remove' ? 'remove' : 'change', actor, schedule))
           return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
@@ -231,11 +271,11 @@ const changeSchedule = (change: Change, id: number, actor: Actor, now: number) =
     )
   })
 
-export const pauseSchedule = (id: number, actor: Actor, now: number) =>
+export const pauseSchedule = (id: number, actor: Actor | TurnActor, now: number) =>
   changeSchedule('pause', id, actor, now)
-export const resumeSchedule = (id: number, actor: Actor, now: number) =>
+export const resumeSchedule = (id: number, actor: Actor | TurnActor, now: number) =>
   changeSchedule('resume', id, actor, now)
-export const removeSchedule = (id: number, actor: Actor, now: number) =>
+export const removeSchedule = (id: number, actor: Actor | TurnActor, now: number) =>
   changeSchedule('remove', id, actor, now)
 
 export type SchedulePatch = {
@@ -246,12 +286,18 @@ export type SchedulePatch = {
 }
 
 /** 次の回から効く。値が変わったときだけ true。二度押しや終わった予定は何も変えない。規則を変えると、次の時刻と次の 3 回を now より後から求め直す */
-export const setSchedule = (id: number, actor: Actor, patch: SchedulePatch, now = Date.now()) =>
+export const setSchedule = (
+  id: number,
+  who: Actor | TurnActor,
+  patch: SchedulePatch,
+  now = Date.now(),
+) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
         const [schedule] = yield* tx.select().from(schedules).where(eq(schedules.id, id))
+        const actor = yield* actorOf(tx, who)
         if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
         if (!may('change', actor, schedule))
           return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
@@ -379,4 +425,13 @@ export const scheduleCardOf = (outboundId: number, scheduleId: number) =>
       state: schedule.state,
       updateTs: first?.ts,
     } satisfies ScheduleCard
+  })
+
+/** 利用者は Agent の動いている予定を全部、それ以外の人は自分が登録した分だけ見える */
+export const listSchedulesForTurn = (turnId: TurnId, agent: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const actor = yield* db.transaction((tx) => registrantOfTurn(tx, turnId))
+    const rows = yield* listSchedules({ agent })
+    return rows.filter((r) => r.state !== 'ended' && (actor.isUser || r.registrant === actor.id))
   })

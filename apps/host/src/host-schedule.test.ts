@@ -412,3 +412,68 @@ describe.skipIf(!lockSupported)('the registration message of a schedule', () => 
     slow,
   )
 })
+
+const createStep = {
+  kind: 'tool',
+  name: 'mcp__kurumi__schedule_create',
+  input: {
+    request: '朝の要約',
+    rule: { kind: 'cron', expression: '0 9 * * *' },
+    registrant: 'UEVIL',
+    conversationId: 99,
+  },
+} as const
+
+describe.skipIf(!lockSupported)(
+  'a schedule the agent creates in a conversation on a running Host',
+  () => {
+    test(
+      'is registered for the user in that conversation whatever the tool input says, and posts the registration message',
+      async () => {
+        await setupBase()
+        await createHome()
+        serveHost('reply', { steps: [[createStep, { kind: 'say', text: '登録しました' }]] })
+        await until('connected', () => h.slack.openConnections() === 1)
+        h.slack.send(dm('e1', 'D1', '1.1'))
+        await until('registration message', () => h.slack.posts.some(isCard))
+        const rows = query(
+          'select s.registrant, s.registered_in, s.conversation_id, c.room from schedules s join conversations c on c.id = s.conversation_id',
+        )
+        expect(rows).toHaveLength(1)
+        expect(rows[0]).toMatchObject({ registrant: 'U1', room: 'D1' })
+        expect(rows[0]!['registered_in']).toBe(rows[0]!['conversation_id'])
+      },
+      slow,
+    )
+
+    test(
+      'is refused in the turn an occurrence wakes, and no schedule is added',
+      async () => {
+        const setClock = await startWithClock([
+          [{ kind: 'say', text: '返事' }],
+          [createStep, { kind: 'say', text: '返事' }],
+        ])
+        expect(
+          (
+            await h.run([
+              'schedule',
+              'add',
+              '--conversation',
+              'D1',
+              '--thread',
+              '1.1',
+              '--request',
+              '毎分',
+              '--cron',
+              '* * * * *',
+            ])
+          ).code,
+        ).toBe(0)
+        setClock(Date.now() + 61_000)
+        await until('occurrence answered', () => posts().length === 2)
+        expect(query('select id from schedules')).toHaveLength(1)
+      },
+      slow,
+    )
+  },
+)

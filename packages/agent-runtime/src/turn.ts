@@ -87,6 +87,7 @@ export type TurnDeps = {
   readonly sandbox: Sandbox
   readonly credentialGateway: CredentialGatewayPort
   readonly notifyOutbound: Effect.Effect<void>
+  readonly scheduleNow: () => number
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
   readonly indicators: Readonly<Record<string, WorkingIndicator>>
@@ -898,6 +899,8 @@ const executeTurn = (
                         sessionId: session.id,
                         turnId,
                         conversationId: session.conversationId,
+                        agent: session.conversation.agent,
+                        now: deps.scheduleNow,
                         notifyOutbound: deps.notifyOutbound,
                         run,
                         markBranch,

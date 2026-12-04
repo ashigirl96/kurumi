@@ -261,6 +261,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       sandbox: config.sandbox,
       credentialGateway: config.credentialGateway,
       notifyOutbound: outbox.notify,
+      scheduleNow: config.schedule?.now ?? Date.now,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
@@ -586,7 +587,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.catchCause((cause) => Effect.logError('maintenance sweep failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),
     )
-    const scheduleNow = config.schedule?.now ?? Date.now
+    const scheduleNow = turnDeps.scheduleNow
     const checkSchedules = Effect.gen(function* () {
       const swept = yield* sweepSchedules(scheduleNow())
       for (const target of swept.targets) yield* kick(target)
