@@ -9,6 +9,7 @@
     "./schedule-rule": "./src/schedule-rule.ts",
     "./schedule-store": "./src/schedule-store.ts",
     "./store": "./src/store.ts",
+    "./conversation-place": "./src/conversation-place.ts",
     "./agent-removal": "./src/agent-removal.ts",
     "./access-requests": "./src/access-requests.ts",
     "./turn-origin": "./src/turn-origin.ts",

@@ -81,7 +81,7 @@ export const parentAccessOf = (tx: Transaction, conversationId: ConversationId) 
   })
 
 export const isThreadsMainStream = (conversation: ConversationRow) =>
-  conversation.threadRoot === '' &&
+  conversation.place.kind === 'parent' &&
   conversation.kind === 'channel' &&
   conversation.style === 'threads'
 

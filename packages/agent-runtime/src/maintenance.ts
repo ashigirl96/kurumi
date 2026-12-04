@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import { Deferred, type Duration, Effect, type Scope } from 'effect'
 
-import { postTarget, placeOf } from './conversation-place.ts'
+import { postTarget } from './conversation-place.ts'
 import { consolidationPolicy } from './gate.ts'
 import { consolidationState, insertConsolidation, historySince } from './maintenance-store.ts'
 import { backupMemory, copyBackupTo, mergeMemory } from './memory.ts'
@@ -113,7 +113,7 @@ export const makeMaintenance = (deps: {
             workspaceDir,
             sources: sources.map(({ conversation, messages }) => ({
               conversation: conversation.name ?? conversation.room,
-              thread: postTarget(placeOf(conversation.threadRoot)),
+              thread: postTarget(conversation.place),
               messages,
             })),
           }).pipe(

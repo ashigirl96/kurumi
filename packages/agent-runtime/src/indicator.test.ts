@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 
 import { Effect } from 'effect'
 
-import { threadRootColumn } from './conversation-place.ts'
+import { placeOf, postTarget, threadRootColumn } from './conversation-place.ts'
 import { indicatorAnchorOf } from './indicator.ts'
 import type { IndicatorStop, IndicatorTarget, WorkingIndicator } from './indicator.ts'
 import { sessionPaths } from './paths.ts'
@@ -81,27 +81,42 @@ const mention = (body: string, overrides: Partial<InboundInput> = {}) =>
 
 const row = (platformMessageId: string, wakes: boolean) => ({ platformMessageId, wakes })
 
+describe('会話の場所', () => {
+  test('列の値と場所は往復し、配達先の根はスレッドにだけある', () => {
+    for (const column of ['', '1700.1', 'unrooted:7'])
+      expect(threadRootColumn(placeOf(column))).toBe(column)
+    expect(placeOf('unrooted:7')).toEqual({ kind: 'unrooted', occurrenceId: 7 })
+    expect(['', '1700.1', 'unrooted:7'].map((c) => postTarget(placeOf(c)))).toEqual([
+      undefined,
+      '1700.1',
+      undefined,
+    ])
+  })
+})
+
 describe('Working Indicator の付け先', () => {
   test('スレッドは根、本流は起こした最後の受信（起こした受信が無ければ最後の受信）、受信が無ければ付けない', () => {
-    expect(indicatorAnchorOf({ threadRoot: '1.0' }, [row('1.1', true)])).toBe('1.0')
-    expect(indicatorAnchorOf({ threadRoot: '' }, [row('2.1', true), row('2.2', true)])).toBe('2.2')
-    expect(indicatorAnchorOf({ threadRoot: '' }, [row('3.1', true), row('3.2', false)])).toBe('3.1')
-    expect(indicatorAnchorOf({ threadRoot: '' }, [row('4.1', false), row('4.2', false)])).toBe(
+    expect(indicatorAnchorOf({ place: placeOf('1.0') }, [row('1.1', true)])).toBe('1.0')
+    expect(indicatorAnchorOf({ place: placeOf('') }, [row('2.1', true), row('2.2', true)])).toBe(
+      '2.2',
+    )
+    expect(indicatorAnchorOf({ place: placeOf('') }, [row('3.1', true), row('3.2', false)])).toBe(
+      '3.1',
+    )
+    expect(indicatorAnchorOf({ place: placeOf('') }, [row('4.1', false), row('4.2', false)])).toBe(
       '4.2',
     )
-    expect(indicatorAnchorOf({ threadRoot: '' }, [])).toBeUndefined()
-    expect(indicatorAnchorOf({ threadRoot: '1.0' }, [])).toBeUndefined()
+    expect(indicatorAnchorOf({ place: placeOf('') }, [])).toBeUndefined()
+    expect(indicatorAnchorOf({ place: placeOf('1.0') }, [])).toBeUndefined()
   })
 
   test('予定の回は、本流と、最初の投稿がまだ無い new-post のスレッドには付ける発言が無いので付けず、スレッドでは根に付ける', () => {
     const occurrence = { platformMessageId: 'occurrence:1', wakes: true, occurrenceId: 1 }
-    expect(indicatorAnchorOf({ threadRoot: '' }, [occurrence])).toBeUndefined()
+    expect(indicatorAnchorOf({ place: placeOf('') }, [occurrence])).toBeUndefined()
     expect(
-      indicatorAnchorOf({ threadRoot: threadRootColumn({ kind: 'unrooted', occurrenceId: 1 }) }, [
-        occurrence,
-      ]),
+      indicatorAnchorOf({ place: { kind: 'unrooted', occurrenceId: 1 } }, [occurrence]),
     ).toBeUndefined()
-    expect(indicatorAnchorOf({ threadRoot: '1.0' }, [occurrence])).toBe('1.0')
+    expect(indicatorAnchorOf({ place: placeOf('1.0') }, [occurrence])).toBe('1.0')
   })
 })
 

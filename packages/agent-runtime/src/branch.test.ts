@@ -3,7 +3,14 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { Deferred, Effect } from 'effect'
 
 import { type InboundInput, Runtime } from './runtime.ts'
-import { createTurn, ensureThread, insertSession, setAccess, setStyle } from './store.ts'
+import {
+  createTurn,
+  ensureThread,
+  insertSession,
+  setAccess,
+  setStyle,
+  toConversation,
+} from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
 import {
   type Harness,
@@ -341,7 +348,11 @@ const seedAwaitingChild = (root: InboundInput, handoff: string) =>
   Effect.gen(function* () {
     const parentConversation = (yield* allConversations).find((c) => c.parentId === null)!
     const turn = (yield* allTurns)[0]!
-    const thread = yield* ensureThread(parentConversation, root.platformMessageId, 'agent')
+    const thread = yield* ensureThread(
+      toConversation(parentConversation),
+      { kind: 'thread', root: root.platformMessageId },
+      'agent',
+    )
     const childId = crypto.randomUUID()
     yield* insertSession({
       id: childId,

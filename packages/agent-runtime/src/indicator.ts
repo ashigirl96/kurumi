@@ -1,6 +1,6 @@
 import { type Duration, Effect } from 'effect'
 
-import { postTarget, placeOf } from './conversation-place.ts'
+import { postTarget } from './conversation-place.ts'
 import { type ConversationRow, type InboundRow } from './store.ts'
 
 export type IndicatorTarget = {
@@ -31,14 +31,14 @@ const bestEffort = (what: string, effect: Effect.Effect<void, unknown>) =>
   )
 
 export const indicatorAnchorOf = (
-  conversation: Pick<ConversationRow, 'threadRoot'>,
+  conversation: Pick<ConversationRow, 'place'>,
   inbound: readonly (Pick<InboundRow, 'platformMessageId' | 'wakes'> &
     Partial<Pick<InboundRow, 'occurrenceId'>>)[],
 ): string | undefined =>
   inbound.length === 0
     ? undefined
-    : conversation.threadRoot !== ''
-      ? postTarget(placeOf(conversation.threadRoot))
+    : conversation.place.kind !== 'parent'
+      ? postTarget(conversation.place)
       : // 予定の回には、本流に付ける発言が無い。
         (
           inbound.findLast((row) => row.wakes && !row.occurrenceId) ??

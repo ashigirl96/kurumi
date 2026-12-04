@@ -4,6 +4,8 @@ export type ConversationPlace =
   | { readonly kind: 'thread'; readonly root: string }
   | { readonly kind: 'unrooted'; readonly occurrenceId: number }
 
+export type ThreadPlace = Exclude<ConversationPlace, { readonly kind: 'parent' }>
+
 // 回の受信の id（`occurrence:<id>`）と同じ文字列にすると、根と受信を突き合わせる問い合わせに当たる。
 const unrootedPrefix = 'unrooted:'
 

@@ -544,7 +544,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         const existingThread =
           message.threadRoot === undefined
             ? undefined
-            : yield* findThread(message, message.threadRoot)
+            : yield* findThread(message, { kind: 'thread', root: message.threadRoot })
         const place = placeOf({
           dm,
           style,
@@ -584,7 +584,12 @@ const makeRuntime = (config: RuntimeConfig) =>
         const conversation =
           root === undefined
             ? parent
-            : yield* ensureThread(parent, root, threadOrigin, earlier.map(asEarlier))
+            : yield* ensureThread(
+                parent,
+                { kind: 'thread', root },
+                threadOrigin,
+                earlier.map(asEarlier),
+              )
         if (decision === 'keep') {
           const kept = yield* storeInbound({
             ...toNewInbound(message, conversation.id),

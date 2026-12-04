@@ -12,7 +12,7 @@ import {
   maxAttachmentsPerMessage,
 } from './attachments.ts'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
-import { postTarget, placeOf } from './conversation-place.ts'
+import { postTarget } from './conversation-place.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
@@ -331,7 +331,7 @@ const promptOf = (conversation: ConversationRow, row: InboundRow, staging: Attac
         kind: conversation.parentId === null ? conversation.kind : 'thread',
         name: conversation.name,
         id: conversation.room,
-        threadRoot: postTarget(placeOf(conversation.threadRoot)),
+        threadRoot: postTarget(conversation.place),
       },
       sender: {
         name: row.senderName,
@@ -960,8 +960,7 @@ const executeTurn = (
                         sessionId: session.id,
                         turnId,
                         conversationId: session.conversationId,
-                        progressAllowed:
-                          placeOf(session.conversation.threadRoot).kind !== 'unrooted',
+                        progressAllowed: session.conversation.place.kind !== 'unrooted',
                         agent: session.conversation.agent,
                         now: deps.scheduleNow,
                         notifyOutbound: deps.notifyOutbound,
