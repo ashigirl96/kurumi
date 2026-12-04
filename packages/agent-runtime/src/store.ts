@@ -1248,6 +1248,7 @@ export const markDelivered = (
             })),
           )
           .onConflictDoNothing()
+        const taken = alias(conversations, 'taken')
         yield* tx
           .update(conversations)
           .set({ threadRoot: posts[0]! })
@@ -1255,6 +1256,20 @@ export const markDelivered = (
             and(
               eq(conversations.id, message.conversationId),
               like(conversations.threadRoot, `${unrootedPrefix}%`),
+              // 記録より先にそのスレッドへの返信が届くと、返信がその根の会話を作っている。根は付けず、返信はその会話で答える。
+              notExists(
+                tx
+                  .select({ id: taken.id })
+                  .from(taken)
+                  .where(
+                    and(
+                      eq(taken.channel, conversations.channel),
+                      eq(taken.agent, conversations.agent),
+                      eq(taken.room, conversations.room),
+                      eq(taken.threadRoot, posts[0]!),
+                    ),
+                  ),
+              ),
             ),
           )
       }),
