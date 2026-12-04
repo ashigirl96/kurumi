@@ -304,6 +304,14 @@ const start = async () => {
   ])
   expect(added.code).toBe(0)
   await until('registration message', () => cardPost() !== undefined)
+  // 押下は送信の記録の ts と照らすので、Host が投稿の ts を書き終えるまで待つ。
+  await until(
+    'registration message recorded',
+    () =>
+      query(
+        "select 1 from outbound_posts p join outbound_messages o on o.id = p.outbound_id where o.kind = 'schedule'",
+      ).length === 1,
+  )
   return host
 }
 
