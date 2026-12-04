@@ -5,13 +5,26 @@ import { join } from 'node:path'
 
 import { AttachmentUnavailable } from '@kurumi/agent-runtime/attachments'
 import type { OutboundToDeliver } from '@kurumi/agent-runtime/runtime'
+import { Runtime } from '@kurumi/agent-runtime/runtime'
+import {
+  deliveredRows,
+  disposeSandboxes,
+  eventually,
+  harness,
+  inbound,
+  onSharedDb,
+  pauseStatement,
+  turnsEnded,
+} from '@kurumi/agent-runtime/testing/harness'
 import { Effect } from 'effect'
+import { Statement } from 'effect/sql'
 
 import { isSlackFileUrl, makeSlackFetchAttachment } from './attachment.ts'
 import { makeSlackDeliver } from './deliver.ts'
-import { fakeSlack, withLedger } from './testing.ts'
+import { afterTurn, fakeSlack, withLedger } from './testing.ts'
 
 const cleanups: (() => void)[] = []
+afterEach(disposeSandboxes)
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
 })
@@ -175,5 +188,53 @@ describe('Slack へのファイルのアップロード', () => {
     const exit = await Effect.runPromise(Effect.exit(deliver(message(files(dir, ['a.txt'])))))
     expect(exit._tag).toBe('Failure')
     expect(JSON.stringify(exit)).toContain('Undeliverable')
+  })
+})
+
+const attach = (name: string) =>
+  [
+    { kind: 'tool', name: 'Write', input: {}, writes: { path: name, content: `中身 ${name}` } },
+    { kind: 'tool', name: 'mcp__kurumi__attach_file', input: { path: `/work/${name}` } },
+  ] as const
+
+describe('Host が止まった後の続き', () => {
+  test('2 つ目のファイルを上げた後、その記録の前に止まっても、1 つ目のファイルは 1 度だけ上がる', async () => {
+    const { slack } = setup()
+    const gate = Promise.withResolvers<void>()
+    const h = harness(
+      () => ({
+        first: {
+          steps: [...attach('a.txt'), ...attach('b.txt'), { kind: 'say', text: '2 つ' }],
+        },
+      }),
+      {
+        deliver: afterTurn(
+          gate,
+          makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase }),
+        ),
+      },
+    )
+    let records = 0
+    const pause = pauseStatement(
+      (sql) =>
+        sql.startsWith('update "outbound_messages" set "delivered_files"') && ++records === 2,
+    )
+    await onSharedDb(h, (boot) =>
+      Effect.gen(function* () {
+        yield* boot(
+          Effect.gen(function* () {
+            yield* (yield* Runtime).receive(inbound('作って'))
+            yield* eventually('turn completed', turnsEnded(1))
+            pause.arm()
+            gate.resolve()
+            yield* Effect.promise(() => pause.reached)
+          }),
+        ).pipe(Effect.provideService(Statement.CurrentTransformer, pause.transformer))
+        yield* boot(deliveredRows(1))
+      }),
+    )
+    // 記録していない 2 つ目のファイルだけが、送り直しで重なる。
+    expect(slack.uploads.map((u) => u.name)).toEqual(['a.txt', 'b.txt', 'b.txt'])
+    expect(slack.posts.map((p) => p.text)).toEqual(['2 つ'])
   })
 })

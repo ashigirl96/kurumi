@@ -7,13 +7,26 @@ import {
   type StopOutcome,
   Undeliverable,
 } from '@kurumi/agent-runtime/runtime'
+import { Runtime } from '@kurumi/agent-runtime/runtime'
+import {
+  deliveredRows,
+  disposeSandboxes,
+  eventually,
+  harness,
+  inbound,
+  onSharedDb,
+  pauseStatement,
+  say,
+  turnsEnded,
+} from '@kurumi/agent-runtime/testing/harness'
 import { Effect, Exit, Scope } from 'effect'
+import { Statement } from 'effect/sql'
 
 import { makeSlackChannel } from './channel.ts'
 import { makeSlackDeliver } from './deliver.ts'
 import { makeSlackIndicator } from './indicator.ts'
 import { type SlackLog, connectSocketMode } from './socket-mode.ts'
-import { type FakeSlack, fakeSlack, withLedger } from './testing.ts'
+import { type FakeSlack, afterTurn, fakeSlack, withLedger } from './testing.ts'
 
 const me = 'UME'
 const dm = 'D1'
@@ -29,6 +42,8 @@ type Rig = {
 }
 
 const rigs: Rig[] = []
+afterEach(disposeSandboxes)
+
 const closers: (() => void)[] = []
 afterEach(async () => {
   for (const rig of rigs.splice(0)) await rig.close()
@@ -522,6 +537,7 @@ describe('Socket Mode の受信', () => {
 })
 
 const longBody = Array.from({ length: 400 }, (_, i) => `row ${i}`).join('\n')
+const manyRows = Array.from({ length: 2000 }, (_, i) => `row ${i}`).join('\n')
 
 const post = async (kind: 'final' | 'progress' | 'notice', body: string) => {
   const slack = fakeSlack()
@@ -632,6 +648,43 @@ describe('makeSlackDeliver', () => {
       // 失敗の前に投稿した部分の ts も、送り直しの結果に入る。
       expect(ts).toEqual(slack.posts.map((p) => p.ts))
     }
+  })
+
+  test('Host が 3 つ目の部分を出した後、その記録の前に止まっても、起こし直した後に 1 つ目と 2 つ目の部分は 1 度ずつしか出ない', async () => {
+    const reference = await post('final', manyRows)
+    expect(reference.length).toBeGreaterThan(3)
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const gate = Promise.withResolvers<void>()
+    const h = harness(() => say(manyRows), {
+      deliver: afterTurn(
+        gate,
+        makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase }),
+      ),
+    })
+    let inserts = 0
+    const pause = pauseStatement(
+      (sql) => sql.startsWith('insert into "outbound_posts"') && ++inserts === 3,
+    )
+    await onSharedDb(h, (boot) =>
+      Effect.gen(function* () {
+        yield* boot(
+          Effect.gen(function* () {
+            yield* (yield* Runtime).receive(inbound('やって'))
+            yield* eventually('turn completed', turnsEnded(1))
+            pause.arm()
+            gate.resolve()
+            yield* Effect.promise(() => pause.reached)
+          }),
+        ).pipe(Effect.provideService(Statement.CurrentTransformer, pause.transformer))
+        yield* boot(deliveredRows(1))
+      }),
+    )
+    // 記録していない 3 つ目の部分だけが、送り直しで重なる。
+    expect(slack.posts.map((p) => p.text)).toEqual([
+      ...reference.slice(0, 3).map((p) => p.text),
+      ...reference.slice(2).map((p) => p.text),
+    ])
   })
 
   test('投稿した発言の ts を、分けた部分の順に返す', async () => {

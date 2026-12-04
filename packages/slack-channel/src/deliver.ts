@@ -204,16 +204,8 @@ const postKey = (post: Rewrite) => `${post.room}:${post.posts.join()}`
 
 export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {
   const apiBase = options.apiBase ?? defaultApiBase
-  const uploadedFiles = new Map<number, number>()
-  // 送り直しで続きから出すために、投稿し終えた部分の ts と、書き直し終えた投稿の ts を送信メッセージごとに覚える。
-  const postedParts = new Map<number, string[]>()
+  // 書き直し終えた投稿の ts は、送信メッセージごとにメモリへ覚える。書き直しは何度やっても同じ結果なので、Host が落ちたらやり直す。
   const rewrittenPosts = new Map<number, Set<string>>()
-
-  const forget = (id: number) => {
-    postedParts.delete(id)
-    uploadedFiles.delete(id)
-    rewrittenPosts.delete(id)
-  }
 
   // 消された投稿・bot が外された会話・編集の期限を過ぎた投稿は、送り直しても書き直せないので、この会話の配達を止めないよう諦める。
   const rewriteUnlessGone = (token: string, post: Rewrite) => {
@@ -246,15 +238,14 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
           ),
         { discard: true },
       ),
-    ).pipe(Effect.tap(() => Effect.sync(() => forget(id))))
+    ).pipe(Effect.tap(() => Effect.sync(() => void rewrittenPosts.delete(id))))
   }
 
-  return (message, _progress, record) => {
+  return (message, progress, record) => {
     if (message.kind === 'schedule-refresh') return rewriteAll(message.id, message.rewrites)
     const carrier = carrierOf(message)
     if (message.kind === 'schedule' && carrier.cards.length === 0) return Effect.void
-    const posted = postedParts.get(message.id) ?? []
-    postedParts.set(message.id, posted)
+    const posted = [...progress.posts]
     const parts = partsOf(carrier)
     // 前の試みで出したカードは、その後の変更の書き直しから漏れているので、今のカードで書き直す。
     const lastPostedBefore = carrier.cards.length > 0 && posted.length === parts.length
@@ -299,28 +290,20 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
         Effect.forEach(
           message.attachments,
           (file, index) =>
-            index < (uploadedFiles.get(message.id) ?? 0)
+            index < progress.files
               ? Effect.void
               : Effect.flatMap(options.botToken, (token) =>
                   uploadFile(apiBase, token, message, file),
-                ).pipe(
-                  Effect.andThen(record({ kind: 'file', index })),
-                  Effect.tap(() => Effect.sync(() => uploadedFiles.set(message.id, index + 1))),
-                ),
+                ).pipe(Effect.andThen(record({ kind: 'file', index }))),
           { discard: true },
         ),
       ),
-      Effect.tap(() => Effect.sync(() => forget(message.id))),
       // bot が外された会話や、送る権限の無い app には、直すまで何度送っても届かない。
       Effect.mapError((error) =>
         error instanceof SlackApiError &&
         (error.code === 'not_in_channel' || error.code === 'missing_scope')
           ? new Undeliverable({ reason: error.code })
           : error,
-      ),
-      // 送り直されない送信メッセージの覚えは、Host が動く間たまり続けるので捨てる。
-      Effect.tapError((error) =>
-        error instanceof Undeliverable ? Effect.sync(() => forget(message.id)) : Effect.void,
       ),
     )
   }

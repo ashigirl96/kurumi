@@ -683,3 +683,9 @@ export const withLedger = (deliver: Deliver) => {
   }
   return Object.assign(run, { posted: (id: number) => [...(posted.get(id) ?? [])] })
 }
+
+/** ターンの後始末が DB を待たないよう、`gate` が開くまで配達を始めない配達 */
+export const afterTurn =
+  (gate: PromiseWithResolvers<void>, deliver: Deliver): Deliver =>
+  (message, progress, record) =>
+    Effect.promise(() => gate.promise).pipe(Effect.andThen(deliver(message, progress, record)))
