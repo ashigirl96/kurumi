@@ -22,6 +22,7 @@ import { type Token, callSlack } from '@kurumi/slack-channel/deliver'
 import { Duration, Effect, Layer, type Scope } from 'effect'
 
 import { makeApprovalRules } from './approval-rules.ts'
+import { makeCheckRunner } from './check-runner.ts'
 import { storeLayer } from './connection-store.ts'
 import { pinnedTree } from './connector-store.ts'
 import { dbLayer } from './db.ts'
@@ -229,6 +230,12 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
         scheduleLimits: scheduleLimitsOf(settingsDb),
         sandbox,
         credentialGateway: gateway,
+        runCheck: makeCheckRunner({
+          gateway,
+          connectors,
+          assigned,
+          verifyPin: (ref) => void pinnedTree(home.path, ref),
+        }),
         interact: slackApprovals.interact,
         ...(options.schedule && { schedule: options.schedule }),
         slackApiBase: options.slackApiBase,

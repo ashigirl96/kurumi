@@ -22,6 +22,7 @@ import {
   sessions,
   turns,
   type TurnId,
+  type WakeCheck,
 } from './schema.ts'
 import { visibleTo } from './search.ts'
 import { newSessionRow } from './session-setup.ts'
@@ -193,6 +194,8 @@ export type NewSchedule = {
   readonly registrant: Actor | TurnActor
   /** 利用者以外が登録するときに必要。利用者の登録には掛けない */
   readonly limits?: ScheduleLimits
+  /** 予定の回でエージェントを起こす前に流す確認。省けば確認の無い予定 */
+  readonly check?: WakeCheck
 }
 
 export const registerSchedule = (input: NewSchedule, now: number) =>
@@ -234,6 +237,7 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
             nextAt: new Date(first),
             lateLimitMs: input.lateLimitMs ?? defaultLateLimitMs(input.rule),
             createdAt: new Date(now),
+            check: input.check ?? null,
             preview: shown,
             ...(limits && { expiresAt: new Date(now + limits.days * dayMs) }),
           })
@@ -263,9 +267,17 @@ const enqueueCard = (tx: Transaction, scheduleId: number, sessionId: string, rev
     })
     .onConflictDoNothing()
 
-/** 変更と同じ transaction で呼ぶ。最初の登録メッセージと同じ Session に積むので、書き直しが最初の投稿を追い越さない */
+/** 走っている確認が、止められた・消された・変えられた予定の回を起こさないよう、予定の変更と同じ transaction で呼ぶ。流している確認の終わりは、0 行の更新になって何もしない */
+export const stopChecks = (tx: Transaction, scheduleId: number) =>
+  tx
+    .update(occurrences)
+    .set({ outcome: 'stopped' })
+    .where(and(eq(occurrences.scheduleId, scheduleId), eq(occurrences.outcome, 'checking')))
+
+/** 変更と同じ transaction で呼ぶ。最初の登録メッセージと同じ Session に積むので、書き直しが最初の投稿を追い越さない。予定の変更は走っている確認を止める */
 const rewriteCard = (tx: Transaction, schedule: ScheduleRow) =>
   Effect.gen(function* () {
+    yield* stopChecks(tx, schedule.id)
     const [bumped] = yield* tx
       .update(schedules)
       .set({ revision: sql`${schedules.revision} + 1` })

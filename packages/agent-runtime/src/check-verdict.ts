@@ -32,3 +32,11 @@ export type CheckJob = {
   /** ISO の時刻 */
   readonly input: { readonly now: string; readonly since: string }
 }
+
+/** `check_failure` の列の値。`threw` の message は列に入れない */
+export const failureText = (failure: CheckFailure) =>
+  failure.kind === 'refused'
+    ? `refused:${failure.refusal}`
+    : failure.kind === 'upstream'
+      ? `upstream:${failure.status}`
+      : failure.kind

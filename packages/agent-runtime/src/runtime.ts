@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
 import { holdFirstMention } from './access-requests.ts'
+import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
 import { type Policy } from './gate.ts'
@@ -57,6 +58,7 @@ import {
   type TurnGrant,
   runTurn,
 } from './turn.ts'
+import { finishCheck, recoverChecks, startCheck } from './wake-check.ts'
 
 export { Undeliverable }
 
@@ -134,6 +136,8 @@ export type RuntimeConfig = {
   readonly scheduleLimits?: (agent: string) => Effect.Effect<ScheduleLimits>
   /** 利用者の DM に出していない予定の知らせがあるとき、その Agent で呼ぶ */
   readonly onScheduleNotice?: (agent: string) => Effect.Effect<void>
+  /** 予定の回でエージェントを起こす前の確認（Wake Check）を流す。無ければ確認は sandbox-failed で終わる。返す値は失敗しない。落ちた Promise は sandbox-failed にする */
+  readonly runCheck?: (job: CheckJob) => Promise<CheckVerdict>
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
@@ -151,6 +155,9 @@ const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
 const defaultOccurrenceSlots = 2
+/** 確認ごとにメモリを持つコンテナを起こすので、同時に流す数は決めて持つ。予定の回の枠（ターンの枠）は使わない */
+const checkSlots = 2
+const unrunCheck: CheckVerdict = { kind: 'failed', failure: { kind: 'sandbox-failed' } }
 
 export const defaultTurnSlots = 3
 
@@ -582,10 +589,50 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.provideService(AgentRuntimeDb, db),
     )
     const scheduleNow = turnDeps.scheduleNow
+    // 確認は外への要求を待つので、見回りは待たずに別の fiber に流す。待つ確認は枠で数える
+    const checkSlot = yield* Semaphore.make(checkSlots)
+    const runOneCheck = (occurrenceId: number) =>
+      Effect.gen(function* () {
+        const job = yield* startCheck(occurrenceId, scheduleNow())
+        if (!job) return
+        const verdict = yield* Effect.tryPromise(
+          async () => config.runCheck?.(job) ?? unrunCheck,
+        ).pipe(
+          Effect.catch((error) =>
+            Effect.logError(`wake check of occurrence ${occurrenceId} threw`, error).pipe(
+              Effect.as(unrunCheck),
+            ),
+          ),
+        )
+        const done = yield* finishCheck(occurrenceId, verdict, scheduleNow())
+        if (done?.target) yield* kick(done.target)
+        if (done?.outbound) yield* outbox.notify
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError(`wake check of occurrence ${occurrenceId} failed`, cause),
+        ),
+        Effect.provideService(AgentRuntimeDb, db),
+      )
+    const queueChecks = (occurrenceIds: readonly number[]) =>
+      Effect.forEach(
+        occurrenceIds,
+        (id) => checkSlot.withPermits(1)(runOneCheck(id)).pipe(Effect.forkIn(scope)),
+        { discard: true },
+      )
+    // 前の Host が残した確認は、始めていたものを失敗にし、始めていないものを流す。最初の見回りより前に済ませる。
+    const recoverWakeChecks = Effect.gen(function* () {
+      const recovered = yield* recoverChecks(scheduleNow())
+      if (recovered.outbound) yield* outbox.notify
+      yield* queueChecks(recovered.queued)
+    }).pipe(
+      Effect.catchCause((cause) => Effect.logError('wake check recovery failed', cause)),
+      Effect.provideService(AgentRuntimeDb, db),
+    )
     const checkSchedules = Effect.gen(function* () {
       const swept = yield* sweepSchedules(scheduleNow())
       for (const target of swept.targets) yield* kick(target)
       for (const agent of swept.noticeAgents) yield* turnDeps.scheduleNotice(agent)
+      yield* queueChecks(swept.checks)
       // 見回りの commit の後で落ちた分と、予定の回の枠を待っていた分を拾う。
       yield* kickUnassigned
     }).pipe(
@@ -626,6 +673,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.forever,
       Effect.forkIn(scope),
     )
+    yield* recoverWakeChecks
     yield* checkSchedules
     yield* Effect.suspend(() =>
       Effect.sleep(config.schedule?.interval ?? 60_000 - (scheduleNow() % 60_000)),
