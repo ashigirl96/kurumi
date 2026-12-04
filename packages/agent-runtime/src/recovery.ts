@@ -1,5 +1,6 @@
 import { Effect } from 'effect'
 
+import { type DraftPad, removeDraft } from './draft.ts'
 import { type WorkingIndicator, clearIndicator } from './indicator.ts'
 import type { Sandbox } from './sandbox.ts'
 import {
@@ -15,6 +16,7 @@ export const recover = <E, R>(
   /** 落ちた整理のターンの、捨てるはずだった Session の置き場所を消す */
   discardMaintenanceSession: (sessionId: string) => Effect.Effect<void, E, R>,
   indicators: Readonly<Record<string, WorkingIndicator>> = {},
+  drafts: Readonly<Record<string, DraftPad>> = {},
 ) =>
   Effect.gen(function* () {
     yield* sandbox.sweep.pipe(
@@ -22,6 +24,7 @@ export const recover = <E, R>(
     )
     for (const turn of yield* listUnfinishedTurns) {
       if (turn.indicator) yield* clearIndicator(indicators, turn.indicator)
+      if (turn.draft) yield* removeDraft(drafts, turn.draft.target, turn.draft.id)
       yield* closeTurnAs(
         {
           turnId: turn.id,

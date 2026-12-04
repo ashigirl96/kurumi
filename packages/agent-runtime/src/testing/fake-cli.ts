@@ -34,6 +34,15 @@ export const Step = z.discriminatedUnion('kind', [
     body: z.string().optional(),
     say: z.boolean().default(false),
   }),
+  // 1 つのメッセージの部分メッセージ（stream_event）。assistant のメッセージは、続く `say` や `tool` が出す
+  z.object({
+    kind: z.literal('stream'),
+    chunks: z.array(z.string()).default([]),
+    /** 文の断片ごとに待つ時間 */
+    pauseMs: z.number().default(0),
+    /** 文の後にツールの使用のブロックが始まる */
+    toolUse: z.boolean().default(false),
+  }),
   z.object({ kind: z.literal('hang') }),
   z.object({ kind: z.literal('cancelQueued') }),
   z.object({ kind: z.literal('fold') }),
@@ -200,6 +209,24 @@ const assistant = (content: unknown[]) => {
   })
 }
 
+const streamEvent = (event: Record<string, unknown>) =>
+  out({ type: 'stream_event', event, parent_tool_use_id: null, ...stamp() })
+
+const streamStep = async (step: Extract<z.output<typeof Step>, { kind: 'stream' }>) => {
+  streamEvent({ type: 'message_start', message: { role: 'assistant', content: [] } })
+  streamEvent({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+  for (const text of step.chunks) {
+    streamEvent({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })
+    if (step.pauseMs > 0) await sleep(step.pauseMs)
+  }
+  if (step.toolUse)
+    streamEvent({
+      type: 'content_block_start',
+      index: 1,
+      content_block: { type: 'tool_use', id: 'toolu_stream', name: 'Bash', input: {} },
+    })
+}
+
 const toolResult = (
   toolUseId: string,
   content: unknown,
@@ -359,6 +386,8 @@ const runSteps = async (steps: z.output<typeof Step>[], signal: AbortSignal) => 
     if (step.kind === 'say') {
       lastText = step.text
       assistant([{ type: 'text', text: step.text }])
+    } else if (step.kind === 'stream') {
+      await streamStep(step)
     } else if (step.kind === 'tool') {
       numTurns++
       await runTool(step, signal)

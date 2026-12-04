@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm'
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
+import { type DraftPad, makeDraft, noDraft } from './draft.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
@@ -51,6 +52,7 @@ import {
   markTurnExecuting,
   optionalThreadRoot,
   setClaudeSessionId,
+  setTurnDraft,
   type HistoryEntry,
   type PreviousInterruption,
   transitionTurn,
@@ -95,6 +97,9 @@ export type TurnDeps = {
   readonly policy: Policy
   readonly indicators: Readonly<Record<string, WorkingIndicator>>
   readonly indicatorRefreshInterval: Duration.Input
+  readonly drafts: Readonly<Record<string, DraftPad>>
+  readonly draftDelay: Duration.Input
+  readonly draftInterval: Duration.Input
 }
 
 export type TurnControl = {
@@ -197,6 +202,22 @@ const SdkOutput = z.union([
     uuid: z.string(),
     parent_tool_use_id: z.null().optional(),
   }),
+  // 部分メッセージは使う欄だけを検査し、ほかの種類の事象は検査に通らず捨てる。サブエージェントの事象も通らない。
+  z.object({
+    type: z.literal('stream_event'),
+    parent_tool_use_id: z.null(),
+    event: z.union([
+      z.object({ type: z.literal('message_start') }),
+      z.object({
+        type: z.literal('content_block_start'),
+        content_block: z.object({ type: z.string() }),
+      }),
+      z.object({
+        type: z.literal('content_block_delta'),
+        delta: z.object({ type: z.literal('text_delta'), text: z.string() }),
+      }),
+    ]),
+  }),
   z.object({
     type: z.literal('result'),
     is_error: z.boolean(),
@@ -252,6 +273,9 @@ const interruptAndCancelQueued = (q: CancelQueuedInterrupt) =>
     Effect.timeout('5 seconds'),
     Effect.ignore,
   )
+
+// これ以外の種類のブロックは、ツールの使用。その前の文は前置きだったので、Draft Reply から消す。
+const textBlocks: ReadonlySet<string> = new Set(['text', 'thinking', 'redacted_thinking'])
 
 const rebuiltNotice =
   '会話の記録を読めなかったため、これまでの発言から文脈を組み直して答えます（細かいことを覚えていないかもしれません）。'
@@ -681,6 +705,7 @@ const executeTurn = (
     const { previous, resume, history, inherited, rootEntry, handoff } = prepared
 
     const progress = yield* Ref.make(initialProgress)
+    const db = yield* AgentRuntimeDb
     const run = Effect.runPromiseWith(yield* Effect.context<AgentRuntimeDb>())
     const turnOver = yield* Deferred.make<void>()
     const gateClosed = yield* Deferred.make<TurnEnd>()
@@ -793,6 +818,21 @@ const executeTurn = (
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision } }
     }
 
+    const draftPad = silent ? undefined : deps.drafts[session.conversation.channel]
+    const draft = draftPad
+      ? yield* makeDraft(
+          draftPad,
+          {
+            channel: session.conversation.channel,
+            agent: session.conversation.agent,
+            room: session.conversation.room,
+            threadRoot: optionalThreadRoot(session.conversation.threadRoot),
+          },
+          (id) => setTurnDraft(turnId, id).pipe(Effect.provideService(AgentRuntimeDb, db)),
+          { delay: deps.draftDelay, interval: deps.draftInterval },
+        )
+      : noDraft
+
     let executing = false
     const handle = (
       output: unknown,
@@ -810,6 +850,15 @@ const executeTurn = (
             yield* setClaudeSessionId(session.id, m.session_id)
           return undefined
         }
+        if (m.type === 'stream_event') {
+          const e = m.event
+          // 見送った後の文は理由の説明なので、出さない。
+          if (e.type === 'message_start') yield* draft.reset
+          else if (e.type === 'content_block_start')
+            yield* textBlocks.has(e.content_block.type) ? Effect.void : draft.retract
+          else if (readAtSkip === null) yield* draft.append(e.delta.text)
+          return undefined
+        }
         const event: TurnEvent =
           m.type === 'assistant'
             ? { type: 'assistant', uuid: m.uuid }
@@ -820,6 +869,7 @@ const executeTurn = (
         if (m.type === 'result') {
           // CLI はモデルの呼び出しを自分で再試行し終えてから is_error を返すので、Kurumi は再試行しない。
           if (m.is_error) {
+            yield* draft.retract
             yield* Ref.update(progress, (p) => ({ ...p, phase: 'closing' as const }))
             // 照合の後に会話記録が消えると、CLI は resume 先が無いとこの文で知らせる。
             return m.errors?.some((e) => e.startsWith('No conversation found'))
@@ -831,19 +881,27 @@ const executeTurn = (
           const consumed = m.user_message_uuids
           // 見送った後のモデルはほぼ必ず理由の文を書くので、見送ったやり取りの最後の文は送らない。
           // ただし見送りを決めた後に割り込んだ受信が入っていたら、その答えの文でもあるので送る。
-          if (read !== null && consumed?.every((uuid) => read.has(uuid)))
+          if (read !== null && consumed?.every((uuid) => read.has(uuid))) {
             consumed.forEach((uuid) => skippedCommands.add(uuid))
+            yield* draft.retract
+          }
           // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
           else if (!silent && m.result !== undefined && m.result !== '') {
+            const draftMessageId = yield* draft.take
             yield* insertOutbound({
               sessionId: session.id,
               turnId,
               kind: 'final',
               body: m.result,
               idempotencyKey: `final:${turnId}:${next.cliTurns}`,
-            })
+              draftMessageId: draftMessageId ?? null,
+            }).pipe(
+              Effect.onError(() =>
+                draftMessageId === undefined ? Effect.void : draft.discard(draftMessageId),
+              ),
+            )
             yield* deps.notifyOutbound
-          }
+          } else yield* draft.retract
         }
         if (next.phase === 'closing') {
           yield* transitionTurn(turnId, 'running', 'closing')
@@ -894,6 +952,8 @@ const executeTurn = (
                     { hooks: [preToolUse], timeout: toolHookTimeoutSeconds, onFailure: 'block' },
                   ],
                 },
+                // 整理のターンは何も出さないので、部分メッセージも要らない。
+                includePartialMessages: !silent,
                 ...(silent ? { tools: memoryTools } : {}),
                 mcpServers: silent
                   ? {}
@@ -958,6 +1018,8 @@ const executeTurn = (
       }),
     )
 
+    // ターンを閉じる知らせより先に、書きかけを消す。
+    yield* draft.retract
     const final = yield* Ref.get(progress)
     const { lastAssistantUuid, pushed } = final
     const readCommands = readByModel(promptUuid, final)

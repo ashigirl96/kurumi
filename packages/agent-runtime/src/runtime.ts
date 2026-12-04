@@ -5,6 +5,7 @@ import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'e
 import { holdFirstMention } from './access-requests.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
+import type { DraftPad } from './draft.ts'
 import { type Policy } from './gate.ts'
 import {
   type IndicatorStop,
@@ -64,6 +65,7 @@ export type {
   AgentConfig,
   CredentialGatewayPort,
   Deliver,
+  DraftPad,
   IndicatorStop,
   StopOutcome,
   WorkingIndicator,
@@ -137,6 +139,12 @@ export type RuntimeConfig = {
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
+  /** チャンネルごとの、書きかけの返事（Draft Reply）を出す手段。無いチャンネルでは出さない */
+  readonly drafts?: Readonly<Record<string, DraftPad>>
+  /** 文が現れてから Draft Reply を出すまでの時間。既定は 1 秒 */
+  readonly draftDelay?: Duration.Input
+  /** Draft Reply の書き換えの最短の間隔。既定は 1.5 秒（Slack の `chat.update` は 1 分に約 50 回まで） */
+  readonly draftInterval?: Duration.Input
 }
 
 export type RuntimeApi = {
@@ -149,6 +157,8 @@ const requestCheckInterval = '1 second'
 const defaultTurnTimeout: Duration.Input = '30 minutes'
 const defaultMaintenanceInterval: Duration.Input = '1 minute'
 const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
+const defaultDraftDelay: Duration.Input = '1 second'
+const defaultDraftInterval: Duration.Input = '1500 millis'
 const maintenanceSlotPoll = '50 millis'
 const defaultOccurrenceSlots = 2
 
@@ -271,6 +281,9 @@ const makeRuntime = (config: RuntimeConfig) =>
       policy: config.policy ?? (() => 'allow' as const),
       indicators: config.indicators ?? {},
       indicatorRefreshInterval: config.indicatorRefreshInterval ?? defaultIndicatorRefreshInterval,
+      drafts: config.drafts ?? {},
+      draftDelay: config.draftDelay ?? defaultDraftDelay,
+      draftInterval: config.draftInterval ?? defaultDraftInterval,
     }
 
     // 利用許可は親の会話に持つので、実行中のターンは、親の会話の id（スレッドなら親の id）も持つ。
@@ -610,6 +623,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       config.sandbox,
       maintenance.discardSession,
       config.indicators,
+      config.drafts,
     ).pipe(Effect.provideService(AgentRuntimeDb, db), Effect.orDie)
     yield* outbox.run.pipe(Effect.provideService(AgentRuntimeDb, db), Effect.forkIn(scope))
     yield* checkAccess.pipe(
