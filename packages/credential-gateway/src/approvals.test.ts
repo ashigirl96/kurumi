@@ -237,6 +237,16 @@ describe('approval request', () => {
     expect(upstream.requests).toHaveLength(0)
   })
 
+  test('a Turn that cannot ask does not point to kurumi rule add, on any route; one that can keeps it', async () => {
+    const messageOf = (o: Outcome) => (o.kind === 'refused' ? o.refusal.message : '')
+    for (const route of ['connector', 'cli'] as const)
+      expect(messageOf(await h.run({ turn: turn({ interactive: false }), route }))).not.toContain(
+        'kurumi rule add',
+      )
+    h.failShow.value = true
+    expect(messageOf(await h.run())).toContain('kurumi rule add')
+  })
+
   test('a Turn without a conversation still sends what an allow decision permits', async () => {
     h.ports.state.assignments[0] = { agent: 'a', connectionId: 'c1', defaultDecision: 'allow' }
     expect((await h.run({ turn: turn({ interactive: false }) })).kind).toBe('sent')
