@@ -4,6 +4,8 @@
   "type": "module",
   "exports": {
     "./schema": "./src/schema.ts",
+    "./schedule-rule": "./src/schedule-rule.ts",
+    "./schedule-store": "./src/schedule-store.ts",
     "./store": "./src/store.ts",
     "./access-requests": "./src/access-requests.ts",
     "./turn-origin": "./src/turn-origin.ts",
@@ -33,6 +35,7 @@
     "@anthropic-ai/claude-agent-sdk": "catalog:",
     "@effect/sql-sqlite-bun": "catalog:",
     "@kurumi/connections": "workspace:*",
+    "croner": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "zod": "catalog:"
