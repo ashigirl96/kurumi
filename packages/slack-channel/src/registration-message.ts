@@ -1,4 +1,4 @@
-import type { ScheduleCard } from '@kurumi/agent-runtime/runtime'
+import type { RegistrationMessage } from '@kurumi/agent-runtime/runtime'
 
 import { plain } from './format.ts'
 
@@ -27,7 +27,7 @@ const deliveryText = {
 } as const
 
 /** 依頼の文は誰かが書いた値なので、書式と参照が働かない plain_text で出す */
-export const scheduleBlocks = (card: ScheduleCard) => {
+export const registrationBlocks = (card: RegistrationMessage) => {
   const button = card.delivery === 'here' ? 'new-post' : 'here'
   return [
     {
@@ -70,4 +70,5 @@ export const scheduleBlocks = (card: ScheduleCard) => {
   ]
 }
 
-export const scheduleText = (card: ScheduleCard) => `予定を登録しました: ${shortened(card.request)}`
+export const registrationText = (card: RegistrationMessage) =>
+  `予定を登録しました: ${shortened(card.request)}`

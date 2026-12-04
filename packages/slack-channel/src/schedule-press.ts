@@ -2,7 +2,7 @@ import { Effect } from 'effect'
 
 import type { Interaction } from './approval.ts'
 import { type Token, callSlack, defaultApiBase } from './deliver.ts'
-import { scheduleActions } from './schedule-card.ts'
+import { scheduleActions } from './registration-message.ts'
 
 type Delivery = 'here' | 'new-post'
 

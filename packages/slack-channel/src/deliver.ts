@@ -3,7 +3,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { renderOutbound } from './format.ts'
-import { scheduleBlocks, scheduleText } from './schedule-card.ts'
+import { registrationBlocks, registrationText } from './registration-message.ts'
 
 export const slackChannelName = 'slack'
 export const defaultApiBase = 'https://slack.com/api'
@@ -107,8 +107,8 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
   return (message) => {
     const card = message.schedule
     if (card !== undefined) {
-      const text = scheduleText(card)
-      const blocks = scheduleBlocks(card)
+      const text = registrationText(card)
+      const blocks = registrationBlocks(card)
       return Effect.flatMap(options.botToken, (token) =>
         card.updateTs === undefined
           ? callSlack(options.apiBase ?? defaultApiBase, 'chat.postMessage', token, {

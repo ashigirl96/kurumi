@@ -29,7 +29,7 @@ import {
   slackChannelName,
 } from '@kurumi/slack-channel/deliver'
 import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
-import { scheduleActions } from '@kurumi/slack-channel/schedule-card'
+import { scheduleActions } from '@kurumi/slack-channel/registration-message'
 import { makeSlackScheduleNotices, stopAction } from '@kurumi/slack-channel/schedule-notice'
 import { makeSlackSchedulePress } from '@kurumi/slack-channel/schedule-press'
 import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'

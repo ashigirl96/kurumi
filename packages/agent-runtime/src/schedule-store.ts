@@ -34,7 +34,7 @@ import {
 } from './store.ts'
 
 /** 登録メッセージの中身は、送るときの DB の状態から作る */
-export type ScheduleCard = {
+export type RegistrationMessage = {
   readonly scheduleId: number
   readonly request: string
   readonly rule: string
@@ -555,7 +555,7 @@ export const scheduleCardOf = (outboundId: number, scheduleId: number) =>
       switchable: !isThreadsMainStream(destination),
       state: schedule.state,
       updateTs: first?.ts,
-    } satisfies ScheduleCard
+    } satisfies RegistrationMessage
   })
 
 /** 利用者はターンの会話から見える動いている予定を全部、それ以外の人は自分が登録した分だけ見える */

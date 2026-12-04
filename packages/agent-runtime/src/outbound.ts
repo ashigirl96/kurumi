@@ -1,6 +1,6 @@
 import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'effect'
 
-import { type ScheduleCard, scheduleCardOf } from './schedule-store.ts'
+import { type RegistrationMessage, scheduleCardOf } from './schedule-store.ts'
 import { continueOccurrence } from './schedule-sweep.ts'
 import type { ConversationId, TurnId } from './schema.ts'
 import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
@@ -16,7 +16,7 @@ export type OutboundToDeliver = {
   readonly turnId: TurnId | null
   readonly kind: 'final' | 'progress' | 'notice' | 'schedule'
   readonly body: string
-  readonly schedule?: ScheduleCard
+  readonly schedule?: RegistrationMessage
 }
 
 /** 送り直しても届かないので、行を failed で終えて送り直さない */

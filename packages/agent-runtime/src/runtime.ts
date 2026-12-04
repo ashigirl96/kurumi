@@ -18,7 +18,7 @@ import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from 
 import { moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import type { ScheduleCard, ScheduleLimits } from './schedule-store.ts'
+import type { RegistrationMessage, ScheduleLimits } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
@@ -68,7 +68,7 @@ export type {
   StopOutcome,
   WorkingIndicator,
   OutboundToDeliver,
-  ScheduleCard,
+  RegistrationMessage,
   TurnGrant,
 }
 
