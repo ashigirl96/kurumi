@@ -1,4 +1,5 @@
 import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/claude-agent-sdk'
+import { eq } from 'drizzle-orm'
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
@@ -14,16 +15,19 @@ import {
   containerActionsPluginDir,
   containerMemoryPluginDir,
 } from './sandbox.ts'
+import { formatInZone, zoneOf } from './schedule-rule.ts'
 import {
   type ConversationId,
   type InboundMessageId,
   type TurnId,
+  occurrences,
+  schedules,
   unfinishedTurnStates,
 } from './schema.ts'
 import { kurumiServer } from './send-tool.ts'
 import {
   type Access,
-  type AgentRuntimeDb,
+  AgentRuntimeDb,
   type ConversationRow,
   type DbError,
   type InboundRow,
@@ -296,6 +300,7 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
 const promptOf = (conversation: ConversationRow, row: InboundRow) =>
   Effect.gen(function* () {
     const { humans, access } = yield* conversationFacts(conversation)
+    const occurrence = row.occurrenceId === null ? undefined : yield* occurrenceOf(row.occurrenceId)
     return JSON.stringify({
       self: { name: conversation.agent },
       conversation: {
@@ -312,8 +317,25 @@ const promptOf = (conversation: ConversationRow, row: InboundRow) =>
       },
       mentioned: row.mentioned,
       humans,
+      ...(occurrence && {
+        occurrence: {
+          scheduledAt: occurrence.scheduledAt,
+          registrant: { name: row.senderName, id: row.sender, isUser: row.fromUser },
+        },
+      }),
       text: row.body,
     })
+  })
+
+const occurrenceOf = (id: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [row] = yield* db
+      .select({ scheduledAt: occurrences.scheduledAt, rule: schedules.rule })
+      .from(occurrences)
+      .innerJoin(schedules, eq(schedules.id, occurrences.scheduleId))
+      .where(eq(occurrences.id, id))
+    return row && { scheduledAt: formatInZone(row.scheduledAt.getTime(), zoneOf(row.rule)) }
   })
 
 export const closeTurnAs = (
@@ -531,6 +553,7 @@ const prepare = (
   session: SessionRow,
   turnId: TurnId,
   token: string,
+  interactive: boolean,
   silent: boolean,
 ): Effect.Effect<Prepared, DbError, AgentRuntimeDb> =>
   Effect.gen(function* () {
@@ -593,7 +616,7 @@ const prepare = (
       conversationId: session.conversationId,
       sessionId: session.id,
       turnId,
-      interactive: !silent,
+      interactive,
     })
     return { _tag: 'Ready', previous, resume, history, inherited, rootEntry, handoff }
   })
@@ -608,6 +631,8 @@ const executeTurn = (
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
   Effect.gen(function* () {
     const silent = consolidation !== undefined
+    // 予定の回のターンは、承認を尋ねず、途中の受信を押し込まない。ターンの始めに 1 度だけ決める。
+    const occurrence = inbound.find((row) => row.occurrenceId !== null)
     const promptUuid = crypto.randomUUID()
     yield* transitionTurn(turnId, 'queued', 'running', { promptUuid })
     yield* Effect.sleep(deps.turnTimeout).pipe(
@@ -629,7 +654,14 @@ const executeTurn = (
     )
     yield* Effect.addFinalizer(() => revokeOnce)
     const prepared = yield* Effect.raceFirst(
-      prepare(deps, session, turnId, sandboxTurn.token, silent),
+      prepare(
+        deps,
+        session,
+        turnId,
+        sandboxTurn.token,
+        !silent && occurrence === undefined,
+        silent,
+      ),
       Deferred.await(control.stop).pipe(
         Effect.map((reason): Prepared => ({ _tag: 'Interrupted', reason })),
       ),
@@ -683,7 +715,7 @@ const executeTurn = (
       )
 
     // 分岐は、このターンが正常に終わるときにだけ、ターンを閉じる書き込みの中で起こる。
-    const branchRoot = inbound.find((row) => row.wakes && row.fromUser)
+    const branchRoot = inbound.find((row) => row.wakes && row.fromUser && row.occurrenceId === null)
     let branchHandoff: string | undefined
     const markBranch = (requested: string) => {
       if (session.conversation.parentId !== null)
@@ -698,46 +730,49 @@ const executeTurn = (
     // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。立てた時点でモデルが読んだ入力を持つ。
     let readAtSkip: ReadonlySet<string> | null = null
     const skippedCommands = new Set<string>()
-    control.accept = (row) =>
-      Effect.gen(function* () {
-        if (yield* Deferred.isDone(control.stop)) return false
-        // 残しただけの発言も、押し込む受信と同じ束で渡す。
-        const kept = yield* listKeptInboundBefore(session.conversationId, row.id)
-        const bundle = [...kept, row]
-        // 受け入れた印を立てた後で失敗すると、ターンが閉じなくなるので、先に作る。
-        const pushedPrompts = yield* Effect.forEach(bundle, (r) =>
-          promptOf(session.conversation, r),
-        )
-        const uuid = crypto.randomUUID()
-        const taken = yield* Ref.modify(progress, (p) =>
-          p.phase === 'running'
-            ? ([true, advance(p, { type: 'accepted', uuid })] as const)
-            : ([false, p] as const),
-        )
-        if (!taken) return false
-        const withdraw = closeWithoutOutput({ type: 'withdrawn', uuid })
-        const assigned = yield* assignInboundToRunningTurn(
-          row.id,
-          kept.map((r) => r.id),
-          turnId,
-        ).pipe(Effect.onError(() => Effect.ignore(withdraw)))
-        if (!assigned.includes(row.id)) {
-          yield* withdraw
-          return false
-        }
-        inboundOfPush.set(uuid, assigned)
-        input.push({
-          type: 'user',
-          message: {
-            role: 'user',
-            content: pushedPrompts.filter((_, i) => assigned.includes(bundle[i]!.id)).join('\n\n'),
-          },
-          parent_tool_use_id: null,
-          uuid,
-          priority: 'next',
+    if (occurrence === undefined)
+      control.accept = (row) =>
+        Effect.gen(function* () {
+          if (yield* Deferred.isDone(control.stop)) return false
+          // 残しただけの発言も、押し込む受信と同じ束で渡す。
+          const kept = yield* listKeptInboundBefore(session.conversationId, row.id)
+          const bundle = [...kept, row]
+          // 受け入れた印を立てた後で失敗すると、ターンが閉じなくなるので、先に作る。
+          const pushedPrompts = yield* Effect.forEach(bundle, (r) =>
+            promptOf(session.conversation, r),
+          )
+          const uuid = crypto.randomUUID()
+          const taken = yield* Ref.modify(progress, (p) =>
+            p.phase === 'running'
+              ? ([true, advance(p, { type: 'accepted', uuid })] as const)
+              : ([false, p] as const),
+          )
+          if (!taken) return false
+          const withdraw = closeWithoutOutput({ type: 'withdrawn', uuid })
+          const assigned = yield* assignInboundToRunningTurn(
+            row.id,
+            kept.map((r) => r.id),
+            turnId,
+          ).pipe(Effect.onError(() => Effect.ignore(withdraw)))
+          if (!assigned.includes(row.id)) {
+            yield* withdraw
+            return false
+          }
+          inboundOfPush.set(uuid, assigned)
+          input.push({
+            type: 'user',
+            message: {
+              role: 'user',
+              content: pushedPrompts
+                .filter((_, i) => assigned.includes(bundle[i]!.id))
+                .join('\n\n'),
+            },
+            parent_tool_use_id: null,
+            uuid,
+            priority: 'next',
+          })
+          return true
         })
-        return true
-      })
 
     const gate = makeGate(deps, {
       turnId,

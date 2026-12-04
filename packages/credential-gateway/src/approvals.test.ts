@@ -237,6 +237,12 @@ describe('approval request', () => {
     expect(upstream.requests).toHaveLength(0)
   })
 
+  test('a Turn without a conversation still sends what an allow decision permits', async () => {
+    h.ports.state.assignments[0] = { agent: 'a', connectionId: 'c1', defaultDecision: 'allow' }
+    expect((await h.run({ turn: turn({ interactive: false }) })).kind).toBe('sent')
+    expect(h.shown).toEqual([])
+  })
+
   test('tells the caller when the display is out', async () => {
     let told = 0
     const fiber = h.fork({ waiting: Effect.sync(() => void (told += 1)) })

@@ -16,6 +16,7 @@ import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from 
 import { moveConversationDirs } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
+import { sweepSchedules } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
 import {
@@ -42,6 +43,7 @@ import {
   isAllowed,
   listAccess,
   listSessionsAwaitingHandoff,
+  listSessionsWithUnassignedInbound,
   listUnassignedInbound,
   storeInbound,
 } from './store.ts'
@@ -100,6 +102,12 @@ type ConversationKind = (typeof conversationKinds)[number]
 /** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'access-requested'
 
+/** 予定の見回りの時計。無ければ、毎分の頭まで眠る */
+export type ScheduleConfig = {
+  readonly now?: () => number
+  readonly interval?: Duration.Input
+}
+
 export type RuntimeConfig = {
   readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
@@ -115,6 +123,7 @@ export type RuntimeConfig = {
   /** 管理の CLI が DB に書いた要求と利用許可を読み直す間隔。既定は 1 秒 */
   readonly requestInterval?: Duration.Input
   readonly maintenance?: MaintenanceConfig
+  readonly schedule?: ScheduleConfig
   readonly indicators?: Readonly<Record<string, WorkingIndicator>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
@@ -317,8 +326,14 @@ const makeRuntime = (config: RuntimeConfig) =>
                   return
                 }
                 if ((yield* getSession(session.id))?.status !== 'active') return
+                // 見回りは Session の行だけを作るので、置き場所はここで作る。
+                yield* makeSessionDirs(agent, session)
                 yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl)
                 for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
+                // 復旧は会話ごとに 1 回しか起こさないので、ターンの間に残った起こす行はここで読み直す。ロックと枠を返してから選び直すため、kick に回す。
+                const after = (yield* findParent(session.conversation))?.access ?? undefined
+                if ((yield* listUnassignedInbound(session.conversationId, after)).length > 0)
+                  yield* kick(session)
                 // CLI が会話を見つけられなかったターンは何も実行しておらず、受信は戻されている。次のターンは必ず組み直すので、1 回で終わる。
                 if ((yield* findLastTurnEnd(session.id)) === 'resume_unreadable') yield* startTurn
               },
@@ -517,6 +532,15 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.catchCause((cause) => Effect.logError('maintenance sweep failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),
     )
+    const scheduleNow = config.schedule?.now ?? Date.now
+    const checkSchedules = Effect.gen(function* () {
+      for (const target of yield* sweepSchedules(scheduleNow())) yield* kick(target)
+      // 見回りの commit の後で落ちた分も、ここで拾う。
+      for (const target of yield* listSessionsWithUnassignedInbound) yield* kick(target)
+    }).pipe(
+      Effect.catchCause((cause) => Effect.logError('schedule sweep failed', cause)),
+      Effect.provideService(AgentRuntimeDb, db),
+    )
     const checkAccess = enforceAccess.pipe(
       Effect.catchCause((cause) => Effect.logError('access check failed', cause)),
       Effect.provideService(AgentRuntimeDb, db),
@@ -549,6 +573,10 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.forever,
       Effect.forkIn(scope),
     )
+    yield* checkSchedules
+    yield* Effect.suspend(() =>
+      Effect.sleep(config.schedule?.interval ?? 60_000 - (scheduleNow() % 60_000)),
+    ).pipe(Effect.andThen(checkSchedules), Effect.forever, Effect.forkIn(scope))
     for (const session of wakeSessions) yield* kick(session)
 
     return { receive, stopFromIndicator } satisfies RuntimeApi

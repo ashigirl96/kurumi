@@ -91,6 +91,12 @@ describe('Working Indicator の付け先', () => {
     expect(indicatorAnchorOf({ threadRoot: '' }, [])).toBeUndefined()
     expect(indicatorAnchorOf({ threadRoot: '1.0' }, [])).toBeUndefined()
   })
+
+  test('予定の回は、本流には付ける発言が無いので付けず、スレッドでは根に付ける', () => {
+    const occurrence = { platformMessageId: 'occurrence:1', wakes: true, occurrenceId: 1 }
+    expect(indicatorAnchorOf({ threadRoot: '' }, [occurrence])).toBeUndefined()
+    expect(indicatorAnchorOf({ threadRoot: '1.0' }, [occurrence])).toBe('1.0')
+  })
 })
 
 describe('ターンの間の Working Indicator', () => {

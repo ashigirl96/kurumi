@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import {
   type AnySQLiteColumn,
   check,
+  index,
   integer,
   sqliteTable,
   text,
@@ -9,6 +10,8 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core'
 import { Brand } from 'effect'
+
+import type { Rule } from './schedule-rule.ts'
 
 export type TurnId = number & Brand.Brand<'TurnId'>
 export const TurnId = Brand.nominal<TurnId>()
@@ -28,6 +31,10 @@ export const turnStates = [
 export const inboundOutcomes = ['answered', 'skipped', 'interrupted', 'failed'] as const
 export const outboundKinds = ['final', 'progress', 'notice'] as const
 export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as const
+export const scheduleDeliveries = ['here', 'new-post'] as const
+export const scheduleStates = ['active', 'paused', 'ended'] as const
+export const scheduleEndReasons = ['done', 'removed', 'expired'] as const
+export const occurrenceOutcomes = ['woke', 'late', 'overlap', 'access', 'expired'] as const
 export const sessionStatuses = ['active', 'ended'] as const
 /** 親の会話の `access` 列が null なら未許可 */
 export const accessLevels = ['user', 'everyone'] as const
@@ -147,10 +154,65 @@ export const inboundMessages = sqliteTable(
       .references(() => turns.id),
     answeredAt: timestamp('answered_at'),
     outcome: text({ enum: inboundOutcomes }),
+    // 予定の回が起こした行だけに入る。null は生の受信。
+    occurrenceId: integer('occurrence_id').references((): AnySQLiteColumn => occurrences.id),
   },
   (t) => [
     unique().on(t.conversationId, t.platformMessageId),
+    uniqueIndex('inbound_messages_occurrence').on(t.occurrenceId),
     oneOf('inbound_messages_outcome_check', t.outcome, inboundOutcomes),
+  ],
+)
+
+export const schedules = sqliteTable(
+  'schedules',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    agent: text().notNull(),
+    // 届け先。Session の id は Reset で古くなるので持たない。
+    conversationId: integer('conversation_id')
+      .$type<ConversationId>()
+      .notNull()
+      .references(() => conversations.id),
+    // 道具で登録した会話。CLI で登録したときは null。
+    registeredIn: integer('registered_in')
+      .$type<ConversationId>()
+      .references(() => conversations.id),
+    delivery: text({ enum: scheduleDeliveries }).notNull().default('here'),
+    request: text().notNull(),
+    rule: text({ mode: 'json' }).$type<Rule>().notNull(),
+    registrant: text().notNull(),
+    registrantName: text('registrant_name'),
+    registrantIsUser: integer('registrant_is_user', { mode: 'boolean' }).notNull(),
+    state: text({ enum: scheduleStates }).notNull().default('active'),
+    endReason: text('end_reason', { enum: scheduleEndReasons }),
+    nextAt: timestamp('next_at'),
+    lateLimitMs: integer('late_limit_ms').notNull(),
+    createdAt: timestamp('created_at').notNull(),
+  },
+  (t) => [
+    oneOf('schedules_delivery_check', t.delivery, scheduleDeliveries),
+    oneOf('schedules_state_check', t.state, scheduleStates),
+    oneOf('schedules_end_reason_check', t.endReason, scheduleEndReasons),
+    index('schedules_due').on(t.state, t.nextAt),
+    index('schedules_registrant').on(t.agent, t.registrant, t.state),
+  ],
+)
+
+export const occurrences = sqliteTable(
+  'occurrences',
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    scheduleId: integer('schedule_id')
+      .notNull()
+      .references(() => schedules.id),
+    scheduledAt: timestamp('scheduled_at').notNull(),
+    recordedAt: timestamp('recorded_at').notNull(),
+    outcome: text({ enum: occurrenceOutcomes }).notNull(),
+  },
+  (t) => [
+    unique().on(t.scheduleId, t.scheduledAt),
+    oneOf('occurrences_outcome_check', t.outcome, occurrenceOutcomes),
   ],
 )
 

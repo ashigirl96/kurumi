@@ -1,0 +1,400 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+
+import { asc } from 'drizzle-orm'
+import { Effect } from 'effect'
+import { Statement } from 'effect/sql'
+
+import { Runtime } from './runtime.ts'
+import { type Rule, validate } from './schedule-rule.ts'
+import { listOccurrences, registerSchedule } from './schedule-store.ts'
+import { sweepSchedules } from './schedule-sweep.ts'
+import { occurrences, schedules } from './schema.ts'
+import { AgentRuntimeDb, ensureParent, ensureThread, setAccess } from './store.ts'
+import {
+  allInbound,
+  allOutbound,
+  allSessions,
+  allTurns,
+  disposeSandboxes,
+  eventually,
+  harness,
+  inbound,
+  onSharedDb,
+  parked,
+  pauseStatement,
+  run,
+  say,
+  seedInbound,
+  turnsEnded,
+} from './testing/harness.ts'
+
+afterEach(disposeSandboxes)
+
+const minute = 60_000
+const at = (time: string) => Date.parse(`2026-12-04T${time}Z`)
+const registrant = { id: 'user', name: '利用者', isUser: true } as const
+
+const clockOf = (start: number) => {
+  const clock = { ms: start }
+  return { clock, schedule: { now: () => clock.ms, interval: '20 millis' } as const }
+}
+
+const cronRule = (expression: string, now: number): Rule => {
+  const result = validate({ kind: 'cron', expression }, now, 'Asia/Tokyo')
+  if (!result.ok) throw new Error(result.reason)
+  return result.rule
+}
+
+const register = (now: number, expression = '* * * * *', request = '今日の予定をまとめて') =>
+  Effect.gen(function* () {
+    const parent = yield* ensureParent({
+      channel: 'chat',
+      agent: 'test-agent',
+      room: 'c1',
+      kind: 'dm',
+      name: '利用者',
+    })
+    const { schedule } = yield* registerSchedule(
+      {
+        agent: 'test-agent',
+        conversationId: parent.id,
+        request,
+        rule: cronRule(expression, now),
+        registrant,
+      },
+      now,
+    )
+    return schedule
+  })
+
+const allOccurrences = Effect.gen(function* () {
+  const db = yield* AgentRuntimeDb
+  return yield* db.select().from(occurrences).orderBy(asc(occurrences.scheduledAt))
+})
+const outcomes = Effect.map(allOccurrences, (rows) => rows.map((r) => r.outcome))
+const occurrencesAre = (expected: readonly string[]) =>
+  Effect.map(
+    outcomes,
+    (rows) => rows.length === expected.length && rows.every((o, i) => o === expected[i]),
+  )
+
+describe('予定の回が届け先の会話でエージェントを起こす', () => {
+  test('毎分の予定が毎分ターンを起こし、返事が同じ Session に続く', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('まとめました'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(clock.ms)
+        clock.ms = at('00:01:00')
+        yield* eventually('first turn', turnsEnded(1))
+        clock.ms = at('00:02:00')
+        yield* eventually('second turn', turnsEnded(2))
+        expect(yield* outcomes).toEqual(['woke', 'woke'])
+        const rows = yield* allInbound
+        expect(
+          rows.map((r) => [r.platformMessageId, r.sender, r.fromUser, r.body, r.outcome]),
+        ).toEqual([
+          ['occurrence:1', 'user', true, '今日の予定をまとめて', 'answered'],
+          ['occurrence:2', 'user', true, '今日の予定をまとめて', 'answered'],
+        ])
+        expect(yield* allSessions).toHaveLength(1)
+        const db = yield* AgentRuntimeDb
+        const [row] = yield* db.select().from(schedules)
+        expect(row?.nextAt?.toISOString()).toBe('2026-12-04T00:03:00.000Z')
+        yield* eventually(
+          'both replies delivered',
+          Effect.map(allOutbound, (out) => out.filter((o) => o.state === 'delivered').length === 2),
+        )
+      }),
+    )
+    expect(h.sandbox.spawns.map((s) => s.resume)).toEqual([false, true])
+    expect(h.delivered.map((m) => m.body)).toEqual(['まとめました', 'まとめました'])
+  })
+
+  test('予定の回のターンは、承認を尋ねない会話の無いターンとして登録される', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(clock.ms)
+        clock.ms = at('00:01:00')
+        yield* eventually('occurrence turn', turnsEnded(1))
+        yield* (yield* Runtime).receive(inbound('生の受信'))
+        yield* eventually('live turn', turnsEnded(2))
+      }),
+    )
+    expect(h.gateway.registered.map((g) => g.interactive)).toEqual([false, true])
+  })
+
+  test('予定の回のターンの入力に、予定の回であること・予定の時刻・登録した人が入る', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(clock.ms)
+        clock.ms = at('00:01:00')
+        yield* eventually('turn', turnsEnded(1))
+      }),
+    )
+    const prompt = JSON.stringify(h.sandbox.received(0))
+    expect(prompt).toContain('occurrence')
+    expect(prompt).toContain('2026-12-04T09:01:00+09:00')
+    expect(prompt).toContain('今日の予定をまとめて')
+  })
+})
+
+describe('止まっていた間の回', () => {
+  test('遅れの上限の中の最新の 1 回だけが流れ、残りは遅れで飛ばしたと記録される', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* register(clock.ms).pipe(Effect.provide(db))
+        clock.ms = at('00:10:20')
+        yield* boot(
+          Effect.gen(function* () {
+            yield* eventually('turn', turnsEnded(1))
+            expect((yield* outcomes).join()).toBe(`${'late,'.repeat(9)}woke`)
+            const rows = yield* allOccurrences
+            expect(rows.at(-1)?.scheduledAt.toISOString()).toBe('2026-12-04T00:10:00.000Z')
+          }),
+        )
+      }),
+    )
+    expect(h.sandbox.spawns).toHaveLength(1)
+  })
+
+  test('最新の回も遅れの上限を過ぎていれば、何も起こさずに全部を遅れで飛ばす', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* register(clock.ms, '0 0 * * *').pipe(Effect.provide(db))
+        clock.ms = at('00:00:00') + 3 * 24 * 60 * minute + 20 * 60 * minute
+        yield* boot(
+          Effect.gen(function* () {
+            yield* eventually('all late', occurrencesAre(['late', 'late', 'late', 'late']))
+            expect(yield* allTurns).toHaveLength(0)
+            expect(yield* allInbound).toHaveLength(0)
+          }),
+        )
+      }),
+    )
+  })
+})
+
+describe('前の回が動いているとき', () => {
+  test('答え終える前の回は、前の回が動いていて飛ばしたと記録される', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness((n) => (n === 0 ? parked() : say('はい')), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(clock.ms)
+        clock.ms = at('00:01:00')
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        clock.ms = at('00:02:00')
+        yield* eventually('overlap recorded', occurrencesAre(['woke', 'overlap']))
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('first turn done', turnsEnded(1))
+        clock.ms = at('00:03:00')
+        yield* eventually('woke again', occurrencesAre(['woke', 'overlap', 'woke']))
+        yield* eventually('second turn done', turnsEnded(2))
+      }),
+    )
+  })
+})
+
+describe('生の受信と予定の回', () => {
+  test('両方が待っていると、生の受信のターンが先で、予定の回は別のターンで答える。再起動の後も両方に答える', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          yield* register(clock.ms)
+          yield* sweepSchedules(at('00:01:00'))
+          yield* seedInbound({ ...inbound('生の受信'), receivedAt: new Date(at('00:01:00')) })
+        }).pipe(Effect.provide(db))
+        clock.ms = at('00:01:00')
+        yield* boot(eventually('both answered', turnsEnded(2)))
+        const rows = yield* allInbound.pipe(Effect.provide(db))
+        const live = rows.find((r) => r.body === '生の受信')!
+        const scheduled = rows.find((r) => r.occurrenceId !== null)!
+        expect([live.outcome, scheduled.outcome]).toEqual(['answered', 'answered'])
+        expect(live.turnId).not.toBe(scheduled.turnId)
+        expect(live.turnId!).toBeLessThan(scheduled.turnId!)
+      }),
+    )
+  })
+
+  test('予定の回のターンの途中に届いた受信は押し込まれず、次のターンで答えられる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness((n) => (n === 0 ? parked() : say('はい')), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(clock.ms)
+        clock.ms = at('00:01:00')
+        yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+        expect(yield* (yield* Runtime).receive(inbound('途中の受信'))).toBe('stored')
+        yield* Effect.sleep('200 millis')
+        expect(JSON.stringify(h.sandbox.received(0))).not.toContain('途中の受信')
+        h.sandbox.gate(0).release('hold')
+        yield* eventually('both turns done', turnsEnded(2))
+        const live = (yield* allInbound).find((r) => r.body === '途中の受信')!
+        const turns = yield* allTurns
+        expect(live.outcome).toBe('answered')
+        expect(live.turnId).toBe(turns[1]!.id)
+      }),
+    )
+    expect(JSON.stringify(h.sandbox.received(1))).toContain('途中の受信')
+  })
+})
+
+describe('落ちても同じ回は 1 度だけ流れ、欠けない', () => {
+  const settle = Effect.gen(function* () {
+    yield* eventually('turn done', turnsEnded(1))
+    expect(yield* outcomes).toEqual(['woke'])
+    expect(yield* allInbound).toHaveLength(1)
+    expect(yield* allTurns).toHaveLength(1)
+  })
+
+  test('見回りの transaction の前に落ちても、起こし直した後に 1 度だけ流れる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* register(clock.ms).pipe(Effect.provide(db))
+        yield* boot(Effect.sleep('100 millis'))
+        clock.ms = at('00:01:00')
+        yield* boot(settle)
+      }),
+    )
+  })
+
+  test('見回りの transaction の途中で落ちても、全部巻き戻り、起こし直した後に 1 度だけ流れる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    const pause = pauseStatement((sql) => sql.startsWith('insert into "inbound_messages"'))
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* register(clock.ms).pipe(Effect.provide(db))
+        yield* boot(
+          Effect.gen(function* () {
+            pause.arm()
+            clock.ms = at('00:01:00')
+            yield* Effect.promise(() => pause.reached)
+          }),
+        ).pipe(Effect.provideService(Statement.CurrentTransformer, pause.transformer))
+        const after = yield* Effect.all([allOccurrences, allInbound]).pipe(Effect.provide(db))
+        expect(after).toEqual([[], []])
+        yield* boot(settle)
+      }),
+    )
+  })
+
+  test('見回りの commit の後、ターンが始まる前に落ちても、起こす行が残り 1 度だけ流れる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    const pause = pauseStatement((sql) => sql.startsWith('insert into "turns"'))
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* register(clock.ms).pipe(Effect.provide(db))
+        yield* boot(
+          Effect.gen(function* () {
+            pause.arm()
+            clock.ms = at('00:01:00')
+            yield* Effect.promise(() => pause.reached)
+          }),
+        ).pipe(Effect.provideService(Statement.CurrentTransformer, pause.transformer))
+        const [rows, turns] = yield* Effect.all([allInbound, allTurns]).pipe(Effect.provide(db))
+        expect(rows.map((r) => r.turnId)).toEqual([null])
+        expect(turns).toHaveLength(0)
+        yield* boot(settle)
+      }),
+    )
+  })
+
+  test('ターンの途中で落ちたら、その回は中断で閉じ、流し直さずに次の回だけが流れる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness((n) => (n === 0 ? parked() : say('はい')), { schedule })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* register(clock.ms).pipe(Effect.provide(db))
+        clock.ms = at('00:01:00')
+        yield* boot(Effect.promise(() => h.sandbox.gate(0).reached('hold')))
+        yield* boot(Effect.sleep('300 millis'))
+        const rows = yield* Effect.all([allOccurrences, allInbound, allTurns]).pipe(
+          Effect.provide(db),
+        )
+        expect(rows[0].map((r) => r.outcome)).toEqual(['woke'])
+        expect(rows[1].map((r) => r.outcome)).toEqual(['interrupted'])
+        expect(rows[2].map((r) => r.state)).toEqual(['interrupted'])
+        clock.ms = at('00:02:00')
+        yield* boot(
+          eventually(
+            'next occurrence answered',
+            Effect.map(
+              allInbound,
+              (r) => r.map((m) => m.outcome).join() === 'interrupted,answered',
+            ),
+          ),
+        )
+        expect(yield* outcomes.pipe(Effect.provide(db))).toEqual(['woke', 'woke'])
+      }),
+    )
+  })
+})
+
+describe('listOccurrences', () => {
+  test('回ごとの結果と、起こした受信の結果を返す', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const registered = yield* register(clock.ms)
+        clock.ms = at('00:01:00')
+        yield* eventually('turn', turnsEnded(1))
+        const [row] = yield* listOccurrences(registered.id, 10)
+        expect(row).toMatchObject({ outcome: 'woke', inboundOutcome: 'answered' })
+        expect(row?.scheduledAt.toISOString()).toBe('2026-12-04T00:01:00.000Z')
+      }),
+    )
+  })
+})
+
+describe('利用許可', () => {
+  test('届け先の会話の利用許可が下がっていれば、予定の回は流れず access と記録される', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const channel = { channel: 'chat', agent: 'test-agent', room: 'C1' }
+          yield* setAccess(channel, 'user')
+          const parent = yield* ensureParent({ ...channel, kind: 'channel', name: 'general' })
+          const thread = yield* ensureThread(parent, '111.000', 'user')
+          yield* registerSchedule(
+            {
+              agent: 'test-agent',
+              conversationId: thread.id,
+              request: '依頼',
+              rule: cronRule('* * * * *', clock.ms),
+              registrant,
+            },
+            clock.ms,
+          )
+          yield* setAccess(channel, undefined)
+        }).pipe(Effect.provide(db))
+        clock.ms = at('00:01:00')
+        yield* boot(eventually('recorded', occurrencesAre(['access'])))
+        expect(yield* allInbound.pipe(Effect.provide(db))).toHaveLength(0)
+      }),
+    )
+  })
+})

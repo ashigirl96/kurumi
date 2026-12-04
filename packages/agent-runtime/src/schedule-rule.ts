@@ -52,16 +52,12 @@ const cronOf = (rule: Extract<Rule, { kind: 'cron' }>) =>
   new Cron(rule.expression, { timezone: rule.timeZone })
 
 export const next = (rule: Rule, after: number): number | undefined => {
-  switch (rule.kind) {
-    case 'once': {
-      const at = Date.parse(rule.at)
-      return at > after ? at : undefined
-    }
-    case 'cron':
-      return cronOf(rule).nextRun(new Date(after))?.getTime()
-    case 'every':
-      throw new Error('an every rule cannot be scheduled yet')
+  if (rule.kind === 'once') {
+    const at = Date.parse(rule.at)
+    return at > after ? at : undefined
   }
+  if (rule.kind === 'cron') return cronOf(rule).nextRun(new Date(after))?.getTime()
+  throw new Error('an every rule cannot be scheduled yet')
 }
 
 export const preview = (rule: Rule, after: number): number[] => {
@@ -77,14 +73,9 @@ export const preview = (rule: Rule, after: number): number[] => {
 }
 
 export const describeRule = (rule: Rule): string => {
-  switch (rule.kind) {
-    case 'once':
-      return `${rule.at} に 1 回`
-    case 'cron':
-      return `cron ${rule.expression}（${rule.timeZone}）`
-    case 'every':
-      return 'every'
-  }
+  if (rule.kind === 'once') return `${rule.at} に 1 回`
+  if (rule.kind === 'cron') return `cron ${rule.expression}（${rule.timeZone}）`
+  return 'every'
 }
 
 const stepsDivide = (field: string, size: number) =>
@@ -95,11 +86,12 @@ const stepsDivide = (field: string, size: number) =>
     )
   })
 
+const unset = (field: string) => field === '*' || field === '?'
+
 const validateCron = (expression: string, timeZone: string, now: number): Validation => {
   const fields = expression.trim().split(/\s+/)
   if (fields.length !== 5) return refuse('cron は分・時・日・月・曜日の 5 欄だけを受け付ける')
   const [minuteField = '', hourField = '', dayField = '', , weekdayField = ''] = fields
-  const unset = (field: string) => field === '*' || field === '?'
   if (!unset(dayField) && !unset(weekdayField)) return refuse('日と曜日は両方を指定できない')
   if (dayField.includes('/')) return refuse('日の欄に /n は使えない')
   if (!stepsDivide(minuteField, 60)) return refuse('分の /n は 60 の約数にする')
@@ -126,13 +118,15 @@ const validateCron = (expression: string, timeZone: string, now: number): Valida
 
 export const validate = (input: unknown, now: number, zone: string): Validation => {
   if (typeof input !== 'object' || input === null) return refuse('規則はオブジェクトで渡す')
-  const record = input as Record<string, unknown>
-  if (record.kind === 'cron') {
-    if (typeof record.expression !== 'string') return refuse('cron の式は文字列で渡す')
-    return validateCron(record.expression, zone, now)
+  const field = (key: string): unknown => Reflect.get(input, key)
+  const kind = field('kind')
+  if (kind === 'cron') {
+    const expression = field('expression')
+    if (typeof expression !== 'string') return refuse('cron の式は文字列で渡す')
+    return validateCron(expression, zone, now)
   }
-  if (record.kind === 'once') {
-    const at = record.at
+  if (kind === 'once') {
+    const at = field('at')
     if (typeof at !== 'string' || !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(at))
       return refuse('once の時刻は時差付きの ISO の日時で渡す')
     const ms = Date.parse(at)
@@ -140,6 +134,6 @@ export const validate = (input: unknown, now: number, zone: string): Validation 
     if (ms <= now) return refuse('once の時刻が過去')
     return { ok: true, rule: { kind: 'once', at } }
   }
-  if (record.kind === 'every') return refuse('every はまだ扱えない')
+  if (kind === 'every') return refuse('every はまだ扱えない')
   return refuse('規則の種類は once か cron')
 }
