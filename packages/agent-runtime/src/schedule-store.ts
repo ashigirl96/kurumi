@@ -78,15 +78,16 @@ export const ensureActiveSession = (tx: Transaction, conversationId: Conversatio
 /** 利用許可は親の会話に持つので、スレッドでも親から読む */
 export const parentAccessOf = (tx: Transaction, conversationId: ConversationId) =>
   Effect.gen(function* () {
-    const [row] = yield* tx
-      .select({
-        access: sql<
-          'user' | 'everyone' | null
-        >`(select parent.access from conversations as parent where parent.id = coalesce(${conversations.parentId}, ${conversations.id}))`,
-      })
+    const [conversation] = yield* tx
+      .select({ parentId: conversations.parentId })
       .from(conversations)
       .where(eq(conversations.id, conversationId))
-    return row?.access ?? undefined
+    if (!conversation) return undefined
+    const [parent] = yield* tx
+      .select({ access: conversations.access })
+      .from(conversations)
+      .where(eq(conversations.id, conversation.parentId ?? conversationId))
+    return parent?.access ?? undefined
   })
 
 const isThreadsMainStream = (conversation: ConversationRow) =>

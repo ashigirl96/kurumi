@@ -261,6 +261,48 @@ describe('全員に許した部屋で利用者以外が予定を作る', () => {
   })
 })
 
+const otherRoom = (level: 'user' | 'everyone') =>
+  Effect.gen(function* () {
+    const other = { ...channel, room: 'C0' }
+    yield* ensureParent({ ...other, kind: 'channel', name: 'other' })
+    yield* setAccess(other, level)
+  })
+
+describe('利用許可は届け先の部屋から読み、ほかの部屋の利用許可に左右されない', () => {
+  test('先に作られた利用者のみの部屋があっても、全員に許した部屋では利用者以外が登録できる', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* otherRoom('user')
+        const parent = yield* sharedChannel
+        const { schedule } = yield* register(parent.id, bob, at('00:00:30'))
+        expect(schedule.registrant).toBe('bob')
+      }),
+    )
+  })
+
+  test('先に作られた全員に許した部屋があっても、利用者のみに下げた部屋の利用者以外の回は access と記録される', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* otherRoom('everyone')
+        const parent = yield* sharedChannel
+        const others = (yield* register(parent.id, bob, clock.ms)).schedule
+        yield* setAccess(channel, 'user')
+        clock.ms = at('00:01:00')
+        yield* eventually(
+          'recorded',
+          Effect.map(outcomesOf(others.id), (o) => o.length === 1),
+        )
+        expect(yield* outcomesOf(others.id)).toEqual(['access'])
+      }),
+    )
+  })
+})
+
 describe('利用者以外の予定の回は、その時点の利用許可で決まる', () => {
   test('部屋を利用者のみに下げると利用者以外の回は access と記録され、利用者の予定は流れ続ける', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
