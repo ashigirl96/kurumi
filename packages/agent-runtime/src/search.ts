@@ -1,8 +1,15 @@
 import { type SQL, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
+import { AttachmentRef, OutboundAttachment, parseAttachments } from './attachments.ts'
 import type { ConversationId } from './schema.ts'
-import { type Access, AgentRuntimeDb, isAllowed, optionalThreadRoot } from './store.ts'
+import {
+  type Access,
+  AgentRuntimeDb,
+  attachmentViews,
+  isAllowed,
+  optionalThreadRoot,
+} from './store.ts'
 
 // 見える範囲は、引く側の親の会話の今の利用許可で決める。
 // 利用者のみの会話は同じ Agent のすべての会話を、それ以外は同じ親の会話の中だけを見る（`c` が見られる側）。
@@ -34,6 +41,8 @@ export type Hit = {
   readonly afterReset: number
   readonly at: string
   readonly text: string
+  /** 名前・種類・参照だけ。中身は無い */
+  readonly attachments?: ReturnType<typeof attachmentViews>
 }
 
 type Row = {
@@ -43,6 +52,7 @@ type Row = {
   after_reset: number
   at: number
   text: string
+  attachments: string | null
   conversation_id: number
   conversation_name: string | null
   thread_root: string
@@ -62,6 +72,13 @@ const toHit = (row: Row): Hit => ({
   afterReset: row.after_reset,
   at: new Date(row.at).toISOString(),
   text: row.text,
+  ...(row.attachments !== null && {
+    attachments: attachmentViews(
+      row.source === 'inbound'
+        ? parseAttachments(AttachmentRef, row.attachments)
+        : parseAttachments(OutboundAttachment, row.attachments),
+    ),
+  }),
 })
 
 // 受信と送信の条件を差し込める形にそろえる。History の送信は、届いた、通知でないものだけ。
@@ -70,11 +87,11 @@ const rowsWhere = (caller: ConversationId, limit: number, where: { inbound: SQL;
   select h.*, c.name as conversation_name, c.thread_root as thread_root, p.access as access
   from (
     select 'inbound' as source, i.conversation_id, i.received_at as at, i.body as text,
-      i.sender_name as name, i.from_user, i.after_reset
+      i.sender_name as name, i.from_user, i.after_reset, i.attachments
     from inbound_messages i join conversations c on c.id = i.conversation_id
     where ${visibleTo(caller)} and ${where.inbound}
     union all
-    select 'outbound', s.conversation_id, o.created_at, o.body, null, null, s.after_reset
+    select 'outbound', s.conversation_id, o.created_at, o.body, null, null, s.after_reset, o.attachments
     from outbound_messages o join sessions s on s.id = o.session_id
       join conversations c on c.id = s.conversation_id
     where o.kind in ('final', 'progress') and o.state = 'delivered' and ${visibleTo(caller)} and ${where.outbound}

@@ -442,6 +442,37 @@ describe('resume の照合と /reset', () => {
     )
   })
 
+  test('組み直しの History は、添付ファイルの名前・種類・参照だけを持ち、置き場所は出さない', async () => {
+    const h = harness((n) => say(`答え${n}`))
+    const key = { channel: 'chat', agent: 'test-agent', room: 'C1' }
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* setAccess(key, 'user')
+        yield* setStyle(key, 'timeline')
+        yield* runtime.receive(
+          channel('これを見て', {
+            attachments: [{ name: 'a.png', type: 'image/png', ref: 'F1', size: 3 }],
+          }),
+        )
+        yield* eventually('first completed', turnsEnded(1))
+        const active = (yield* allSessions)[0]!
+        const dir = join(pathsOf(h, active).configDir, 'projects')
+        for (const f of readdirSync(dir, { recursive: true }))
+          if (String(f).endsWith('.jsonl')) writeFileSync(join(dir, String(f)), '')
+        yield* runtime.receive(channel('組み直させる'))
+        yield* eventually('rebuilt', turnsEnded(2))
+        const history = JSON.parse(
+          firstPrompt(h, 1)
+            .split('\n')
+            .find((l) => l.startsWith('[{'))!,
+        )
+        expect(history[0].attachments).toEqual([{ name: 'a.png', type: 'image/png', ref: 'F1' }])
+      }),
+    )
+  })
+
   test('組み直しには、最後のやり直しより前の History が入らない', async () => {
     const h = harness((n) => say(`答え${n}`))
     await run(

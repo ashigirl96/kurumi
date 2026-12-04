@@ -24,6 +24,7 @@ import * as Drizzle from 'drizzle-orm/effect-sqlite-bun'
 import { type AnySQLiteColumn, alias } from 'drizzle-orm/sqlite-core'
 import { Context, Data, Effect, Layer } from 'effect'
 
+import type { AttachmentRef, OutboundAttachment } from './attachments.ts'
 import * as schema from './schema.ts'
 import {
   type ConversationId,
@@ -82,6 +83,7 @@ export type NewInboundMessage = Pick<
   | 'wakes'
   | 'body'
   | 'receivedAt'
+  | 'attachments'
 >
 
 export type ConversationRow = typeof conversations.$inferSelect
@@ -846,7 +848,11 @@ export const findThreadRoot = (thread: {
       )
     if (received) return receivedEntry(received)
     const [sent] = yield* db
-      .select({ at: outboundMessages.createdAt, body: outboundMessages.body })
+      .select({
+        at: outboundMessages.createdAt,
+        body: outboundMessages.body,
+        attachments: outboundMessages.attachments,
+      })
       .from(outboundPosts)
       .innerJoin(outboundMessages, eq(outboundMessages.id, outboundPosts.outboundId))
       .where(
@@ -1287,7 +1293,20 @@ export type HistoryEntry = {
   readonly sender: { readonly id: string; readonly isUser: boolean } | null
   readonly text: string
   readonly at: Date
+  readonly attachments: readonly AttachmentView[]
 }
+
+/** 会話履歴に残すのは名前・種類・参照だけで、中身も置き場も出さない。送信は参照を持たない */
+export type AttachmentView = { readonly name: string; readonly type: string; readonly ref?: string }
+
+export const attachmentViews = (
+  attachments: readonly (AttachmentRef | OutboundAttachment)[] | null,
+): readonly AttachmentView[] =>
+  (attachments ?? []).map((a) => ({
+    name: a.name,
+    type: a.type,
+    ...('ref' in a && { ref: a.ref }),
+  }))
 
 const receivedEntry = (r: InboundRow): HistoryEntry => ({
   from: 'user',
@@ -1295,14 +1314,20 @@ const receivedEntry = (r: InboundRow): HistoryEntry => ({
   sender: { id: r.sender, isUser: r.fromUser },
   text: r.body,
   at: r.receivedAt,
+  attachments: attachmentViews(r.attachments),
 })
 
-const sentEntry = (o: { readonly body: string; readonly at: Date }): HistoryEntry => ({
+const sentEntry = (o: {
+  readonly body: string
+  readonly at: Date
+  readonly attachments: readonly OutboundAttachment[] | null
+}): HistoryEntry => ({
   from: 'agent',
   name: null,
   sender: null,
   text: o.body,
   at: o.at,
+  attachments: attachmentViews(o.attachments),
 })
 
 /**
@@ -1359,7 +1384,11 @@ export const listHistory = (
         ),
       )
     const sent = yield* db
-      .select({ body: outboundMessages.body, at: outboundMessages.createdAt })
+      .select({
+        body: outboundMessages.body,
+        at: outboundMessages.createdAt,
+        attachments: outboundMessages.attachments,
+      })
       .from(outboundMessages)
       .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
       .where(

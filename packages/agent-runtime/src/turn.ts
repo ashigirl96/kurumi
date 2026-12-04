@@ -453,6 +453,7 @@ const historyJson = (history: readonly HistoryEntry[], access: Access | null) =>
       },
       text: h.text,
       at: h.at.toISOString(),
+      ...(h.attachments.length > 0 && { attachments: h.attachments }),
     })),
   )
 

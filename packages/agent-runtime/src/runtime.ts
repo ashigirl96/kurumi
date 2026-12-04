@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { Context, Deferred, Duration, Effect, Layer, Option, Semaphore } from 'effect'
 
 import { holdFirstMention } from './access-requests.ts'
+import type { AttachmentRef } from './attachments.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
@@ -77,7 +78,14 @@ export type {
 /** スレッドに加わる前の、そのスレッドの発言 */
 export type EarlierMessage = Pick<
   InboundInput,
-  'platformMessageId' | 'sender' | 'senderName' | 'fromUser' | 'mentioned' | 'body' | 'receivedAt'
+  | 'platformMessageId'
+  | 'sender'
+  | 'senderName'
+  | 'fromUser'
+  | 'mentioned'
+  | 'body'
+  | 'receivedAt'
+  | 'attachments'
 >
 
 export type InboundInput = {
@@ -96,6 +104,8 @@ export type InboundInput = {
   readonly mentioned: boolean
   readonly body: string
   readonly receivedAt: Date
+  /** 付いたファイル。中身は、許された人の発言のとき、ターンが受け取るときに取り込む */
+  readonly attachments?: readonly AttachmentRef[]
   /**
    * スレッドの中でのメンションにだけ付く。このスレッドに初めて加わるときに 1 回だけ呼ばれ、
    * 加わる前のそのスレッドの発言を古い順に返す。この受信は含めない。
@@ -237,6 +247,15 @@ const toNewInbound = (message: InboundInput, conversationId: ConversationId) => 
   mentioned: message.mentioned,
   body: message.body,
   receivedAt: message.receivedAt,
+  attachments: message.attachments?.length ? message.attachments : null,
+})
+
+// 加わる前の発言の添付は、許された人のものでも取り込まない。
+const asEarlier = (message: EarlierMessage) => ({
+  ...message,
+  attachments: message.attachments?.length
+    ? message.attachments.map((a) => ({ ...a, earlier: true as const }))
+    : null,
 })
 
 const accessOf = (conversation: ConversationRow) =>
@@ -532,7 +551,9 @@ const makeRuntime = (config: RuntimeConfig) =>
         if (readsEarlier && (yield* findParent(message))?.access !== known?.access)
           return yield* receiveOnce(message)
         const conversation =
-          root === undefined ? parent : yield* ensureThread(parent, root, threadOrigin, earlier)
+          root === undefined
+            ? parent
+            : yield* ensureThread(parent, root, threadOrigin, earlier.map(asEarlier))
         if (decision === 'keep') {
           const kept = yield* storeInbound({
             ...toNewInbound(message, conversation.id),
