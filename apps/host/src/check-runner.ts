@@ -31,6 +31,14 @@ const Result = z.union([
   }),
 ])
 
+const afterTrialWrite: HostReply = {
+  kind: 'refused',
+  refusal: {
+    kind: 'trial-write',
+    message: '登録の前の試しは、最初の書き込みで終わった。この要求は送っていない。',
+  },
+}
+
 const failed = (failure: CheckFailure): CheckVerdict => ({ kind: 'failed', failure })
 
 /** 本文が失敗を捕まえて見送っても上流の障害を見落とさないよう、Host が見た事実を本文の値より先に使う */
@@ -72,11 +80,15 @@ export const makeCheckRunner =
       let wrote = false
       let unknown = false
       let upstream: number | undefined
+      const stop = Promise.withResolvers<'stopped'>()
       const request = async (raw: unknown): Promise<HostReply> => {
+        if (wrote) return afterTrialWrite
         const reply = await Effect.runPromise(call.submit(raw))
         if (reply.kind === 'refused') {
-          if (reply.refusal.kind === 'trial-write') wrote = true
-          else refusal = reply.refusal.kind
+          if (reply.refusal.kind === 'trial-write') {
+            wrote = true
+            stop.resolve('stopped')
+          } else refusal = reply.refusal.kind
         } else if (reply.kind === 'unknown') unknown = true
         else if (reply.status >= 500 || reply.status === 429) upstream = reply.status
         return reply
@@ -87,7 +99,7 @@ export const makeCheckRunner =
         job.owner.kind === 'trial'
           ? `trial:${job.owner.turnId}:${randomUUID()}`
           : ownerKey({ occurrenceId: job.owner.occurrenceId })
-      let timer: ReturnType<typeof setTimeout> | undefined
+      const timer = setTimeout(() => stop.resolve('stopped'), deps.timeoutMs ?? defaultTimeoutMs)
       const outcome = await Promise.race([
         deps.connectors.call(
           { owner: sandboxOwner, connectionId: connection.id, connector },
@@ -95,9 +107,7 @@ export const makeCheckRunner =
           { id: call.id, script: job.script, input: job.input },
           request,
         ),
-        new Promise<'timeout'>((resolve) => {
-          timer = setTimeout(() => resolve('timeout'), deps.timeoutMs ?? defaultTimeoutMs)
-        }),
+        stop.promise,
       ]).finally(() => clearTimeout(timer))
 
       if (refusal !== undefined) return failed({ kind: 'refused', refusal })
@@ -105,7 +115,7 @@ export const makeCheckRunner =
       if (upstream !== undefined) return failed({ kind: 'upstream', status: upstream })
       // 書き込みで止めた印は「そこまで確かめた」ことなので、その前に見た失敗があればそちらが勝つ
       if (wrote) return failed({ kind: 'refused', refusal: 'trial-write' })
-      if (outcome === 'timeout') return failed({ kind: 'timeout' })
+      if (outcome === 'stopped') return failed({ kind: 'timeout' })
       if (outcome.kind === 'sandbox-failed') return failed({ kind: 'sandbox-failed' })
       if (!outcome.ok)
         return failed({

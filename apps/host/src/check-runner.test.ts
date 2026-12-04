@@ -326,6 +326,18 @@ describe('check runner', () => {
       expect(upstream.requests).toEqual([])
     })
 
+    test('ends at the first refused write: it returns at once and later requests never reach the gateway', async () => {
+      timeoutMs = 3_000
+      const script = `try { await request(${at('issues', 'POST')}) } catch (e) {} ${tries('cleanup')} await new Promise(() => {})`
+      const started = Date.now()
+      expect(await run(trial(script))).toEqual(failure('refused', { refusal: 'trial-write' }))
+      expect(Date.now() - started).toBeLessThan(2_000)
+      expect(ports.seen.map((r) => r.entry.method)).toEqual(['POST'])
+      expect(upstream.requests).toEqual([])
+      await until('the sandbox is gone', () => sandbox.alive() === 0)
+      expect(revoked).toEqual(['revoked'])
+    })
+
     test('a script that ends before any write is quiet or wakes', async () => {
       expect(await run(trial(`await request(${at('x')}); return { wake: true }`))).toEqual({
         kind: 'wake',
