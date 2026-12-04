@@ -1,5 +1,6 @@
 import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'effect'
 
+import { type ScheduleCard, scheduleCardOf } from './schedule-store.ts'
 import type { ConversationId, TurnId } from './schema.ts'
 import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
 
@@ -12,8 +13,9 @@ export type OutboundToDeliver = {
   readonly agent: string
   readonly sessionId: string
   readonly turnId: TurnId | null
-  readonly kind: 'final' | 'progress' | 'notice'
+  readonly kind: 'final' | 'progress' | 'notice' | 'schedule'
   readonly body: string
+  readonly schedule?: ScheduleCard
 }
 
 /** 送り直しても届かないので、行を failed で終えて送り直さない */
@@ -54,7 +56,15 @@ export const makeOutbox = (
       }
       const deliver = channels[next.channel]
       const exit = yield* (
-        deliver ? deliver(next) : Effect.fail(new Error(`unknown channel: ${next.channel}`))
+        deliver
+          ? Effect.gen(function* () {
+              const schedule =
+                next.kind === 'schedule' && next.scheduleId !== null
+                  ? yield* scheduleCardOf(next.id, next.scheduleId)
+                  : undefined
+              return yield* deliver({ ...next, ...(schedule && { schedule }) })
+            })
+          : Effect.fail(new Error(`unknown channel: ${next.channel}`))
       ).pipe(Effect.timeout(deliverTimeout), Effect.exit)
       // 配達し直しも取りこぼしもしないよう、記録だけをやり直す。
       const gaveUp = undeliverable(exit)

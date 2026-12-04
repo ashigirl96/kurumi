@@ -77,7 +77,7 @@ const rowsWhere = (caller: ConversationId, limit: number, where: { inbound: SQL;
     select 'outbound', s.conversation_id, o.created_at, o.body, null, null, s.after_reset
     from outbound_messages o join sessions s on s.id = o.session_id
       join conversations c on c.id = s.conversation_id
-    where o.kind <> 'notice' and o.state = 'delivered' and ${visibleTo(caller)} and ${where.outbound}
+    where o.kind in ('final', 'progress') and o.state = 'delivered' and ${visibleTo(caller)} and ${where.outbound}
   ) h
   join conversations c on c.id = h.conversation_id
   join conversations p on p.id = coalesce(c.parent_id, c.id)

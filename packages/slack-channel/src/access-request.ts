@@ -3,8 +3,9 @@ import { heldInput } from '@kurumi/agent-runtime/access-requests'
 import type { InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
 import { Effect, Semaphore } from 'effect'
 
-import { type Interaction, inline, plain } from './approval.ts'
+import { type Interaction, inline } from './approval.ts'
 import { type Token, callSlack, defaultApiBase } from './deliver.ts'
+import { plain } from './format.ts'
 
 const accessActions = {
   deny: 'access:deny',

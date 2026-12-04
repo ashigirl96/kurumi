@@ -281,6 +281,50 @@ describe('kurumi schedule', () => {
     db.close()
   })
 
+  test('add and list show times as a readable wall clock in the schedule time zone, not as UTC', async () => {
+    const db = await setup()
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const added = await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      '朝の要約',
+      '--cron',
+      '0 9 * * *',
+    ])
+    const times = added.out.split('\n').filter((l) => l.startsWith('next: '))
+    for (const time of times)
+      expect(time).toMatch(new RegExp(`^next: \\d{4}-\\d\\d-\\d\\d \\(.\\) 09:00 ${zone}$`))
+    const listed = await h.run(['schedule', 'list'])
+    expect(listed.out.split('\t')[6]).toBe(times[0]!.slice('next: '.length))
+    expect(added.out).not.toContain('T0')
+    db.close()
+  })
+
+  test('set changes the rule, recomputes the next time and queues a rewrite of the registration message', async () => {
+    const db = await setup()
+    await h.run(['schedule', 'add', ...thread, '--request', 'x', '--cron', '0 9 * * *'])
+    const before = db.query('select next_at as at from schedules').get()
+    const set = await h.run(['schedule', 'set', '1', '--cron', '30 18 * * 1'])
+    expect(set.out).toBe('changed schedule 1')
+    expect(db.query('select next_at as at from schedules').get()).not.toEqual(before)
+    expect(db.query('select rule from schedules').get()).toMatchObject({
+      rule: expect.stringContaining('30 18 * * 1'),
+    })
+    expect(
+      db.query('select kind, schedule_id as id, state from outbound_messages order by id').all(),
+    ).toEqual([
+      { kind: 'schedule', id: 1, state: 'pending' },
+      { kind: 'schedule', id: 1, state: 'pending' },
+    ])
+    expect((await h.run(['schedule', 'set', '1', '--cron', '30 18 * * 1'])).out).toBe(
+      'schedule 1 is unchanged',
+    )
+    expect((await h.run(['schedule', 'set', '1', '--cron', '* * * * * *'])).code).toBe(1)
+    db.close()
+  })
+
   test('add needs the user to be set', async () => {
     await h.run(['migrate'])
     const added = await h.run([

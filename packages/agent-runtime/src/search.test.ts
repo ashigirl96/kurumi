@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
 
 import { Effect } from 'effect'
 import { z } from 'zod'
@@ -19,10 +17,10 @@ import {
   harness,
   timelineDm,
   inbound,
-  pathsOf,
   resetConversation,
   run,
   say,
+  toolResults,
   turnsEnded,
 } from './testing/harness.ts'
 
@@ -30,48 +28,7 @@ afterEach(disposeSandboxes)
 
 const keyOf = (room: string, agent = 'test-agent') => ({ channel: 'chat', agent, room })
 
-const TranscriptRow = z.object({
-  message: z
-    .object({
-      content: z.union([
-        z.string(),
-        z.array(
-          z.object({
-            type: z.string(),
-            is_error: z.boolean().optional(),
-            content: z.array(z.object({ text: z.string() })).optional(),
-          }),
-        ),
-      ]),
-    })
-    .optional(),
-})
-
 const hitsOf = (text: string) => z.custom<Hit[]>().parse(JSON.parse(text))
-
-const toolResults = (h: Harness, sessionId: string) =>
-  Effect.map(allSessions, (sessions) => {
-    const { configDir } = pathsOf(
-      h,
-      sessions.find((s) => s.id === sessionId)!,
-    )
-    return readdirSync(join(configDir, 'projects'), { recursive: true })
-      .filter((f) => String(f).endsWith('.jsonl'))
-      .flatMap((f) =>
-        readFileSync(join(configDir, 'projects', String(f)), 'utf8')
-          .split('\n')
-          .filter((line) => line !== '')
-          .flatMap((line) => {
-            const content = TranscriptRow.parse(JSON.parse(line)).message?.content
-            return typeof content === 'string' ? [] : (content ?? [])
-          }),
-      )
-      .filter((part) => part.type === 'tool_result')
-      .map((part) => ({
-        isError: part.is_error === true,
-        text: (part.content ?? []).map((c) => c.text).join(''),
-      }))
-  })
 
 const room = (name: string, body: string, agent = 'test-agent') =>
   inbound(body, {

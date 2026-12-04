@@ -29,7 +29,7 @@ export const turnStates = [
   'interrupted',
 ] as const
 export const inboundOutcomes = ['answered', 'skipped', 'interrupted', 'failed'] as const
-export const outboundKinds = ['final', 'progress', 'notice'] as const
+export const outboundKinds = ['final', 'progress', 'notice', 'schedule'] as const
 export const outboundStates = ['pending', 'sending', 'delivered', 'failed'] as const
 export const scheduleDeliveries = ['here', 'new-post'] as const
 export const scheduleStates = ['active', 'paused', 'ended'] as const
@@ -189,6 +189,10 @@ export const schedules = sqliteTable(
     nextAt: timestamp('next_at'),
     lateLimitMs: integer('late_limit_ms').notNull(),
     createdAt: timestamp('created_at').notNull(),
+    // 登録メッセージに出す次の回（ミリ秒の配列）。登録か規則の変更の時点のままにする。
+    preview: text({ mode: 'json' }).$type<number[]>(),
+    // 変更のたびに増やし、登録メッセージの書き直しの行の冪等キーにする。
+    revision: integer().notNull().default(0),
   },
   (t) => [
     oneOf('schedules_delivery_check', t.delivery, scheduleDeliveries),
@@ -358,6 +362,8 @@ export const outboundMessages = sqliteTable(
     kind: text({ enum: outboundKinds }).notNull(),
     body: text().notNull(),
     idempotencyKey: text('idempotency_key').notNull().unique(),
+    // kind が 'schedule' の行（登録メッセージと書き直し）だけが持つ。
+    scheduleId: integer('schedule_id').references(() => schedules.id),
     state: text({ enum: outboundStates }).notNull(),
     createdAt: timestamp('created_at')
       .notNull()
