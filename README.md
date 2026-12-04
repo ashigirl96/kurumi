@@ -1,40 +1,68 @@
 # Kurumi
 
+A secure agent, just for me.
+
 ```mermaid
 flowchart LR
-    Slack["Slack<br/>DM, channels"]
-    Store["Connection store<br/>sealed Credentials, Routes"]
-    HomeDb["Kurumi Home DB<br/>Assignments, Rules,<br/>a record per judged request"]
+    Slack["Slack"]
+    Store[("Connection store")]
+    HomeDb[("Kurumi Home DB")]
 
     subgraph Host["Host Application"]
-        Channel["Slack Channel<br/>receive, send, sender check,<br/>Approval Requests in the user's DM"]
-        Runtime["Agent Runtime<br/>Claude Agent SDK, turns, persistence, recovery"]
-        Gateway["Credential Gateway<br/>judge, approve, attach, send"]
+        Channel["Slack Channel"]
+        Runtime["Agent Runtime"]
+        Gateway["Credential Gateway"]
     end
 
     subgraph Docker["Docker Desktop"]
-        subgraph Net["Per-turn network"]
-            CLI["Agent Sandbox: Claude Code CLI<br/>Bash, git, gh, kurumi-action<br/>removed when the turn ends"]
-        end
-        Relay["TCP relay<br/>holds no secrets"]
-        Connector["Connector Sandbox<br/>Codemode or MCP client<br/>no network, no Credential"]
+        Agent["Agent Sandbox"]
+        Relay["TCP relay"]
+        Connector["Connector Sandbox"]
     end
 
-    subgraph External["External services"]
-        Services["Anthropic, GitHub, OAuth and MCP services<br/>the Connection's Credential attached"]
-        Web["Web, npm, PyPI<br/>Egress Policy, no Credential, not decrypted"]
-    end
+    External["External services"]
 
     Slack <--> Channel
     Channel <--> Runtime
-    Runtime -.->|"register and revoke turn token"| Gateway
-    Runtime <-->|"stdio"| CLI
-    CLI -->|"HTTPS_PROXY, fake token;<br/>Actions at kurumi.invalid"| Relay
+    Runtime <--> Agent
+    Agent --> Relay
     Relay --> Gateway
-    Gateway <-->|"stdio: Action calls<br/>and the requests they make"| Connector
+    Gateway <--> Connector
     Gateway -->|"ask"| Channel
+    Gateway --> External
+    Runtime <--> HomeDb
+    Gateway <--> HomeDb
     Store --> Gateway
-    HomeDb <--> Gateway
-    Gateway --> Services
-    Gateway --> Web
+```
+
+## Agent Sandbox
+
+```mermaid
+flowchart LR
+    Runtime["Agent Runtime"]
+    Gateway["Credential Gateway"]
+
+    subgraph Net["Per-turn network, --internal"]
+        CLI["Claude Code CLI<br/>Bash, git, gh, kurumi-action<br/>read-only root, no capabilities,<br/>removed when the turn ends"]
+    end
+
+    Mounts["mounts<br/>workspace with Memory, home,<br/>Agent config, CA bundle"]
+    Relay["TCP relay<br/>holds no secrets,<br/>joins every turn network"]
+
+    Runtime -->|"docker run --rm, stdio"| CLI
+    Mounts --- CLI
+    CLI -->|"HTTPS_PROXY, fake turn token;<br/>Actions at kurumi.invalid"| Relay
+    Relay -->|"host.docker.internal"| Gateway
+```
+
+## Connector Sandbox
+
+```mermaid
+flowchart LR
+    Gateway["Credential Gateway"]
+    Engine["Codemode or MCP client<br/>no network, no Credential"]
+
+    Gateway -->|"stdio: Action call<br/>or Wake Check script"| Engine
+    Engine -->|"stdio: each request"| Gateway
+    Gateway -->|"the response or the refusal"| Engine
 ```
