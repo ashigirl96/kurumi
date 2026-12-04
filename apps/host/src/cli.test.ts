@@ -237,8 +237,10 @@ describe('slack create-app', () => {
         'groups:read',
         'users:read',
         'assistant:write',
+        'files:read',
+        'files:write',
       ],
-      user: ['search:read.public', 'channels:history', 'chat:write'],
+      user: ['search:read.public', 'channels:history', 'chat:write', 'files:read'],
     })
     expect(manifest.oauth_config.redirect_urls).toEqual(['http://127.0.0.1:53682/callback'])
     expect(manifest.oauth_config.pkce_enabled).toBe(false)

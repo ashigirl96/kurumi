@@ -1,6 +1,6 @@
 import {
   AttachmentUnavailable,
-  type FetchAttachment,
+  type AttachmentRef,
   TooLarge,
   writeCapped,
 } from '@kurumi/agent-runtime/attachments'
@@ -47,7 +47,7 @@ const tooLarge = (maxBytes: number) =>
  */
 export const makeSlackFetchAttachment = (
   options: { botToken: Token; allowUrl?: (url: URL) => boolean } & SlackApiOptions,
-): FetchAttachment => {
+): ((ref: AttachmentRef, dest: string, maxBytes: number) => Effect.Effect<void, unknown>) => {
   const allowUrl = options.allowUrl ?? isSlackFileUrl
   return (ref, dest, maxBytes) =>
     Effect.gen(function* () {

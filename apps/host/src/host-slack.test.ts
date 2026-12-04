@@ -110,6 +110,35 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     ).toEqual(['kurumi UBOT1', 'work UBOT1'])
   })
 
+  test('a file attached to a DM is kept as a reference, and the bot token is never sent to a download host outside files.slack.com', async () => {
+    await setupBase()
+    await createHome()
+    h.slack.files.set('F1', { name: 'a.txt', mimetype: 'text/plain', content: 'hello' })
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    const event = dm('e1', 'D1', '1.1')
+    h.slack.send({
+      ...event,
+      payload: {
+        event: {
+          ...event.payload.event,
+          subtype: 'file_share',
+          files: [{ id: 'F1', name: 'a.txt', mimetype: 'text/plain', size: 5 }],
+        },
+      },
+    })
+    await until('replied', () => h.slack.posts.length === 1)
+
+    expect(query('select attachments from inbound_messages')).toEqual([
+      { attachments: JSON.stringify([{ name: 'a.txt', type: 'text/plain', ref: 'F1', size: 5 }]) },
+    ])
+    expect(h.slack.lookups).toContain('files.info F1')
+    // The fake Slack serves over http on 127.0.0.1, which is not a Slack file host.
+    expect(h.slack.downloads).toEqual([])
+    host.kill()
+  })
+
   test('access set takes effect from the next message without a restart', async () => {
     await setupBase()
     await createHome()

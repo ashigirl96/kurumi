@@ -40,6 +40,8 @@ export type FetchAttachment = (
   ref: AttachmentRef,
   dest: string,
   maxBytes: number,
+  /** 受け取った Agent。チャンネルは Agent ごとに別の app を持つ */
+  agent: string,
 ) => Effect.Effect<void, unknown>
 
 /** 受信・送信とも 1 ファイルの上限。設定にしない */

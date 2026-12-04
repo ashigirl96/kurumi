@@ -321,7 +321,7 @@ const promptOf = (conversation: ConversationRow, row: InboundRow, staging: Attac
     const { humans, access } = yield* conversationFacts(conversation)
     const attachments = yield* stageAttachments(
       staging,
-      conversation.channel,
+      conversation,
       row,
       isAllowed(access, row.fromUser),
     )

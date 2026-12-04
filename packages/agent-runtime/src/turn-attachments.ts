@@ -10,7 +10,7 @@ import {
   safeFileName,
 } from './attachments.ts'
 import { containerAttachmentsDir } from './sandbox.ts'
-import type { InboundRow } from './store.ts'
+import type { ConversationRow, InboundRow } from './store.ts'
 
 export type AttachmentStaging = {
   /** このターンの置き場。ターンの終わりに消えるので、ここの持ち主はターン 1 つ */
@@ -35,7 +35,7 @@ const failedToFetch = '取り込みに失敗しました'
  */
 export const stageAttachments = (
   staging: AttachmentStaging,
-  channel: string,
+  conversation: Pick<ConversationRow, 'channel' | 'agent'>,
   row: Pick<InboundRow, 'id' | 'attachments'>,
   allowed: boolean,
 ): Effect.Effect<readonly PromptAttachment[]> =>
@@ -45,14 +45,16 @@ export const stageAttachments = (
       if (!allowed || attachment.earlier) return shown
       if (attachment.unavailable !== undefined)
         return { ...shown, unavailable: attachment.unavailable }
-      const fetchAttachment = staging.fetchers[channel]
+      const fetchAttachment = staging.fetchers[conversation.channel]
       if (fetchAttachment === undefined)
         return { ...shown, unavailable: 'このチャットでは添付ファイルを取り込めません' }
       const folder = `${row.id}-${index}`
       const dest = join(staging.dir, folder, safeFileName(attachment.name))
       return yield* Effect.tryPromise(() => mkdir(dirname(dest), { recursive: true })).pipe(
         Effect.andThen(
-          fetchAttachment(attachment, dest, maxAttachmentBytes).pipe(Effect.timeout('90 seconds')),
+          fetchAttachment(attachment, dest, maxAttachmentBytes, conversation.agent).pipe(
+            Effect.timeout('90 seconds'),
+          ),
         ),
         Effect.as({
           ...shown,
