@@ -528,8 +528,10 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       message(_ws, data) {
         acks.push(Ack.parse(JSON.parse(String(data))))
       },
-      close() {
+      close(ws) {
         closed += 1
+        const index = sockets.indexOf(ws)
+        if (index !== -1) sockets.splice(index, 1)
       },
     },
   })
