@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { toRoute } from '@kurumi/connections/declaration'
 import type { Connection, ConnectorRef } from '@kurumi/connections/model'
-import type { EntranceHandler } from '@kurumi/credential-gateway/request'
+import { type EntranceHandler, ownerKey } from '@kurumi/credential-gateway/request'
 import { type SeenRequest, fakeUpstream } from '@kurumi/credential-gateway/testing'
 import { Effect } from 'effect'
 
@@ -78,7 +78,7 @@ export const prepareConnectorCheck = async (
     }
     const call = opened.success
     const outcome = await connectors.call(
-      { owner: `turn:${ctx.turn.turnId}`, connectionId: connectorId, connector: ref },
+      { owner: ownerKey(ctx.turn), connectionId: connectorId, connector: ref },
       ctx.scope,
       { id: call.id, action: body.action, input: body.input },
       (raw) => Effect.runPromise(call.submit(raw)),

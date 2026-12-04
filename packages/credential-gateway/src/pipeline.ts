@@ -17,6 +17,7 @@ import {
   type RequestResult,
   type Route,
   type Submission,
+  ownerOf,
   refusalOfState,
   shapeOf,
 } from './request.ts'
@@ -205,7 +206,7 @@ export const handle =
     const { turn, route, connectionId } = submission
 
     const entryOf = ({ connection, judged, judgment }: Stage): RequestEntry => ({
-      turnId: turn.turnId,
+      ...ownerOf(turn),
       agent: turn.agent,
       route,
       connectionId,
@@ -297,6 +298,15 @@ export const handle =
         )
         if (!recorded) return yield* settle(internal)
       }
+
+      // 試しは、予定の回で許される判断までは確かめ、書き込みは送らない
+      if (turn.trial && judged.method !== 'GET' && judged.method !== 'HEAD')
+        return yield* settle(
+          refusal(
+            'trial-write',
+            '登録の前の試しは、GET と HEAD しか送らない。この要求は予定の回で許される判断だが、送っていない。',
+          ),
+        )
 
       if (judgment.decision === 'allow' && judged.mcp?.changed && judged.mcp.tool !== undefined)
         yield* (

@@ -8,13 +8,14 @@ import { parseConnector } from '@kurumi/credential-gateway/connector-call'
 import { askSession, parseMcp } from '@kurumi/credential-gateway/mcp-route'
 import { normalizeTarget } from '@kurumi/credential-gateway/normalize'
 import type { Stage } from '@kurumi/credential-gateway/pipeline'
-import type {
-  EntranceContext,
-  EntranceHandler,
-  Refusal,
-  Route,
-  Seen,
-  Submission,
+import {
+  type EntranceContext,
+  type EntranceHandler,
+  type Refusal,
+  type Route,
+  type Seen,
+  type Submission,
+  ownerKey,
 } from '@kurumi/credential-gateway/request'
 import { Effect } from 'effect'
 import { z } from 'zod'
@@ -197,7 +198,7 @@ const keyOf = (ctx: EntranceContext, connection: Connection) => {
   const connector = refOf(connection)
   return (
     connector && {
-      owner: `turn:${ctx.turn.turnId}`,
+      owner: ownerKey(ctx.turn),
       connectionId: connection.id,
       connector,
     }
@@ -260,7 +261,7 @@ export const makeEntrance = (deps: EntranceDeps): EntranceHandler => {
     signal.addEventListener('abort', () => void Effect.runPromise(opening.close), { once: true })
     try {
       const outcome = await deps.connectors.call(
-        { owner: `turn:${ctx.turn.turnId}`, connectionId: connection.id, connector },
+        { owner: ownerKey(ctx.turn), connectionId: connection.id, connector },
         ctx.scope,
         { id: opening.id, action, input, files },
         (request) => Effect.runPromise(opening.submit(request), { signal }),

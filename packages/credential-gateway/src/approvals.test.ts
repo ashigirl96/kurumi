@@ -51,7 +51,7 @@ const send = makeSend({
   resolve: async () => undefined,
 })
 
-const turn = (over: Partial<TurnRef> = {}): TurnRef => ({
+const turn = (over: Partial<Omit<TurnRef, 'turnId' | 'occurrenceId'>> = {}): TurnRef => ({
   token: 't',
   turnId: 1,
   agent: 'a',
