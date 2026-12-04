@@ -140,9 +140,9 @@ const retryBlocks = (row: Answered) => [
 
 export type SlackAccessRequestOptions = {
   readonly apiBase?: string
-  /** Instance の利用者。依頼はこの人と app の DM に出す。設定は動いている間に変わるので、使うたびに読む */
+  /** Kurumi Home の利用者。依頼はこの人と app の DM に出す。設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
-  readonly botToken: (agent: string) => Token | undefined
+  readonly botToken: Token
   readonly store: ChannelInbox['accessRequests']
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
 }
@@ -162,8 +162,7 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
     announcing
       .withPermit(
         Effect.gen(function* () {
-          const token = options.botToken(agent)
-          if (!token) return
+          const token = options.botToken
           const rows = yield* options.store.unannounced(agent)
           for (const row of rows) {
             const posted = yield* call(token, 'chat.postMessage', {
@@ -216,14 +215,8 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
         const user = yield* options.userId.pipe(Effect.option)
         const answer = answerOf[i.actionId]
         const id = /^\d+$/.test(i.value) ? Number(i.value) : undefined
-        const token = options.botToken(agent)
-        if (
-          user._tag !== 'Some' ||
-          user.value !== i.user ||
-          !answer ||
-          id === undefined ||
-          !token
-        ) {
+        const token = options.botToken
+        if (user._tag !== 'Some' || user.value !== i.user || !answer || id === undefined) {
           options.log({ event: 'access-request-rejected', detail: `${i.actionId} by ${i.user}` })
           return
         }

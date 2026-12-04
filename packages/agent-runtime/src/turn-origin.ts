@@ -1,7 +1,7 @@
 import { asc, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import { postTarget, placeOf } from './conversation-place.ts'
+import { postTargetOf } from './conversation-place.ts'
 import { type TurnId, conversations, inboundMessages, sessions, turns } from './schema.ts'
 import { AgentRuntimeDb } from './store.ts'
 
@@ -43,7 +43,7 @@ export const turnOrigin = (turnId: TurnId) =>
     return {
       channel: row.channel,
       room: row.room,
-      threadRoot: postTarget(placeOf(row.threadRoot)),
+      threadRoot: postTargetOf(row.threadRoot),
       kind: row.kind,
       anchor: row.anchor ?? undefined,
       requester: sender && { id: sender.id, name: sender.name ?? sender.id },

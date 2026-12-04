@@ -2,7 +2,7 @@ import { type SQL, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { AttachmentRef, OutboundAttachment, parseAttachments } from './attachments.ts'
-import { postTarget, placeOf } from './conversation-place.ts'
+import { postTargetOf } from './conversation-place.ts'
 import type { ConversationId } from './schema.ts'
 import { type Access, AgentRuntimeDb, attachmentViews, isAllowed } from './store.ts'
 
@@ -61,7 +61,7 @@ const toHit = (row: Row): Hit => ({
   conversation: {
     id: row.conversation_id,
     name: row.conversation_name,
-    threadRoot: postTarget(placeOf(row.thread_root)) ?? null,
+    threadRoot: postTargetOf(row.thread_root) ?? null,
   },
   afterReset: row.after_reset,
   at: new Date(row.at).toISOString(),

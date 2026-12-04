@@ -138,21 +138,29 @@ describe('全員に許した部屋で利用者以外が予定を作る', () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(() => creates(1), {
       schedule,
-      onScheduleNotice: (agent) => Effect.sync(() => void notified.push(agent)),
     })
     await run(
       h,
-      Effect.gen(function* () {
-        yield* sharedChannel
-        yield* (yield* Runtime).receive(fromBob('毎朝 9 時に'))
-        yield* eventually('turn', turnsEnded(1))
-        const [created] = yield* allSchedules
-        expect(created).toMatchObject({ registrant: 'bob', registrantIsUser: false })
-        expect(created!.expiresAt?.getTime()).toBe(clock.ms + 30 * day)
-        const [notice] = yield* allNotices
-        expect(notice).toMatchObject({ scheduleId: created!.id, kind: 'registered', dmTs: null })
-        expect(notified).toEqual(['test-agent'])
-      }),
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* (yield* Runtime).inbox.scheduleNotices.onNotice(
+            'test-agent',
+            Effect.sync(() => void notified.push('test-agent')),
+          )
+          yield* sharedChannel
+          yield* (yield* Runtime).receive(fromBob('毎朝 9 時に'))
+          yield* eventually('turn', turnsEnded(1))
+          const [created] = yield* allSchedules
+          expect(created).toMatchObject({ registrant: 'bob', registrantIsUser: false })
+          expect(created!.expiresAt?.getTime()).toBe(clock.ms + 30 * day)
+          const [notice] = yield* allNotices
+          expect(notice).toMatchObject({ scheduleId: created!.id, kind: 'registered', dmTs: null })
+          yield* eventually(
+            'notified',
+            Effect.sync(() => notified.length === 1),
+          )
+        }),
+      ),
     )
   })
 
@@ -365,41 +373,51 @@ describe('期限', () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(() => say('はい'), {
       schedule,
-      onScheduleNotice: (agent) => Effect.sync(() => void notified.push(agent)),
     })
     await run(
       h,
-      Effect.gen(function* () {
-        const parent = yield* sharedChannel
-        const others = (yield* register(parent.id, bob, clock.ms, '* * * * *', {
-          active: 3,
-          days: 1,
-        })).schedule
-        const users = (yield* register(parent.id, user, clock.ms, '0 0 1 1 *')).schedule
-        clock.ms += day + 30_000
-        yield* eventually(
-          'ended',
-          Effect.map(allSchedules, (rows) => rows[0]!.state === 'ended'),
-        )
-        const [first, second] = yield* allSchedules
-        expect(first).toMatchObject({
-          id: others.id,
-          state: 'ended',
-          endReason: 'expired',
-          nextAt: null,
-        })
-        expect(second).toMatchObject({ id: users.id, state: 'active' })
-        expect((yield* allNotices).map((n) => [n.kind, n.eventAt.getTime()])).toEqual([
-          ['registered', at('00:00:30')],
-          ['expired', at('00:00:30') + day],
-        ])
-        expect(yield* outcomesOf(others.id)).toEqual([])
-        expect(notified).toContain('test-agent')
-        yield* eventually(
-          'card expired',
-          Effect.sync(() => h.refreshes.some((r) => r.rewrites[0]?.cards[0]?.status === 'expired')),
-        )
-      }),
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* (yield* Runtime).inbox.scheduleNotices.onNotice(
+            'test-agent',
+            Effect.sync(() => void notified.push('test-agent')),
+          )
+          const parent = yield* sharedChannel
+          const others = (yield* register(parent.id, bob, clock.ms, '* * * * *', {
+            active: 3,
+            days: 1,
+          })).schedule
+          const users = (yield* register(parent.id, user, clock.ms, '0 0 1 1 *')).schedule
+          clock.ms += day + 30_000
+          yield* eventually(
+            'ended',
+            Effect.map(allSchedules, (rows) => rows[0]!.state === 'ended'),
+          )
+          const [first, second] = yield* allSchedules
+          expect(first).toMatchObject({
+            id: others.id,
+            state: 'ended',
+            endReason: 'expired',
+            nextAt: null,
+          })
+          expect(second).toMatchObject({ id: users.id, state: 'active' })
+          expect((yield* allNotices).map((n) => [n.kind, n.eventAt.getTime()])).toEqual([
+            ['registered', at('00:00:30')],
+            ['expired', at('00:00:30') + day],
+          ])
+          expect(yield* outcomesOf(others.id)).toEqual([])
+          yield* eventually(
+            'notified',
+            Effect.sync(() => notified.includes('test-agent')),
+          )
+          yield* eventually(
+            'card expired',
+            Effect.sync(() =>
+              h.refreshes.some((r) => r.rewrites[0]?.cards[0]?.status === 'expired'),
+            ),
+          )
+        }),
+      ),
     )
   })
 

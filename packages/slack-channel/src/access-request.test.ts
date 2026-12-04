@@ -38,7 +38,7 @@ const setup = (body = '<@UBOT1> 手伝って') => {
   const requests = makeSlackAccessRequests({
     apiBase: slack.apiBase,
     userId: Effect.succeed('U1'),
-    botToken: () => Effect.succeed('xoxb-test'),
+    botToken: Effect.succeed('xoxb-test'),
     log: () => {},
     store: {
       unannounced: () => Effect.succeed(row.dmTs === null ? [row] : []),

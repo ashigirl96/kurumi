@@ -1,37 +1,23 @@
-import {
-  answerAccessRequestOnce,
-  listUnannounced,
-  markAnnounced,
-} from '@kurumi/agent-runtime/access-requests'
 import type { CheckJob, CheckVerdict } from '@kurumi/agent-runtime/check-verdict'
 import {
   type AgentConfig,
-  type ChannelInbox,
   type CredentialGatewayPort,
   Runtime,
   type ScheduleConfig,
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
-import { lastPartCarries } from '@kurumi/agent-runtime/schedule-card'
-import {
-  type ScheduleLimits,
-  listUnannouncedNotices,
-  markNoticeAnnounced,
-  setSchedule,
-  stopFromNotice,
-  userActor,
-} from '@kurumi/agent-runtime/schedule-store'
-import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
+import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule-store'
 import { ConnectionStore } from '@kurumi/connections/store'
 import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
 import {
   type SlackChannelRun,
+  botUserIdOf,
   makeSlackChannel,
   runSlackChannel,
   slackAppOf,
 } from '@kurumi/slack-channel/channel'
 import type { CreateAgentPort } from '@kurumi/slack-channel/create-agent'
-import { type Token, callSlack, slackChannelName } from '@kurumi/slack-channel/deliver'
+import { slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Cause, Effect, Exit, Scope, type Semaphore } from 'effect'
 
 import { type StartupFailure, failure } from './exit-codes.ts'
@@ -78,18 +64,8 @@ export type ServeOptions = {
   readonly log: (entry: object) => void
 }
 
-const botUserIdOf = (apiBase: string, agent: string, botToken: Token) =>
-  Effect.flatMap(botToken, (token) => callSlack(apiBase, 'auth.test', token, {})).pipe(
-    Effect.flatMap((auth) =>
-      auth.user_id ? Effect.succeed(auth.user_id) : Effect.fail(new Error('no user_id')),
-    ),
-    Effect.mapError((e) =>
-      failure('credential', `cannot read the bot user of agent ${agent}: ${e.message}`),
-    ),
-  )
-
-// Kurumi Home 全体で 1 つの持ち主が受ける操作。Channel が扱わない押下の落ち先。
-const otherInteract =
+// Kurumi Home 全体で 1 つの持ち主が受ける操作（承認の答えと Agent を作るショートカット）。Channel が扱わない押下の落ち先。
+const homeInteract =
   (options: ServeOptions, agent: string): SlackChannelRun['interact'] =>
   (interaction) => {
     if ('kind' in interaction) {
@@ -108,9 +84,6 @@ export const serve = (options: ServeOptions) =>
     const { running, slackApiBase: apiBase } = options
     const serveScope = yield* Effect.scope
     const store = yield* ConnectionStore
-    const runtimeDb = yield* AgentRuntimeDb
-    const inDb = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
-      effect.pipe(Effect.provideService(AgentRuntimeDb, runtimeDb))
     const agentConfigOf = (app: RunningAgent): AgentConfig => ({
       dir: agentDir(options.home, app.settings.name),
       model: app.settings.model,
@@ -131,7 +104,14 @@ export const serve = (options: ServeOptions) =>
           const prepared: RunningAgent = {
             settings: agent,
             slack,
-            botUserId: yield* botUserIdOf(apiBase, agent.name, slack.botToken),
+            botUserId: yield* botUserIdOf(slack, { apiBase }).pipe(
+              Effect.mapError((e) =>
+                failure(
+                  'credential',
+                  `cannot read the bot user of agent ${agent.name}: ${e.message}`,
+                ),
+              ),
+            ),
             channel: makeSlackChannel(slack, { apiBase }),
             scope,
           }
@@ -144,13 +124,6 @@ export const serve = (options: ServeOptions) =>
         }).pipe(Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))))
       })
 
-    // 新しい予定の知らせを、その Agent の Channel の案内に渡す。Channel が動いている間だけ載る。
-    const noticeListeners = new Map<string, Effect.Effect<void>>()
-    const onNotice: ChannelInbox['scheduleNotices']['onNotice'] = (agent, announce) =>
-      Effect.acquireRelease(
-        Effect.sync(() => void noticeListeners.set(agent, announce)),
-        () => Effect.sync(() => void noticeListeners.delete(agent)),
-      )
     // Runtime は、起動の復旧で、動かす Agent の配達と表示を使うので、先に動いている一覧に載せる。
     const initial = yield* Effect.forEach(
       options.initial.settings.agents,
@@ -165,33 +138,11 @@ export const serve = (options: ServeOptions) =>
       checkSlots: options.checkSlots,
       occurrenceSlots: options.occurrenceSlots,
       scheduleLimits: options.scheduleLimits,
-      onScheduleNotice: (agent) =>
-        Effect.forkDetach(noticeListeners.get(agent) ?? Effect.void).pipe(Effect.asVoid),
       maintenance: { nightHour: memoryNightHour },
       ...(options.schedule && { schedule: options.schedule }),
     })
     yield* Effect.gen(function* () {
       const runtime = yield* Runtime
-      const inbox: ChannelInbox = {
-        receive: runtime.receive,
-        stopFromIndicator: runtime.stopFromIndicator,
-        accessRequests: {
-          unannounced: (agent) => inDb(listUnannounced(agent)),
-          announced: (id, dmTs) => inDb(markAnnounced(id, dmTs)),
-          answer: (agent, id, answer, by) => inDb(answerAccessRequestOnce(agent, id, answer, by)),
-        },
-        scheduleNotices: {
-          unannounced: (agent) => inDb(listUnannouncedNotices(agent)),
-          announced: (id, room, ts) => inDb(markNoticeAnnounced(id, room, ts)),
-          stop: (agent, id, dm) => inDb(stopFromNotice(agent, id, dm, Date.now())),
-          onNotice,
-        },
-        schedulePosts: {
-          carries: (agent, room, ts, id) => inDb(lastPartCarries(agent, room, ts, id)),
-          switchDelivery: (id, user, delivery) =>
-            inDb(setSchedule(id, userActor(user), { delivery })),
-        },
-      }
       // Agent を外すときだけ、Runtime からも外してターンを止める。Host が止まるときは、ターンの受信と記録を残して Recovery に任せる。
       const removing = new Set<string>()
       const stopAgent = (agent: string) =>
@@ -233,10 +184,10 @@ export const serve = (options: ServeOptions) =>
                 userId: options.slackUser,
                 agent,
                 botUserId: app.botUserId,
-                interact: otherInteract(options, agent),
+                interact: homeInteract(options, agent),
                 log: (entry) => options.log(entry),
               },
-              inbox,
+              runtime.inbox,
             )
           }),
         ).pipe(Effect.onError(() => stopAgent(app.settings.name)))

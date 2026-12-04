@@ -41,6 +41,16 @@ export const slackAppOf = (agent: { readonly name: string; readonly slackApp: st
     return { appToken: tokenOf('appToken'), botToken: tokenOf('botToken') } satisfies SlackApp
   })
 
+/** Agent の bot の user id。自分の発言を除き、メンションを見つけるのに使う */
+export const botUserIdOf = (app: SlackApp, env: SlackApiOptions) =>
+  Effect.flatMap(app.botToken, (token) =>
+    callSlack(env.apiBase ?? defaultApiBase, 'auth.test', token, {}),
+  ).pipe(
+    Effect.flatMap((auth) =>
+      auth.user_id ? Effect.succeed(auth.user_id) : Effect.fail(new Error('no user_id')),
+    ),
+  )
+
 export const makeSlackChannel = (app: SlackApp, env: SlackApiOptions): ChannelPort => {
   const options = { botToken: app.botToken, ...env }
   return {
@@ -51,7 +61,7 @@ export const makeSlackChannel = (app: SlackApp, env: SlackApiOptions): ChannelPo
 }
 
 export type SlackChannelEnv = SlackApiOptions & {
-  /** Instance の利用者。設定は動いている間に変わるので、使うたびに読む */
+  /** Kurumi Home の利用者。設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly log: (entry: object) => void
 }
@@ -79,7 +89,7 @@ export const runSlackChannel = (
     const options = {
       apiBase: env.apiBase,
       userId: env.userId,
-      botToken: () => app.botToken,
+      botToken: app.botToken,
       log: env.log,
     }
     const accessRequests = makeSlackAccessRequests({
@@ -133,7 +143,11 @@ export const runSlackChannel = (
   })
 
 /** Agent の app から、利用者の DM に 1 通送る */
-export const notifyUser = (app: SlackApp, env: SlackChannelEnv, text: string) =>
+export const notifyUser = (
+  app: SlackApp,
+  env: SlackApiOptions & Pick<SlackChannelEnv, 'userId'>,
+  text: string,
+) =>
   Effect.all([app.botToken, env.userId]).pipe(
     Effect.flatMap(([token, channel]) =>
       callSlack(env.apiBase ?? defaultApiBase, 'chat.postMessage', token, {

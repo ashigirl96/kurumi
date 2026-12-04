@@ -16,7 +16,7 @@ export type SlackSchedulePressOptions = {
   readonly apiBase?: string
   /** 設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
-  readonly botToken: (agent: string) => Token | undefined
+  readonly botToken: Token
   readonly store: ChannelInbox['schedulePosts']
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
 }
@@ -28,8 +28,8 @@ export const makeSlackSchedulePress = (options: SlackSchedulePressOptions) => {
     Effect.gen(function* () {
       const delivery = deliveryOf[i.actionId]
       const id = /^schedule:([1-9][0-9]*)$/.exec(i.value)?.[1]
-      const token = options.botToken(agent)
-      if (delivery === undefined || id === undefined || !token) {
+      const token = options.botToken
+      if (delivery === undefined || id === undefined) {
         options.log({ event: 'schedule-press-rejected', detail: `${i.actionId} by ${i.user}` })
         return
       }

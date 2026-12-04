@@ -12,7 +12,14 @@ import {
   Semaphore,
 } from 'effect'
 
-import { type AccessAnswer, type AccessRequestRow, holdFirstMention } from './access-requests.ts'
+import {
+  type AccessAnswer,
+  type AccessRequestRow,
+  answerAccessRequestOnce,
+  holdFirstMention,
+  listUnannounced,
+  markAnnounced,
+} from './access-requests.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { ChannelPort } from './channel.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
@@ -38,8 +45,16 @@ import {
 import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import type { Rewrite, ScheduleCard } from './schedule-card.ts'
-import type { ScheduleLimits, ScheduleNoticeRow } from './schedule-store.ts'
+import { type Rewrite, type ScheduleCard, lastPartCarries } from './schedule-card.ts'
+import {
+  type ScheduleLimits,
+  type ScheduleNoticeRow,
+  listUnannouncedNotices,
+  markNoticeAnnounced,
+  setSchedule,
+  stopFromNotice,
+  userActor,
+} from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
@@ -168,8 +183,6 @@ export type RuntimeConfig = {
   readonly schedule?: ScheduleConfig
   /** 利用者以外の予定の上限と期限。Agent の設定を使うたびに読む。既定は 3 件・30 日 */
   readonly scheduleLimits?: (agent: string) => Effect.Effect<ScheduleLimits>
-  /** 利用者の DM に出していない予定の知らせがあるとき、その Agent で呼ぶ */
-  readonly onScheduleNotice?: (agent: string) => Effect.Effect<void>
   /** 無いときと、Promise が落ちたときは sandbox-failed とみなす */
   readonly runCheck?: (job: CheckJob) => Promise<CheckVerdict>
   /** 確認ごとにコンテナを起こすので、同時に流す数を Host 全体で絞る。予定の回の確認と登録の前の試しが同じ枠を取り合う。無いときは絞らない */
@@ -181,6 +194,8 @@ export type RuntimeConfig = {
 export type RuntimeApi = {
   readonly receive: (message: InboundInput) => Effect.Effect<ReceiveOutcome, DbError>
   readonly stopFromIndicator: (request: IndicatorStop) => Effect.Effect<StopOutcome, DbError>
+  /** Channel が自分の Agent の名前で呼ぶ口。Host は保存の関数を包まず、これを Channel に渡す */
+  readonly inbox: ChannelInbox
   /** 動かす Agent に足す。同じ名前があれば設定を置き換え、走っているターンには次のターンから効く */
   readonly setAgent: (name: string, agent: AgentConfig) => Effect.Effect<void>
   /**
@@ -225,7 +240,7 @@ type Situation = {
   readonly access: Access | undefined
 }
 
-const placeOf = (s: Situation): Place =>
+const deliveryPlaceOf = (s: Situation): Place =>
   s.access === undefined
     ? 'closed'
     : s.dm
@@ -304,9 +319,13 @@ const makeRuntime = (config: RuntimeConfig) =>
       (agent, channel) => portOf(agent, channel)?.deliver,
       deliveryRetryDelay,
       config.deliveryTimeout,
-      (agent) => agents.get(agent)?.dir,
+      (agent) => (agents.get(agent) ?? leaving.get(agent))?.dir,
       config.schedule?.now ?? Date.now,
     )
+
+    const noticeListeners = new Map<string, Effect.Effect<void>>()
+    const inDb = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
+      effect.pipe(Effect.provideService(AgentRuntimeDb, db))
 
     const totalTurnSlots = config.maxConcurrentTurns ?? defaultTurnSlots
     const turnSlots = yield* Semaphore.make(totalTurnSlots)
@@ -334,7 +353,8 @@ const makeRuntime = (config: RuntimeConfig) =>
       notifyOutbound: outbox.notify,
       scheduleNow: config.schedule?.now ?? Date.now,
       scheduleLimits: config.scheduleLimits ?? (() => Effect.succeed(defaultScheduleLimits)),
-      scheduleNotice: config.onScheduleNotice ?? (() => Effect.void),
+      scheduleNotice: (agent: string) =>
+        Effect.forkDetach(noticeListeners.get(agent) ?? Effect.void).pipe(Effect.asVoid),
       runCheck: runTrial,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
@@ -557,7 +577,7 @@ const makeRuntime = (config: RuntimeConfig) =>
           message.threadRoot === undefined
             ? undefined
             : yield* findThread(message, { kind: 'thread', root: message.threadRoot })
-        const place = placeOf({
+        const place = deliveryPlaceOf({
           dm,
           style,
           thread: message.threadRoot !== undefined,
@@ -799,7 +819,32 @@ const makeRuntime = (config: RuntimeConfig) =>
         Effect.provideService(AgentRuntimeDb, db),
       )
 
-    return { receive, stopFromIndicator, setAgent, removeAgent } satisfies RuntimeApi
+    const inbox: ChannelInbox = {
+      receive,
+      stopFromIndicator,
+      accessRequests: {
+        unannounced: (agent) => inDb(listUnannounced(agent)),
+        announced: (id, dmTs) => inDb(markAnnounced(id, dmTs)),
+        answer: (agent, id, answer, by) => inDb(answerAccessRequestOnce(agent, id, answer, by)),
+      },
+      scheduleNotices: {
+        unannounced: (agent) => inDb(listUnannouncedNotices(agent)),
+        announced: (id, room, ts) => inDb(markNoticeAnnounced(id, room, ts)),
+        stop: (agent, id, dm) => inDb(stopFromNotice(agent, id, dm, Date.now())),
+        onNotice: (agent, announce) =>
+          Effect.acquireRelease(
+            Effect.sync(() => void noticeListeners.set(agent, announce)),
+            () => Effect.sync(() => void noticeListeners.delete(agent)),
+          ),
+      },
+      schedulePosts: {
+        carries: (agent, room, ts, id) => inDb(lastPartCarries(agent, room, ts, id)),
+        switchDelivery: (id, user, delivery) =>
+          inDb(setSchedule(id, userActor(user), { delivery })),
+      },
+    }
+
+    return { receive, stopFromIndicator, inbox, setAgent, removeAgent } satisfies RuntimeApi
   })
 
 /** Channel から Runtime への口。保存の関数は Agent を引数に取り、Channel は自分の Agent の名前で呼ぶ */

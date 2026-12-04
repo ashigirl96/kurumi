@@ -32,6 +32,8 @@ import {
   type ThreadPlace,
   placeOf,
   postTarget,
+  parentColumn,
+  postTargetOf,
   threadRootColumn,
   unrootedColumnPattern,
 } from './conversation-place.ts'
@@ -99,7 +101,7 @@ export type NewInboundMessage = Pick<
 
 type ConversationRecord = typeof conversations.$inferSelect
 
-/** `thread_root` の列は `place` に直してここから出す。列の値は `toConversation` と `threadRootColumn` の外で読まない */
+/** `thread_root` の列は `place` に直してここから出す。列の値は `toConversation` と `postTargetOf` が読み、`threadRootColumn` と `parentColumn` が書く */
 export type ConversationRow = Omit<ConversationRecord, 'threadRoot'> & {
   readonly place: ConversationPlace
 }
@@ -162,7 +164,7 @@ export const ensureParent = (input: ParentKey & Pick<ConversationRow, 'kind' | '
       .insert(conversations)
       .values({
         ...input,
-        threadRoot: '',
+        threadRoot: parentColumn,
         style: defaultStyle,
         access: dm ? 'user' : null,
       })
@@ -275,7 +277,13 @@ export const writeAccess = (
     }
     yield* db
       .insert(conversations)
-      .values({ ...key, threadRoot: '', kind: 'channel', style: 'threads', access: level })
+      .values({
+        ...key,
+        threadRoot: parentColumn,
+        kind: 'channel',
+        style: 'threads',
+        access: level,
+      })
       .onConflictDoUpdate({
         target: [
           conversations.channel,
@@ -305,7 +313,13 @@ export const setStyle = (
     const db = yield* AgentRuntimeDb
     yield* db
       .insert(conversations)
-      .values({ ...key, threadRoot: '', kind, style, access: kind === 'dm' ? 'user' : null })
+      .values({
+        ...key,
+        threadRoot: parentColumn,
+        kind,
+        style,
+        access: kind === 'dm' ? 'user' : null,
+      })
       .onConflictDoUpdate({
         target: [
           conversations.channel,
@@ -328,7 +342,7 @@ export const listAccess = Effect.gen(function* () {
       access: conversations.access,
     })
     .from(conversations)
-    .where(and(eq(conversations.threadRoot, ''), isNotNull(conversations.access)))
+    .where(and(eq(conversations.threadRoot, parentColumn), isNotNull(conversations.access)))
     .orderBy(asc(conversations.agent), asc(conversations.channel), asc(conversations.room))
 })
 
@@ -1264,9 +1278,7 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
       .set({ state: 'sending' })
       .where(and(eq(outboundMessages.id, next.id), eq(outboundMessages.state, 'pending')))
       .returning({ id: outboundMessages.id })
-    return claimed.length === 1
-      ? { ...next, threadRoot: postTarget(placeOf(next.threadRoot)) }
-      : undefined
+    return claimed.length === 1 ? { ...next, threadRoot: postTargetOf(next.threadRoot) } : undefined
   })
 
 export const hasUnsentOutbound = (agent: string) =>
@@ -1333,9 +1345,10 @@ export const recordPart = (message: Delivering, receipt: PartReceipt) =>
           .onConflictDoNothing()
         if (receipt.index !== 0) return
         const taken = alias(conversations, 'taken')
+        const postColumn = threadRootColumn({ kind: 'thread', root: receipt.platformMessageId })
         yield* tx
           .update(conversations)
-          .set({ threadRoot: receipt.platformMessageId })
+          .set({ threadRoot: postColumn })
           .where(
             and(
               eq(conversations.id, message.conversationId),
@@ -1350,7 +1363,7 @@ export const recordPart = (message: Delivering, receipt: PartReceipt) =>
                       eq(taken.channel, conversations.channel),
                       eq(taken.agent, conversations.agent),
                       eq(taken.room, conversations.room),
-                      eq(taken.threadRoot, receipt.platformMessageId),
+                      eq(taken.threadRoot, postColumn),
                     ),
                   ),
               ),

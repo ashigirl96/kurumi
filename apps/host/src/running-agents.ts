@@ -1,5 +1,5 @@
 import type { ChannelPort } from '@kurumi/agent-runtime/runtime'
-import type { Token } from '@kurumi/slack-channel/deliver'
+import type { SlackApp } from '@kurumi/slack-channel/channel'
 import type { Scope } from 'effect'
 
 import type { AgentSettings, WantedAgents } from './startup.ts'
@@ -10,7 +10,7 @@ import type { AgentSettings, WantedAgents } from './startup.ts'
  */
 export type RunningAgent = {
   readonly settings: AgentSettings
-  readonly slack: { readonly appToken: Token; readonly botToken: Token }
+  readonly slack: SlackApp
   readonly botUserId: string
   readonly channel: ChannelPort
   readonly scope: Scope.Closeable

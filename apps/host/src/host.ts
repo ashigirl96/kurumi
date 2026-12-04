@@ -135,7 +135,7 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
             told.add(key)
             return notifyUser(
               app,
-              { apiBase: options.slackApiBase, userId: slackUser, log },
+              { apiBase: options.slackApiBase, userId: slackUser },
               `Connection ${n.connection.name} の道具 ${n.tool} の定義が、確かめた後に変わっています。この Connection は広く許してあるので、止めずに通しました。確かめ直すまで、同じ知らせは出しません。\`kurumi connection route add ${n.connection.name} --mcp <URL>\` で確かめ直せます。`,
             ).pipe(Effect.catch(() => Effect.sync(() => void told.delete(key))))
           },

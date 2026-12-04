@@ -109,7 +109,7 @@ export type SlackScheduleNoticeOptions = {
   readonly apiBase?: string
   /** 知らせを出す DM の相手で、設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
-  readonly botToken: (agent: string) => Token | undefined
+  readonly botToken: Token
   readonly store: Omit<ChannelInbox['scheduleNotices'], 'onNotice'>
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
 }
@@ -126,8 +126,7 @@ export const makeSlackScheduleNotices = (options: SlackScheduleNoticeOptions) =>
     announcing
       .withPermit(
         Effect.gen(function* () {
-          const token = options.botToken(agent)
-          if (!token) return
+          const token = options.botToken
           for (const row of yield* options.store.unannounced(agent)) {
             // 1 行の投稿の失敗が、後ろの知らせを止めない。出せなかった行は、次の announce が出し直す。
             yield* Effect.gen(function* () {
@@ -149,8 +148,8 @@ export const makeSlackScheduleNotices = (options: SlackScheduleNoticeOptions) =>
   const press = (i: Interaction, agent: string): Effect.Effect<void> =>
     Effect.gen(function* () {
       const id = /^schedule:notice:([1-9][0-9]*)$/.exec(i.value)?.[1]
-      const token = options.botToken(agent)
-      if (i.actionId !== stopAction || id === undefined || !token) {
+      const token = options.botToken
+      if (i.actionId !== stopAction || id === undefined) {
         options.log({ event: 'schedule-notice-rejected', detail: `${i.actionId} by ${i.user}` })
         return
       }

@@ -41,7 +41,7 @@ const start = (rows: ScheduleNoticeRow[]) => {
   const notices = makeSlackScheduleNotices({
     apiBase: slack.apiBase,
     userId: Effect.succeed('U1'),
-    botToken: () => Effect.succeed('xoxb-test'),
+    botToken: Effect.succeed('xoxb-test'),
     store: {
       unannounced: () => Effect.succeed(rows.filter((r) => !announced.includes(r.id))),
       announced: (id) => Effect.sync(() => void announced.push(id)),

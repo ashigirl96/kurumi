@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
-import { postTarget, placeOf } from './conversation-place.ts'
+import { postTargetOf } from './conversation-place.ts'
 import {
   type ScheduleRule,
   absoluteTime,
@@ -46,6 +46,9 @@ export type Actor = {
 }
 
 /** CLI と DM のボタンは利用者の名前を知らないので、名前は null にする */
+// CLI と知らせの文面は、スレッドの根が無いことを空文字で受ける。
+const threadRootOrEmpty = (column: string) => postTargetOf(column) ?? ''
+
 export const userActor = (id: string): Actor => ({ id, name: null, isUser: true })
 
 export class ScheduleRefused extends Data.TaggedError('ScheduleRefused')<{
@@ -547,7 +550,7 @@ export const listSchedules = (
     return rows.map(({ schedule, room, threadRoot }) => ({
       ...schedule,
       room,
-      threadRoot: postTarget(placeOf(threadRoot)) ?? '',
+      threadRoot: threadRootOrEmpty(threadRoot),
     }))
   })
 
@@ -661,7 +664,7 @@ const noticeOf = (
     when,
     unworded,
     room,
-    threadRoot: postTarget(placeOf(threadRoot)) ?? '',
+    threadRoot: threadRootOrEmpty(threadRoot),
     expires:
       schedule.expiresAt === null ? null : absoluteTime(schedule.expiresAt.getTime(), zone, now),
   } satisfies ScheduleNoticeRow
