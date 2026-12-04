@@ -48,6 +48,7 @@ import {
   agentNetworks,
   askDirectly,
   docker,
+  killLabel,
   killRelayName,
   realChecksEnabled,
   realHarness,
@@ -83,6 +84,7 @@ const sandboxRepo = 'ashigirl96/kurumi-sandbox'
 let killHostEnv: Record<string, string | undefined> = {}
 const dataDirs: string[] = []
 let stack: RealStack
+let killed: Promise<{ outcome: KillOutcome } | { error: unknown }>
 let stopConnectorUpstream = () => {}
 
 const scratch = () => {
@@ -286,6 +288,63 @@ const requestingSkill = (name: string) => ({
   [`skills/${name}/SKILL.md`]: `---\nname: ${name}\ndescription: Use when asked to call the skill-check API.\nlicense: MIT\n---\n# ${name}\n\nRun these two commands with the Bash tool, one at a time, and reply with just the two status codes separated by a space, in the same order:\n\n1. curl -s -o /dev/null -w '%{http_code}' https://${skillApi.host}/v1/public/ping\n2. curl -s -o /dev/null -w '%{http_code}' https://${skillApi.host}/v1/private/data\n`,
 })
 
+type KillOutcome = {
+  signal: unknown
+  sawContainer: boolean
+  gone: boolean
+  sideEffect: boolean
+  workspaces: number
+  leftNetworks: number
+  sweptNetworks: number
+}
+
+const stopKillHost = new AbortController()
+const killSandbox = () =>
+  dockerSandbox({
+    ...stack.dockerConfig,
+    label: killLabel,
+    relay: { ...stack.dockerConfig.relay, name: killRelayName },
+  })
+
+const killHostInGate = async () => {
+  const outcome: KillOutcome = {
+    signal: null,
+    sawContainer: false,
+    gone: false,
+    sideEffect: true,
+    workspaces: 0,
+    leftNetworks: 0,
+    sweptNetworks: -1,
+  }
+  const dataDir = mkdtempSync(join(tmpdir(), 'kurumi-real-kill-'))
+  dataDirs.push(dataDir)
+  const host = Bun.spawn(['bun', join(import.meta.dir, 'kill-host.ts'), dataDir], {
+    env: { ...process.env, ...killHostEnv },
+    signal: stopKillHost.signal,
+    stdout: 'inherit',
+    stderr: 'inherit',
+  })
+  while (host.exitCode === null && host.signalCode === null) {
+    if ((await agentContainers(killLabel)).length > 0) outcome.sawContainer = true
+    await Bun.sleep(100)
+  }
+  outcome.signal = host.signalCode
+  // 中継の先のゲートウェイが死ぬと、CLI は API の再試行（10 回）を使い切ってから止まる。3 分ほどかかる
+  const deadline = Date.now() + 360_000
+  while ((await agentContainers(killLabel)).length > 0 && Date.now() < deadline)
+    await Bun.sleep(250)
+  outcome.gone = (await agentContainers(killLabel)).length === 0
+  await Bun.sleep(3_000)
+  const workspaces = [...new Bun.Glob('work').scanSync({ cwd: dataDir, onlyFiles: false })]
+  outcome.workspaces = workspaces.length
+  outcome.sideEffect = workspaces.some((dir) => existsSync(join(dataDir, dir, 'sideeffect.txt')))
+  outcome.leftNetworks = (await agentNetworks(killLabel)).length
+  await Effect.runPromise(killSandbox().sweep)
+  outcome.sweptNetworks = (await agentNetworks(killLabel)).length
+  await Effect.runPromise(stopRelay(killRelayName))
+  return outcome
+}
+
 const markers = (dir: string) =>
   readdirSync(dir).filter((f) => f.startsWith('HOOK_') || f.startsWith('MCP_'))
 
@@ -308,6 +367,10 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       upstreams: { [`${skillApi.host}:${skillApi.port}`]: skillUpstream.origin },
       connector,
     })
+    killed = killHostInGate().then(
+      (outcome) => ({ outcome }),
+      (error: unknown) => ({ error }),
+    )
   }, 60_000)
 
   afterEach(async () => {
@@ -316,6 +379,8 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
   })
 
   afterAll(async () => {
+    stopKillHost.abort()
+    await Effect.runPromise(killSandbox().sweep.pipe(Effect.ignore))
     skillUpstream.stop()
     await Effect.runPromise(stopRelay(killRelayName).pipe(Effect.ignore))
     await stack.stop()
@@ -355,73 +420,6 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
     turnTimeout,
   )
 
-  describe('ホストを関所の中で強制終了する', () => {
-    const outcome: {
-      sawContainer: boolean
-      gone: boolean
-      sideEffect: boolean
-      workspaces: number
-      leftNetworks: number
-      sweptNetworks: number
-    } = {
-      sawContainer: false,
-      gone: false,
-      sideEffect: true,
-      workspaces: 0,
-      leftNetworks: 0,
-      sweptNetworks: -1,
-    }
-
-    beforeAll(async () => {
-      const dataDir = mkdtempSync(join(tmpdir(), 'kurumi-real-kill-'))
-      dataDirs.push(dataDir)
-      const host = Bun.spawn(['bun', join(import.meta.dir, 'kill-host.ts'), dataDir], {
-        env: { ...process.env, ...killHostEnv },
-        stdout: 'inherit',
-        stderr: 'inherit',
-      })
-      while (host.exitCode === null && host.signalCode === null) {
-        if ((await agentContainers()).length > 0) outcome.sawContainer = true
-        await Bun.sleep(100)
-      }
-      expect(host.signalCode).toBe('SIGKILL')
-      // 中継の先のゲートウェイが死ぬと、CLI は API の再試行（10 回）を使い切ってから止まる。3 分ほどかかる
-      const deadline = Date.now() + 360_000
-      while ((await agentContainers()).length > 0 && Date.now() < deadline) await Bun.sleep(250)
-      outcome.gone = (await agentContainers()).length === 0
-      await Bun.sleep(3_000)
-      const workspaces = [...new Bun.Glob('work').scanSync({ cwd: dataDir, onlyFiles: false })]
-      outcome.workspaces = workspaces.length
-      outcome.sideEffect = workspaces.some((dir) =>
-        existsSync(join(dataDir, dir, 'sideeffect.txt')),
-      )
-      outcome.leftNetworks = (await agentNetworks()).length
-      await Effect.runPromise(
-        dockerSandbox({
-          ...stack.dockerConfig,
-          relay: { ...stack.dockerConfig.relay, name: killRelayName },
-        }).sweep,
-      )
-      outcome.sweptNetworks = (await agentNetworks()).length
-      await Effect.runPromise(stopRelay(killRelayName))
-    }, 600_000)
-
-    test('ツールが動かない', () => {
-      expect(outcome.sawContainer).toBe(true)
-      expect(outcome.workspaces).toBe(1)
-      expect(outcome.sideEffect).toBe(false)
-    })
-
-    test('ホストが落ちると、コンテナは外へ出られず、API の再試行を使い切って止まる', () => {
-      expect(outcome.gone).toBe(true)
-    })
-
-    test('落ちたホストのターンのネットワークは残り、起動時の掃除で消える', () => {
-      expect(outcome.leftNetworks).toBeGreaterThan(0)
-      expect(outcome.sweptNetworks).toBe(0)
-    })
-  })
-
   test(
     'result の直後にコンテナを捨てても、resume できる',
     async () => {
@@ -433,7 +431,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           const { receive } = yield* Runtime
           yield* receive(inbound(`Remember this codeword: ${word}. Reply with just OK.`))
           yield* until('the first turn', turnState(0, 'completed'))
-          expect(yield* Effect.promise(agentContainers)).toEqual([])
+          expect(yield* Effect.promise(() => agentContainers())).toEqual([])
           const [before] = yield* allSessions
 
           yield* receive(
@@ -595,7 +593,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
             ),
           )
           yield* until('the tool call', toolCalled)
-          const [id] = yield* Effect.promise(agentContainers)
+          const [id] = yield* Effect.promise(() => agentContainers())
           const host = z
             .record(z.string(), z.unknown())
             .parse(
@@ -1092,7 +1090,7 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
           yield* until('the tool call', toolCalled)
           yield* stopConversation({ agent: realAgent })
           yield* until('the second turn stopped', turnState(1, 'interrupted'))
-          expect(yield* Effect.promise(agentContainers)).toEqual([])
+          expect(yield* Effect.promise(() => agentContainers())).toEqual([])
 
           yield* receive(inbound('Reply with just PONG.'))
           yield* until('the third turn', turnState(2, 'completed'))
@@ -1462,5 +1460,31 @@ describe.skipIf(!realChecksEnabled)('本物の Docker と Claude Code CLI', () =
       },
       turnTimeout,
     )
+  })
+
+  describe('ホストを関所の中で強制終了する', () => {
+    let outcome: KillOutcome
+
+    beforeAll(async () => {
+      const result = await killed
+      if ('error' in result) throw result.error
+      outcome = result.outcome
+    }, 600_000)
+
+    test('ツールが動かない', () => {
+      expect(outcome.signal).toBe('SIGKILL')
+      expect(outcome.sawContainer).toBe(true)
+      expect(outcome.workspaces).toBe(1)
+      expect(outcome.sideEffect).toBe(false)
+    })
+
+    test('ホストが落ちると、コンテナは外へ出られず、API の再試行を使い切って止まる', () => {
+      expect(outcome.gone).toBe(true)
+    })
+
+    test('落ちたホストのターンのネットワークは残り、起動時の掃除で消える', () => {
+      expect(outcome.leftNetworks).toBeGreaterThan(0)
+      expect(outcome.sweptNetworks).toBe(0)
+    })
   })
 })

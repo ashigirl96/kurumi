@@ -26,6 +26,8 @@ export const killRelayName = 'kurumi-real-kill-relay'
 /** 利用者の本物のコンテナを、`sweep` が巻き込まないようにする専用のラベル */
 export const realLabel = 'kurumi.agent=real-checks'
 
+export const killLabel = 'kurumi.agent=real-checks-kill'
+
 export const Line = z.looseObject({
   type: z.string().optional(),
   subtype: z.string().optional(),
@@ -162,15 +164,13 @@ export const until = <R>(
 export const docker = async (...args: string[]) =>
   (await execFileAsync('docker', args)).stdout.trim()
 
-export const agentNetworks = () =>
-  docker('network', 'ls', '-q', '--filter', `label=${realLabel}`).then((out) =>
+export const agentNetworks = (label = realLabel) =>
+  docker('network', 'ls', '-q', '--filter', `label=${label}`).then((out) =>
     out.split('\n').filter(Boolean),
   )
 
-export const agentContainers = () =>
-  docker('ps', '-aq', '--filter', `label=${realLabel}`).then((out) =>
-    out.split('\n').filter(Boolean),
-  )
+export const agentContainers = (label = realLabel) =>
+  docker('ps', '-aq', '--filter', `label=${label}`).then((out) => out.split('\n').filter(Boolean))
 
 /** Runtime を通さずに、本物のコンテナで 1 つの質問に答えさせる。Runtime の設定では試せない `settingSources` の対照に使う */
 export const askDirectly = async (
