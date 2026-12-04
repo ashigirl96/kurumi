@@ -4,6 +4,7 @@ import {
   type Rewrite,
   type ScheduleCard,
   Undeliverable,
+  footnoteSeparator,
 } from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
@@ -107,10 +108,18 @@ const noticeHeader = {
   elements: [{ type: 'mrkdwn', text: ':seedling: *Kurumi からのお知らせ*' }],
 }
 
-const noticeBlocks = (text: string, first: boolean) => [
-  ...(first ? [noticeHeader] : []),
-  { type: 'section', text: { type: 'mrkdwn', text } },
-]
+const noticeBlocks = (text: string, first: boolean) => {
+  const at = text.lastIndexOf(footnoteSeparator)
+  const body = at < 0 ? text : text.slice(0, at)
+  const footnote = at < 0 ? undefined : text.slice(at + footnoteSeparator.length)
+  return [
+    ...(first ? [noticeHeader] : []),
+    { type: 'section', text: { type: 'mrkdwn', text: body } },
+    ...(footnote === undefined
+      ? []
+      : [{ type: 'context', elements: [{ type: 'mrkdwn', text: footnote }] }]),
+  ]
+}
 
 type FileToUpload = OutboundToDeliver['attachments'][number]
 
@@ -175,7 +184,11 @@ const payloadOf = (message: Carrier, text: string, index: number, parts: number)
   if (cardOnly(message)) return { text, blocks: replyWithCards('', message.cards) }
   if (message.kind === 'final' && last && message.cards.length > 0)
     return { text, blocks: replyWithCards(text, message.cards) }
-  if (message.kind === 'notice') return { text, blocks: noticeBlocks(text, index === 0) }
+  if (message.kind === 'notice')
+    return {
+      text: text.replace(footnoteSeparator, '\n'),
+      blocks: noticeBlocks(text, index === 0),
+    }
   return { text }
 }
 

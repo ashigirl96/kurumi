@@ -7,6 +7,8 @@ import { type Rewrite, type ScheduleCard, cardsOfOutbound, rewritesOf } from './
 import type { TurnId } from './schema.ts'
 import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
 
+export const footnoteSeparator = '\n---\n'
+
 type OutboundBase = {
   readonly id: number
   readonly channel: string

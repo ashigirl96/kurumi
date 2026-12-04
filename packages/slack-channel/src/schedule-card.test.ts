@@ -7,6 +7,7 @@ import {
   type OutboundToDeliver,
   type ScheduleCard,
   Undeliverable,
+  footnoteSeparator,
 } from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 
@@ -400,5 +401,21 @@ describe('配達の送り直し（会話と添付）', () => {
     )
     expect(error).toBeInstanceOf(Undeliverable)
     expect(error).toMatchObject({ reason: 'missing_scope', posted: [slack.posts[0]!.ts] })
+  })
+})
+
+describe('知らせの最後の行', () => {
+  test('footnoteSeparator より後ろは、本文の section と分けた小さな context に出し、通知の文には改行で続ける', async () => {
+    const { slack, deliver } = start()
+    await Effect.runPromise(
+      deliver(
+        message({ kind: 'notice', body: `本文です${footnoteSeparator}kurumi schedule show 3` }),
+      ),
+    )
+    const [post] = slack.posts
+    expect(post?.text).toBe('本文です\nkurumi schedule show 3')
+    expect(post?.blocks?.map((b) => b.type)).toEqual(['context', 'section', 'context'])
+    expect(JSON.stringify(post?.blocks?.[1])).not.toContain('kurumi schedule')
+    expect(JSON.stringify(post?.blocks?.[2])).toContain('kurumi schedule show 3')
   })
 })

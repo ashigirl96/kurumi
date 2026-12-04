@@ -3,11 +3,11 @@ import { Data, Effect } from 'effect'
 
 import {
   type ScheduleRule,
+  absoluteTime,
   defaultLateLimitMs,
-  describeRule,
   next,
   preview,
-  readableTime,
+  ruleWords,
   zoneOf,
 } from './schedule-rule.ts'
 import {
@@ -591,12 +591,12 @@ export type ScheduleNoticeRow = {
   readonly scheduleId: number
   readonly state: ScheduleRow['state']
   readonly registrant: string
-  readonly registrantName: string | null
+  readonly summary: Summary
   readonly request: string
-  readonly rule: string
+  readonly when: string
+  readonly unworded: string | undefined
   readonly room: string
   readonly threadRoot: string
-  /** 期限を、予定の規則の時刻帯で読める形にしたもの */
   readonly expires: string | null
 }
 
@@ -607,18 +607,23 @@ const noticeColumns = {
   threadRoot: conversations.threadRoot,
 }
 
-const noticeOf = ({
-  notice,
-  schedule,
-  room,
-  threadRoot,
-}: {
-  notice: typeof scheduleNotices.$inferSelect
-  schedule: ScheduleRow
-  room: string
-  threadRoot: string
-}) =>
-  ({
+const noticeOf = (
+  {
+    notice,
+    schedule,
+    room,
+    threadRoot,
+  }: {
+    notice: typeof scheduleNotices.$inferSelect
+    schedule: ScheduleRow
+    room: string
+    threadRoot: string
+  },
+  now: number,
+) => {
+  const zone = zoneOf(schedule.rule)
+  const { when, unworded } = ruleWords(schedule.rule, now, schedule.createdAt.getTime())
+  return {
     id: notice.id,
     kind: notice.kind,
     eventAt: notice.eventAt,
@@ -629,16 +634,16 @@ const noticeOf = ({
     scheduleId: schedule.id,
     state: schedule.state,
     registrant: schedule.registrant,
-    registrantName: schedule.registrantName,
+    summary: schedule.summary,
     request: schedule.request,
-    rule: describeRule(schedule.rule),
+    when,
+    unworded,
     room,
     threadRoot: optionalThreadRoot(threadRoot) ?? '',
     expires:
-      schedule.expiresAt === null
-        ? null
-        : readableTime(schedule.expiresAt.getTime(), zoneOf(schedule.rule)),
-  }) satisfies ScheduleNoticeRow
+      schedule.expiresAt === null ? null : absoluteTime(schedule.expiresAt.getTime(), zone, now),
+  } satisfies ScheduleNoticeRow
+}
 
 /** DM にまだ出していない知らせ。出し直しのたびに、出せていないものだけを返す */
 export const listUnannouncedNotices = (agent: string) =>
@@ -651,7 +656,7 @@ export const listUnannouncedNotices = (agent: string) =>
       .innerJoin(conversations, eq(conversations.id, schedules.conversationId))
       .where(and(eq(schedules.agent, agent), isNull(scheduleNotices.dmTs)))
       .orderBy(asc(scheduleNotices.id))
-    return rows.map(noticeOf)
+    return rows.map((row) => noticeOf(row, Date.now()))
   })
 
 export const markNoticeAnnounced = (id: number, room: string, ts: string) =>
@@ -700,11 +705,14 @@ export const stopFromNotice = (
           .select()
           .from(schedules)
           .where(eq(schedules.id, row.schedule.id))
-        return noticeOf({
-          ...row,
-          notice: { ...row.notice, stoppedAt: new Date(now) },
-          schedule: schedule!,
-        })
+        return noticeOf(
+          {
+            ...row,
+            notice: { ...row.notice, stoppedAt: new Date(now) },
+            schedule: schedule!,
+          },
+          now,
+        )
       }),
     )
   })

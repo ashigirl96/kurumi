@@ -17,7 +17,13 @@ import {
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
 import { sweepOutbox } from './outbound-files.ts'
-import { type Deliver, type OutboundToDeliver, Undeliverable, makeOutbox } from './outbound.ts'
+import {
+  type Deliver,
+  type OutboundToDeliver,
+  Undeliverable,
+  footnoteSeparator,
+  makeOutbox,
+} from './outbound.ts'
 import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
@@ -65,7 +71,7 @@ import {
 } from './turn.ts'
 import { finishCheck, recoverChecks, startCheck } from './wake-check.ts'
 
-export { Undeliverable }
+export { Undeliverable, footnoteSeparator }
 
 export type {
   AgentConfig,

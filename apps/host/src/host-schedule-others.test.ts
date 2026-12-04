@@ -108,8 +108,25 @@ describe.skipIf(!lockSupported)('a schedule a person other than the user registe
       )
       const notice = dmNotice('schedule:stop')!
       const text = JSON.stringify(notice.blocks)
-      for (const part of ['U2', 'C1', '毎分の要約', '`cron * * * * *', 'この予定を止める'])
+      for (const part of [
+        '<@U2> さんが <#C1> のスレッドで予定を作りました',
+        '要約',
+        '決まった規則で繰り返し',
+        'この予定を止める',
+      ])
         expect(text).toContain(part)
+      for (const part of ['利用者以外', 'Agent']) expect(text).not.toContain(part)
+      for (const part of [
+        '毎分の要約',
+        'あなた以外の人が登録した予定です',
+        '確認を待たずに動いています',
+      ])
+        expect(text).toContain(part)
+      const visible = JSON.stringify(
+        notice.blocks?.filter((b) => b.type !== 'actions').slice(0, -1),
+      )
+      expect(visible).not.toContain('kurumi schedule')
+      expect(JSON.stringify(notice.blocks?.at(-1))).toContain('kurumi schedule show 1')
 
       press()
       await until('rewritten', () => dmUpdates().length === 1)

@@ -41,3 +41,18 @@ export const failureText = (failure: CheckFailure) =>
     : failure.kind === 'upstream'
       ? `upstream:${failure.status}`
       : failure.kind
+
+const failureReasons: Readonly<Record<CheckFailure['kind'], string>> = {
+  refused: '接続の許可が無く、通信が断られました',
+  unknown: '送信したものの、結果を確かめられませんでした',
+  upstream: '接続先がエラーを返しました',
+  timeout: '確認が時間切れになりました',
+  'sandbox-failed': '確認を流す環境で失敗しました',
+  unassigned: 'この Agent に、その Connection が割り当てられていません',
+  'no-connector': 'その Connection には、確認を流せる経路がありません',
+  threw: '確認の本文が途中で止まりました',
+  'bad-result': '確認の本文が、決まった形の答えを返しませんでした',
+  interrupted: '確認の途中で Host が止まりました',
+}
+
+export const failureReason = (failure: CheckFailure) => failureReasons[failure.kind]
