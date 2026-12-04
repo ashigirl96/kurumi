@@ -45,6 +45,7 @@ const failed = (failure: CheckFailure): CheckVerdict => ({ kind: 'failed', failu
 export const makeCheckRunner =
   (deps: CheckRunnerDeps) =>
   async (job: CheckJob): Promise<CheckVerdict> => {
+    const startedAt = Date.now()
     const connection = await deps.assigned(job.agent, job.connection)
     if (!connection) return failed({ kind: 'unassigned' })
     const connector = connection.routes.connector?.connector
@@ -99,7 +100,9 @@ export const makeCheckRunner =
         job.owner.kind === 'trial'
           ? `trial:${job.owner.turnId}:${randomUUID()}`
           : ownerKey({ occurrenceId: job.owner.occurrenceId })
-      const timer = setTimeout(() => stop.resolve('stopped'), deps.timeoutMs ?? defaultTimeoutMs)
+      const remaining = (deps.timeoutMs ?? defaultTimeoutMs) - (Date.now() - startedAt)
+      if (remaining <= 0) return failed({ kind: 'timeout' })
+      const timer = setTimeout(() => stop.resolve('stopped'), remaining)
       const outcome = await Promise.race([
         deps.connectors.call(
           { owner: sandboxOwner, connectionId: connection.id, connector },

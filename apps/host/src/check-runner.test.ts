@@ -84,6 +84,7 @@ const ports = memoryPorts({
 })
 const sandbox = fakeConnectorSandbox(() => ({ actions: {} }))
 let timeoutMs = 5_000
+let lookupDelayMs = 0
 let pinned = true
 let run: (job: CheckJob) => Promise<unknown>
 let revoked: string[] = []
@@ -107,12 +108,14 @@ beforeAll(async () => {
     makeCheckRunner({
       gateway,
       connectors,
-      assigned: async (agent, name) =>
-        [...ports.state.connections.values()].find(
+      assigned: async (agent, name) => {
+        await Bun.sleep(lookupDelayMs)
+        return [...ports.state.connections.values()].find(
           (c) =>
             c.name === name &&
             ports.state.assignments.some((a) => a.agent === agent && a.connectionId === c.id),
-        ),
+        )
+      },
       verifyPin: () => {
         if (!pinned) throw new Error('the tree does not match its pin')
       },
@@ -132,6 +135,7 @@ beforeEach(() => {
   ports.seen.length = 0
   ports.state.assignments.splice(0, ports.state.assignments.length, ...structuredClone(pristine))
   timeoutMs = 5_000
+  lookupDelayMs = 0
   pinned = true
   revoked = []
 })
@@ -264,6 +268,15 @@ describe('check runner', () => {
       failure('timeout'),
     )
     await until('the sandbox is gone', () => sandbox.alive() === 0)
+    expect(revoked).toEqual(['revoked'])
+  })
+
+  test('the time limit covers the lookup of the Connection: past it, no sandbox starts', async () => {
+    timeoutMs = 150
+    lookupDelayMs = 300
+    const before = sandbox.started.length
+    expect(await run(job('return { wake: false }'))).toEqual(failure('timeout'))
+    expect(sandbox.started).toHaveLength(before)
     expect(revoked).toEqual(['revoked'])
   })
 
