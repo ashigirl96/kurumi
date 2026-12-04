@@ -13,7 +13,7 @@ import {
   sessions,
   turns,
 } from './schema.ts'
-import { type ConversationRow, AgentRuntimeDb, allowedUnder } from './store.ts'
+import { type ConversationRow, AgentRuntimeDb, allowedUnder, toConversation } from './store.ts'
 
 export const createMaintenanceTurn = (sessionId: string, reason: MaintenanceReason) =>
   Effect.gen(function* () {
@@ -122,13 +122,13 @@ export const historySince = (agent: string, from: HistoryPosition, limit: number
       const o = settled[j]
       if (o && (!r || o.at.getTime() < r.at.getTime())) {
         picked.push({
-          conversation: o.conversation,
+          conversation: toConversation(o.conversation),
           message: { from: 'agent', name: null, text: o.text, at: o.at },
         })
         j++
       } else if (r) {
         picked.push({
-          conversation: r.conversation,
+          conversation: toConversation(r.conversation),
           message: { from: 'user', name: r.name, text: r.text, at: r.at },
         })
         i++

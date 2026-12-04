@@ -74,7 +74,7 @@ const png = { name: 'a.png', type: 'image/png', ref: 'F1' }
 describe('受信の添付ファイル', () => {
   test('許された人のファイルは、ターンの間だけ読めるパスで渡り、ターンが終わると消える。会話履歴には参照だけが残る', async () => {
     const files = fetcher()
-    const h = harness(() => parked(), { attachments: { chat: files.fetchAttachment } })
+    const h = harness(() => parked(), { fetchAttachment: files.fetchAttachment })
     let seen = ''
     await run(
       h,
@@ -102,7 +102,7 @@ describe('受信の添付ファイル', () => {
 
   test('途中で押し込まれた受信のファイルも、同じターンの置き場に入る', async () => {
     const files = fetcher()
-    const h = harness(() => parked(), { attachments: { chat: files.fetchAttachment } })
+    const h = harness(() => parked(), { fetchAttachment: files.fetchAttachment })
     await run(
       h,
       Effect.gen(function* () {
@@ -130,7 +130,7 @@ describe('受信の添付ファイル', () => {
 
   test('許されない人のファイルと、加わる前の発言のファイルは、名前・種類・参照だけで、取り込まない', async () => {
     const files = fetcher()
-    const h = harness(() => say('はい'), { attachments: { chat: files.fetchAttachment } })
+    const h = harness(() => say('はい'), { fetchAttachment: files.fetchAttachment })
     await run(
       h,
       Effect.gen(function* () {
@@ -156,7 +156,7 @@ describe('受信の添付ファイル', () => {
     expect(files.calls).toEqual([])
 
     const second = fetcher()
-    const h2 = harness(() => say('はい'), { attachments: { chat: second.fetchAttachment } })
+    const h2 = harness(() => say('はい'), { fetchAttachment: second.fetchAttachment })
     await run(
       h2,
       Effect.gen(function* () {
@@ -193,12 +193,10 @@ describe('受信の添付ファイル', () => {
 
   test('取り込めなかったファイルは、理由つきで渡り、ターンは続く', async () => {
     const h = harness(() => say('はい'), {
-      attachments: {
-        chat: (ref) =>
-          ref.ref === 'F1'
-            ? Effect.fail(new AttachmentUnavailable({ reason: '上限を超えています' }))
-            : Effect.fail(new Error('boom')),
-      },
+      fetchAttachment: (ref) =>
+        ref.ref === 'F1'
+          ? Effect.fail(new AttachmentUnavailable({ reason: '上限を超えています' }))
+          : Effect.fail(new Error('boom')),
     })
     await run(
       h,
@@ -238,7 +236,7 @@ describe('受信の添付ファイル', () => {
 
   test('名前に区切りがあっても、パスは /attachments/<番号>/ の中に収まる', async () => {
     const files = fetcher()
-    const h = harness(() => say('はい'), { attachments: { chat: files.fetchAttachment } })
+    const h = harness(() => say('はい'), { fetchAttachment: files.fetchAttachment })
     await run(
       h,
       Effect.gen(function* () {

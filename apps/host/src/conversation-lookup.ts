@@ -1,3 +1,4 @@
+import { placeOf } from '@kurumi/agent-runtime/conversation-place'
 import { findThread } from '@kurumi/agent-runtime/store'
 import { slackChannelName } from '@kurumi/slack-channel/deliver'
 
@@ -25,7 +26,7 @@ export const findConversation = async (
     home,
     findThread(
       { channel: slackChannelName, agent, room: options.conversation ?? '' },
-      options.thread ?? '',
+      placeOf(options.thread ?? ''),
     ),
   )
   if (!conversation) throw new UserError(`no ${describeConversation(options)} of agent ${agent}`)

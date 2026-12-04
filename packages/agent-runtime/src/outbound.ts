@@ -5,7 +5,17 @@ import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'ef
 import { outboxRoot, removeStaged } from './outbound-files.ts'
 import { type Rewrite, type ScheduleCard, cardsOfOutbound, rewritesOf } from './schedule-card.ts'
 import type { TurnId } from './schema.ts'
-import { claimNextOutbound, markDelivered, markUndeliverable, releaseOutbound } from './store.ts'
+import {
+  AgentRuntimeDb,
+  type DbError,
+  type PartReceipt,
+  claimNextOutbound,
+  markDelivered,
+  markUndeliverable,
+  postsOf,
+  recordPart,
+  releaseOutbound,
+} from './store.ts'
 
 export const footnoteSeparator = '\n---\n'
 
@@ -39,12 +49,22 @@ export type OutboundToDeliver =
 /** 送り直しても届かないので、行を failed で終えて送り直さない */
 export class Undeliverable extends Data.TaggedError('Undeliverable')<{
   readonly reason: string
-  /** 諦める前に出し終えていた部分の ts。後の書き直しがその投稿を探せるよう、行と一緒に残す */
-  readonly posted?: readonly string[]
 }> {}
 
-/** 成功したら、投稿した発言の ts を、分けた部分の順に返す */
-export type Deliver = (message: OutboundToDeliver) => Effect.Effect<readonly string[], unknown>
+/** 前の試みまでに届いた部分。送り直しは、ここから続きを出す */
+type DeliveryProgress = {
+  /** 届いた投稿の ts。部分の順に並ぶ */
+  readonly posts: readonly string[]
+  /** 届いた添付ファイルの数 */
+  readonly files: number
+}
+
+/** 部分を 1 つ送るたびに `record` を呼ぶ。記録が終わるまでは、その部分は届いたことにならない */
+export type Deliver = (
+  message: OutboundToDeliver,
+  progress: DeliveryProgress,
+  record: (receipt: PartReceipt) => Effect.Effect<void, DbError>,
+) => Effect.Effect<void, unknown>
 
 const undeliverableOf = (exit: Exit.Exit<unknown, unknown>) => {
   const error = Exit.isFailure(exit)
@@ -78,7 +98,7 @@ const toDeliver = (
   })
 
 export const makeOutbox = (
-  channels: Readonly<Record<string, Deliver>>,
+  deliverOf: (agent: string, channel: string) => Deliver | undefined,
   retryDelay: Duration.Input,
   deliverTimeout: Duration.Input = '60 seconds',
   agentDirOf: (agent: string) => string | undefined = () => undefined,
@@ -91,6 +111,7 @@ export const makeOutbox = (
     const backoffUntil = new Map<string, number>()
 
     const deliverOne = Effect.gen(function* () {
+      const db = yield* AgentRuntimeDb
       const now = Date.now()
       for (const [sessionId, until] of backoffUntil)
         if (until <= now) backoffUntil.delete(sessionId)
@@ -101,7 +122,7 @@ export const makeOutbox = (
           : Effect.raceFirst(Queue.take(wake), Effect.sleep(retryDelay))
         return
       }
-      const deliver = channels[next.channel]
+      const deliver = deliverOf(next.agent, next.channel)
       const exit = yield* (
         deliver
           ? Effect.gen(function* () {
@@ -113,16 +134,21 @@ export const makeOutbox = (
                 type: file.type,
                 path: join(outboxRoot(dir!), file.staged),
               }))
-              return yield* deliver(yield* toDeliver({ ...next, attachments }, clock()))
+              return yield* deliver(
+                yield* toDeliver({ ...next, attachments }, clock()),
+                { posts: yield* postsOf(next.id), files: next.deliveredFiles },
+                (receipt) =>
+                  recordPart(next, receipt).pipe(Effect.provideService(AgentRuntimeDb, db)),
+              )
             })
           : Effect.fail(new Error(`unknown channel: ${next.channel}`))
       ).pipe(Effect.timeout(deliverTimeout), Effect.exit)
       // 配達し直しも取りこぼしもしないよう、記録だけをやり直す。
       const gaveUp = undeliverableOf(exit)
       const record = Exit.isSuccess(exit)
-        ? markDelivered(next, exit.value)
+        ? markDelivered(next.id)
         : gaveUp
-          ? markUndeliverable(next, gaveUp.posted ?? [])
+          ? markUndeliverable(next.id)
           : releaseOutbound(next.id)
       yield* record.pipe(
         Effect.tapError((error) => Effect.logWarning(`outbound ${next.id} not recorded`, error)),

@@ -1,6 +1,5 @@
-import type { Deliver, WorkingIndicator } from '@kurumi/agent-runtime/runtime'
-import type { makeSlackFetchAttachment } from '@kurumi/slack-channel/attachment'
-import type { Token } from '@kurumi/slack-channel/deliver'
+import type { ChannelPort } from '@kurumi/agent-runtime/runtime'
+import type { SlackApp } from '@kurumi/slack-channel/channel'
 import type { Scope } from 'effect'
 
 import type { AgentSettings, WantedAgents } from './startup.ts'
@@ -11,11 +10,9 @@ import type { AgentSettings, WantedAgents } from './startup.ts'
  */
 export type RunningAgent = {
   readonly settings: AgentSettings
-  readonly slack: { readonly appToken: Token; readonly botToken: Token }
+  readonly slack: SlackApp
   readonly botUserId: string
-  readonly deliver: Deliver
-  readonly indicator: WorkingIndicator
-  readonly fetchAttachment: ReturnType<typeof makeSlackFetchAttachment>
+  readonly channel: ChannelPort
   readonly scope: Scope.Closeable
 }
 

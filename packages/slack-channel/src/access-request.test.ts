@@ -37,8 +37,9 @@ const setup = (body = '<@UBOT1> 手伝って') => {
   let row = waiting(body)
   const requests = makeSlackAccessRequests({
     apiBase: slack.apiBase,
+    agent: 'kurumi',
     userId: Effect.succeed('U1'),
-    botToken: () => Effect.succeed('xoxb-test'),
+    botToken: Effect.succeed('xoxb-test'),
     log: () => {},
     store: {
       unannounced: () => Effect.succeed(row.dmTs === null ? [row] : []),
@@ -54,7 +55,6 @@ const setup = (body = '<@UBOT1> 手伝って') => {
     Effect.runPromise(
       requests.press(
         { user: 'U1', actionId, value: '7', channel: 'D1', messageTs: 'dm.1', triggerId: 't' },
-        'kurumi',
         redeliver,
       ),
     )
@@ -86,7 +86,7 @@ describe('利用許可の依頼の DM', () => {
     const { slack, requests } = setup(
       '<@UBOT1> *会話* <#C9> &lt;b&gt; <https://x.example|安全> &amp;',
     )
-    await Effect.runPromise(requests.announce('kurumi'))
+    await Effect.runPromise(requests.announce)
 
     expect(JSON.stringify(slack.posts[0]!.blocks)).toContain(
       JSON.stringify({

@@ -1,8 +1,3 @@
-import {
-  answerAccessRequestOnce,
-  listUnannounced,
-  markAnnounced,
-} from '@kurumi/agent-runtime/access-requests'
 import type { CheckJob, CheckVerdict } from '@kurumi/agent-runtime/check-verdict'
 import {
   type AgentConfig,
@@ -11,32 +6,18 @@ import {
   type ScheduleConfig,
 } from '@kurumi/agent-runtime/runtime'
 import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
-import { lastPartCarries } from '@kurumi/agent-runtime/schedule-card'
-import {
-  type ScheduleLimits,
-  listUnannouncedNotices,
-  markNoticeAnnounced,
-  setSchedule,
-  stopFromNotice,
-  userActor,
-} from '@kurumi/agent-runtime/schedule-store'
-import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
-import { ConnectionStore, readCredential } from '@kurumi/connections/store'
-import { makeSlackAccessRequests } from '@kurumi/slack-channel/access-request'
+import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule-store'
+import { ConnectionStore } from '@kurumi/connections/store'
 import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
-import { makeSlackFetchAttachment } from '@kurumi/slack-channel/attachment'
-import type { CreateAgentPort } from '@kurumi/slack-channel/create-agent'
 import {
-  type Token,
-  callSlack,
-  makeSlackDeliver,
-  slackChannelName,
-} from '@kurumi/slack-channel/deliver'
-import { makeSlackIndicator } from '@kurumi/slack-channel/indicator'
-import { scheduleActions } from '@kurumi/slack-channel/schedule-card'
-import { makeSlackScheduleNotices, stopAction } from '@kurumi/slack-channel/schedule-notice'
-import { makeSlackSchedulePress } from '@kurumi/slack-channel/schedule-press'
-import { connectSocketMode } from '@kurumi/slack-channel/socket-mode'
+  type SlackChannelRun,
+  botUserIdOf,
+  makeSlackChannel,
+  runSlackChannel,
+  slackAppOf,
+} from '@kurumi/slack-channel/channel'
+import type { CreateAgentPort } from '@kurumi/slack-channel/create-agent'
+import { slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Cause, Effect, Exit, Scope, type Semaphore } from 'effect'
 
 import { type StartupFailure, failure } from './exit-codes.ts'
@@ -83,41 +64,32 @@ export type ServeOptions = {
   readonly log: (entry: object) => void
 }
 
-const botUserIdOf = (apiBase: string, agent: string, botToken: Token) =>
-  Effect.flatMap(botToken, (token) => callSlack(apiBase, 'auth.test', token, {})).pipe(
-    Effect.flatMap((auth) =>
-      auth.user_id ? Effect.succeed(auth.user_id) : Effect.fail(new Error('no user_id')),
-    ),
-    Effect.mapError((e) =>
-      failure('credential', `cannot read the bot user of agent ${agent}: ${e.message}`),
-    ),
-  )
+// Kurumi Home 全体で 1 つの持ち主が受ける操作（承認の答えと Agent を作るショートカット）。Channel が扱わない押下の落ち先。
+const homeInteract =
+  (options: ServeOptions, agent: string): SlackChannelRun['interact'] =>
+  (interaction) => {
+    if ('kind' in interaction) {
+      if (interaction.kind === 'create-agent-open')
+        return (options.createAgent?.open(interaction, agent) ?? Effect.void).pipe(
+          Effect.as(undefined),
+        )
+      if (interaction.kind === 'create-agent-submit')
+        return options.createAgent?.submit(interaction, agent) ?? Effect.succeed(undefined)
+    }
+    return options.interact?.(interaction) ?? Effect.succeed(undefined)
+  }
 
 export const serve = (options: ServeOptions) =>
   Effect.gen(function* () {
     const { running, slackApiBase: apiBase } = options
     const serveScope = yield* Effect.scope
     const store = yield* ConnectionStore
-    const runtimeDb = yield* AgentRuntimeDb
-    const inDb = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
-      effect.pipe(Effect.provideService(AgentRuntimeDb, runtimeDb))
-    // 値は使うたびに保管から読むので、置き換えと停止は次の呼び出しから効く。
-    const tokenOf = (agent: string, id: string, field: 'appToken' | 'botToken'): Token =>
-      readCredential(id).pipe(
-        Effect.provideService(ConnectionStore, store),
-        Effect.mapError((e) => new Error(`cannot read the Slack app of agent ${agent}: ${e._tag}`)),
-        Effect.flatMap((credential) =>
-          credential?.[field] === undefined
-            ? Effect.fail(new Error(`the Slack app of agent ${agent} has no ${field}`))
-            : Effect.succeed(credential[field]),
-        ),
-      )
-    const agentConfigOf = (agent: AgentSettings): AgentConfig => ({
-      dir: agentDir(options.home, agent.name),
-      model: agent.model,
-      git: agent.git,
+    const agentConfigOf = (app: RunningAgent): AgentConfig => ({
+      dir: agentDir(options.home, app.settings.name),
+      model: app.settings.model,
+      git: app.settings.git,
+      channels: { [slackChannelName]: app.channel },
     })
-    const botToken = (agent: string) => running.get(agent)?.slack.botToken
 
     // lock を取ってから呼ぶ。失敗したら scope を閉じて lock を放すので、Agent は動いている一覧に載らない。scope は足した順の逆に閉じる。
     const prepare = (agent: AgentSettings, lock: number) =>
@@ -128,17 +100,19 @@ export const serve = (options: ServeOptions) =>
             scope,
             Effect.sync(() => release(lock)),
           )
-          const slack = {
-            appToken: tokenOf(agent.name, agent.slackApp, 'appToken'),
-            botToken: tokenOf(agent.name, agent.slackApp, 'botToken'),
-          }
+          const slack = yield* slackAppOf(agent).pipe(Effect.provideService(ConnectionStore, store))
           const prepared: RunningAgent = {
             settings: agent,
             slack,
-            botUserId: yield* botUserIdOf(apiBase, agent.name, slack.botToken),
-            deliver: makeSlackDeliver({ botToken: slack.botToken, apiBase }),
-            indicator: makeSlackIndicator({ botToken: slack.botToken, apiBase }),
-            fetchAttachment: makeSlackFetchAttachment({ botToken: slack.botToken, apiBase }),
+            botUserId: yield* botUserIdOf(slack, { apiBase }).pipe(
+              Effect.mapError((e) =>
+                failure(
+                  'credential',
+                  `cannot read the bot user of agent ${agent.name}: ${e.message}`,
+                ),
+              ),
+            ),
+            channel: makeSlackChannel(slack, { apiBase }),
             scope,
           }
           running.set(agent.name, prepared)
@@ -150,17 +124,6 @@ export const serve = (options: ServeOptions) =>
         }).pipe(Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))))
       })
 
-    const scheduleNotices = makeSlackScheduleNotices({
-      apiBase,
-      userId: options.slackUser,
-      botToken,
-      store: {
-        unannounced: (agent) => inDb(listUnannouncedNotices(agent)),
-        announced: (id, room, ts) => inDb(markNoticeAnnounced(id, room, ts)),
-        stop: (agent, id, dm) => inDb(stopFromNotice(agent, id, dm, Date.now())),
-      },
-      log: (entry) => options.log(entry),
-    })
     // Runtime は、起動の復旧で、動かす Agent の配達と表示を使うので、先に動いている一覧に載せる。
     const initial = yield* Effect.forEach(
       options.initial.settings.agents,
@@ -168,69 +131,18 @@ export const serve = (options: ServeOptions) =>
       { concurrency: 'unbounded' },
     )
     const runtimeLayer = Runtime.layer({
-      agents: Object.fromEntries(
-        options.initial.settings.agents.map((agent) => [agent.name, agentConfigOf(agent)]),
-      ),
+      agents: Object.fromEntries(initial.map((app) => [app.settings.name, agentConfigOf(app)])),
       sandbox: options.sandbox,
-      channels: {
-        [slackChannelName]: (message) =>
-          running.get(message.agent)?.deliver(message) ??
-          Effect.fail(new Error(`agent ${message.agent} has no Slack app`)),
-      },
-      indicators: {
-        [slackChannelName]: {
-          show: (target) =>
-            running.get(target.agent)?.indicator.show(target) ??
-            Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
-          clear: (target) =>
-            running.get(target.agent)?.indicator.clear(target) ??
-            Effect.fail(new Error(`agent ${target.agent} has no Slack app`)),
-        },
-      },
-      attachments: {
-        [slackChannelName]: (ref, dest, maxBytes, agent) =>
-          running.get(agent)?.fetchAttachment(ref, dest, maxBytes) ??
-          Effect.fail(new Error(`agent ${agent} has no Slack app`)),
-      },
       credentialGateway: options.credentialGateway,
       runCheck: options.runCheck,
       checkSlots: options.checkSlots,
       occurrenceSlots: options.occurrenceSlots,
       scheduleLimits: options.scheduleLimits,
-      onScheduleNotice: (agent) =>
-        Effect.forkDetach(scheduleNotices.announce(agent)).pipe(Effect.asVoid),
       maintenance: { nightHour: memoryNightHour },
       ...(options.schedule && { schedule: options.schedule }),
     })
     yield* Effect.gen(function* () {
       const runtime = yield* Runtime
-      const accessRequests = makeSlackAccessRequests({
-        apiBase,
-        userId: options.slackUser,
-        botToken,
-        store: {
-          unannounced: (agent) => inDb(listUnannounced(agent)),
-          announced: (id, dmTs) => inDb(markAnnounced(id, dmTs)),
-          answer: (agent, id, answer, by) => inDb(answerAccessRequestOnce(agent, id, answer, by)),
-        },
-        log: (entry) => options.log(entry),
-      })
-      const schedulePress = makeSlackSchedulePress({
-        apiBase,
-        userId: options.slackUser,
-        botToken,
-        store: {
-          carries: (agent, room, ts, id) => inDb(lastPartCarries(agent, room, ts, id)),
-          switchDelivery: (id, user, delivery) =>
-            inDb(setSchedule(id, userActor(user), { delivery })),
-        },
-        log: (entry) => options.log(entry),
-      })
-      const schedulePresses: Record<string, typeof schedulePress.press> = {
-        [stopAction]: scheduleNotices.press,
-        [scheduleActions['new-post']]: schedulePress.press,
-        [scheduleActions.here]: schedulePress.press,
-      }
       // Agent を外すときだけ、Runtime からも外してターンを止める。Host が止まるときは、ターンの受信と記録を残して Recovery に任せる。
       const removing = new Set<string>()
       const stopAgent = (agent: string) =>
@@ -245,7 +157,7 @@ export const serve = (options: ServeOptions) =>
         Scope.provide(app.scope)(
           Effect.gen(function* () {
             const agent = app.settings.name
-            yield* runtime.setAgent(agent, agentConfigOf(app.settings))
+            yield* runtime.setAgent(agent, agentConfigOf(app))
             yield* Scope.addFinalizer(
               app.scope,
               Effect.suspend(() =>
@@ -265,49 +177,18 @@ export const serve = (options: ServeOptions) =>
               ),
             )
             options.log({ event: 'slack-app', agent, botUserId: app.botUserId })
-            yield* connectSocketMode({
-              appToken: app.slack.appToken,
-              botToken: app.slack.botToken,
-              botUserId: app.botUserId,
-              apiBase,
-              userId: options.slackUser,
-              agent,
-              receive: (input) =>
-                runtime
-                  .receive(input)
-                  .pipe(
-                    Effect.tap((outcome) =>
-                      outcome === 'access-requested'
-                        ? Effect.forkDetach(accessRequests.announce(agent))
-                        : Effect.void,
-                    ),
-                  ),
-              stop: runtime.stopFromIndicator,
-              interact: (interaction, redeliver) => {
-                if ('kind' in interaction) {
-                  if (interaction.kind === 'create-agent-open')
-                    return (options.createAgent?.open(interaction, agent) ?? Effect.void).pipe(
-                      Effect.as(undefined),
-                    )
-                  if (interaction.kind === 'create-agent-submit')
-                    return (
-                      options.createAgent?.submit(interaction, agent) ?? Effect.succeed(undefined)
-                    )
-                  return options.interact?.(interaction) ?? Effect.succeed(undefined)
-                }
-                if (interaction.actionId.startsWith('access:'))
-                  return accessRequests
-                    .press(interaction, agent, redeliver)
-                    .pipe(Effect.as(undefined))
-                const pressSchedule = schedulePresses[interaction.actionId]
-                if (pressSchedule)
-                  return pressSchedule(interaction, agent).pipe(Effect.as(undefined))
-                return options.interact?.(interaction) ?? Effect.succeed(undefined)
+            yield* runSlackChannel(
+              app.slack,
+              {
+                apiBase,
+                userId: options.slackUser,
+                agent,
+                botUserId: app.botUserId,
+                interact: homeInteract(options, agent),
+                log: (entry) => options.log(entry),
               },
-              log: (entry) => options.log({ ...entry, agent }),
-            })
-            yield* Effect.forkScoped(accessRequests.announce(agent))
-            yield* Effect.forkScoped(scheduleNotices.announce(agent))
+              runtime.inbox,
+            )
           }),
         ).pipe(Effect.onError(() => stopAgent(app.settings.name)))
       for (const app of initial) yield* connect(app)
@@ -323,9 +204,9 @@ export const serve = (options: ServeOptions) =>
           yield* stopAgent(agent)
         }
         for (const settings of changes.refresh) {
-          const app = running.get(settings.name)!
-          yield* runtime.setAgent(settings.name, agentConfigOf(settings))
-          running.set(settings.name, { ...app, settings })
+          const app = { ...running.get(settings.name)!, settings }
+          yield* runtime.setAgent(settings.name, agentConfigOf(app))
+          running.set(settings.name, app)
         }
         const problems = new Map(wanted.rejected)
         yield* Effect.forEach(

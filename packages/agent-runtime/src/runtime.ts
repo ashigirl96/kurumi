@@ -1,9 +1,27 @@
 import { existsSync, rmSync } from 'node:fs'
 
-import { Context, Deferred, Duration, Effect, Layer, Option, Schedule, Semaphore } from 'effect'
+import {
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Schedule,
+  type Scope,
+  Semaphore,
+} from 'effect'
 
-import { holdFirstMention } from './access-requests.ts'
-import type { AttachmentRef, FetchAttachment } from './attachments.ts'
+import {
+  type AccessAnswer,
+  type AccessRequestRow,
+  answerAccessRequestOnce,
+  holdFirstMention,
+  listUnannounced,
+  markAnnounced,
+} from './access-requests.ts'
+import type { AttachmentRef } from './attachments.ts'
+import type { ChannelPort } from './channel.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
@@ -27,8 +45,16 @@ import {
 import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
-import type { Rewrite, ScheduleCard } from './schedule-card.ts'
-import type { ScheduleLimits } from './schedule-store.ts'
+import { type Rewrite, type ScheduleCard, lastPartCarries } from './schedule-card.ts'
+import {
+  type ScheduleLimits,
+  type ScheduleNoticeRow,
+  listUnannouncedNotices,
+  markNoticeAnnounced,
+  setSchedule,
+  stopFromNotice,
+  userActor,
+} from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
@@ -62,6 +88,7 @@ import {
   listUnassignedInbound,
   storeInbound,
 } from './store.ts'
+import { turnInputOf } from './turn-input.ts'
 import {
   type AgentConfig,
   type CredentialGatewayPort,
@@ -75,6 +102,7 @@ export { Undeliverable, footnoteSeparator }
 
 export type {
   AgentConfig,
+  ChannelPort,
   CredentialGatewayPort,
   Deliver,
   IndicatorStop,
@@ -139,7 +167,6 @@ export type RuntimeConfig = {
   /** 起動の時点で動かす Agent。動いている間の足し引きは `setAgent` と `removeAgent` で行う */
   readonly agents: Readonly<Record<string, AgentConfig>>
   readonly sandbox: Sandbox
-  readonly channels: Readonly<Record<string, Deliver>>
   readonly policy?: Policy
   readonly credentialGateway: CredentialGatewayPort
   /** 既定は defaultTurnSlots */
@@ -156,15 +183,10 @@ export type RuntimeConfig = {
   readonly schedule?: ScheduleConfig
   /** 利用者以外の予定の上限と期限。Agent の設定を使うたびに読む。既定は 3 件・30 日 */
   readonly scheduleLimits?: (agent: string) => Effect.Effect<ScheduleLimits>
-  /** 利用者の DM に出していない予定の知らせがあるとき、その Agent で呼ぶ */
-  readonly onScheduleNotice?: (agent: string) => Effect.Effect<void>
   /** 無いときと、Promise が落ちたときは sandbox-failed とみなす */
   readonly runCheck?: (job: CheckJob) => Promise<CheckVerdict>
   /** 確認ごとにコンテナを起こすので、同時に流す数を Host 全体で絞る。予定の回の確認と登録の前の試しが同じ枠を取り合う。無いときは絞らない */
   readonly checkSlots?: Semaphore.Semaphore
-  readonly indicators?: Readonly<Record<string, WorkingIndicator>>
-  /** チャンネルごとの、受信の添付ファイルの取り込み口。無いチャンネルの添付は、取り込めない理由つきで見せる */
-  readonly attachments?: Readonly<Record<string, FetchAttachment>>
   /** 表示を出し直す間隔。既定は 30 分（Slack の表示は 1 時間で消える） */
   readonly indicatorRefreshInterval?: Duration.Input
 }
@@ -172,6 +194,8 @@ export type RuntimeConfig = {
 export type RuntimeApi = {
   readonly receive: (message: InboundInput) => Effect.Effect<ReceiveOutcome, DbError>
   readonly stopFromIndicator: (request: IndicatorStop) => Effect.Effect<StopOutcome, DbError>
+  /** Channel が自分の Agent の名前で呼ぶ口。Host は保存の関数を包まず、これを Channel に渡す */
+  readonly inbox: ChannelInbox
   /** 動かす Agent に足す。同じ名前があれば設定を置き換え、走っているターンには次のターンから効く */
   readonly setAgent: (name: string, agent: AgentConfig) => Effect.Effect<void>
   /**
@@ -216,7 +240,7 @@ type Situation = {
   readonly access: Access | undefined
 }
 
-const placeOf = (s: Situation): Place =>
+const deliveryPlaceOf = (s: Situation): Place =>
   s.access === undefined
     ? 'closed'
     : s.dm
@@ -287,13 +311,21 @@ const makeRuntime = (config: RuntimeConfig) =>
     const db = yield* AgentRuntimeDb
     const scope = yield* Effect.scope
     const agents = new Map(Object.entries(config.agents))
+    // 外す Agent の止めたターンが、外し終わるまで配達と表示を使えるよう、外している間も残す。
+    const leaving = new Map<string, AgentConfig>()
+    const portOf = (agent: string, channel: string): ChannelPort | undefined =>
+      (agents.get(agent) ?? leaving.get(agent))?.channels[channel]
     const outbox = yield* makeOutbox(
-      config.channels,
+      (agent, channel) => portOf(agent, channel)?.deliver,
       deliveryRetryDelay,
       config.deliveryTimeout,
-      (agent) => agents.get(agent)?.dir,
+      (agent) => (agents.get(agent) ?? leaving.get(agent))?.dir,
       config.schedule?.now ?? Date.now,
     )
+
+    const noticeListeners = new Map<string, Effect.Effect<void>>()
+    const inDb = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb>) =>
+      effect.pipe(Effect.provideService(AgentRuntimeDb, db))
 
     const totalTurnSlots = config.maxConcurrentTurns ?? defaultTurnSlots
     const turnSlots = yield* Semaphore.make(totalTurnSlots)
@@ -321,13 +353,12 @@ const makeRuntime = (config: RuntimeConfig) =>
       notifyOutbound: outbox.notify,
       scheduleNow: config.schedule?.now ?? Date.now,
       scheduleLimits: config.scheduleLimits ?? (() => Effect.succeed(defaultScheduleLimits)),
-      scheduleNotice: config.onScheduleNotice ?? (() => Effect.void),
+      scheduleNotice: (agent: string) =>
+        Effect.forkDetach(noticeListeners.get(agent) ?? Effect.void).pipe(Effect.asVoid),
       runCheck: runTrial,
       turnTimeout: config.turnTimeout ?? defaultTurnTimeout,
       // 関所は、コンテナの中でコードを実行する攻撃者には境界にならないので、既定では全部を通す。
       policy: config.policy ?? (() => 'allow' as const),
-      indicators: config.indicators ?? {},
-      attachments: config.attachments ?? {},
       indicatorRefreshInterval: config.indicatorRefreshInterval ?? defaultIndicatorRefreshInterval,
     }
 
@@ -424,7 +455,8 @@ const makeRuntime = (config: RuntimeConfig) =>
               }
               if ((yield* getSession(session.id))?.status !== 'active') return
               // 枠が埋まっていれば待たずに戻り、行は枠が空いたときか次の見回りで拾われる。
-              const occurrence = waiting.some((row) => row.occurrenceId !== null)
+              const input = yield* turnInputOf(waiting)
+              const occurrence = input.kind === 'occurrence'
               if (occurrence) {
                 const slots = yield* occurrenceSlots
                 if (runningOccurrences >= slots) return
@@ -433,7 +465,7 @@ const makeRuntime = (config: RuntimeConfig) =>
               // 見回りが作った Session には置き場所が無く、生の受信の道に fs の待ちを挟むと押し込みが間に合わなくなるので、無いときだけ作る。
               if (!existsSync(sessionPaths(agent.dir, session).workspaceDir))
                 yield* makeSessionDirs(agent, session)
-              yield* runTurn({ ...turnDeps, agent }, session, waiting, turnControl).pipe(
+              yield* runTurn({ ...turnDeps, agent }, session, input, turnControl).pipe(
                 Effect.ensuring(occurrence ? releaseOccurrence : Effect.void),
               )
               for (const child of yield* listSessionsAwaitingHandoff) yield* kick(child)
@@ -544,8 +576,8 @@ const makeRuntime = (config: RuntimeConfig) =>
         const existingThread =
           message.threadRoot === undefined
             ? undefined
-            : yield* findThread(message, message.threadRoot)
-        const place = placeOf({
+            : yield* findThread(message, { kind: 'thread', root: message.threadRoot })
+        const place = deliveryPlaceOf({
           dm,
           style,
           thread: message.threadRoot !== undefined,
@@ -584,7 +616,12 @@ const makeRuntime = (config: RuntimeConfig) =>
         const conversation =
           root === undefined
             ? parent
-            : yield* ensureThread(parent, root, threadOrigin, earlier.map(asEarlier))
+            : yield* ensureThread(
+                parent,
+                { kind: 'thread', root },
+                threadOrigin,
+                earlier.map(asEarlier),
+              )
         if (decision === 'keep') {
           const kept = yield* storeInbound({
             ...toNewInbound(message, conversation.id),
@@ -624,7 +661,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.gen(function* () {
         const turn = yield* findIndicatedTurn(request)
         if (!turn) {
-          yield* clearIndicator(config.indicators ?? {}, request)
+          yield* clearIndicator(portOf(request.agent, request.channel)?.indicator, request)
           return 'no-turn' as const
         }
         if (!isAllowed(turn.access, request.fromUser)) return 'not-allowed' as const
@@ -710,7 +747,7 @@ const makeRuntime = (config: RuntimeConfig) =>
     const wakeSessions = yield* recover(
       config.sandbox,
       maintenance.discardSession,
-      config.indicators,
+      (target) => portOf(target.agent, target.channel)?.indicator,
     ).pipe(Effect.provideService(AgentRuntimeDb, db), Effect.orDie)
     // 届けるのを待つ行が参照しない送信の置き場は、前の Host が残したもの。
     const stagedInUse = yield* listLiveStagedFolders.pipe(
@@ -759,7 +796,11 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     // 外してから止めるので、止める間に予定の回や整理が、この Agent のターンを新しく始めない。
     const removeAgent = (name: string) =>
-      Effect.sync(() => agents.delete(name)).pipe(
+      Effect.sync(() => {
+        const current = agents.get(name)
+        if (current) leaving.set(name, current)
+        agents.delete(name)
+      }).pipe(
         Effect.andThen(control.stopAgent(name)),
         Effect.andThen(
           Effect.gen(function* () {
@@ -774,11 +815,80 @@ const makeRuntime = (config: RuntimeConfig) =>
             Effect.ignore,
           ),
         ),
+        Effect.ensuring(Effect.sync(() => void leaving.delete(name))),
         Effect.provideService(AgentRuntimeDb, db),
       )
 
-    return { receive, stopFromIndicator, setAgent, removeAgent } satisfies RuntimeApi
+    const inbox: ChannelInbox = {
+      receive,
+      stopFromIndicator,
+      accessRequests: {
+        unannounced: (agent) => inDb(listUnannounced(agent)),
+        announced: (id, dmTs) => inDb(markAnnounced(id, dmTs)),
+        answer: (agent, id, answer, by) => inDb(answerAccessRequestOnce(agent, id, answer, by)),
+      },
+      scheduleNotices: {
+        unannounced: (agent) => inDb(listUnannouncedNotices(agent)),
+        announced: (id, room, ts) => inDb(markNoticeAnnounced(id, room, ts)),
+        stop: (agent, id, dm) => inDb(stopFromNotice(agent, id, dm, Date.now())),
+        onNotice: (agent, announce) =>
+          Effect.acquireRelease(
+            Effect.sync(() => void noticeListeners.set(agent, announce)),
+            () => Effect.sync(() => void noticeListeners.delete(agent)),
+          ),
+      },
+      schedulePosts: {
+        carries: (agent, room, ts, id) => inDb(lastPartCarries(agent, room, ts, id)),
+        switchDelivery: (id, user, delivery) =>
+          inDb(setSchedule(id, userActor(user), { delivery })),
+      },
+    }
+
+    return { receive, stopFromIndicator, inbox, setAgent, removeAgent } satisfies RuntimeApi
   })
+
+/** Channel から Runtime への口。保存の関数は Agent を引数に取り、Channel は自分の Agent の名前で呼ぶ */
+export type ChannelInbox = {
+  readonly receive: RuntimeApi['receive']
+  readonly stopFromIndicator: RuntimeApi['stopFromIndicator']
+  readonly accessRequests: {
+    readonly unannounced: (agent: string) => Effect.Effect<readonly AccessRequestRow[], unknown>
+    readonly announced: (id: number, dmTs: string) => Effect.Effect<void, unknown>
+    readonly answer: (
+      agent: string,
+      id: number,
+      answer: AccessAnswer,
+      by: string,
+    ) => Effect.Effect<AccessRequestRow | undefined, unknown>
+  }
+  readonly scheduleNotices: {
+    readonly unannounced: (agent: string) => Effect.Effect<readonly ScheduleNoticeRow[], unknown>
+    readonly announced: (id: number, room: string, ts: string) => Effect.Effect<void, unknown>
+    readonly stop: (
+      agent: string,
+      id: number,
+      dm: { readonly room: string; readonly ts: string },
+    ) => Effect.Effect<ScheduleNoticeRow | undefined, unknown>
+    /** 新しい予定の知らせが出たときに、`announce` を呼ぶ。scope を閉じると外れる */
+    readonly onNotice: (
+      agent: string,
+      announce: Effect.Effect<void>,
+    ) => Effect.Effect<void, never, Scope.Scope>
+  }
+  readonly schedulePosts: {
+    readonly carries: (
+      agent: string,
+      room: string,
+      ts: string,
+      id: number,
+    ) => Effect.Effect<boolean, unknown>
+    readonly switchDelivery: (
+      id: number,
+      user: string,
+      delivery: 'here' | 'new-post',
+    ) => Effect.Effect<unknown, unknown>
+  }
+}
 
 export class Runtime extends Context.Service<Runtime, RuntimeApi>()(
   '@kurumi/agent-runtime/Runtime',

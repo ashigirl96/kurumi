@@ -7,12 +7,26 @@ import {
   type StopOutcome,
   Undeliverable,
 } from '@kurumi/agent-runtime/runtime'
+import { Runtime } from '@kurumi/agent-runtime/runtime'
+import {
+  deliveredRows,
+  disposeSandboxes,
+  eventually,
+  harness,
+  inbound,
+  onSharedDb,
+  pauseStatement,
+  say,
+  turnsEnded,
+} from '@kurumi/agent-runtime/testing/harness'
 import { Effect, Exit, Scope } from 'effect'
+import { Statement } from 'effect/sql'
 
+import { makeSlackChannel } from './channel.ts'
 import { makeSlackDeliver } from './deliver.ts'
 import { makeSlackIndicator } from './indicator.ts'
 import { type SlackLog, connectSocketMode } from './socket-mode.ts'
-import { type FakeSlack, fakeSlack } from './testing.ts'
+import { type FakeSlack, afterTurn, fakeSlack, withLedger } from './testing.ts'
 
 const me = 'UME'
 const dm = 'D1'
@@ -28,6 +42,8 @@ type Rig = {
 }
 
 const rigs: Rig[] = []
+afterEach(disposeSandboxes)
+
 const closers: (() => void)[] = []
 afterEach(async () => {
   for (const rig of rigs.splice(0)) await rig.close()
@@ -521,23 +537,26 @@ describe('Socket Mode の受信', () => {
 })
 
 const longBody = Array.from({ length: 400 }, (_, i) => `row ${i}`).join('\n')
+const manyRows = Array.from({ length: 2000 }, (_, i) => `row ${i}`).join('\n')
 
 const post = async (kind: 'final' | 'progress' | 'notice', body: string) => {
   const slack = fakeSlack()
   closers.push(() => slack.stop())
   await Effect.runPromise(
-    makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })({
-      id: 1,
-      channel: 'slack',
-      room: dm,
-      agent: 'personal',
-      sessionId: 's',
-      turnId: null,
-      attachments: [],
-      cards: [],
-      kind,
-      body,
-    }),
+    withLedger(makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase }))(
+      {
+        id: 1,
+        channel: 'slack',
+        room: dm,
+        agent: 'personal',
+        sessionId: 's',
+        turnId: null,
+        attachments: [],
+        cards: [],
+        kind,
+        body,
+      },
+    ),
   )
   return slack.posts
 }
@@ -574,10 +593,12 @@ describe('makeSlackDeliver', () => {
   test('スレッドの会話への送信メッセージは、分けた部分のすべてを、そのスレッドへ出し、親の会話へは thread_ts を付けない', async () => {
     const slack = fakeSlack()
     closers.push(() => slack.stop())
-    const deliver = makeSlackDeliver({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: slack.apiBase,
-    })
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: slack.apiBase,
+      }),
+    )
     const outbound = {
       channel: 'slack',
       room: 'C1',
@@ -603,10 +624,12 @@ describe('makeSlackDeliver', () => {
       const slack = fakeSlack()
       closers.push(() => slack.stop())
       slack.failPostAttempts.add(k)
-      const deliver = makeSlackDeliver({
-        botToken: Effect.succeed('xoxb-test'),
-        apiBase: slack.apiBase,
-      })
+      const deliver = withLedger(
+        makeSlackDeliver({
+          botToken: Effect.succeed('xoxb-test'),
+          apiBase: slack.apiBase,
+        }),
+      )
       const outbound = {
         id: 7,
         channel: 'slack',
@@ -627,26 +650,69 @@ describe('makeSlackDeliver', () => {
     }
   })
 
-  test('投稿した発言の ts を、分けた部分の順に返す', async () => {
+  test('Host が 3 つ目の部分を出した後、その記録の前に止まっても、起こし直した後に 1 つ目と 2 つ目の部分は 1 度ずつしか出ない', async () => {
+    const reference = await post('final', manyRows)
+    expect(reference.length).toBeGreaterThan(3)
     const slack = fakeSlack()
     closers.push(() => slack.stop())
-    const ts = await Effect.runPromise(
-      makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })({
-        id: 1,
-        channel: 'slack',
-        room: dm,
-        agent: 'personal',
-        sessionId: 's',
-        turnId: null,
-        attachments: [],
-        cards: [],
-        kind: 'final',
-        body: longBody,
+    const gate = Promise.withResolvers<void>()
+    const h = harness(() => say(manyRows), {
+      deliver: afterTurn(
+        gate,
+        makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase }),
+      ),
+    })
+    let inserts = 0
+    const pause = pauseStatement(
+      (sql) => sql.startsWith('insert into "outbound_posts"') && ++inserts === 3,
+    )
+    await onSharedDb(h, (boot) =>
+      Effect.gen(function* () {
+        yield* boot(
+          Effect.gen(function* () {
+            yield* (yield* Runtime).receive(inbound('やって'))
+            yield* eventually('turn completed', turnsEnded(1))
+            pause.arm()
+            gate.resolve()
+            yield* Effect.promise(() => pause.reached)
+          }),
+        ).pipe(Effect.provideService(Statement.CurrentTransformer, pause.transformer))
+        yield* boot(deliveredRows(1))
       }),
     )
-    expect(ts.length).toBeGreaterThan(1)
-    expect(new Set(ts).size).toBe(ts.length)
-    expect(ts).toEqual(slack.posts.map((p) => p.ts))
+    // 記録していない 3 つ目の部分だけが、送り直しで重なる。
+    expect(slack.posts.map((p) => p.text)).toEqual([
+      ...reference.slice(0, 3).map((p) => p.text),
+      ...reference.slice(2).map((p) => p.text),
+    ])
+  })
+
+  test('分けた部分を順に投稿し、投稿ごとに、部分の番号と Slack の ts を 1 回ずつ記録する', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const receipts: unknown[] = []
+    await Effect.runPromise(
+      makeSlackDeliver({ botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase })(
+        {
+          id: 1,
+          channel: 'slack',
+          room: dm,
+          agent: 'personal',
+          sessionId: 's',
+          turnId: null,
+          attachments: [],
+          cards: [],
+          kind: 'final',
+          body: longBody,
+        },
+        { posts: [], files: 0 },
+        (receipt) => Effect.sync(() => void receipts.push(receipt)),
+      ),
+    )
+    expect(receipts.length).toBeGreaterThan(1)
+    expect(receipts).toEqual(
+      slack.posts.map((p, index) => ({ kind: 'post', index, platformMessageId: p.ts })),
+    )
   })
 
   test('bot が外された会話への投稿は Undeliverable で失敗し、ほかの失敗はそうならない', async () => {
@@ -654,10 +720,12 @@ describe('makeSlackDeliver', () => {
     closers.push(() => slack.stop())
     slack.notInChannel.add('C-LEFT')
     slack.failPostAttempts.add(2)
-    const deliver = makeSlackDeliver({
-      botToken: Effect.succeed('xoxb-test'),
-      apiBase: slack.apiBase,
-    })
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: slack.apiBase,
+      }),
+    )
     const to = (room: string) =>
       Effect.runPromise(
         deliver({
@@ -755,5 +823,36 @@ describe('agent_session_stopped', () => {
     rig.slack.sendStop({ envelopeId: 's1', channel: dm, user: me, threadTs: '1.1' })
     await until(() => rig.slack.acks.length === 1)
     expect(rig.logs.some((l) => l.event === 'stop-failed')).toBe(true)
+  })
+})
+
+describe('makeSlackChannel', () => {
+  test('1 つの app の 3 つの口が、同じ bot token で Slack を呼ぶ', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    const port = makeSlackChannel(
+      { appToken: Effect.succeed('xapp-test'), botToken: Effect.succeed('xoxb-test') },
+      { apiBase: slack.apiBase },
+    )
+    await Effect.runPromise(
+      withLedger(port.deliver)({
+        id: 1,
+        channel: 'slack',
+        room: dm,
+        agent: 'personal',
+        sessionId: 's',
+        turnId: null,
+        attachments: [],
+        cards: [],
+        kind: 'final',
+        body: 'こんにちは',
+      }),
+    )
+    await Effect.runPromise(
+      port.indicator!.show({ channel: 'slack', agent: 'personal', room: dm, anchor: '1.1' }),
+    )
+    expect(slack.posts.map((p) => p.token)).toEqual(['xoxb-test'])
+    expect(slack.statuses.map((s) => s.token)).toEqual(['xoxb-test'])
+    expect(port.fetchAttachment).toBeDefined()
   })
 })

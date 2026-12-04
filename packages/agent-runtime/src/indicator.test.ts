@@ -3,7 +3,6 @@ import { mkdirSync } from 'node:fs'
 
 import { Effect } from 'effect'
 
-import { indicatorAnchorOf } from './indicator.ts'
 import type { IndicatorStop, IndicatorTarget, WorkingIndicator } from './indicator.ts'
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, Runtime } from './runtime.ts'
@@ -14,7 +13,6 @@ import {
   setAccess,
   setStyle,
   transitionTurn,
-  unrootedThreadRoot,
 } from './store.ts'
 import {
   allTurns,
@@ -60,7 +58,7 @@ const withIndicator = (
   script: Parameters<typeof harness>[0],
   fake: ReturnType<typeof fakeIndicator>,
   overrides: Parameters<typeof harness>[1] = {},
-) => harness(script, { indicators: { chat: fake.indicator }, ...overrides })
+) => harness(script, { indicator: fake.indicator, ...overrides })
 
 const shownTimes = (calls: readonly Call[]) => calls.filter(([kind]) => kind === 'show').length
 const cleared = (fake: ReturnType<typeof fakeIndicator>) =>
@@ -78,28 +76,6 @@ const mention = (body: string, overrides: Partial<InboundInput> = {}) =>
     mentioned: true,
     ...overrides,
   })
-
-const row = (platformMessageId: string, wakes: boolean) => ({ platformMessageId, wakes })
-
-describe('Working Indicator の付け先', () => {
-  test('スレッドは根、本流は起こした最後の受信（起こした受信が無ければ最後の受信）、受信が無ければ付けない', () => {
-    expect(indicatorAnchorOf({ threadRoot: '1.0' }, [row('1.1', true)])).toBe('1.0')
-    expect(indicatorAnchorOf({ threadRoot: '' }, [row('2.1', true), row('2.2', true)])).toBe('2.2')
-    expect(indicatorAnchorOf({ threadRoot: '' }, [row('3.1', true), row('3.2', false)])).toBe('3.1')
-    expect(indicatorAnchorOf({ threadRoot: '' }, [row('4.1', false), row('4.2', false)])).toBe(
-      '4.2',
-    )
-    expect(indicatorAnchorOf({ threadRoot: '' }, [])).toBeUndefined()
-    expect(indicatorAnchorOf({ threadRoot: '1.0' }, [])).toBeUndefined()
-  })
-
-  test('予定の回は、本流と、最初の投稿がまだ無い new-post のスレッドには付ける発言が無いので付けず、スレッドでは根に付ける', () => {
-    const occurrence = { platformMessageId: 'occurrence:1', wakes: true, occurrenceId: 1 }
-    expect(indicatorAnchorOf({ threadRoot: '' }, [occurrence])).toBeUndefined()
-    expect(indicatorAnchorOf({ threadRoot: unrootedThreadRoot(1) }, [occurrence])).toBeUndefined()
-    expect(indicatorAnchorOf({ threadRoot: '1.0' }, [occurrence])).toBe('1.0')
-  })
-})
 
 describe('ターンの間の Working Indicator', () => {
   test('DM では、ターンを動かした受信に出し、ターンが完了したら消す', async () => {
@@ -287,8 +263,7 @@ describe('ターンの間の Working Indicator', () => {
   })
 
   test('チャンネルに表示の出し入れが無ければ、何も出さずに答える', async () => {
-    const fake = fakeIndicator()
-    const h = harness(() => say('答え'), { indicators: { other: fake.indicator } })
+    const h = harness(() => say('答え'))
     await run(
       h,
       Effect.gen(function* () {
@@ -298,7 +273,6 @@ describe('ターンの間の Working Indicator', () => {
         expect((yield* allTurns)[0]?.indicatorAnchor).toBeNull()
       }),
     )
-    expect(fake.calls).toEqual([])
   })
 })
 

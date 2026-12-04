@@ -69,6 +69,23 @@ describe.skipIf(!lockSupported)('agent create and remove against a running host'
     expect(app.deleted).toBe(true)
   })
 
+  test('removing one of two agents leaves the other receiving and answering', async () => {
+    await startHost('reply')
+    expect((await h.run(['agent', 'create', 'second'])).code).toBe(0)
+    await until('second connected', () => h.slack.openConnections() === 2)
+    expect((await h.run(['agent', 'create', 'third'])).code).toBe(0)
+    await until('third connected', () => h.slack.openConnections() === 3)
+    const [second, third] = [...h.slack.apps.values()]
+
+    expect((await h.run(['agent', 'remove', 'second', '--yes'])).code).toBe(0)
+    await until('second socket closed', () => h.slack.openConnections() === 2)
+    expect(second!.deleted).toBe(true)
+
+    h.slack.send(dm('e1', 'D-THIRD', '1.1'), third!.appTokens[0])
+    await until('third replied', () => h.slack.posts.length === 1)
+    expect(h.slack.posts[0]).toMatchObject({ token: third!.botToken, channel: 'D-THIRD' })
+  })
+
   test('a created agent downloads a file attached to its DM with its own bot token', async () => {
     await startHost('reply')
     expect((await h.run(['agent', 'create', 'second'])).code).toBe(0)

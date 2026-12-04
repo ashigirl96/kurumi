@@ -2,14 +2,9 @@ import { type SQL, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { AttachmentRef, OutboundAttachment, parseAttachments } from './attachments.ts'
+import { postTargetOf } from './conversation-place.ts'
 import type { ConversationId } from './schema.ts'
-import {
-  type Access,
-  AgentRuntimeDb,
-  attachmentViews,
-  isAllowed,
-  optionalThreadRoot,
-} from './store.ts'
+import { type Access, AgentRuntimeDb, attachmentViews, isAllowed } from './store.ts'
 
 // 見える範囲は、引く側の親の会話の今の利用許可で決める。
 // 利用者のみの会話は同じ Agent のすべての会話を、それ以外は同じ親の会話の中だけを見る（`c` が見られる側）。
@@ -66,7 +61,7 @@ const toHit = (row: Row): Hit => ({
   conversation: {
     id: row.conversation_id,
     name: row.conversation_name,
-    threadRoot: optionalThreadRoot(row.thread_root) ?? null,
+    threadRoot: postTargetOf(row.thread_root) ?? null,
   },
   afterReset: row.after_reset,
   at: new Date(row.at).toISOString(),

@@ -1,3 +1,4 @@
+import type { ChannelInbox } from '@kurumi/agent-runtime/runtime'
 import { Effect } from 'effect'
 
 import type { Interaction } from './approval.ts'
@@ -11,38 +12,26 @@ const deliveryOf: Record<string, Delivery> = {
   [scheduleActions.here]: 'here',
 }
 
-type ScheduleStore = {
-  readonly carries: (
-    agent: string,
-    room: string,
-    ts: string,
-    id: number,
-  ) => Effect.Effect<boolean, unknown>
-  readonly switchDelivery: (
-    id: number,
-    user: string,
-    delivery: Delivery,
-  ) => Effect.Effect<unknown, unknown>
-}
-
 export type SlackSchedulePressOptions = {
   readonly apiBase?: string
   /** 設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
-  readonly botToken: (agent: string) => Token | undefined
-  readonly store: ScheduleStore
+  /** `botToken` の app を持つ Agent。読み書きする行はこの Agent の分に限る */
+  readonly agent: string
+  readonly botToken: Token
+  readonly store: ChannelInbox['schedulePosts']
   readonly log: (entry: { readonly event: string; readonly detail?: string }) => void
 }
 
 export const makeSlackSchedulePress = (options: SlackSchedulePressOptions) => {
   const apiBase = options.apiBase ?? defaultApiBase
+  const { agent } = options
 
-  const press = (i: Interaction, agent: string): Effect.Effect<void> =>
+  const press = (i: Interaction): Effect.Effect<void> =>
     Effect.gen(function* () {
       const delivery = deliveryOf[i.actionId]
       const id = /^schedule:([1-9][0-9]*)$/.exec(i.value)?.[1]
-      const token = options.botToken(agent)
-      if (delivery === undefined || id === undefined || !token) {
+      if (delivery === undefined || id === undefined) {
         options.log({ event: 'schedule-press-rejected', detail: `${i.actionId} by ${i.user}` })
         return
       }
@@ -53,7 +42,7 @@ export const makeSlackSchedulePress = (options: SlackSchedulePressOptions) => {
       }
       const user = yield* options.userId.pipe(Effect.option)
       if (user._tag !== 'Some' || user.value !== i.user) {
-        yield* Effect.flatMap(token, (t) =>
+        yield* Effect.flatMap(options.botToken, (t) =>
           callSlack(apiBase, 'chat.postEphemeral', t, {
             channel: i.channel,
             user: i.user,

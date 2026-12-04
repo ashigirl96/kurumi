@@ -1,8 +1,9 @@
 import { asc, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 
+import { postTargetOf } from './conversation-place.ts'
 import { type TurnId, conversations, inboundMessages, sessions, turns } from './schema.ts'
-import { AgentRuntimeDb, optionalThreadRoot } from './store.ts'
+import { AgentRuntimeDb } from './store.ts'
 
 /** Turn が走る会話と、その Turn を起こした受信の送り手。承認を、どの会話の誰の依頼か示すために使う */
 export type TurnOrigin = {
@@ -42,7 +43,7 @@ export const turnOrigin = (turnId: TurnId) =>
     return {
       channel: row.channel,
       room: row.room,
-      threadRoot: optionalThreadRoot(row.threadRoot),
+      threadRoot: postTargetOf(row.threadRoot),
       kind: row.kind,
       anchor: row.anchor ?? undefined,
       requester: sender && { id: sender.id, name: sender.name ?? sender.id },

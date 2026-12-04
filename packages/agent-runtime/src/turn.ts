@@ -2,18 +2,15 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/claude-agent-sdk'
-import { eq } from 'drizzle-orm'
 import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
-import {
-  type FetchAttachment,
-  type OutboundAttachment,
-  maxAttachmentsPerMessage,
-} from './attachments.ts'
+import { type OutboundAttachment, maxAttachmentsPerMessage } from './attachments.ts'
+import type { ChannelPort } from './channel.ts'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
+import { postTarget } from './conversation-place.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
-import { type WorkingIndicator, indicatorAnchorOf, withIndicator } from './indicator.ts'
+import { withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
 import { removeStaged, stageOutbound } from './outbound-files.ts'
 import { agentConfigDir, attachmentsRoot, sessionPaths } from './paths.ts'
@@ -25,14 +22,11 @@ import {
   containerActionsPluginDir,
   containerMemoryPluginDir,
 } from './sandbox.ts'
-import { formatInZone, zoneOf } from './schedule-rule.ts'
 import type { ScheduleLimits } from './schedule-store.ts'
 import {
   type ConversationId,
   type InboundMessageId,
   type TurnId,
-  occurrences,
-  schedules,
   unfinishedTurnStates,
 } from './schema.ts'
 import { kurumiServer } from './send-tool.ts'
@@ -60,8 +54,6 @@ import {
   listHistory,
   listKeptInboundBefore,
   markTurnExecuting,
-  isUnrooted,
-  optionalThreadRoot,
   setClaudeSessionId,
   type HistoryEntry,
   type PreviousInterruption,
@@ -69,6 +61,7 @@ import {
 } from './store.ts'
 import { transcriptHolds } from './transcript.ts'
 import { type AttachmentStaging, stageAttachments } from './turn-attachments.ts'
+import { type OccurrenceInput, type TurnInput, inboundOf, planTurn } from './turn-input.ts'
 
 export type TurnGrant = {
   readonly token: string
@@ -94,6 +87,8 @@ export type AgentConfig = {
   readonly dir: string
   readonly model?: string
   readonly git: GitIdentity
+  /** 鍵は conversations.channel の値 */
+  readonly channels: Readonly<Record<string, ChannelPort>>
 }
 
 export type TurnDeps = {
@@ -107,9 +102,7 @@ export type TurnDeps = {
   readonly runCheck: ((job: CheckJob) => Promise<CheckVerdict>) | undefined
   readonly turnTimeout: Duration.Input
   readonly policy: Policy
-  readonly indicators: Readonly<Record<string, WorkingIndicator>>
   readonly indicatorRefreshInterval: Duration.Input
-  readonly attachments: Readonly<Record<string, FetchAttachment>>
 }
 
 export type TurnControl = {
@@ -316,7 +309,12 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
 }
 
 // 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
-const promptOf = (conversation: ConversationRow, row: InboundRow, staging: AttachmentStaging) =>
+const promptOf = (
+  conversation: ConversationRow,
+  row: InboundRow,
+  staging: AttachmentStaging,
+  occurrence?: OccurrenceInput,
+) =>
   Effect.gen(function* () {
     const { humans, access } = yield* conversationFacts(conversation)
     const attachments = yield* stageAttachments(
@@ -325,14 +323,13 @@ const promptOf = (conversation: ConversationRow, row: InboundRow, staging: Attac
       row,
       isAllowed(access, row.fromUser),
     )
-    const occurrence = row.occurrenceId === null ? undefined : yield* occurrenceOf(row.occurrenceId)
     const prompt = JSON.stringify({
       self: { name: conversation.agent },
       conversation: {
         kind: conversation.parentId === null ? conversation.kind : 'thread',
         name: conversation.name,
         id: conversation.room,
-        threadRoot: optionalThreadRoot(conversation.threadRoot),
+        threadRoot: postTarget(conversation.place),
       },
       sender: {
         name: row.senderName,
@@ -345,35 +342,15 @@ const promptOf = (conversation: ConversationRow, row: InboundRow, staging: Attac
       ...(occurrence && {
         occurrence: {
           scheduledAt: occurrence.scheduledAt,
-          registrant: { name: row.senderName, id: row.sender, isUser: row.fromUser },
+          registrant: occurrence.registrant,
         },
       }),
       ...(attachments.length > 0 && { attachments }),
-      text: row.body,
+      text: occurrence?.request ?? row.body,
     })
     return occurrence?.checkNote
       ? `${prompt}\n\n${checkNoteHeading}\n${JSON.stringify(occurrence.checkNote)}`
       : prompt
-  })
-
-const occurrenceOf = (id: number) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    const [row] = yield* db
-      .select({
-        scheduledAt: occurrences.scheduledAt,
-        rule: schedules.rule,
-        checkNote: occurrences.checkNote,
-      })
-      .from(occurrences)
-      .innerJoin(schedules, eq(schedules.id, occurrences.scheduleId))
-      .where(eq(occurrences.id, id))
-    return (
-      row && {
-        scheduledAt: formatInZone(row.scheduledAt.getTime(), zoneOf(row.rule)),
-        checkNote: row.checkNote,
-      }
-    )
   })
 
 export const closeTurnAs = (
@@ -519,12 +496,13 @@ const guarded = (
 export const runTurn = (
   deps: TurnDeps,
   session: SessionRow,
-  inbound: readonly InboundRow[],
+  input: TurnInput,
   control: TurnControl,
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
   Effect.gen(function* () {
-    const indicator = deps.indicators[session.conversation.channel]
-    const anchor = indicator && indicatorAnchorOf(session.conversation, inbound)
+    const inbound = inboundOf(input)
+    const indicator = deps.agent.channels[session.conversation.channel]?.indicator
+    const anchor = indicator && planTurn(input, session.conversation.place).indicatorAnchor
     const turnId = yield* createTurn({
       sessionId: session.id,
       inboundIds: inbound.map((m) => m.id),
@@ -535,7 +513,7 @@ export const runTurn = (
       turnId,
       false,
       deps,
-      executeTurn(deps, session, inbound, control, turnId),
+      executeTurn(deps, session, input, control, turnId),
     )
     yield* indicator && anchor !== undefined
       ? withIndicator(
@@ -569,7 +547,14 @@ export const runMaintenanceTurn = (
       turnId,
       true,
       deps,
-      executeTurn(deps, session, [], control, turnId, consolidation),
+      executeTurn(
+        deps,
+        session,
+        { kind: 'conversation', messages: [] },
+        control,
+        turnId,
+        consolidation,
+      ),
     )
   })
 
@@ -663,7 +648,7 @@ const prepare = (
 const executeTurn = (
   deps: TurnDeps,
   session: SessionRow,
-  inbound: readonly InboundRow[],
+  turnInput: TurnInput,
   control: TurnControl,
   turnId: TurnId,
   consolidation?: ConsolidationJob,
@@ -671,7 +656,9 @@ const executeTurn = (
   Effect.gen(function* () {
     const silent = consolidation !== undefined
     // 予定の回のターンは承認を尋ねず途中の受信を押し込まないので、ターンの始めに 1 度だけ決める。
-    const occurrence = inbound.find((row) => row.occurrenceId !== null)
+    const plan = planTurn(turnInput, session.conversation.place)
+    const inbound = inboundOf(turnInput)
+    const occurrence = turnInput.kind === 'occurrence' ? turnInput : undefined
     const promptUuid = crypto.randomUUID()
     yield* transitionTurn(turnId, 'queued', 'running', { promptUuid })
     yield* Effect.sleep(deps.turnTimeout).pipe(
@@ -686,7 +673,7 @@ const executeTurn = (
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => rmSync(attachmentsDir, { recursive: true, force: true })),
     )
-    const staging: AttachmentStaging = { dir: attachmentsDir, fetchers: deps.attachments }
+    const staging: AttachmentStaging = { dir: attachmentsDir, channels: deps.agent.channels }
     // 答えに付ける添付。答えの行ができるまでは、このターンが持ち主で、答えが出ないまま終わるなら消す。
     const answerFiles: OutboundAttachment[] = []
     yield* Effect.addFinalizer(() =>
@@ -709,14 +696,7 @@ const executeTurn = (
     )
     yield* Effect.addFinalizer(() => revokeOnce)
     const prepared = yield* Effect.raceFirst(
-      prepare(
-        deps,
-        session,
-        turnId,
-        sandboxTurn.token,
-        !silent && occurrence === undefined,
-        silent,
-      ),
+      prepare(deps, session, turnId, sandboxTurn.token, !silent && plan.interactive, silent),
       Deferred.await(control.stop).pipe(
         Effect.map((reason): Prepared => ({ _tag: 'Interrupted', reason })),
       ),
@@ -737,7 +717,7 @@ const executeTurn = (
     const gateClosed = yield* Deferred.make<TurnEnd>()
     const { access } = yield* conversationFacts(session.conversation)
     const prompts = yield* Effect.forEach(inbound, (row) =>
-      promptOf(session.conversation, row, staging),
+      promptOf(session.conversation, row, staging, occurrence),
     )
     const input = userInput({
       type: 'user',
@@ -772,7 +752,10 @@ const executeTurn = (
       )
 
     // 分岐は、このターンが正常に終わるときにだけ、ターンを閉じる書き込みの中で起こる。
-    const branchRoot = inbound.find((row) => row.wakes && row.fromUser && row.occurrenceId === null)
+    const branchRoot =
+      turnInput.kind === 'conversation'
+        ? turnInput.messages.find((row) => row.wakes && row.fromUser)
+        : undefined
     let branchHandoff: string | undefined
     const markBranch = (requested: string) => {
       if (session.conversation.parentId !== null)
@@ -787,7 +770,7 @@ const executeTurn = (
     // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。立てた時点でモデルが読んだ入力を持つ。
     let readAtSkip: ReadonlySet<string> | null = null
     const skippedCommands = new Set<string>()
-    if (occurrence === undefined)
+    if (plan.acceptsPush)
       control.accept = (row) =>
         Effect.gen(function* () {
           if (yield* Deferred.isDone(control.stop)) return false
@@ -961,7 +944,7 @@ const executeTurn = (
                         sessionId: session.id,
                         turnId,
                         conversationId: session.conversationId,
-                        progressAllowed: !isUnrooted(session.conversation.threadRoot),
+                        progressAllowed: plan.midTurnSend,
                         agent: session.conversation.agent,
                         now: deps.scheduleNow,
                         notifyOutbound: deps.notifyOutbound,

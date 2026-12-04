@@ -1,4 +1,6 @@
+import type { Deliver, OutboundToDeliver } from '@kurumi/agent-runtime/runtime'
 import type { ServerWebSocket } from 'bun'
+import { Effect } from 'effect'
 import { z } from 'zod'
 
 const Post = z.object({
@@ -663,3 +665,27 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     },
   }
 }
+
+/** Agent Runtime の部分ごとの記録の代わりに、記録をメモリに持つ。呼ぶたびに記録から続きを出し、届いた投稿の ts を返す */
+export const withLedger = (deliver: Deliver) => {
+  const posted = new Map<number, string[]>()
+  const files = new Map<number, number>()
+  const run = (message: OutboundToDeliver) => {
+    const mine = posted.get(message.id) ?? []
+    posted.set(message.id, mine)
+    return deliver(message, { posts: [...mine], files: files.get(message.id) ?? 0 }, (receipt) =>
+      Effect.sync(() =>
+        receipt.kind === 'post'
+          ? void mine.push(receipt.platformMessageId)
+          : void files.set(message.id, receipt.index + 1),
+      ),
+    ).pipe(Effect.map(() => [...mine]))
+  }
+  return Object.assign(run, { posted: (id: number) => [...(posted.get(id) ?? [])] })
+}
+
+/** ターンの後始末が DB を待たないよう、`gate` が開くまで配達を始めない配達 */
+export const afterTurn =
+  (gate: PromiseWithResolvers<void>, deliver: Deliver): Deliver =>
+  (message, progress, record) =>
+    Effect.promise(() => gate.promise).pipe(Effect.andThen(deliver(message, progress, record)))

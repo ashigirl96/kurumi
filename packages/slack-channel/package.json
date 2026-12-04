@@ -3,20 +3,16 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./access-request": "./src/access-request.ts",
     "./approval": "./src/approval.ts",
-    "./attachment": "./src/attachment.ts",
+    "./channel": "./src/channel.ts",
     "./create-agent": "./src/create-agent.ts",
     "./deliver": "./src/deliver.ts",
-    "./indicator": "./src/indicator.ts",
     "./schedule-card": "./src/schedule-card.ts",
-    "./schedule-notice": "./src/schedule-notice.ts",
-    "./schedule-press": "./src/schedule-press.ts",
-    "./socket-mode": "./src/socket-mode.ts",
     "./testing": "./src/testing.ts"
   },
   "dependencies": {
     "@kurumi/agent-runtime": "workspace:*",
+    "@kurumi/connections": "workspace:*",
     "@kurumi/credential-gateway": "workspace:*",
     "effect": "catalog:",
     "zod": "catalog:"

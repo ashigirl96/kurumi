@@ -7,7 +7,7 @@ import { z } from 'zod'
 
 import { maxAttachmentBytes } from './attachments.ts'
 import { outboxRoot } from './outbound-files.ts'
-import { type OutboundToDeliver, Runtime, Undeliverable } from './runtime.ts'
+import { Runtime, Undeliverable } from './runtime.ts'
 import { ensureParent, insertOutbound, insertSession } from './store.ts'
 import type { Script, Step } from './testing/fake-cli.ts'
 import {
@@ -18,6 +18,7 @@ import {
   disposeSandboxes,
   eventually,
   harness,
+  deliverAndRecord,
   inbound,
   onSharedDb,
   run,
@@ -37,7 +38,7 @@ const make = (path: string, content: string) =>
 /** 配達の時点で、付いたファイルの中身を読んで残す */
 const readingDeliver = () => {
   const seen: { body: string; files: { name: string; type: string; content: string }[] }[] = []
-  const deliver = (m: OutboundToDeliver) =>
+  const deliver = deliverAndRecord((m) =>
     Effect.sync(() => {
       seen.push({
         body: m.body,
@@ -48,12 +49,20 @@ const readingDeliver = () => {
         })),
       })
       return [`${m.id}.000100`]
-    })
+    }),
+  )
   return { seen, deliver }
 }
 
 const outboxFolders = (h: Harness) =>
   existsSync(outboxRoot(h.agentDir)) ? readdirSync(outboxRoot(h.agentDir)) : []
+
+/** 置き場は、届いた記録の後に消える。記録を待っただけで読むと、消える前に読む */
+const outboxEmptied = (h: Harness) =>
+  eventually(
+    'outbox emptied',
+    Effect.sync(() => outboxFolders(h).length === 0),
+  )
 
 const script = (...steps: Step[]): Script => ({
   first: { steps: [...steps] },
@@ -77,6 +86,7 @@ describe('送るファイル', () => {
         yield* runtime.receive(inbound('作って'))
         yield* eventually('turn completed', turnsEnded(1))
         yield* deliveredRows(1)
+        yield* outboxEmptied(h)
       }),
     )
     expect(seen).toEqual([
@@ -131,6 +141,7 @@ describe('送るファイル', () => {
         yield* runtime.receive(inbound('始めて'))
         yield* eventually('turn completed', turnsEnded(1))
         yield* deliveredRows(2)
+        yield* outboxEmptied(h)
       }),
     )
     expect(seen).toEqual([
@@ -214,10 +225,7 @@ describe('送るファイル', () => {
           'given up',
           Effect.map(allOutbound, (rows) => rows.length === 1 && rows[0]!.state === 'failed'),
         )
-        yield* eventually(
-          'removed',
-          Effect.sync(() => outboxFolders(h).length === 0),
-        )
+        yield* outboxEmptied(h)
       }),
     )
   })
@@ -232,7 +240,8 @@ describe('送るファイル', () => {
           text: '遅れて届く',
         }),
       {
-        deliver: (m) => (failures-- > 0 ? Effect.fail(new Error('ratelimited')) : deliver(m)),
+        deliver: (m, progress, record) =>
+          failures-- > 0 ? Effect.fail(new Error('ratelimited')) : deliver(m, progress, record),
       },
     )
     await run(
@@ -242,10 +251,50 @@ describe('送るファイル', () => {
         yield* runtime.receive(inbound('送って'))
         yield* eventually('turn completed', turnsEnded(1))
         yield* deliveredRows(1)
+        yield* outboxEmptied(h)
       }),
     )
     expect(seen.map((m) => m.files.map((f) => f.content))).toEqual([['z']])
     expect(outboxFolders(h)).toEqual([])
+  })
+
+  test('ファイルを 1 つ送るたびに数が残り、送り直しは送り終えた数を受け取る', async () => {
+    const progressSeen: number[] = []
+    const h = harness(
+      () =>
+        script(
+          make('a.txt', 'a'),
+          make('b.txt', 'b'),
+          tool('attach_file', { path: '/work/a.txt' }),
+          tool('attach_file', { path: '/work/b.txt' }),
+          { kind: 'say', text: '二つ' },
+        ),
+      {
+        deliver: (_m, progress, record) => {
+          progressSeen.push(progress.files)
+          return progressSeen.length === 1
+            ? record({ kind: 'file', index: 0 }).pipe(
+                Effect.andThen(Effect.fail(new Error('2 つ目が届かない'))),
+              )
+            : record({ kind: 'file', index: 1 })
+        },
+      },
+    )
+    await run(
+      h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('送って'))
+        yield* eventually('turn completed', turnsEnded(1))
+        yield* eventually(
+          'first file recorded',
+          Effect.map(allOutbound, (rows) => rows[0]?.deliveredFiles === 1),
+        )
+        yield* deliveredRows(1)
+        expect((yield* allOutbound)[0]?.deliveredFiles).toBe(2)
+      }),
+    )
+    expect(progressSeen).toEqual([0, 1])
   })
 
   test('送ったファイルは会話履歴に名前と種類だけが残り、置き場も参照も出ない', async () => {
@@ -308,7 +357,7 @@ describe('送るファイル', () => {
             attachments: [{ name: 'wait.txt', type: 'text/plain', staged: 'pending/wait.txt' }],
           })
         }).pipe(Effect.provide(db))
-        yield* boot(deliveredRows(1))
+        yield* boot(Effect.andThen(deliveredRows(1), outboxEmptied(h)))
       }),
     )
     expect(seen).toEqual([

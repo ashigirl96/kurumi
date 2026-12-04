@@ -743,13 +743,12 @@ describe('予定のカードは、そのターンの返事と 1 つの投稿に�
   test('添付の送り出しで諦めた返事も、出し終えた部分の投稿に付いたカードは、予定の変更で書き直す', async () => {
     const rewrites: Rewrite[] = []
     const { h } = setup(calls(['schedule_create', createInput]), at('00:00:30'), {
-      deliver: (m) =>
+      deliver: (m, _progress, record) =>
         m.kind === 'schedule-refresh'
-          ? Effect.sync(() => {
-              rewrites.push(...m.rewrites)
-              return []
-            })
-          : Effect.fail(new Undeliverable({ reason: 'missing_scope', posted: ['9.000100'] })),
+          ? Effect.sync(() => void rewrites.push(...m.rewrites))
+          : record({ kind: 'post', index: 0, platformMessageId: '9.000100' }).pipe(
+              Effect.andThen(Effect.fail(new Undeliverable({ reason: 'missing_scope' }))),
+            ),
     })
     await run(
       h,

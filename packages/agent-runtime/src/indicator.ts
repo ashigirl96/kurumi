@@ -1,7 +1,5 @@
 import { type Duration, Effect } from 'effect'
 
-import { type ConversationRow, type InboundRow, optionalThreadRoot } from './store.ts'
-
 export type IndicatorTarget = {
   readonly channel: string
   readonly agent: string
@@ -29,28 +27,8 @@ const bestEffort = (what: string, effect: Effect.Effect<void, unknown>) =>
     Effect.catch((error) => Effect.logWarning(`working indicator ${what} failed`, error)),
   )
 
-export const indicatorAnchorOf = (
-  conversation: Pick<ConversationRow, 'threadRoot'>,
-  inbound: readonly (Pick<InboundRow, 'platformMessageId' | 'wakes'> &
-    Partial<Pick<InboundRow, 'occurrenceId'>>)[],
-): string | undefined =>
-  inbound.length === 0
-    ? undefined
-    : conversation.threadRoot !== ''
-      ? optionalThreadRoot(conversation.threadRoot)
-      : // 予定の回には、本流に付ける発言が無い。
-        (
-          inbound.findLast((row) => row.wakes && !row.occurrenceId) ??
-          inbound.findLast((row) => !row.occurrenceId)
-        )?.platformMessageId
-
-export const clearIndicator = (
-  indicators: Readonly<Record<string, WorkingIndicator>>,
-  target: IndicatorTarget,
-) => {
-  const indicator = indicators[target.channel]
-  return indicator ? bestEffort('clear', indicator.clear(target)) : Effect.void
-}
+export const clearIndicator = (indicator: WorkingIndicator | undefined, target: IndicatorTarget) =>
+  indicator ? bestEffort('clear', indicator.clear(target)) : Effect.void
 
 export const withIndicator = <A, E, R>(
   indicator: WorkingIndicator,
