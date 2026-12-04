@@ -16,15 +16,14 @@ const signalGroup = (pid: number, signal: NodeJS.Signals | 0) => {
     process.kill(-pid, signal)
     return true
   } catch (e) {
-    // macOS は、回収前の zombie だけが残った group に EPERM を返す。group は全部この試験の uid のプロセス。
+    // macOS は、回収前の zombie だけが残った group に EPERM を返す（group はこの試験の uid のプロセスだけ）。
     if (e instanceof Error && 'code' in e && (e.code === 'ESRCH' || e.code === 'EPERM'))
       return false
     throw e
   }
 }
 
-// Host だけを殺すと、Host が起こした偽の Agent が残り、試験が消した後の置き場に Bun の cache を書く。
-// そのため Host は `detached` で自分の process group に起こし、片付けは group ごと殺して消えるまで待つ。
+// Host だけを殺すと、Host が起こした偽の Agent が残って消した後の置き場に Bun の cache を書くので、group ごと殺す。
 export const stopHosts = async (hosts: readonly Bun.Subprocess[]) => {
   for (const c of hosts) signalGroup(c.pid, 'SIGKILL')
   await until('hosts and their children exited', () => !hosts.some((c) => signalGroup(c.pid, 0)))

@@ -55,14 +55,14 @@ export const slackUserOf = (db: SettingsDb['Service']): Effect.Effect<string, Er
     ),
   )
 
-/** 枠の数は使うたびに読む。読めないときは、予定の回を止めないよう既定に戻す */
+/** 読めないときは、予定の回を止めないよう既定に戻す */
 export const occurrenceSlotsOf = (db: SettingsDb['Service']): Effect.Effect<number> =>
   getOccurrenceSlots.pipe(
     Effect.provideService(SettingsDb, db),
     Effect.orElseSucceed(() => defaultOccurrenceSlots),
   )
 
-/** 上限と期限は使うたびに読む。読めないときは、登録を止めないよう既定に戻す */
+/** 読めないときは、登録を止めないよう既定に戻す */
 export const scheduleLimitsOf =
   (db: SettingsDb['Service']) =>
   (agent: string): Effect.Effect<ScheduleLimits> =>

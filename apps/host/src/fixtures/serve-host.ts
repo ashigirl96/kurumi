@@ -35,7 +35,7 @@ const {
     connectorLimits: z.object({ readyMs: z.number(), computeMs: z.number() }).optional(),
     approvalTimeoutMs: z.number().optional(),
     heartbeatMs: z.number().optional(),
-    // 予定の見回りの時計。clockFile の中の ms を now として読むので、試験が別のプロセスから時計を進められる
+    // 試験が別のプロセスから時計を進められるよう、clockFile の中の ms を now として読む
     schedule: z.object({ clockFile: z.string(), intervalMs: z.number() }).optional(),
   })
   .parse(JSON.parse(extra))

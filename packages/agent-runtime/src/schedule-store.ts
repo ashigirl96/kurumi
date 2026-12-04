@@ -33,7 +33,7 @@ import {
   resetsOf,
 } from './store.ts'
 
-/** 登録メッセージの中身。送るときの DB の状態から作る */
+/** 登録メッセージの中身は、送るときの DB の状態から作る */
 export type ScheduleCard = {
   readonly scheduleId: number
   readonly request: string
@@ -54,7 +54,7 @@ export type Actor = {
   readonly isUser: boolean
 }
 
-/** 設定済みの利用者。CLI と DM のボタンは名前を知らない */
+/** CLI と DM のボタンは利用者の名前を知らないので、名前は null にする */
 export const userActor = (id: string): Actor => ({ id, name: null, isUser: true })
 
 export class ScheduleRefused extends Data.TaggedError('ScheduleRefused')<{
@@ -131,7 +131,7 @@ export const registrantOfTurn = (tx: Transaction, turnId: TurnId) =>
     } satisfies Actor
   })
 
-// 道具は、ターンの会話から見える会話に届く予定だけを扱う。見えない予定は、無い予定と同じに断って中身を漏らさない。
+// 見えない予定は、無い予定と同じに断って中身を漏らさない。
 const visibleFromTurn = (turnId: TurnId) =>
   sql`exists (select 1 from conversations c where c.id = ${schedules.conversationId} and ${visibleTo(
     sql`(select s.conversation_id from turns t join sessions s on s.id = t.session_id where t.id = ${turnId})`,
@@ -299,7 +299,7 @@ const apply = (tx: Transaction, change: Change, schedule: ScheduleRow, now: numb
       .set({ state: 'ended', endReason: 'removed', nextAt: null })
       .where(and(eq(schedules.id, schedule.id), sql`${schedules.state} <> 'ended'`))
       .returning({ id: schedules.id })
-  // 止めていた間の回は作らない。次の時刻はその時点より後から求め直す。
+  // 止めていた間の回を作らないよう、次の時刻はその時点より後から求め直す。
   const at = next(schedule.rule, now)
   return tx
     .update(schedules)
@@ -312,7 +312,7 @@ const apply = (tx: Transaction, change: Change, schedule: ScheduleRow, now: numb
     .returning({ id: schedules.id })
 }
 
-/** 変わったときだけ true。二度押しや終わった予定は何も変えない */
+/** 二度押しや終わった予定は何も変えず、false を返す */
 const changeSchedule = (
   change: Change,
   id: number,
@@ -350,7 +350,7 @@ export const resumeSchedule = (
 export const removeSchedule = (id: number, actor: Actor | TurnActor, now: number) =>
   changeSchedule('remove', id, actor, now)
 
-/** 期限を延ばす。期限切れで終わった予定は、上限を数え直して動かし直す。変わったときだけ true */
+/** 期限切れで終わった予定は、上限を数え直して動かし直す */
 export const extendSchedule = (
   id: number,
   actor: Actor,
@@ -397,7 +397,7 @@ export type SchedulePatch = {
   readonly rule?: ScheduleRule
 }
 
-/** 次の回から効く。値が変わったときだけ true。二度押しや終わった予定は何も変えない。規則を変えると、次の時刻と次の 3 回を now より後から求め直し、遅れの上限を渡されなければ新しい規則の既定にする */
+/** 規則を変えて遅れの上限を渡さなければ、古い規則の上限で古い回を流さないよう、新しい規則の既定にする */
 export const setSchedule = (
   id: number,
   who: Actor | TurnActor,

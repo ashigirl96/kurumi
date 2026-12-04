@@ -88,7 +88,7 @@ type NoticeStore = {
 
 export type SlackScheduleNoticeOptions = {
   readonly apiBase?: string
-  /** Instance の利用者。知らせはこの人と app の DM に出す。設定は動いている間に変わるので、使うたびに読む */
+  /** 知らせを出す DM の相手で、設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly botToken: (agent: string) => Token | undefined
   readonly store: NoticeStore

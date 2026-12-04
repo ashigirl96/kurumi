@@ -106,7 +106,7 @@ type ConversationKind = (typeof conversationKinds)[number]
 /** 成功で返った時点で受信は DB にコミット済みなので、チャンネルはこれを待ってから ack する */
 export type ReceiveOutcome = 'stored' | 'duplicate' | 'ignored' | 'access-requested'
 
-/** 予定の見回りの時計。無ければ、毎分の頭まで眠る */
+/** interval が無ければ、毎分の頭まで眠る */
 export type ScheduleConfig = {
   readonly now?: () => number
   readonly interval?: Duration.Input

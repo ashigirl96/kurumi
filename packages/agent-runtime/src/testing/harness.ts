@@ -118,7 +118,7 @@ export const harness = (
         deliver ??
         ((m) =>
           Effect.sync(() => {
-            // 登録メッセージとその書き直しは返事ではないので、別に溜める。書き直しは新しい投稿を作らない。
+            // 登録メッセージとその書き直しは返事ではないので、別に溜める。
             ;(m.kind === 'schedule' ? cards : delivered).push(m)
             if (m.schedule?.updateTs !== undefined) return []
             // 本物の配達と同じく、投稿ごとに違う ts を返す。

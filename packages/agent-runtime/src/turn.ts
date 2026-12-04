@@ -635,7 +635,7 @@ const executeTurn = (
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
   Effect.gen(function* () {
     const silent = consolidation !== undefined
-    // 予定の回のターンは、承認を尋ねず、途中の受信を押し込まない。ターンの始めに 1 度だけ決める。
+    // 予定の回のターンは承認を尋ねず途中の受信を押し込まないので、ターンの始めに 1 度だけ決める。
     const occurrence = inbound.find((row) => row.occurrenceId !== null)
     const promptUuid = crypto.randomUUID()
     yield* transitionTurn(turnId, 'queued', 'running', { promptUuid })

@@ -154,7 +154,7 @@ export const inboundMessages = sqliteTable(
       .references(() => turns.id),
     answeredAt: timestamp('answered_at'),
     outcome: text({ enum: inboundOutcomes }),
-    // 予定の回が起こした行だけに入る。null は生の受信。
+    // 予定の回が起こした行だけに入り、null は生の受信。
     occurrenceId: integer('occurrence_id').references((): AnySQLiteColumn => occurrences.id),
   },
   (t) => [
@@ -169,12 +169,12 @@ export const schedules = sqliteTable(
   {
     id: integer().primaryKey({ autoIncrement: true }),
     agent: text().notNull(),
-    // 届け先。Session の id は Reset で古くなるので持たない。
+    // Session の id は Reset で古くなるので、届け先は会話で持つ。
     conversationId: integer('conversation_id')
       .$type<ConversationId>()
       .notNull()
       .references(() => conversations.id),
-    // 道具で登録した会話。CLI で登録したときは null。
+    // CLI で登録したときは null。
     registeredIn: integer('registered_in')
       .$type<ConversationId>()
       .references(() => conversations.id),
@@ -189,11 +189,11 @@ export const schedules = sqliteTable(
     nextAt: timestamp('next_at'),
     lateLimitMs: integer('late_limit_ms').notNull(),
     createdAt: timestamp('created_at').notNull(),
-    // 登録メッセージに出す次の回（ミリ秒の配列）。登録か規則の変更の時点のままにする。
+    // 書き直しで時刻が動かないよう、登録メッセージの次の回（ミリ秒）は登録か規則の変更の時点のままにする。
     preview: text({ mode: 'json' }).$type<number[]>(),
     // 変更のたびに増やし、登録メッセージの書き直しの行の冪等キーにする。
     revision: integer().notNull().default(0),
-    // 利用者以外が登録した予定だけに持つ。過ぎると終了にして、利用者の DM に知らせる。
+    // 利用者以外が登録した予定だけに持つ。
     expiresAt: timestamp('expires_at'),
   },
   (t) => [
@@ -207,7 +207,7 @@ export const schedules = sqliteTable(
 
 export const scheduleNoticeKinds = ['registered', 'expired'] as const
 
-// 利用者以外の予定の登録と期限切れを、利用者の DM に知らせる行。event_at が同じ出来事の二重の行を断つ。
+// event_at を一意の鍵に入れ、同じ出来事の知らせを二重に書かない。
 export const scheduleNotices = sqliteTable(
   'schedule_notices',
   {

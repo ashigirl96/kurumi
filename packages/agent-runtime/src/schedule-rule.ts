@@ -24,7 +24,7 @@ const minute = 60_000
 export const zoneOf = (rule: ScheduleRule) =>
   rule.kind === 'once' ? hostTimeZone() : rule.timeZone
 
-/** 時差付きの ISO の日時。エージェントが「今日」を取り違えないように、予定の時刻帯の壁時計で渡す */
+/** エージェントが「今日」を取り違えないように、予定の時刻帯の壁時計で渡す */
 export const formatInZone = (ms: number, timeZone: string) => {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('en-CA', {
@@ -45,7 +45,6 @@ export const formatInZone = (ms: number, timeZone: string) => {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${offset}`
 }
 
-/** 人に見せる時刻。予定の時刻帯の壁時計で、曜日と時刻帯の名前を添える */
 export const readableTime = (ms: number, timeZone: string) => {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('ja-JP', {
@@ -97,7 +96,7 @@ const instantOf = (dayNo: number, at: string, timeZone: string) => {
   return valid.length > 0 ? Math.min(...valid) : wall - before
 }
 
-// 月曜始まりの週の通し番号。1970-01-01 は木曜
+// 1970-01-01 は木曜なので、3 日ずらすと月曜始まりの週になる
 const weekOf = (dayNo: number) => Math.floor((dayNo + 3) / 7)
 const weekdayOf = (dayNo: number) => (((dayNo + 4) % 7) + 7) % 7
 
@@ -114,7 +113,7 @@ const runsOn = (rule: Every, dayNo: number, anchorDay: number) => {
 const nextEvery = (rule: Every, after: number): number | undefined => {
   const anchorDay = dayNumber(rule.anchor)
   const today = dayNumber(formatInZone(after, rule.timeZone).slice(0, 10))
-  // 7 日前から数えれば、時差の違いで取りこぼさない。1 周期は最大 366 週
+  // 前日から数えて時差の違いで取りこぼさず、1 周期の最大の 366 週まで見る
   for (let dayNo = Math.max(today - 1, anchorDay); dayNo <= today + 366 * 7 + 1; dayNo++) {
     if (!runsOn(rule, dayNo, anchorDay)) continue
     const at = instantOf(dayNo, rule.at, rule.timeZone)

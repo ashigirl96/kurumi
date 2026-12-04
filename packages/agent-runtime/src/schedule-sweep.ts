@@ -26,7 +26,7 @@ const batch = 500
 
 const rootLength = 1000
 
-/** 前の回の起こす行がまだ答えられていないか、根の送信がまだ配達の途中である。根が failed で終われば終わったとみなす */
+/** 根が failed で終わった回は、以後の回が重なりで止まり続けないよう、終わったとみなす */
 const previousIsRunning = (tx: Transaction, scheduleId: number) =>
   tx
     .select({ id: occurrences.id })
@@ -155,7 +155,6 @@ const sweepOne = (id: number, now: number) =>
     )
   })
 
-/** 予定の回の起こす行を、届け先の会話の動いている Session（無ければ作る）に書き、その Session を返す */
 const wakeOccurrence = (
   tx: Transaction,
   schedule: ScheduleRow,
@@ -181,7 +180,7 @@ const wakeOccurrence = (
     return session
   })
 
-/** new-post の根の配達の記録と同じ transaction で、根の下のスレッドに予定の回の起こす行を書き、起こす Session を返す */
+/** 記録だけが残って続きが無い状態を作らないよう、根の配達の記録と同じ transaction で呼ぶ */
 export const continueOccurrence = (tx: Transaction, rootOutboundId: number, rootTs: string) =>
   Effect.gen(function* () {
     const [row] = yield* tx
@@ -223,7 +222,7 @@ const decide = (tx: Transaction, schedule: ScheduleRow, last: number, now: numbe
     return 'woke' satisfies Outcome
   })
 
-/** 期限の来た予定を 1 件ずつ別の transaction で処理する。起こす行を書いた Session と、送信の行を積んだか、知らせの行を積んだ Agent を返す */
+/** 1 件の失敗でほかの予定まで巻き戻さないよう、期限の来た予定を 1 件ずつ別の transaction で処理する */
 export const sweepSchedules = (now: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb

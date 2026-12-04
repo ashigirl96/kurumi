@@ -27,7 +27,7 @@ type ScheduleStore = {
 
 export type SlackSchedulePressOptions = {
   readonly apiBase?: string
-  /** Instance の利用者。設定は動いている間に変わるので、使うたびに読む */
+  /** 設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly botToken: (agent: string) => Token | undefined
   readonly store: ScheduleStore

@@ -65,7 +65,7 @@ export type HostOptions = {
   readonly approvalTimeoutMs?: number
   /** 承認を待つ間に、Agent への状態の行を繰り返す間隔。既定は 30 秒で、試験だけが縮める */
   readonly heartbeatMs?: number
-  /** 予定の見回りの時計。試験だけが縮める */
+  /** 試験だけが縮める */
   readonly schedule?: ScheduleConfig
   readonly slackApiBase: string
   readonly log: (entry: object) => void

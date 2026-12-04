@@ -41,7 +41,7 @@ export const scheduleCommands = {
       { name: 'conversation', value: text, required: true },
       { name: 'thread', value: text },
       { name: 'request', value: text, required: true },
-      // 時差付きの ISO の日時で 1 回だけ流す。--every-days と --every-weeks では HH:MM
+      // 1 回限りは時差付きの ISO の日時、--every-days と --every-weeks では HH:MM
       { name: 'at', value: text },
       // 分・時・日・月・曜日の 5 欄
       { name: 'cron', value: text },
@@ -49,9 +49,9 @@ export const scheduleCommands = {
       { name: 'every-weeks', value: text },
       // --every-days と --every-weeks の起点の日付 YYYY-MM-DD
       { name: 'anchor', value: text },
-      // --every-weeks の曜日。mon,wed のようにコンマで区切る。既定は起点の曜日
+      // --every-weeks の曜日を mon,wed のようにコンマで区切る（既定は起点の曜日）
       { name: 'weekdays', value: text },
-      // 遅れの上限（分）。既定は繰り返し 1 時間、1 回限り 24 時間
+      // 遅れの上限（分）は、既定で繰り返し 1 時間、1 回限り 24 時間
       { name: 'late-limit', value: text },
     ],
     access: 'write',

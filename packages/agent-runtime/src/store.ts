@@ -940,7 +940,7 @@ export const listUnassignedInbound = (conversationId: ConversationId, access: Ac
       .orderBy(asc(inboundMessages.id))
     const taken = rows.filter((row) => !row.wakes || isAllowed(access, row.fromUser))
     const live = taken.filter((row) => row.occurrenceId === null)
-    // 生の受信を先に答える。予定の回は、生の受信が無いときに 1 つだけ別のターンで答える。
+    // 生の受信を先に答え、予定の回は生の受信が無いときに 1 つだけ別のターンで答える。
     if (live.some((row) => row.wakes)) return live
     const occurrence = taken.find((row) => row.occurrenceId !== null)
     return occurrence ? [occurrence] : []
@@ -1212,7 +1212,7 @@ const moveOutbound = (id: number, from: 'sending', to: 'pending' | 'failed') =>
       .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, from)))
   })
 
-/** 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す。最初の投稿の ts で、同じ transaction の中の続き（follow）を流す */
+/** 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す */
 export const markDelivered = <A, E>(
   message: { readonly id: number; readonly conversationId: ConversationId },
   posts: readonly string[],

@@ -5,7 +5,7 @@ import type { ConversationId } from './schema.ts'
 import { type Access, AgentRuntimeDb, isAllowed } from './store.ts'
 
 // 見える範囲は、引く側の親の会話の今の利用許可で決める。
-// 利用者のみの会話は同じ Agent のすべての会話、それ以外は同じ親の会話の中だけ。`c` が見られる側の会話。
+// 利用者のみの会話は同じ Agent のすべての会話を、それ以外は同じ親の会話の中だけを見る（`c` が見られる側）。
 export const visibleTo = (caller: ConversationId | SQL) => sql`exists (
   select 1 from conversations me
   join conversations mp on mp.id = coalesce(me.parent_id, me.id)
