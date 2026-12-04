@@ -7,7 +7,7 @@ export type VerifyFetch = (
     readonly method: string
     readonly headers: Headers
     readonly redirect: 'manual'
-    readonly body?: string
+    readonly body?: string | FormData
   },
 ) => Promise<Response>
 

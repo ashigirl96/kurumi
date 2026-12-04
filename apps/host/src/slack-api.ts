@@ -1,0 +1,118 @@
+import type { VerifyFetch } from '@kurumi/connections/verify'
+import { defaultApiBase } from '@kurumi/slack-channel/deliver'
+import { z } from 'zod'
+
+export class SlackApiError extends Error {
+  readonly method: string
+  readonly code: string
+  constructor(method: string, code: string) {
+    super(`slack ${method}: ${code}`)
+    this.method = method
+    this.code = code
+  }
+}
+
+const Reply = z.looseObject({ ok: z.boolean(), error: z.string().optional() })
+
+const call = async (
+  doFetch: VerifyFetch,
+  method: string,
+  token: string | undefined,
+  body: string | FormData,
+  contentType?: string,
+) => {
+  const headers = new Headers({ accept: 'application/json', 'user-agent': 'kurumi' })
+  if (token !== undefined) headers.set('authorization', `Bearer ${token}`)
+  if (contentType !== undefined) headers.set('content-type', contentType)
+  const response = await doFetch(`${defaultApiBase}/${method}`, {
+    method: 'POST',
+    headers,
+    redirect: 'manual',
+    body,
+  })
+  const reply = Reply.parse(await response.json())
+  if (!reply.ok) throw new SlackApiError(method, reply.error ?? String(response.status))
+  return reply
+}
+
+const form = (
+  doFetch: VerifyFetch,
+  method: string,
+  token: string | undefined,
+  p: Record<string, string>,
+) =>
+  call(
+    doFetch,
+    method,
+    token,
+    new URLSearchParams(p).toString(),
+    'application/x-www-form-urlencoded',
+  )
+
+const field = (reply: object, name: string) => {
+  const value: unknown = Reflect.get(reply, name)
+  if (typeof value !== 'string' || value === '') throw new Error(`Slack did not answer ${name}`)
+  return value
+}
+
+/** 設定トークンが生きていて、どの workspace のものかを知る */
+export const configTeam = async (doFetch: VerifyFetch, accessToken: string) =>
+  field(await form(doFetch, 'auth.test', accessToken, {}), 'team_id')
+
+/** 返った値で、古い refresh token は使えなくなる */
+export const rotateConfig = async (doFetch: VerifyFetch, refreshToken: string) => {
+  const reply = await form(doFetch, 'tooling.tokens.rotate', undefined, {
+    refresh_token: refreshToken,
+  })
+  const exp: unknown = Reflect.get(reply, 'exp')
+  return {
+    accessToken: field(reply, 'token'),
+    refreshToken: field(reply, 'refresh_token'),
+    teamId: field(reply, 'team_id'),
+    expiresAt: typeof exp === 'number' ? new Date(exp * 1000) : null,
+  }
+}
+
+export const createApp = async (doFetch: VerifyFetch, token: string, manifest: object) =>
+  field(
+    await form(doFetch, 'apps.manifest.create', token, { manifest: JSON.stringify(manifest) }),
+    'app_id',
+  )
+
+/** 文書に無い API。Slack CLI が使う。呼ぶたびに app-level のトークンが 1 つ増え、bot のトークンは変わらない。`user` のトークンは捨てる */
+export const installApp = async (
+  doFetch: VerifyFetch,
+  token: string,
+  appId: string,
+  botScopes: readonly string[],
+) => {
+  const reply = await call(
+    doFetch,
+    'apps.developerInstall',
+    token,
+    JSON.stringify({ app_id: appId, bot_scopes: botScopes }),
+    'application/json; charset=utf-8',
+  )
+  const tokens: unknown = Reflect.get(reply, 'api_access_tokens')
+  if (typeof tokens !== 'object' || tokens === null)
+    throw new Error('Slack did not answer api_access_tokens')
+  return { botToken: field(tokens, 'bot'), appToken: field(tokens, 'app_level') }
+}
+
+/** 消えている app は、消えたものとして扱う */
+export const deleteApp = (doFetch: VerifyFetch, token: string, appId: string) =>
+  form(doFetch, 'apps.manifest.delete', token, { app_id: appId }).then(
+    () => 'deleted' as const,
+    (e: unknown) => {
+      if (e instanceof SlackApiError && e.code === 'app_not_found') return 'gone' as const
+      throw e
+    },
+  )
+
+/** 文書に無い API。512×512 以上の画像 */
+export const setIcon = async (doFetch: VerifyFetch, token: string, appId: string, png: Buffer) => {
+  const body = new FormData()
+  body.append('app_id', appId)
+  body.append('file', new Blob([png], { type: 'image/png' }), 'icon.png')
+  await call(doFetch, 'apps.icon.set', token, body)
+}

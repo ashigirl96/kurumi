@@ -113,7 +113,7 @@ export const readCredential = (id: string): S<Credential | null, ConnectionUnava
 export type NewConnection = Pick<Connection, 'name' | 'service' | 'destinations' | 'routes'> &
   Partial<Pick<Connection, 'id' | 'account' | 'model' | 'verify'>>
 
-const isUniqueViolation = (e: unknown): boolean =>
+export const isUniqueViolation = (e: unknown): boolean =>
   e instanceof Error &&
   (('code' in e && e.code === 'SQLITE_CONSTRAINT_UNIQUE') ||
     (e.cause !== undefined && isUniqueViolation(e.cause)))

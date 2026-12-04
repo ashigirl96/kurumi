@@ -40,8 +40,35 @@ type ThreadMessage = {
   readonly subtype?: string
 }
 
+/** `apps.manifest.create` で作った app。トークンは、`apps.developerInstall` が返したものだけが通る */
+type FakeApp = {
+  readonly id: string
+  readonly name: string
+  readonly botToken: string
+  readonly appTokens: string[]
+  /** `apps.icon.set` で受けた画像の大きさ（バイト） */
+  icon?: number
+  deleted: boolean
+}
+
 export type FakeSlack = {
   readonly apiBase: string
+  /** 設定トークンで作った app */
+  readonly apps: Map<string, FakeApp>
+  /** App Configuration Token。`expired` を立てると、設定トークンで呼ぶメソッドは `token_expired` を返す */
+  readonly configToken: {
+    access: string
+    refresh: string
+    expired: boolean
+    rotations: number
+    teamId: string
+  }
+  /** `tooling.tokens.rotate` の応答を遅らせる（ミリ秒）。同時の呼び出しを重ねるため */
+  readonly rotateDelayMs: { value: number }
+  /** メソッドごとに、次の呼び出しから 1 つずつ使う失敗の名前。使い切ると、また成功する */
+  readonly failNext: Map<string, string[]>
+  /** 設定トークンで呼んだメソッドの記録。`apps.manifest.create <name>` のように、メソッドと対象を並べる */
+  readonly provisioned: string[]
   readonly posts: (z.infer<typeof Post> & { readonly token: string; readonly ts: string })[]
   readonly acks: z.infer<typeof Ack>[]
   /** `chat.update` の呼び出し */
@@ -133,6 +160,20 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const failPostAttempts = new Set<number>()
   const notInChannel = new Set<string>()
   const identity = { teamId: 'T1', botId: 'B1', botUserId: 'UBOT1' }
+  const apps = new Map<string, FakeApp>()
+  const configToken = {
+    access: 'xoxe.xoxp-1-config',
+    refresh: 'xoxe-1-config',
+    expired: false,
+    rotations: 0,
+    teamId: identity.teamId,
+  }
+  const rotateDelayMs = { value: 0 }
+  const failNext = new Map<string, string[]>()
+  const provisioned: string[] = []
+  let appCount = 0
+  const ownerOf = (token: string) =>
+    [...apps.values()].find((a) => a.botToken === token || a.appTokens.includes(token))
   let attempts = 0
   let opened = 0
   let closed = 0
@@ -153,6 +194,98 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         return self.upgrade(request, { data: { appToken: url.searchParams.get('app') ?? '' } })
           ? undefined
           : new Response('no')
+      const failure = failNext.get(url.pathname.slice('/api/'.length))?.shift()
+      if (failure !== undefined) return Response.json({ ok: false, error: failure })
+      if (url.pathname === '/api/tooling.tokens.rotate') {
+        const refresh = new URLSearchParams(await request.text()).get('refresh_token')
+        if (rotateDelayMs.value > 0) await Bun.sleep(rotateDelayMs.value)
+        if (refresh !== configToken.refresh)
+          return Response.json({ ok: false, error: 'invalid_refresh_token' })
+        configToken.rotations += 1
+        configToken.access = `xoxe.xoxp-1-config-${configToken.rotations}`
+        configToken.refresh = `xoxe-1-config-${configToken.rotations}`
+        configToken.expired = false
+        const now = Math.floor(Date.now() / 1000)
+        return Response.json({
+          ok: true,
+          token: configToken.access,
+          refresh_token: configToken.refresh,
+          team_id: configToken.teamId,
+          iat: now,
+          exp: now + 43200,
+        })
+      }
+      if (
+        url.pathname === '/api/apps.manifest.create' ||
+        url.pathname === '/api/apps.manifest.delete' ||
+        url.pathname === '/api/apps.developerInstall' ||
+        url.pathname === '/api/apps.icon.set' ||
+        (url.pathname === '/api/auth.test' && token.startsWith('xoxe.'))
+      ) {
+        if (token !== configToken.access) return Response.json({ ok: false, error: 'invalid_auth' })
+        if (configToken.expired) return Response.json({ ok: false, error: 'token_expired' })
+        const method = url.pathname.slice('/api/'.length)
+        if (method === 'auth.test')
+          return Response.json({ ok: true, team_id: configToken.teamId, user_id: 'UCONFIG' })
+        const type = request.headers.get('content-type') ?? ''
+        const body: Record<string, unknown> = type.startsWith('application/json')
+          ? z.record(z.string(), z.unknown()).parse(await request.json())
+          : type.startsWith('multipart/')
+            ? Object.fromEntries(await request.formData())
+            : Object.fromEntries(new URLSearchParams(await request.text()))
+        const appId = typeof body.app_id === 'string' ? body.app_id : ''
+        const app = apps.get(appId)
+        if (method === 'apps.manifest.create') {
+          const manifest: unknown = JSON.parse(
+            typeof body.manifest === 'string' ? body.manifest : 'null',
+          )
+          const name = z
+            .object({ display_information: z.object({ name: z.string().min(1) }) })
+            .safeParse(manifest)
+          if (!name.success) return Response.json({ ok: false, error: 'invalid_manifest' })
+          const id = `A${(appCount += 1)}`
+          const created = name.data.display_information.name
+          apps.set(id, {
+            id,
+            name: created,
+            botToken: `xoxb-1-${id}`,
+            appTokens: [],
+            deleted: false,
+          })
+          provisioned.push(`${method} ${created}`)
+          return Response.json({ ok: true, app_id: id })
+        }
+        provisioned.push(`${method} ${appId}`)
+        if (!app || app.deleted) return Response.json({ ok: false, error: 'app_not_found' })
+        if (method === 'apps.manifest.delete') {
+          app.deleted = true
+          return Response.json({ ok: true })
+        }
+        if (method === 'apps.icon.set') {
+          app.icon = body.file instanceof Blob ? body.file.size : 0
+          return Response.json({ ok: true })
+        }
+        if (!Array.isArray(body.bot_scopes))
+          return Response.json({ ok: false, error: 'invalid_arguments' })
+        const appToken = `xapp-1-${app.id}-${app.appTokens.length + 1}`
+        app.appTokens.push(appToken)
+        return Response.json({
+          ok: true,
+          api_access_tokens: { bot: app.botToken, app_level: appToken, user: `xoxp-1-${app.id}` },
+        })
+      }
+      const owner = ownerOf(token)
+      if (url.pathname === '/api/apps.connections.open' && owner?.deleted)
+        return Response.json({ ok: false, error: 'invalid_auth' })
+      if (url.pathname === '/api/auth.test' && owner)
+        return owner.deleted
+          ? Response.json({ ok: false, error: 'invalid_auth' })
+          : Response.json({
+              ok: true,
+              team_id: configToken.teamId,
+              bot_id: `B-${owner.id}`,
+              user_id: `UB-${owner.id}`,
+            })
       if (url.pathname === '/api/apps.connections.open')
         return Response.json({
           ok: true,
@@ -238,6 +371,11 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   })
   return {
     apiBase: `http://127.0.0.1:${listener.port}/api`,
+    apps,
+    configToken,
+    rotateDelayMs,
+    failNext,
+    provisioned,
     posts,
     acks,
     updates,

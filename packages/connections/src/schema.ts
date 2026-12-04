@@ -73,3 +73,31 @@ export const storeMeta = sqliteTable(
   },
   (t) => [check('store_meta_single_row', sql`${t.id} = 1`)],
 )
+
+// Connection ではないので、Assignment にも Credential Gateway の Route にも載らない。Slack の app を作る CLI と Host だけが読む。
+export const slackConfig = sqliteTable(
+  'slack_config',
+  {
+    id: integer().primaryKey(),
+    teamId: text('team_id').notNull(),
+    // seal('slack-config', { accessToken, refreshToken? })。refreshToken が無ければ、切れたら作り直さずに入れ直してもらう。
+    sealed: blob({ mode: 'buffer' }).notNull(),
+    // 作り直しの応答で知った期限。値を受けただけのときは null。
+    expiresAt: timestamp('expires_at'),
+    // 作り直しの貸し出し。取った 1 つのプロセスだけが `tooling.tokens.rotate` を呼ぶ。
+    leaseId: text('lease_id'),
+    leaseUntil: timestamp('lease_until'),
+    updatedAt: timestamp('updated_at').notNull(),
+  },
+  (t) => [check('slack_config_single_row', sql`${t.id} = 1`)],
+)
+
+// Kurumi が作った Slack の app。作った直後に書くので、消す・続きから作るときの手がかりになる。利用者が自分で結んだ app は載せない。
+export const slackApps = sqliteTable('slack_apps', {
+  appId: text('app_id').primaryKey(),
+  // `settings` の `agents.name`。DB をまたぐので外部キーは無い。
+  agent: text().notNull().unique(),
+  // 結ぶ Connection の名前。作る前に決めるので、続きから流し直しても、利用者の Connection を上書きしない。
+  connectionName: text('connection_name').notNull().unique(),
+  createdAt: timestamp('created_at').notNull(),
+})
