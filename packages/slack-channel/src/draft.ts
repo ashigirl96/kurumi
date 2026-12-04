@@ -4,8 +4,7 @@ import { Effect } from 'effect'
 import { type SlackApiOptions, type Token, callSlack, defaultApiBase } from './deliver.ts'
 import { renderOutbound } from './format.ts'
 
-// 最後の文と同じ整形の最初の部分を出すので、final に置き換わるときに文面が跳ばない。
-const rendered = (body: string) => renderOutbound({ kind: 'final', body })[0] ?? ''
+const asFinalFirstPart = (body: string) => renderOutbound({ kind: 'final', body })[0] ?? ''
 
 export const makeSlackDraftPad = (options: { botToken: Token } & SlackApiOptions): DraftPad => {
   const call = (method: string, body: Record<string, unknown>) =>
@@ -17,7 +16,7 @@ export const makeSlackDraftPad = (options: { botToken: Token } & SlackApiOptions
       call('chat.postMessage', {
         channel: target.room,
         ...(target.threadRoot !== undefined && { thread_ts: target.threadRoot }),
-        text: rendered(text),
+        text: asFinalFirstPart(text),
         unfurl_links: false,
         unfurl_media: false,
       }).pipe(
@@ -28,7 +27,7 @@ export const makeSlackDraftPad = (options: { botToken: Token } & SlackApiOptions
         ),
       ),
     edit: (target, id, text) =>
-      call('chat.update', { channel: target.room, ts: id, text: rendered(text) }).pipe(
+      call('chat.update', { channel: target.room, ts: id, text: asFinalFirstPart(text) }).pipe(
         Effect.asVoid,
       ),
     remove: (target, id) =>

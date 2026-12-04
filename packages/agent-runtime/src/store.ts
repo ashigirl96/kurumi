@@ -976,7 +976,6 @@ export type NewOutbound = Pick<
   'sessionId' | 'turnId' | 'kind' | 'body' | 'idempotencyKey' | 'draftMessageId'
 >
 
-/** Draft Reply を渡す行は、ターンが覚えている Draft Reply の id を同じトランザクションで下ろす */
 export const insertOutbound = (message: NewOutbound) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb

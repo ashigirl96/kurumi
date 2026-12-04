@@ -100,7 +100,6 @@ const undeliverableCodes = new Set([
   'cant_update_message',
   'edit_window_closed',
 ])
-// Draft Reply の発言が消えている・書き換えられないなら、新しく投稿して送る。
 const draftGone = new Set(['message_not_found', 'cant_update_message'])
 
 export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions): Deliver => {

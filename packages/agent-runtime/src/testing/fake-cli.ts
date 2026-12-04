@@ -34,13 +34,10 @@ export const Step = z.discriminatedUnion('kind', [
     body: z.string().optional(),
     say: z.boolean().default(false),
   }),
-  // 1 つのメッセージの部分メッセージ（stream_event）。assistant のメッセージは、続く `say` や `tool` が出す
   z.object({
     kind: z.literal('stream'),
     chunks: z.array(z.string()).default([]),
-    /** 文の断片ごとに待つ時間 */
     pauseMs: z.number().default(0),
-    /** 文の後にツールの使用のブロックが始まる */
     toolUse: z.boolean().default(false),
   }),
   z.object({ kind: z.literal('hang') }),

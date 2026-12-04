@@ -1,4 +1,4 @@
-import { Duration, Effect, Queue, Ref, Semaphore } from 'effect'
+import { Duration, Effect, Queue, Ref, Schedule, Semaphore } from 'effect'
 
 export type DraftTarget = {
   readonly channel: string
@@ -16,22 +16,16 @@ export type DraftPad = {
 }
 
 export type DraftTiming = {
-  /** 文が現れてから、チャットに出すまで待つ時間。短い前置きがツールの使用で消えるなら、出さずに済む */
+  // 短い前置きは、この間にツールの使用で消えれば Slack に出ない。
   readonly delay: Duration.Input
-  /** 書き換えの最短の間隔 */
   readonly interval: Duration.Input
 }
 
 export type Draft = {
-  /** 今の文に、モデルが書いた続きを足す */
   readonly append: (text: string) => Effect.Effect<void>
-  /** 出ていれば消し、次の文に備える。`take` した後は何もしない */
   readonly retract: Effect.Effect<void>
-  /** 新しい文を始める。出ている Draft Reply は消し、`take` 済みなら次の文のために戻る */
   readonly reset: Effect.Effect<void>
-  /** 以後は書き換えず、チャットに出ている発言の id を返す。まだ出ていなければ undefined */
   readonly take: Effect.Effect<string | undefined>
-  /** `take` した発言を、渡せなかったときに消す */
   readonly discard: (id: string) => Effect.Effect<void>
 }
 
@@ -42,15 +36,15 @@ type DraftState =
       readonly _tag: 'Shown'
       readonly id: string
       readonly text: string
-      /** チャットに出ている版 */
-      readonly sent: string
+      readonly shownText: string
     }
   | { readonly _tag: 'Taken' }
+  // 時間切れの投稿も Slack には届いていることがあり、出し直すと 2 つ並ぶので、次の文まで出さない。
+  | { readonly _tag: 'GaveUp' }
 
 const empty: DraftState = { _tag: 'Empty' }
 
 const apiTimeout = '10 seconds'
-/** 失敗の後は、Slack を急かさないよう通常の間隔より長く待つ */
 const failureBackoffFactor = 4
 
 export const noDraft: Draft = {
@@ -64,7 +58,9 @@ export const noDraft: Draft = {
 const appended = (state: DraftState, text: string): DraftState => {
   if (state._tag === 'Empty')
     return text.trim() === '' ? state : { _tag: 'Waiting', text, since: Date.now() }
-  return state._tag === 'Taken' ? state : { ...state, text: state.text + text }
+  return state._tag === 'Taken' || state._tag === 'GaveUp'
+    ? state
+    : { ...state, text: state.text + text }
 }
 
 const bestEffort = <A>(what: string, effect: Effect.Effect<A, unknown>) =>
@@ -78,20 +74,25 @@ const bestEffort = <A>(what: string, effect: Effect.Effect<A, unknown>) =>
     ),
   )
 
-/**
- * 1 つのターンの Draft Reply。書き込みと取り消しは `lock` で 1 つずつにするので、
- * 出している途中に取り消しても、取り消した発言がチャットに残らない。
- */
 export const makeDraft = (
   pad: DraftPad,
   target: DraftTarget,
-  /** ターンが覚える Draft Reply の id。落ちた後の Recovery が、出たままの発言を探す */
   persist: (id: string | null) => Effect.Effect<void, unknown>,
   timing: DraftTiming,
 ) => {
   const removeShown = (id: string) =>
-    bestEffort('remove', pad.remove(target, id)).pipe(
-      Effect.andThen(bestEffort('persist', persist(null))),
+    bestEffort(
+      'remove',
+      pad
+        .remove(target, id)
+        .pipe(
+          Effect.timeout(apiTimeout),
+          Effect.retry({ schedule: Schedule.exponential('1 second'), times: 3 }),
+        ),
+    ).pipe(
+      Effect.flatMap((removed) =>
+        removed.ok ? bestEffort('persist', persist(null)) : Effect.void,
+      ),
       Effect.asVoid,
     )
   return Effect.gen(function* () {
@@ -105,10 +106,15 @@ export const makeDraft = (
       const current = yield* Ref.get(state)
       if (current._tag !== 'Waiting') return true
       const posted = yield* bestEffort('post', pad.post(target, current.text))
-      if (!posted.ok) return false
+      if (!posted.ok) {
+        yield* Ref.update(state, (latest): DraftState =>
+          latest._tag === 'Waiting' ? { _tag: 'GaveUp' } : latest,
+        )
+        return false
+      }
       yield* Ref.update(state, (latest): DraftState =>
         latest._tag === 'Waiting'
-          ? { _tag: 'Shown', id: posted.value, text: latest.text, sent: current.text }
+          ? { _tag: 'Shown', id: posted.value, text: latest.text, shownText: current.text }
           : latest,
       )
       yield* bestEffort('persist', persist(posted.value))
@@ -117,12 +123,12 @@ export const makeDraft = (
 
     const edit = Effect.gen(function* () {
       const current = yield* Ref.get(state)
-      if (current._tag !== 'Shown' || current.text === current.sent) return true
+      if (current._tag !== 'Shown' || current.text === current.shownText) return true
       const edited = yield* bestEffort('edit', pad.edit(target, current.id, current.text))
       if (!edited.ok) return false
       yield* Ref.update(state, (latest): DraftState =>
         latest._tag === 'Shown' && latest.id === current.id
-          ? { ...latest, sent: current.text }
+          ? { ...latest, shownText: current.text }
           : latest,
       )
       return true
@@ -134,7 +140,7 @@ export const makeDraft = (
         yield* Effect.sleep(current.since + delayMs - Date.now())
       } else if (
         current._tag === 'Waiting' ||
-        (current._tag === 'Shown' && current.text !== current.sent)
+        (current._tag === 'Shown' && current.text !== current.shownText)
       ) {
         const ok = yield* lock.withPermit(current._tag === 'Waiting' ? post : edit)
         yield* Effect.sleep(ok ? intervalMs : intervalMs * failureBackoffFactor)
@@ -179,7 +185,6 @@ export const makeDraft = (
   })
 }
 
-/** 落ちたターンが残した Draft Reply を、Recovery が消す */
 export const removeDraft = (
   drafts: Readonly<Record<string, DraftPad>>,
   target: DraftTarget,

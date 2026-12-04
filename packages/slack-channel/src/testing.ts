@@ -47,7 +47,6 @@ export type FakeSlack = {
   readonly acks: z.infer<typeof Ack>[]
   /** `chat.update` の呼び出し */
   readonly updates: (z.infer<typeof Update> & { readonly token: string })[]
-  /** `chat.delete` の呼び出し */
   readonly deletes: (z.infer<typeof Delete> & { readonly token: string })[]
   /** 入れた値で `chat.update` を断る（`message_not_found` など）。`undefined` なら受ける */
   readonly updateError: { value: string | undefined }

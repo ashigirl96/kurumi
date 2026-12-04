@@ -202,7 +202,6 @@ const SdkOutput = z.union([
     uuid: z.string(),
     parent_tool_use_id: z.null().optional(),
   }),
-  // 部分メッセージは使う欄だけを検査し、ほかの種類の事象は検査に通らず捨てる。サブエージェントの事象も通らない。
   z.object({
     type: z.literal('stream_event'),
     parent_tool_use_id: z.null(),
@@ -274,8 +273,8 @@ const interruptAndCancelQueued = (q: CancelQueuedInterrupt) =>
     Effect.ignore,
   )
 
-// これ以外の種類のブロックは、ツールの使用。その前の文は前置きだったので、Draft Reply から消す。
-const textBlocks: ReadonlySet<string> = new Set(['text', 'thinking', 'redacted_thinking'])
+const nonToolBlocks: ReadonlySet<string> = new Set(['text', 'thinking', 'redacted_thinking'])
+const startsToolUse = (blockType: string) => !nonToolBlocks.has(blockType)
 
 const rebuiltNotice =
   '会話の記録を読めなかったため、これまでの発言から文脈を組み直して答えます（細かいことを覚えていないかもしれません）。'
@@ -852,10 +851,9 @@ const executeTurn = (
         }
         if (m.type === 'stream_event') {
           const e = m.event
-          // 見送った後の文は理由の説明なので、出さない。
           if (e.type === 'message_start') yield* draft.reset
           else if (e.type === 'content_block_start')
-            yield* textBlocks.has(e.content_block.type) ? Effect.void : draft.retract
+            yield* startsToolUse(e.content_block.type) ? draft.retract : Effect.void
           else if (readAtSkip === null) yield* draft.append(e.delta.text)
           return undefined
         }
@@ -887,18 +885,25 @@ const executeTurn = (
           }
           // 送るツールだけに任せると、モデルは答えを最後の文にだけ書き、利用者に何も届かないことがある。
           else if (!silent && m.result !== undefined && m.result !== '') {
-            const draftMessageId = yield* draft.take
-            yield* insertOutbound({
-              sessionId: session.id,
-              turnId,
-              kind: 'final',
-              body: m.result,
-              idempotencyKey: `final:${turnId}:${next.cliTurns}`,
-              draftMessageId: draftMessageId ?? null,
-            }).pipe(
-              Effect.onError(() =>
-                draftMessageId === undefined ? Effect.void : draft.discard(draftMessageId),
-              ),
+            const body = m.result
+            // 受け取った発言を送信の行に渡し終える前に止まると、誰も消さない発言が残る。
+            yield* Effect.uninterruptible(
+              Effect.gen(function* () {
+                const draftMessageId = yield* draft.take
+                const stored = yield* insertOutbound({
+                  sessionId: session.id,
+                  turnId,
+                  kind: 'final',
+                  body,
+                  idempotencyKey: `final:${turnId}:${next.cliTurns}`,
+                  draftMessageId: draftMessageId ?? null,
+                }).pipe(
+                  Effect.onError(() =>
+                    draftMessageId === undefined ? Effect.void : draft.discard(draftMessageId),
+                  ),
+                )
+                if (!stored && draftMessageId !== undefined) yield* draft.discard(draftMessageId)
+              }),
             )
             yield* deps.notifyOutbound
           } else yield* draft.retract
@@ -952,7 +957,6 @@ const executeTurn = (
                     { hooks: [preToolUse], timeout: toolHookTimeoutSeconds, onFailure: 'block' },
                   ],
                 },
-                // 整理のターンは何も出さないので、部分メッセージも要らない。
                 includePartialMessages: !silent,
                 ...(silent ? { tools: memoryTools } : {}),
                 mcpServers: silent
@@ -1018,32 +1022,33 @@ const executeTurn = (
       }),
     )
 
-    // ターンを閉じる知らせより先に、書きかけを消す。
-    yield* draft.retract
     const final = yield* Ref.get(progress)
     const { lastAssistantUuid, pushed } = final
     const readCommands = readByModel(promptUuid, final)
     const closeAs = (ended: TurnEnd) =>
-      closeTurnAs({ turnId, sessionId: session.id, lastAssistantUuid, silent }, ended, {
-        cancelledInbound: [...pushed].flatMap(([uuid, state]) =>
-          state === 'cancelled' ? (inboundOfPush.get(uuid) ?? []) : [],
-        ),
-        skippedInbound: [
-          ...(skippedCommands.has(promptUuid) ? inbound.map((row) => row.id) : []),
-          ...[...inboundOfPush].flatMap(([uuid, ids]) => (skippedCommands.has(uuid) ? ids : [])),
-        ],
-        releasedInbound: [...inboundOfPush].flatMap(([uuid, ids]) =>
-          readCommands.has(uuid) ? [] : ids,
-        ),
-        ...(branchRoot && branchHandoff !== undefined
-          ? {
-              branch: {
-                rootPlatformMessageId: branchRoot.platformMessageId,
-                handoff: branchHandoff,
-              },
-            }
-          : {}),
-      })
+      Effect.andThen(
+        draft.retract,
+        closeTurnAs({ turnId, sessionId: session.id, lastAssistantUuid, silent }, ended, {
+          cancelledInbound: [...pushed].flatMap(([uuid, state]) =>
+            state === 'cancelled' ? (inboundOfPush.get(uuid) ?? []) : [],
+          ),
+          skippedInbound: [
+            ...(skippedCommands.has(promptUuid) ? inbound.map((row) => row.id) : []),
+            ...[...inboundOfPush].flatMap(([uuid, ids]) => (skippedCommands.has(uuid) ? ids : [])),
+          ],
+          releasedInbound: [...inboundOfPush].flatMap(([uuid, ids]) =>
+            readCommands.has(uuid) ? [] : ids,
+          ),
+          ...(branchRoot && branchHandoff !== undefined
+            ? {
+                branch: {
+                  rootPlatformMessageId: branchRoot.platformMessageId,
+                  handoff: branchHandoff,
+                },
+              }
+            : {}),
+        }),
+      )
     if (!(yield* closeAs(end))) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
       yield* closeAs({ _tag: 'Interrupted', reason: 'host_error' })

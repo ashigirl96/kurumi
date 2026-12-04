@@ -41,6 +41,7 @@ const fakePad = () => {
   const control = {
     failPosts: 0,
     failEdits: 0,
+    failRemoves: 0,
     holdPost: undefined as Promise<void> | undefined,
   }
   let count = 0
@@ -70,9 +71,14 @@ const fakePad = () => {
         return Effect.void
       }),
     remove: (target, id) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (control.failRemoves > 0) {
+          control.failRemoves--
+          return Effect.fail(new Error('remove failed'))
+        }
         live.delete(id)
         record('remove', target, id, '')
+        return Effect.void
       }),
   }
   const of = (kind: Call['kind']) => calls.filter((c) => c.kind === kind)
@@ -228,25 +234,57 @@ describe('Draft Reply', () => {
         yield* until('second', () => fake.of('post').length === 2)
       }),
     )
-    // 取った発言は残り、次の Draft Reply は場が閉じるときに消える。
     expect([...fake.live.keys()]).toEqual(['d1'])
   })
 
-  test('チャンネルの失敗でターンを失敗させず、長く待ってから出し直す', async () => {
+  test('投稿に失敗した文は出し直さず、ターンも失敗させず、次の文から出す', async () => {
     const fake = fakePad()
     fake.control.failPosts = 1
-    const started = Date.now()
+    await scenario(fake.pad, persisted().persist, (draft) =>
+      Effect.gen(function* () {
+        yield* draft.append('前置き')
+        yield* until('post attempted', () => fake.control.failPosts === 0)
+        yield* draft.append('の続き')
+        yield* Effect.sleep('400 millis')
+        expect(fake.of('post')).toEqual([])
+        yield* draft.reset
+        yield* draft.append('答え')
+        yield* until('next text posted', () => fake.of('post').length === 1)
+      }),
+    )
+    expect(fake.of('post').map((c) => c.text)).toEqual(['答え'])
+  })
+
+  test('書き換えに失敗したら、長く待ってから最新の文で書き換え直す', async () => {
+    const fake = fakePad()
     await scenario(fake.pad, persisted().persist, (draft) =>
       Effect.gen(function* () {
         yield* draft.append('答え')
-        yield* until('posted after failure', () => fake.of('post').length === 1)
+        yield* until('posted', () => fake.of('post').length === 1)
         fake.control.failEdits = 1
         yield* draft.append('です')
+        yield* until('edit attempted', () => fake.control.failEdits === 0)
+        const failedAt = Date.now()
         yield* until('edited after failure', () => fake.of('edit').length === 1)
+        expect(fake.of('edit')[0]!.at - failedAt).toBeGreaterThanOrEqual(250)
       }),
     )
-    expect(fake.of('post')[0]!.at - started).toBeGreaterThanOrEqual(300)
     expect(fake.of('edit').map((c) => c.text)).toEqual(['答えです'])
+  })
+
+  test('消すのに失敗したら消し直し、消せたときにターンの覚えを下ろす', async () => {
+    const fake = fakePad()
+    const memo = persisted()
+    await scenario(fake.pad, memo.persist, (draft) =>
+      Effect.gen(function* () {
+        yield* draft.append('前置き')
+        yield* until('posted', () => fake.of('post').length === 1)
+        fake.control.failRemoves = 1
+        yield* draft.retract
+      }),
+    )
+    expect([...fake.live.keys()]).toEqual([])
+    expect(memo.ids.at(-1)).toBeNull()
   })
 
   test('出している途中に取り消しても、出し終えた発言が残らない', async () => {
