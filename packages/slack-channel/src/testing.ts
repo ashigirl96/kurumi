@@ -21,7 +21,23 @@ const Update = z.object({
   text: z.string(),
   blocks: z.array(z.looseObject({ type: z.string() })).optional(),
 })
-const Manifest = z.looseObject({ display_information: z.looseObject({ name: z.string().min(1) }) })
+const Manifest = z.looseObject({
+  display_information: z.looseObject({ name: z.string().min(1) }),
+  features: z.looseObject({ shortcuts: z.array(z.looseObject({})).optional() }).optional(),
+  oauth_config: z
+    .looseObject({ scopes: z.looseObject({ bot: z.array(z.string()).optional() }).optional() })
+    .optional(),
+})
+
+/** 本物の Slack と同じく、ショートカットは `commands` の bot scope が無い manifest を断る */
+const manifestError = (manifest: z.infer<typeof Manifest>) =>
+  (manifest.features?.shortcuts?.length ?? 0) > 0 &&
+  !manifest.oauth_config?.scopes?.bot?.includes('commands')
+    ? 'invalid_manifest'
+    : undefined
+
+const botScopesOf = (manifest: z.infer<typeof Manifest>) =>
+  JSON.stringify(manifest.oauth_config?.scopes?.bot ?? [])
 const ViewOpen = z.object({ trigger_id: z.string(), view: z.looseObject({ type: z.string() }) })
 const SessionStatus = z.object({
   channel_id: z.string(),
@@ -298,7 +314,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
             typeof body.manifest === 'string' ? body.manifest : 'null',
           )
           const name = Manifest.safeParse(manifest)
-          if (!name.success) return Response.json({ ok: false, error: 'invalid_manifest' })
+          if (!name.success || manifestError(name.data))
+            return Response.json({ ok: false, error: 'invalid_manifest' })
           const id = `A${(appCount += 1)}`
           const created = name.data.display_information.name
           apps.set(id, {
@@ -326,9 +343,12 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           const updated = Manifest.safeParse(
             JSON.parse(typeof body.manifest === 'string' ? body.manifest : 'null'),
           )
-          if (!updated.success) return Response.json({ ok: false, error: 'invalid_manifest' })
+          if (!updated.success || manifestError(updated.data))
+            return Response.json({ ok: false, error: 'invalid_manifest' })
+          const scopesChanged =
+            botScopesOf(updated.data) !== botScopesOf(Manifest.parse(app.manifest))
           app.manifest = updated.data
-          return Response.json({ ok: true, permissions_updated: false })
+          return Response.json({ ok: true, permissions_updated: scopesChanged })
         }
         if (method === 'apps.icon.set') {
           app.icon = body.file instanceof Blob ? body.file.size : 0

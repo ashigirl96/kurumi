@@ -322,7 +322,7 @@ export const removeSlackAgent = async (c: Provision, out: (line: string) => void
   await runSteps(removeSteps, c, out)
 }
 
-/** Kurumi が作った app（`slack_apps` に記録のある app）の manifest に、Agent を作るショートカットを足す。当て直した後の入れ直しは要らない */
+/** Kurumi が作った app（`slack_apps` に記録のある app）の manifest に、Agent を作るショートカットと `commands` の scope を足し、scope が増えた app は入れ直す。bot のトークンは変わらない */
 export const updateSlackApps = async (
   c: Pick<Provision, 'deps' | 'run'> & { readonly agent: string | undefined },
   out: (line: string) => void,
@@ -341,7 +341,13 @@ export const updateSlackApps = async (
       const done = await withAppToken(c, app, async (token) => {
         const manifest = withCreateAgentShortcut(await exportManifest(deps.fetch, token, app.appId))
         if (manifest === undefined) return false
-        await updateManifest(deps.fetch, token, app.appId, manifest)
+        if (await updateManifest(deps.fetch, token, app.appId, manifest))
+          await installApp(
+            deps.fetch,
+            token,
+            app.appId,
+            slackManifest(app.agent).oauth_config.scopes.bot,
+          )
         return true
       })
       out(

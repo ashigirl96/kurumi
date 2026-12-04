@@ -110,17 +110,18 @@ export const exportManifest = async (doFetch: VerifyFetch, token: string, appId:
       ),
     )
 
-/** manifest は全部を置き換える。scope が変わらなければ、入れ直しは要らない */
+/** manifest は全部を置き換える。返すのは、scope が変わって入れ直しが要るか */
 export const updateManifest = async (
   doFetch: VerifyFetch,
   token: string,
   appId: string,
   manifest: object,
 ) => {
-  await form(doFetch, 'apps.manifest.update', token, {
+  const reply = await form(doFetch, 'apps.manifest.update', token, {
     app_id: appId,
     manifest: JSON.stringify(manifest),
   })
+  return Reflect.get(reply, 'permissions_updated') === true
 }
 
 /**

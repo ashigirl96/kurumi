@@ -162,7 +162,7 @@ export const makeSlackCreateAgent = (options: CreateAgentOptions): CreateAgentPo
       // 新しい bot から送るので、利用者は、その bot の DM に話しかけられる。
       return yield* dm(
         request.name,
-        `Agent \`${request.name}\`（\`${request.from}\` から写しました）を作りました。この DM で話しかけてください。`,
+        `Agent \`${request.name}\` を作りました（写し元は ${request.from}）。この DM で話しかけてください。`,
       ).pipe(
         Effect.catch((e) =>
           dm(

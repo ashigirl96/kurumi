@@ -212,13 +212,13 @@ Kurumi が作る app の manifest には、グローバルショートカット�
 kurumi slack update-app [--agent <name>]
 ```
 
-`slack_apps` に記録のある app（`slack create-app` と `agent create` が作った app）ごとに、`apps.manifest.export` で今の manifest を取り、ショートカットだけを足して `apps.manifest.update` で当て直す。表示名など、ほかの設定は変えない。scope は変わらないので、入れ直しは要らない。もう入っている app は変えない。1 つの app が失敗しても、ほかの app は進め、最後に失敗した数で終わる。記録の無い app（URL から手で作った app など）には使えないので、Slack の app の設定の `Interactivity & Shortcuts` で、`callback_id` が `create_agent` のグローバルショートカットを足す。Slack からの削除は扱わない（`kurumi agent remove`）。
+`slack_apps` に記録のある app（`slack create-app` と `agent create` が作った app）ごとに、`apps.manifest.export` で今の manifest を取り、ショートカットと、それに要る bot の scope `commands`（無いと Slack は manifest を `invalid_manifest` で断る）だけを足して `apps.manifest.update` で当て直す。表示名など、ほかの設定は変えない。scope が増えるので、Slack が `permissions_updated` を返したら、`apps.developerInstall` で入れ直す（ブラウザは要らず、bot のトークンは変わらない）。ショートカットと scope がもう入っている app は変えない。1 つの app が失敗しても、ほかの app は進め、最後に失敗した数で終わる。記録の無い app（URL から手で作った app など）には使えないので、Slack の app の設定の `Interactivity & Shortcuts` で、`callback_id` が `create_agent` のグローバルショートカットを足す。Slack からの削除は扱わない（`kurumi agent remove`）。
 
 - Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。
 - Slack にスラッシュコマンドは無い。停止とやり直しは管理の CLI で行う。`kurumi conversation stop --conversation <部屋> [--thread <ts>]` は、その会話 1 つのターンと待ちの受信を止める。`kurumi agent stop` は Agent のすべての会話のターンを止める。`kurumi conversation reset --conversation <部屋> [--thread <ts>]` は、その会話の Session だけを新しくし、スレッドの Session には触れない（`--agent` を省くと `kurumi`）。CLI は要求の行を DB に書き、動いている Host が 1 秒以内に読んで実行する。Host が止まっていれば、次の起動で実行する。
 - app は Slack の公式 MCP の OAuth Client も兼ねるので、利用者の scope と戻り先が入り、MCP サーバーも有効になる（「リモートの MCP サーバー」）。
-- bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`commands` だけである。`*:read` の 3 つは、Agent に伝える会話と送り手の名前を引くために使う。名前を引けないと、名前の代わりに id を伝える。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
+- bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`assistant:write`、`commands`（ショートカットに要る）だけである。`*:read` の 3 つは、Agent に伝える会話と送り手の名前を引くために使う。名前を引けないと、名前の代わりに id を伝える。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
 
 1. 画面の内容を確かめて app を作り、`Install to Workspace` で導入する。
 2. `OAuth & Permissions` の `Bot User OAuth Token`（`xoxb-`）を控える。
