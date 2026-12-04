@@ -619,3 +619,36 @@ describe('DM の型をスレッドに揃える migration', () => {
     expect(rows.inbound).toEqual([{ body: 'こんにちは' }])
   })
 })
+
+describe('予定の回の根の送信を外す migration', () => {
+  test('配達を待つ根（依頼の文）は配達せずに failed で終え、配達済みの根とほかの送信と回の行は残る', async () => {
+    const rows = await migratedFrom(
+      '20261204104807',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO conversations (id, channel, agent, room, thread_root, kind, style, access) VALUES (1, 'slack', 'kurumi', 'D1', '', 'dm', 'threads', 'user')`
+        yield* sql`INSERT INTO sessions (id, conversation_id, status) VALUES ('s1', 1, 'active')`
+        yield* sql`INSERT INTO schedules (id, agent, conversation_id, delivery, request, rule, registrant, registrant_is_user, late_limit_ms, created_at) VALUES (1, 'kurumi', 1, 'new-post', '依頼', '{}', 'U1', 1, 60000, 1000)`
+        yield* sql`INSERT INTO outbound_messages (id, session_id, kind, body, idempotency_key, state) VALUES (50, 's1', 'notice', '依頼', 'occurrence-root:1', 'pending'), (51, 's1', 'notice', '依頼', 'occurrence-root:2', 'sending'), (52, 's1', 'notice', '依頼', 'occurrence-root:3', 'delivered'), (53, 's1', 'final', '返事', 'final:1', 'pending')`
+        yield* sql`INSERT INTO occurrences (id, schedule_id, scheduled_at, recorded_at, outcome, root_outbound_id) VALUES (1, 1, 1000, 1000, 'woke', 50), (2, 1, 2000, 2000, 'woke', 51), (3, 1, 3000, 3000, 'woke', 52)`
+      }),
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const outbound = yield* sql<{
+          id: number
+          state: string
+        }>`SELECT id, state FROM outbound_messages ORDER BY id`
+        const occurrences = yield* sql<{ id: number }>`SELECT id FROM occurrences ORDER BY id`
+        return { outbound, occurrences }
+      }),
+      '20261204104807',
+    )
+    expect(rows.outbound).toEqual([
+      { id: 50, state: 'failed' },
+      { id: 51, state: 'failed' },
+      { id: 52, state: 'delivered' },
+      { id: 53, state: 'pending' },
+    ])
+    expect(rows.occurrences).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }])
+  })
+})

@@ -18,6 +18,8 @@ export const kurumiServer = (turn: {
   readonly sessionId: string
   readonly turnId: TurnId
   readonly conversationId: ConversationId
+  /** 偽のとき、途中経過を送らせない。本流に出る最初の投稿を答えにするため */
+  readonly progressAllowed: boolean
   readonly agent: string
   readonly now: () => number
   readonly notifyOutbound: Effect.Effect<void>
@@ -39,6 +41,16 @@ export const kurumiServer = (turn: {
         'Send a progress message to the user while you keep working. Your final answer is delivered automatically, so write it as your last text instead of sending it here.',
         { text: z.string().min(1) },
         async ({ text }, extra) => {
+          if (!turn.progressAllowed)
+            return {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'This scheduled run posts only your final answer to the channel, so nothing was sent. Put everything in your final answer.',
+                },
+              ],
+            }
           const meta = ToolCallMeta.safeParse(extra)
           if (!meta.success) {
             return {

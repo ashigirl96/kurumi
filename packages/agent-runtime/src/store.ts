@@ -11,6 +11,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  like,
   lt,
   lte,
   ne,
@@ -176,9 +177,17 @@ export const conversationFacts = (conversation: ConversationRow) =>
     return { humans: counted!.humans, access: owner?.access ?? null }
   })
 
-/** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す */
+// 回の受信の id（`occurrence:<id>`）と同じ文字列にすると、根と受信を突き合わせる問い合わせに当たる。
+const unrootedPrefix = 'unrooted:'
+
+/** new-post の回のスレッドは、最初の投稿が届くまでこの仮の根を持つ。Slack の ts は `unrooted:` を含まない */
+export const unrootedThreadRoot = (occurrenceId: number) => `${unrootedPrefix}${occurrenceId}`
+
+export const isUnrooted = (threadRoot: string) => threadRoot.startsWith(unrootedPrefix)
+
+/** 親の会話の行は `threadRoot` が空文字で、配達先にはスレッドの根が無いものとして渡す。根がまだ無いスレッドも同じ */
 export const optionalThreadRoot = (threadRoot: string) =>
-  threadRoot === '' ? undefined : threadRoot
+  threadRoot === '' || isUnrooted(threadRoot) ? undefined : threadRoot
 
 export type Transaction = Parameters<
   Parameters<Effect.Success<typeof AgentRuntimeDb>['transaction']>[0]
@@ -1212,11 +1221,13 @@ const moveOutbound = (id: number, from: 'sending', to: 'pending' | 'failed') =>
       .where(and(eq(outboundMessages.id, id), eq(outboundMessages.state, from)))
   })
 
-/** 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す */
-export const markDelivered = <A, E>(
+/**
+ * 投稿は既に出ているので、行が `sending` でなくなっていても ts は残す。
+ * 根がまだ無いスレッドは、最初に届いた投稿を根にする。同じ transaction なので、届いた投稿の記録と根は離れない。
+ */
+export const markDelivered = (
   message: { readonly id: number; readonly conversationId: ConversationId },
   posts: readonly string[],
-  follow: (tx: Transaction, firstPost: string) => Effect.Effect<A | undefined, E>,
 ) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -1226,7 +1237,7 @@ export const markDelivered = <A, E>(
           .update(outboundMessages)
           .set({ state: 'delivered' })
           .where(and(eq(outboundMessages.id, message.id), eq(outboundMessages.state, 'sending')))
-        if (posts.length === 0) return undefined
+        if (posts.length === 0) return
         yield* tx
           .insert(outboundPosts)
           .values(
@@ -1237,7 +1248,30 @@ export const markDelivered = <A, E>(
             })),
           )
           .onConflictDoNothing()
-        return yield* follow(tx, posts[0]!)
+        const taken = alias(conversations, 'taken')
+        yield* tx
+          .update(conversations)
+          .set({ threadRoot: posts[0]! })
+          .where(
+            and(
+              eq(conversations.id, message.conversationId),
+              like(conversations.threadRoot, `${unrootedPrefix}%`),
+              // 記録より先にそのスレッドへの返信が届くと、返信がその根の会話を作っている。根は付けず、返信はその会話で答える。
+              notExists(
+                tx
+                  .select({ id: taken.id })
+                  .from(taken)
+                  .where(
+                    and(
+                      eq(taken.channel, conversations.channel),
+                      eq(taken.agent, conversations.agent),
+                      eq(taken.room, conversations.room),
+                      eq(taken.threadRoot, posts[0]!),
+                    ),
+                  ),
+              ),
+            ),
+          )
       }),
     )
   })

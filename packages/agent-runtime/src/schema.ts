@@ -237,14 +237,9 @@ export const occurrences = sqliteTable(
     scheduledAt: timestamp('scheduled_at').notNull(),
     recordedAt: timestamp('recorded_at').notNull(),
     outcome: text({ enum: occurrenceOutcomes }).notNull(),
-    // new-post の回が、本流に出す根の送信。その配達が記録されたときにスレッドを作る
-    rootOutboundId: integer('root_outbound_id').references(
-      (): AnySQLiteColumn => outboundMessages.id,
-    ),
   },
   (t) => [
     unique().on(t.scheduleId, t.scheduledAt),
-    uniqueIndex('occurrences_root_outbound').on(t.rootOutboundId),
     oneOf('occurrences_outcome_check', t.outcome, occurrenceOutcomes),
   ],
 )

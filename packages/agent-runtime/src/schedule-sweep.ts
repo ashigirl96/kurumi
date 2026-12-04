@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, lte, ne, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { next } from './schedule-rule.ts'
@@ -14,33 +14,32 @@ import {
   conversations,
   inboundMessages,
   occurrences,
-  outboundMessages,
   scheduleNotices,
   schedules,
 } from './schema.ts'
-import { AgentRuntimeDb, type Transaction, isAllowed, resetsOf, upsertThread } from './store.ts'
+import {
+  AgentRuntimeDb,
+  type Transaction,
+  isAllowed,
+  resetsOf,
+  unrootedThreadRoot,
+  upsertThread,
+} from './store.ts'
 
 type Outcome = (typeof occurrences.$inferInsert)['outcome']
 
 const batch = 500
 
-const rootLength = 1000
-
-/** 根が failed で終わった回は、以後の回が重なりで止まり続けないよう、終わったとみなす */
 const previousIsRunning = (tx: Transaction, scheduleId: number) =>
   tx
     .select({ id: occurrences.id })
     .from(occurrences)
-    .leftJoin(inboundMessages, eq(inboundMessages.occurrenceId, occurrences.id))
-    .leftJoin(outboundMessages, eq(outboundMessages.id, occurrences.rootOutboundId))
+    .innerJoin(inboundMessages, eq(inboundMessages.occurrenceId, occurrences.id))
     .where(
       and(
         eq(occurrences.scheduleId, scheduleId),
         eq(occurrences.outcome, 'woke'),
-        or(
-          and(isNotNull(inboundMessages.id), isNull(inboundMessages.outcome)),
-          inArray(outboundMessages.state, ['pending', 'sending']),
-        ),
+        isNull(inboundMessages.outcome),
       ),
     )
     .limit(1)
@@ -63,7 +62,7 @@ const sweepOne = (id: number, now: number) =>
             .insert(scheduleNotices)
             .values({ scheduleId: id, kind: 'expired', eventAt: expiresAt })
             .onConflictDoNothing()
-          return { target: undefined, outbound: false, noticeAgent: schedule.agent }
+          return { target: undefined, noticeAgent: schedule.agent }
         }
         if (
           schedule.state !== 'active' ||
@@ -105,42 +104,26 @@ const sweepOne = (id: number, now: number) =>
         const outcome = yield* decide(tx, schedule, last, now)
         const [occurrence] = yield* record(last, outcome)
         let target: SessionTarget | undefined
-        let outbound = false
         if (occurrence && outcome === 'woke') {
           const [destination] = yield* tx
             .select()
             .from(conversations)
             .where(eq(conversations.id, schedule.conversationId))
+          let conversationId = schedule.conversationId
           if (effectiveDelivery(schedule, destination!) === 'new-post') {
-            const root = yield* ensureActiveSession(tx, destination!.parentId ?? destination!.id)
-            const [sent] = yield* tx
-              .insert(outboundMessages)
-              .values({
-                sessionId: root.id,
-                turnId: null,
-                kind: 'notice',
-                body:
-                  schedule.request.length > rootLength
-                    ? `${schedule.request.slice(0, rootLength)}…`
-                    : schedule.request,
-                idempotencyKey: `occurrence-root:${occurrence.id}`,
-                state: 'pending',
-              })
-              .returning({ id: outboundMessages.id })
-            yield* tx
-              .update(occurrences)
-              .set({ rootOutboundId: sent!.id })
-              .where(eq(occurrences.id, occurrence.id))
-            outbound = true
-          } else {
-            target = yield* wakeOccurrence(
+            const [parent] = yield* tx
+              .select()
+              .from(conversations)
+              .where(eq(conversations.id, destination!.parentId ?? destination!.id))
+            const thread = yield* upsertThread(
               tx,
-              schedule,
-              occurrence.id,
-              schedule.conversationId,
-              now,
+              parent!,
+              unrootedThreadRoot(occurrence.id),
+              'agent',
             )
+            conversationId = thread.id
           }
+          target = yield* wakeOccurrence(tx, schedule, occurrence.id, conversationId, now)
         }
         yield* tx
           .update(schedules)
@@ -150,7 +133,7 @@ const sweepOne = (id: number, now: number) =>
               : { nextAt: new Date(at) },
           )
           .where(eq(schedules.id, id))
-        return { target, outbound, noticeAgent: undefined }
+        return { target, noticeAgent: undefined }
       }),
     )
   })
@@ -180,39 +163,6 @@ const wakeOccurrence = (
     return session
   })
 
-/** 記録だけが残って続きが無い状態を作らないよう、根の配達の記録と同じ transaction で呼ぶ */
-export const continueOccurrence = (tx: Transaction, rootOutboundId: number, rootTs: string) =>
-  Effect.gen(function* () {
-    const [row] = yield* tx
-      .select({
-        occurrence: occurrences,
-        schedule: schedules,
-        followed: sql<number>`exists (select 1 from inbound_messages where occurrence_id = ${occurrences.id})`,
-      })
-      .from(occurrences)
-      .innerJoin(schedules, eq(schedules.id, occurrences.scheduleId))
-      .where(and(eq(occurrences.rootOutboundId, rootOutboundId), eq(occurrences.outcome, 'woke')))
-    if (!row || row.followed) return undefined
-    const { occurrence, schedule } = row
-    if (!isAllowed(yield* parentAccessOf(tx, schedule.conversationId), schedule.registrantIsUser)) {
-      yield* tx
-        .update(occurrences)
-        .set({ outcome: 'access' })
-        .where(eq(occurrences.id, occurrence.id))
-      return undefined
-    }
-    const [destination] = yield* tx
-      .select()
-      .from(conversations)
-      .where(eq(conversations.id, schedule.conversationId))
-    const [parent] = yield* tx
-      .select()
-      .from(conversations)
-      .where(eq(conversations.id, destination!.parentId ?? destination!.id))
-    const thread = yield* upsertThread(tx, parent!, rootTs, 'agent')
-    return yield* wakeOccurrence(tx, schedule, occurrence.id, thread.id, Date.now())
-  })
-
 const decide = (tx: Transaction, schedule: ScheduleRow, last: number, now: number) =>
   Effect.gen(function* () {
     if (now - last > schedule.lateLimitMs) return 'late' satisfies Outcome
@@ -238,7 +188,6 @@ export const sweepSchedules = (now: number) =>
       .orderBy(schedules.nextAt, schedules.id)
     const targets: SessionTarget[] = []
     const noticeAgents = new Set<string>()
-    let outbound = false
     for (const { id } of due) {
       const swept = yield* sweepOne(id, now).pipe(
         Effect.catchCause((cause) =>
@@ -247,8 +196,7 @@ export const sweepSchedules = (now: number) =>
       )
       const target = swept?.target
       if (target && !targets.some((t) => t.id === target.id)) targets.push(target)
-      outbound ||= swept?.outbound ?? false
       if (swept?.noticeAgent) noticeAgents.add(swept.noticeAgent)
     }
-    return { targets, outbound, noticeAgents: [...noticeAgents] }
+    return { targets, noticeAgents: [...noticeAgents] }
   })
