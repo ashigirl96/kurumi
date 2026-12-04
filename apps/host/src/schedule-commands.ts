@@ -206,7 +206,7 @@ export const scheduleHandlers = {
       throw new UserError('--late-limit is a number of minutes')
     const changed = await changeOf(home.path, (user) =>
       setSchedule(idOf(id), user, {
-        ...(delivery !== undefined && { delivery: delivery as 'here' | 'new-post' }),
+        ...((delivery === 'here' || delivery === 'new-post') && { delivery }),
         ...(request !== undefined && { request }),
         ...(lateLimit !== undefined && { lateLimitMs: Number(lateLimit) * 60_000 }),
       }),

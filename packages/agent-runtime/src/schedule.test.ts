@@ -13,7 +13,7 @@ import {
   setSchedule,
 } from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
-import { inboundMessages, occurrences, schedules } from './schema.ts'
+import { type ConversationId, inboundMessages, occurrences, schedules } from './schema.ts'
 import { AgentRuntimeDb, ensureParent, ensureThread, setAccess } from './store.ts'
 import {
   allConversations,
@@ -723,24 +723,25 @@ describe('new-post の根の配達の前後で落ちても、スレッド・Sess
   })
 })
 
-describe('スレッドの中の予定の回にも利用許可の守りが効く', () => {
-  const seedOther = (conversationId: number, now: number) =>
-    Effect.gen(function* () {
-      const db = yield* AgentRuntimeDb
-      yield* db.insert(schedules).values({
-        agent: 'test-agent',
-        conversationId: conversationId as never,
-        delivery: 'new-post',
-        request: '他の人の依頼',
-        rule: cronRule('* * * * *', now),
-        registrant: 'other',
-        registrantName: '他の人',
-        registrantIsUser: false,
-        nextAt: new Date(now + 30_000),
-        lateLimitMs: 3_600_000,
-        createdAt: new Date(now),
-      })
+const seedOther = (conversationId: ConversationId, now: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db.insert(schedules).values({
+      agent: 'test-agent',
+      conversationId,
+      delivery: 'new-post',
+      request: '他の人の依頼',
+      rule: cronRule('* * * * *', now),
+      registrant: 'other',
+      registrantName: '他の人',
+      registrantIsUser: false,
+      nextAt: new Date(now + 30_000),
+      lateLimitMs: 3_600_000,
+      createdAt: new Date(now),
     })
+  })
+
+describe('スレッドの中の予定の回にも利用許可の守りが効く', () => {
   const channel = { channel: 'chat', agent: 'test-agent', room: 'C1' }
 
   test('根の配達の前に「利用者のみ」に下げると、利用者以外の回はスレッドを作らず access と記録される', async () => {
