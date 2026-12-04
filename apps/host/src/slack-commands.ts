@@ -15,7 +15,7 @@ import { defaultAgent, requireDb } from './home-db.ts'
 import { connectionsDbPath } from './paths.ts'
 import { configTeam, rotateConfig, SlackApiError } from './slack-api.ts'
 import { createAppUrl } from './slack-app.ts'
-import { createSlackApp } from './slack-provision.ts'
+import { createSlackApp, updateSlackApps } from './slack-provision.ts'
 import { UserError } from './user-error.ts'
 
 const text = { kind: 'text' } as const
@@ -47,6 +47,12 @@ export const slackCommands = {
       { name: 'name', value: text },
       { name: 'icon', value: text },
     ],
+    access: 'write',
+  },
+  'slack update-app': {
+    words: ['slack', 'update-app'],
+    args: [],
+    options: [{ name: 'agent', value: text }],
     access: 'write',
   },
 } as const satisfies Record<string, CommandSpec>
@@ -127,6 +133,12 @@ export const slackHandlers = {
     )
     deps.out(
       'a running Host picks this up within a few seconds; a stopped Host picks it up when it starts',
+    )
+  },
+  'slack update-app': async ({ options, ctx: { deps, home } }) => {
+    requireDb(home.path)
+    await withStoreRun(home, deps.places, 'create', (run) =>
+      updateSlackApps({ deps, run, agent: options.agent }, deps.out),
     )
   },
 } satisfies Record<string, Handler>

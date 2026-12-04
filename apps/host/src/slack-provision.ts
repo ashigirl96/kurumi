@@ -7,6 +7,7 @@ import {
   type SlackApp,
   AppRecordTaken,
   findSlackApp,
+  listSlackApps,
   openSlackConfig,
   recordSlackApp,
   removeSlackApp,
@@ -29,11 +30,13 @@ import {
   SlackApiError,
   createApp,
   deleteApp,
+  exportManifest,
   installApp,
   setIcon,
   tokenWorks,
+  updateManifest,
 } from './slack-api.ts'
-import { slackManifest } from './slack-app.ts'
+import { slackManifest, withCreateAgentShortcut } from './slack-app.ts'
 import { withConfigToken } from './slack-config.ts'
 import { UserError } from './user-error.ts'
 
@@ -42,6 +45,8 @@ export type Provision = {
   readonly home: KurumiHome
   readonly run: Run
   readonly agent: string
+  /** 各手順を始める前に、その名前で呼ぶ。失敗した手順を知るために使う */
+  readonly onStep?: (name: string) => void
 }
 
 /** 各手順は、やり直しても同じ結果になる。返した 1 行は、利用者に見せる */
@@ -50,8 +55,13 @@ export type Step<C> = {
   readonly run: (c: C) => Promise<string | undefined>
 }
 
-export const runSteps = async <C>(steps: readonly Step<C>[], c: C, out: (line: string) => void) => {
+export const runSteps = async <C extends Pick<Provision, 'onStep'>>(
+  steps: readonly Step<C>[],
+  c: C,
+  out: (line: string) => void,
+) => {
   for (const step of steps) {
+    c.onStep?.(step.name)
     const line = await step.run(c)
     if (line !== undefined) out(line)
   }
@@ -310,4 +320,39 @@ export const removeSlackAgent = async (c: Provision, out: (line: string) => void
   if (exists && !record && channel && (await run(findConnection({ id: channel.connectionId }))))
     out('keeping its Slack app and connection, which were not made by Kurumi')
   await runSteps(removeSteps, c, out)
+}
+
+/** Kurumi が作った app（`slack_apps` に記録のある app）の manifest に、Agent を作るショートカットを足す。当て直した後の入れ直しは要らない */
+export const updateSlackApps = async (
+  c: Pick<Provision, 'deps' | 'run'> & { readonly agent: string | undefined },
+  out: (line: string) => void,
+) => {
+  const { deps, run, agent } = c
+  const apps = (await run(listSlackApps)).filter((a) => agent === undefined || a.agent === agent)
+  if (apps.length === 0)
+    throw new UserError(
+      agent === undefined
+        ? 'no Slack app made by Kurumi is recorded'
+        : `agent ${agent} has no Slack app that Kurumi made`,
+    )
+  let failed = 0
+  for (const app of apps)
+    try {
+      const done = await withAppToken(c, app, async (token) => {
+        const manifest = withCreateAgentShortcut(await exportManifest(deps.fetch, token, app.appId))
+        if (manifest === undefined) return false
+        await updateManifest(deps.fetch, token, app.appId, manifest)
+        return true
+      })
+      out(
+        done
+          ? `added the shortcut to the Slack app ${app.appId} of agent ${app.agent}`
+          : `the Slack app ${app.appId} of agent ${app.agent} already has the shortcut`,
+      )
+    } catch (e) {
+      if (!(e instanceof SlackApiError || e instanceof UserError)) throw e
+      failed += 1
+      out(`agent ${app.agent}: ${e.message}`)
+    }
+  if (failed > 0) throw new UserError(`${failed} of ${apps.length} Slack apps were not updated`)
 }

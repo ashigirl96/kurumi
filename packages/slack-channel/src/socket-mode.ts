@@ -11,6 +11,7 @@ import { z } from 'zod'
 
 import type { InteractReply, Interaction, Submission } from './approval.ts'
 import { toInteraction } from './approval.ts'
+import { type CreateAgentOpen, type CreateAgentSubmit, toCreateAgent } from './create-agent.ts'
 import { type Token, callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
 
 export type SlackLog = {
@@ -36,9 +37,9 @@ export type SocketModeOptions = {
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
   readonly stop: (request: IndicatorStop) => Effect.Effect<StopOutcome, unknown>
-  /** ボタンの押下。無ければ、操作を受け取っても何もしない。`redeliver` は、残していた受信を、`receive` と同じ道（加わる前の発言の読み込みを含む）にもう一度流す */
+  /** ボタンの押下と、Agent を作るショートカットの操作。無ければ、操作を受け取っても何もしない。`redeliver` は、残していた受信を、`receive` と同じ道（加わる前の発言の読み込みを含む）にもう一度流す */
   readonly interact?: (
-    interaction: Interaction | Submission,
+    interaction: Interaction | Submission | CreateAgentOpen | CreateAgentSubmit,
     redeliver: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>,
   ) => Effect.Effect<InteractReply, unknown>
   readonly log: (entry: SlackLog) => void
@@ -377,12 +378,12 @@ export const connectSocketMode = (
             JSON.stringify({ envelope_id: envelope.envelope_id, ...(payload && { payload }) }),
           )
       }
-      const interaction = toInteraction(envelope.payload)
+      const interaction = toCreateAgent(envelope.payload) ?? toInteraction(envelope.payload)
       if (!interaction || !options.interact) {
         ack()
         return
       }
-      const submitted = 'kind' in interaction
+      const submitted = 'kind' in interaction && interaction.kind !== 'create-agent-open'
       if (!submitted) ack()
       const redeliver = (input: InboundInput) =>
         Effect.flatMap(options.userId, (userId) => receiveWithEarlier(input, userId))

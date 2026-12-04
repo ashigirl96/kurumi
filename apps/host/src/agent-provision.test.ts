@@ -321,6 +321,57 @@ describe('slack create-app', () => {
   })
 })
 
+const shortcutsOf = (app: { manifest: Record<string, unknown> }) =>
+  z
+    .object({
+      features: z.object({
+        shortcuts: z.array(z.object({ callback_id: z.string() })).optional(),
+      }),
+    })
+    .parse(app.manifest).features.shortcuts
+
+describe('slack update-app', () => {
+  test('adds the create-agent shortcut to an app made before it existed, keeps the rest of its manifest, and a second run changes nothing', async () => {
+    await setup()
+    expect(
+      (await h.run(['slack', 'create-app', '--agent', 'kurumi', '--name', 'Kurumi Work'])).code,
+    ).toBe(0)
+    const app = apps()[0]!
+    // 作った時点でショートカットは入っているので、前の版の app に戻す。
+    Reflect.deleteProperty(Object(app.manifest.features), 'shortcuts')
+    expect(shortcutsOf(app)).toBeUndefined()
+    const before = JSON.stringify({ ...app.manifest, features: undefined })
+
+    const updated = await h.run(['slack', 'update-app'])
+    expect(updated.out).toBe('added the shortcut to the Slack app A1 of agent kurumi')
+    expect(shortcutsOf(app)).toEqual([expect.objectContaining({ callback_id: 'create_agent' })])
+    expect(JSON.stringify({ ...app.manifest, features: undefined })).toBe(before)
+    expect(app.name).toBe('Kurumi Work')
+
+    const again = await h.run(['slack', 'update-app', '--agent', 'kurumi'])
+    expect(again.out).toBe('the Slack app A1 of agent kurumi already has the shortcut')
+    expect(shortcutsOf(app)).toHaveLength(1)
+  })
+
+  test('refuses an agent without a Kurumi-made app, and says which app failed while it updates the others', async () => {
+    await setup()
+    expect((await h.run(['slack', 'update-app'])).err).toContain('no Slack app made by Kurumi')
+    await h.run(['agent', 'create', 'one'])
+    await h.run(['agent', 'create', 'two'])
+    expect((await h.run(['slack', 'update-app', '--agent', 'ghost'])).err).toContain(
+      'agent ghost has no Slack app that Kurumi made',
+    )
+    for (const app of apps()) Reflect.deleteProperty(Object(app.manifest.features), 'shortcuts')
+    apps()[0]!.deleted = true
+    const partial = await h.run(['slack', 'update-app'])
+    expect(partial.code).toBe(1)
+    expect(partial.out).toContain('agent one: ')
+    expect(partial.out).toContain('added the shortcut to the Slack app A2 of agent two')
+    expect(partial.err).toContain('1 of 2 Slack apps were not updated')
+    expect(shortcutsOf(apps()[1]!)).toHaveLength(1)
+  })
+})
+
 const made = async () => {
   await setup()
   expect((await h.run(['agent', 'create', 'work'])).code).toBe(0)

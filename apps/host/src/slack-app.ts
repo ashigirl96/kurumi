@@ -1,3 +1,14 @@
+import { createAgentId } from '@kurumi/slack-channel/create-agent'
+import { z } from 'zod'
+
+/** 名前は 24 字、説明は 150 字まで */
+const createAgentShortcut = {
+  name: 'Agent を作る',
+  type: 'global',
+  callback_id: createAgentId,
+  description: '名前を決めて、新しい Agent と Slack の app を作ります。',
+} as const
+
 export const slackManifest = (appName: string) => ({
   display_information: { name: appName },
   features: {
@@ -10,6 +21,7 @@ export const slackManifest = (appName: string) => ({
     agent_view: {
       agent_description: `${appName} は、チャットで頼まれた作業を進めるエージェントです。`,
     },
+    shortcuts: [createAgentShortcut],
   },
   oauth_config: {
     // channels:join と channels:manage は与えず、bot が自分からチャンネルに入れないようにする。
@@ -51,3 +63,22 @@ export const slackManifest = (appName: string) => ({
 
 export const createAppUrl = (appName: string) =>
   `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(slackManifest(appName)))}`
+
+const Exported = z.looseObject({
+  features: z
+    .looseObject({
+      shortcuts: z.array(z.looseObject({ callback_id: z.string().optional() })).optional(),
+    })
+    .optional(),
+})
+
+/** 作った後の app の manifest に、Agent を作るショートカットを足す。もう入っていれば undefined */
+export const withCreateAgentShortcut = (exported: Record<string, unknown>) => {
+  const manifest = Exported.parse(exported)
+  const shortcuts = manifest.features?.shortcuts ?? []
+  if (shortcuts.some((s) => s.callback_id === createAgentId)) return undefined
+  return {
+    ...manifest,
+    features: { ...manifest.features, shortcuts: [...shortcuts, createAgentShortcut] },
+  }
+}
