@@ -5,12 +5,7 @@ import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
 import { TurnId } from '@kurumi/agent-runtime/schema'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { turnOrigin } from '@kurumi/agent-runtime/turn-origin'
-import {
-  ConnectionStore,
-  findConnection,
-  listConnections,
-  readCredential,
-} from '@kurumi/connections/store'
+import { ConnectionStore, findConnection, listConnections } from '@kurumi/connections/store'
 import { makeApprovals } from '@kurumi/credential-gateway/approvals'
 import { type CaFiles, ensureCa } from '@kurumi/credential-gateway/ca'
 import { type UpstreamOverrides, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
@@ -31,14 +26,17 @@ import { type StartupFailure, failure } from './exit-codes.ts'
 import { gatewayPorts } from './gateway-ports.ts'
 import type { KurumiHome, Origin, Places } from './home.ts'
 import { caDir, dbPath } from './paths.ts'
+import type { RunningAgents } from './running-agents.ts'
 import { serve } from './serve.ts'
 import {
   checkAgentConnections,
+  lockSlackApp,
   lockSlackApps,
   occurrenceSlotsOf,
   scheduleLimitsOf,
   slackUserOf,
   startupHead,
+  wantedAgents,
 } from './startup.ts'
 
 /** 確認ごとにコンテナを起こすので、予定の回の確認と登録の前の試しを合わせて、同時に流す数を絞る */
@@ -90,29 +88,15 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
     )
     return yield* Effect.gen(function* () {
       yield* checkAgentConnections(settings)
-      yield* lockSlackApps(entry.places, settings)
+      const locks = yield* lockSlackApps(entry.places, settings)
       const basePorts = yield* gatewayPorts
       const runtimeDb = yield* AgentRuntimeDb
       const settingsDb = yield* SettingsDb
       const connectionStore = yield* ConnectionStore
       const slackUser = slackUserOf(settingsDb)
       // 承認の依頼は、その Agent の Slack の app から利用者の DM に出す。値は使うたびに保管から読む
-      const botToken = (agent: string): Token | undefined => {
-        const app = settings.agents.find((a) => a.name === agent)?.slackApp
-        return app === undefined
-          ? undefined
-          : readCredential(app).pipe(
-              Effect.provideService(ConnectionStore, connectionStore),
-              Effect.mapError(
-                (e) => new Error(`cannot read the Slack app of agent ${agent}: ${e._tag}`),
-              ),
-              Effect.flatMap((credential) =>
-                credential?.botToken === undefined
-                  ? Effect.fail(new Error(`the Slack app of agent ${agent} has no botToken`))
-                  : Effect.succeed(credential.botToken),
-              ),
-            )
-      }
+      const running: RunningAgents = new Map()
+      const botToken = (agent: string): Token | undefined => running.get(agent)?.slack.botToken
       const slackApprovals = makeSlackApprovals({
         apiBase: options.slackApiBase,
         userId: slackUser,
@@ -228,7 +212,16 @@ export const runHost = (options: HostOptions): Effect.Effect<never, StartupFailu
       const checkSlots = yield* Semaphore.make(maxConcurrentChecks)
       yield* serve({
         home: home.path,
-        settings,
+        initial: { settings, locks },
+        running,
+        wanted: wantedAgents(home.path).pipe(
+          Effect.provideService(SettingsDb, settingsDb),
+          Effect.provideService(ConnectionStore, connectionStore),
+        ),
+        lock: (agent) =>
+          lockSlackApp(entry.places, agent).pipe(
+            Effect.provideService(ConnectionStore, connectionStore),
+          ),
         slackUser,
         occurrenceSlots: occurrenceSlotsOf(settingsDb),
         scheduleLimits: scheduleLimitsOf(settingsDb),
