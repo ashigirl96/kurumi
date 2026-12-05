@@ -10,8 +10,6 @@ export type RuleCandidate = {
   readonly host: string
   readonly method: string
   readonly path: string
-  readonly rpcMethod?: string
-  readonly tool?: string
 }
 
 export type Proposal =
@@ -24,14 +22,7 @@ const idLike = /^(\d+|[0-9a-f]{7,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 type Shape = Omit<RuleCandidate, 'host'>
 
-// 道具を名指さない許可の Rule は道具の呼び出しに当たらないので、MCP の候補は道具 1 つだけで、path も広げない
-const mcpShapes = (shape: RequestShape, mcp: NonNullable<RequestShape['mcp']>): Shape[] =>
-  mcp.method === 'tools/call' && mcp.tool !== undefined
-    ? [{ method: shape.method, path: shape.path, rpcMethod: mcp.method, tool: mcp.tool }]
-    : []
-
 const candidateShapes = (shape: RequestShape): Shape[] => {
-  if (shape.mcp) return mcpShapes(shape, shape.mcp)
   const segments = shape.path === '/' ? [] : shape.path.slice(1).split('/')
   const generalized = `/${segments.map((s) => (idLike.test(s) ? '*' : s)).join('/')}`
   return [
@@ -62,8 +53,8 @@ export const proposeFrom = (
         agent: '',
         connectionId: '',
         ...c,
-        rpcMethod: c.rpcMethod ?? null,
-        tool: c.tool ?? null,
+        rpcMethod: null,
+        tool: null,
         decision: 'allow',
         source: 'approval',
         createdAt: new Date(0),
@@ -81,12 +72,7 @@ export const proposeFrom = (
 export const offers = (proposal: Proposal, candidate: RuleCandidate) =>
   proposal.kind === 'candidates' &&
   proposal.candidates.some(
-    (c) =>
-      c.host === candidate.host &&
-      c.method === candidate.method &&
-      c.path === candidate.path &&
-      c.rpcMethod === candidate.rpcMethod &&
-      c.tool === candidate.tool,
+    (c) => c.host === candidate.host && c.method === candidate.method && c.path === candidate.path,
   )
 
 export const proposeRules = (

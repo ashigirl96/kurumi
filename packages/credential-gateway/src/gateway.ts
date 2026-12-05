@@ -13,7 +13,6 @@ import { Data, Effect, Exit, Scope } from 'effect'
 
 import type { Ca } from './ca.ts'
 import { makeCall } from './connector-call.ts'
-import { mcpEntry } from './mcp-route.ts'
 import { methodOverride, normalizeTarget } from './normalize.ts'
 import { handle } from './pipeline.ts'
 import type {
@@ -292,7 +291,6 @@ const open = async (o: GatewayOptions) => {
             spec,
             timeoutMs: o.callTimeoutMs,
             ended: () => (turn.revoked ? 'turn-ended' : 'call-ended'),
-            ...(spec.connector.origin === 'mcp' && { entry: mcpEntry() }),
           })
           turn.calls.add(call)
           return Effect.succeed<Call>({
@@ -332,9 +330,6 @@ const open = async (o: GatewayOptions) => {
     method: null,
     path: null,
     queryNames: null,
-    rpcMethod: null,
-    tool: null,
-    toolChanged: null,
     decision: null,
     rule: null,
     ...extra,

@@ -112,7 +112,7 @@ export const rules = sqliteTable(
     // 大文字。'*' は任意。
     method: text().notNull(),
     path: text().notNull(),
-    // MCP の Route の Rule だけが持つ。null は任意（MCP でない要求には、値のある Rule は当たらない）。
+    // MCP の行は DB の移行で消す。値のある行は判断で当てない。
     rpcMethod: text('rpc_method'),
     tool: text(),
     decision: text({ enum: decisions }).notNull(),

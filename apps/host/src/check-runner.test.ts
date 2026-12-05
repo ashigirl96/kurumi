@@ -46,17 +46,11 @@ const connection: Connection = {
   verify: null,
 }
 
-const mcpOnly: Connection = {
+const cliOnly: Connection = {
   ...connection,
   id: 'c2',
   name: 'docs',
-  routes: {
-    mcp: {
-      url: { host: 'api.example.test', port: 443, path: '/mcp' },
-      protocol: '2025-11-25',
-      tools: {},
-    },
-  },
+  routes: { cli: { destinations: [{ host: 'api.example.test', port: 443 }] } },
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'kurumi-check-runner-test-'))
@@ -75,7 +69,7 @@ const upstream = fakeUpstream((req) =>
 )
 
 const ports = memoryPorts({
-  connections: [connection, mcpOnly],
+  connections: [connection, cliOnly],
   credentials: { c1: { value: 'secret' }, c2: { value: 'secret' } },
   assignments: [
     { agent: 'a', connectionId: 'c1' },

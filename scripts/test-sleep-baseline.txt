@@ -11,7 +11,6 @@ apps/host/src/host-schedule.test.ts:2
 apps/host/src/host-slack.test.ts:4
 apps/host/src/host-startup.test.ts:1
 apps/host/src/host-test-kit.ts:1
-apps/host/src/mcp.test.ts:1
 apps/host/src/oauth.test.ts:2
 apps/host/src/real/release-check.ts:1
 packages/agent-runtime/src/branch.test.ts:13

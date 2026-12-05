@@ -9,7 +9,6 @@ const outsideTests = [
   'apps/host/src/cli.ts',
   'apps/host/src/main.ts',
   'packages/agent-runtime/connector-container/codemode.ts',
-  'packages/agent-runtime/connector-container/mcp.ts',
   ...new Bun.Glob('packages/*/drizzle.config.ts').scanSync(root),
 ]
 

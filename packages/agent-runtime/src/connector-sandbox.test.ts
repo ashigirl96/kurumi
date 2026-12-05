@@ -1,9 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-
-import { mcpProtocols } from '@kurumi/connections/model'
 
 import {
   type ConnectorConfig,
@@ -42,17 +40,6 @@ describe('connectorRunArgs', () => {
     for (const v of ['HTTP_PROXY', 'https_proxy', 'NO_PROXY', 'all_proxy'])
       expect(named).toContain(v)
     expect(args.join(' ')).not.toMatch(/TOKEN|CA|SSL/)
-  })
-
-  test('starts the MCP client with the same isolation and no connector name', () => {
-    const mcp = connectorRunArgs(config, {
-      name: 'c3',
-      connector: { name: 'mcp', origin: 'mcp' },
-      mode: 'run',
-    })
-    expect(mcp.slice(-2)).toEqual(['bun', '/opt/connector/mcp.ts'])
-    expect(valueOf(mcp, '--network')).toBe('none')
-    expect(mcp).not.toContain('-v')
   })
 
   test('puts the run under the label of the agent sandbox and the declaration under another', () => {
@@ -119,14 +106,6 @@ test('the image tag comes from every file of the build context but the ignored o
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-})
-
-// コンテナの中は Host の package を読めないので、版を写しで持つ
-test('the MCP client in the image speaks the same protocol versions as the Host', () => {
-  const client = readFileSync(join(connectorContainerDir, 'mcp.ts'), 'utf8')
-  expect(client).toContain(
-    `const protocolVersions = [${mcpProtocols.map((v) => `'${v}'`).join(', ')}]`,
-  )
 })
 
 const linesOf = async (chunks: readonly string[], max: number) => {

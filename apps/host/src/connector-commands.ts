@@ -31,7 +31,6 @@ import {
   writePin,
 } from './connector-store.ts'
 import { connectorHostImage } from './image.ts'
-import { addMcpRoute } from './mcp-commands.ts'
 import { UserError } from './user-error.ts'
 
 export const connectorCommands = {
@@ -39,9 +38,7 @@ export const connectorCommands = {
     words: ['connection', 'route', 'add'],
     args: [{ name: 'connection', value: { kind: 'connection' } }],
     options: [
-      { name: 'connector', value: { kind: 'text' } },
-      // リモートの MCP サーバー。--connector の代わりに使う
-      { name: 'mcp', value: { kind: 'text' } },
+      { name: 'connector', value: { kind: 'text' }, required: true },
       { name: 'yes', value: 'flag' },
     ],
     access: 'write',
@@ -72,10 +69,6 @@ const addedName = /^[a-z][a-z0-9]*$/
 export const connectorHandlers = {
   'connection route add': async ({ args: [name = ''], options, ctx }) => {
     const { deps, home } = ctx
-    if ((options.connector === undefined) === (options.mcp === undefined))
-      throw new UserError('give --connector or --mcp, not both')
-    if (options.mcp !== undefined)
-      return addMcpRoute(name, options.mcp, options.yes === 'true', ctx)
     const connectorId = options.connector ?? ''
     if (!nameRule.test(connectorId)) throw new UserError(`invalid connector name ${connectorId}`)
     const pin = readPin(home.path, connectorId)

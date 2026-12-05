@@ -204,20 +204,6 @@ describe('connectors', () => {
       expect(t.sandbox.alive()).toBe(0)
       await t.close()
     })
-
-    test('an MCP sandbox refuses a script', async () => {
-      const sandbox = fakeConnectorSandbox(() => ({ actions: {} }))
-      const connectors = makeConnectors(sandbox, { readyMs: 5_000, computeMs: 5_000 })
-      const scope = Scope.makeUnsafe()
-      const out = await connectors.call(
-        { owner: 'turn:1', connectionId: 'm1', connector: { name: 'mcp', origin: 'mcp' } },
-        scope,
-        { id: 'run-1', script: 'return { wake: true }', input: {} },
-        async () => ok,
-      )
-      expect(out).toMatchObject({ kind: 'done', ok: false })
-      await Effect.runPromise(Scope.close(scope, Exit.void))
-    })
   })
 
   test('lists and describes the actions it has', async () => {

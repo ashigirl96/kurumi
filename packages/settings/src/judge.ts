@@ -10,23 +10,13 @@ export type RuleRow = typeof rules.$inferSelect
 export type NewRule = Pick<
   RuleRow,
   'agent' | 'connectionId' | 'host' | 'method' | 'path' | 'decision'
-> & {
-  readonly source: (typeof ruleSources)[number]
-  readonly rpcMethod?: string | null
-  readonly tool?: string | null
-}
+> & { readonly source: (typeof ruleSources)[number] }
 
 /** 判断の材料。Host が実際に送る要求から作る。クエリと本文は入らない */
 export type RequestShape = HostPort & {
   readonly method: string
   /** 検査を通ったもので、送るものと同じ */
   readonly path: string
-  readonly mcp?: {
-    readonly method: string
-    readonly tool?: string
-    /** 確かめた後に、道具の定義が変わっていた（`tools/call` だけ） */
-    readonly changed?: boolean
-  }
 }
 
 /** rule が undefined なら、決め手は Default Decision */
@@ -75,24 +65,6 @@ const hostMatches = (rule: RuleRow, shape: HostPort) =>
   rule.host === null ||
   (rule.host.includes(':') ? rule.host === `${shape.host}:${shape.port}` : rule.host === shape.host)
 
-const fold = (s: string) => s.normalize('NFKC').toLowerCase()
-
-/** 道具の名前を大小文字を区別せずに扱うサーバーがあるので、拒否と承認の Rule は畳んで比べる（迷えば当たる側） */
-const mcpMatches = (rule: RuleRow, mcp: RequestShape['mcp'], loose: boolean) => {
-  // 道具を名指さない許可の Rule は、道具の呼び出しを許さない。拒否と承認の Rule は当てる（迷えば当たる側）
-  if (rule.rpcMethod === null && rule.tool === null)
-    return loose || mcp === undefined || mcp.method !== 'tools/call'
-  if (!mcp) return false
-  const same = (a: string, b: string) => (loose ? fold(a) === fold(b) : a === b)
-  return (
-    (rule.rpcMethod === null || same(rule.rpcMethod, mcp.method)) &&
-    (rule.tool === null || (mcp.tool !== undefined && same(rule.tool, mcp.tool)))
-  )
-}
-
-// 道具を呼ぶ前に毎回尋ねないよう、Rule に当たらない配管は、既定が承認なら通す。
-const plumbing = new Set(['initialize', 'notifications/initialized', 'tools/list'])
-
 /** 当たった Rule のうち、拒否、承認、許可の順に厳しいものを採る。同じ厳しさなら id の小さい Rule */
 export const decide = (
   assignment: { readonly defaultDecision: Decision; readonly rules: readonly RuleRow[] },
@@ -104,18 +76,14 @@ export const decide = (
         (r.method === '*' || r.method === shape.method) &&
         hostMatches(r, shape) &&
         matchPath(r.path, shape.path, r.decision === 'allow' ? 'exact' : 'loose') &&
-        mcpMatches(r, shape.mcp, r.decision !== 'allow'),
+        // MCP の行は DB の移行で消す。道具を名指す Rule は、どの要求にも当てない
+        r.rpcMethod === null &&
+        r.tool === null,
     )
     .toSorted((a, b) => severity[b.decision] - severity[a.decision] || a.id - b.id)[0]
-  const found = hit
+  return hit
     ? { decision: hit.decision, rule: hit }
     : { decision: assignment.defaultDecision, rule: undefined }
-  if (!hit && found.decision === 'ask' && shape.mcp && plumbing.has(shape.mcp.method))
-    return { decision: 'allow', rule: undefined }
-  // 広く許した Connection（Default Decision が許可）だけは、定義が変わった道具も止めずに通す
-  if (shape.mcp?.changed && found.decision === 'allow' && assignment.defaultDecision !== 'allow')
-    return { decision: 'ask', rule: found.rule }
-  return found
 }
 
 /** 判断の入口はこれ 1 つ */
@@ -146,17 +114,7 @@ export class BadPattern extends Data.TaggedError('BadPattern')<{ readonly reason
 const literal = /^[A-Za-z0-9._~!$&'()+,;=:@-]+$/
 
 /** 書き方が正しければ undefined、だめなら理由 */
-const mcpMethods = ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']
-
-export const validateRule = (
-  r: Pick<RuleRow, 'host' | 'method' | 'path'> & Partial<Pick<RuleRow, 'rpcMethod' | 'tool'>>,
-): string | undefined => {
-  if (r.rpcMethod != null && !mcpMethods.includes(r.rpcMethod))
-    return `rpc ${r.rpcMethod} は ${mcpMethods.join('、')} のどれかで書く`
-  if (r.tool != null && !/^[A-Za-z0-9_.-]{1,128}$/.test(r.tool))
-    return `tool ${r.tool} は英数字と _ . - の名前で書く`
-  if (r.tool != null && r.rpcMethod != null && r.rpcMethod !== 'tools/call')
-    return '--tool は tools/call にだけ付けられる'
+export const validateRule = (r: Pick<RuleRow, 'host' | 'method' | 'path'>): string | undefined => {
   if (r.method !== '*' && !/^[A-Z]+$/.test(r.method))
     return `method ${r.method} は大文字の名前か * で書く`
   if (r.host !== null && !/^[a-z0-9.-]+(:[1-9][0-9]{0,4})?$/.test(r.host))
@@ -192,8 +150,6 @@ export const addRule = (rule: NewRule): I<RuleRow, NotAssigned | BadPattern> =>
           .insert(rules)
           .values({
             ...rule,
-            rpcMethod: rule.rpcMethod ?? null,
-            tool: rule.tool ?? null,
             createdAt: new Date(),
           })
           .returning()

@@ -28,7 +28,7 @@
     },
     // Connector Sandbox のイメージに写して動かす。依存は Host と別のこの package.json に置く。
     "packages/agent-runtime/connector-container": {
-      "entry": ["codemode.ts", "mcp.ts"],
+      "entry": ["codemode.ts"],
     },
   },
 }

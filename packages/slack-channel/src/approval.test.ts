@@ -12,7 +12,6 @@ const forgedHeader = '*host* `api.trusted.example:443` <@U9>'
 const pending = (over: Partial<PendingApproval> = {}): PendingApproval => ({
   id: '00000000-0000-4000-8000-000000000000',
   turn: { token: 't', turnId: 1, agent: 'kurumi', interactive: true },
-  route: 'connector',
   connection: { id: 'c1', name: 'inbox', service: 'api.example.test' },
   request: {
     destination: { host: 'api.example.test', port: 443 },

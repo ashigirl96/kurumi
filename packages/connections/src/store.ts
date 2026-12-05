@@ -7,7 +7,7 @@ import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { Context, Data, Effect } from 'effect'
 
 import { connectionsMigrations } from './migrations.ts'
-import type { Connection, Credential } from './model.ts'
+import type { Connection, Credential, Routes } from './model.ts'
 import { connectionAad, readOAuth } from './oauth-refresh.ts'
 import { connections, oauthClients } from './schema.ts'
 import { seal, unseal } from './seal.ts'
@@ -45,6 +45,12 @@ const sync = <A>(use: (store: { db: StoreDb; key: Buffer }) => A): S<A> =>
 
 type Row = typeof connections.$inferSelect
 
+// MCP の行は DB の移行で消す。残った routes.mcp は無いものとして読む
+const withoutMcp = (routes: Routes): Routes => {
+  const { mcp: _mcp, ...rest } = routes as Routes & { mcp?: unknown }
+  return rest
+}
+
 export const publicOf = (row: Row): Connection => ({
   id: row.id,
   name: row.name,
@@ -53,7 +59,7 @@ export const publicOf = (row: Row): Connection => ({
   model: row.model,
   state: row.state,
   destinations: row.destinations,
-  routes: row.routes,
+  routes: withoutMcp(row.routes),
   verify: row.verify,
   ...(row.oauthClient !== null && {
     oauth: { client: row.oauthClient, scope: row.oauthScope ?? '' },

@@ -83,7 +83,7 @@ const approvals = makeApprovals({
     show: (p) =>
       Effect.sync(() => {
         shownAt = Date.now()
-        log('approval shown', { id: p.id, route: p.route, expiresAt: p.expiresAt.toISOString() })
+        log('approval shown', { id: p.id, expiresAt: p.expiresAt.toISOString() })
         if (holdSeconds !== undefined)
           setTimeout(
             () => void Effect.runPromise(approvals.answer(p.id, 'approved', 'approval-hold')),
