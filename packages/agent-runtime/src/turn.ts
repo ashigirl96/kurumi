@@ -28,7 +28,6 @@ import {
   type ConversationId,
   type InboundMessageId,
   type TurnId,
-  unfinishedTurnStates,
 } from './schema.ts'
 import { kurumiServer } from './send-tool.ts'
 import {
@@ -40,6 +39,7 @@ import {
   type SessionRow,
   type StoreError,
   assignInboundToRunningTurn,
+  type TurnEnd,
   closeTurn,
   conversationFacts,
   createTurn,
@@ -132,20 +132,6 @@ type TurnEvent =
     }
   | { readonly type: 'assistant'; readonly uuid: string }
   | { readonly type: 'result'; readonly text: string }
-
-export type TurnEnd =
-  | { readonly _tag: 'Completed' }
-  | { readonly _tag: 'Failed'; readonly terminalReason: string | null }
-  | {
-      readonly _tag: 'Interrupted'
-      readonly reason:
-        | 'stopped'
-        | 'timeout'
-        | 'sandbox_exit'
-        | 'host_stopped'
-        | 'host_error'
-        | 'resume_unreadable'
-    }
 
 const initialProgress: TurnProgress = {
   phase: 'running',
@@ -266,58 +252,6 @@ const rebuiltNotice =
 
 const historyLimit = 50
 
-type Held = { readonly lastAssistantUuid: string | null; readonly decision: ClosingDecision }
-
-const nothingHeld: Held = { lastAssistantUuid: null, decision: {} }
-
-const closing = (turnId: TurnId, end: TurnEnd, held: Held) => {
-  switch (end._tag) {
-    case 'Completed':
-      return {
-        from: ['closing'],
-        to: 'completed',
-        endReason: null,
-        inboundOutcome: 'answered',
-        notice: null,
-      } as const
-    case 'Failed':
-      return {
-        from: ['running'],
-        to: 'failed',
-        endReason: end.terminalReason,
-        inboundOutcome: 'failed',
-        notice: { idempotencyKey: `notice:failed:${turnId}`, body: 'モデルを呼べませんでした。' },
-        lastAssistantUuid: held.lastAssistantUuid,
-        ...held.decision,
-      } as const
-    default:
-      if (end.reason === 'resume_unreadable') {
-        return {
-          from: unfinishedTurnStates,
-          to: 'interrupted',
-          endReason: end.reason,
-          inboundOutcome: 'interrupted',
-          notice: null,
-          releaseAllInbound: true,
-          lastAssistantUuid: held.lastAssistantUuid,
-          ...held.decision,
-        } as const
-      }
-      return {
-        from: unfinishedTurnStates,
-        to: 'interrupted',
-        endReason: end.reason,
-        inboundOutcome: 'interrupted',
-        notice: {
-          idempotencyKey: `notice:interrupted:${turnId}`,
-          body: '作業を中断しました。',
-        },
-        lastAssistantUuid: held.lastAssistantUuid,
-        ...held.decision,
-      } as const
-  }
-}
-
 // 本文を JSON の文字列に入れ、送り手の欄を本文から偽れないようにする。
 const promptOf = (
   conversation: ConversationRow,
@@ -362,35 +296,6 @@ const promptOf = (
       ? `${prompt}\n\n${checkNoteHeading}\n${JSON.stringify(occurrence.checkNote)}`
       : prompt
   })
-
-const closeTurnAs = (
-  /** 整理のターンは、失敗や中断をチャットに知らせない */
-  turn: ClosingTurn,
-  end: TurnEnd,
-  held: Held = nothingHeld,
-) =>
-  closeTurn({
-    turnId: turn.turnId,
-    sessionId: turn.sessionId,
-    ...closing(turn.turnId, end, held),
-    ...(turn.silent === true ? { notice: null } : {}),
-  })
-
-type ClosingTurn = { turnId: TurnId; sessionId: string; silent?: boolean }
-
-/** Kurumi が止まったときに、終わっていないターンを閉じる。closing のターンは答えを書き終えている */
-export const closeStoppedTurn = (turn: ClosingTurn) => {
-  const mergesMemoryAfterClose = turn.silent === true
-  return (
-    mergesMemoryAfterClose ? Effect.succeed(false) : closeTurnAs(turn, { _tag: 'Completed' })
-  ).pipe(
-    Effect.flatMap((completed) =>
-      completed
-        ? Effect.succeed(true)
-        : closeTurnAs(turn, { _tag: 'Interrupted', reason: 'host_stopped' }),
-    ),
-  )
-}
 
 // ツールの入力と送った文はエージェントが書けるので、引用すると知らせの中に攻撃者の文が入る。
 const interruptionNotice = (previous: PreviousInterruption) =>
@@ -484,9 +389,7 @@ const rebuildPreamble = (history: readonly HistoryEntry[], access: Access | null
   ].join('\n')
 
 const guarded = (
-  session: SessionRow,
   turnId: TurnId,
-  silent: boolean,
   deps: TurnDeps,
   body: Effect.Effect<void, StoreError, AgentRuntimeDb>,
 ): Effect.Effect<void, StoreError, AgentRuntimeDb> =>
@@ -494,17 +397,12 @@ const guarded = (
     // 閉じる書き込みまで失敗したら、次の起動の Recovery が閉じる。
     Effect.catch((error) =>
       Effect.logError('turn hit a store error', error).pipe(
-        Effect.andThen(
-          closeTurnAs(
-            { turnId, sessionId: session.id, silent },
-            { _tag: 'Interrupted', reason: 'host_error' },
-          ),
-        ),
+        Effect.andThen(closeTurn(turnId, { _tag: 'Interrupted', reason: 'host_error' })),
         Effect.andThen(deps.notifyOutbound),
       ),
     ),
     Effect.onInterrupt(() =>
-      closeStoppedTurn({ turnId, sessionId: session.id, silent }).pipe(Effect.ignore),
+      closeTurn(turnId, { _tag: 'Interrupted', reason: 'host_stopped' }).pipe(Effect.ignore),
     ),
   )
 
@@ -523,13 +421,7 @@ export const runTurn = (
       inboundIds: inbound.map((m) => m.id),
       ...(anchor === undefined ? {} : { indicatorAnchor: anchor }),
     })
-    const guardedTurn = guarded(
-      session,
-      turnId,
-      false,
-      deps,
-      executeTurn(deps, session, input, control, turnId),
-    )
+    const guardedTurn = guarded(turnId, deps, executeTurn(deps, session, input, control, turnId))
     yield* indicator && anchor !== undefined
       ? withIndicator(
           indicator,
@@ -558,9 +450,7 @@ export const runMaintenanceTurn = (
   Effect.gen(function* () {
     const turnId = yield* createMaintenanceTurn(session.id, 'memory')
     yield* guarded(
-      session,
       turnId,
-      true,
       deps,
       executeTurn(
         deps,
@@ -717,7 +607,7 @@ const executeTurn = (
       ),
     )
     if (prepared._tag !== 'Ready') {
-      yield* closeTurnAs({ turnId, sessionId: session.id, silent }, prepared)
+      yield* closeTurn(turnId, prepared)
       yield* deps.notifyOutbound
       return
     }
@@ -1065,18 +955,11 @@ const executeTurn = (
     )
 
     const final = yield* Ref.get(progress)
-    const closeAs = (ended: TurnEnd) =>
-      closeTurnAs({ turnId, sessionId: session.id, silent }, ended, {
-        lastAssistantUuid: final.lastAssistantUuid,
-        decision: decisionOf(final),
-      })
-    // 行が closing に進んでいれば答えは書き終えているので、止める側が勝っても completed で閉じる。
-    const closed =
-      (end._tag === 'Interrupted' && (yield* closeAs({ _tag: 'Completed' }))) ||
-      (yield* closeAs(end))
-    if (!closed) {
-      yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
-      yield* closeAs({ _tag: 'Interrupted', reason: 'host_error' })
-    }
+    const closed = yield* closeTurn(turnId, end, {
+      lastAssistantUuid: final.lastAssistantUuid,
+      decision: decisionOf(final),
+    })
+    if (closed === 'already-closed')
+      yield* Effect.logError(`turn ${turnId} was already closed when it ended as ${end._tag}`)
     yield* deps.notifyOutbound
   }).pipe(Effect.scoped)
