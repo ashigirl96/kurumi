@@ -164,10 +164,11 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
   })
 
 /**
+ * `owned` に無い checking の回は、誰も書き終えないまま残った回として片付ける。
  * 始めた印のある回は外への要求が出たか分からないので、流し直さずに interrupted で失敗にする。
- * 上限を過ぎた始めていない回は、最初の見回りがそれを動いている前の回と数えて次の回を overlap にしないよう、ここで late にする。
+ * 上限を過ぎた始めていない回は、見回りがそれを動いている前の回と数えて次の回を overlap にしないよう、ここで late にする。
  */
-export const recoverChecks = (now: number) =>
+export const recoverChecks = (now: number, owned: ReadonlySet<number>) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const rows = yield* db
@@ -177,7 +178,7 @@ export const recoverChecks = (now: number) =>
       .orderBy(occurrences.scheduledAt, occurrences.id)
     const queued: number[] = []
     let outbound = false
-    for (const { id, startedAt } of rows)
+    for (const { id, startedAt } of rows.filter((row) => !owned.has(row.id)))
       if (startedAt === null) {
         const settled = yield* db.transaction((tx) =>
           Effect.gen(function* () {

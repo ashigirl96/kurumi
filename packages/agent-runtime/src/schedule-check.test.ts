@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 
 import { asc } from 'drizzle-orm'
 import { Effect, Semaphore } from 'effect'
+import { SqlClient } from 'effect/sql'
 
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { footnoteSeparator } from './outbound.ts'
@@ -556,6 +557,60 @@ describe('確認の間の予定の回', () => {
         yield* eventually('late', occurrencesAre(['late']))
         expect((yield* allOccurrences)[0]?.checkResult).toBe('wake')
         expect(yield* allTurns).toEqual([])
+      }),
+    )
+  })
+})
+
+describe('確認の transaction が DB の失敗で落ちた回', () => {
+  test('始める transaction が落ちた確認は、Host を起こし直さなくても、次の見回りで流し直す', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checkSlots = Semaphore.makeUnsafe(1)
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck, checkSlots })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`CREATE TRIGGER reject_start BEFORE UPDATE OF check_started_at ON occurrences WHEN NEW.schedule_id = 1 BEGIN SELECT RAISE(ABORT, 'start failed'); END`
+        yield* checkSlots.take(1)
+        for (const room of ['c1', 'c2']) yield* register(everyMinute(clock.ms), clock.ms, { room })
+        clock.ms = at('00:01:00')
+        yield* eventually('both checking', occurrencesAre(['checking', 'checking']))
+        // 枠は 1 つで、待つ確認は並んだ順に枠を取るので、2 つ目の確認が流れたら 1 つ目の始まりは落ちている
+        yield* checkSlots.release(1)
+        yield* eventually(
+          'second check ran',
+          Effect.sync(() => checks.jobs.length === 1),
+        )
+        expect(checks.jobs[0]?.owner).toEqual({ kind: 'occurrence', occurrenceId: 2 })
+        yield* sql`DROP TRIGGER reject_start`
+        yield* eventually('first retried', occurrencesAre(['quiet', 'quiet']))
+        expect(checks.jobs.map((j) => j.owner)).toContainEqual({
+          kind: 'occurrence',
+          occurrenceId: 1,
+        })
+      }),
+    )
+  })
+
+  test('結果を書く transaction が落ちた確認は、次の見回りで interrupted の失敗にして知らせ、次の回を overlap にしない', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checks = verdicts(quiet, upstream)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`CREATE TRIGGER reject_quiet BEFORE UPDATE OF check_result ON occurrences WHEN NEW.check_result = 'quiet' BEGIN SELECT RAISE(ABORT, 'finish failed'); END`
+        yield* register(everyMinute(clock.ms), clock.ms)
+        clock.ms = at('00:01:00')
+        yield* eventually('interrupted', occurrencesAre(['check-failed']))
+        expect((yield* allOccurrences)[0]?.checkFailure).toBe('interrupted')
+        expect(yield* failureNotices).toHaveLength(1)
+        clock.ms = at('00:02:00')
+        yield* eventually('next checked', occurrencesAre(['check-failed', 'check-failed']))
+        expect(checks.jobs).toHaveLength(2)
       }),
     )
   })
