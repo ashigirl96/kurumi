@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
-import type { CheckFailure, CheckJob, CheckVerdict } from '@kurumi/agent-runtime/check-verdict'
+import type {
+  CheckFailure,
+  CheckJob,
+  CheckState,
+  CheckVerdict,
+} from '@kurumi/agent-runtime/check-verdict'
 import type { Connectors, HostReply } from '@kurumi/agent-runtime/connectors'
 import type { Connection, ConnectorRef } from '@kurumi/connections/model'
 import type { CredentialGateway } from '@kurumi/credential-gateway/gateway'
@@ -20,10 +25,16 @@ const defaultTimeoutMs = 30_000
 const maxThrownChars = 200
 
 const maxNoteBytes = 4096
+const maxStateBytes = 4096
+const state = z
+  .json()
+  .refine((s) => Buffer.byteLength(JSON.stringify(s)) <= maxStateBytes)
+  .optional()
 const Result = z.union([
-  z.strictObject({ wake: z.literal(false) }),
+  z.strictObject({ wake: z.literal(false), state }),
   z.strictObject({
     wake: z.literal(true),
+    state,
     note: z
       .string()
       .refine((s) => Buffer.byteLength(s) <= maxNoteBytes)
@@ -127,9 +138,14 @@ export const makeCheckRunner =
         })
       const result = Result.safeParse(outcome.value)
       if (!result.success) return failed({ kind: 'bad-result' })
+      const kept = result.data.state === undefined ? {} : { state: result.data.state as CheckState }
       return result.data.wake
-        ? { kind: 'wake', ...(result.data.note !== undefined && { note: result.data.note }) }
-        : { kind: 'quiet' }
+        ? {
+            kind: 'wake',
+            ...(result.data.note !== undefined && { note: result.data.note }),
+            ...kept,
+          }
+        : { kind: 'quiet', ...kept }
     } finally {
       await Effect.runPromise(deps.gateway.revoke(token))
     }
