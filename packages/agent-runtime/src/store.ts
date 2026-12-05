@@ -42,6 +42,7 @@ import {
   type ConversationId,
   type ConversationStyle,
   type BranchSpec,
+  type ClosingDecision,
   type InboundMessageId,
   type TurnId,
   type TurnState,
@@ -524,7 +525,12 @@ export const transitionTurn = <From extends TurnState>(
   turnId: TurnId,
   from: From,
   to: TurnTarget<From>,
-  fields: Partial<Pick<typeof turns.$inferInsert, 'startedAt' | 'promptUuid'>> = {},
+  fields: Partial<
+    Pick<
+      typeof turns.$inferInsert,
+      'startedAt' | 'promptUuid' | 'lastAssistantUuid' | 'closingDecision'
+    >
+  > = {},
 ) =>
   Effect.gen(function* () {
     if (!(turnTransitions[from] as readonly TurnState[]).includes(to)) return false
@@ -1091,7 +1097,8 @@ export const insertProgress = (
     )
   })
 
-export type TurnClosing = {
+/** completed では渡した ClosingDecision を使わず、closing に進んだときに行に置いた決定で閉じる */
+export type TurnClosing = ClosingDecision & {
   readonly turnId: TurnId
   readonly sessionId: string
   readonly from: readonly (typeof unfinishedTurnStates)[number][]
@@ -1100,16 +1107,8 @@ export type TurnClosing = {
   readonly lastAssistantUuid: string | null
   readonly inboundOutcome: 'answered' | 'failed' | 'interrupted'
   readonly notice: { readonly idempotencyKey: string; readonly body: string } | null
-  /** CLI が取り消した押し込みの受信。ターンの終わり方によらず interrupted にする */
-  readonly cancelledInbound?: readonly InboundMessageId[]
-  /** 見送ったやり取りの受信。そのやり取りは終わっているので、ターンの終わり方によらず skipped にする */
-  readonly skippedInbound?: readonly InboundMessageId[]
-  /** モデルが読む前に閉じる押し込みの受信。残しただけの発言は、割り当てを外して次に起こす受信と同じ束へ戻す */
-  readonly releasedInbound?: readonly InboundMessageId[]
   /** このターンの受信を、結果を付けずに未割り当てへ戻す。ターンは何も実行していないので、次のターンが答える */
   readonly releaseAllInbound?: true
-  /** 正常に終わるときだけ、そのターンを起こした発言の下に、この終わりから分岐するスレッドと Session を同じトランザクションで作る */
-  readonly branch?: { readonly rootPlatformMessageId: string; readonly handoff: string }
 }
 
 export const closeTurn = (closing: TurnClosing) =>
@@ -1133,8 +1132,10 @@ export const closeTurn = (closing: TurnClosing) =>
             lastAssistantUuid: closing.lastAssistantUuid,
           })
           .where(and(eq(turns.id, closing.turnId), inArray(turns.state, [...closing.from])))
-          .returning({ id: turns.id })
-        if (moved.length === 0) return false
+          .returning({ closingDecision: turns.closingDecision })
+        const [row] = moved
+        if (row === undefined) return false
+        const decided = closing.to === 'completed' ? (row.closingDecision ?? {}) : closing
         yield* tx
           .update(inboundMessages)
           .set({
@@ -1142,17 +1143,17 @@ export const closeTurn = (closing: TurnClosing) =>
             answeredAt: closing.inboundOutcome === 'answered' ? now : null,
           })
           .where(eq(inboundMessages.turnId, closing.turnId))
-        if (closing.skippedInbound?.length) {
+        if (decided.skippedInbound?.length) {
           yield* tx
             .update(inboundMessages)
             .set({ outcome: 'skipped', answeredAt: null })
-            .where(inArray(inboundMessages.id, [...closing.skippedInbound]))
+            .where(inArray(inboundMessages.id, [...decided.skippedInbound]))
         }
-        if (closing.cancelledInbound?.length) {
+        if (decided.cancelledInbound?.length) {
           yield* tx
             .update(inboundMessages)
             .set({ outcome: 'interrupted', answeredAt: null })
-            .where(inArray(inboundMessages.id, [...closing.cancelledInbound]))
+            .where(inArray(inboundMessages.id, [...decided.cancelledInbound]))
         }
         // 答え終わらずに閉じたターンでは、モデルが読んだかどうかを問わず残しただけの発言を戻す。黙って失うより重複を選ぶ。
         if (closing.inboundOutcome !== 'answered') {
@@ -1168,13 +1169,13 @@ export const closeTurn = (closing: TurnClosing) =>
             )
         }
         // 起こす受信はここまでの結果のままにし、先の更新で outcome が付いた残しただけの発言だけを戻す。
-        if (closing.releasedInbound?.length) {
+        if (decided.releasedInbound?.length) {
           yield* tx
             .update(inboundMessages)
             .set({ turnId: null, outcome: null, answeredAt: null })
             .where(
               and(
-                inArray(inboundMessages.id, [...closing.releasedInbound]),
+                inArray(inboundMessages.id, [...decided.releasedInbound]),
                 eq(inboundMessages.wakes, false),
               ),
             )
@@ -1185,7 +1186,7 @@ export const closeTurn = (closing: TurnClosing) =>
             .set({ turnId: null, outcome: null, answeredAt: null })
             .where(eq(inboundMessages.turnId, closing.turnId))
         }
-        if (closing.branch && closing.to === 'completed') {
+        if (decided.branch && closing.to === 'completed') {
           const [parentSession] = yield* tx
             .select()
             .from(sessions)
@@ -1201,7 +1202,7 @@ export const closeTurn = (closing: TurnClosing) =>
             const thread = yield* upsertThread(
               tx,
               toConversation(parent),
-              { kind: 'thread', root: closing.branch.rootPlatformMessageId },
+              { kind: 'thread', root: decided.branch.rootPlatformMessageId },
               'agent',
             )
             // 利用者が先にスレッドで返信して Session ができていれば、その Session を続ける。
@@ -1216,7 +1217,7 @@ export const closeTurn = (closing: TurnClosing) =>
                   parentId: parent.id,
                   parentResets: parentSession.afterReset,
                   until: now.getTime(),
-                  handoff: closing.branch.handoff,
+                  handoff: decided.branch.handoff,
                 } satisfies BranchSpec,
               })
               .onConflictDoNothing()

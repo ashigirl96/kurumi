@@ -29,7 +29,10 @@ export const recover = <E, R>(
           lastAssistantUuid: turn.lastAssistantUuid,
           silent: turn.maintenance !== null,
         },
-        { _tag: 'Interrupted', reason: 'host_stopped' },
+        // closing のターンは答えを書き終えているが、整理のターンは閉じた後に Memory を合わせるので、まだ終わっていない。
+        turn.state === 'closing' && turn.maintenance === null
+          ? { _tag: 'Completed' }
+          : { _tag: 'Interrupted', reason: 'host_stopped' },
       )
       if (turn.maintenance !== null) yield* discardMaintenanceSession(turn.sessionId)
     }

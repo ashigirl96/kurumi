@@ -17,7 +17,9 @@ import { z } from 'zod'
 
 import { sessionPaths } from './paths.ts'
 import { type InboundInput, Runtime } from './runtime.ts'
+import type { ClosingDecision } from './schema.ts'
 import {
+  type InboundRow,
   claimNextOutbound,
   createTurn,
   ensureParent,
@@ -564,6 +566,32 @@ describe('resume の照合と /reset', () => {
 
 const received = (body: string) =>
   seedInbound({ ...inbound(body), receivedAt: new Date(0) }).pipe(Effect.map((r) => r!))
+const closingTurn = (decision?: (asked: InboundRow) => ClosingDecision) =>
+  Effect.gen(function* () {
+    const conversation = yield* ensureParent({
+      channel: 'chat',
+      agent: 'test-agent',
+      room: 'c1',
+      kind: 'dm',
+      name: '利用者',
+    })
+    yield* insertSession({ id: 's1', conversationId: conversation.id, status: 'active' })
+    const asked = yield* received('長い答えを頼む')
+    const turnId = yield* createTurn({ sessionId: 's1', inboundIds: [asked.id] })
+    yield* transitionTurn(turnId, 'queued', 'running', { promptUuid: 'p1' })
+    yield* insertOutbound({
+      sessionId: 's1',
+      turnId,
+      kind: 'final',
+      body: '配達の途中だった答え',
+      idempotencyKey: `final:${turnId}:1`,
+    })
+    yield* transitionTurn(turnId, 'running', 'closing', {
+      closingDecision: decision?.(asked),
+    })
+    yield* claimNextOutbound([])
+  })
+
 describe('起動時の復旧', () => {
   test('2 度流しても同じ状態になり、running のターンは interrupted、sending は配達し直され、未割り当ての受信は処理される', async () => {
     const h = harness(() => say('復旧後の答え'))
@@ -647,28 +675,7 @@ describe('起動時の復旧', () => {
     const h = harness(() => say('使われない'))
     await onSharedDb(h, (boot, db) =>
       Effect.gen(function* () {
-        yield* Effect.gen(function* () {
-          const conversation = yield* ensureParent({
-            channel: 'chat',
-            agent: 'test-agent',
-            room: 'c1',
-            kind: 'dm',
-            name: '利用者',
-          })
-          yield* insertSession({ id: 's1', conversationId: conversation.id, status: 'active' })
-          const asked = yield* received('長い答えを頼む')
-          const turnId = yield* createTurn({ sessionId: 's1', inboundIds: [asked.id] })
-          yield* transitionTurn(turnId, 'queued', 'running', { promptUuid: 'p1' })
-          yield* insertOutbound({
-            sessionId: 's1',
-            turnId,
-            kind: 'final',
-            body: '配達の途中だった答え',
-            idempotencyKey: `final:${turnId}:1`,
-          })
-          yield* transitionTurn(turnId, 'running', 'closing')
-          yield* claimNextOutbound([])
-        }).pipe(Effect.provide(db))
+        yield* closingTurn().pipe(Effect.provide(db))
         yield* boot(
           eventually(
             'answer delivered',
@@ -684,6 +691,33 @@ describe('起動時の復旧', () => {
     )
     expect(h.delivered.map((m) => m.body)).toEqual(['配達の途中だった答え'])
     expect(h.sandbox.spawns).toHaveLength(0)
+  })
+
+  test('closing に進んだときに決めたスレッドへの分岐は、落ちた後の起こし直しでも作られ、引き継ぎのターンが動く', async () => {
+    const h = harness(() => say('引き継いだ作業の結果'))
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* closingTurn((asked) => ({
+          branch: { rootPlatformMessageId: asked.platformMessageId, handoff: '調査を続ける' },
+        })).pipe(Effect.provide(db))
+        yield* boot(
+          eventually(
+            'handoff answered',
+            Effect.map(
+              Effect.all([allTurns, allOutbound]),
+              ([turns, out]) =>
+                turns.length === 2 &&
+                turns.every((t) => t.state === 'completed') &&
+                out.every((o) => o.state === 'delivered'),
+            ),
+          ),
+        )
+        const [, child] = yield* allSessions.pipe(Effect.provide(db))
+        expect(child?.branch?.handoff).toBe('調査を続ける')
+      }),
+    )
+    expect(h.delivered.map((m) => m.body)).toEqual(['配達の途中だった答え', '引き継いだ作業の結果'])
+    expect(h.sandbox.spawns).toHaveLength(1)
   })
 
   test('ホストを止めると子プロセスが残らず、次の起動でもそのターンの知らせは 1 つだけ', async () => {

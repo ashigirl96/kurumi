@@ -1,0 +1,1 @@
+ALTER TABLE `turns` ADD `closing_decision` text;
