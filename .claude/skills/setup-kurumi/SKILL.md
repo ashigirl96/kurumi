@@ -1,6 +1,6 @@
 ---
 name: setup-kurumi
-description: Kurumi の資格情報を作る・作り直す・消す。Slack の app、GitHub の PAT、Google の OAuth Client、Claude Code のトークンを提供元で作り、1Password の保管庫 Kurumi に入れ、Kurumi Home の Connection にする。新しい環境や workspace を用意するとき、値を作り直すとき、取り消すときに使う（手元専用）。
+description: Kurumi Home の資格情報を作る・作り直す・消す。Slack の app、GitHub の PAT、Google の OAuth Client、Claude Code のトークンを提供元で作り、1Password の保管庫 Kurumi に入れ、Kurumi Home の Connection にする。Agent で共有する Slack MCP の Connection `slack-mcp` もここで作る。Agent ごとの設定は setup-kurumi-agent（手元専用）。
 disable-model-invocation: true
 ---
 
@@ -23,7 +23,7 @@ disable-model-invocation: true
 
 ## 作る
 
-`<env>` は `prod` か `dev`。1〜5 はどの順でもよく、6 は全部の後。
+`<env>` は `prod` か `dev`。1〜5 はどの順でもよく、6 はその後、7 は 6 の後。Agent を足す・Agent に Slack MCP を使わせるのは `setup-kurumi-agent` で行う。
 
 ### 1. Claude Code のトークン（人）
 
@@ -69,15 +69,7 @@ Personal mode の Client は、作ったアカウントだけが認可でき、�
 
 秘密を失ったときも 3 と 4 で取り直す。
 
-### 6. Slack の公式 MCP を bot の app に足す（使うときだけ）
-
-Kurumi の bot の app が、Slack の公式 MCP の OAuth Client を兼ねる。別の app は作らない。
-
-1. manifest に利用者の scope か `settings.is_mcp_enabled` の無い古い app だけ、`scripts/slack-manifest.sh <設定の項目> update <app id>` で manifest を当て直す（表示名は今のまま、MCP の利用者の scope と戻り先が入り、「Enable Slack MCP Server」が On になる）。bot のトークンは導入し直さずに使える。
-2. `bh/slack-client.py`（`APP=<app id> OUT=<0700 の dir>`）が Basic Information から Client の値を読み、`<dir>/client-id` と `<dir>/client-secret` に書く。
-3. `cat <dir>/client-id <dir>/client-secret | sh scripts/vault-set.sh <env>-slack-app-<workspace> client-id:text client-secret` で bot の app の項目に足し、2 つの file を `rm` する。
-
-### 7. Kurumi Home に入れる
+### 6. Kurumi Home に入れる
 
 開発: `scripts/dev-up.sh <利用者の Slack の user id>` が保管庫の値で `verify-kurumi` の `up.sh --slack real --github real` を流す（最後の行の `RUN=` を控える）。
 
@@ -97,13 +89,31 @@ kurumi launch-agent install
 
 古い Slack の Connection が残っていれば、付け替えた後に `kurumi connection remove <古い名前>` で消す。Slack の利用者（`set --slack-user`）は workspace ごとに違い、DM の許可はその利用者にだけ効く。動いている Host にも、次の受信から効く。利用者の id は、DM に 1 度送ってから、bot のトークンで `conversations.history` を引くと分かる。
 
-Google と Slack の MCP（開発は `KURUMI_CLI`・`KURUMI_HOME`・`KURUMI_USER_HOME` を付ける。使い方は script の頭）:
+Google（開発は `KURUMI_CLI`・`KURUMI_HOME`・`KURUMI_USER_HOME` を付ける。使い方は script の頭）:
 
-1. `scripts/oauth-connect.sh start google <env>-google-oauth-client google gmail https://www.googleapis.com/auth/gmail.readonly 53682 <dir> gmail.googleapis.com`、または `start slack-mcp <env>-slack-app-<workspace> slack-mcp slack '<scope>' 53682 <dir>`。
-2. `bh/google-consent.py`（`URL_FILE=<dir>/url ACCOUNT=<アカウント>`）か `bh/slack-consent.py`（`URL_FILE=<dir>/url WORKSPACE=<名前>`）が許可を押す。
+1. `scripts/oauth-connect.sh start google <env>-google-oauth-client google gmail https://www.googleapis.com/auth/gmail.readonly 53682 <dir> gmail.googleapis.com`
+2. `bh/google-consent.py`（`URL_FILE=<dir>/url ACCOUNT=<アカウント>`）が許可を押す。
 3. `scripts/oauth-connect.sh wait <dir>`。
 
-完了: Slack は `host.log` に `slack-app`（新しい bot user）と `connected` が出て、DM に返事が来る。Google と MCP は `connect` が `connected <name>` を出し、更新用の値が無いという警告が無い。
+完了: Slack は `host.log` に `slack-app`（新しい bot user）と `connected` が出て、DM に返事が来る。Google は `wait` が `connected gmail` を出し、更新用の値が無いという警告が無い。
+
+### 7. 共有する Slack MCP の Connection
+
+Slack の公式 MCP の Connection と OAuth Client を、Kurumi Home に 1 つずつ、どちらも `slack-mcp` の名前で作る。OAuth Client は既定の Agent `kurumi` の Slack の app（手順 4 の app）の値を使う。この Agent は消せないので、ほかの Agent を消しても `slack-mcp` のトークンは効き続ける。どの Agent にも、ここでは割り当てない。
+
+開発は、`kurumi` の命令を `verify-kurumi` の `kcli` に、script には `KURUMI_CLI`・`KURUMI_HOME`・`KURUMI_USER_HOME` を付ける。各小手順は、完了の状態にすでにあれば飛ばす。
+
+1. 既定の Agent の app の manifest を当て直す: `scripts/slack-manifest.sh <設定の項目> update <app id>`。表示名は今のまま、`slackManifest` の中身（Slack の公式 MCP の利用者の scope と戻り先、「Enable Slack MCP Server」、購読 `member_joined_channel` を含む）になる。出力の `permissions_updated` が `true` なら、bot の scope が増えたので `install <app id> <0700 の dir>` を流し直し、`<dir>` の 2 つの file を `rm` する（同じ app なので bot のトークンは変わらない）。
+   完了: `scripts/slack-manifest.sh <設定の項目> export <app id>` の `manifest` に、`oauth_config.scopes.user`、`settings.is_mcp_enabled: true`、`settings.event_subscriptions.bot_events` の `member_joined_channel` がある。
+2. Client の値を保管庫に置く: `bh/slack-client.py`（`APP=<app id> OUT=<0700 の dir>`）が Basic Information から読んで `<dir>/client-id` と `<dir>/client-secret` に書く。`cat <dir>/client-id <dir>/client-secret | sh scripts/vault-set.sh <env>-slack-app-<workspace> client-id:text client-secret` で app の項目に足し、2 つの file を `rm` する。
+   完了: `kurumi-op read op://Kurumi/<env>-slack-app-<workspace>/client-id` が `<数字>.<数字>` の形。
+3. 繋ぐ: scope は app の利用者の scope（`scripts/slack-manifest.sh <設定の項目> export <app id> | jq -r '.manifest.oauth_config.scopes.user | join(" ")'`）。`kurumi oauth-client list` に `slack-mcp` がすでにあり、その Client の id が保管庫の `client-id` と違えば（ほかの Agent の app の Client が同じ名前を使っている）、繋がずに止めて利用者に聞く。
+   1. `scripts/oauth-connect.sh start slack-mcp <env>-slack-app-<workspace> slack-mcp slack-mcp '<scope>' 53682 <dir>`
+   2. `bh/slack-consent.py`（`URL_FILE=<dir>/url WORKSPACE=<名前>`）が許可を押す。
+   3. `scripts/oauth-connect.sh wait <dir>`。
+   完了: `kurumi connection list` に `slack-mcp` が Route `mcp` で出て、`kurumi oauth-client list` の `slack-mcp` の Client の id が保管庫の `client-id` と同じ。
+4. Agent ごとの古い Slack MCP の Connection（`kurumi connection list` で宛先が `mcp.slack.com:443` の、`slack-mcp` 以外の行）があれば付け替える。その Connection を割り当てていた Agent（`kurumi assignment list`）ごとに `setup-kurumi-agent` の手順 2・3 を流し、`kurumi assignment remove <古い名前> --agent <Agent>` で外す。その後 `kurumi connection remove <古い名前>` と `kurumi oauth-client remove <古い Client>`（`slack-mcp` 以外）で消す。本番は、開発の Kurumi Home で通してから、操作ごとに利用者の確認を取って行う。
+   完了: `kurumi connection list` で宛先が `mcp.slack.com:443` の行が `slack-mcp` だけ。
 
 ## 消す
 
@@ -111,7 +121,7 @@ Google と Slack の MCP（開発は `KURUMI_CLI`・`KURUMI_HOME`・`KURUMI_USER
 
 | 対象 | 取り消し | 確かめ |
 | --- | --- | --- |
-| Slack の app | `scripts/slack-manifest.sh <設定の項目> delete <app id>`。bot・app-level・MCP の利用者のトークンが全部効かなくなる | `auth.test` が `account_inactive`、`apps.connections.open` が `invalid_auth` |
+| Slack の app | `scripts/slack-manifest.sh <設定の項目> delete <app id>`。bot・app-level・MCP の利用者のトークンが全部効かなくなる。保管庫でその app の `client-id` が、`KURUMI_CLI` の Kurumi Home の OAuth Client にあれば断る（`slack-mcp` の app なら、先に `slack-mcp` の Connection と OAuth Client を消す） | `auth.test` が `account_inactive`、`apps.connections.open` が `invalid_auth` |
 | GitHub の PAT | 値を `POST https://api.github.com/credentials/revoke`（認証なし、本文 `{"credentials":[...]}`）に送る。画面の削除はパスワードの再確認が要る | `GET /user` が 401 |
 | Google の Client | `gcloud projects delete <project id>`（Client ごと消え、30 日は `undelete` で戻せる） | `gcloud projects describe` が `DELETE_REQUESTED` |
 | Claude Code のトークン | 利用者が claude.ai の Settings → Claude Code で取り消す | — |

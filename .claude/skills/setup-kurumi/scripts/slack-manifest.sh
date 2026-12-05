@@ -3,6 +3,8 @@
 #        slack-manifest.sh <config item> delete|export|update <app id>
 #        slack-manifest.sh <config item> install <app id> <dir>   writes <dir>/bot and <dir>/app (0600), prints ids only
 #        slack-manifest.sh <config item> icon <app id> <png>      512x512 image
+# delete refuses an app whose Client id (the client-id of the vault item with that app-id) is an OAuth Client of
+# the Kurumi Home that KURUMI_CLI reaches (as in oauth-connect.sh).
 # Calls Slack's App Manifest API with the App Configuration Token stored in the vault Kurumi.
 # The token lives 12 hours; when Slack says it expired, it is rotated with the refresh token and written back.
 # Rotation runs under one lock per config item: tooling.tokens.rotate kills the old refresh token, so a second
@@ -62,7 +64,21 @@ case $action in
   icon)
     [ -f "$extra" ] || { echo "icon needs <png>" >&2; exit 2; }
     api apps.icon.set --form-string "app_id=$arg" -F "file=@$extra;type=image/png" | jq '{ok, error}' ;;
-  delete) api apps.manifest.delete --data-urlencode "app_id=$arg" | jq '{ok, error}' ;;
+  delete)
+    # Deleting the app revokes the user tokens of every Connection made with its Client, for every Agent.
+    clients=$(${KURUMI_CLI:-kurumi} oauth-client list) ||
+      { echo "could not read the OAuth Clients of the Kurumi Home; not deleting $arg" >&2; exit 1; }
+    items=$(kurumi-op item list --vault Kurumi --format json) &&
+      items=$(printf '%s\n' "$items" | kurumi-op item get - --vault Kurumi --format json) ||
+      { echo "could not read the vault Kurumi; not deleting $arg" >&2; exit 1; }
+    ids=$(printf '%s\n' "$items" | jq -r --arg app "$arg" 'if type == "array" then .[] else . end
+        | select(any(.fields[]?; .label == "app-id" and .value == $app))
+        | .fields[] | select(.label == "client-id") | .value')
+    for id in $ids; do
+      used=$(printf '%s\n' "$clients" | awk -F '\t' -v id="$id" '$2 == id { print $1 }')
+      [ -z "$used" ] || { echo "not deleting $arg: its Client id $id is the OAuth Client $used of the Kurumi Home" >&2; exit 1; }
+    done
+    api apps.manifest.delete --data-urlencode "app_id=$arg" | jq '{ok, error}' ;;
   export) api apps.manifest.export --data-urlencode "app_id=$arg" | jq '{ok, error, manifest}' ;;
   *) echo "unknown action $action" >&2; exit 2 ;;
 esac

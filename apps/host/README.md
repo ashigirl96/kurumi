@@ -164,9 +164,14 @@ kurumi rule add mail --decision allow --rpc tools/call --tool read_channel
 kurumi oauth-client add slack-mcp --client-id <id> \
   --authorization-endpoint https://slack.com/oauth/v2_user/authorize \
   --token-endpoint https://slack.com/api/oauth.v2.user.access          # Client の秘密を尋ねる
-kurumi connection connect slack --mcp https://mcp.slack.com/mcp --client slack-mcp \
+kurumi connection connect slack-mcp --mcp https://mcp.slack.com/mcp --client slack-mcp \
   --scope 'search:read.public channels:history chat:write' --port 53682
+kurumi assignment add slack-mcp --agent kurumi                         # 個人用の Agent ごとに
+kurumi rule add slack-mcp --agent kurumi --decision allow --rpc tools/call --tool slack_read_channel
 ```
+
+- Slack の公式 MCP の Connection は、Kurumi Home に 1 つ作り、Agent には Assignment と Rule で割り当てる。OAuth Client には、消せない既定の Agent `kurumi` の app を使う。ほかの Agent の app を使うと、その Agent を消したときに app と一緒にトークンが効かなくなる。
+- この Connection は利用者の名義で、利用者の Slack の見え方を持つ。Rule と Default Decision は、その Agent が動くどの会話のどの発言者にも同じに効くので、`slack-mcp` などの利用者の資格情報は、個人用の Agent（DM と、利用許可が利用者のみの会話で動く Agent）にだけ割り当てる。全員の部屋で使う Agent には別の Agent を作り、割り当てない。
 
 ## 3. Slack の app を作る
 
