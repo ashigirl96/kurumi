@@ -26,6 +26,8 @@ const bun = process.execPath
 
 const onlyIndex = process.argv.indexOf('--only')
 const only = onlyIndex === -1 ? undefined : Number(process.argv[onlyIndex + 1])
+const fromIndex = process.argv.indexOf('--from')
+const from = fromIndex === -1 ? undefined : process.argv[fromIndex + 1]
 const wants = (n: number) => only === undefined || only === n
 
 delete process.env.KURUMI_HOME
@@ -222,10 +224,14 @@ const askAndWait = async (note: (s: string) => void, what: string) => {
   )
 }
 
-const cloneCli = join(clone, 'apps/cli/src/main.ts')
+// --from で移行前の commit を入れるときは、CLI の入口が apps/host/src/cli.ts にある。
+const cloneCli = () =>
+  existsSync(join(clone, 'apps/cli/src/main.ts'))
+    ? join(clone, 'apps/cli/src/main.ts')
+    : join(clone, 'apps/host/src/cli.ts')
 const slackEnv = () => ({ KURUMI_SLACK_API_BASE: slack.apiBase })
 const updateFrom = (root: string) =>
-  run([bun, cloneCli, 'update'], {
+  run([bun, cloneCli(), 'update'], {
     cwd: clone,
     env: { KURUMI_USER_HOME: root, ...slackEnv() },
     expect: 'any',
@@ -246,9 +252,9 @@ const main = async () => {
 
   await step(0, 'setup: a bare origin with HEAD as main, and a clone of it', async (note) => {
     await run(['git', 'init', '--bare', '-b', 'main', bare])
-    await git(repo, 'push', '--no-verify', bare, 'HEAD:refs/heads/main')
+    await git(repo, 'push', '--no-verify', bare, `${from ?? 'HEAD'}:refs/heads/main`)
     await run(['git', 'clone', bare, clone])
-    const head = (await git(repo, 'rev-parse', 'HEAD')).stdout.trim()
+    const head = (await git(repo, 'rev-parse', from ?? 'HEAD')).stdout.trim()
     const installed = await run([bun, 'install', '--frozen-lockfile'], { cwd: clone })
     note(
       `HEAD ${head.slice(0, 8)} pushed to the bare repo; bun install in the clone took ${(installed.ms / 1000).toFixed(1)}s`,
@@ -256,7 +262,7 @@ const main = async () => {
   })
 
   let step1 = false
-  if (wants(1) || wants(3) || wants(4))
+  if (wants(1) || wants(2) || wants(3) || wants(4))
     step1 = await step(1, 'first install, credentials, launch agent, one turn', async (note) => {
       const first = await updateFrom(root1)
       expectThat(first.code === 0, `update to succeed (exit ${first.code}): ${tail(first.stderr)}`)
@@ -319,6 +325,51 @@ const main = async () => {
       expectThat(shown.stdout.startsWith('host: running'), 'show to say the host is running')
     })
   else log('step 1 skipped')
+
+  if (step1 && from !== undefined && wants(2))
+    await step(
+      2,
+      'update from the old release to HEAD through its installed wrapper',
+      async (note) => {
+        const before = {
+          sha: current(root1),
+          pid: await loadedPid(root1),
+          connected: connectedCount(root1),
+        }
+        await git(repo, 'push', '--no-verify', '--force', bare, 'HEAD:refs/heads/main')
+        await git(clone, 'pull', '-q', '--ff-only', 'origin', 'main')
+        await run([bun, 'install', '--frozen-lockfile'], { cwd: clone })
+        const head = (await git(repo, 'rev-parse', 'HEAD')).stdout.trim()
+        const r = await run([wrapperOf(root1), 'update'], {
+          cwd: clone,
+          env: slackEnv(),
+          expect: 'any',
+        })
+        expectThat(r.code === 0, `update to succeed (exit ${r.code}): ${tail(r.stderr)}`)
+        note(`update through the old wrapper took ${(r.ms / 1000).toFixed(1)}s`)
+        const sha = current(root1)
+        expectThat(sha === head, `current to be HEAD ${head.slice(0, 8)}, got ${sha.slice(0, 8)}`)
+        expectThat(sha !== before.sha, 'current to move')
+        expectThat(
+          existsSync(join(releasesOf(root1), sha, 'apps/cli/src/main.ts')),
+          'the new release to hold apps/cli',
+        )
+        const pid = await loadedPid(root1)
+        expectThat(pid !== undefined && pid !== before.pid, 'the host to be a new process')
+        expectThat(connectedCount(root1) === before.connected + 1, 'a new connected line')
+        expectThat(
+          readFileSync(join(homeOf(root1), 'host.lock'), 'utf8').trim() === sha,
+          'the host to show the new release',
+        )
+        const completed = await run([wrapperOf(root1), '__complete', 'conn'])
+        expectThat(completed.stdout.includes('connection'), 'completion through the wrapper')
+        note(`completion: ${completed.stdout.trim().split('\n').join(' ')}`)
+        await until('the Slack connection', 15_000, () => slack.openConnections() === 1)
+        await askAndWait(note, 'after the update from the old release')
+        const shown = await run([wrapperOf(root1), 'show'])
+        expectThat(shown.stdout.startsWith('host: running'), 'show to say the host is running')
+      },
+    )
 
   if (step1 && wants(3))
     await step(3, 'update with a running host, then one more turn', async (note) => {
