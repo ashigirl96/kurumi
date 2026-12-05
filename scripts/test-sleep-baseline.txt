@@ -13,6 +13,7 @@ apps/host/src/host-startup.test.ts:1
 apps/host/src/host-test-kit.ts:1
 apps/host/src/mcp.test.ts:1
 apps/host/src/oauth.test.ts:2
+apps/host/src/real/release-check.ts:1
 packages/agent-runtime/src/branch.test.ts:13
 packages/agent-runtime/src/connector-sandbox.test.ts:2
 packages/agent-runtime/src/connectors.test.ts:2
@@ -20,10 +21,14 @@ packages/agent-runtime/src/delivery.test.ts:11
 packages/agent-runtime/src/indicator.test.ts:2
 packages/agent-runtime/src/keyed-lock.test.ts:2
 packages/agent-runtime/src/memory.test.ts:7
+packages/agent-runtime/src/real/approval-hold.ts:2
 packages/agent-runtime/src/real/connector-hold.test.ts:1
 packages/agent-runtime/src/real/connector-script.test.ts:1
+packages/agent-runtime/src/real/isolation-check.ts:3
 packages/agent-runtime/src/real/real.test.ts:6
 packages/agent-runtime/src/real/relay-gone.test.ts:1
+packages/agent-runtime/src/real/support.ts:2
+packages/agent-runtime/src/real/try.ts:1
 packages/agent-runtime/src/recovery.test.ts:4
 packages/agent-runtime/src/runtime-delivery.test.ts:6
 packages/agent-runtime/src/runtime.test.ts:19
