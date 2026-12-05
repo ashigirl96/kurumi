@@ -265,6 +265,7 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
     const carrier = carrierOf(message)
     if (message.kind === 'schedule' && carrier.cards.length === 0) return Effect.void
     const posted = [...progress.posts]
+    const threadRoot = () => message.threadRoot ?? (message.startsThread ? posted[0] : undefined)
     const parts = partsOf(carrier)
     // 前の試みで出したカードは、その後の変更の書き直しから漏れているので、今のカードで書き直す。
     const lastPostedBefore = carrier.cards.length > 0 && posted.length === parts.length
@@ -276,7 +277,7 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
           : Effect.flatMap(options.botToken, (token) =>
               callSlack(apiBase, 'chat.postMessage', token, {
                 channel: message.room,
-                ...(message.threadRoot !== undefined && { thread_ts: message.threadRoot }),
+                ...(threadRoot() !== undefined && { thread_ts: threadRoot() }),
                 ...payloadOf(carrier, text, index, parts.length),
                 unfurl_links: false,
                 unfurl_media: false,
@@ -312,7 +313,12 @@ export const makeSlackDeliver = (options: { botToken: Token } & SlackApiOptions)
             index < progress.files
               ? Effect.void
               : Effect.flatMap(options.botToken, (token) =>
-                  uploadFile(apiBase, token, message, file),
+                  uploadFile(
+                    apiBase,
+                    token,
+                    { room: message.room, threadRoot: threadRoot() },
+                    file,
+                  ),
                 ).pipe(Effect.andThen(record({ kind: 'file', index }))),
           { discard: true },
         ),

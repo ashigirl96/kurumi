@@ -25,6 +25,8 @@ type OutboundBase = {
   readonly room: string
   /** スレッドの会話なら根の発言の ts。送信メッセージはそのスレッドへ出す */
   readonly threadRoot?: string | undefined
+  /** 根がまだ無いスレッドの会話。1 つ目の部分を本流へ出し、続きの部分と添付ファイルはその部分のスレッドへ出す */
+  readonly startsThread?: boolean
   readonly agent: string
   readonly sessionId: string
   readonly turnId: TurnId | null
