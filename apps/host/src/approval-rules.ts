@@ -55,7 +55,9 @@ export const makeApprovalRules = (deps: {
               (c) =>
                 c.host === candidate.host &&
                 c.method === candidate.method &&
-                c.path === candidate.path,
+                c.path === candidate.path &&
+                c.rpcMethod === candidate.rpcMethod &&
+                c.tool === candidate.tool,
             )
           if (!still) return false
           yield* addRule({

@@ -5,8 +5,14 @@ import { type RequestShape, type RuleRow, decide, validateRule } from './judge.t
 import { assignments, rules } from './schema.ts'
 import { type I, SettingsDb } from './store.ts'
 
-/** 承認から確定できる Rule の中身。agent と Connection は承認が決める */
-type Candidate = { readonly host: string; readonly method: string; readonly path: string }
+/** 承認から確定できる Rule の中身。agent と Connection は承認が決める。MCP の候補だけが道具を名指す */
+type Candidate = {
+  readonly host: string
+  readonly method: string
+  readonly path: string
+  readonly rpcMethod?: string
+  readonly tool?: string
+}
 
 export type Proposal =
   | { readonly kind: 'unassigned' }
@@ -16,7 +22,16 @@ export type Proposal =
 
 const idLike = /^(\d+|[0-9a-f]{7,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
-const narrowToWide = (shape: RequestShape): { method: string; path: string }[] => {
+type Shape = Omit<Candidate, 'host'>
+
+// 道具を名指さない許可の Rule は道具の呼び出しに当たらないので、MCP の候補は道具 1 つだけで、path も広げない
+const mcpShapes = (shape: RequestShape, mcp: NonNullable<RequestShape['mcp']>): Shape[] =>
+  mcp.method === 'tools/call' && mcp.tool !== undefined
+    ? [{ method: shape.method, path: shape.path, rpcMethod: mcp.method, tool: mcp.tool }]
+    : []
+
+const candidateShapes = (shape: RequestShape): Shape[] => {
+  if (shape.mcp) return mcpShapes(shape, shape.mcp)
   const segments = shape.path === '/' ? [] : shape.path.slice(1).split('/')
   const generalized = `/${segments.map((s) => (idLike.test(s) ? '*' : s)).join('/')}`
   return [
@@ -34,11 +49,9 @@ export const proposeFrom = (
   assignment: { readonly defaultDecision: RuleRow['decision']; readonly rules: readonly RuleRow[] },
   shape: RequestShape,
 ): Proposal => {
-  // 道具の名前を持たない Rule は、そのサーバーの全部の道具を許してしまう。MCP の候補は、Rule の材料を足すまで出さない
-  if (shape.mcp) return { kind: 'blocked', rule: decide(assignment, shape).rule }
   const host = hostOf(shape)
   const seen = new Set<string>()
-  const candidates = narrowToWide(shape)
+  const candidates = candidateShapes(shape)
     .map((c) => ({ host, ...c }))
     .filter((c) => {
       const key = `${c.method} ${c.path}`
@@ -48,9 +61,9 @@ export const proposeFrom = (
         id: Number.MAX_SAFE_INTEGER,
         agent: '',
         connectionId: '',
-        rpcMethod: null,
-        tool: null,
         ...c,
+        rpcMethod: c.rpcMethod ?? null,
+        tool: c.tool ?? null,
         decision: 'allow',
         source: 'approval',
         createdAt: new Date(0),

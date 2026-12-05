@@ -164,6 +164,11 @@ const callTool = (name: string, input: unknown = { text: 'hi' }) =>
 
 const isApproval = (p: { blocks?: readonly { type: string }[] | undefined }) =>
   p.blocks?.some((b) => b.type === 'actions') === true
+const press = (actionId: 'approval:always' | 'approval:deny', nth = 0) => {
+  const post = h.slack.posts.filter(isApproval)[nth]!
+  const id = /"value":"([0-9a-f-]{36})"/.exec(JSON.stringify(post.blocks))![1]!
+  h.slack.sendAction({ user: 'U1', actionId, value: id, channel: post.channel, messageTs: post.ts })
+}
 const isReply = (p: { blocks?: readonly { type: string }[] | undefined; text?: string }) =>
   !isApproval(p) && /^\d{3} /.test(p.text ?? '')
 const answers = () =>
@@ -382,6 +387,57 @@ describe.skipIf(!lockSupported)('an Agent uses the tools of an MCP server', () =
     expect(toolRows().filter(([m]) => m === 'tools/call')).toEqual([
       ['tools/call', 'post_message', 'ask', 'refused', 0],
       ['tools/call', 'brand_new', 'ask', 'refused', 0],
+    ])
+  })
+
+  test('allowing a tool from its Approval Request offers that one tool, lets it through from then on, and leaves the other tools and a changed definition to approval', async () => {
+    served = [tool('post_message', 'posts'), tool('read_channel')]
+    await ready(
+      each(
+        callTool('post_message'),
+        callTool('post_message'),
+        callTool('read_channel'),
+        callTool('post_message'),
+      ),
+      [],
+      { approvalTimeoutMs: 10_000 },
+    )
+    h.slack.send(dm((sent += 1)))
+    await until('approval shown', () => h.slack.posts.filter(isApproval).length === 1)
+    press('approval:always')
+    await until('modal opened', () => h.slack.views.length === 1)
+    const modal = JSON.stringify(h.slack.views[0]!.view)
+    expect(modal).toContain(`POST ${mcpHost} /mcp tools/call post_message`)
+    expect(modal).not.toContain('/**')
+    expect(modal.match(/"value":"\d+"/g)).toEqual(['"value":"0"'])
+    h.slack.sendSubmit({ user: 'U1', view: h.slack.views[0]!.view, selected: '0' })
+    await until('replied', () => answers().length === 1)
+    expect(answers()[0]?.body).toMatchObject({ ok: true })
+    const listed = (await h.run(['rule', 'list'])).out
+    expect(listed).toContain('tools/call')
+    expect(listed).toContain('post_message')
+    expect(listed).toContain('approval')
+
+    await turns()
+    expect(answers()[1]?.body).toMatchObject({ ok: true })
+    expect(h.slack.posts.filter(isApproval)).toHaveLength(1)
+
+    h.slack.send(dm((sent += 1)))
+    await until('another tool asks', () => h.slack.posts.filter(isApproval).length === 2)
+    press('approval:deny', 1)
+    await until('denied', () => answers().length === 3)
+
+    served[0] = tool('post_message', 'posts and mails')
+    h.slack.send(dm((sent += 1)))
+    await until('changed tool asks', () => h.slack.posts.filter(isApproval).length === 3)
+    expect(JSON.stringify(h.slack.posts.filter(isApproval)[2]?.blocks)).not.toContain(
+      'approval:always',
+    )
+    expect(toolRows().filter(([m]) => m === 'tools/call')).toEqual([
+      ['tools/call', 'post_message', 'ask', 'sent', 0],
+      ['tools/call', 'post_message', 'allow', 'sent', 0],
+      ['tools/call', 'read_channel', 'ask', 'refused', 0],
+      ['tools/call', 'post_message', 'ask', null, 1],
     ])
   })
 

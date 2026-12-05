@@ -23,6 +23,9 @@ export type RuleCandidate = {
   readonly host: string
   readonly method: string
   readonly path: string
+  /** MCP の道具の呼び出しの候補だけが持つ */
+  readonly rpcMethod?: string
+  readonly tool?: string
 }
 
 /** 承認から確定できる Rule。`blocked` は、どの許可の Rule を足しても通らないときの、決めている Rule の説明 */
@@ -263,7 +266,8 @@ const resultText = (p: PendingApproval, r: ApprovalResult, ruled: boolean) => {
     : `:stop_button: Turn が終わったので、断りました。${what}`
 }
 
-const ruleText = (c: RuleCandidate) => `${c.method} ${c.host} ${c.path}`
+const ruleText = (c: RuleCandidate) =>
+  [c.method, c.host, c.path, c.rpcMethod, c.tool].filter((s) => s !== undefined).join(' ')
 
 /** 足す Rule をそのまま見せる。足すのは、この Agent とこの Connection の許可の Rule 1 行だけ */
 const alwaysView = (p: PendingApproval, offer: Extract<RuleOffer, { kind: 'candidates' }>) => ({
