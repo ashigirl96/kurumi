@@ -17,6 +17,7 @@ const usage = `usage: bun slack.ts <run-dir> <command>
                                           and [--file <path>] to attach a file (file_share)
   seed history <channel> <json>          set the messages conversations.history returns for a channel (a JSON array of {ts,user,text})
   seed thread <channel> <root ts> <json>  set the messages conversations.replies returns for a thread (root included)
+  seed channel <channel> <name> [private]  name a channel for conversations.info (and mark it private)
   reads                                   conversations.* / users.info calls the host made, one per line
   uploads                                 files the host uploaded: id, name, bytes, sha256, channel, thread
   downloads                               file ids the host downloaded, and whether a bot token came with each
@@ -207,6 +208,13 @@ if (command === 'serve') {
       if (url.pathname === '/seed') {
         const body: unknown = await request.json()
         const kind = str(field(body, 'kind'))
+        if (kind === 'channel') {
+          const id = str(field(body, 'channel')) ?? ''
+          slack.conversations.set(id, str(field(body, 'name')) ?? id)
+          if (field(body, 'private') === true) slack.privates.add(id)
+          record('seed', { kind, channel: id })
+          return new Response(lines([{ kind, channel: id }]))
+        }
         const channel = str(field(body, 'channel')) ?? ''
         const root = str(field(body, 'root'))
         const raw = field(body, 'messages')
@@ -368,12 +376,14 @@ if (command === 'serve') {
   else if (command === 'reads') process.stdout.write(await get('/reads'))
   else if (command === 'seed') {
     const [kind, channel, ...more] = rest
-    const messages = more.pop()
-    if ((kind !== 'history' && kind !== 'thread') || !channel || !messages) {
+    const channelName = kind === 'channel' ? more[0] : undefined
+    const messages = kind === 'channel' ? undefined : more.pop()
+    if (channelName)
+      await post('/seed', { kind, channel, name: channelName, private: more[1] === 'private' })
+    else if ((kind !== 'history' && kind !== 'thread') || !channel || !messages) {
       console.error(usage)
       process.exit(2)
-    }
-    await post('/seed', { kind, channel, root: more[0], messages: JSON.parse(messages) })
+    } else await post('/seed', { kind, channel, root: more[0], messages: JSON.parse(messages) })
   } else if (command === 'downloads') process.stdout.write(await get('/downloads'))
   else if (command === 'statuses') process.stdout.write(await get('/statuses'))
   else if (command === 'buttons') process.stdout.write(await get(`/buttons?since=${since}`))

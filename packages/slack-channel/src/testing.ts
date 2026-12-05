@@ -120,6 +120,8 @@ export type FakeSlack = {
   readonly directs: Map<string, 'im' | 'mpim'>
   /** `conversations.info` が非公開（`is_private`）と答えるチャンネル */
   readonly privates: Set<string>
+  /** `conversations.info` が `is_private` を答えに含めないチャンネル */
+  readonly unknownPrivacy: Set<string>
   /** スレッドの発言（根を含む）。キーは `<チャンネルの id>:<根の ts>`。無いスレッドは thread_not_found */
   readonly threads: Map<string, ThreadMessage[]>
   /** `conversations.history` が返す会話の発言。キーはチャンネルの id。無い会話は channel_not_found、`notInChannel` の会話は not_in_channel */
@@ -234,6 +236,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const conversations = new Map<string, string>()
   const directs = new Map<string, 'im' | 'mpim'>()
   const privates = new Set<string>()
+  const unknownPrivacy = new Set<string>()
   const threads = new Map<string, ThreadMessage[]>()
   const history = new Map<string, ThreadMessage[]>()
   const lookups: string[] = []
@@ -449,7 +452,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
                   name: conversations.get(id) ?? id,
                   is_im: direct === 'im',
                   is_mpim: direct === 'mpim',
-                  is_private: privates.has(id),
+                  ...(!unknownPrivacy.has(id) && { is_private: privates.has(id) }),
                 },
               }
             : { ok: false, error: 'channel_not_found' },
@@ -626,6 +629,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     history,
     directs,
     privates,
+    unknownPrivacy,
     files,
     fileRedirects,
     downloads,

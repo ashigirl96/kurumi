@@ -64,7 +64,6 @@ const Messages = z.object({
 
 const Conversation = z.object({
   channel: z.object({
-    name: z.string().optional(),
     is_im: z.boolean().optional(),
     is_mpim: z.boolean().optional(),
     is_private: z.boolean().optional(),
@@ -73,8 +72,9 @@ const Conversation = z.object({
 
 const refuse = (reason: string) => Effect.fail(new MessageUnreadable({ reason }))
 
+// 公開だと Slack が明言したときだけ通す。答えに is_private が無ければ、非公開として断る。
 const isOutside = (scope: ReadScope, room: string, channel: { is_private?: boolean }) =>
-  scope.kind === 'own-or-public' && scope.room !== room && channel.is_private === true
+  scope.kind === 'own-or-public' && scope.room !== room && channel.is_private !== false
 
 /** 読める範囲は、この Agent の bot が参加している会話だけ */
 export const makeSlackReadMessageLink = (
@@ -110,7 +110,7 @@ export const makeSlackReadMessageLink = (
         return yield* refuse('DM のメッセージは、リンクから読めません')
       if (isOutside(scope, target.room, channel))
         return yield* refuse(
-          `この会話の利用許可が「全員」なので、非公開チャンネルの #${channel.name ?? target.room} は読めません。bot との DM からなら読めます`,
+          `この会話の利用許可が「全員」なので、非公開チャンネル（${target.room}）は読めません。bot との DM からなら読めます`,
         )
       const call = (method: string, params: Record<string, string>) =>
         readSlack(apiBase, method, token, { channel: target.room, ...params }, Messages).pipe(

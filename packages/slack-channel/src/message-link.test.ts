@@ -225,7 +225,7 @@ describe('Slack のメッセージのリンクを読む', () => {
       ).toEqual(['公開'])
   })
 
-  test('全員の会話の範囲では、非公開チャンネルを #名前 で断り、履歴を呼ばない。自分の非公開チャンネルと、利用者のみの会話の範囲では読める', async () => {
+  test('全員の会話の範囲では、非公開チャンネルを名前を伏せて断り、履歴を呼ばない。自分の非公開チャンネルと、利用者のみの会話の範囲では読める', async () => {
     const { slack, read, refusal } = setup()
     for (const room of ['C1', 'C2']) {
       slack.conversations.set(room, room === 'C1' ? 'mine' : 'secret')
@@ -238,13 +238,22 @@ describe('Slack のメッセージのリンクを読む', () => {
     for (const mode of ['message', 'thread', 'channel'] as const)
       expect(
         await refusal(`${workspace}/archives/C2/p1700000000000100`, mode, { scope: own }),
-      ).toContain('#secret')
+      ).toContain('C2')
+    expect(await refusal('<#C2>', 'channel', { scope: own })).not.toContain('secret')
     expect(await refusal('<#C2>', 'channel', { scope: own })).toContain('DM')
     expect(slack.lookups.filter((l) => /history|replies/.test(l))).toEqual([])
     const mine = await read(`${workspace}/archives/C1/p1700000000000100`, 'thread', { scope: own })
     expect(mine.map((m) => m.body)).toEqual(['秘密C1'])
     const anyScope = await read(`${workspace}/archives/C2/p1700000000000100`, 'message')
     expect(anyScope.map((m) => m.body)).toEqual(['秘密C2'])
+  })
+
+  test('全員の会話の範囲では、is_private が答えに無い別のチャンネルは断る', async () => {
+    const { slack, refusal } = setup()
+    slack.history.set('C2', [{ ts: '1700000000.000100', user: 'U2', text: '不明' }])
+    slack.unknownPrivacy.add('C2')
+    expect(await refusal('<#C2>', 'channel', { scope: own })).toContain('DM')
+    expect(slack.lookups.filter((l) => /history|replies/.test(l))).toEqual([])
   })
 
   test('DM のリンクは、利用者のみの会話の範囲でも全員の会話の範囲でも断る', async () => {
