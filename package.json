@@ -18,7 +18,7 @@
   },
   "type": "module",
   "scripts": {
-    "kurumi": "bun apps/host/src/cli.ts",
+    "kurumi": "bun apps/cli/src/main.ts",
     "generate": "bun run --filter './packages/*' generate",
     "check": "bun run check:static && sh scripts/check-test.sh",
     "check:static": "oxlint --no-error-on-unmatched-pattern --report-unused-disable-directives-severity=error && knip --treat-config-hints-as-errors && oxfmt --check && sh scripts/check-image-sdk.sh && sh scripts/check-name-rules.sh && bun scripts/check-test-sleep.ts && sh scripts/check-rebuild-migrations.sh && tsc --noEmit",

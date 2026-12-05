@@ -45,11 +45,11 @@ fi
 
 cli() {
   KURUMI_HOME="$run/home" KURUMI_USER_HOME="$run/user" \
-    bun --no-env-file "$repo/apps/host/src/cli.ts" "$@"
+    bun --no-env-file "$repo/apps/cli/src/main.ts" "$@"
 }
 
 docker info --format '{{.ServerVersion}}' >/dev/null || { echo "Docker is not running" >&2; exit 12; }
-(cd "$repo" && bun --no-env-file apps/host/src/cli.ts image prepare) | tee "$run/evidence/image.txt"
+(cd "$repo" && bun --no-env-file apps/cli/src/main.ts image prepare) | tee "$run/evidence/image.txt"
 
 if [ "$slack" = fake ]; then
   nohup bun --no-env-file "$repo/.claude/skills/verify-kurumi/scripts/slack.ts" "$run" serve \

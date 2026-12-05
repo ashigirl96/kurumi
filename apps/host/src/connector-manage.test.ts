@@ -14,12 +14,12 @@ import { join } from 'node:path'
 
 import type { Script } from '@kurumi/agent-runtime/testing/fake-connector'
 import { fakeConnectorSandbox } from '@kurumi/agent-runtime/testing/fake-connector-sandbox'
+import { harness, tokens } from '@kurumi/cli/testing'
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 import { connectorDir, readPin } from '@kurumi/home/connector-store'
 import { lockSupported } from '@kurumi/home/lock'
 
-import { harness, tokens } from './cli-harness.ts'
-import { stopHosts } from './host-test-kit.ts'
+import { stopHosts } from './test-kit.ts'
 
 let h: ReturnType<typeof harness>
 let scratch: string

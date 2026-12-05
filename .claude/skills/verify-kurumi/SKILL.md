@@ -8,7 +8,7 @@ description: Kurumi の Host Application を、利用者と同じ道筋で動か
 Kurumi は Slack の発言をエージェントに渡す常駐の Host である。利用者が触る面は 2 つある。
 
 - **Slack**（主）: DM、チャンネルでのメンション、ターンの間に出る作業中の表示（Working Indicator）の停止。やり直しと、Slack を通さない停止は管理の CLI（`kcli conversation stop|reset`、`kcli agent stop`）で行う。ここでは偽の Slack（`packages/slack-channel/src/testing.ts` の `fakeSlack`）を `KURUMI_SLACK_API_BASE` で Host に繋ぐ。Host から見た Slack の API の境目はここで切れているので、境目より内側（Socket Mode の受信、利用許可、ターン、送信、ゲートウェイ、コンテナ）はすべて本物が動く。
-- **CLI**（`bun apps/host/src/cli.ts`、本番では `kurumi`）: Connection・Assignment・Rule・Egress Policy・Slack の利用者・Agent・利用許可・Memory の控えの設定。
+- **CLI**（`bun apps/cli/src/main.ts`、本番では `kurumi`）: Connection・Assignment・Rule・Egress Policy・Slack の利用者・Agent・利用許可・Memory の控えの設定。
 
 機能ごとの手順は [`features/README.md`](features/README.md) にある。確かめる機能の file を読んでから動かす。
 
@@ -50,7 +50,7 @@ SLACK_REAL_APP_TOKEN=<xapp-> SLACK_REAL_BOT_TOKEN=<xoxb-> SLACK_REAL_USER=<利�
 CLI を手で流すときは、同じ隔て方で流す。
 
 ```sh
-kcli() { KURUMI_HOME="$RUN/home" KURUMI_USER_HOME="$RUN/user" bun --no-env-file apps/host/src/cli.ts "$@"; }
+kcli() { KURUMI_HOME="$RUN/home" KURUMI_USER_HOME="$RUN/user" bun --no-env-file apps/cli/src/main.ts "$@"; }
 kcli show
 ```
 
@@ -156,6 +156,6 @@ sh .claude/skills/verify-kurumi/scripts/down.sh "$RUN"
 ## この方法で確かめられないもの
 
 - 偽の Slack では、本物の Slack（Socket Mode の接続の振り分け、manifest、`users.info` の本物の応答、Slack の表示）は分からない。偽の Slack は `auth.test` に `T1`/`B1`/`UBOT1` を返す。これは「本物の Slack に繋ぐ」で確かめる。
-- LaunchAgent・Release・`kurumi update`。これは `apps/host/src/real/release-check.ts`（`apps/host/src/real/README.md`）が受け持つ。
+- LaunchAgent・Release・`kurumi update`。これは `apps/cli/src/real/release-check.ts`（`apps/cli/src/real/README.md`）が受け持つ。
 - コンテナの隔離と SDK の版に依る振る舞い。これは `packages/agent-runtime/src/real/`（`KURUMI_REAL_CHECKS=1`）が受け持つ。
 - OAuth の Connection。前提と理由は [`features/README.md`](features/README.md) の「地図にまだ無いもの」にある。

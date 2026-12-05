@@ -19,7 +19,7 @@ check "no startup check failed" "! grep -q 'startup check failed' '$run/evidence
 [ "$fake_slack" = yes ] && check "one open Socket Mode connection" \
   "bun --no-env-file '$repo/.claude/skills/verify-kurumi/scripts/slack.ts' '$run' status | grep -q '\"open\":1'"
 check "show says the host is running" \
-  "KURUMI_HOME='$run/home' KURUMI_USER_HOME='$run/user' bun --no-env-file '$repo/apps/host/src/cli.ts' show | grep -q '^host: running'"
+  "KURUMI_HOME='$run/home' KURUMI_USER_HOME='$run/user' bun --no-env-file '$repo/apps/cli/src/main.ts' show | grep -q '^host: running'"
 home_id=$(sed -E 's/.*"id":"([^"]+)".*/\1/' "$run/home/home.json" 2>/dev/null)
 check "this run's relay container is running" \
   "docker ps --filter name=kurumi-relay-$home_id --format '{{.Names}}' | grep -q ."

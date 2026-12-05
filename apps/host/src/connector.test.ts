@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
 import type { Script } from '@kurumi/agent-runtime/testing/fake-connector'
+import { harness, tokens } from '@kurumi/cli/testing'
 import { fakeOAuth } from '@kurumi/connections/testing/fake-oauth'
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 import { lockSupported } from '@kurumi/home/lock'
 
-import { harness, tokens } from './cli-harness.ts'
-import { stopHosts } from './host-test-kit.ts'
+import { stopHosts } from './test-kit.ts'
 
 let h: ReturnType<typeof harness>
 let provider: ReturnType<typeof fakeOAuth>
