@@ -8,20 +8,23 @@
     ".": {
       "entry": [".claude/skills/*/scripts/**/*.ts"],
     },
+    "apps/cli": {
+      // 入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
+      "entry": ["src/main.ts", "src/fixtures/read-credential.ts", "src/real/release-check.ts"],
+    },
     "apps/host": {
       // 入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
+      // src/cli.ts と src/complete.ts は、wrapper が path で起こす転送の file。
       "entry": [
         "src/main.ts",
         "src/cli.ts",
         "src/complete.ts",
-        "src/fixtures/read-credential.ts",
         "src/fixtures/serve-host.ts",
         "src/fixtures/start-host.ts",
-        "src/real/release-check.ts",
       ],
     },
     "packages/home": {
-      // 入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
+      // テストが Bun.spawn で起こす file。
       "entry": ["src/fixtures/spawn-child.ts"],
       // generate.sh が drizzle-kit に --schema で渡す。
       "drizzle": { "entry": ["src/fixtures/rebuild/schema.v*.ts"] },

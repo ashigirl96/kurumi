@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { join } from 'node:path'
 
 import type { Script } from '@kurumi/agent-runtime/testing/fake-connector'
+import { harness, tokens } from '@kurumi/cli/testing'
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 import { lockSupported } from '@kurumi/home/lock'
 
-import { harness, tokens } from './cli-harness.ts'
-import { stopHosts } from './host-test-kit.ts'
+import { stopHosts } from './test-kit.ts'
 
 // 全部の試験を並べて流すと、Host の起動と Slack の往復が 5 秒を超えることがある。
 setDefaultTimeout(30_000)
