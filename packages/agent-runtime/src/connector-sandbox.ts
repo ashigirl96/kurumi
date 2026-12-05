@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import type { ConnectorRef } from '@kurumi/connections/model'
 
 import { maxLineBytes } from './connector-wire.ts'
+import { dockerClientBaseEnv, hardeningArgs } from './docker-args.ts'
 import { imageTag } from './image-tag.ts'
 
 const execFileAsync = promisify(execFile)
@@ -48,44 +49,22 @@ const confined = (
     readonly memory: string
   },
 ): string[] => [
-  '--rm',
-  '--init',
+  ...hardeningArgs({
+    name: o.name,
+    label: o.label,
+    user: config.user,
+    pids: o.pids,
+    memory: o.memory,
+    cpus: '1',
+    tmpfs: `/tmp:rw,nosuid,nodev,size=${o.tmp}`,
+  }),
   '--pull=never',
-  '--name',
-  o.name,
-  '--label',
-  o.label,
   '--network',
   o.network,
-  '--read-only',
-  '--tmpfs',
-  `/tmp:rw,nosuid,nodev,size=${o.tmp}`,
-  '--cap-drop',
-  'ALL',
-  '--security-opt',
-  'no-new-privileges',
-  '--user',
-  config.user,
-  '--pids-limit',
-  String(o.pids),
-  '--memory',
-  o.memory,
-  '--memory-swap',
-  o.memory,
-  '--cpus',
-  '1',
   '-e',
   'HOME=/tmp',
   ...proxyVariables.flatMap((v) => ['-e', v]),
 ]
-
-/** docker の client に渡す環境は、docker を見つけて繋ぐための変数だけ */
-const dockerClientEnv = () =>
-  Object.fromEntries(
-    ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'].flatMap((k) =>
-      process.env[k] === undefined ? [] : [[k, process.env[k]]],
-    ),
-  )
 
 /** Turn の sandbox と宣言の取り出しの引数。ネットワークも Credential も Agent のファイルも持たない */
 export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions): string[] => [
@@ -209,7 +188,7 @@ export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbo
       'docker',
       connectorRunArgs(config, { name, connector, mode: 'run', ...(mount && { mount }) }),
       {
-        env: dockerClientEnv(),
+        env: dockerClientBaseEnv(),
         // 標準エラーは中身を記録せず捨てる（Connector は Agent のファイルや上流の応答を扱う）
         stdio: ['pipe', 'pipe', 'ignore'],
       },
@@ -233,7 +212,7 @@ export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbo
   fetch: async (o) => {
     const name = `kurumi-connector-fetch-${crypto.randomUUID()}`
     await execFileAsync('docker', connectorFetchArgs(config, { name, ...o }), {
-      env: dockerClientEnv(),
+      env: dockerClientBaseEnv(),
       timeout: fetchLimits.ms,
       maxBuffer: 1024 * 1024,
     }).catch(async (e: unknown) => {
@@ -253,7 +232,7 @@ export const dockerConnectorSandbox = (config: ConnectorConfig): ConnectorSandbo
         mode: 'declare',
         ...(o?.mount && { mount: o.mount }),
       }),
-      { env: dockerClientEnv(), timeout: declareLimits.ms, maxBuffer: declareLimits.bytes },
+      { env: dockerClientBaseEnv(), timeout: declareLimits.ms, maxBuffer: declareLimits.bytes },
     ).catch(async (e: unknown) => {
       await execFileAsync('docker', ['rm', '-f', name]).catch(() => {})
       throw new Error(
