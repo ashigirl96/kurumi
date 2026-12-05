@@ -6,7 +6,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { maxAttachmentBytes } from '../attachments.ts'
-import { Runtime, Undeliverable } from '../runtime.ts'
+import { Runtime } from '../runtime.ts'
 import { ensureParent, insertOutbound, insertSession } from '../store.ts'
 import type { Script, Step } from '../testing/fake-cli.ts'
 import {
@@ -27,6 +27,7 @@ import {
   turnsEnded,
 } from '../testing/harness.ts'
 import { outboxRoot } from './outbound-files.ts'
+import { Undeliverable } from './outbound.ts'
 
 afterEach(disposeSandboxes)
 

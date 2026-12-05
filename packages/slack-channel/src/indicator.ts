@@ -1,4 +1,4 @@
-import type { WorkingIndicator } from '@kurumi/agent-runtime/runtime'
+import type { WorkingIndicator } from '@kurumi/agent-runtime/channel/indicator'
 import { Effect } from 'effect'
 
 import { type SlackApiOptions, type Token, callSlack, defaultApiBase } from './deliver.ts'

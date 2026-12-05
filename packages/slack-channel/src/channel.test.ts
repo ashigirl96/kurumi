@@ -1,12 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import {
-  type IndicatorStop,
-  type InboundInput,
-  type ReceiveOutcome,
-  type StopOutcome,
-  Undeliverable,
-} from '@kurumi/agent-runtime/runtime'
+import type { IndicatorStop, StopOutcome } from '@kurumi/agent-runtime/channel/indicator'
+import { Undeliverable } from '@kurumi/agent-runtime/channel/outbound'
+import type { InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
 import { Runtime } from '@kurumi/agent-runtime/runtime'
 import {
   deliveredRows,

@@ -1,4 +1,4 @@
-import type { OutboundToDeliver } from '@kurumi/agent-runtime/runtime'
+import type { OutboundToDeliver } from '@kurumi/agent-runtime/channel/outbound'
 
 const maxMessageLength = 3000
 
