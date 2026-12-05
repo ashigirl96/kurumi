@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, lte, ne, or } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, lt, lte, ne, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { next } from './schedule-rule.ts'
@@ -52,6 +52,19 @@ const previousIsRunning = (tx: Transaction, scheduleId: number) =>
     )
     .limit(1)
     .pipe(Effect.map((rows) => rows.length > 0))
+
+const lateUnstartedChecks = (tx: Transaction, schedule: ScheduleRow, now: number) =>
+  tx
+    .update(occurrences)
+    .set({ outcome: 'late' })
+    .where(
+      and(
+        eq(occurrences.scheduleId, schedule.id),
+        eq(occurrences.outcome, 'checking'),
+        isNull(occurrences.checkStartedAt),
+        lt(occurrences.scheduledAt, new Date(now - schedule.lateLimitMs)),
+      ),
+    )
 
 const sweepOne = (id: number, now: number) =>
   Effect.gen(function* () {
@@ -110,6 +123,7 @@ const sweepOne = (id: number, now: number) =>
               })),
             )
             .onConflictDoNothing()
+        yield* lateUnstartedChecks(tx, schedule, now)
         const decided = yield* decide(tx, schedule, last, now)
         // 確認は外への要求を待つので、この transaction の中では流さず checking として残す
         const outcome = decided === 'woke' && schedule.check !== null ? 'checking' : decided

@@ -508,6 +508,27 @@ describe('確認の間の予定の回', () => {
     )
   })
 
+  test('確認の枠を待つ間に遅れの上限を過ぎた回は、次の見回りで late になり、次の回を overlap にしない', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checkSlots = Semaphore.makeUnsafe(1)
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck, checkSlots })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* checkSlots.take(1)
+        yield* register(everyMinute(clock.ms), clock.ms, { lateLimitMs: 90_000 })
+        clock.ms = at('00:01:00')
+        yield* eventually('checking', occurrencesAre(['checking']))
+        clock.ms = at('00:03:00')
+        yield* eventually('next checking', occurrencesAre(['late', 'late', 'checking']))
+        yield* checkSlots.release(1)
+        yield* eventually('quiet', occurrencesAre(['late', 'late', 'quiet']))
+        expect(checks.jobs.map((j) => j.input.now)).toEqual(['2026-12-04T00:03:00.000Z'])
+      }),
+    )
+  })
+
   test('起こすと決まった後に遅れの上限を過ぎていたら、起こさずに late と記録する', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const gate = Promise.withResolvers<void>()
