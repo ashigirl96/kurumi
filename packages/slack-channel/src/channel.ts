@@ -267,7 +267,7 @@ const Exported = z.looseObject({
  * 作った後の app の manifest に、Agent を作るショートカットと、それに要る `commands` の scope と、bot が加わった出来事の購読を足す。
  * 全部が入っていれば undefined
  */
-export const withAppUpdates = (exported: Record<string, unknown>) => {
+export const withShortcutAndJoinEvent = (exported: Record<string, unknown>) => {
   const manifest = Exported.parse(exported)
   const shortcuts = manifest.features?.shortcuts ?? []
   const bot = manifest.oauth_config?.scopes?.bot ?? []

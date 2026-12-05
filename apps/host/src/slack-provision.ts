@@ -19,7 +19,7 @@ import {
   removeConnectionById,
 } from '@kurumi/connections/store'
 import { removeAgent, setChannel } from '@kurumi/settings/store'
-import { slackManifest, withAppUpdates } from '@kurumi/slack-channel/channel'
+import { slackManifest, withShortcutAndJoinEvent } from '@kurumi/slack-channel/channel'
 import { Effect } from 'effect'
 
 import { credentialOf, verifiedAccount } from './candidate-input.ts'
@@ -348,7 +348,9 @@ export const updateSlackApps = async (
   for (const app of apps)
     try {
       const done = await withAppToken(c, app, async (token) => {
-        const manifest = withAppUpdates(await exportManifest(deps.fetch, token, app.appId))
+        const manifest = withShortcutAndJoinEvent(
+          await exportManifest(deps.fetch, token, app.appId),
+        )
         if (manifest !== undefined) await updateManifest(deps.fetch, token, app.appId, manifest)
         const botToken = await botTokenOf(run, app)
         // Connection の無い作りかけの app は、create-app の流し直しが全部の scope で入れる。
