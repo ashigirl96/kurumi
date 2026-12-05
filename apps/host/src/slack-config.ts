@@ -14,14 +14,12 @@ import { UserError } from './user-error.ts'
 
 const waitStepMs = 25
 
-// 別の呼び出しが回した後の古いトークンには、Slack は `invalid_auth` を返しうる。
-const staleToken = new Set(['token_expired', 'invalid_auth'])
-
 const noConfigToken = 'no Slack App Configuration Token; run: kurumi slack config set'
 
 /**
- * 保管の設定トークンで use を呼ぶ。`token_expired` か `invalid_auth` なら作り直して、もう一度呼ぶ。
+ * 保管の設定トークンで use を呼ぶ。`token_expired` なら作り直して、もう一度呼ぶ。
  * 作り直しは、貸し出しを取った 1 つの呼び出し（プロセスをまたぐ）だけが行い、取れなかった呼び出しは保管の新しい値を読み直す。
+ * `invalid_auth` は作り直しを起こさず、別の呼び出しが作り直した後か最中のときだけ、読み直して呼ぶ。use は bot のトークンでも呼ぶので、その失効と見分けられないため。
  * トランザクションを持ったまま通信しない。
  */
 export const withConfigToken = async <A>(
@@ -41,17 +39,27 @@ export const withConfigToken = async <A>(
     try {
       return await use(held.accessToken, held.teamId)
     } catch (e) {
-      if (!(e instanceof SlackApiError && staleToken.has(e.code))) throw e
-      if (held.refreshToken === null) {
-        if (e.code !== 'token_expired') throw e
+      if (!(e instanceof SlackApiError)) throw e
+      if (e.code === 'invalid_auth') {
+        if (!(await rotatedSince(run, held))) throw e
+        if (Date.now() >= deadline) throw new UserError('timed out waiting for the token rotation')
+        await Bun.sleep(waitStepMs)
+        continue
+      }
+      if (e.code !== 'token_expired') throw e
+      if (held.refreshToken === null)
         throw new UserError(
           'the Slack App Configuration Token has expired and has no refresh token; run: kurumi slack config set',
         )
-      }
       if (Date.now() >= deadline) throw new UserError('timed out waiting for the token rotation')
       await rotate(run, doFetch, held, held.refreshToken)
     }
   }
+}
+
+const rotatedSince = async (run: Run, held: OpenedSlackConfig) => {
+  const now = await run(openSlackConfig)
+  return now !== undefined && (now.rotating || !now.sealed.equals(held.sealed))
 }
 
 const rotate = async (

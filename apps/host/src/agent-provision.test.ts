@@ -389,6 +389,21 @@ describe('slack update-app', () => {
     )
   })
 
+  test('a bot token Slack refuses fails the app at once, and leaves the configuration token unrotated', async () => {
+    await setup()
+    await h.run(
+      ['slack', 'config', 'set'],
+      [h.slack.configToken.access, h.slack.configToken.refresh],
+    )
+    expect((await h.run(['agent', 'create', 'kurumi'])).code).toBe(0)
+    asOldApp(apps()[0]!)
+    h.slack.failNext.set('auth.test', ['invalid_auth'])
+    const failed = await h.run(['slack', 'update-app'])
+    expect(failed.code).toBe(1)
+    expect(failed.out).toContain('agent kurumi: slack auth.test: invalid_auth')
+    expect(h.slack.configToken.rotations).toBe(0)
+  })
+
   test('fails an app whose connection is stopped, since its bot scopes cannot be read, and updates it once resumed', async () => {
     await setup()
     expect((await h.run(['agent', 'create', 'kurumi'])).code).toBe(0)
