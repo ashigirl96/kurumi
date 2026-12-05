@@ -8,7 +8,7 @@ import {
   listUnfinishedTurns,
   releaseAllSendingOutbound,
 } from './store.ts'
-import { closeTurnAs } from './turn.ts'
+import { closeStoppedTurn } from './turn.ts'
 
 export const recover = <E, R>(
   sandbox: Sandbox,
@@ -22,15 +22,11 @@ export const recover = <E, R>(
     )
     for (const turn of yield* listUnfinishedTurns) {
       if (turn.indicator) yield* clearIndicator(indicatorOf(turn.indicator), turn.indicator)
-      yield* closeTurnAs(
-        {
-          turnId: turn.id,
-          sessionId: turn.sessionId,
-          lastAssistantUuid: turn.lastAssistantUuid,
-          silent: turn.maintenance !== null,
-        },
-        { _tag: 'Interrupted', reason: 'host_stopped' },
-      )
+      yield* closeStoppedTurn({
+        turnId: turn.id,
+        sessionId: turn.sessionId,
+        silent: turn.maintenance !== null,
+      })
       if (turn.maintenance !== null) yield* discardMaintenanceSession(turn.sessionId)
     }
     yield* releaseAllSendingOutbound

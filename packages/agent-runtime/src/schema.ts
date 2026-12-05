@@ -102,6 +102,17 @@ export type BranchSpec = BranchPoint & {
   readonly handoff?: string
 }
 
+export type ClosingDecision = {
+  /** CLI が取り消した押し込みの受信。ターンの終わり方によらず interrupted にする */
+  readonly cancelledInbound?: readonly InboundMessageId[]
+  /** 見送ったやり取りの受信。そのやり取りは終わっているので、ターンの終わり方によらず skipped にする */
+  readonly skippedInbound?: readonly InboundMessageId[]
+  /** モデルが読む前に閉じる押し込みの受信。残しただけの発言は、割り当てを外して次に起こす受信と同じ束へ戻す */
+  readonly releasedInbound?: readonly InboundMessageId[]
+  /** 正常に終わるときだけ、そのターンを起こした発言の下に、この終わりから分岐するスレッドと Session を同じトランザクションで作る */
+  readonly branch?: { readonly rootPlatformMessageId: string; readonly handoff: string }
+}
+
 /** Connection は名前で持ち、流すたびに Assignment で引き直す */
 export type WakeCheck = {
   readonly connection: string
@@ -122,6 +133,7 @@ export const turns = sqliteTable(
     // 整理のターンは受信を持たず、チャットに何も出さない。CHECK を足すと表の作り直しになるので、値の集合は型でだけ縛る。
     maintenance: text({ enum: maintenanceReasons }),
     indicatorAnchor: text('indicator_anchor'),
+    closingDecision: text('closing_decision', { mode: 'json' }).$type<ClosingDecision>(),
   },
   (t) => [oneOf('turns_state_check', t.state, turnStates)],
 )

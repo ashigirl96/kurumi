@@ -24,6 +24,7 @@ import {
 } from './sandbox.ts'
 import type { ScheduleLimits } from './schedule-store.ts'
 import {
+  type ClosingDecision,
   type ConversationId,
   type InboundMessageId,
   type TurnId,
@@ -38,7 +39,6 @@ import {
   type InboundRow,
   type SessionRow,
   type StoreError,
-  type TurnClosing,
   assignInboundToRunningTurn,
   closeTurn,
   conversationFacts,
@@ -266,7 +266,11 @@ const rebuiltNotice =
 
 const historyLimit = 50
 
-const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
+type Held = { readonly lastAssistantUuid: string | null; readonly decision: ClosingDecision }
+
+const nothingHeld: Held = { lastAssistantUuid: null, decision: {} }
+
+const closing = (turnId: TurnId, end: TurnEnd, held: Held) => {
   switch (end._tag) {
     case 'Completed':
       return {
@@ -283,6 +287,8 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
         endReason: end.terminalReason,
         inboundOutcome: 'failed',
         notice: { idempotencyKey: `notice:failed:${turnId}`, body: 'モデルを呼べませんでした。' },
+        lastAssistantUuid: held.lastAssistantUuid,
+        ...held.decision,
       } as const
     default:
       if (end.reason === 'resume_unreadable') {
@@ -293,6 +299,8 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
           inboundOutcome: 'interrupted',
           notice: null,
           releaseAllInbound: true,
+          lastAssistantUuid: held.lastAssistantUuid,
+          ...held.decision,
         } as const
       }
       return {
@@ -304,6 +312,8 @@ const closing = (turnId: TurnId, sessionId: string, end: TurnEnd) => {
           idempotencyKey: `notice:interrupted:${turnId}`,
           body: '作業を中断しました。',
         },
+        lastAssistantUuid: held.lastAssistantUuid,
+        ...held.decision,
       } as const
   }
 }
@@ -353,26 +363,34 @@ const promptOf = (
       : prompt
   })
 
-export const closeTurnAs = (
+const closeTurnAs = (
   /** 整理のターンは、失敗や中断をチャットに知らせない */
-  turn: {
-    turnId: TurnId
-    sessionId: string
-    lastAssistantUuid: string | null
-    silent?: boolean
-  },
+  turn: ClosingTurn,
   end: TurnEnd,
-  inbound: Pick<
-    TurnClosing,
-    'cancelledInbound' | 'skippedInbound' | 'releasedInbound' | 'branch'
-  > = {},
+  held: Held = nothingHeld,
 ) =>
   closeTurn({
-    ...turn,
-    ...closing(turn.turnId, turn.sessionId, end),
+    turnId: turn.turnId,
+    sessionId: turn.sessionId,
+    ...closing(turn.turnId, end, held),
     ...(turn.silent === true ? { notice: null } : {}),
-    ...inbound,
   })
+
+type ClosingTurn = { turnId: TurnId; sessionId: string; silent?: boolean }
+
+/** Kurumi が止まったときに、終わっていないターンを閉じる。closing のターンは答えを書き終えている */
+export const closeStoppedTurn = (turn: ClosingTurn) => {
+  const mergesMemoryAfterClose = turn.silent === true
+  return (
+    mergesMemoryAfterClose ? Effect.succeed(false) : closeTurnAs(turn, { _tag: 'Completed' })
+  ).pipe(
+    Effect.flatMap((completed) =>
+      completed
+        ? Effect.succeed(true)
+        : closeTurnAs(turn, { _tag: 'Interrupted', reason: 'host_stopped' }),
+    ),
+  )
+}
 
 // ツールの入力と送った文はエージェントが書けるので、引用すると知らせの中に攻撃者の文が入る。
 const interruptionNotice = (previous: PreviousInterruption) =>
@@ -478,7 +496,7 @@ const guarded = (
       Effect.logError('turn hit a store error', error).pipe(
         Effect.andThen(
           closeTurnAs(
-            { turnId, sessionId: session.id, lastAssistantUuid: null, silent },
+            { turnId, sessionId: session.id, silent },
             { _tag: 'Interrupted', reason: 'host_error' },
           ),
         ),
@@ -486,10 +504,7 @@ const guarded = (
       ),
     ),
     Effect.onInterrupt(() =>
-      closeTurnAs(
-        { turnId, sessionId: session.id, lastAssistantUuid: null, silent },
-        { _tag: 'Interrupted', reason: 'host_stopped' },
-      ).pipe(Effect.ignore),
+      closeStoppedTurn({ turnId, sessionId: session.id, silent }).pipe(Effect.ignore),
     ),
   )
 
@@ -702,10 +717,7 @@ const executeTurn = (
       ),
     )
     if (prepared._tag !== 'Ready') {
-      yield* closeTurnAs(
-        { turnId, sessionId: session.id, lastAssistantUuid: null, silent },
-        prepared,
-      )
+      yield* closeTurnAs({ turnId, sessionId: session.id, silent }, prepared)
       yield* deps.notifyOutbound
       return
     }
@@ -740,11 +752,11 @@ const executeTurn = (
     const closeWithoutOutput = (event: TurnEvent) =>
       Ref.modify(progress, (p) => {
         const next = advance(p, event)
-        return [p.phase === 'running' && next.phase === 'closing', next] as const
+        return [p.phase === 'running' && next.phase === 'closing' ? next : undefined, next] as const
       }).pipe(
-        Effect.flatMap((closes) =>
-          closes
-            ? transitionTurn(turnId, 'running', 'closing').pipe(
+        Effect.flatMap((closed) =>
+          closed
+            ? enterClosing(closed).pipe(
                 Effect.andThen(Deferred.succeed(gateClosed, { _tag: 'Completed' })),
               )
             : Effect.void,
@@ -770,6 +782,34 @@ const executeTurn = (
     // CLI のやり取り 1 回ごとに立ち、その result で読んで下ろす。立てた時点でモデルが読んだ入力を持つ。
     let readAtSkip: ReadonlySet<string> | null = null
     const skippedCommands = new Set<string>()
+    const decisionOf = (p: TurnProgress): ClosingDecision => {
+      const readCommands = readByModel(promptUuid, p)
+      return {
+        cancelledInbound: [...p.pushed].flatMap(([uuid, state]) =>
+          state === 'cancelled' ? (inboundOfPush.get(uuid) ?? []) : [],
+        ),
+        skippedInbound: [
+          ...(skippedCommands.has(promptUuid) ? inbound.map((row) => row.id) : []),
+          ...[...inboundOfPush].flatMap(([uuid, ids]) => (skippedCommands.has(uuid) ? ids : [])),
+        ],
+        releasedInbound: [...inboundOfPush].flatMap(([uuid, ids]) =>
+          readCommands.has(uuid) ? [] : ids,
+        ),
+        ...(branchRoot && branchHandoff !== undefined
+          ? {
+              branch: {
+                rootPlatformMessageId: branchRoot.platformMessageId,
+                handoff: branchHandoff,
+              },
+            }
+          : {}),
+      }
+    }
+    const enterClosing = (p: TurnProgress) =>
+      transitionTurn(turnId, 'running', 'closing', {
+        lastAssistantUuid: p.lastAssistantUuid,
+        closingDecision: decisionOf(p),
+      })
     if (plan.acceptsPush)
       control.accept = (row) =>
         Effect.gen(function* () {
@@ -888,7 +928,7 @@ const executeTurn = (
           }
         }
         if (next.phase === 'closing') {
-          yield* transitionTurn(turnId, 'running', 'closing')
+          yield* enterClosing(next)
           return { _tag: 'Completed' } satisfies TurnEnd
         }
         return undefined
@@ -1018,28 +1058,10 @@ const executeTurn = (
     )
 
     const final = yield* Ref.get(progress)
-    const { lastAssistantUuid, pushed } = final
-    const readCommands = readByModel(promptUuid, final)
     const closeAs = (ended: TurnEnd) =>
-      closeTurnAs({ turnId, sessionId: session.id, lastAssistantUuid, silent }, ended, {
-        cancelledInbound: [...pushed].flatMap(([uuid, state]) =>
-          state === 'cancelled' ? (inboundOfPush.get(uuid) ?? []) : [],
-        ),
-        skippedInbound: [
-          ...(skippedCommands.has(promptUuid) ? inbound.map((row) => row.id) : []),
-          ...[...inboundOfPush].flatMap(([uuid, ids]) => (skippedCommands.has(uuid) ? ids : [])),
-        ],
-        releasedInbound: [...inboundOfPush].flatMap(([uuid, ids]) =>
-          readCommands.has(uuid) ? [] : ids,
-        ),
-        ...(branchRoot && branchHandoff !== undefined
-          ? {
-              branch: {
-                rootPlatformMessageId: branchRoot.platformMessageId,
-                handoff: branchHandoff,
-              },
-            }
-          : {}),
+      closeTurnAs({ turnId, sessionId: session.id, silent }, ended, {
+        lastAssistantUuid: final.lastAssistantUuid,
+        decision: decisionOf(final),
       })
     if (!(yield* closeAs(end))) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
