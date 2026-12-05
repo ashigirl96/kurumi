@@ -34,6 +34,7 @@ import {
   exportManifest,
   installApp,
   setIcon,
+  tokenScopes,
   tokenWorks,
   updateManifest,
 } from './slack-api.ts'
@@ -295,14 +296,19 @@ export const removeSteps: readonly Step<Provision>[] = [
   },
 ]
 
+const botTokenOf = async (run: Run, app: SlackApp) =>
+  (
+    await run(
+      readCredential(app.connectionId).pipe(
+        Effect.catchTag('ConnectionUnavailable', () => Effect.succeed(null)),
+      ),
+    )
+  )?.botToken
+
 /** 記録の Connection が残っていて、その bot のトークンがまだ通るか */
 const botTokenWorks = async ({ deps, run }: Provision, app: SlackApp) => {
-  const credential = await run(
-    readCredential(app.connectionId).pipe(
-      Effect.catchTag('ConnectionUnavailable', () => Effect.succeed(null)),
-    ),
-  )
-  return credential?.botToken !== undefined && (await tokenWorks(deps.fetch, credential.botToken))
+  const botToken = await botTokenOf(run, app)
+  return botToken !== undefined && (await tokenWorks(deps.fetch, botToken))
 }
 
 /** 消せるのは、Agent の行があるか、記録が残る消しかけのとき。流し直すと、残りを進める */
@@ -322,7 +328,10 @@ export const removeSlackAgent = async (c: Provision, out: (line: string) => void
   await runSteps(removeSteps, c, out)
 }
 
-/** Kurumi が作った app（`slack_apps` に記録のある app）の manifest に、Agent を作るショートカットと `commands` の scope を足し、scope が増えた app は入れ直す。bot のトークンは変わらない */
+/**
+ * Kurumi が作った app（`slack_apps` に記録のある app）の manifest に、Agent を作るショートカットと `commands` の scope を足し、bot のトークンに `commands` が無い app は入れ直す。bot のトークンは変わらない。
+ * 入れ直すかを manifest でなくトークンで決めるのは、当て直しの後に入れ直しだけが失敗しても、流し直しで入れ直すため
+ */
 export const updateSlackApps = async (
   c: Pick<Provision, 'deps' | 'run'> & { readonly agent: string | undefined },
   out: (line: string) => void,
@@ -340,15 +349,23 @@ export const updateSlackApps = async (
     try {
       const done = await withAppToken(c, app, async (token) => {
         const manifest = withCreateAgentShortcut(await exportManifest(deps.fetch, token, app.appId))
-        if (manifest === undefined) return false
-        if (await updateManifest(deps.fetch, token, app.appId, manifest))
+        if (manifest !== undefined) await updateManifest(deps.fetch, token, app.appId, manifest)
+        const botToken = await botTokenOf(run, app)
+        // Connection の無い作りかけの app は、create-app の流し直しが全部の scope で入れる。
+        if (botToken === undefined && (await run(findConnection({ id: app.connectionId }))))
+          throw new UserError(
+            `the connection ${app.connectionName} is not usable; resume it, then run the same command again`,
+          )
+        const reinstall =
+          botToken !== undefined && !(await tokenScopes(deps.fetch, botToken)).includes('commands')
+        if (reinstall)
           await installApp(
             deps.fetch,
             token,
             app.appId,
             slackManifest(app.agent).oauth_config.scopes.bot,
           )
-        return true
+        return manifest !== undefined || reinstall
       })
       out(
         done

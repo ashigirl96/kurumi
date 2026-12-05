@@ -212,7 +212,7 @@ Kurumi が作る app の manifest には、グローバルショートカット�
 kurumi slack update-app [--agent <name>]
 ```
 
-`slack_apps` に記録のある app（`slack create-app` と `agent create` が作った app）ごとに、`apps.manifest.export` で今の manifest を取り、ショートカットと、それに要る bot の scope `commands`（無いと Slack は manifest を `invalid_manifest` で断る）だけを足して `apps.manifest.update` で当て直す。表示名など、ほかの設定は変えない。scope が増えるので、Slack が `permissions_updated` を返したら、`apps.developerInstall` で入れ直す（ブラウザは要らず、bot のトークンは変わらない）。ショートカットと scope がもう入っている app は変えない。1 つの app が失敗しても、ほかの app は進め、最後に失敗した数で終わる。記録の無い app（URL から手で作った app など）には使えないので、Slack の app の設定の `Interactivity & Shortcuts` で、`callback_id` が `create_agent` のグローバルショートカットを足す。Slack からの削除は扱わない（`kurumi agent remove`）。
+`slack_apps` に記録のある app（`slack create-app` と `agent create` が作った app）ごとに、`apps.manifest.export` で今の manifest を取り、ショートカットと、それに要る bot の scope `commands`（無いと Slack は manifest を `invalid_manifest` で断る）だけを足して `apps.manifest.update` で当て直す。表示名など、ほかの設定は変えない。続けて、記録の Connection の bot のトークンが `commands` を持たなければ（`auth.test` の `x-oauth-scopes` ヘッダーで見る）、`apps.developerInstall` で入れ直す（ブラウザは要らず、bot のトークンは変わらない）。当て直しの後に入れ直しだけが失敗しても、流し直すと入れ直す。ショートカットと scope が入り、bot のトークンが `commands` を持つ app は変えない。1 つの app が失敗しても、ほかの app は進め、最後に失敗した数で終わる。記録の無い app（URL から手で作った app など）には使えないので、Slack の app の設定の `Interactivity & Shortcuts` で、`callback_id` が `create_agent` のグローバルショートカットを足す。Slack からの削除は扱わない（`kurumi agent remove`）。
 
 - Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）を購読する。

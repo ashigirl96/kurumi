@@ -322,10 +322,11 @@ describe('slack create-app', () => {
 })
 
 /** ショートカットと `commands` の scope が入る前の版の app に戻す */
-const asOldApp = (app: { manifest: Record<string, unknown> }) => {
+const asOldApp = (app: { manifest: Record<string, unknown>; botScopes: string[] }) => {
   Reflect.deleteProperty(Object(app.manifest.features), 'shortcuts')
   const scopes: { bot: string[] } = Object(Object(app.manifest.oauth_config).scopes)
   scopes.bot = scopes.bot.filter((scope) => scope !== 'commands')
+  app.botScopes = app.botScopes.filter((scope) => scope !== 'commands')
 }
 
 const botScopesOf = (app: { manifest: Record<string, unknown> }): string[] =>
@@ -371,6 +372,42 @@ describe('slack update-app', () => {
     expect(again.out).toBe('the Slack app A1 of agent kurumi already has the shortcut')
     expect(shortcutsOf(app)).toHaveLength(1)
     expect(installs()).toBe(2)
+  })
+
+  test('a second run installs an app whose first install failed after its manifest was updated', async () => {
+    await setup()
+    expect((await h.run(['agent', 'create', 'kurumi'])).code).toBe(0)
+    const app = apps()[0]!
+    asOldApp(app)
+    h.slack.failNext.set('apps.developerInstall', ['ratelimited'])
+    const failed = await h.run(['slack', 'update-app'])
+    expect(failed.code).toBe(1)
+    expect(shortcutsOf(app)).toHaveLength(1)
+    expect(app.botScopes).not.toContain('commands')
+
+    const retried = await h.run(['slack', 'update-app'])
+    expect(retried.code).toBe(0)
+    expect(retried.out).toBe('added the shortcut to the Slack app A1 of agent kurumi')
+    expect(app.botScopes).toContain('commands')
+    expect((await h.run(['slack', 'update-app'])).out).toBe(
+      'the Slack app A1 of agent kurumi already has the shortcut',
+    )
+  })
+
+  test('fails an app whose connection is stopped, since its bot scopes cannot be read, and updates it once resumed', async () => {
+    await setup()
+    expect((await h.run(['agent', 'create', 'kurumi'])).code).toBe(0)
+    const app = apps()[0]!
+    asOldApp(app)
+    expect((await h.run(['connection', 'stop', 'slack-kurumi'])).code).toBe(0)
+    const stopped = await h.run(['slack', 'update-app'])
+    expect(stopped.code).toBe(1)
+    expect(stopped.out).toContain('the connection slack-kurumi is not usable')
+    expect(app.botScopes).not.toContain('commands')
+
+    expect((await h.run(['connection', 'resume', 'slack-kurumi'])).code).toBe(0)
+    expect((await h.run(['slack', 'update-app'])).code).toBe(0)
+    expect(app.botScopes).toContain('commands')
   })
 
   test('refuses an agent without a Kurumi-made app, and says which app failed while it updates the others', async () => {
