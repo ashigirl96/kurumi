@@ -161,7 +161,7 @@ describe.skipIf(!lockSupported)('host startup', () => {
     expect(readFileSync(join(h.home, 'host.lock'), 'utf8')).toBe('worktree')
   })
 
-  test('a development host runs the image of its own Dockerfile hash', async () => {
+  test('a development host runs the image of its own build context hash', async () => {
     await setupBase()
     await createHome()
     const child = start()

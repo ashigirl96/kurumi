@@ -1,37 +1,18 @@
 import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import type { ConnectorRef } from '@kurumi/connections/model'
 
 import { maxLineBytes } from './connector-wire.ts'
+import { imageTag } from './image-tag.ts'
 
 const execFileAsync = promisify(execFile)
 
 export const connectorContainerDir = join(import.meta.dir, '..', 'connector-container')
 
-/** build のコンテキストの、`.dockerignore` が外さない全部のファイル。名前順に `名前\0中身\0` を hash して、タグにする */
-export const connectorImageTag = (contextDir = connectorContainerDir) => {
-  const ignored = new Set(
-    readFileSync(join(contextDir, '.dockerignore'), 'utf8')
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l !== ''),
-  )
-  const hash = createHash('sha256')
-  for (const name of readdirSync(contextDir).toSorted()) {
-    if (ignored.has(name)) continue
-    if (!statSync(join(contextDir, name)).isFile())
-      throw new Error(`${name} in the connector image context is not a file`)
-    hash
-      .update(`${name}\0`)
-      .update(readFileSync(join(contextDir, name)))
-      .update('\0')
-  }
-  return `kurumi-connector:${hash.digest('hex').slice(0, 12)}`
-}
+export const connectorImageTag = (contextDir = connectorContainerDir) =>
+  imageTag('kurumi-connector', contextDir)
 
 export type ConnectorConfig = {
   readonly image: string

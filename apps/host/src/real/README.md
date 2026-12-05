@@ -30,7 +30,7 @@ bun apps/host/src/real/release-check.ts --only 3   # 段階 3 だけ（段階 0 
 
 - 一時の root（`$TMPDIR/kurumi-release-check-*`）に、`KURUMI_USER_HOME` として全部を置く。plist もここに書き、ここから `launchctl bootstrap` する。`HOME` は変えない。
 - LaunchAgent の label は `dev.kurumi.host.<この流しの Kurumi Home の識別子>` なので、本番の Host の label とぶつからない。
-- Docker は、この流しの Kurumi Home の id が付いたコンテナ・ネットワーク・中継だけを触る。イメージは Dockerfile の hash のタグで 1 度作るだけで、`kurumi-agent:sdk-0.3.332-r2` には触れない。
+- Docker は、この流しの Kurumi Home の id が付いたコンテナ・ネットワーク・中継だけを触る。イメージはコンテキストの hash のタグで 1 度作るだけで、`kurumi-agent:sdk-0.3.332-r2` には触れない。
 - 実在の `~/.kurumi`・`~/.local/share/kurumi`・`~/.local/bin/kurumi`・`~/Library/LaunchAgents` には触らない。
 
 ## 片付け

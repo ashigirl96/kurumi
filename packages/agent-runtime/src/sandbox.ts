@@ -1,6 +1,4 @@
 import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -9,14 +7,15 @@ import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sd
 import { Data, Effect, Schedule, Semaphore } from 'effect'
 
 import { TooLarge, writeCapped } from './attachments.ts'
+import { imageTag } from './image-tag.ts'
 
 const execFileAsync = promisify(execFile)
 
 export const agentContainerDir = join(import.meta.dir, '..', 'container')
 
-// Dockerfile を変えるとタグも変わるので、同じタグのイメージがあれば作り直さずに使える。
-export const agentImageTag = (dockerfilePath = join(agentContainerDir, 'Dockerfile')) =>
-  `kurumi-agent:${createHash('sha256').update(readFileSync(dockerfilePath)).digest('hex').slice(0, 12)}`
+// コンテキストのファイルを変えるとタグも変わるので、同じタグのイメージがあれば作り直さずに使える。
+export const agentImageTag = (contextDir = agentContainerDir) =>
+  imageTag('kurumi-agent', contextDir)
 
 export type GitIdentity = { readonly name: string; readonly email: string }
 

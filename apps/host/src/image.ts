@@ -32,7 +32,7 @@ export const connectorHostImage = (origin: Origin, home: string): string => {
 export const prepareImage = async (
   system: System,
   contextDir: string,
-  { rebuild, tag = agentImageTag(`${contextDir}/Dockerfile`) }: { rebuild: boolean; tag?: string },
+  { rebuild, tag }: { rebuild: boolean; tag: string },
 ): Promise<string> => {
   const inspect = () =>
     system.run({ cmd: ['docker', 'image', 'inspect', '--format', '{{.Id}}', tag] })

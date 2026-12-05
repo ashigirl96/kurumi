@@ -1,7 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 import { approvalTimeout } from '@kurumi/credential-gateway/approvals'
 import { Duration, Effect } from 'effect'
@@ -290,27 +287,8 @@ describe('relayRunArgs', () => {
   })
 })
 
-const tagOf = (content: string) => {
-  const dir = mkdtempSync(join(tmpdir(), 'kurumi-dockerfile-'))
-  try {
-    writeFileSync(join(dir, 'Dockerfile'), content)
-    return agentImageTag(join(dir, 'Dockerfile'))
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
 describe('agentImageTag', () => {
-  test('Dockerfile の中身の hash から作る', () => {
-    expect(tagOf('FROM scratch\n')).toMatch(/^kurumi-agent:[0-9a-f]{12}$/)
-    expect(tagOf('FROM scratch\n')).toBe(tagOf('FROM scratch\n'))
-  })
-
-  test('Dockerfile が変わるとタグも変わる', () => {
-    expect(tagOf('FROM scratch\n')).not.toBe(tagOf('FROM scratch\nRUN true\n'))
-  })
-
-  test('この repo の Dockerfile のタグは暫定の本番のタグと違う', () => {
+  test('この repo のコンテキストのタグは暫定の本番のタグと違う', () => {
     expect(agentImageTag()).toMatch(/^kurumi-agent:[0-9a-f]{12}$/)
     expect(agentImageTag()).not.toBe('kurumi-agent:sdk-0.3.332-r2')
   })

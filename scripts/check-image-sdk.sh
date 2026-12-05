@@ -21,7 +21,7 @@ if grep -l 'shiftlabs/codemode' apps/*/package.json packages/*/package.json bun.
 	echo "Codemode must not be a dependency of the Host: only $connector_package may name it"
 	exit 1
 fi
-if grep -qi 'codemode' packages/agent-runtime/container/Dockerfile; then
-	echo "packages/agent-runtime/container/Dockerfile: the Agent image must not contain Codemode"
+if grep -rqi 'codemode' packages/agent-runtime/container; then
+	echo "packages/agent-runtime/container: the Agent image must not contain Codemode"
 	exit 1
 fi

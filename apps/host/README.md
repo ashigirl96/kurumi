@@ -475,7 +475,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 4. Host が動いていれば、実行中のターンが無くなるまで待つ。2 秒ごとに見て、15 分で打ち切る。`--now` では待たない。
 5. LaunchAgent で動いている Host を `launchctl bootout` で止める。`host.lock` が離れるまで、最大 30 秒待つ。
 6. 保管と DB を backup する。
-7. Agent Sandbox と Connector Sandbox のイメージを用意し、ID を `~/.kurumi/images/<commit>` と `~/.kurumi/images/<commit>.connector` に記録する。タグは Dockerfile かコンテキストの hash から作り、そのタグのイメージがあれば build しない。
+7. Agent Sandbox と Connector Sandbox のイメージを用意し、ID を `~/.kurumi/images/<commit>` と `~/.kurumi/images/<commit>.connector` に記録する。タグはコンテキストの全ファイルの hash から作り、そのタグのイメージがあれば build しない。
 8. 新しい Release のコードで DB にマイグレーションを当て、設定の置き場所の無い Agent に作る。前の版の `instructions.md` があれば、その中身を `config/CLAUDE.md` にする。`instructions.md` は、戻したときに前の Release が読めるよう消さずに残す。
 9. wrapper を書き、`current` を新しい Release に切り替える。切り替える前の行き先は `previous` に残す。
 10. `update.lock` を手放す。
@@ -525,13 +525,13 @@ backup は `~/.kurumi/backups/<UTC の時刻>-<直前の commit>-to-<commit>/` �
 
   ログは端末に出る。Ctrl-C で止まる。この入口は `--no-env-file` を付けないので、作業の directory の `.env` を読む。
 
-- 開発の Host は、自分の worktree の Dockerfile の hash から作ったタグ `kurumi-agent:<sha256 の先頭 12 桁>` のイメージで動く。イメージが無いと終了コード 13 で止まる。次のコマンドで用意する。
+- 開発の Host は、自分の worktree のコンテキストの hash から作ったタグ `kurumi-agent:<sha256 の先頭 12 桁>` のイメージで動く。イメージが無いと終了コード 13 で止まる。次のコマンドで用意する。
 
   ```sh
   bun run kurumi image prepare
   ```
 
-  そのタグのイメージがあれば build しない。出力はタグとイメージの ID である。`--rebuild` を付けると、`docker build --pull --no-cache` で作り直す。Dockerfile を変えると、タグは自動で変わる。
+  そのタグのイメージがあれば build しない。出力はタグとイメージの ID である。`--rebuild` を付けると、`docker build --pull --no-cache` で作り直す。コンテキストのファイルを変えると、タグは自動で変わる。
 
 - CLI と Host は DB を開くとき、DB に当たったマイグレーションとコードのマイグレーションを、パッケージごとに名前と hash で照合する。合わなければ `the DB does not match this code` で止まり、未適用（`pending`）、コードが知らないもの（`unknown to this code`）、hash の違うもの（`changed since applied`）を出す。開発では、次のコマンドで当てる。
 
@@ -550,7 +550,7 @@ Host は次の順に確かめ、最初に落ちた確認の終了コードで止
 3. DB があるか（11）
 4. `host.lock`。ほかの Host が持っていれば 10。取れたら、本番は Release の commit、開発は `worktree` を書く
 5. `update.lock` を共有で取れるか。更新が排他で持っていれば 10。Host はこのロックを持ち続けない
-6. イメージ。本番は `images/<commit>` の記録が無ければ 13。開発は Dockerfile の hash のタグを使う
+6. イメージ。本番は `images/<commit>` の記録が無ければ 13。開発はコンテキストの hash のタグを使う
 7. DB。マイグレーションの照合と外部キーの検査に落ちれば 11
 8. Slack の利用者と、Channel の app を持つ Agent の設定と、Agent の設定の置き場所（11）
 9. 私設 CA（16）、DB と保管を開く（保管の問題は 14）。値は 1 つも読まない。モデルと GitHub の値は要求ごとに、Slack の値は使うたびに保管から読む

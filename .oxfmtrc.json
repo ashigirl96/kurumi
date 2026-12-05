@@ -2,6 +2,7 @@
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "ignorePatterns": [
     "**/*.md",
+    "packages/agent-runtime/container/opt/**",
     "packages/*/migrations/**",
     "apps/*/src/fixtures/*/migrations-*/**"
   ],
