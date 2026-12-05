@@ -365,26 +365,29 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     host.kill()
   })
 
-  test('the bot joining a conversation that waits for an answer, or that is allowed, posts no request', async () => {
-    await setupBase()
-    await createHome()
-    const host = serveHost()
-    await until('connected', () => h.slack.openConnections() === 1)
+  test.each(['access:user', 'access:everyone'])(
+    'the bot joining a conversation that waits for an answer, or that is allowed by %s, posts no request',
+    async (answer) => {
+      await setupBase()
+      await createHome()
+      const host = serveHost()
+      await until('connected', () => h.slack.openConnections() === 1)
 
-    h.slack.send(mention('1.1', 'U1'))
-    await until('requested', () => requestPost() !== undefined)
-    h.slack.send(botJoined('j.1', 'U1'))
-    await until('acked', () => acked('j.1'))
-    expect(query('select id from access_requests')).toHaveLength(1)
+      h.slack.send(mention('1.1', 'U1'))
+      await until('requested', () => requestPost() !== undefined)
+      h.slack.send(botJoined('j.1', 'U1'))
+      await until('acked', () => acked('j.1'))
+      expect(query('select id from access_requests')).toHaveLength(1)
 
-    pressAccess('access:user')
-    await until('replied', () => repliesInChannel().length === 1)
-    h.slack.send(botJoined('j.2', 'U1'))
-    await until('acked again', () => acked('j.2'))
-    expect(query('select id from access_requests')).toHaveLength(1)
-    expect(h.slack.posts.filter((p) => p.channel === 'D1')).toHaveLength(1)
-    host.kill()
-  })
+      pressAccess(answer)
+      await until('replied', () => repliesInChannel().length === 1)
+      h.slack.send(botJoined('j.2', 'U1'))
+      await until('acked again', () => acked('j.2'))
+      expect(query('select id from access_requests')).toHaveLength(1)
+      expect(h.slack.posts.filter((p) => p.channel === 'D1')).toHaveLength(1)
+      host.kill()
+    },
+  )
 
   test('after a refusal, adding the bot again posts a new request, and a request without an inviter shows 不明', async () => {
     await setupBase()
