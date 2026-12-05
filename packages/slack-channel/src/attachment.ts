@@ -30,12 +30,17 @@ const FileInfo = z.object({
   }),
 })
 
+export const botNotMember =
+  'その会話に、この Agent の bot が参加していません。読ませるには、bot をそのチャンネルに招いてください'
+
 const infoFailure = (code: string) =>
-  code === 'file_not_found'
-    ? 'ファイルが見つかりません（削除されたか、この Agent から見えません）'
-    : code === 'missing_scope'
-      ? 'Slack の app に files:read の権限がありません'
-      : `Slack が ${code} を返しました`
+  code === 'not_visible'
+    ? botNotMember
+    : code === 'file_not_found'
+      ? 'ファイルが見つかりません（削除されたか、この Agent から見えません）'
+      : code === 'missing_scope'
+        ? 'Slack の app に files:read の権限がありません'
+        : `Slack が ${code} を返しました`
 
 const tooLarge = (maxBytes: number) =>
   new AttachmentUnavailable({ reason: `${maxBytes / 1024 / 1024} MiB の上限を超えています` })

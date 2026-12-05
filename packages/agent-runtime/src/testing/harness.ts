@@ -103,6 +103,7 @@ export const harness = (
     deliver?: ChannelPort['deliver']
     indicator?: ChannelPort['indicator']
     fetchAttachment?: ChannelPort['fetchAttachment']
+    readMessageLink?: ChannelPort['readMessageLink']
     register?: (grant: TurnGrant) => Effect.Effect<void>
     agentName?: string
     agent?: Partial<AgentConfig>
@@ -118,6 +119,7 @@ export const harness = (
     deliver,
     indicator,
     fetchAttachment,
+    readMessageLink,
     register,
     agentName = 'test-agent',
     agent,
@@ -139,6 +141,7 @@ export const harness = (
       ),
     ...(indicator && { indicator }),
     ...(fetchAttachment && { fetchAttachment }),
+    ...(readMessageLink && { readMessageLink }),
   }
   const agentNamed = (name: string, settings: Partial<AgentConfig> = {}): AgentConfig => {
     mkdirSync(agentConfigDir(join(agentsDir, name)), { recursive: true })

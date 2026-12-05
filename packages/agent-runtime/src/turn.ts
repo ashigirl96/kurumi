@@ -12,6 +12,7 @@ import { postTarget } from './conversation-place.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
+import { readLinkedMessage } from './message-link.ts'
 import { removeStaged, stageOutbound } from './outbound-files.ts'
 import { agentConfigDir, attachmentsRoot, sessionPaths } from './paths.ts'
 import {
@@ -579,6 +580,7 @@ const executeTurn = (
       Effect.sync(() => rmSync(attachmentsDir, { recursive: true, force: true })),
     )
     const staging: AttachmentStaging = { dir: attachmentsDir, channels: deps.agent.channels }
+    let linkReads = 0
     // 答えに付ける添付。答えの行ができるまでは、このターンが持ち主で、答えが出ないまま終わるなら消す。
     const answerFiles: OutboundAttachment[] = []
     yield* Effect.addFinalizer(() =>
@@ -900,6 +902,8 @@ const executeTurn = (
                         },
                         markSkip: () =>
                           void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
+                        readMessageLink: (link) =>
+                          run(readLinkedMessage(staging, session.conversation, link, ++linkReads)),
                       }),
                     },
                 ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),

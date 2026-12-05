@@ -15,6 +15,7 @@ import {
   makeSlackDeliver,
 } from './deliver.ts'
 import { makeSlackIndicator } from './indicator.ts'
+import { makeSlackReadMessageLink } from './message-link.ts'
 import { scheduleActions } from './schedule-card.ts'
 import { makeSlackScheduleNotices, stopAction } from './schedule-notice.ts'
 import { makeSlackSchedulePress } from './schedule-press.ts'
@@ -57,6 +58,7 @@ export const makeSlackChannel = (app: SlackApp, env: SlackApiOptions): ChannelPo
     deliver: makeSlackDeliver(options),
     indicator: makeSlackIndicator(options),
     fetchAttachment: makeSlackFetchAttachment(options),
+    readMessageLink: makeSlackReadMessageLink(options),
   }
 }
 

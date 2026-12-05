@@ -1,4 +1,4 @@
-import type { FetchAttachment } from './attachments.ts'
+import type { FetchAttachment, ReadMessageLink } from './attachments.ts'
 import type { WorkingIndicator } from './indicator.ts'
 import type { Deliver } from './outbound.ts'
 
@@ -9,4 +9,6 @@ export type ChannelPort = {
   readonly indicator?: WorkingIndicator
   /** 無ければ、その Channel の添付は、取り込めない理由つきで見せる */
   readonly fetchAttachment?: FetchAttachment
+  /** 無ければ、その Channel の会話からはメッセージのリンクを読めない */
+  readonly readMessageLink?: ReadMessageLink
 }

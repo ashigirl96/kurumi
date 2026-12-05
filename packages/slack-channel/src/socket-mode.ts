@@ -55,7 +55,7 @@ const Envelope = z.object({
 })
 type Envelope = z.infer<typeof Envelope>
 
-const SlackFile = z.looseObject({
+export const SlackFile = z.looseObject({
   id: z.string(),
   name: z.string().optional(),
   title: z.string().optional(),
@@ -77,7 +77,7 @@ const unreadableReason = (file: z.infer<typeof SlackFile>) =>
         ? '削除されたファイルです'
         : undefined
 
-const toAttachments = (files: readonly z.infer<typeof SlackFile>[]) =>
+export const toAttachments = (files: readonly z.infer<typeof SlackFile>[]) =>
   files.map((file): AttachmentRef => {
     const unavailable = unreadableReason(file)
     return {
@@ -138,10 +138,10 @@ const ignore = (reason: string): Handled => ({ kind: 'ignore', reason })
 
 const sentenceSubtypes = new Set(['file_share', 'thread_broadcast'])
 
-const unescapeEntities = (text: string) =>
+export const unescapeEntities = (text: string) =>
   text.replace(/&(lt|gt|amp);/g, (_, name: string) => ({ lt: '<', gt: '>', amp: '&' })[name] ?? '')
 
-const UserInfo = z.object({
+export const UserInfo = z.object({
   user: z.object({
     name: z.string(),
     real_name: z.string().optional(),
