@@ -643,6 +643,49 @@ describe('起動時の復旧', () => {
     expect(h.sandbox.swept()).toBe(2)
   })
 
+  test('答えを書き終えて closing に進んだターンは、配達の途中で落ちても completed で閉じ、中断の知らせを出さない', async () => {
+    const h = harness(() => say('使われない'))
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const conversation = yield* ensureParent({
+            channel: 'chat',
+            agent: 'test-agent',
+            room: 'c1',
+            kind: 'dm',
+            name: '利用者',
+          })
+          yield* insertSession({ id: 's1', conversationId: conversation.id, status: 'active' })
+          const asked = yield* received('長い答えを頼む')
+          const turnId = yield* createTurn({ sessionId: 's1', inboundIds: [asked.id] })
+          yield* transitionTurn(turnId, 'queued', 'running', { promptUuid: 'p1' })
+          yield* insertOutbound({
+            sessionId: 's1',
+            turnId,
+            kind: 'final',
+            body: '配達の途中だった答え',
+            idempotencyKey: `final:${turnId}:1`,
+          })
+          yield* transitionTurn(turnId, 'running', 'closing')
+          yield* claimNextOutbound([])
+        }).pipe(Effect.provide(db))
+        yield* boot(
+          eventually(
+            'answer delivered',
+            Effect.map(allOutbound, (rows) => rows.every((r) => r.state === 'delivered')),
+          ),
+        )
+        const [turn] = yield* allTurns.pipe(Effect.provide(db))
+        expect(turn).toMatchObject({ state: 'completed', endReason: null })
+        expect((yield* allInbound.pipe(Effect.provide(db))).map((m) => m.outcome)).toEqual([
+          'answered',
+        ])
+      }),
+    )
+    expect(h.delivered.map((m) => m.body)).toEqual(['配達の途中だった答え'])
+    expect(h.sandbox.spawns).toHaveLength(0)
+  })
+
   test('ホストを止めると子プロセスが残らず、次の起動でもそのターンの知らせは 1 つだけ', async () => {
     const h = harness(() => parked())
     await onSharedDb(h, (boot, db) =>
