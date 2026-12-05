@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { MessageUnreadable } from '@kurumi/agent-runtime/message-link'
+import { MessageUnreadable, type ReadScope } from '@kurumi/agent-runtime/message-link'
 import { Effect } from 'effect'
 
 import { makeSlackFetchAttachment } from './attachment.ts'
@@ -15,18 +15,37 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
 })
 
+const request = (
+  link: string,
+  mode: 'message' | 'thread' | 'channel' = 'message',
+  extra: { limit?: number; scope?: ReadScope } = {},
+) => ({
+  link,
+  read: mode,
+  limit: extra.limit ?? 50,
+  scope: extra.scope ?? { kind: 'any' as const },
+})
+
 const setup = () => {
   const slack = fakeSlack()
   cleanups.push(() => slack.stop())
   const options = { botToken: Effect.succeed('xoxb-test'), apiBase: slack.apiBase }
   const read = makeSlackReadMessageLink(options)
-  const refusal = (link: string) =>
+  const refusal = (...args: Parameters<typeof request>) =>
     Effect.runPromise(
-      Effect.flip(read(link)).pipe(
+      Effect.flip(read(request(...args))).pipe(
         Effect.map((e) => (e instanceof MessageUnreadable ? e.reason : String(e))),
       ),
     )
-  return { slack, read: (link: string) => Effect.runPromise(read(link)), refusal, options }
+  return {
+    slack,
+    read: async (...args: Parameters<typeof request>) =>
+      await Effect.runPromise(read(request(...args))),
+    readOne: async (...args: Parameters<typeof request>) =>
+      (await Effect.runPromise(read(request(...args))))[0]!,
+    refusal,
+    options,
+  }
 }
 
 const workspace = 'https://kurumi-test.slack.com'
@@ -34,7 +53,7 @@ const photo = { id: 'F1', name: 'shot.png', mimetype: 'image/png', size: 3 }
 
 describe('Slack のメッセージのリンクを読む', () => {
   test('根の発言のリンクは、会話の発言一覧から ts の 1 件を、本文・投稿した人・時刻・添付の参照で返す', async () => {
-    const { slack, read } = setup()
+    const { slack, readOne: read } = setup()
     slack.users.set('U2', 'Alice')
     slack.history.set('C1', [
       { ts: '1700000000.000100', user: 'U2', text: '図です &lt;見て&gt;', files: [photo] },
@@ -45,13 +64,14 @@ describe('Slack のメッセージのリンクを読む', () => {
       senderName: 'Alice',
       postedAt: new Date(1700000000 * 1000),
       body: '図です <見て>',
+      link: `${workspace}/archives/C1/p1700000000000100`,
       attachments: [{ name: 'shot.png', type: 'image/png', ref: 'F1', size: 3 }],
     })
     expect(slack.lookups).toContain('conversations.history C1 1700000000.000100')
   })
 
   test('スレッドの返信のリンクは、スレッドの発言から ts が一致する 1 件を返す', async () => {
-    const { slack, read } = setup()
+    const { slack, readOne: read } = setup()
     slack.users.set('U3', 'Bob')
     slack.threads.set('C1:1700000000.000100', [
       { ts: '1700000000.000100', user: 'U2', text: '根' },
@@ -69,7 +89,6 @@ describe('Slack のメッセージのリンクを読む', () => {
     const { slack, refusal } = setup()
     for (const notLink of [
       'こんにちは',
-      `${workspace}/archives/C1`,
       `${workspace}/archives/C1/p123`,
       'https://example.com/archives/C1/p1700000000000100',
     ])
@@ -140,5 +159,85 @@ describe('Slack のメッセージのリンクを読む', () => {
       _tag: 'AttachmentUnavailable',
       reason: expect.stringContaining('bot が参加していません'),
     })
+  })
+
+  test('ほかの app の投稿を含めて、スレッド全体を古い順に、発言ごとのリンク付きで返す', async () => {
+    const { slack, read } = setup()
+    slack.users.set('U3', 'Bob')
+    slack.threads.set('C1:1700000000.000100', [
+      { ts: '1700000000.000100', user: 'U2', text: '根', files: [photo] },
+      { ts: '1700000005.000200', user: 'U3', text: '返信' },
+      { ts: '1700000009.000300', bot_id: 'B1', text: '別の app' },
+    ])
+    const messages = await read(
+      `${workspace}/archives/C1/p1700000005000200?thread_ts=1700000000.000100`,
+      'thread',
+    )
+    expect(messages.map((m) => [m.body, m.link])).toEqual([
+      ['根', `${workspace}/archives/C1/p1700000000000100`],
+      ['返信', `${workspace}/archives/C1/p1700000005000200?thread_ts=1700000000.000100`],
+      ['別の app', `${workspace}/archives/C1/p1700000009000300?thread_ts=1700000000.000100`],
+    ])
+    expect(messages[0]!.attachments).toEqual([
+      { name: 'shot.png', type: 'image/png', ref: 'F1', size: 3 },
+    ])
+    expect(messages[2]!.sender).toBe('B1')
+  })
+
+  test('チャンネルは、リンクの位置から過去へ limit 件を古い順に返し、返したリンクでさらに遡れる', async () => {
+    const { slack, read } = setup()
+    slack.history.set(
+      'C1',
+      [1, 2, 3, 4, 5].map((n) => ({ ts: `170000000${n}.000100`, user: 'U2', text: `発言${n}` })),
+    )
+    const page = await read(`${workspace}/archives/C1/p1700000004000100`, 'channel', { limit: 2 })
+    expect(page.map((m) => m.body)).toEqual(['発言3', '発言4'])
+    const older = await read(page[0]!.link, 'channel', { limit: 2 })
+    expect(older.map((m) => m.body)).toEqual(['発言2', '発言3'])
+    for (const latest of [`${workspace}/archives/C1`, '<#C1>', '<#C1|general>']) {
+      const now = await read(latest, 'channel', { limit: 3 })
+      expect(now.map((m) => m.body)).toEqual(['発言3', '発言4', '発言5'])
+    }
+  })
+
+  test('利用者のみの会話の範囲では、ほかのチャンネルも読める', async () => {
+    const { slack, read } = setup()
+    slack.history.set('C2', [{ ts: '1700000000.000100', user: 'U2', text: '別の部屋' }])
+    const messages = await read(`${workspace}/archives/C2/p1700000000000100`, 'message', {
+      scope: { kind: 'any' },
+    })
+    expect(messages.map((m) => m.body)).toEqual(['別の部屋'])
+  })
+
+  test('全員の会話の範囲では、ほかのチャンネルは Slack を呼ばずに断り、自分のチャンネルのスレッドは読める', async () => {
+    const { slack, read, refusal } = setup()
+    slack.threads.set('C2:1700000000.000100', [{ ts: '1700000000.000100', user: 'U2', text: '他' }])
+    slack.threads.set('C1:1700000000.000100', [
+      { ts: '1700000000.000100', user: 'U2', text: '自分' },
+    ])
+    const scope = { kind: 'room' as const, room: 'C1' }
+    for (const mode of ['message', 'thread', 'channel'] as const)
+      expect(
+        await refusal(`${workspace}/archives/C2/p1700000000000100`, mode, { scope }),
+      ).toContain('利用許可が「全員」')
+    expect(await refusal('<#C2>', 'channel', { scope })).toContain('利用許可が「全員」')
+    expect(slack.lookups).toEqual([])
+    const own = await read(`${workspace}/archives/C1/p1700000000000100`, 'thread', { scope })
+    expect(own.map((m) => m.body)).toEqual(['自分'])
+  })
+
+  test('DM のリンクは、利用者のみの会話の範囲でも断る', async () => {
+    const { slack, refusal } = setup()
+    slack.directs.set('D1', 'im')
+    expect(await refusal(`${workspace}/archives/D1/p1700000000000100`, 'thread')).toBe(
+      'DM のメッセージは、リンクから読めません',
+    )
+    expect(await refusal('<#D1>', 'channel')).toBe('DM のメッセージは、リンクから読めません')
+  })
+
+  test('thread と message はメッセージのリンクが要る', async () => {
+    const { slack, refusal } = setup()
+    expect(await refusal('<#C1>', 'thread')).toContain('メッセージのリンクが要ります')
+    expect(slack.lookups).toEqual([])
   })
 })

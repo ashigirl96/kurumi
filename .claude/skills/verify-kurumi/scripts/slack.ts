@@ -15,6 +15,9 @@ const usage = `usage: bun slack.ts <run-dir> <command>
                                           [--app <app id or app token>] to send to that app's Socket Mode connection
                                           (default: the last one; the default agent's app token is xapp-verify),
                                           and [--file <path>] to attach a file (file_share)
+  seed history <channel> <json>          set the messages conversations.history returns for a channel (a JSON array of {ts,user,text})
+  seed thread <channel> <root ts> <json>  set the messages conversations.replies returns for a thread (root included)
+  reads                                   conversations.* / users.info calls the host made, one per line
   uploads                                 files the host uploaded: id, name, bytes, sha256, channel, thread
   downloads                               file ids the host downloaded, and whether a bot token came with each
   posts [--since N]                       chat.postMessage bodies (with blocks when present), one JSON per line
@@ -201,6 +204,28 @@ if (command === 'serve') {
             })),
           ),
         )
+      if (url.pathname === '/seed') {
+        const body: unknown = await request.json()
+        const kind = str(field(body, 'kind'))
+        const channel = str(field(body, 'channel')) ?? ''
+        const root = str(field(body, 'root'))
+        const raw = field(body, 'messages')
+        const messages = (Array.isArray(raw) ? raw : []).map((m) => {
+          const user = str(field(m, 'user'))
+          const text = str(field(m, 'text'))
+          return {
+            ts: str(field(m, 'ts')) ?? '',
+            ...(user !== undefined && { user }),
+            ...(text !== undefined && { text }),
+          }
+        })
+        if (kind === 'history') slack.history.set(channel, messages)
+        else slack.threads.set(`${channel}:${root}`, messages)
+        record('seed', { kind, channel, root, count: messages.length })
+        return new Response(lines([{ kind, channel, root, count: messages.length }]))
+      }
+      if (url.pathname === '/reads')
+        return new Response(lines(slack.lookups.map((lookup) => ({ lookup }))))
       if (url.pathname === '/downloads')
         return new Response(
           lines(
@@ -340,7 +365,16 @@ if (command === 'serve') {
   else if (command === 'apps') process.stdout.write(await get('/apps'))
   else if (command === 'ephemerals') process.stdout.write(await get('/ephemerals'))
   else if (command === 'uploads') process.stdout.write(await get('/uploads'))
-  else if (command === 'downloads') process.stdout.write(await get('/downloads'))
+  else if (command === 'reads') process.stdout.write(await get('/reads'))
+  else if (command === 'seed') {
+    const [kind, channel, ...more] = rest
+    const messages = more.pop()
+    if ((kind !== 'history' && kind !== 'thread') || !channel || !messages) {
+      console.error(usage)
+      process.exit(2)
+    }
+    await post('/seed', { kind, channel, root: more[0], messages: JSON.parse(messages) })
+  } else if (command === 'downloads') process.stdout.write(await get('/downloads'))
   else if (command === 'statuses') process.stdout.write(await get('/statuses'))
   else if (command === 'buttons') process.stdout.write(await get(`/buttons?since=${since}`))
   else if (command === 'views') process.stdout.write(await get('/views'))

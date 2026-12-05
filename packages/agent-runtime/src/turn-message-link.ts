@@ -1,36 +1,53 @@
 import { Effect } from 'effect'
 
-import { MessageUnreadable } from './message-link.ts'
-import type { ConversationRow } from './store.ts'
+import { type MessageLinkRead, MessageUnreadable, type ReadScope } from './message-link.ts'
+import { type AgentRuntimeDb, type ConversationRow, conversationFacts } from './store.ts'
 import { type AttachmentStaging, stageAttachments } from './turn-attachments.ts'
 
 export type LinkRead = { readonly text: string } | { readonly error: string }
 
-/**
- * リンク先の 1 件を、エージェントに返す JSON にする。添付は受信の添付と同じ取り込みでターンの置き場に置く。
- * 呼んだ会話の利用許可や投稿した人では絞らず、読める範囲は Channel が決める。
- */
+const scopeOf = (conversation: ConversationRow) =>
+  conversationFacts(conversation).pipe(
+    Effect.map(({ access }): ReadScope =>
+      access === 'user' ? { kind: 'any' } : { kind: 'room', room: conversation.room },
+    ),
+  )
+
 export const readLinkedMessage = (
   staging: AttachmentStaging,
-  conversation: Pick<ConversationRow, 'channel'>,
-  link: string,
-): Effect.Effect<LinkRead> =>
+  conversation: ConversationRow,
+  request: Omit<MessageLinkRead, 'scope'>,
+): Effect.Effect<LinkRead, never, AgentRuntimeDb> =>
   Effect.gen(function* () {
     const readMessageLink = staging.channels[conversation.channel]?.readMessageLink
     if (readMessageLink === undefined)
       return { error: 'このチャットでは、メッセージのリンクを読めません' }
-    const message = yield* readMessageLink(link)
+    const messages = yield* readMessageLink({ ...request, scope: yield* scopeOf(conversation) })
+    const show = (m: (typeof messages)[number]) => ({
+      sender: { id: m.sender, name: m.senderName },
+      postedAt: m.postedAt.toISOString(),
+      text: m.body,
+    })
+    if (request.read !== 'message')
+      return {
+        text: JSON.stringify({
+          messages: messages.map((m) => ({
+            ...show(m),
+            link: m.link,
+            ...(m.attachments?.length && { attachments: m.attachments }),
+          })),
+        }),
+      }
+    const [message] = messages
     const attachments = yield* stageAttachments(
       staging,
       conversation,
       `link-${crypto.randomUUID()}`,
-      message.attachments ?? [],
+      message!.attachments ?? [],
     )
     return {
       text: JSON.stringify({
-        sender: { id: message.sender, name: message.senderName },
-        postedAt: message.postedAt.toISOString(),
-        text: message.body,
+        ...show(message!),
         ...(attachments.length > 0 && { attachments }),
       }),
     }
