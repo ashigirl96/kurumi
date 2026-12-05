@@ -1,6 +1,8 @@
 import { and, eq, isNull, lt, lte, ne, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
+import type { CheckJob, CheckVerdict } from './check-verdict.ts'
+import { logFailureOnChange } from './failure-log.ts'
 import { decide, deliverWake, noticeLate } from './occurrence-outcome.ts'
 import { next } from './schedule-rule.ts'
 import {
@@ -11,6 +13,7 @@ import {
 } from './schedule-store.ts'
 import { occurrences, scheduleNotices, schedules } from './schema.ts'
 import { AgentRuntimeDb, type Transaction } from './store.ts'
+import { finishCheck, recoverChecks, startCheck } from './wake-check.ts'
 
 type Outcome = (typeof occurrences.$inferInsert)['outcome']
 
@@ -153,4 +156,79 @@ export const sweepSchedules = (now: number) =>
       outbound ||= swept?.outbound ?? false
     }
     return { targets, noticeAgents: [...noticeAgents], checks, outbound }
+  })
+
+export type PatrolDeps = {
+  readonly now: () => number
+  /** 無いときと、Promise が落ちたときは sandbox-failed とみなす */
+  readonly runCheck: ((job: CheckJob) => Promise<CheckVerdict>) | undefined
+  readonly withCheckSlot: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  readonly kick: (target: SessionTarget) => Effect.Effect<void>
+  readonly kickUnassigned: Effect.Effect<void>
+  readonly scheduleNotice: (agent: string) => Effect.Effect<void>
+  readonly notifyOutbound: Effect.Effect<void>
+}
+
+const unrunCheck: CheckVerdict = { kind: 'failed', failure: { kind: 'sandbox-failed' } }
+
+const runOneCheck = (deps: PatrolDeps, occurrenceId: number) =>
+  Effect.gen(function* () {
+    const job = yield* startCheck(occurrenceId, deps.now())
+    if (job === 'late') yield* deps.notifyOutbound
+    if (job === 'late' || !job) return
+    const verdict = yield* Effect.tryPromise(async () => deps.runCheck?.(job) ?? unrunCheck).pipe(
+      Effect.catch((error) =>
+        Effect.logError(`wake check of occurrence ${occurrenceId} threw`, error).pipe(
+          Effect.as(unrunCheck),
+        ),
+      ),
+    )
+    const done = yield* finishCheck(occurrenceId, verdict, deps.now())
+    if (done?.target) yield* deps.kick(done.target)
+    if (done?.outbound) yield* deps.notifyOutbound
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logError(`wake check of occurrence ${occurrenceId} failed`, cause),
+    ),
+  )
+
+/** 1 回の見回り。持ち主のいない checking の回を片付けてから、期限の来た予定を記録し、確認を積む */
+export const makeSchedulePatrol = (deps: PatrolDeps) =>
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope
+    // Host は Kurumi Home ごとに 1 つなので、ここに無い checking の回は、前の Host の残りか書き終えずに落ちた回
+    const ownedChecks = new Set<number>()
+    // 確認は外への要求を待つので、見回りを止めないよう別の fiber で流す
+    const queueChecks = (occurrenceIds: readonly number[]) =>
+      Effect.forEach(
+        occurrenceIds,
+        (id) =>
+          Effect.sync(() => void ownedChecks.add(id)).pipe(
+            Effect.andThen(
+              deps
+                .withCheckSlot(runOneCheck(deps, id))
+                .pipe(
+                  Effect.ensuring(Effect.sync(() => void ownedChecks.delete(id))),
+                  Effect.forkIn(scope),
+                ),
+            ),
+          ),
+        { discard: true },
+      )
+    // 残った checking の回は前の回が動いていると数えられて次の回を overlap にするので、見回りのたびにその前に片付ける
+    const recoverWakeChecks = Effect.gen(function* () {
+      const recovered = yield* recoverChecks(deps.now(), ownedChecks)
+      if (recovered.outbound) yield* deps.notifyOutbound
+      yield* queueChecks(recovered.queued)
+    }).pipe(logFailureOnChange('wake check recovery failed'))
+    const checkSchedules = Effect.gen(function* () {
+      const swept = yield* sweepSchedules(deps.now())
+      for (const target of swept.targets) yield* deps.kick(target)
+      for (const agent of swept.noticeAgents) yield* deps.scheduleNotice(agent)
+      if (swept.outbound) yield* deps.notifyOutbound
+      yield* queueChecks(swept.checks)
+      // 見回りの commit の後で落ちた分と、予定の回の枠を待っていた分を拾う。
+      yield* deps.kickUnassigned
+    }).pipe(logFailureOnChange('schedule sweep failed'))
+    return { patrol: recoverWakeChecks.pipe(Effect.andThen(checkSchedules)) }
   })

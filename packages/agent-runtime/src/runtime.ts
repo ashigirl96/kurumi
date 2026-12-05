@@ -56,7 +56,7 @@ import {
   stopFromNotice,
   userActor,
 } from './schedule-store.ts'
-import { sweepSchedules } from './schedule-sweep.ts'
+import { makeSchedulePatrol } from './schedule-sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
 import {
@@ -98,7 +98,6 @@ import {
   type TurnGrant,
   runTurn,
 } from './turn.ts'
-import { finishCheck, recoverChecks, startCheck } from './wake-check.ts'
 
 export { Undeliverable, footnoteSeparator }
 
@@ -215,7 +214,6 @@ const defaultIndicatorRefreshInterval: Duration.Input = '30 minutes'
 const maintenanceSlotPoll = '50 millis'
 const removedAgentWait: Duration.Input = '10 seconds'
 const defaultOccurrenceSlots = 2
-const unrunCheck: CheckVerdict = { kind: 'failed', failure: { kind: 'sandbox-failed' } }
 
 export const defaultTurnSlots = 3
 
@@ -703,62 +701,16 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.provideService(AgentRuntimeDb, db),
     )
     const scheduleNow = turnDeps.scheduleNow
-    const runOneCheck = (occurrenceId: number) =>
-      Effect.gen(function* () {
-        const job = yield* startCheck(occurrenceId, scheduleNow())
-        if (job === 'late') yield* outbox.notify
-        if (job === 'late' || !job) return
-        const verdict = yield* Effect.tryPromise(async () => runCheck?.(job) ?? unrunCheck).pipe(
-          Effect.catch((error) =>
-            Effect.logError(`wake check of occurrence ${occurrenceId} threw`, error).pipe(
-              Effect.as(unrunCheck),
-            ),
-          ),
-        )
-        const done = yield* finishCheck(occurrenceId, verdict, scheduleNow())
-        if (done?.target) yield* kick(done.target)
-        if (done?.outbound) yield* outbox.notify
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logError(`wake check of occurrence ${occurrenceId} failed`, cause),
-        ),
-        Effect.provideService(AgentRuntimeDb, db),
-      )
-    // Host は Kurumi Home ごとに 1 つなので、ここに無い checking の回は、前の Host の残りか書き終えずに落ちた回
-    const ownedChecks = new Set<number>()
-    // 確認は外への要求を待つので、見回りを止めないよう別の fiber で流す
-    const queueChecks = (occurrenceIds: readonly number[]) =>
-      Effect.forEach(
-        occurrenceIds,
-        (id) =>
-          Effect.sync(() => void ownedChecks.add(id)).pipe(
-            Effect.andThen(
-              withCheckSlot(runOneCheck(id)).pipe(
-                Effect.ensuring(Effect.sync(() => void ownedChecks.delete(id))),
-                Effect.forkIn(scope),
-              ),
-            ),
-          ),
-        { discard: true },
-      )
-    // 残った checking の回は前の回が動いていると数えられて次の回を overlap にするので、見回りのたびにその前に片付ける
-    const recoverWakeChecks = Effect.gen(function* () {
-      const recovered = yield* recoverChecks(scheduleNow(), ownedChecks)
-      if (recovered.outbound) yield* outbox.notify
-      yield* queueChecks(recovered.queued)
-    }).pipe(
-      logFailureOnChange('wake check recovery failed'),
-      Effect.provideService(AgentRuntimeDb, db),
-    )
-    const checkSchedules = Effect.gen(function* () {
-      const swept = yield* sweepSchedules(scheduleNow())
-      for (const target of swept.targets) yield* kick(target)
-      for (const agent of swept.noticeAgents) yield* turnDeps.scheduleNotice(agent)
-      if (swept.outbound) yield* outbox.notify
-      yield* queueChecks(swept.checks)
-      // 見回りの commit の後で落ちた分と、予定の回の枠を待っていた分を拾う。
-      yield* kickUnassigned
-    }).pipe(logFailureOnChange('schedule sweep failed'), Effect.provideService(AgentRuntimeDb, db))
+    const schedulePatrol = yield* makeSchedulePatrol({
+      now: scheduleNow,
+      runCheck,
+      withCheckSlot,
+      kick,
+      kickUnassigned,
+      scheduleNotice: turnDeps.scheduleNotice,
+      notifyOutbound: outbox.notify,
+    })
+    const patrol = schedulePatrol.patrol.pipe(Effect.provideService(AgentRuntimeDb, db))
     const checkAccess = enforceAccess.pipe(
       logFailureOnChange('access check failed'),
       Effect.provideService(AgentRuntimeDb, db),
@@ -800,7 +752,6 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.forever,
       Effect.forkIn(scope),
     )
-    const patrol = recoverWakeChecks.pipe(Effect.andThen(checkSchedules))
     yield* patrol
     yield* Effect.suspend(() =>
       Effect.sleep(config.schedule?.interval ?? 60_000 - (scheduleNow() % 60_000)),
