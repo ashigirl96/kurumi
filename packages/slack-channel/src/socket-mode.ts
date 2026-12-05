@@ -1,3 +1,4 @@
+import type { JoinInput } from '@kurumi/agent-runtime/access-requests'
 import type { AttachmentRef } from '@kurumi/agent-runtime/attachments'
 import {
   type EarlierMessage,
@@ -36,6 +37,8 @@ export type SocketModeOptions = {
   readonly agent: string
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
+  /** 自分の bot がチャンネルに加わったとき */
+  readonly joined: (join: JoinInput) => Effect.Effect<unknown, unknown>
   readonly stop: (request: IndicatorStop) => Effect.Effect<StopOutcome, unknown>
   /** ボタンの押下と、Agent を作るショートカットの操作。無ければ、操作を受け取っても何もしない。`redeliver` は、残していた受信を、`receive` と同じ道（加わる前の発言の読み込みを含む）にもう一度流す */
   readonly interact?: (
@@ -112,6 +115,26 @@ const StopPayload = z.object({
     thread_ts: z.string(),
   }),
 })
+
+const JoinPayload = z.object({
+  event: z.object({
+    type: z.literal('member_joined_channel'),
+    user: z.string(),
+    channel: z.string(),
+    inviter: z.string().optional(),
+  }),
+})
+
+/** ほかの人の参加は依頼にしないので、加わったのが自分の bot のときだけ返す */
+const toJoin = (
+  envelope: Envelope,
+  { agent, botUserId }: { readonly agent: string; readonly botUserId: string },
+): JoinInput | undefined => {
+  const parsed = JoinPayload.safeParse(envelope.payload)
+  if (!parsed.success || parsed.data.event.user !== botUserId) return undefined
+  const { channel, inviter } = parsed.data.event
+  return { channel: slackChannelName, agent, room: channel, ...(inviter && { inviter }) }
+}
 
 /** 表示を付けた発言の ts は、イベントの `thread_ts` に戻る */
 const toStop = (
@@ -351,6 +374,16 @@ export const connectSocketMode = (
       const stop = toStop(envelope, known)
       if (stop) {
         yield* handleStop(stop)
+        ack()
+        return
+      }
+      const join = toJoin(envelope, known)
+      if (join) {
+        const outcome = yield* options.joined(join).pipe(Effect.exit)
+        if (outcome._tag === 'Failure') {
+          options.log({ event: 'receive-failed', detail: String(outcome.cause) })
+          return
+        }
         ack()
         return
       }

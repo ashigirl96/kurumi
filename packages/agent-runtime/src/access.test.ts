@@ -668,7 +668,7 @@ describe('利用許可の依頼', () => {
         yield* runtime.receive(ask('二つ目', 'C1', { platformMessageId: '2.1', ...other }))
         yield* runtime.receive(ask('別の部屋', 'C2', { platformMessageId: '3.1' }))
         const rows = yield* allRequests
-        expect(rows.map((r) => [r.room, r.mention.body, r.answer])).toEqual([
+        expect(rows.map((r) => [r.room, r.mention?.body, r.answer])).toEqual([
           ['C1', '<@UBOT> 一つ目', null],
           ['C2', '<@UBOT> 別の部屋', null],
         ])
@@ -735,7 +735,7 @@ describe('利用許可の依頼', () => {
         expect(yield* runtime.receive(ask('もう一度', 'C1', { platformMessageId: '2.1' }))).toBe(
           'access-requested',
         )
-        expect((yield* allRequests).map((r) => [r.answer, r.mention.body])).toEqual([
+        expect((yield* allRequests).map((r) => [r.answer, r.mention?.body])).toEqual([
           ['denied', '<@UBOT> 頼む'],
           [null, '<@UBOT> もう一度'],
         ])
@@ -752,7 +752,7 @@ describe('利用許可の依頼', () => {
         const runtime = yield* Runtime
         yield* runtime.receive(ask('読んで', 'C1', { attachments }))
         const [request] = yield* allRequests
-        expect(heldInput(request!).attachments).toEqual(attachments)
+        expect(heldInput(request!, request!.mention!).attachments).toEqual(attachments)
       }),
     )
   })

@@ -16,9 +16,11 @@ import {
   type AccessAnswer,
   type AccessRequestRow,
   answerAccessRequestOnce,
+  type JoinInput,
   holdFirstMention,
   listUnannounced,
   markAnnounced,
+  requestOnJoin,
 } from './access-requests.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { ChannelPort } from './channel.ts'
@@ -194,6 +196,8 @@ export type RuntimeConfig = {
 
 export type RuntimeApi = {
   readonly receive: (message: InboundInput) => Effect.Effect<ReceiveOutcome, DbError>
+  /** Agent の bot がチャンネルに加わった。親の会話が未許可で、答えを待つ依頼が無いときだけ依頼を作る */
+  readonly joined: (join: JoinInput) => Effect.Effect<'access-requested' | 'ignored', DbError>
   readonly stopFromIndicator: (request: IndicatorStop) => Effect.Effect<StopOutcome, DbError>
   /** Channel が自分の Agent の名前で呼ぶ口。Host は保存の関数を包まず、これを Channel に渡す */
   readonly inbox: ChannelInbox
@@ -669,6 +673,12 @@ const makeRuntime = (config: RuntimeConfig) =>
           )
     }
 
+    const joined = (join: JoinInput) =>
+      Effect.gen(function* () {
+        if ((yield* findParent(join))?.access) return 'ignored' as const
+        return (yield* requestOnJoin(join)) ? ('access-requested' as const) : ('ignored' as const)
+      }).pipe(Effect.provideService(AgentRuntimeDb, db))
+
     const stopFromIndicator = (request: IndicatorStop) =>
       Effect.gen(function* () {
         const turn = yield* findIndicatedTurn(request)
@@ -796,6 +806,7 @@ const makeRuntime = (config: RuntimeConfig) =>
 
     const inbox: ChannelInbox = {
       receive,
+      joined,
       stopFromIndicator,
       accessRequests: {
         unannounced: (agent) => inDb(listUnannounced(agent)),
@@ -819,12 +830,13 @@ const makeRuntime = (config: RuntimeConfig) =>
       },
     }
 
-    return { receive, stopFromIndicator, inbox, setAgent, removeAgent } satisfies RuntimeApi
+    return { receive, joined, stopFromIndicator, inbox, setAgent, removeAgent } satisfies RuntimeApi
   })
 
 /** Channel から Runtime への口。保存の関数は Agent を引数に取り、Channel は自分の Agent の名前で呼ぶ */
 export type ChannelInbox = {
   readonly receive: RuntimeApi['receive']
+  readonly joined: RuntimeApi['joined']
   readonly stopFromIndicator: RuntimeApi['stopFromIndicator']
   readonly accessRequests: {
     readonly unannounced: (agent: string) => Effect.Effect<readonly AccessRequestRow[], unknown>

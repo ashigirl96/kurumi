@@ -317,7 +317,16 @@ describe('slack create-app', () => {
 })
 
 /** ショートカットと `commands` の scope が入る前の版の app に戻す */
+const botEventsOf = (app: { manifest: Record<string, unknown> }): string[] =>
+  Object(Object(app.manifest.settings).event_subscriptions).bot_events
+
+const withoutJoinEvent = (app: { manifest: Record<string, unknown> }) => {
+  const subscriptions: { bot_events: string[] } = Object(app.manifest.settings).event_subscriptions
+  subscriptions.bot_events = subscriptions.bot_events.filter((e) => e !== 'member_joined_channel')
+}
+
 const asOldApp = (app: { manifest: Record<string, unknown>; botScopes: string[] }) => {
+  withoutJoinEvent(app)
   Reflect.deleteProperty(Object(app.manifest.features), 'shortcuts')
   const scopes: { bot: string[] } = Object(Object(app.manifest.oauth_config).scopes)
   scopes.bot = scopes.bot.filter((scope) => scope !== 'commands')
@@ -351,12 +360,19 @@ describe('slack update-app', () => {
       h.slack.provisioned.filter((p) => p === 'apps.developerInstall A1').length
     expect(installs()).toBe(1)
     const rest = () =>
-      JSON.stringify({ ...app.manifest, features: undefined, oauth_config: undefined })
+      JSON.stringify({
+        ...app.manifest,
+        features: undefined,
+        oauth_config: undefined,
+        settings: { ...Object(app.manifest.settings), event_subscriptions: undefined },
+      })
     const before = rest()
+    const eventsBefore = botEventsOf(app)
 
     const updated = await h.run(['slack', 'update-app'])
-    expect(updated.out).toBe('added the shortcut to the Slack app A1 of agent kurumi')
+    expect(updated.out).toBe('updated the Slack app A1 of agent kurumi')
     expect(shortcutsOf(app)).toEqual([expect.objectContaining({ callback_id: 'create_agent' })])
+    expect(botEventsOf(app)).toEqual([...eventsBefore, 'member_joined_channel'])
     // scope が増えたので入れ直す（bot のトークンは変わらない）。
     expect(botScopesOf(app)).toContain('commands')
     expect(installs()).toBe(2)
@@ -364,9 +380,25 @@ describe('slack update-app', () => {
     expect(app.name).toBe('Kurumi Work')
 
     const again = await h.run(['slack', 'update-app', '--agent', 'kurumi'])
-    expect(again.out).toBe('the Slack app A1 of agent kurumi already has the shortcut')
+    expect(again.out).toBe('the Slack app A1 of agent kurumi is up to date')
     expect(shortcutsOf(app)).toHaveLength(1)
+    expect(botEventsOf(app).filter((e) => e === 'member_joined_channel')).toHaveLength(1)
     expect(installs()).toBe(2)
+  })
+
+  test('adds the member_joined_channel event to an app that already has the shortcut, without installing it again', async () => {
+    await setup()
+    expect((await h.run(['agent', 'create', 'kurumi'])).code).toBe(0)
+    const app = apps()[0]!
+    withoutJoinEvent(app)
+    const installs = () =>
+      h.slack.provisioned.filter((p) => p === 'apps.developerInstall A1').length
+    expect(installs()).toBe(1)
+
+    const updated = await h.run(['slack', 'update-app'])
+    expect(updated.out).toBe('updated the Slack app A1 of agent kurumi')
+    expect(botEventsOf(app)).toContain('member_joined_channel')
+    expect(installs()).toBe(1)
   })
 
   test('a second run installs an app whose first install failed after its manifest was updated', async () => {
@@ -382,10 +414,10 @@ describe('slack update-app', () => {
 
     const retried = await h.run(['slack', 'update-app'])
     expect(retried.code).toBe(0)
-    expect(retried.out).toBe('added the shortcut to the Slack app A1 of agent kurumi')
+    expect(retried.out).toBe('updated the Slack app A1 of agent kurumi')
     expect(app.botScopes).toContain('commands')
     expect((await h.run(['slack', 'update-app'])).out).toBe(
-      'the Slack app A1 of agent kurumi already has the shortcut',
+      'the Slack app A1 of agent kurumi is up to date',
     )
   })
 
@@ -433,7 +465,7 @@ describe('slack update-app', () => {
     const partial = await h.run(['slack', 'update-app'])
     expect(partial.code).toBe(1)
     expect(partial.out).toContain('agent one: ')
-    expect(partial.out).toContain('added the shortcut to the Slack app A2 of agent two')
+    expect(partial.out).toContain('updated the Slack app A2 of agent two')
     expect(partial.err).toContain('1 of 2 Slack apps were not updated')
     expect(shortcutsOf(apps()[1]!)).toHaveLength(1)
   })
@@ -447,7 +479,7 @@ describe('slack update-app', () => {
     const partial = await h.run(['slack', 'update-app'])
     expect(partial.code).toBe(1)
     expect(partial.out).toContain('agent one: slack apps.manifest.export: 503')
-    expect(partial.out).toContain('added the shortcut to the Slack app A2 of agent two')
+    expect(partial.out).toContain('updated the Slack app A2 of agent two')
     expect(partial.err).toContain('1 of 2 Slack apps were not updated')
   })
 })

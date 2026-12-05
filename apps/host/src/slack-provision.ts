@@ -19,7 +19,7 @@ import {
   removeConnectionById,
 } from '@kurumi/connections/store'
 import { removeAgent, setChannel } from '@kurumi/settings/store'
-import { slackManifest, withCreateAgentShortcut } from '@kurumi/slack-channel/channel'
+import { slackManifest, withAppUpdates } from '@kurumi/slack-channel/channel'
 import { Effect } from 'effect'
 
 import { credentialOf, verifiedAccount } from './candidate-input.ts'
@@ -329,7 +329,7 @@ export const removeSlackAgent = async (c: Provision, out: (line: string) => void
 }
 
 /**
- * Kurumi が作った app（`slack_apps` に記録のある app）の manifest に、Agent を作るショートカットと `commands` の scope を足し、bot のトークンに `commands` が無い app は入れ直す。bot のトークンは変わらない。
+ * Kurumi が作った app（`slack_apps` に記録のある app）の manifest に、Agent を作るショートカットと `commands` の scope と、bot が加わった出来事の購読を足し、bot のトークンに `commands` が無い app は入れ直す。bot のトークンは変わらない。
  * 入れ直すかを manifest でなくトークンで決めるのは、当て直しの後に入れ直しだけが失敗しても、流し直しで入れ直すため
  */
 export const updateSlackApps = async (
@@ -348,7 +348,7 @@ export const updateSlackApps = async (
   for (const app of apps)
     try {
       const done = await withAppToken(c, app, async (token) => {
-        const manifest = withCreateAgentShortcut(await exportManifest(deps.fetch, token, app.appId))
+        const manifest = withAppUpdates(await exportManifest(deps.fetch, token, app.appId))
         if (manifest !== undefined) await updateManifest(deps.fetch, token, app.appId, manifest)
         const botToken = await botTokenOf(run, app)
         // Connection の無い作りかけの app は、create-app の流し直しが全部の scope で入れる。
@@ -369,8 +369,8 @@ export const updateSlackApps = async (
       })
       out(
         done
-          ? `added the shortcut to the Slack app ${app.appId} of agent ${app.agent}`
-          : `the Slack app ${app.appId} of agent ${app.agent} already has the shortcut`,
+          ? `updated the Slack app ${app.appId} of agent ${app.agent}`
+          : `the Slack app ${app.appId} of agent ${app.agent} is up to date`,
       )
     } catch (e) {
       if (!(e instanceof SlackApiError || e instanceof UserError)) throw e

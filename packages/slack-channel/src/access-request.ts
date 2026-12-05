@@ -1,6 +1,7 @@
 import type { AccessAnswer, AccessRequestRow } from '@kurumi/agent-runtime/access-requests'
 import { heldInput } from '@kurumi/agent-runtime/access-requests'
 import type { ChannelInbox, InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
+import type { HeldMention } from '@kurumi/agent-runtime/schema'
 import { Effect, Semaphore } from 'effect'
 
 import { type Interaction, inline } from './approval.ts'
@@ -40,9 +41,26 @@ const bodyBlock = (body: string) => {
 }
 
 const whereOf = (row: AccessRequestRow) =>
-  `<#${row.room}>${row.mention.threadRoot ? ' のスレッド' : ''}`
+  `<#${row.room}>${row.mention?.threadRoot ? ' のスレッド' : ''}`
 
-const summaryBlocks = (row: AccessRequestRow) => [
+const mrkdwnSection = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', text } })
+
+// 加わったときの依頼は、待つ間にメンションを残しても、出どころの加わったことを見せる
+const summaryBlocks = (row: AccessRequestRow) =>
+  row.joined
+    ? [
+        mrkdwnSection(
+          `:key: *利用許可の依頼*\nAgent \`${inline(row.agent)}\` が、まだ利用許可の無い会話に加わりました。`,
+        ),
+        mrkdwnSection(
+          `*会話* ${whereOf(row)}　*加えた人* ${row.joined.inviter ? `<@${row.joined.inviter}>` : '不明'}`,
+        ),
+      ]
+    : row.mention
+      ? mentionBlocks(row, row.mention)
+      : []
+
+const mentionBlocks = (row: AccessRequestRow, mention: HeldMention) => [
   {
     type: 'section',
     text: {
@@ -54,10 +72,10 @@ const summaryBlocks = (row: AccessRequestRow) => [
     type: 'section',
     text: {
       type: 'mrkdwn',
-      text: `*会話* ${whereOf(row)}　*投稿した人* <@${row.mention.sender}>${row.mention.fromUser ? '（あなた）' : ''}`,
+      text: `*会話* ${whereOf(row)}　*投稿した人* <@${mention.sender}>${mention.fromUser ? '（あなた）' : ''}`,
     },
   },
-  bodyBlock(row.mention.body),
+  bodyBlock(mention.body),
 ]
 
 const requestBlocks = (row: AccessRequestRow) => [
@@ -108,7 +126,7 @@ const resultText = (row: AccessRequestRow) => {
   const where = whereOf(row)
   if (row.answer === 'denied')
     return `:no_entry: ${decidedText(row)}。${where} では Agent \`${inline(row.agent)}\` を使えません。`
-  return row.answer === 'user' && !row.mention.fromUser
+  return row.answer === 'user' && row.mention && !row.mention.fromUser
     ? `:white_check_mark: ${decidedText(row)}。投稿した人 <@${row.mention.sender}> は利用許可の外なので、${where} では返事をしません。`
     : `:white_check_mark: ${decidedText(row)}。${where} のメッセージに返事します。`
 }
@@ -181,7 +199,7 @@ export const makeSlackAccessRequests = (options: SlackAccessRequestOptions) => {
 
   const settle = (i: Interaction, row: Answered, redeliver: Redeliver): Effect.Effect<void> =>
     Effect.gen(function* () {
-      if (row.answer !== 'denied') yield* redeliver(heldInput(row))
+      if (row.answer !== 'denied' && row.mention) yield* redeliver(heldInput(row, row.mention))
       const text = resultText(row)
       yield* call('chat.update', {
         channel: i.channel,

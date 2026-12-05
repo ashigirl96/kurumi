@@ -94,6 +94,7 @@ const start = async (
           received.push(input)
           return Effect.succeed(outcome)
         }),
+      joined: () => Effect.void,
     }).pipe(Scope.provide(scope)),
   )
   const rig: Rig = {

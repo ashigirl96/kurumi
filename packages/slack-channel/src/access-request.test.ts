@@ -24,6 +24,7 @@ const waiting = (body: string): AccessRequestRow => ({
     body,
     receivedAtMs: 1_800_000_000_000,
   },
+  joined: null,
   answer: null,
   answeredBy: null,
   answeredAt: null,
