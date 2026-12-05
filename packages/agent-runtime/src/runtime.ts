@@ -23,7 +23,7 @@ import {
 import type { AttachmentRef } from './attachments.ts'
 import type { ChannelPort } from './channel.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
-import { addControlRequest, interruptUnassignedInbound } from './control-store.ts'
+import { addControlRequest } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
 import { logFailureOnChange } from './failure-log.ts'
 import { type Policy } from './gate.ts'
@@ -81,6 +81,7 @@ import {
   hasUnsentOutbound,
   insertSession,
   interruptDisallowedInbound,
+  interruptInbound,
   isAllowed,
   listAccess,
   listLiveStagedFolders,
@@ -314,6 +315,9 @@ const makeRuntime = (config: RuntimeConfig) =>
     const agents = new Map(Object.entries(config.agents))
     // 外す Agent の止めたターンが、外し終わるまで配達と表示を使えるよう、外している間も残す。
     const leaving = new Map<string, AgentConfig>()
+    // 外した回数を受信の入口で覚え、書いた後に比べる。外して同じ名前で足し直した後も、外す前の受信を見分けられる。
+    const removals = new Map<string, number>()
+    const removalsOf = (agent: string) => removals.get(agent) ?? 0
     const portOf = (agent: string, channel: string): ChannelPort | undefined =>
       (agents.get(agent) ?? leaving.get(agent))?.channels[channel]
     const outbox = yield* makeOutbox(
@@ -567,7 +571,10 @@ const makeRuntime = (config: RuntimeConfig) =>
           yield* Deferred.succeed(turn.stop, 'stopped')
     })
 
-    const receiveOnce = (message: InboundInput): Effect.Effect<ReceiveOutcome, DbError> =>
+    const receiveOnce = (
+      message: InboundInput,
+      removalsSeen: number,
+    ): Effect.Effect<ReceiveOutcome, DbError> =>
       Effect.gen(function* () {
         // 利用許可と型は受信のたびに DB から読むので、CLI での変更が再起動なしで次の受信から効く。
         const known = yield* findParent(message)
@@ -613,7 +620,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         const earlier = readsEarlier ? yield* message.earlierInThread ?? Effect.succeed([]) : []
         // Slack から読む間に利用許可が変わったら、スレッドを作る前に判定し直す。
         if (readsEarlier && (yield* findParent(message))?.access !== known?.access)
-          return yield* receiveOnce(message)
+          return yield* receiveOnce(message, removalsSeen)
         const conversation =
           root === undefined
             ? parent
@@ -633,9 +640,8 @@ const makeRuntime = (config: RuntimeConfig) =>
         const received = toNewInbound(message, conversation.id)
         const session = yield* ensureSession(conversation, received)
         const stored = yield* storeInbound(received)
-        const agentRemovedWhileStoring = stored !== undefined && !agents.has(message.agent)
-        if (agentRemovedWhileStoring) {
-          yield* interruptUnassignedInbound({ agent: message.agent })
+        if (stored && removalsOf(message.agent) !== removalsSeen) {
+          yield* interruptInbound(stored.id)
           return 'stored' as const
         }
         const running = activeTurns.get(session.conversationId)
@@ -655,13 +661,15 @@ const makeRuntime = (config: RuntimeConfig) =>
       }).pipe(Effect.provideService(AgentRuntimeDb, db))
 
     // 加わっていないスレッドで、行を書く前に着いたメンションの無い発言は捨てられるので、同じスレッドの受信は 1 本ずつ流す。
-    const receive = (message: InboundInput) =>
-      message.threadRoot === undefined
-        ? receiveOnce(message)
+    const receive = (message: InboundInput) => {
+      const removalsSeen = removalsOf(message.agent)
+      return message.threadRoot === undefined
+        ? receiveOnce(message, removalsSeen)
         : threadLock.withLock(
             JSON.stringify([message.channel, message.agent, message.room, message.threadRoot]),
-            receiveOnce(message),
+            receiveOnce(message, removalsSeen),
           )
+    }
 
     const stopFromIndicator = (request: IndicatorStop) =>
       Effect.gen(function* () {
@@ -813,6 +821,7 @@ const makeRuntime = (config: RuntimeConfig) =>
         const current = agents.get(name)
         if (current) leaving.set(name, current)
         agents.delete(name)
+        removals.set(name, removalsOf(name) + 1)
       }).pipe(
         Effect.andThen(control.stopAgent(name)),
         Effect.andThen(

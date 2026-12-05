@@ -368,6 +368,21 @@ export const storeInbound = (
 export const saveInbound = (message: NewInboundMessage) =>
   Effect.map(storeInbound(message), (row) => row !== undefined)
 
+export const interruptInbound = (id: InboundMessageId) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db
+      .update(inboundMessages)
+      .set({ outcome: 'interrupted' })
+      .where(
+        and(
+          eq(inboundMessages.id, id),
+          isNull(inboundMessages.turnId),
+          isNull(inboundMessages.outcome),
+        ),
+      )
+  })
+
 /**
  * 走っているターンに割り当てられた受信の id を返す。ターンが走っていなければ、何も割り当てない。
  * 押し込む受信が割り当てられなければ、一緒に渡す残しただけの発言も割り当てない。
