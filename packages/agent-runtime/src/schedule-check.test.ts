@@ -13,6 +13,7 @@ import {
   type WakeCheck,
   gatewayRequests,
   occurrences,
+  scheduleNotices,
   schedules,
   turns,
 } from './schema.ts'
@@ -584,7 +585,7 @@ describe('再起動', () => {
     expect(checks.jobs).toHaveLength(1)
   })
 
-  test('始めていない確認が、再起動の間に遅れの上限を過ぎていたら、流さずに late にする', async () => {
+  test('始めていない確認が、再起動の間に遅れの上限を過ぎていたら、流さずに late にし、上限内の最新の回の確認を流す', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const checks = verdicts(quiet)
     const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck })
@@ -600,13 +601,39 @@ describe('再起動', () => {
         clock.ms = at('00:05:00')
         yield* boot(
           Effect.gen(function* () {
-            yield* eventually(
-              'settled',
-              Effect.map(outcomes, (o) => o[0] === 'late'),
-            )
+            yield* eventually('settled', occurrencesAre(['late', 'late', 'late', 'late', 'quiet']))
           }),
         )
         expect(created.id).toBe(1)
+      }),
+    )
+    expect(checks.jobs.map((j) => j.input.now)).toEqual([new Date(at('00:05:00')).toISOString()])
+  })
+
+  test('始めていない確認の予定が、再起動の間に期限を過ぎていたら、late にせず expired で終えて知らせる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const once = ruleOf({ kind: 'once', at: '2026-12-04T09:01:00+09:00' }, clock.ms)
+          yield* register(once, clock.ms, { lateLimitMs: 90_000 })
+          yield* sweepSchedules(at('00:01:00'))
+          const store = yield* AgentRuntimeDb
+          yield* store.update(schedules).set({ expiresAt: new Date(at('00:03:00')) })
+        }).pipe(Effect.provide(db))
+        clock.ms = at('00:05:00')
+        yield* boot(
+          Effect.gen(function* () {
+            yield* eventually('stopped', occurrencesAre(['stopped']))
+            const store = yield* AgentRuntimeDb
+            const [ended] = yield* store.select().from(schedules)
+            expect(ended).toMatchObject({ state: 'ended', endReason: 'expired' })
+            const notices = yield* store.select().from(scheduleNotices)
+            expect(notices.map((n) => n.kind)).toContain('expired')
+          }),
+        )
       }),
     )
     expect(checks.jobs).toEqual([])
