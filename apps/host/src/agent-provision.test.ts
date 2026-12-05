@@ -704,4 +704,21 @@ describe('the configuration token rotation', () => {
     expect(failed.err).toContain('kurumi slack config set')
     expect((await h.run(['slack', 'config', 'show'])).out).toContain('refresh token: yes')
   })
+
+  test('a rotation that fails for another reason says to run the command again, and the next run rotates', async () => {
+    await h.run(['migrate'])
+    await h.run(
+      ['slack', 'config', 'set'],
+      [h.slack.configToken.access, h.slack.configToken.refresh],
+    )
+    h.slack.configToken.expired = true
+    await h.run(['agent', 'create', 'work', '--no-slack-app'])
+    h.slack.failNext.set('tooling.tokens.rotate', [503])
+    const failed = await h.run(['slack', 'create-app', '--agent', 'work'])
+    expect(failed.code).toBe(1)
+    expect(failed.err).toContain('(503); run the same command again')
+    expect(failed.err).not.toContain('run: kurumi slack config set')
+    expect((await h.run(['slack', 'create-app', '--agent', 'work'])).code).toBe(0)
+    expect(h.slack.configToken.rotations).toBe(1)
+  })
 })

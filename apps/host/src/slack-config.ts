@@ -77,7 +77,9 @@ const rotate = async (
     await run(releaseConfigLease(lease))
     if (e instanceof SlackApiError)
       throw new UserError(
-        `Slack refused to rotate the Slack App Configuration Token (${e.code}); run: kurumi slack config set`,
+        e.code === 'invalid_refresh_token'
+          ? `Slack refused to rotate the Slack App Configuration Token (${e.code}); run: kurumi slack config set`
+          : `Slack did not rotate the Slack App Configuration Token (${e.code}); run the same command again`,
       )
     throw e
   }
