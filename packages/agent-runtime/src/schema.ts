@@ -102,7 +102,6 @@ export type BranchSpec = BranchPoint & {
   readonly handoff?: string
 }
 
-/** ターンを閉じる書き込みで、受信の印と分岐について、ターンの中で決めたこと */
 export type ClosingDecision = {
   /** CLI が取り消した押し込みの受信。ターンの終わり方によらず interrupted にする */
   readonly cancelledInbound?: readonly InboundMessageId[]
@@ -134,7 +133,6 @@ export const turns = sqliteTable(
     // 整理のターンは受信を持たず、チャットに何も出さない。CHECK を足すと表の作り直しになるので、値の集合は型でだけ縛る。
     maintenance: text({ enum: maintenanceReasons }),
     indicatorAnchor: text('indicator_anchor'),
-    // closing に進んだ時点で閉じ方は決まるので、Host が落ちても起こし直しで同じように閉じられるよう行に置く。
     closingDecision: text('closing_decision', { mode: 'json' }).$type<ClosingDecision>(),
   },
   (t) => [oneOf('turns_state_check', t.state, turnStates)],

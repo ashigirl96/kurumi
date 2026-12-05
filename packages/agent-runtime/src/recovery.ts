@@ -8,7 +8,7 @@ import {
   listUnfinishedTurns,
   releaseAllSendingOutbound,
 } from './store.ts'
-import { closeTurnAs } from './turn.ts'
+import { closeStoppedTurn } from './turn.ts'
 
 export const recover = <E, R>(
   sandbox: Sandbox,
@@ -22,18 +22,11 @@ export const recover = <E, R>(
     )
     for (const turn of yield* listUnfinishedTurns) {
       if (turn.indicator) yield* clearIndicator(indicatorOf(turn.indicator), turn.indicator)
-      yield* closeTurnAs(
-        {
-          turnId: turn.id,
-          sessionId: turn.sessionId,
-          lastAssistantUuid: turn.lastAssistantUuid,
-          silent: turn.maintenance !== null,
-        },
-        // closing のターンは答えを書き終えているが、整理のターンは閉じた後に Memory を合わせるので、まだ終わっていない。
-        turn.state === 'closing' && turn.maintenance === null
-          ? { _tag: 'Completed' }
-          : { _tag: 'Interrupted', reason: 'host_stopped' },
-      )
+      yield* closeStoppedTurn({
+        turnId: turn.id,
+        sessionId: turn.sessionId,
+        silent: turn.maintenance !== null,
+      })
       if (turn.maintenance !== null) yield* discardMaintenanceSession(turn.sessionId)
     }
     yield* releaseAllSendingOutbound

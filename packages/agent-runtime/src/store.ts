@@ -1097,14 +1097,19 @@ export const insertProgress = (
     )
   })
 
-/** completed では渡した ClosingDecision を使わず、closing に進んだときに行に置いた決定で閉じる */
-export type TurnClosing = ClosingDecision & {
+export type TurnClosing = (
+  | ({ readonly to: 'completed' } & {
+      readonly [K in keyof ClosingDecision | 'lastAssistantUuid']?: never
+    })
+  | ({
+      readonly to: 'failed' | 'interrupted'
+      readonly lastAssistantUuid: string | null
+    } & ClosingDecision)
+) & {
   readonly turnId: TurnId
   readonly sessionId: string
   readonly from: readonly (typeof unfinishedTurnStates)[number][]
-  readonly to: 'completed' | 'failed' | 'interrupted'
   readonly endReason: string | null
-  readonly lastAssistantUuid: string | null
   readonly inboundOutcome: 'answered' | 'failed' | 'interrupted'
   readonly notice: { readonly idempotencyKey: string; readonly body: string } | null
   /** このターンの受信を、結果を付けずに未割り当てへ戻す。ターンは何も実行していないので、次のターンが答える */
@@ -1129,7 +1134,7 @@ export const closeTurn = (closing: TurnClosing) =>
             state: closing.to,
             endedAt: now,
             endReason: closing.endReason,
-            lastAssistantUuid: closing.lastAssistantUuid,
+            ...(closing.to === 'completed' ? {} : { lastAssistantUuid: closing.lastAssistantUuid }),
           })
           .where(and(eq(turns.id, closing.turnId), inArray(turns.state, [...closing.from])))
           .returning({ closingDecision: turns.closingDecision })
