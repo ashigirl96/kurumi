@@ -11,7 +11,7 @@ import {
   defaultApiBase,
   readSlack,
 } from './deliver.ts'
-import { SlackFile, UserInfo, toAttachments, unescapeEntities } from './socket-mode.ts'
+import { SlackFile, UserInfo, toAttachments, unescapeEntities } from './slack-message.ts'
 
 const notLink =
   'Slack のメッセージのリンクの形ではありません（https://<workspace>.slack.com/archives/<会話>/p<数字>）'

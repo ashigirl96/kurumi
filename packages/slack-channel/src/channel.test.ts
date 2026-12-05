@@ -94,7 +94,8 @@ const start = async (
           received.push(input)
           return Effect.succeed(outcome)
         }),
-      joined: () => Effect.void,
+      joined: () =>
+        Effect.suspend(() => (failNext.value ? Effect.fail(new Error('db down')) : Effect.void)),
     }).pipe(Scope.provide(scope)),
   )
   const rig: Rig = {
@@ -855,6 +856,23 @@ describe('agent_session_stopped', () => {
     rig.slack.sendStop({ envelopeId: 's1', channel: dm, user: me, threadTs: '1.1' })
     await until(() => rig.slack.acks.length === 1)
     expect(rig.logs.some((l) => l.event === 'stop-failed')).toBe(true)
+  })
+})
+
+describe('member_joined_channel', () => {
+  test('自分の bot の参加の処理が失敗したら join-failed に記録し、再送させるため ack しない', async () => {
+    const rig = await start()
+    rig.failNext.value = true
+    rig.slack.send({
+      type: 'events_api',
+      envelope_id: 'j1',
+      payload: {
+        event: { type: 'member_joined_channel', user: rig.slack.identity.botUserId, channel: 'C1' },
+      },
+    })
+    await until(() => rig.logs.some((l) => l.event === 'join-failed'))
+    expect(rig.logs.some((l) => l.event === 'receive-failed')).toBe(false)
+    expect(rig.slack.acks).toEqual([])
   })
 })
 
