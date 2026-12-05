@@ -126,7 +126,9 @@ const resultText = (row: AccessRequestRow) => {
   const where = whereOf(row)
   if (row.answer === 'denied')
     return `:no_entry: ${decidedText(row)}。${where} では Agent \`${inline(row.agent)}\` を使えません。`
-  return row.answer === 'user' && row.mention && !row.mention.fromUser
+  if (!row.mention)
+    return `:white_check_mark: ${decidedText(row)}。${where} でメンションされたら返事します。`
+  return row.answer === 'user' && !row.mention.fromUser
     ? `:white_check_mark: ${decidedText(row)}。投稿した人 <@${row.mention.sender}> は利用許可の外なので、${where} では返事をしません。`
     : `:white_check_mark: ${decidedText(row)}。${where} のメッセージに返事します。`
 }
