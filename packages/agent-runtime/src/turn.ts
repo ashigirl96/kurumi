@@ -12,7 +12,6 @@ import { postTarget } from './conversation-place.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
-import { readLinkedMessage } from './message-link.ts'
 import { removeStaged, stageOutbound } from './outbound-files.ts'
 import { agentConfigDir, attachmentsRoot, sessionPaths } from './paths.ts'
 import {
@@ -63,6 +62,7 @@ import {
 import { transcriptHolds } from './transcript.ts'
 import { type AttachmentStaging, stageAttachments } from './turn-attachments.ts'
 import { type OccurrenceInput, type TurnInput, inboundOf, planTurn } from './turn-input.ts'
+import { readLinkedMessage } from './turn-message-link.ts'
 
 export type TurnGrant = {
   readonly token: string

@@ -4,12 +4,12 @@ import { z } from 'zod'
 
 import { type OutboundAttachment, maxAttachmentsPerMessage } from './attachments.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
-import type { LinkRead } from './message-link.ts'
 import type { ScheduleLimits } from './schedule-store.ts'
 import { scheduleTools } from './schedule-tools.ts'
 import type { ConversationId, TurnId } from './schema.ts'
 import { readHistory, searchConversations } from './search.ts'
 import { type AgentRuntimeDb, insertProgress } from './store.ts'
+import type { LinkRead } from './turn-message-link.ts'
 
 // 上限が無いと、偽造した送るツールの呼び出しがすべて利用者に届く。
 const progressLimitPerTurn = 20
