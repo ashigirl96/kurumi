@@ -14,7 +14,12 @@ import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sd
 import { Effect } from 'effect'
 
 import { TooLarge, writeCapped } from '../attachments.ts'
-import { CopyOutFailed, DockerCommandFailed, type Sandbox, type TurnSandbox } from '../sandbox.ts'
+import {
+  CopyOutFailed,
+  DockerCommandFailed,
+  type Sandbox,
+  type TurnSandbox,
+} from '../sandbox/agent-sandbox.ts'
 import type { Script } from './fake-cli.ts'
 
 const fakeCliPath = join(import.meta.dir, 'fake-cli.ts')

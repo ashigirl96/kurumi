@@ -3,8 +3,12 @@ import { join } from 'node:path'
 
 import type { ConnectorRef } from '@kurumi/connections/model'
 
-import { type ConnectorProcess, type ConnectorSandbox, boundedLines } from '../connector-sandbox.ts'
-import { maxLineBytes } from '../connector-wire.ts'
+import {
+  type ConnectorProcess,
+  type ConnectorSandbox,
+  boundedLines,
+} from '../sandbox/connector-sandbox.ts'
+import { maxLineBytes } from '../sandbox/connector-wire.ts'
 import type { Script } from './fake-connector.ts'
 
 const fakeConnectorPath = join(import.meta.dir, 'fake-connector.ts')

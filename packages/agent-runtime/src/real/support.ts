@@ -9,10 +9,10 @@ import { type SDKUserMessage, type SpawnedProcess, query } from '@anthropic-ai/c
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import type { Policy } from '../gate.ts'
-import type { Sandbox, TurnSandbox } from '../sandbox.ts'
-import { dockerClientEnv, dockerRunArgs, dockerSandbox } from '../sandbox.ts'
+import type { Sandbox, TurnSandbox } from '../sandbox/agent-sandbox.ts'
+import { dockerClientEnv, dockerRunArgs, dockerSandbox } from '../sandbox/agent-sandbox.ts'
 import { harness } from '../testing/harness.ts'
+import type { Policy } from '../turn/gate.ts'
 import { type RealStack, realAgent, realGit } from './stack.ts'
 
 const execFileAsync = promisify(execFile)

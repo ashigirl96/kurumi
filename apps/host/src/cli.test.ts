@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { backupMemory } from '@kurumi/agent-runtime/memory'
+import { backupMemory } from '@kurumi/agent-runtime/memory/memory'
 
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { type CommandSpec, commands } from './commands.ts'

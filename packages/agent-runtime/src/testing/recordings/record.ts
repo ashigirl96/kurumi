@@ -16,7 +16,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { type RealStack, realAgent, realGit, startRealStack } from '../../real/stack.ts'
-import { dockerSandbox } from '../../sandbox.ts'
+import { dockerSandbox } from '../../sandbox/agent-sandbox.ts'
 
 type Direction = 'sdk->cli' | 'cli->sdk'
 type Entry = { t: string; dir: Direction | 'spawn' | 'exit'; [key: string]: unknown }

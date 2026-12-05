@@ -23,32 +23,28 @@ import {
   requestOnJoin,
 } from './access-requests.ts'
 import type { AttachmentRef } from './attachments.ts'
-import type { ChannelPort } from './channel.ts'
-import type { CheckJob, CheckVerdict } from './check-verdict.ts'
-import { addControlRequest } from './control-store.ts'
-import { type RequestKinds, makeControl } from './control.ts'
-import { logFailureOnChange } from './failure-log.ts'
-import { type Policy } from './gate.ts'
 import {
   type IndicatorStop,
   type StopOutcome,
   type WorkingIndicator,
   clearIndicator,
-} from './indicator.ts'
-import { makeKeyedLock } from './keyed-lock.ts'
-import { type MaintenanceConfig, makeMaintenance } from './maintenance.ts'
-import { sweepOutbox } from './outbound-files.ts'
+} from './channel/indicator.ts'
+import { sweepOutbox } from './channel/outbound-files.ts'
 import {
   type Deliver,
   type OutboundToDeliver,
   Undeliverable,
   footnoteSeparator,
   makeOutbox,
-} from './outbound.ts'
+} from './channel/outbound.ts'
+import type { ChannelPort } from './channel/port.ts'
+import { logFailureOnChange } from './failure-log.ts'
+import { makeKeyedLock } from './keyed-lock.ts'
+import { type MaintenanceConfig, makeMaintenance } from './memory/maintenance.ts'
 import { attachmentsRoot, sessionPaths } from './paths.ts'
-import { recover } from './recovery.ts'
-import type { Sandbox } from './sandbox.ts'
-import { type Rewrite, type ScheduleCard, lastPartCarries } from './schedule-card.ts'
+import type { Sandbox } from './sandbox/agent-sandbox.ts'
+import { type Rewrite, type ScheduleCard, lastPartCarries } from './schedule/card.ts'
+import type { CheckJob, CheckVerdict } from './schedule/check-verdict.ts'
 import {
   type ScheduleLimits,
   type ScheduleNoticeRow,
@@ -57,8 +53,8 @@ import {
   setSchedule,
   stopFromNotice,
   userActor,
-} from './schedule-store.ts'
-import { makeSchedulePatrol } from './schedule-sweep.ts'
+} from './schedule/store.ts'
+import { makeSchedulePatrol } from './schedule/sweep.ts'
 import { type ConversationId, type ConversationStyle, conversationKinds } from './schema.ts'
 import { makeSessionDirs, newSessionRow } from './session-setup.ts'
 import {
@@ -92,14 +88,18 @@ import {
   listUnassignedInbound,
   storeInbound,
 } from './store.ts'
-import { turnInputOf } from './turn-input.ts'
+import { addControlRequest } from './turn/control-store.ts'
+import { type RequestKinds, makeControl } from './turn/control.ts'
+import { type Policy } from './turn/gate.ts'
+import { turnInputOf } from './turn/input.ts'
+import { recover } from './turn/recovery.ts'
 import {
   type AgentConfig,
   type CredentialGatewayPort,
   type TurnControl,
   type TurnGrant,
   runTurn,
-} from './turn.ts'
+} from './turn/turn.ts'
 
 export { Undeliverable, footnoteSeparator }
 

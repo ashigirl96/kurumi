@@ -1,5 +1,5 @@
 import type { ChannelInbox } from '@kurumi/agent-runtime/runtime'
-import type { ScheduleNoticeRow } from '@kurumi/agent-runtime/schedule-store'
+import type { ScheduleNoticeRow } from '@kurumi/agent-runtime/schedule/store'
 import { Effect, Semaphore } from 'effect'
 
 import type { Interaction } from './approval.ts'

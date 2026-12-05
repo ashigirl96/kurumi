@@ -1,16 +1,16 @@
 import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 
+import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory/memory'
+import { defaultTurnSlots } from '@kurumi/agent-runtime/runtime'
+import { agentImageDir, agentImageTag } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
 import {
   connectorImageDir,
   connectorImageTag,
   dockerConnectorSandbox,
-} from '@kurumi/agent-runtime/connector-sandbox'
-import { addControlRequest } from '@kurumi/agent-runtime/control-store'
-import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
-import { defaultTurnSlots } from '@kurumi/agent-runtime/runtime'
-import { agentImageDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
+} from '@kurumi/agent-runtime/sandbox/connector-sandbox'
 import { findSession, listAccess, setAccess, setStyle } from '@kurumi/agent-runtime/store'
+import { addControlRequest } from '@kurumi/agent-runtime/turn/control-store'
 import { nameRule } from '@kurumi/connections/names'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
 import {

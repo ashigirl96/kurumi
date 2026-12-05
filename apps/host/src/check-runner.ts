@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 
+import type { Connectors, HostReply } from '@kurumi/agent-runtime/sandbox/connectors'
 import type {
   CheckFailure,
   CheckJob,
   CheckState,
   CheckVerdict,
-} from '@kurumi/agent-runtime/check-verdict'
-import type { Connectors, HostReply } from '@kurumi/agent-runtime/connectors'
+} from '@kurumi/agent-runtime/schedule/check-verdict'
 import type { Connection, ConnectorRef } from '@kurumi/connections/model'
 import type { CredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { ownerKey } from '@kurumi/credential-gateway/request'

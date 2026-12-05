@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { deleteAgentRows } from '@kurumi/agent-runtime/agent-removal'
-import { addControlRequest } from '@kurumi/agent-runtime/control-store'
+import { addControlRequest } from '@kurumi/agent-runtime/turn/control-store'
 import { findCandidate } from '@kurumi/connections/candidates'
 import {
   type SlackApp,

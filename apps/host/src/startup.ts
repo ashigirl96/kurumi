@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
-import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule-store'
+import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule/store'
 import type { Connection } from '@kurumi/connections/model'
 import { findConnection, listConnections } from '@kurumi/connections/store'
 import { type AssignmentRow, listAssignments } from '@kurumi/settings/assignment'

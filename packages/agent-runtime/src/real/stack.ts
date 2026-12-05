@@ -9,8 +9,8 @@ import type { ApprovalPort, EntranceHandler } from '@kurumi/credential-gateway/r
 import { type MemoryPorts, type MemorySeed, memoryPorts } from '@kurumi/credential-gateway/testing'
 import { Effect, Exit, Scope } from 'effect'
 
-import { startRelay, stopRelay } from '../relay.ts'
-import { agentImageTag, type DockerConfig } from '../sandbox.ts'
+import { agentImageTag, type DockerConfig } from '../sandbox/agent-sandbox.ts'
+import { startRelay, stopRelay } from '../sandbox/relay.ts'
 
 const relayPort = 3128
 

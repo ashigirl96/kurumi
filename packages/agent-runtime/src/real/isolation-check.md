@@ -26,7 +26,7 @@ GITHUB_REAL_PAT=<検証用リポジトリに書ける PAT> \
 ```
 
 - script は、イメージ（`agentImageTag()` のタグ）、ゲートウェイ、中継 `kurumi-iso-relay`、ターンごとの `--internal` ネットワークを自分で作り、終わると消す（`startRealStack`）。ラベルは `kurumi.agent=isolation-check`。
-- コンテナの起動の引数は、本番の `dockerRunArgs`（`packages/agent-runtime/src/sandbox.ts`）が作る引数のイメージの手前までを使う。ネットワークは本番の `Sandbox.createNetwork` が作る。フラグが本番と食い違わない。
+- コンテナの起動の引数は、本番の `dockerRunArgs`（`packages/agent-runtime/src/sandbox/agent-sandbox.ts`）が作る引数のイメージの手前までを使う。ネットワークは本番の `Sandbox.createNetwork` が作る。フラグが本番と食い違わない。
 - 各行は `PASS`（期待どおり）、`FAIL`（期待と違う）、`INFO`（観測した値。期待は下の表）。`FAIL` が 1 つでもあれば終了コードは 1。
 - 先頭の `E0` の行に、Docker Desktop の版、VMM（`vmm=`、Docker Desktop の設定の `EngineTypeMac`。設定に無ければ `default`）、Docker の版、カーネル、cgroup の版が出る。結果と一緒に記録する。
 - `FAIL` と、期待と違った `INFO` は、違いの理由が分かるまで先に進まない。

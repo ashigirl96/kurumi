@@ -14,8 +14,8 @@ import {
   type ConnectorConfig,
   connectorRunArgs,
   dockerConnectorSandbox,
-} from '../connector-sandbox.ts'
-import { makeConnectors } from '../connectors.ts'
+} from '../sandbox/connector-sandbox.ts'
+import { makeConnectors } from '../sandbox/connectors.ts'
 
 const connectorId = 'c-connector-check'
 const ref: ConnectorRef = { name: 'github', origin: 'shipped' }

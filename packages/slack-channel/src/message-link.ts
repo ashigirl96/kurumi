@@ -3,7 +3,7 @@ import {
   MessageUnreadable,
   type ReadMessageLink,
   type ReadScope,
-} from '@kurumi/agent-runtime/message-link'
+} from '@kurumi/agent-runtime/channel/message-link'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
