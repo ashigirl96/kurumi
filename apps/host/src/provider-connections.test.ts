@@ -4,10 +4,10 @@ import { join } from 'node:path'
 
 import { listConnections, readCredential } from '@kurumi/connections/store'
 import type { VerifyFetch } from '@kurumi/connections/verify'
+import { withStore } from '@kurumi/home/connection-store'
+import { type KurumiHome } from '@kurumi/home/home'
 
 import { fakeWorktree, harness, tokens } from './cli-harness.ts'
-import { withStore } from './connection-store.ts'
-import { type KurumiHome } from './home.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))

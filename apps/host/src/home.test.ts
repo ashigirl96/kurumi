@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { detectOrigin } from '@kurumi/home/home'
+
 import { harness } from './cli-harness.ts'
-import { detectOrigin } from './home.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))
@@ -37,7 +38,7 @@ describe('detectOrigin', () => {
     const root = join(h.dir, 'fresh')
     mkdirSync(join(root, '.git'), { recursive: true })
     const script = `
-      import { detectOrigin } from ${JSON.stringify(join(import.meta.dir, 'home.ts'))}
+      import { detectOrigin } from ${JSON.stringify(Bun.resolveSync('@kurumi/home/home', import.meta.dir))}
       const [root, at] = process.argv.slice(1)
       while (Date.now() < Number(at)) {}
       const origin = detectOrigin(root)
@@ -138,7 +139,7 @@ describe('choosing and claiming a Kurumi Home', () => {
 describe('openHome on an empty home reached by many processes at once', () => {
   test('every process gets the id that home.json ends up with', async () => {
     const script = `
-      import { openHome } from ${JSON.stringify(join(import.meta.dir, 'home.ts'))}
+      import { openHome } from ${JSON.stringify(Bun.resolveSync('@kurumi/home/home', import.meta.dir))}
       const [path, at] = process.argv.slice(1)
       const origin = { kind: 'release', root: '/unused', commit: ${JSON.stringify(commit)} }
       while (Date.now() < Number(at)) {}

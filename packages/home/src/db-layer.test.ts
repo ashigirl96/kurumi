@@ -8,8 +8,8 @@ import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { Cause, Effect, Exit } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-import { dbLayer } from './db.ts'
-import { savedInbound } from './test-support.ts'
+import { dbLayer } from './db-layer.ts'
+import { savedInbound } from './testing.ts'
 
 const fixture = (name: string) => ({
   migrationsFolder: join(import.meta.dir, 'fixtures/rebuild', name),

@@ -2,6 +2,8 @@ import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
+import { lockSupported } from '@kurumi/home/lock'
+
 import { tokens } from './cli-harness.ts'
 import {
   addConnections,
@@ -14,7 +16,6 @@ import {
   setupBase,
   until,
 } from './host-test-kit.ts'
-import { lockSupported } from './lock.ts'
 
 let h: ReturnType<typeof openHarness>
 beforeEach(() => void (h = openHarness()))

@@ -13,6 +13,24 @@ import { findSession, listAccess, setAccess, setStyle } from '@kurumi/agent-runt
 import { addControlRequest } from '@kurumi/agent-runtime/turn/control-store'
 import { nameRule } from '@kurumi/connections/names'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
+import { routeSlack } from '@kurumi/home/candidate-input'
+import { connectionNames, migrateStore, withStore } from '@kurumi/home/connection-store'
+import {
+  defaultAgent,
+  ensureAgentDir,
+  migrateHome,
+  readSettings,
+  requireDb,
+  withDb,
+} from '@kurumi/home/db'
+import { type KurumiHome, detectEntry, homePathOf, openHome } from '@kurumi/home/home'
+import { assertSameRelease, isRunning } from '@kurumi/home/host-lock'
+import { prepareImage } from '@kurumi/home/image'
+import { lockSupported, release } from '@kurumi/home/lock'
+import { agentDir } from '@kurumi/home/paths'
+import { realSystem } from '@kurumi/home/system'
+import { holdUpdateLock } from '@kurumi/home/update-lock'
+import { UserError, positiveInt } from '@kurumi/home/user-error'
 import {
   ensureAgent,
   removeChannel,
@@ -26,39 +44,21 @@ import { Effect } from 'effect'
 
 import { agentHandlers } from './agent-commands.ts'
 import { assignmentHandlers } from './assignment-commands.ts'
-import { routeSlack } from './candidate-input.ts'
 import type { CliDeps, Handler } from './cli-types.ts'
 import { type CommandId, type CommandSpec, commands } from './commands.ts'
 import { completeIn } from './complete.ts'
 import { zshScript } from './completion.ts'
 import { connectionHandlers } from './connection-commands.ts'
-import { connectionNames, migrateStore, withStore } from './connection-store.ts'
 import { connectorHandlers } from './connector-commands.ts'
 import { describeConversation, existingAgent, findConversation } from './conversation-lookup.ts'
 import { egressHandlers, egressLimits } from './egress-commands.ts'
-import {
-  defaultAgent,
-  ensureAgentDir,
-  migrateHome,
-  readSettings,
-  requireDb,
-  withDb,
-} from './home-db.ts'
-import { type KurumiHome, detectEntry, homePathOf, openHome } from './home.ts'
-import { assertSameRelease, isRunning } from './host-lock.ts'
-import { prepareImage } from './image.ts'
 import { installRelease } from './install.ts'
 import { installLaunchAgent, hostLabel, removeLaunchAgent } from './launch-agent.ts'
-import { lockSupported, release } from './lock.ts'
 import { oauthHandlers } from './oauth-commands.ts'
-import { agentDir } from './paths.ts'
 import { type InstallFlags, update } from './release.ts'
 import { ruleHandlers } from './rule-commands.ts'
 import { scheduleHandlers } from './schedule-commands.ts'
 import { slackHandlers } from './slack-commands.ts'
-import { realSystem } from './system.ts'
-import { holdUpdateLock } from './update-lock.ts'
-import { UserError, positiveInt } from './user-error.ts'
 
 // 生の受信のために、全体のターンの枠を 1 つ残す。
 const maxOccurrenceSlots = defaultTurnSlots - 1

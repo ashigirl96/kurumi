@@ -4,10 +4,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 
 import { backupMemory } from '@kurumi/agent-runtime/memory/memory'
+import { lockSupported, release, tryLock } from '@kurumi/home/lock'
 
 import { breakSchema, harness, schemaBreaks, tokens } from './cli-harness.ts'
 import { type CommandSpec, commands } from './commands.ts'
-import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))

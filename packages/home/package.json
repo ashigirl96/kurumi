@@ -1,0 +1,42 @@
+{
+  "name": "@kurumi/home",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./agent-create": "./src/agent-create.ts",
+    "./candidate-input": "./src/candidate-input.ts",
+    "./connection-store": "./src/connection-store.ts",
+    "./connector-store": "./src/connector-store.ts",
+    "./db": "./src/db.ts",
+    "./db-layer": "./src/db-layer.ts",
+    "./exit-codes": "./src/exit-codes.ts",
+    "./home": "./src/home.ts",
+    "./host-lock": "./src/host-lock.ts",
+    "./image": "./src/image.ts",
+    "./lock": "./src/lock.ts",
+    "./paths": "./src/paths.ts",
+    "./slack-api": "./src/slack-api.ts",
+    "./slack-config": "./src/slack-config.ts",
+    "./slack-provision": "./src/slack-provision.ts",
+    "./system": "./src/system.ts",
+    "./testing": "./src/testing.ts",
+    "./update-lock": "./src/update-lock.ts",
+    "./user-error": "./src/user-error.ts"
+  },
+  "scripts": {
+    "generate-fixtures": "sh src/fixtures/rebuild/generate.sh"
+  },
+  "dependencies": {
+    "@effect/sql-sqlite-bun": "catalog:",
+    "@kurumi/agent-runtime": "workspace:*",
+    "@kurumi/connections": "workspace:*",
+    "@kurumi/settings": "workspace:*",
+    "@kurumi/slack-channel": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "drizzle-kit": "catalog:"
+  }
+}

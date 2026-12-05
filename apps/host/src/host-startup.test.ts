@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 
 import { agentImageTag } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
+import { exitCodes } from '@kurumi/home/exit-codes'
+import { lockSupported, release, tryLock } from '@kurumi/home/lock'
 
 import { breakSchema, schemaBreaks } from './cli-harness.ts'
-import { exitCodes } from './exit-codes.ts'
 import {
   addConnections,
   closeHarness,
@@ -20,7 +21,6 @@ import {
   start,
   stderrOf,
 } from './host-test-kit.ts'
-import { lockSupported, release, tryLock } from './lock.ts'
 
 let h: ReturnType<typeof openHarness>
 beforeEach(() => void (h = openHarness()))

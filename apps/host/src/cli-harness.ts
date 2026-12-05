@@ -4,13 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { VerifyFetch } from '@kurumi/connections/verify'
+import { routeSlack } from '@kurumi/home/candidate-input'
+import { migrateHome } from '@kurumi/home/db'
+import { type Origin, placesOf } from '@kurumi/home/home'
+import type { Run, System } from '@kurumi/home/system'
 import { fakeSlack } from '@kurumi/slack-channel/testing'
 
-import { routeSlack } from './candidate-input.ts'
 import { type CliDeps, runCli } from './cli.ts'
-import { migrateHome } from './home-db.ts'
-import { type Origin, placesOf } from './home.ts'
-import type { Run, System } from './system.ts'
 
 export const tokens = {
   model: 'sk-ant-oat01-model',

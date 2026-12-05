@@ -6,17 +6,17 @@ import {
   putSlackConfig,
   removeSlackConfig,
 } from '@kurumi/connections/slack-config'
+import { parseSecret } from '@kurumi/home/candidate-input'
+import { withStoreRun } from '@kurumi/home/connection-store'
+import { defaultAgent, requireDb } from '@kurumi/home/db'
+import { connectionsDbPath } from '@kurumi/home/paths'
+import { configTeam, rotateConfig, SlackApiError } from '@kurumi/home/slack-api'
+import { createSlackApp } from '@kurumi/home/slack-provision'
+import { UserError } from '@kurumi/home/user-error'
 import { createAppUrl } from '@kurumi/slack-channel/channel'
 
-import { parseSecret } from './candidate-input.ts'
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
-import { withStoreRun } from './connection-store.ts'
-import { defaultAgent, requireDb } from './home-db.ts'
-import { connectionsDbPath } from './paths.ts'
-import { configTeam, rotateConfig, SlackApiError } from './slack-api.ts'
-import { createSlackApp } from './slack-provision.ts'
-import { UserError } from './user-error.ts'
 
 const text = { kind: 'text' } as const
 

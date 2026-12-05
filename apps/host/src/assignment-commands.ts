@@ -1,4 +1,7 @@
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
+import { connectionNames, withStore } from '@kurumi/home/connection-store'
+import { defaultAgent, readSettings, withDb } from '@kurumi/home/db'
+import { UserError } from '@kurumi/home/user-error'
 import {
   CliRouteTaken,
   addAssignment,
@@ -9,9 +12,6 @@ import { Effect } from 'effect'
 
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
-import { connectionNames, withStore } from './connection-store.ts'
-import { defaultAgent, readSettings, withDb } from './home-db.ts'
-import { UserError } from './user-error.ts'
 
 export const assignmentCommands = {
   'assignment add': {

@@ -4,10 +4,10 @@ import { join } from 'node:path'
 
 import type { Script } from '@kurumi/agent-runtime/testing/fake-connector'
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
+import { lockSupported } from '@kurumi/home/lock'
 
 import { harness, tokens } from './cli-harness.ts'
 import { stopHosts } from './host-test-kit.ts'
-import { lockSupported } from './lock.ts'
 
 // 全部の試験を並べて流すと、Host の起動と Slack の往復が 5 秒を超えることがある。
 setDefaultTimeout(30_000)

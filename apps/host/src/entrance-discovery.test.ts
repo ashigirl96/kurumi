@@ -4,10 +4,10 @@ import { join } from 'node:path'
 
 import type { Script } from '@kurumi/agent-runtime/testing/fake-connector'
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
+import { lockSupported } from '@kurumi/home/lock'
 
 import { harness, tokens } from './cli-harness.ts'
 import { stopHosts } from './host-test-kit.ts'
-import { lockSupported } from './lock.ts'
 
 let h: ReturnType<typeof harness>
 const children: Bun.Subprocess<'ignore', 'pipe', 'pipe'>[] = []

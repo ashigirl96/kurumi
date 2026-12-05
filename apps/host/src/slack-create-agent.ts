@@ -1,6 +1,10 @@
 import { nameRule } from '@kurumi/connections/names'
 import { openSlackConfig } from '@kurumi/connections/slack-config'
 import type { VerifyFetch } from '@kurumi/connections/verify'
+import { createAgent } from '@kurumi/home/agent-create'
+import type { Run } from '@kurumi/home/connection-store'
+import { readSettings } from '@kurumi/home/db'
+import type { KurumiHome } from '@kurumi/home/home'
 import {
   type CreateAgentOpen,
   type CreateAgentPort,
@@ -13,10 +17,6 @@ import {
 import { callSlack } from '@kurumi/slack-channel/deliver'
 import { Effect } from 'effect'
 
-import { createAgent } from './agent-create.ts'
-import type { Run } from './connection-store.ts'
-import { readSettings } from './home-db.ts'
-import type { KurumiHome } from './home.ts'
 import type { RunningAgents } from './running-agents.ts'
 
 export type CreateAgentOptions = {

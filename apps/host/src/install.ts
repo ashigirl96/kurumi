@@ -12,6 +12,17 @@ import { dirname, join } from 'node:path'
 
 import { agentImageTag } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
 import { connectorImageTag } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
+import { migrateStore } from '@kurumi/home/connection-store'
+import { migrateHome } from '@kurumi/home/db'
+import { exitCodes } from '@kurumi/home/exit-codes'
+import { type Origin, type Places, isUnrecorded, openHome } from '@kurumi/home/home'
+import { isLocked } from '@kurumi/home/host-lock'
+import { prepareImage } from '@kurumi/home/image'
+import { release } from '@kurumi/home/lock'
+import { dbPath, hostLockPath, hostLogPath, imageRecordPath } from '@kurumi/home/paths'
+import type { System } from '@kurumi/home/system'
+import { takeUpdateLock } from '@kurumi/home/update-lock'
+import { UserError } from '@kurumi/home/user-error'
 
 import {
   createBackup,
@@ -20,12 +31,6 @@ import {
   restoreDatabase,
   restoreStore,
 } from './backup.ts'
-import { migrateStore } from './connection-store.ts'
-import { exitCodes } from './exit-codes.ts'
-import { migrateHome } from './home-db.ts'
-import { type Origin, type Places, isUnrecorded, openHome } from './home.ts'
-import { isLocked } from './host-lock.ts'
-import { prepareImage } from './image.ts'
 import {
   bootoutAgent,
   bootstrapAgent,
@@ -34,8 +39,6 @@ import {
   plistPathOf,
   writePlist,
 } from './launch-agent.ts'
-import { release } from './lock.ts'
-import { dbPath, hostLockPath, hostLogPath, imageRecordPath } from './paths.ts'
 import {
   type InstallFlags,
   currentCommit,
@@ -45,10 +48,7 @@ import {
   switchCurrent,
   writeWrapper,
 } from './release.ts'
-import type { System } from './system.ts'
 import { activeTurns } from './turns.ts'
-import { takeUpdateLock } from './update-lock.ts'
-import { UserError } from './user-error.ts'
 
 export type InstallDeps = {
   readonly system: System

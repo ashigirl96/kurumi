@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { placesOf } from '@kurumi/home/home'
+
 import { harness } from './cli-harness.ts'
-import { placesOf } from './home.ts'
 import { hostLabel, plistOf } from './launch-agent.ts'
 
 let h: ReturnType<typeof harness>

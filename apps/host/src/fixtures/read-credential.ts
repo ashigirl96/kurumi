@@ -1,8 +1,8 @@
 import { readCredential } from '@kurumi/connections/store'
+import { withStore } from '@kurumi/home/connection-store'
+import { placesOf } from '@kurumi/home/home'
 
 import { fakeWorktree } from '../cli-harness.ts'
-import { withStore } from '../connection-store.ts'
-import { placesOf } from '../home.ts'
 
 const [path = '', id = '', userHome = '', connectionId = ''] = process.argv.slice(2)
 const home = { path, id, owner: { kind: 'worktree', worktree: fakeWorktree } } as const

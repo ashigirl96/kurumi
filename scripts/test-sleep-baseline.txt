@@ -1,7 +1,7 @@
 apps/host/src/agent-provision.test.ts:1
 apps/host/src/approval.test.ts:7
 apps/host/src/check-runner.test.ts:3
-apps/host/src/concurrency.test.ts:9
+packages/home/src/concurrency.test.ts:9
 apps/host/src/connections.test.ts:5
 apps/host/src/connector-manage.test.ts:1
 apps/host/src/connector.test.ts:1

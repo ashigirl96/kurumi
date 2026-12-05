@@ -24,7 +24,7 @@ import { Effect } from 'effect'
 
 import { credentialOf, verifiedAccount } from './candidate-input.ts'
 import type { Run } from './connection-store.ts'
-import { readSettings, withDb } from './home-db.ts'
+import { readSettings, withDb } from './db.ts'
 import type { KurumiHome } from './home.ts'
 import {
   SlackApiError,

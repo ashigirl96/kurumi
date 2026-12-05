@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import { lockSupported } from '@kurumi/home/lock'
+
 import {
   addConnections,
   closeHarness,
@@ -13,7 +15,6 @@ import {
   serveHost,
   until,
 } from './host-test-kit.ts'
-import { lockSupported } from './lock.ts'
 
 // Host は Agent の追加・削除を 1 秒ごとに読み直すので、それを何度も待つ試験は既定の 5 秒を超えることがある。
 setDefaultTimeout(20_000)

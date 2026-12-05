@@ -3,9 +3,10 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+import { detectOrigin } from '@kurumi/home/home'
+
 import { harness, tokens } from './cli-harness.ts'
 import { type Sources, complete, zshScript } from './completion.ts'
-import { detectOrigin } from './home.ts'
 
 const sources: Sources = {
   connections: ['github', 'internal-api'],

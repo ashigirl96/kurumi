@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import { lockSupported, release, tryLock } from '@kurumi/home/lock'
+import { slackLockPath } from '@kurumi/home/paths'
+
 import {
   addConnections,
   closeHarness,
@@ -12,8 +15,6 @@ import {
   serveHost,
   until,
 } from './host-test-kit.ts'
-import { lockSupported, release, tryLock } from './lock.ts'
-import { slackLockPath } from './paths.ts'
 import { diffAgents } from './running-agents.ts'
 import type { AgentSettings, WantedAgents } from './startup.ts'
 

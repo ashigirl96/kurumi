@@ -4,7 +4,7 @@ import { addAssignment, listAssignments } from '@kurumi/settings/assignment'
 import { SettingsDb, ensureAgent, updateAgent } from '@kurumi/settings/store'
 import { Effect } from 'effect'
 
-import { ensureAgentDir, readSettings, withDb } from './home-db.ts'
+import { ensureAgentDir, readSettings, withDb } from './db.ts'
 import { type AppProvision, createSlackApp } from './slack-provision.ts'
 import { UserError } from './user-error.ts'
 

@@ -1,6 +1,7 @@
+import { connectionNames } from '@kurumi/home/connection-store'
+import { type Origin, type Places, detectEntry, homePathOf, openHome } from '@kurumi/home/home'
+
 import { type Sources, complete } from './completion.ts'
-import { connectionNames } from './connection-store.ts'
-import { type Origin, type Places, detectEntry, homePathOf, openHome } from './home.ts'
 
 type Entry = { origin: Origin; places: Places; homeOverride: string | undefined }
 
