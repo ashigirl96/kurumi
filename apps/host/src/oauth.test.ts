@@ -10,17 +10,17 @@ import {
   listConnections,
   readCredential,
 } from '@kurumi/connections/store'
+import { fakeOAuth } from '@kurumi/connections/testing/fake-oauth'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { PortFailure } from '@kurumi/credential-gateway/request'
 import { fakeUpstream, memoryPorts } from '@kurumi/credential-gateway/testing'
+import { storeLayer, withStore } from '@kurumi/home/connection-store'
+import type { KurumiHome } from '@kurumi/home/home'
 import { Effect, Exit, Scope } from 'effect'
 
 import { fakeWorktree, harness } from './cli-harness.ts'
 import type { CliDeps } from './cli.ts'
-import { storeLayer, withStore } from './connection-store.ts'
-import { fakeOAuth } from './fixtures/fake-oauth.ts'
-import type { KurumiHome } from './home.ts'
 
 let h: ReturnType<typeof harness>
 let provider: ReturnType<typeof fakeOAuth>

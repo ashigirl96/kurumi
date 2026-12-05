@@ -19,15 +19,15 @@ import {
   listConnections,
   readCredential,
 } from '@kurumi/connections/store'
+import { connectionNames, withStore } from '@kurumi/home/connection-store'
+import { type KurumiHome, placesOf } from '@kurumi/home/home'
+import { tryHostLock } from '@kurumi/home/host-lock'
+import { lockSupported, release } from '@kurumi/home/lock'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { createBackup, restoreStore } from './backup.ts'
 import { breakSchema, fakeWorktree, harness } from './cli-harness.ts'
-import { connectionNames, withStore } from './connection-store.ts'
-import { type KurumiHome, placesOf } from './home.ts'
-import { tryHostLock } from './host-lock.ts'
-import { lockSupported, release } from './lock.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))
@@ -311,7 +311,7 @@ describe('exclusive', () => {
     await addConnection('internal')
     const home = homeOf()
     const script = `
-      import { withStore } from ${JSON.stringify(join(import.meta.dir, 'connection-store.ts'))}
+      import { withStore } from ${JSON.stringify(Bun.resolveSync('@kurumi/home/connection-store', import.meta.dir))}
       import { exclusive } from '@kurumi/connections/store'
       import { writeFileSync } from 'node:fs'
       const [path, id, keys, marker, ms] = process.argv.slice(1)

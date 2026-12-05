@@ -9,7 +9,7 @@ import {
 import { Effect } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-import { dbLayer } from './db.ts'
+import { dbLayer } from './db-layer.ts'
 
 export const inMemory = <A, E>(effect: Effect.Effect<A, E, AgentRuntimeDb | SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(dbLayer(':memory:', 'migrate'))))

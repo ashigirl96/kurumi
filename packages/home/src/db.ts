@@ -15,7 +15,7 @@ import {
 } from '@kurumi/settings/store'
 import { Effect } from 'effect'
 
-import { dbLayer, migrateDb } from './db.ts'
+import { dbLayer, migrateDb } from './db-layer.ts'
 import { agentDir, caDir, dbPath, hostLogPath } from './paths.ts'
 import { UserError } from './user-error.ts'
 

@@ -26,7 +26,7 @@ import { drizzle } from 'drizzle-orm/bun-sqlite'
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
 import { Data, Effect, Layer } from 'effect'
 
-import { SchemaMismatch, durablePragmas } from './db.ts'
+import { SchemaMismatch, durablePragmas } from './db-layer.ts'
 import type { KurumiHome, Places } from './home.ts'
 import { connectionsDbPath } from './paths.ts'
 import { UserError } from './user-error.ts'

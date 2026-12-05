@@ -5,7 +5,7 @@
   "ignorePatterns": [
     "packages/*/migrations/**",
     "packages/*/images/connector-sandbox/**",
-    "apps/*/src/fixtures/*/migrations-*/**"
+    "packages/*/src/fixtures/*/migrations-*/**"
   ],
   "categories": {
     "correctness": "error",

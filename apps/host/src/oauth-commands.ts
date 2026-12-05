@@ -22,13 +22,13 @@ import {
   updateOAuthClient,
 } from '@kurumi/connections/oauth-store'
 import { findConnection } from '@kurumi/connections/store'
+import { withStore } from '@kurumi/home/connection-store'
+import { UserError } from '@kurumi/home/user-error'
 import { Effect } from 'effect'
 
 import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { parseDestinations } from './connection-commands.ts'
-import { withStore } from './connection-store.ts'
-import { UserError } from './user-error.ts'
 
 const text = { kind: 'text' } as const
 

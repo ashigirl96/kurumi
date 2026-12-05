@@ -14,25 +14,25 @@ import {
   replaceCredential,
   setStopped,
 } from '@kurumi/connections/store'
-import { type Use, usesOf } from '@kurumi/settings/assignment'
-import { Effect } from 'effect'
-
 import {
   accountTaken,
   credentialOf,
   describeCandidate,
   parseSecret,
   verifiedAccount,
-} from './candidate-input.ts'
+} from '@kurumi/home/candidate-input'
+import { assertKeyOutsideHome, discardCredentials, withStore } from '@kurumi/home/connection-store'
+import { withDb } from '@kurumi/home/db'
+import type { KurumiHome } from '@kurumi/home/home'
+import { tryHostLock } from '@kurumi/home/host-lock'
+import { lockSupported, release } from '@kurumi/home/lock'
+import { connectionsDbPath, dbPath } from '@kurumi/home/paths'
+import { UserError } from '@kurumi/home/user-error'
+import { type Use, usesOf } from '@kurumi/settings/assignment'
+import { Effect } from 'effect'
+
 import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
-import { assertKeyOutsideHome, discardCredentials, withStore } from './connection-store.ts'
-import { withDb } from './home-db.ts'
-import type { KurumiHome } from './home.ts'
-import { tryHostLock } from './host-lock.ts'
-import { lockSupported, release } from './lock.ts'
-import { connectionsDbPath, dbPath } from './paths.ts'
-import { UserError } from './user-error.ts'
 
 export const connectionCommands = {
   'connection add': {

@@ -9,11 +9,20 @@
       "entry": [".claude/skills/*/scripts/**/*.ts"],
     },
     "apps/host": {
-      // テストが Bun.spawn で、README が `bun <path>` で起こす file。
+      // 入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
       "entry": [
-        "src/fixtures/{read-credential,serve-host,spawn-child,start-host}.ts",
+        "src/main.ts",
+        "src/cli.ts",
+        "src/complete.ts",
+        "src/fixtures/read-credential.ts",
+        "src/fixtures/serve-host.ts",
+        "src/fixtures/start-host.ts",
         "src/real/release-check.ts",
       ],
+    },
+    "packages/home": {
+      // 入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
+      "entry": ["src/fixtures/spawn-child.ts"],
       // generate.sh が drizzle-kit に --schema で渡す。
       "drizzle": { "entry": ["src/fixtures/rebuild/schema.v*.ts"] },
       // src/fixtures/rebuild/generate.sh が bunx で流す。Knip は sh の file の中を読まない。

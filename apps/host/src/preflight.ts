@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
+import { failure } from '@kurumi/home/exit-codes'
 import { Effect } from 'effect'
-
-import { failure } from './exit-codes.ts'
 
 const execFileAsync = promisify(execFile)
 

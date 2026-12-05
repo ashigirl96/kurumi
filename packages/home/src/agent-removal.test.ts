@@ -22,7 +22,7 @@ import {
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { Effect } from 'effect'
 
-import { inMemory } from './test-support.ts'
+import { inMemory } from './testing.ts'
 
 const at = new Date(0)
 

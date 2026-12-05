@@ -17,11 +17,7 @@ import {
   findConnection,
   listConnections,
 } from '@kurumi/connections/store'
-import { Effect } from 'effect'
-
-import type { Handler } from './cli-types.ts'
-import type { CommandSpec } from './command-spec.ts'
-import { withStore } from './connection-store.ts'
+import { withStore } from '@kurumi/home/connection-store'
 import {
   fetchTree,
   pinnedTree,
@@ -29,9 +25,13 @@ import {
   type Source,
   removeConnectorFiles,
   writePin,
-} from './connector-store.ts'
-import { connectorHostImage } from './image.ts'
-import { UserError } from './user-error.ts'
+} from '@kurumi/home/connector-store'
+import { connectorHostImage } from '@kurumi/home/image'
+import { UserError } from '@kurumi/home/user-error'
+import { Effect } from 'effect'
+
+import type { Handler } from './cli-types.ts'
+import type { CommandSpec } from './command-spec.ts'
 
 export const connectorCommands = {
   'connection route add': {

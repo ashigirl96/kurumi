@@ -586,7 +586,7 @@ Host の終了コードを次に示す。
 | 16 | 私設 CA を用意できない |
 | 17 | 中継を確認できない |
 
-コードの表は `src/exit-codes.ts` の `exitCodes` にある。どの確認に落ちたかは、ログに `startup check failed: <確認の名前>: <理由>` の 1 行で出る。
+コードの表は `packages/home/src/exit-codes.ts` の `exitCodes` にある。どの確認に落ちたかは、ログに `startup check failed: <確認の名前>: <理由>` の 1 行で出る。
 
 CLI は、成功で 0、失敗で 1、使い方の誤りで 2 を返す。`kurumi update` は入れる部分の終了コードを返す。
 

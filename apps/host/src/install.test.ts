@@ -18,16 +18,16 @@ import { join } from 'node:path'
 import { agentImageDir } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
 import { connectorImageDir } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
 import { transitionTurn } from '@kurumi/agent-runtime/store'
+import { migrateHome } from '@kurumi/home/db'
+import { dbLayer } from '@kurumi/home/db-layer'
+import { lockSupported, release, tryLock } from '@kurumi/home/lock'
+import { dbPath, hostLockPath } from '@kurumi/home/paths'
+import { newTurn } from '@kurumi/home/testing'
 import { Effect } from 'effect'
 
 import { breakSchema, harness, tokens } from './cli-harness.ts'
 import type { Responder } from './cli-harness.ts'
-import { dbLayer } from './db.ts'
-import { migrateHome } from './home-db.ts'
 import { hostLabel } from './launch-agent.ts'
-import { lockSupported, release, tryLock } from './lock.ts'
-import { dbPath, hostLockPath } from './paths.ts'
-import { newTurn } from './test-support.ts'
 
 const commit = 'a'.repeat(40)
 const previous = 'b'.repeat(40)

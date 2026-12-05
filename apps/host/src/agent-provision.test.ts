@@ -9,15 +9,15 @@ import {
   openSlackConfig,
   putSlackConfig,
 } from '@kurumi/connections/slack-config'
+import { routeSlack } from '@kurumi/home/candidate-input'
+import { withStoreRun } from '@kurumi/home/connection-store'
+import { openHome } from '@kurumi/home/home'
+import { SlackApiError } from '@kurumi/home/slack-api'
+import { withConfigToken } from '@kurumi/home/slack-config'
+import { createAppSteps, removeSteps, runSteps } from '@kurumi/home/slack-provision'
 import { z } from 'zod'
 
-import { routeSlack } from './candidate-input.ts'
 import { harness, tokens } from './cli-harness.ts'
-import { withStoreRun } from './connection-store.ts'
-import { openHome } from './home.ts'
-import { SlackApiError } from './slack-api.ts'
-import { withConfigToken } from './slack-config.ts'
-import { createAppSteps, removeSteps, runSteps } from './slack-provision.ts'
 
 let h: ReturnType<typeof harness>
 beforeEach(() => void (h = harness()))

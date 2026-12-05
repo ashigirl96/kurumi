@@ -4,7 +4,7 @@
     "**/*.md",
     "packages/agent-runtime/images/agent-sandbox/opt/**",
     "packages/*/migrations/**",
-    "apps/*/src/fixtures/*/migrations-*/**"
+    "packages/*/src/fixtures/*/migrations-*/**"
   ],
   "semi": false,
   "singleQuote": true,

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { lockSupported } from '@kurumi/home/lock'
+
 import {
   closeHarness,
   createHome,
@@ -11,7 +13,6 @@ import {
   setupBase,
   until,
 } from './host-test-kit.ts'
-import { lockSupported } from './lock.ts'
 
 let h: ReturnType<typeof openHarness>
 beforeEach(() => void (h = openHarness()))

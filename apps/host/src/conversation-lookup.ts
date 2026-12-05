@@ -1,9 +1,8 @@
 import { placeOf } from '@kurumi/agent-runtime/conversation-place'
 import { findThread } from '@kurumi/agent-runtime/store'
+import { defaultAgent, readSettings, withDb } from '@kurumi/home/db'
+import { UserError } from '@kurumi/home/user-error'
 import { slackChannelName } from '@kurumi/slack-channel/deliver'
-
-import { defaultAgent, readSettings, withDb } from './home-db.ts'
-import { UserError } from './user-error.ts'
 
 export const existingAgent = async (home: string, name: string | undefined) => {
   const agent = name ?? defaultAgent

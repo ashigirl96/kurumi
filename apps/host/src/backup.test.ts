@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+import { dbPath } from '@kurumi/home/paths'
+
 import { createBackup, restoreDatabase } from './backup.ts'
-import { dbPath } from './paths.ts'
 
 const writeDb = (path: string, value: string) => {
   mkdirSync(dirname(path), { recursive: true })

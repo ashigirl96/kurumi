@@ -4,7 +4,7 @@ import { turns } from '@kurumi/agent-runtime/schema'
 import { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { Effect, Exit, Fiber } from 'effect'
 
-import { inMemory, newTurn, savedInbound } from './test-support.ts'
+import { inMemory, newTurn, savedInbound } from './testing.ts'
 
 const insertTurn = (sessionId: string) =>
   Effect.gen(function* () {

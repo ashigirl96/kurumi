@@ -1,8 +1,7 @@
 import type { ConnectorRef } from '@kurumi/connections/model'
 import type { VerifyFetch } from '@kurumi/connections/verify'
-
-import type { KurumiHome, Origin, Places } from './home.ts'
-import type { System } from './system.ts'
+import type { KurumiHome, Origin, Places } from '@kurumi/home/home'
+import type { System } from '@kurumi/home/system'
 
 export type CliDeps = {
   origin: Origin

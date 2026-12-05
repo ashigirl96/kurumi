@@ -1,16 +1,16 @@
 import { existsSync } from 'node:fs'
 
 import { nameRule } from '@kurumi/connections/names'
+import { createAgent } from '@kurumi/home/agent-create'
+import { withStoreRun } from '@kurumi/home/connection-store'
+import { defaultAgent, requireDb } from '@kurumi/home/db'
+import { agentDir } from '@kurumi/home/paths'
+import { removeSlackAgent } from '@kurumi/home/slack-provision'
+import { UserError } from '@kurumi/home/user-error'
 
-import { createAgent } from './agent-create.ts'
 import type { Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
-import { withStoreRun } from './connection-store.ts'
-import { defaultAgent, requireDb } from './home-db.ts'
-import { agentDir } from './paths.ts'
 import { readIcon } from './slack-commands.ts'
-import { removeSlackAgent } from './slack-provision.ts'
-import { UserError } from './user-error.ts'
 
 const text = { kind: 'text' } as const
 

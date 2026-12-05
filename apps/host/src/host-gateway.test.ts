@@ -4,10 +4,11 @@ import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path'
 
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
+import { exitCodes } from '@kurumi/home/exit-codes'
+import { placesOf } from '@kurumi/home/home'
+import { lockSupported } from '@kurumi/home/lock'
 
 import { tokens } from './cli-harness.ts'
-import { exitCodes } from './exit-codes.ts'
-import { placesOf } from './home.ts'
 import {
   closeHarness,
   createHome,
@@ -18,7 +19,6 @@ import {
   stderrOf,
   until,
 } from './host-test-kit.ts'
-import { lockSupported } from './lock.ts'
 
 let h: ReturnType<typeof openHarness>
 beforeEach(() => void (h = openHarness()))

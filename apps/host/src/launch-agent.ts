@@ -1,9 +1,9 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import type { Places } from './home.ts'
-import { hostLogPath } from './paths.ts'
-import type { System } from './system.ts'
+import type { Places } from '@kurumi/home/home'
+import { hostLogPath } from '@kurumi/home/paths'
+import type { System } from '@kurumi/home/system'
 
 // launchd の label は利用者に 1 つの名前空間なので、隔てた確認の Kurumi Home が本番の Host を止めないよう識別子で分ける。
 export const hostLabel = (homeId: string) => `dev.kurumi.host.${homeId}`

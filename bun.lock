@@ -16,18 +16,18 @@
     "apps/host": {
       "name": "@kurumi/host",
       "dependencies": {
-        "@effect/sql-sqlite-bun": "catalog:",
         "@kurumi/agent-runtime": "workspace:*",
         "@kurumi/connections": "workspace:*",
         "@kurumi/credential-gateway": "workspace:*",
+        "@kurumi/home": "workspace:*",
         "@kurumi/settings": "workspace:*",
         "@kurumi/slack-channel": "workspace:*",
-        "drizzle-orm": "catalog:",
         "effect": "catalog:",
         "zod": "catalog:",
       },
       "devDependencies": {
-        "drizzle-kit": "catalog:",
+        "@effect/sql-sqlite-bun": "catalog:",
+        "drizzle-orm": "catalog:",
       },
     },
     "packages/agent-runtime": {
@@ -64,6 +64,22 @@
         "@kurumi/connections": "workspace:*",
         "@kurumi/settings": "workspace:*",
         "effect": "catalog:",
+      },
+    },
+    "packages/home": {
+      "name": "@kurumi/home",
+      "dependencies": {
+        "@effect/sql-sqlite-bun": "catalog:",
+        "@kurumi/agent-runtime": "workspace:*",
+        "@kurumi/connections": "workspace:*",
+        "@kurumi/settings": "workspace:*",
+        "@kurumi/slack-channel": "workspace:*",
+        "drizzle-orm": "catalog:",
+        "effect": "catalog:",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "drizzle-kit": "catalog:",
       },
     },
     "packages/settings": {
@@ -135,6 +151,8 @@
     "@kurumi/connections": ["@kurumi/connections@workspace:packages/connections"],
 
     "@kurumi/credential-gateway": ["@kurumi/credential-gateway@workspace:packages/credential-gateway"],
+
+    "@kurumi/home": ["@kurumi/home@workspace:packages/home"],
 
     "@kurumi/host": ["@kurumi/host@workspace:apps/host"],
 

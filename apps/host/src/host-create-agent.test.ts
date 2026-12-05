@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
+import { lockSupported } from '@kurumi/home/lock'
+
 import {
   addConnections,
   closeHarness,
@@ -9,7 +11,6 @@ import {
   serveHost,
   until,
 } from './host-test-kit.ts'
-import { lockSupported } from './lock.ts'
 
 let h: ReturnType<typeof openHarness>
 beforeEach(() => void (h = openHarness()))

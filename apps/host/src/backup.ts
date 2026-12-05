@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { connectionsDbPath, dbPath } from './paths.ts'
+import { connectionsDbPath, dbPath } from '@kurumi/home/paths'
 
 const vacuumInto = (source: string, target: string) => {
   const db = new Database(source)

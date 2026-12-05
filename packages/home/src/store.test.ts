@@ -10,7 +10,7 @@ import {
 import { Effect } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-import { advance, inMemory, inboundIdOf, newTurn, savedInbound, turnState } from './test-support.ts'
+import { advance, inMemory, inboundIdOf, newTurn, savedInbound, turnState } from './testing.ts'
 
 const call = (turnId: TurnId, toolUseId = 'tu1') => ({
   toolUseId,

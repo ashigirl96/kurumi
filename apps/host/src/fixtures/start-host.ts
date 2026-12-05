@@ -1,9 +1,9 @@
+import { storeLayer } from '@kurumi/home/connection-store'
+import { dbLayer } from '@kurumi/home/db-layer'
+import { exitOnFailure, failure } from '@kurumi/home/exit-codes'
+import { dbPath } from '@kurumi/home/paths'
 import { Effect, Layer } from 'effect'
 
-import { storeLayer } from '../connection-store.ts'
-import { dbLayer } from '../db.ts'
-import { exitOnFailure, failure } from '../exit-codes.ts'
-import { dbPath } from '../paths.ts'
 import { checkAgentConnections, lockSlackApps, startupHead } from '../startup.ts'
 
 // 起動の前半を本物のまま呼ぶ。
