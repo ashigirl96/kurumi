@@ -9,7 +9,7 @@ export type LinkRead = { readonly text: string } | { readonly error: string }
 const scopeOf = (conversation: ConversationRow) =>
   conversationFacts(conversation).pipe(
     Effect.map(({ access }): ReadScope =>
-      access === 'user' ? { kind: 'any' } : { kind: 'room', room: conversation.room },
+      access === 'user' ? { kind: 'any' } : { kind: 'own-or-public', room: conversation.room },
     ),
   )
 

@@ -14,7 +14,10 @@ export type LinkedMessage = {
 
 export type ReadMode = 'message' | 'thread' | 'channel'
 
-export type ReadScope = { readonly kind: 'any' } | { readonly kind: 'room'; readonly room: string }
+/** `own-or-public` は、`room` の中と、非公開でない（bot が参加している）チャンネルだけを読める */
+export type ReadScope =
+  | { readonly kind: 'any' }
+  | { readonly kind: 'own-or-public'; readonly room: string }
 
 export type MessageLinkRead = {
   readonly link: string
