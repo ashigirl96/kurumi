@@ -1,4 +1,4 @@
-import type { ChannelPort } from '@kurumi/agent-runtime/runtime'
+import type { ChannelPort } from '@kurumi/agent-runtime/channel/port'
 import type { SlackApp } from '@kurumi/slack-channel/channel'
 import type { Scope } from 'effect'
 

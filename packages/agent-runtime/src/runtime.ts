@@ -23,27 +23,16 @@ import {
   requestOnJoin,
 } from './access-requests.ts'
 import type { AttachmentRef } from './attachments.ts'
-import {
-  type IndicatorStop,
-  type StopOutcome,
-  type WorkingIndicator,
-  clearIndicator,
-} from './channel/indicator.ts'
+import { type IndicatorStop, type StopOutcome, clearIndicator } from './channel/indicator.ts'
 import { sweepOutbox } from './channel/outbound-files.ts'
-import {
-  type Deliver,
-  type OutboundToDeliver,
-  Undeliverable,
-  footnoteSeparator,
-  makeOutbox,
-} from './channel/outbound.ts'
+import { makeOutbox } from './channel/outbound.ts'
 import type { ChannelPort } from './channel/port.ts'
 import { logFailureOnChange } from './failure-log.ts'
 import { makeKeyedLock } from './keyed-lock.ts'
 import { type MaintenanceConfig, makeMaintenance } from './memory/maintenance.ts'
 import { attachmentsRoot, sessionPaths } from './paths.ts'
 import type { Sandbox } from './sandbox/agent-sandbox.ts'
-import { type Rewrite, type ScheduleCard, lastPartCarries } from './schedule/card.ts'
+import { lastPartCarries } from './schedule/card.ts'
 import type { CheckJob, CheckVerdict } from './schedule/check-verdict.ts'
 import {
   type ScheduleLimits,
@@ -101,21 +90,7 @@ import {
   runTurn,
 } from './turn/turn.ts'
 
-export { Undeliverable, footnoteSeparator }
-
-export type {
-  AgentConfig,
-  ChannelPort,
-  CredentialGatewayPort,
-  Deliver,
-  IndicatorStop,
-  StopOutcome,
-  WorkingIndicator,
-  OutboundToDeliver,
-  Rewrite,
-  ScheduleCard,
-  TurnGrant,
-}
+export type { AgentConfig, CredentialGatewayPort, TurnGrant }
 
 /** スレッドに加わる前の、そのスレッドの発言 */
 export type EarlierMessage = Pick<

@@ -3,7 +3,8 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { asc, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import { type Rewrite, Runtime, Undeliverable } from '../runtime.ts'
+import { Undeliverable } from '../channel/outbound.ts'
+import { Runtime } from '../runtime.ts'
 import { Summary, type TurnId, schedules, turns } from '../schema.ts'
 import { AgentRuntimeDb, ensureParent, setAccess, setStyle } from '../store.ts'
 import type { Script } from '../testing/fake-cli.ts'
@@ -21,6 +22,7 @@ import {
   toolResults,
   turnsEnded,
 } from '../testing/harness.ts'
+import type { Rewrite } from './card.ts'
 import { lastPartCarries } from './card.ts'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
 import { absoluteTime, hostTimeZone, validate } from './rule.ts'

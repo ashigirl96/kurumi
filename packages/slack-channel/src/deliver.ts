@@ -1,11 +1,10 @@
 import {
   type Deliver,
   type OutboundToDeliver,
-  type Rewrite,
-  type ScheduleCard,
   Undeliverable,
   footnoteSeparator,
-} from '@kurumi/agent-runtime/runtime'
+} from '@kurumi/agent-runtime/channel/outbound'
+import type { Rewrite, ScheduleCard } from '@kurumi/agent-runtime/schedule/card'
 import { Effect } from 'effect'
 import { z } from 'zod'
 

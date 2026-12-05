@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-import { Runtime, Undeliverable } from '../runtime.ts'
+import { Runtime } from '../runtime.ts'
 import {
   allConversations,
   allOutbound,
@@ -22,6 +22,7 @@ import {
   send,
   toolResultErrors,
 } from '../testing/harness.ts'
+import { Undeliverable } from './outbound.ts'
 
 afterEach(disposeSandboxes)
 
