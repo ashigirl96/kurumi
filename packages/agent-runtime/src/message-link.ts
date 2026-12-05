@@ -30,7 +30,6 @@ export const readLinkedMessage = (
         id: InboundMessageId(-read),
         attachments: message.attachments ? [...message.attachments] : null,
       },
-      true,
     )
     return {
       text: JSON.stringify({
