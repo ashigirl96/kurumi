@@ -313,7 +313,7 @@ describe('見送った回の知らせを出さない・変える場合', () => {
       Effect.gen(function* () {
         yield* registerInChannel(at('00:00:30'), registrant)
         yield* setAccess(channel, undefined)
-        yield* sweepSchedules(at('00:05:45'))
+        yield* sweepSchedules(at('00:05:45'), new Set())
         expect(yield* outcomes).toEqual(['late', 'late', 'late', 'late', 'late'])
         expect(yield* lateNotices).toEqual([])
       }),
@@ -334,7 +334,7 @@ describe('見送った回の知らせを出さない・変える場合', () => {
             limits: { active: 5, days: 1 },
           },
         )
-        yield* sweepSchedules(at('17:00:00'))
+        yield* sweepSchedules(at('17:00:00'), new Set())
         const [notice] = yield* lateNotices
         expect(notice!.body).toContain('この予定に、次の回はありません')
       }),
@@ -372,7 +372,7 @@ describe('生の受信と予定の回', () => {
       Effect.gen(function* () {
         yield* Effect.gen(function* () {
           yield* register(clock.ms)
-          yield* sweepSchedules(at('00:01:00'))
+          yield* sweepSchedules(at('00:01:00'), new Set())
           yield* seedInbound({ ...inbound('生の受信'), receivedAt: new Date(at('00:01:00')) })
         }).pipe(Effect.provide(db))
         clock.ms = at('00:01:00')

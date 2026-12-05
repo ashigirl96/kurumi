@@ -1,38 +1,20 @@
-import { and, eq, isNull, lt, lte, ne, or } from 'drizzle-orm'
+import { and, eq, lte, ne, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { logFailureOnChange } from './failure-log.ts'
 import { decide, deliverWake, noticeLate } from './occurrence-outcome.ts'
 import { next } from './schedule-rule.ts'
-import {
-  type ScheduleRow,
-  type SessionTarget,
-  refreshCards,
-  afterScheduleChange,
-} from './schedule-store.ts'
+import { type SessionTarget, refreshCards, afterScheduleChange } from './schedule-store.ts'
 import { occurrences, scheduleNotices, schedules } from './schema.ts'
-import { AgentRuntimeDb, type Transaction } from './store.ts'
-import { finishCheck, recoverChecks, startCheck } from './wake-check.ts'
+import { AgentRuntimeDb } from './store.ts'
+import { finishCheck, settleChecks, startCheck } from './wake-check.ts'
 
 type Outcome = (typeof occurrences.$inferInsert)['outcome']
 
 const batch = 500
 
-const lateUnstartedChecks = (tx: Transaction, schedule: ScheduleRow, now: number) =>
-  tx
-    .update(occurrences)
-    .set({ outcome: 'late' })
-    .where(
-      and(
-        eq(occurrences.scheduleId, schedule.id),
-        eq(occurrences.outcome, 'checking'),
-        isNull(occurrences.checkStartedAt),
-        lt(occurrences.scheduledAt, new Date(now - schedule.lateLimitMs)),
-      ),
-    )
-
-const sweepOne = (id: number, now: number) =>
+const sweepOne = (id: number, now: number, owned: ReadonlySet<number>) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
@@ -89,7 +71,7 @@ const sweepOne = (id: number, now: number) =>
               })),
             )
             .onConflictDoNothing()
-        yield* lateUnstartedChecks(tx, schedule, now)
+        const settled = yield* settleChecks(tx, id, now, owned)
         const decided = yield* decide(tx, schedule, last, now)
         // 確認は外への要求を待つので、この transaction の中では流さず checking として残す
         const outcome = decided === 'woke' && schedule.check !== null ? 'checking' : decided
@@ -118,15 +100,15 @@ const sweepOne = (id: number, now: number) =>
         return {
           target,
           noticeAgent: undefined,
-          checks: occurrence && checking ? [occurrence.id] : [],
-          outbound: missedAll,
+          checks: [...settled.queued, ...(occurrence && checking ? [occurrence.id] : [])],
+          outbound: missedAll || settled.outbound,
         }
       }),
     )
   })
 
 /** 1 件の失敗でほかの予定まで巻き戻さないよう、期限の来た予定を 1 件ずつ別の transaction で処理する */
-export const sweepSchedules = (now: number) =>
+export const sweepSchedules = (now: number, owned: ReadonlySet<number>) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
     const due = yield* db
@@ -144,7 +126,7 @@ export const sweepSchedules = (now: number) =>
     const checks: number[] = []
     let outbound = false
     for (const { id } of due) {
-      const swept = yield* sweepOne(id, now).pipe(
+      const swept = yield* sweepOne(id, now, owned).pipe(
         Effect.catchCause((cause) =>
           Effect.logError(`schedule ${id} sweep failed`, cause).pipe(Effect.as(undefined)),
         ),
@@ -160,7 +142,6 @@ export const sweepSchedules = (now: number) =>
 
 export type PatrolDeps = {
   readonly now: () => number
-  /** 無いときと、Promise が落ちたときは sandbox-failed とみなす */
   readonly runCheck: ((job: CheckJob) => Promise<CheckVerdict>) | undefined
   readonly withCheckSlot: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly kick: (target: SessionTarget) => Effect.Effect<void>
@@ -192,11 +173,9 @@ const runOneCheck = (deps: PatrolDeps, occurrenceId: number) =>
     ),
   )
 
-/** 1 回の見回り。持ち主のいない checking の回を片付けてから、期限の来た予定を記録し、確認を積む */
 export const makeSchedulePatrol = (deps: PatrolDeps) =>
   Effect.gen(function* () {
     const scope = yield* Effect.scope
-    // Host は Kurumi Home ごとに 1 つなので、ここに無い checking の回は、前の Host の残りか書き終えずに落ちた回
     const ownedChecks = new Set<number>()
     // 確認は外への要求を待つので、見回りを止めないよう別の fiber で流す
     const queueChecks = (occurrenceIds: readonly number[]) =>
@@ -215,14 +194,31 @@ export const makeSchedulePatrol = (deps: PatrolDeps) =>
           ),
         { discard: true },
       )
-    // 残った checking の回は前の回が動いていると数えられて次の回を overlap にするので、見回りのたびにその前に片付ける
-    const recoverWakeChecks = Effect.gen(function* () {
-      const recovered = yield* recoverChecks(deps.now(), ownedChecks)
-      if (recovered.outbound) yield* deps.notifyOutbound
-      yield* queueChecks(recovered.queued)
+    // 1 件の失敗でほかの予定まで巻き戻さないよう、予定ごとに別の transaction で片付ける
+    const settleAll = Effect.gen(function* () {
+      const db = yield* AgentRuntimeDb
+      const now = deps.now()
+      const checking = yield* db
+        .selectDistinct({ id: occurrences.scheduleId })
+        .from(occurrences)
+        .where(eq(occurrences.outcome, 'checking'))
+        .orderBy(occurrences.scheduleId)
+      for (const { id } of checking) {
+        const settled = yield* db
+          .transaction((tx) => settleChecks(tx, id, now, ownedChecks))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError(`schedule ${id} check settlement failed`, cause).pipe(
+                Effect.as(undefined),
+              ),
+            ),
+          )
+        if (settled?.outbound) yield* deps.notifyOutbound
+        yield* queueChecks(settled?.queued ?? [])
+      }
     }).pipe(logFailureOnChange('wake check recovery failed'))
     const checkSchedules = Effect.gen(function* () {
-      const swept = yield* sweepSchedules(deps.now())
+      const swept = yield* sweepSchedules(deps.now(), ownedChecks)
       for (const target of swept.targets) yield* deps.kick(target)
       for (const agent of swept.noticeAgents) yield* deps.scheduleNotice(agent)
       if (swept.outbound) yield* deps.notifyOutbound
@@ -230,5 +226,5 @@ export const makeSchedulePatrol = (deps: PatrolDeps) =>
       // 見回りの commit の後で落ちた分と、予定の回の枠を待っていた分を拾う。
       yield* deps.kickUnassigned
     }).pipe(logFailureOnChange('schedule sweep failed'))
-    return { patrol: recoverWakeChecks.pipe(Effect.andThen(checkSchedules)) }
+    return { patrol: settleAll.pipe(Effect.andThen(checkSchedules)) }
   })
