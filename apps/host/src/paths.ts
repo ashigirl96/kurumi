@@ -2,9 +2,6 @@ import { join } from 'node:path'
 
 export const agentDir = (home: string, agent: string) => join(home, 'agents', agent)
 
-export const instructionsPath = (home: string, agent: string) =>
-  join(agentDir(home, agent), 'instructions.md')
-
 export const caDir = (home: string) => join(home, 'ca')
 
 export const hostLogPath = (home: string) => join(home, 'logs', 'host.log')

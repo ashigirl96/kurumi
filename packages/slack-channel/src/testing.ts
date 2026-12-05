@@ -38,8 +38,6 @@ const manifestError = (manifest: z.infer<typeof Manifest>) =>
     ? 'invalid_manifest'
     : undefined
 
-const botScopesOf = (manifest: z.infer<typeof Manifest>) =>
-  JSON.stringify(manifest.oauth_config?.scopes?.bot ?? [])
 const ViewOpen = z.object({ trigger_id: z.string(), view: z.looseObject({ type: z.string() }) })
 const SessionStatus = z.object({
   channel_id: z.string(),
@@ -78,11 +76,9 @@ type FakeApp = {
   readonly name: string
   readonly botToken: string
   readonly appTokens: string[]
-  /** 最後の `apps.developerInstall` で bot に与えた scope。bot のトークンの `auth.test` が `x-oauth-scopes` で返す */
-  botScopes: string[]
   /** `apps.icon.set` で受けた画像の大きさ（バイト） */
   icon?: number
-  /** `apps.manifest.create` と `apps.manifest.update` で受けた manifest */
+  /** `apps.manifest.create` で受けた manifest */
   manifest: Record<string, unknown>
   deleted: boolean
 }
@@ -321,8 +317,6 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       if (
         url.pathname === '/api/apps.manifest.create' ||
         url.pathname === '/api/apps.manifest.delete' ||
-        url.pathname === '/api/apps.manifest.export' ||
-        url.pathname === '/api/apps.manifest.update' ||
         url.pathname === '/api/apps.developerInstall' ||
         url.pathname === '/api/apps.icon.set' ||
         (url.pathname === '/api/auth.test' && token.startsWith('xoxe.'))
@@ -354,7 +348,6 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
             name: created,
             botToken: `xoxb-1-${id}`,
             appTokens: [],
-            botScopes: [],
             manifest: name.data,
             deleted: false,
           })
@@ -369,19 +362,6 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           app.deleted = true
           return Response.json({ ok: true })
         }
-        if (method === 'apps.manifest.export')
-          return Response.json({ ok: true, manifest: app.manifest })
-        if (method === 'apps.manifest.update') {
-          const updated = Manifest.safeParse(
-            JSON.parse(typeof body.manifest === 'string' ? body.manifest : 'null'),
-          )
-          if (!updated.success || manifestError(updated.data))
-            return Response.json({ ok: false, error: 'invalid_manifest' })
-          const scopesChanged =
-            botScopesOf(updated.data) !== botScopesOf(Manifest.parse(app.manifest))
-          app.manifest = updated.data
-          return Response.json({ ok: true, permissions_updated: scopesChanged })
-        }
         if (method === 'apps.icon.set') {
           app.icon = body.file instanceof Blob ? body.file.size : 0
           return Response.json({ ok: true })
@@ -390,7 +370,6 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           return Response.json({ ok: false, error: 'invalid_arguments' })
         const appToken = `xapp-1-${app.id}-${app.appTokens.length + 1}`
         app.appTokens.push(appToken)
-        app.botScopes = body.bot_scopes.map(String)
         return Response.json({
           ok: true,
           api_access_tokens: { bot: app.botToken, app_level: appToken, user: `xoxp-1-${app.id}` },
@@ -402,15 +381,12 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       if (url.pathname === '/api/auth.test' && owner)
         return owner.deleted
           ? Response.json({ ok: false, error: 'invalid_auth' })
-          : Response.json(
-              {
-                ok: true,
-                team_id: configToken.teamId,
-                bot_id: `B-${owner.id}`,
-                user_id: `UB-${owner.id}`,
-              },
-              { headers: { 'x-oauth-scopes': owner.botScopes.join(',') } },
-            )
+          : Response.json({
+              ok: true,
+              team_id: configToken.teamId,
+              bot_id: `B-${owner.id}`,
+              user_id: `UB-${owner.id}`,
+            })
       if (url.pathname === '/api/apps.connections.open')
         return Response.json({
           ok: true,

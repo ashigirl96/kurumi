@@ -45,7 +45,7 @@ import {
   footnoteSeparator,
   makeOutbox,
 } from './outbound.ts'
-import { attachmentsRoot, moveConversationDirs, sessionPaths } from './paths.ts'
+import { attachmentsRoot, sessionPaths } from './paths.ts'
 import { recover } from './recovery.ts'
 import type { Sandbox } from './sandbox.ts'
 import { type Rewrite, type ScheduleCard, lastPartCarries } from './schedule-card.ts'
@@ -693,12 +693,9 @@ const makeRuntime = (config: RuntimeConfig) =>
         return 'requested' as const
       }).pipe(Effect.provideService(AgentRuntimeDb, db))
 
-    // 起動のたびに移すので、Release の更新でも開発の起動でも、最初のターンより前に移り終える。
     // 起動時に走っているターンは無いので、前の Host が残した受信の添付ファイルは誰のものでもない。
-    for (const agent of agents.values()) {
-      yield* Effect.promise(() => moveConversationDirs(agent.dir))
+    for (const agent of agents.values())
       rmSync(attachmentsRoot(agent.dir), { recursive: true, force: true })
-    }
     const logRequestFailure = logFailureOnChange('control request failed')
     const checkRequests = (kinds: RequestKinds) =>
       control
@@ -767,14 +764,10 @@ const makeRuntime = (config: RuntimeConfig) =>
     for (const session of wakeSessions) yield* kick(session)
 
     const setAgent = (name: string, agent: AgentConfig) =>
-      Effect.promise(() => moveConversationDirs(agent.dir)).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            if (!agents.has(name)) addedAt.set(name, Date.now())
-            agents.set(name, agent)
-          }),
-        ),
-      )
+      Effect.sync(() => {
+        if (!agents.has(name)) addedAt.set(name, Date.now())
+        agents.set(name, agent)
+      })
 
     // 外してから止めるので、止める間に予定の回や整理が、この Agent のターンを新しく始めない。
     const removeAgent = (name: string) =>

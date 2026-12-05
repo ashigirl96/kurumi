@@ -53,8 +53,6 @@ export const proposeFrom = (
         agent: '',
         connectionId: '',
         ...c,
-        rpcMethod: null,
-        tool: null,
         decision: 'allow',
         source: 'approval',
         createdAt: new Date(0),

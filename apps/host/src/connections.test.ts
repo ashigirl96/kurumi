@@ -454,23 +454,6 @@ describe('connection list', () => {
     expect(r.out + r.err).not.toContain(secret)
   })
 
-  test('reads a connection that still holds an MCP route as one with no such route', async () => {
-    await addConnection('internal', dest)
-    await addConnection('docs', 'mcp.example.test')
-    const db = new Database(storeFile())
-    db.run(
-      `UPDATE connections SET routes = '{"mcp":{"url":{"host":"mcp.example.test","port":443,"path":"/mcp"},"protocol":"2025-11-25","tools":{}}}' WHERE name = 'docs'`,
-    )
-    db.close()
-    const r = await h.run(['connection', 'list'])
-    expect(r.code).toBe(0)
-    expect(r.out.split('\n')).toEqual([
-      ['docs', 'mcp.example.test', 'usable', '-', 'mcp.example.test:443'].join('\t'),
-      ['internal', dest, 'usable', 'cli', `${dest}:443`].join('\t'),
-    ])
-    expect((await h.run(['connection', 'remove', 'docs'])).code).toBe(0)
-  })
-
   test('is empty without a store, and creates neither a store nor a key', async () => {
     const r = await h.run(['connection', 'list'])
     expect([r.code, r.out]).toEqual([0, ''])

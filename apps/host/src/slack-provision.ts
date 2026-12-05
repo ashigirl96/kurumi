@@ -7,7 +7,6 @@ import {
   type SlackApp,
   AppRecordTaken,
   findSlackApp,
-  listSlackApps,
   openSlackConfig,
   recordSlackApp,
   removeSlackApp,
@@ -19,7 +18,7 @@ import {
   removeConnectionById,
 } from '@kurumi/connections/store'
 import { removeAgent, setChannel } from '@kurumi/settings/store'
-import { slackManifest, withShortcutAndJoinEvent } from '@kurumi/slack-channel/channel'
+import { slackManifest } from '@kurumi/slack-channel/channel'
 import { Effect } from 'effect'
 
 import { credentialOf, verifiedAccount } from './candidate-input.ts'
@@ -31,12 +30,9 @@ import {
   SlackApiError,
   createApp,
   deleteApp,
-  exportManifest,
   installApp,
   setIcon,
-  tokenScopes,
   tokenWorks,
-  updateManifest,
 } from './slack-api.ts'
 import { withConfigToken } from './slack-config.ts'
 import { UserError } from './user-error.ts'
@@ -326,58 +322,4 @@ export const removeSlackAgent = async (c: Provision, out: (line: string) => void
   if (exists && !record && channel && (await run(findConnection({ id: channel.connectionId }))))
     out('keeping its Slack app and connection, which were not made by Kurumi')
   await runSteps(removeSteps, c, out)
-}
-
-/**
- * Kurumi が作った app（`slack_apps` に記録のある app）の manifest に、Agent を作るショートカットと `commands` の scope と、bot が加わった出来事の購読を足し、bot のトークンに `commands` が無い app は入れ直す。bot のトークンは変わらない。
- * 入れ直すかを manifest でなくトークンで決めるのは、当て直しの後に入れ直しだけが失敗しても、流し直しで入れ直すため
- */
-export const updateSlackApps = async (
-  c: Pick<Provision, 'deps' | 'run'> & { readonly agent: string | undefined },
-  out: (line: string) => void,
-) => {
-  const { deps, run, agent } = c
-  const apps = (await run(listSlackApps)).filter((a) => agent === undefined || a.agent === agent)
-  if (apps.length === 0)
-    throw new UserError(
-      agent === undefined
-        ? 'no Slack app made by Kurumi is recorded'
-        : `agent ${agent} has no Slack app that Kurumi made`,
-    )
-  let failed = 0
-  for (const app of apps)
-    try {
-      const done = await withAppToken(c, app, async (token) => {
-        const manifest = withShortcutAndJoinEvent(
-          await exportManifest(deps.fetch, token, app.appId),
-        )
-        if (manifest !== undefined) await updateManifest(deps.fetch, token, app.appId, manifest)
-        const botToken = await botTokenOf(run, app)
-        // Connection の無い作りかけの app は、create-app の流し直しが全部の scope で入れる。
-        if (botToken === undefined && (await run(findConnection({ id: app.connectionId }))))
-          throw new UserError(
-            `the connection ${app.connectionName} is not usable; resume it, then run the same command again`,
-          )
-        const reinstall =
-          botToken !== undefined && !(await tokenScopes(deps.fetch, botToken)).includes('commands')
-        if (reinstall)
-          await installApp(
-            deps.fetch,
-            token,
-            app.appId,
-            slackManifest(app.agent).oauth_config.scopes.bot,
-          )
-        return manifest !== undefined || reinstall
-      })
-      out(
-        done
-          ? `updated the Slack app ${app.appId} of agent ${app.agent}`
-          : `the Slack app ${app.appId} of agent ${app.agent} is up to date`,
-      )
-    } catch (e) {
-      if (!(e instanceof SlackApiError || e instanceof UserError)) throw e
-      failed += 1
-      out(`agent ${app.agent}: ${e.message}`)
-    }
-  if (failed > 0) throw new UserError(`${failed} of ${apps.length} Slack apps were not updated`)
 }

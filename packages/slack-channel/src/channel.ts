@@ -1,7 +1,6 @@
 import type { ChannelInbox, ChannelPort } from '@kurumi/agent-runtime/runtime'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
 import { Effect, type Scope } from 'effect'
-import { z } from 'zod'
 
 import { makeSlackAccessRequests } from './access-request.ts'
 import type { InteractReply, Interaction, Submission } from './approval.ts'
@@ -221,50 +220,3 @@ export const slackManifest = (appName: string) => ({
 
 export const createAppUrl = (appName: string) =>
   `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(slackManifest(appName)))}`
-
-const Exported = z.looseObject({
-  features: z
-    .looseObject({
-      shortcuts: z.array(z.looseObject({ callback_id: z.string().optional() })).optional(),
-    })
-    .optional(),
-  oauth_config: z
-    .looseObject({ scopes: z.looseObject({ bot: z.array(z.string()).optional() }).optional() })
-    .optional(),
-  settings: z
-    .looseObject({
-      event_subscriptions: z.looseObject({ bot_events: z.array(z.string()).optional() }).optional(),
-    })
-    .optional(),
-})
-
-/**
- * 作った後の app の manifest に、Agent を作るショートカットと、それに要る `commands` の scope と、bot が加わった出来事の購読を足す。
- * 全部が入っていれば undefined
- */
-export const withShortcutAndJoinEvent = (exported: Record<string, unknown>) => {
-  const manifest = Exported.parse(exported)
-  const shortcuts = manifest.features?.shortcuts ?? []
-  const bot = manifest.oauth_config?.scopes?.bot ?? []
-  const events = manifest.settings?.event_subscriptions?.bot_events ?? []
-  const hasShortcut = shortcuts.some((s) => s.callback_id === createAgentId)
-  if (hasShortcut && bot.includes(commandsScope) && events.includes(joinEvent)) return undefined
-  return {
-    ...manifest,
-    settings: {
-      ...manifest.settings,
-      event_subscriptions: {
-        ...manifest.settings?.event_subscriptions,
-        bot_events: [...new Set([...events, joinEvent])],
-      },
-    },
-    features: {
-      ...manifest.features,
-      shortcuts: hasShortcut ? shortcuts : [...shortcuts, createAgentShortcut],
-    },
-    oauth_config: {
-      ...manifest.oauth_config,
-      scopes: { ...manifest.oauth_config?.scopes, bot: [...new Set([...bot, commandsScope])] },
-    },
-  }
-}

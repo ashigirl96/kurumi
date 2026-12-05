@@ -1,12 +1,4 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { agentConfigDir } from '@kurumi/agent-runtime/paths'
@@ -24,7 +16,7 @@ import {
 import { Effect } from 'effect'
 
 import { dbLayer, migrateDb } from './db.ts'
-import { agentDir, caDir, dbPath, hostLogPath, instructionsPath } from './paths.ts'
+import { agentDir, caDir, dbPath, hostLogPath } from './paths.ts'
 import { UserError } from './user-error.ts'
 
 export const defaultAgent = 'kurumi'
@@ -33,34 +25,27 @@ export const defaultAgent = 'kurumi'
 const pluginManifest = `${JSON.stringify({ name: 'agent' }, null, 2)}\n`
 
 /** 置き場所が無いときだけ作り、利用者が書き換えた設定には触れない */
-const ensureAgentConfig = (dir: string, claudeMd: string) => {
+const ensureAgentConfig = (dir: string) => {
   if (existsSync(dir)) return
   const partial = `${dir}.partial`
   rmSync(partial, { recursive: true, force: true })
   mkdirSync(join(partial, '.claude-plugin'), { recursive: true })
   writeFileSync(join(partial, '.claude-plugin', 'plugin.json'), pluginManifest)
-  writeFileSync(join(partial, 'CLAUDE.md'), claudeMd)
+  writeFileSync(join(partial, 'CLAUDE.md'), '')
   renameSync(partial, dir)
-}
-
-// 戻したときに前の Release が読めるよう、instructions.md は消さずに残す。
-const migrateAgentConfigs = (home: string) => {
-  const agents = join(home, 'agents')
-  if (!existsSync(agents)) return
-  for (const agent of readdirSync(agents, { withFileTypes: true })) {
-    if (!agent.isDirectory()) continue
-    const instructions = instructionsPath(home, agent.name)
-    ensureAgentConfig(
-      agentConfigDir(agentDir(home, agent.name)),
-      existsSync(instructions) ? readFileSync(instructions, 'utf8') : '',
-    )
-  }
 }
 
 /** 起動は設定の置き場所の無い Agent で止まるので、空の置き場所も作る */
 export const ensureAgentDir = (home: string, agent: string) => {
   mkdirSync(agentDir(home, agent), { recursive: true })
-  ensureAgentConfig(agentConfigDir(agentDir(home, agent)), '')
+  ensureAgentConfig(agentConfigDir(agentDir(home, agent)))
+}
+
+const ensureAgentConfigs = (home: string) => {
+  const agents = join(home, 'agents')
+  if (!existsSync(agents)) return
+  for (const agent of readdirSync(agents, { withFileTypes: true }))
+    if (agent.isDirectory()) ensureAgentConfig(agentConfigDir(agentDir(home, agent.name)))
 }
 
 export const noDb = (home: string) =>
@@ -87,7 +72,7 @@ export const migrateHome = async (home: string) => {
     ensureAgentDir(home, defaultAgent)
     await withDb(home, ensureAgent(defaultAgent))
   }
-  migrateAgentConfigs(home)
+  ensureAgentConfigs(home)
 }
 
 export const readSettings = (home: string) =>

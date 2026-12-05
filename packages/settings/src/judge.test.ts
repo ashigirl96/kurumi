@@ -38,8 +38,6 @@ const rule = (
   host: null,
   method: 'GET',
   path: '/x/**',
-  rpcMethod: null,
-  tool: null,
   decision,
   source: 'cli',
   createdAt: new Date(0),
@@ -149,17 +147,5 @@ describe('validateRule', () => {
     ])
       expect(validateRule(bad)).toBeString()
     expect(validateRule({ ...ok, method: '*', host: 'a.test:8443' })).toBeUndefined()
-  })
-})
-
-describe('decide: 道具の名前を持つ古い Rule', () => {
-  test('どの要求にも当たらない', () => {
-    const old = rule(1, 'allow', {
-      method: 'POST',
-      path: '/**',
-      rpcMethod: 'tools/call',
-      tool: 'x',
-    })
-    expect(against('ask', [old], { ...shape, method: 'POST', path: '/mcp' }).decision).toBe('ask')
   })
 })

@@ -112,9 +112,6 @@ export const rules = sqliteTable(
     // 大文字。'*' は任意。
     method: text().notNull(),
     path: text().notNull(),
-    // MCP の行は DB の移行で消す。
-    rpcMethod: text('rpc_method'),
-    tool: text(),
     decision: text({ enum: decisions }).notNull(),
     source: text({ enum: ruleSources }).notNull(),
     createdAt: timestamp('created_at').notNull(),
