@@ -14,8 +14,6 @@ export const AttachmentRef = z.object({
   size: z.number().optional(),
   /** チャンネルが、取り込めないと分かった理由 */
   unavailable: z.string().optional(),
-  /** スレッドに加わる前の発言に付いていた。中身は取り込まない */
-  earlier: z.literal(true).optional(),
 })
 export type AttachmentRef = z.infer<typeof AttachmentRef>
 

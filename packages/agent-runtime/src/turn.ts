@@ -262,12 +262,7 @@ const promptOf = (
 ) =>
   Effect.gen(function* () {
     const { humans, access } = yield* conversationFacts(conversation)
-    const attachments = yield* stageAttachments(
-      staging,
-      conversation,
-      row,
-      isAllowed(access, row.fromUser),
-    )
+    const attachments = yield* stageAttachments(staging, conversation, row)
     const prompt = JSON.stringify({
       self: { name: conversation.agent },
       conversation: {

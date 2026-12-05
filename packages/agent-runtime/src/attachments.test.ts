@@ -3,12 +3,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { Effect } from 'effect'
+import type { SqlClient } from 'effect/sql'
 import { z } from 'zod'
 
 import { AttachmentUnavailable, type FetchAttachment } from './attachments.ts'
 import { attachmentsRoot } from './paths.ts'
 import { type InboundInput, Runtime } from './runtime.ts'
-import { setAccess, setStyle } from './store.ts'
+import { type AgentRuntimeDb, setAccess, setStyle } from './store.ts'
 import {
   type Harness,
   disposeSandboxes,
@@ -71,6 +72,38 @@ const said = (body: string, overrides: Partial<InboundInput> = {}) =>
   })
 const png = { name: 'a.png', type: 'image/png', ref: 'F1' }
 
+/** ターンを止めた間に、各受信の最初の添付の中身を読む */
+const readDuringTurn = async <E>(
+  receive: Effect.Effect<void, E, Runtime | AgentRuntimeDb | SqlClient.SqlClient>,
+) => {
+  const files = fetcher()
+  const h = harness(() => parked(), { fetchAttachment: files.fetchAttachment })
+  const seen: (readonly [string, string | undefined])[] = []
+  await run(
+    h,
+    Effect.gen(function* () {
+      yield* setAccess(key, 'user')
+      yield* receive
+      yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+      const { attachmentsDir } = h.sandbox.spawns[0]!.turn
+      for (const prompt of promptsOf(h)) {
+        const path = prompt.attachments?.[0]?.path
+        seen.push([
+          prompt.text,
+          path && readFileSync(join(attachmentsDir, path.replace('/attachments/', '')), 'utf8'),
+        ])
+      }
+      h.sandbox.gate(0).release('hold')
+      yield* eventually('turn completed', turnsEnded(1))
+      yield* eventually(
+        'dir removed',
+        Effect.sync(() => !existsSync(attachmentsDir)),
+      )
+    }),
+  )
+  return seen
+}
+
 describe('受信の添付ファイル', () => {
   test('許された人のファイルは、ターンの間だけ読めるパスで渡り、ターンが終わると消える。会話履歴には参照だけが残る', async () => {
     const files = fetcher()
@@ -128,67 +161,57 @@ describe('受信の添付ファイル', () => {
     )
   })
 
-  test('許されない人のファイルと、加わる前の発言のファイルは、名前・種類・参照だけで、取り込まない', async () => {
-    const files = fetcher()
-    const h = harness(() => say('はい'), { fetchAttachment: files.fetchAttachment })
-    await run(
-      h,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        yield* setAccess(key, 'user')
-        yield* setStyle(key, 'timeline')
-        yield* runtime.receive(
-          said('彼の資料', {
-            sender: 'U2',
-            senderName: 'Alice',
-            fromUser: false,
-            attachments: [{ name: 'theirs.pdf', type: 'application/pdf', ref: 'F9' }],
-          }),
-        )
-        yield* runtime.receive(said('どう思う？'))
-        yield* eventually('turn completed', turnsEnded(1))
-      }),
-    )
-    expect(promptsOf(h).map((p) => p.attachments)).toEqual([
-      [{ name: 'theirs.pdf', type: 'application/pdf', ref: 'F9' }],
-      undefined,
+  test('許されない人のファイルと、加わる前の発言のファイルも、ターンの間だけ中身が読める', async () => {
+    expect(
+      await readDuringTurn(
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* setStyle(key, 'timeline')
+          yield* runtime.receive(
+            said('彼の資料', {
+              sender: 'U2',
+              senderName: 'Alice',
+              fromUser: false,
+              attachments: [{ name: 'theirs.pdf', type: 'application/pdf', ref: 'F9' }],
+            }),
+          )
+          yield* runtime.receive(said('どう思う？'))
+        }),
+      ),
+    ).toEqual([
+      ['彼の資料', '中身 F9'],
+      ['どう思う？', undefined],
     ])
-    expect(files.calls).toEqual([])
 
-    const second = fetcher()
-    const h2 = harness(() => say('はい'), { fetchAttachment: second.fetchAttachment })
-    await run(
-      h2,
-      Effect.gen(function* () {
-        const runtime = yield* Runtime
-        yield* setAccess(key, 'user')
-        yield* runtime.receive(
-          said('<@UBOT> 見て', {
-            mentioned: true,
-            threadRoot: '1.1',
-            platformMessageId: '1.2',
-            earlierInThread: Effect.succeed([
-              {
-                platformMessageId: '1.1',
-                sender: 'user',
-                senderName: '利用者',
-                fromUser: true,
-                mentioned: false,
-                body: '根の発言',
-                receivedAt: new Date(Date.now() - 1000),
-                attachments: [{ name: 'root.png', type: 'image/png', ref: 'F8' }],
-              },
-            ]),
-          }),
-        )
-        yield* eventually('turn completed', turnsEnded(1))
-      }),
-    )
-    expect(promptsOf(h2).map((p) => [p.text, p.attachments])).toEqual([
-      ['根の発言', [{ name: 'root.png', type: 'image/png', ref: 'F8' }]],
+    expect(
+      await readDuringTurn(
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(
+            said('<@UBOT> 見て', {
+              mentioned: true,
+              threadRoot: '1.1',
+              platformMessageId: '1.2',
+              earlierInThread: Effect.succeed([
+                {
+                  platformMessageId: '1.1',
+                  sender: 'user',
+                  senderName: '利用者',
+                  fromUser: true,
+                  mentioned: false,
+                  body: '根の発言',
+                  receivedAt: new Date(Date.now() - 1000),
+                  attachments: [{ name: 'root.png', type: 'image/png', ref: 'F8' }],
+                },
+              ]),
+            }),
+          )
+        }),
+      ),
+    ).toEqual([
+      ['根の発言', '中身 F8'],
       ['<@UBOT> 見て', undefined],
     ])
-    expect(second.calls).toEqual([])
   })
 
   test('取り込めなかったファイルは、理由つきで渡り、ターンは続く', async () => {

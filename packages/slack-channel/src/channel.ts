@@ -216,7 +216,7 @@ export const slackManifest = (appName: string) => ({
         // ショートカットに要る。無いと、Slack は manifest を invalid_manifest で断る。
         commandsScope,
       ],
-      // user に files:read を与えると、Slack の公式 MCP が、Kurumi が取り込まないと決めた添付ファイルの中身まで読める。
+      // 添付ファイルは bot の権限で取り込む。user に files:read を与えると、Slack の公式 MCP が bot の参加していないチャンネルの添付ファイルの中身まで読める。
       user: ['search:read.public', 'channels:history', 'chat:write'],
     },
     redirect_urls: ['http://127.0.0.1:53682/callback'],

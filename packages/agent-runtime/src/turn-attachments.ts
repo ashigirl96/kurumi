@@ -14,7 +14,7 @@ export type AttachmentStaging = {
   readonly channels: Readonly<Record<string, ChannelPort>>
 }
 
-/** 参照だけ・理由つき・読めるパスつきの 3 通り */
+/** 理由つきか、読めるパスつきの 2 通り */
 export type PromptAttachment = {
   readonly name: string
   readonly type: string
@@ -25,20 +25,15 @@ export type PromptAttachment = {
 
 const failedToFetch = '取り込みに失敗しました'
 
-/**
- * ターンが受け取る行の添付を、エージェントに見せる形にする。中身を取り込むのは、許された人の発言の、
- * 加わる前の発言でも取り込めないと分かっているものでもない添付だけ。
- */
+/** ターンが受け取る行の添付を、エージェントに見せる形にする。送った人や加わる前の発言かでは絞らない */
 export const stageAttachments = (
   staging: AttachmentStaging,
   conversation: Pick<ConversationRow, 'channel'>,
   row: Pick<InboundRow, 'id' | 'attachments'>,
-  allowed: boolean,
 ): Effect.Effect<readonly PromptAttachment[]> =>
   Effect.forEach(row.attachments ?? [], (attachment, index) =>
     Effect.gen(function* () {
       const shown = { name: attachment.name, type: attachment.type, ref: attachment.ref }
-      if (!allowed || attachment.earlier) return shown
       if (attachment.unavailable !== undefined)
         return { ...shown, unavailable: attachment.unavailable }
       const fetchAttachment = staging.channels[conversation.channel]?.fetchAttachment

@@ -302,9 +302,7 @@ const toNewInbound = (message: InboundInput, conversationId: ConversationId) => 
 
 const asEarlier = (message: EarlierMessage) => ({
   ...message,
-  attachments: message.attachments?.length
-    ? message.attachments.map((a) => ({ ...a, earlier: true as const }))
-    : null,
+  attachments: message.attachments?.length ? message.attachments : null,
 })
 
 const accessOf = (conversation: ConversationRow) =>
