@@ -46,6 +46,7 @@ const posted: LinkedMessage = {
   senderName: 'Alice',
   postedAt: new Date('2023-11-14T22:13:20.000Z'),
   body: '図です',
+  link: 'https://example.slack.com/archives/C1/p1700000000000100',
   attachments: [
     { name: 'shot.png', type: 'image/png', ref: 'F1' },
     { name: 'gone.txt', type: 'text/plain', ref: 'F404' },

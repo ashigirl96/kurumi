@@ -71,7 +71,7 @@ const refuse = (reason: string) => Effect.fail(new MessageUnreadable({ reason })
 const outsideScope = (scope: ReadScope, room: string) =>
   scope.kind === 'room' && scope.room !== room
 
-/** 読める範囲は、この Agent の bot が参加している会話のうち、呼んだ会話の `scope` の中だけ */
+/** 読める範囲は、この Agent の bot が参加している会話だけ */
 export const makeSlackReadMessageLink = (
   options: { botToken: Token } & SlackApiOptions,
 ): ReadMessageLink => {
@@ -140,7 +140,10 @@ export const makeSlackReadMessageLink = (
                     inclusive: 'true',
                   })).filter((m) => m.ts === target.ts)
       if (found.length === 0 && read !== 'channel') return yield* refuse(messageMissing)
-      const threadRoot = read === 'thread' ? (target.threadTs ?? target.ts) : undefined
+      const threadRoot =
+        read === 'channel'
+          ? undefined
+          : (target.threadTs ?? (read === 'thread' ? target.ts : undefined))
       const names = new Map<string, string>()
       const nameOf = (user: string) =>
         names.has(user)
@@ -159,7 +162,7 @@ export const makeSlackReadMessageLink = (
             postedAt: new Date(Number(message.ts.split('.')[0]) * 1000),
             body: unescapeEntities(message.text ?? ''),
             ...(message.files?.length && { attachments: toAttachments(message.files) }),
-            ...(read !== 'message' && { link: linkOf(message.ts, threadRoot) }),
+            link: linkOf(message.ts, threadRoot),
           } satisfies LinkedMessage
         }),
       )

@@ -6,7 +6,6 @@ import { type AttachmentStaging, stageAttachments } from './turn-attachments.ts'
 
 export type LinkRead = { readonly text: string } | { readonly error: string }
 
-/** 利用者のみの会話（スレッドは親の会話に従う）はどの部屋も読め、それ以外は自分の部屋だけ読める */
 const scopeOf = (conversation: ConversationRow) =>
   conversationFacts(conversation).pipe(
     Effect.map(({ access }): ReadScope =>
@@ -14,10 +13,6 @@ const scopeOf = (conversation: ConversationRow) =>
     ),
   )
 
-/**
- * リンク先を、エージェントに返す JSON にする。1 件の添付は受信の添付と同じ取り込みでターンの置き場に置き、
- * スレッドとチャンネルは添付の参照だけを返す。
- */
 export const readLinkedMessage = (
   staging: AttachmentStaging,
   conversation: ConversationRow,

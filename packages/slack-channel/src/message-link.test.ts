@@ -64,6 +64,7 @@ describe('Slack のメッセージのリンクを読む', () => {
       senderName: 'Alice',
       postedAt: new Date(1700000000 * 1000),
       body: '図です <見て>',
+      link: `${workspace}/archives/C1/p1700000000000100`,
       attachments: [{ name: 'shot.png', type: 'image/png', ref: 'F1', size: 3 }],
     })
     expect(slack.lookups).toContain('conversations.history C1 1700000000.000100')
