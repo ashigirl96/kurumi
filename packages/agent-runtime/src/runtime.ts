@@ -714,16 +714,26 @@ const makeRuntime = (config: RuntimeConfig) =>
         ),
         Effect.provideService(AgentRuntimeDb, db),
       )
+    // Host は Kurumi Home ごとに 1 つなので、ここに無い checking の回は、前の Host の残りか書き終えずに落ちた回
+    const ownedChecks = new Set<number>()
     // 確認は外への要求を待つので、見回りを止めないよう別の fiber で流す
     const queueChecks = (occurrenceIds: readonly number[]) =>
       Effect.forEach(
         occurrenceIds,
-        (id) => withCheckSlot(runOneCheck(id)).pipe(Effect.forkIn(scope)),
+        (id) =>
+          Effect.sync(() => void ownedChecks.add(id)).pipe(
+            Effect.andThen(
+              withCheckSlot(runOneCheck(id)).pipe(
+                Effect.ensuring(Effect.sync(() => void ownedChecks.delete(id))),
+                Effect.forkIn(scope),
+              ),
+            ),
+          ),
         { discard: true },
       )
-    // この Host の見回りが始めた確認を前の Host の残りと取り違えないよう、最初の見回りより前に片付ける
+    // 残った checking の回は前の回が動いていると数えられて次の回を overlap にするので、見回りのたびにその前に片付ける
     const recoverWakeChecks = Effect.gen(function* () {
-      const recovered = yield* recoverChecks(scheduleNow())
+      const recovered = yield* recoverChecks(scheduleNow(), ownedChecks)
       if (recovered.outbound) yield* outbox.notify
       yield* queueChecks(recovered.queued)
     }).pipe(
@@ -782,11 +792,11 @@ const makeRuntime = (config: RuntimeConfig) =>
       Effect.forever,
       Effect.forkIn(scope),
     )
-    yield* recoverWakeChecks
-    yield* checkSchedules
+    const patrol = recoverWakeChecks.pipe(Effect.andThen(checkSchedules))
+    yield* patrol
     yield* Effect.suspend(() =>
       Effect.sleep(config.schedule?.interval ?? 60_000 - (scheduleNow() % 60_000)),
-    ).pipe(Effect.andThen(checkSchedules), Effect.forever, Effect.forkIn(scope))
+    ).pipe(Effect.andThen(patrol), Effect.forever, Effect.forkIn(scope))
     for (const session of wakeSessions) yield* kick(session)
 
     const setAgent = (name: string, agent: AgentConfig) =>

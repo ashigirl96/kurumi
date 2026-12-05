@@ -12,7 +12,7 @@ export type CheckFailure =
   /** `message` は登録の前の試しでエージェントに返すだけで、列にも知らせにも入れない */
   | { readonly kind: 'threw'; readonly message: string }
   | { readonly kind: 'bad-result' }
-  /** 確認を始めた後で Host が止まった */
+  /** 確認を始めた後、結果を書く前に Host が止まったか、DB への書き込みが落ちた */
   | { readonly kind: 'interrupted' }
 
 export type CheckVerdict =
@@ -52,7 +52,7 @@ const failureReasons: Readonly<Record<CheckFailure['kind'], string>> = {
   'no-connector': 'その Connection には、確認を流せる経路がありません',
   threw: '確認の本文が途中で止まりました',
   'bad-result': '確認の本文が、決まった形の答えを返しませんでした',
-  interrupted: '確認の途中で Host が止まりました',
+  interrupted: '確認の途中で Host が止まったか、結果を書けませんでした',
 }
 
 export const failureReason = (failure: CheckFailure) => failureReasons[failure.kind]
