@@ -75,10 +75,7 @@ export const decide = (
       (r) =>
         (r.method === '*' || r.method === shape.method) &&
         hostMatches(r, shape) &&
-        matchPath(r.path, shape.path, r.decision === 'allow' ? 'exact' : 'loose') &&
-        // MCP の行は DB の移行で消す
-        r.rpcMethod === null &&
-        r.tool === null,
+        matchPath(r.path, shape.path, r.decision === 'allow' ? 'exact' : 'loose'),
     )
     .toSorted((a, b) => severity[b.decision] - severity[a.decision] || a.id - b.id)[0]
   return hit

@@ -94,7 +94,7 @@ _Avoid_: precheck、guard、condition、probe
 _Avoid_: Registration Message、登録メッセージ、confirmation、receipt
 
 **Schedule Summary（予定の要約）**:
-エージェントが予定を登録するときに書く、利用者に見せる一行の文。予定のカードに依頼の文の代わりに出す。依頼の文は未来のエージェントに宛てた指示で、内部の言葉が混じるため見せない。登録で必須で、要約の無かった旧い予定には、移行で依頼の最初の行を縮めて入れた。
+エージェントが予定を登録するときに書く、利用者に見せる一行の文。予定のカードに依頼の文の代わりに出す。依頼の文は未来のエージェントに宛てた指示で、内部の言葉が混じるため見せない。登録で必須である。
 _Avoid_: title、description、label
 
 **Occurrence Slot（予定の回の枠）**:

@@ -174,8 +174,6 @@ export const memoryPorts = (seed: MemorySeed = {}): MemoryPorts => {
             host: r.host ?? null,
             method: r.method,
             path: r.path,
-            rpcMethod: null,
-            tool: null,
             decision: r.decision,
             source: 'cli',
             createdAt: new Date(0),

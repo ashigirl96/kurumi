@@ -171,9 +171,5 @@ export const findSlackApp = (
       .at(0),
   )
 
-export const listSlackApps: S<SlackApp[]> = sync(({ db }) =>
-  db.select().from(slackApps).orderBy(slackApps.createdAt).all(),
-)
-
 export const removeSlackApp = (agent: string): S<void> =>
   sync(({ db }) => void db.delete(slackApps).where(eq(slackApps.agent, agent)).run())

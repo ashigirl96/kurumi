@@ -34,7 +34,6 @@ packages/agent-runtime/src/runtime.test.ts:19
 packages/agent-runtime/src/schedule-check.test.ts:7
 packages/agent-runtime/src/schedule-tools.test.ts:1
 packages/agent-runtime/src/schedule.test.ts:8
-packages/agent-runtime/src/testing/db.test.ts:1
 packages/agent-runtime/src/testing/fake-cli.test.ts:5
 packages/agent-runtime/src/testing/fake-cli.ts:1
 packages/agent-runtime/src/testing/fake-connector.ts:1

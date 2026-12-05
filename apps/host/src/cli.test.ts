@@ -41,7 +41,6 @@ describe('migrate on a new home', () => {
     expect(existsSync(join(h.home, 'kurumi.db'))).toBe(true)
     expect(readFileSync(join(h.home, 'agents/kurumi/config/CLAUDE.md'), 'utf8')).toBe('')
     expect(pluginName()).toBe('agent')
-    expect(existsSync(join(h.home, 'agents/kurumi/instructions.md'))).toBe(false)
     expect((await h.run(['show'])).out).toContain('agent kurumi')
   })
 })
@@ -303,14 +302,13 @@ describe('schema check and kurumi migrate', () => {
       }
     })
 
-  test('migrate turns the instructions of a home made before the agent config into its CLAUDE.md', async () => {
+  test('migrate makes an empty config for an agent without one and keeps an edited one', async () => {
     await create()
     const agent = join(h.home, 'agents/kurumi')
     rmSync(join(agent, 'config'), { recursive: true })
-    writeFileSync(join(agent, 'instructions.md'), 'be nice')
 
     expect((await h.run(['migrate'])).code).toBe(0)
-    expect(readFileSync(join(agent, 'config/CLAUDE.md'), 'utf8')).toBe('be nice')
+    expect(readFileSync(join(agent, 'config/CLAUDE.md'), 'utf8')).toBe('')
     expect(pluginName()).toBe('agent')
 
     writeFileSync(join(agent, 'config/CLAUDE.md'), 'edited')

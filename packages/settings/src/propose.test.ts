@@ -15,8 +15,6 @@ const rule = (
   method: 'POST',
   path: '/x/**',
   decision,
-  rpcMethod: null,
-  tool: null,
   source: 'cli',
   createdAt: new Date(0),
   ...extra,

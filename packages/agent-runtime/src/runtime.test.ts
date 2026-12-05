@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs'
 import { dirname, join, relative as relativePath } from 'node:path'
 
 import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
@@ -579,76 +572,6 @@ describe('Runtime', () => {
       const { turn } = h.sandbox.spawns[0]!
       expect(relative(h, turn.workspaceDir)).toBe('work')
       expect(relative(h, turn.configDir)).toMatch(/^sessions\/[^/]+\/cfg$/)
-    })
-
-    test('起動すると、会話ごとだった作業場所と HOME を Agent の作業場所と HOME の下へ失わずに移す', async () => {
-      const h = harness(() => say('答え'))
-      const old = (conversation: string, kind: string) =>
-        join(h.agentDir, 'workspaces', 'slack', conversation, kind)
-      for (const conversation of ['D1', 'C%2E2']) {
-        mkdirSync(join(old(conversation, 'work'), 'repo'), { recursive: true })
-        writeFileSync(join(old(conversation, 'work'), 'repo', 'note.txt'), conversation)
-        mkdirSync(old(conversation, 'home'), { recursive: true })
-        writeFileSync(join(old(conversation, 'home'), '.profile'), conversation)
-      }
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('やあ'))
-          yield* eventually('completed', turnsEnded(1))
-        }),
-      )
-      const { turn } = h.sandbox.spawns[0]!
-      for (const conversation of ['D1', 'C%2E2']) {
-        const moved = join('conversations', 'slack', conversation)
-        expect(readFileSync(join(turn.workspaceDir, moved, 'repo', 'note.txt'), 'utf8')).toBe(
-          conversation,
-        )
-        expect(readFileSync(join(turn.homeDir, moved, '.profile'), 'utf8')).toBe(conversation)
-      }
-      expect(existsSync(join(h.agentDir, 'workspaces'))).toBe(false)
-    })
-
-    test('会話ごとの置き場所の間にファイルがあっても、起動して会話の作業場所を移す', async () => {
-      const h = harness(() => say('答え'))
-      const legacy = join(h.agentDir, 'workspaces')
-      mkdirSync(join(legacy, 'slack', 'D1', 'work'), { recursive: true })
-      writeFileSync(join(legacy, 'slack', 'D1', 'work', 'note.txt'), 'D1')
-      writeFileSync(join(legacy, '.DS_Store'), '')
-      writeFileSync(join(legacy, 'slack', '.DS_Store'), '')
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('やあ'))
-          yield* eventually('completed', turnsEnded(1))
-        }),
-      )
-      const { turn } = h.sandbox.spawns[0]!
-      expect(
-        readFileSync(join(turn.workspaceDir, 'conversations', 'slack', 'D1', 'note.txt'), 'utf8'),
-      ).toBe('D1')
-    })
-
-    test('移す先が既にあれば、会話ごとの作業場所を消さずに残す', async () => {
-      const h = harness(() => say('答え'))
-      const old = join(h.agentDir, 'workspaces', 'slack', 'D1', 'work')
-      mkdirSync(old, { recursive: true })
-      writeFileSync(join(old, 'note.txt'), '古い')
-      const taken = join(h.agentDir, 'work', 'conversations', 'slack', 'D1')
-      mkdirSync(taken, { recursive: true })
-      writeFileSync(join(taken, 'note.txt'), '先客')
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          yield* runtime.receive(inbound('やあ'))
-          yield* eventually('completed', turnsEnded(1))
-        }),
-      )
-      expect(readFileSync(join(old, 'note.txt'), 'utf8')).toBe('古い')
-      expect(readFileSync(join(taken, 'note.txt'), 'utf8')).toBe('先客')
     })
 
     test('空の会話の id は欠陥として落ち、Session を作らない', async () => {
