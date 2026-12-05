@@ -64,6 +64,8 @@ const authOf = async (token: string) =>
     ).json(),
   )
 const botTokenIsLive = async (app: { botToken: string }) => (await authOf(app.botToken)).ok
+const stopPoints = (steps: readonly unknown[]) =>
+  Array.from({ length: steps.length + 1 }, (_, done) => done)
 
 describe('slack config', () => {
   test('stores the token sealed, shows only the workspace, expiry and refresh token, and removes it', async () => {
@@ -258,40 +260,33 @@ describe('resuming agent create', () => {
     expect(apps().map((a) => a.deleted)).toEqual([true, false])
   })
 
-  test('stopping after any step of the sequence, a run of the command finishes the same state', async () => {
-    for (let done = 0; done <= createAppSteps.length; done++) {
-      const own = harness()
-      const was = h
-      h = own
-      try {
-        await setup()
-        await h.run(['agent', 'create', 'work', '--no-slack-app'])
-        const home = openHome(h.home, h.origin, h.places, 'create')
-        await withStoreRun(home, h.places, 'create', (run) =>
-          runSteps(
-            createAppSteps.slice(0, done),
-            {
-              deps: { fetch: routeSlack(h.slack.apiBase, fetch) },
-              home,
-              run,
-              agent: 'work',
-              appName: 'work',
-              icon: undefined,
-            },
-            () => {},
-          ),
-        )
-        expect((await h.run(['slack', 'create-app', '--agent', 'work'])).code).toBe(0)
-        expect(apps().map((a) => [a.name, a.deleted])).toEqual([['work', false]])
-        expect(records()).toHaveLength(1)
-        expect(await shown()).toContain('slack app: slack-work')
-        expect(await botTokenIsLive(apps()[0]!)).toBe(true)
-      } finally {
-        own.cleanup()
-        h = was
-      }
-    }
-  })
+  test.each(stopPoints(createAppSteps))(
+    'stopping after %i steps of the sequence, a run of the command finishes the same state',
+    async (done) => {
+      await setup()
+      await h.run(['agent', 'create', 'work', '--no-slack-app'])
+      const home = openHome(h.home, h.origin, h.places, 'create')
+      await withStoreRun(home, h.places, 'create', (run) =>
+        runSteps(
+          createAppSteps.slice(0, done),
+          {
+            deps: { fetch: routeSlack(h.slack.apiBase, fetch) },
+            home,
+            run,
+            agent: 'work',
+            appName: 'work',
+            icon: undefined,
+          },
+          () => {},
+        ),
+      )
+      expect((await h.run(['slack', 'create-app', '--agent', 'work'])).code).toBe(0)
+      expect(apps().map((a) => [a.name, a.deleted])).toEqual([['work', false]])
+      expect(records()).toHaveLength(1)
+      expect(await shown()).toContain('slack app: slack-work')
+      expect(await botTokenIsLive(apps()[0]!)).toBe(true)
+    },
+  )
 })
 
 describe('slack create-app', () => {
@@ -554,36 +549,29 @@ describe('agent remove', () => {
     expect((await h.run(['connection', 'list'])).out).toContain('slack-work')
   })
 
-  test('stopping after any step of the sequence, a run of the command removes what is left', async () => {
-    for (let done = 0; done <= removeSteps.length; done++) {
-      const own = harness()
-      const was = h
-      h = own
-      try {
-        await made()
-        const home = openHome(h.home, h.origin, h.places, 'create')
-        await withStoreRun(home, h.places, 'create', (run) =>
-          runSteps(
-            removeSteps.slice(0, done),
-            { deps: { fetch: routeSlack(h.slack.apiBase, fetch) }, home, run, agent: 'work' },
-            () => {},
-          ),
-        )
-        const r = await h.run(['agent', 'remove', 'work', '--yes'])
-        expect(r.code).toBe(done === removeSteps.length ? 1 : 0)
-        expect(apps().map((a) => a.deleted)).toEqual([true])
-        expect(await shown()).not.toContain('agent work')
-        expect((await h.run(['connection', 'list'])).out).not.toContain('slack-work')
-        expect(records()).toEqual([])
-        expect((await h.run(['agent', 'remove', 'work', '--yes'])).err).toContain(
-          'no agent named work',
-        )
-      } finally {
-        own.cleanup()
-        h = was
-      }
-    }
-  })
+  test.each(stopPoints(removeSteps))(
+    'stopping after %i steps of the sequence, a run of the command removes what is left',
+    async (done) => {
+      await made()
+      const home = openHome(h.home, h.origin, h.places, 'create')
+      await withStoreRun(home, h.places, 'create', (run) =>
+        runSteps(
+          removeSteps.slice(0, done),
+          { deps: { fetch: routeSlack(h.slack.apiBase, fetch) }, home, run, agent: 'work' },
+          () => {},
+        ),
+      )
+      const r = await h.run(['agent', 'remove', 'work', '--yes'])
+      expect(r.code).toBe(done === removeSteps.length ? 1 : 0)
+      expect(apps().map((a) => a.deleted)).toEqual([true])
+      expect(await shown()).not.toContain('agent work')
+      expect((await h.run(['connection', 'list'])).out).not.toContain('slack-work')
+      expect(records()).toEqual([])
+      expect((await h.run(['agent', 'remove', 'work', '--yes'])).err).toContain(
+        'no agent named work',
+      )
+    },
+  )
 })
 
 const home = () => openHome(h.home, h.origin, h.places, 'create')
