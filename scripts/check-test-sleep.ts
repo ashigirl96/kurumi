@@ -8,7 +8,7 @@ const baselinePath = 'scripts/test-sleep-baseline.txt'
 const outsideTests = [
   'apps/host/src/cli.ts',
   'apps/host/src/main.ts',
-  'packages/agent-runtime/connector-container/codemode.ts',
+  'packages/agent-runtime/images/connector-sandbox/codemode.ts',
   ...new Bun.Glob('packages/*/drizzle.config.ts').scanSync(root),
 ]
 

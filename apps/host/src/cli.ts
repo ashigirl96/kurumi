@@ -2,14 +2,14 @@ import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 
 import {
-  connectorContainerDir,
+  connectorImageDir,
   connectorImageTag,
   dockerConnectorSandbox,
 } from '@kurumi/agent-runtime/connector-sandbox'
 import { addControlRequest } from '@kurumi/agent-runtime/control-store'
 import { listBackups, restoreMemory } from '@kurumi/agent-runtime/memory'
 import { defaultTurnSlots } from '@kurumi/agent-runtime/runtime'
-import { agentContainerDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
+import { agentImageDir, agentImageTag } from '@kurumi/agent-runtime/sandbox'
 import { findSession, listAccess, setAccess, setStyle } from '@kurumi/agent-runtime/store'
 import { nameRule } from '@kurumi/connections/names'
 import { ConnectionStore, exclusive, findConnection } from '@kurumi/connections/store'
@@ -386,12 +386,12 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
     deps.out(zshScript.trimEnd())
   },
   'image prepare': async ({ options, ctx: { deps } }) => {
-    const id = await prepareImage(deps.system, agentContainerDir, {
+    const id = await prepareImage(deps.system, agentImageDir, {
       rebuild: options.rebuild === 'true',
       tag: agentImageTag(),
     })
     deps.out(`${agentImageTag()}\t${id}`)
-    const connectorId = await prepareImage(deps.system, connectorContainerDir, {
+    const connectorId = await prepareImage(deps.system, connectorImageDir, {
       rebuild: options.rebuild === 'true',
       tag: connectorImageTag(),
     })
