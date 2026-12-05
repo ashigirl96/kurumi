@@ -2,6 +2,8 @@
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   // どの package も repo の外に公開しないので、package の入口の export も使われていなければ指摘する。
   "includeEntryExports": true,
+  // `kurumi connector add --from` が Connector Sandbox に読み込ませる package で、repo の中からは import しない。
+  "ignore": [".claude/skills/*/connectors/**"],
   "workspaces": {
     ".": {
       "entry": [".claude/skills/*/scripts/**/*.ts"],
