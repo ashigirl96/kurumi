@@ -14,10 +14,7 @@ ENV NPM_CONFIG_PREFIX=/home/kurumi/.npm-global PIP_USER=1 PIP_BREAK_SYSTEM_PACKA
     BUN_INSTALL=/home/kurumi/.bun BUN_INSTALL_BIN=/home/kurumi/.bun/bin \
     PATH=/home/kurumi/.npm-global/bin:/home/kurumi/.local/bin:/home/kurumi/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # resume でも目次を出すと、目次が変わるたびに全文が履歴に積もるので、Session の始まりと圧縮の後にだけ出す。
-# フックの標準出力が要約の指示になる。exit 2 は自動の圧縮を毎ターン止め続けるので返さない。時間切れは圧縮を止めずに進む
 COPY opt/kurumi/memory-plugin /opt/kurumi/memory-plugin
-# Agent が Connector の Action を発見し、呼ぶ入口。依存の無い 1 ファイルで、import すれば関数、bun で走らせれば CLI になる
 COPY --chmod=755 opt/kurumi/actions.mjs /opt/kurumi/actions.mjs
 RUN ln -s /opt/kurumi/actions.mjs /usr/local/bin/kurumi-action
-# Skill の本文は、承認を待つ時間と Bash の timeout の関係を書く。Bash の timeout の上限は環境変数 BASH_MAX_TIMEOUT_MS（20 分）で上げてあり、裏の仕事は止めてあるので、timeout を明示させる
 COPY opt/kurumi/actions-plugin /opt/kurumi/actions-plugin

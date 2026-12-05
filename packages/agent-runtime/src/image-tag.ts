@@ -13,7 +13,6 @@ const filesOf = (contextDir: string, ignored: ReadonlySet<string>, prefix = ''):
         : [name]
     })
 
-/** build のコンテキストの、`.dockerignore` が外さない全部のファイル。名前順に `パス\0中身\0` を hash して、タグにする。`.dockerignore` の行は、コンテキストの根からのパスと完全に一致するものだけを外す */
 export const imageTag = (repository: string, contextDir: string) => {
   const ignored = new Set(
     readFileSync(join(contextDir, '.dockerignore'), 'utf8')

@@ -29,7 +29,6 @@ const connector: ConnectorConfig = {
   user: '501:20',
 }
 
-// 守りの引数は両方の Sandbox が同じ組み立てを共有するので、出る引数の全部を固定する。
 test('the agent sandbox argv', () => {
   expect(
     dockerRunArgs(agent, turn, {

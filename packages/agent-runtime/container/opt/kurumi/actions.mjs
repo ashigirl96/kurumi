@@ -11,7 +11,6 @@ const post = async (op, body) => {
     // 既定のままだと、承認を待つ間の沈黙を 6 分ほどで切る（測った）。待ちは Bash の timeout が決める
     timeout: false,
   })
-  // 応答は 1 行 1 JSON。承認を待つ間は先に状態の行が来て、最後の行が結果
   return JSON.parse((await response.text()).trimEnd().split('\n').at(-1))
 }
 export const list = () => post('list', {})

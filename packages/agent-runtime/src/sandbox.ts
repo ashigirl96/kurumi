@@ -14,7 +14,6 @@ const execFileAsync = promisify(execFile)
 
 export const agentContainerDir = join(import.meta.dir, '..', 'container')
 
-// コンテキストのファイルを変えるとタグも変わるので、同じタグのイメージがあれば作り直さずに使える。
 export const agentImageTag = (contextDir = agentContainerDir) =>
   imageTag('kurumi-agent', contextDir)
 
