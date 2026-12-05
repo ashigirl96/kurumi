@@ -3,12 +3,12 @@ import { Effect } from 'effect'
 import { type IndicatorTarget, type WorkingIndicator, clearIndicator } from './indicator.ts'
 import type { Sandbox } from './sandbox.ts'
 import {
+  closeTurn,
   listSessionsAwaitingHandoff,
   listSessionsWithUnassignedInbound,
   listUnfinishedTurns,
   releaseAllSendingOutbound,
 } from './store.ts'
-import { closeStoppedTurn } from './turn.ts'
 
 export const recover = <E, R>(
   sandbox: Sandbox,
@@ -22,11 +22,7 @@ export const recover = <E, R>(
     )
     for (const turn of yield* listUnfinishedTurns) {
       if (turn.indicator) yield* clearIndicator(indicatorOf(turn.indicator), turn.indicator)
-      yield* closeStoppedTurn({
-        turnId: turn.id,
-        sessionId: turn.sessionId,
-        silent: turn.maintenance !== null,
-      })
+      yield* closeTurn(turn.id, { _tag: 'Interrupted', reason: 'host_stopped' })
       if (turn.maintenance !== null) yield* discardMaintenanceSession(turn.sessionId)
     }
     yield* releaseAllSendingOutbound

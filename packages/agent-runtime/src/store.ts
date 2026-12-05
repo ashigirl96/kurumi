@@ -1111,57 +1111,103 @@ export const insertProgress = (
     )
   })
 
-export type TurnClosing = (
-  | ({ readonly to: 'completed' } & {
-      readonly [K in keyof ClosingDecision | 'lastAssistantUuid']?: never
-    })
-  | ({
-      readonly to: 'failed' | 'interrupted'
-      readonly lastAssistantUuid: string | null
-    } & ClosingDecision)
-) & {
-  readonly turnId: TurnId
-  readonly sessionId: string
-  readonly from: readonly (typeof unfinishedTurnStates)[number][]
-  readonly endReason: string | null
-  readonly inboundOutcome: 'answered' | 'failed' | 'interrupted'
-  readonly notice: { readonly idempotencyKey: string; readonly body: string } | null
-  /** このターンの受信を、結果を付けずに未割り当てへ戻す。ターンは何も実行していないので、次のターンが答える */
-  readonly releaseAllInbound?: true
+export type TurnEnd =
+  | { readonly _tag: 'Completed' }
+  | { readonly _tag: 'Failed'; readonly terminalReason: string | null }
+  | {
+      readonly _tag: 'Interrupted'
+      readonly reason:
+        | 'stopped'
+        | 'timeout'
+        | 'sandbox_exit'
+        | 'host_stopped'
+        | 'host_error'
+        | 'resume_unreadable'
+    }
+
+export type Held = { readonly lastAssistantUuid: string | null; readonly decision: ClosingDecision }
+
+const nothingHeld: Held = { lastAssistantUuid: null, decision: {} }
+
+/** closing の行は答えを書き終えているので completed で閉じ、Host が止まった整理のターンだけは Memory を合わせないので interrupted で閉じる */
+export const resolveClose = (
+  row: { readonly state: TurnState; readonly maintenance: boolean },
+  end: TurnEnd,
+): TurnEnd | undefined => {
+  const unexpected = { _tag: 'Interrupted', reason: 'host_error' } as const
+  switch (row.state) {
+    case 'queued':
+      return end._tag === 'Interrupted' ? end : unexpected
+    case 'running':
+      return end._tag === 'Completed' ? unexpected : end
+    case 'closing':
+      return row.maintenance && end._tag === 'Interrupted' && end.reason === 'host_stopped'
+        ? end
+        : { _tag: 'Completed' }
+    default:
+      return undefined
+  }
 }
 
-export const closeTurn = (closing: TurnClosing) =>
+const closedStates = {
+  Completed: { state: 'completed', inboundOutcome: 'answered' },
+  Failed: { state: 'failed', inboundOutcome: 'failed' },
+  Interrupted: { state: 'interrupted', inboundOutcome: 'interrupted' },
+} as const
+
+const noticeOf = (turnId: TurnId, end: TurnEnd) => {
+  if (end._tag === 'Failed')
+    return { idempotencyKey: `notice:failed:${turnId}`, body: 'モデルを呼べませんでした。' }
+  if (end._tag === 'Interrupted' && end.reason !== 'resume_unreadable')
+    return { idempotencyKey: `notice:interrupted:${turnId}`, body: '作業を中断しました。' }
+  return null
+}
+
+/** closing の行は進んだときに書いた決定で閉じるので、`held` は closing に進む前に閉じるときにだけ使う */
+export const closeTurn = (turnId: TurnId, end: TurnEnd, held: Held = nothingHeld) =>
   Effect.gen(function* () {
-    if (
-      !closing.from.every((from) =>
-        (turnTransitions[from] as readonly TurnState[]).includes(closing.to),
-      )
-    )
-      return false
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
+        const [row] = yield* tx
+          .select({
+            state: turns.state,
+            maintenance: turns.maintenance,
+            sessionId: turns.sessionId,
+            closingDecision: turns.closingDecision,
+          })
+          .from(turns)
+          .where(eq(turns.id, turnId))
+        const settled =
+          row && resolveClose({ state: row.state, maintenance: row.maintenance !== null }, end)
+        if (!row || !settled) return 'already-closed' as const
+        const { state, inboundOutcome } = closedStates[settled._tag]
+        const wasClosing = row.state === 'closing'
         const now = new Date()
         const moved = yield* tx
           .update(turns)
           .set({
-            state: closing.to,
+            state,
             endedAt: now,
-            endReason: closing.endReason,
-            ...(closing.to === 'completed' ? {} : { lastAssistantUuid: closing.lastAssistantUuid }),
+            endReason:
+              settled._tag === 'Completed'
+                ? null
+                : settled._tag === 'Failed'
+                  ? settled.terminalReason
+                  : settled.reason,
+            ...(wasClosing ? {} : { lastAssistantUuid: held.lastAssistantUuid }),
           })
-          .where(and(eq(turns.id, closing.turnId), inArray(turns.state, [...closing.from])))
-          .returning({ closingDecision: turns.closingDecision })
-        const [row] = moved
-        if (row === undefined) return false
-        const decided = closing.to === 'completed' ? (row.closingDecision ?? {}) : closing
+          .where(and(eq(turns.id, turnId), eq(turns.state, row.state)))
+          .returning({ id: turns.id })
+        if (moved.length === 0) return 'already-closed' as const
+        const decided = wasClosing ? (row.closingDecision ?? {}) : held.decision
         yield* tx
           .update(inboundMessages)
           .set({
-            outcome: closing.inboundOutcome,
-            answeredAt: closing.inboundOutcome === 'answered' ? now : null,
+            outcome: inboundOutcome,
+            answeredAt: inboundOutcome === 'answered' ? now : null,
           })
-          .where(eq(inboundMessages.turnId, closing.turnId))
+          .where(eq(inboundMessages.turnId, turnId))
         if (decided.skippedInbound?.length) {
           yield* tx
             .update(inboundMessages)
@@ -1175,13 +1221,13 @@ export const closeTurn = (closing: TurnClosing) =>
             .where(inArray(inboundMessages.id, [...decided.cancelledInbound]))
         }
         // 答え終わらずに閉じたターンでは、モデルが読んだかどうかを問わず残しただけの発言を戻す。黙って失うより重複を選ぶ。
-        if (closing.inboundOutcome !== 'answered') {
+        if (inboundOutcome !== 'answered') {
           yield* tx
             .update(inboundMessages)
             .set({ turnId: null, outcome: null, answeredAt: null })
             .where(
               and(
-                eq(inboundMessages.turnId, closing.turnId),
+                eq(inboundMessages.turnId, turnId),
                 eq(inboundMessages.wakes, false),
                 ne(inboundMessages.outcome, 'skipped'),
               ),
@@ -1199,17 +1245,18 @@ export const closeTurn = (closing: TurnClosing) =>
               ),
             )
         }
-        if (closing.releaseAllInbound) {
+        // 会話を見つけられなかったターンは何も実行していないので、受信を結果を付けずに戻し、次のターンが答える。
+        if (settled._tag === 'Interrupted' && settled.reason === 'resume_unreadable') {
           yield* tx
             .update(inboundMessages)
             .set({ turnId: null, outcome: null, answeredAt: null })
-            .where(eq(inboundMessages.turnId, closing.turnId))
+            .where(eq(inboundMessages.turnId, turnId))
         }
-        if (decided.branch && closing.to === 'completed') {
+        if (decided.branch && state === 'completed') {
           const [parentSession] = yield* tx
             .select()
             .from(sessions)
-            .where(eq(sessions.id, closing.sessionId))
+            .where(eq(sessions.id, row.sessionId))
           const [parent] = parentSession
             ? yield* tx
                 .select()
@@ -1242,21 +1289,22 @@ export const closeTurn = (closing: TurnClosing) =>
               .onConflictDoNothing()
           }
         }
-        yield* flushCards(tx, closing.turnId, closing.sessionId)
-        if (closing.notice) {
+        yield* flushCards(tx, turnId, row.sessionId)
+        const notice = row.maintenance === null ? noticeOf(turnId, settled) : null
+        if (notice) {
           yield* tx
             .insert(outboundMessages)
             .values({
-              sessionId: closing.sessionId,
-              turnId: closing.turnId,
+              sessionId: row.sessionId,
+              turnId: turnId,
               kind: 'notice',
-              body: closing.notice.body,
-              idempotencyKey: closing.notice.idempotencyKey,
+              body: notice.body,
+              idempotencyKey: notice.idempotencyKey,
               state: 'pending',
             })
             .onConflictDoNothing()
         }
-        return true
+        return 'closed' as const
       }),
     )
   })

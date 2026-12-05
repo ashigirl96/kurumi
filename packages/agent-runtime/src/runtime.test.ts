@@ -15,6 +15,8 @@ import { z } from 'zod'
 
 import { addControlRequest, listPendingControlRequests } from './control-store.ts'
 import { Runtime } from './runtime.ts'
+import type { TurnState } from './schema.ts'
+import { type TurnEnd, resolveClose } from './store.ts'
 import type { Step } from './testing/fake-cli.ts'
 import {
   type Harness,
@@ -73,6 +75,12 @@ const ran = (dir: string) =>
     .filter((f) => f.endsWith('.txt'))
     .toSorted()
 const atHold = (h: Harness) => Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+const interrupted = (reason: Extract<TurnEnd, { _tag: 'Interrupted' }>['reason']): TurnEnd => ({
+  _tag: 'Interrupted',
+  reason,
+})
+const close = (state: TurnState, end: TurnEnd, maintenance = false) =>
+  resolveClose({ state, maintenance }, end)
 const pendingRegister = () => {
   const entered = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
@@ -725,6 +733,38 @@ describe('Runtime', () => {
   })
 
   describe('ターンの終わり方', () => {
+    test('行の状態と終わった理由から、行を閉じる終わり方を 1 つの表で決める', () => {
+      const completed: TurnEnd = { _tag: 'Completed' }
+      const failed: TurnEnd = { _tag: 'Failed', terminalReason: 'api_error' }
+      const reasons = [
+        'stopped',
+        'timeout',
+        'sandbox_exit',
+        'host_stopped',
+        'host_error',
+        'resume_unreadable',
+      ] as const
+      const ends = [completed, failed, ...reasons.map(interrupted)]
+
+      expect(close('queued', interrupted('stopped'))).toEqual(interrupted('stopped'))
+      expect(close('queued', failed)).toEqual(interrupted('host_error'))
+      expect(close('running', failed)).toEqual(failed)
+      expect(close('running', interrupted('timeout'), true)).toEqual(interrupted('timeout'))
+      expect(close('running', completed)).toEqual(interrupted('host_error'))
+      expect(close('closing', interrupted('host_stopped'), true)).toEqual(
+        interrupted('host_stopped'),
+      )
+      for (const maintenance of [false, true]) {
+        for (const end of ends) {
+          if (maintenance && end._tag === 'Interrupted' && end.reason === 'host_stopped') continue
+          expect(close('closing', end, maintenance)).toEqual(completed)
+        }
+        for (const state of ['completed', 'failed', 'interrupted'] as const) {
+          for (const end of ends) expect(close(state, end, maintenance)).toBeUndefined()
+        }
+      }
+    })
+
     test('答えを書いている途中で時間切れが勝っても、答えを書き終えて completed で閉じ、中断を知らせない', async () => {
       const h = harness(() => ({ first: { steps: [holdStep], finish: { text: '答え' } } }), {
         turnTimeout: '3 seconds',
@@ -797,35 +837,6 @@ describe('Runtime', () => {
         failCompletedOnce,
       )
       expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['final', '答え']])
-    })
-
-    test('閉じる時に DB のターンの状態が想定とずれていても、host_error の interrupted で閉じ直して知らせる', async () => {
-      const h = harness(() => ({
-        first: { steps: [holdStep], finish: { isError: true, terminalReason: 'api_error' } },
-      }))
-      await run(
-        h,
-        Effect.gen(function* () {
-          const runtime = yield* Runtime
-          const sql = yield* SqlClient.SqlClient
-          yield* runtime.receive(inbound('ずれる'))
-          yield* atHold(h)
-          // 承認の待ちが閉じて closing に移るのと、is_error の result が重なった状態を作る。
-          yield* sql`UPDATE turns SET state = 'closing'`
-          h.sandbox.gate(0).release('hold')
-          yield* eventually(
-            'turn ended',
-            Effect.map(allTurns, (rows) => rows[0]?.endedAt != null),
-          )
-          expect((yield* allTurns)[0]).toMatchObject({
-            state: 'interrupted',
-            endReason: 'host_error',
-          })
-          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['interrupted'])
-          yield* deliveredRows(1)
-        }),
-      )
-      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['notice', '作業を中断しました。']])
     })
 
     test('result が is_error なら failed で、受信は failed、知らせが届く', async () => {
