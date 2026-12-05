@@ -196,7 +196,7 @@ describe('メッセージのリンクを読む道具', () => {
     expect(requests.map((r) => r.scope).toSorted((a, b) => a.kind.localeCompare(b.kind))).toEqual([
       { kind: 'any' },
       { kind: 'any' },
-      { kind: 'room', room: 'C1' },
+      { kind: 'own-or-public', room: 'C1' },
     ])
   })
 

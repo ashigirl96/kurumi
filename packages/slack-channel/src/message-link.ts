@@ -63,13 +63,18 @@ const Messages = z.object({
 })
 
 const Conversation = z.object({
-  channel: z.object({ is_im: z.boolean().optional(), is_mpim: z.boolean().optional() }),
+  channel: z.object({
+    name: z.string().optional(),
+    is_im: z.boolean().optional(),
+    is_mpim: z.boolean().optional(),
+    is_private: z.boolean().optional(),
+  }),
 })
 
 const refuse = (reason: string) => Effect.fail(new MessageUnreadable({ reason }))
 
-const outsideScope = (scope: ReadScope, room: string) =>
-  scope.kind === 'room' && scope.room !== room
+const isOutside = (scope: ReadScope, room: string, channel: { is_private?: boolean }) =>
+  scope.kind === 'own-or-public' && scope.room !== room && channel.is_private === true
 
 /** 読める範囲は、この Agent の bot が参加している会話だけ */
 export const makeSlackReadMessageLink = (
@@ -80,10 +85,6 @@ export const makeSlackReadMessageLink = (
     Effect.gen(function* () {
       const target = parseLink(link)
       if (target === undefined) return yield* refuse(notLink)
-      if (outsideScope(scope, target.room))
-        return yield* refuse(
-          'この会話の利用許可が「全員」なので、この会話のチャンネルの外は読めません',
-        )
       if (target.ts === undefined && read !== 'channel')
         return yield* refuse(`${read} の読み取りには、メッセージのリンクが要ります`)
       const token = yield* options.botToken
@@ -107,6 +108,10 @@ export const makeSlackReadMessageLink = (
       ).pipe(unreadable)
       if (channel.is_im || channel.is_mpim)
         return yield* refuse('DM のメッセージは、リンクから読めません')
+      if (isOutside(scope, target.room, channel))
+        return yield* refuse(
+          `この会話の利用許可が「全員」なので、非公開チャンネルの #${channel.name ?? target.room} は読めません。bot との DM からなら読めます`,
+        )
       const call = (method: string, params: Record<string, string>) =>
         readSlack(apiBase, method, token, { channel: target.room, ...params }, Messages).pipe(
           unreadable,

@@ -118,6 +118,8 @@ export type FakeSlack = {
   readonly conversations: Map<string, string>
   /** `conversations.info` が DM（`im`）か 3 人以上の DM（`mpim`）と答える会話 */
   readonly directs: Map<string, 'im' | 'mpim'>
+  /** `conversations.info` が非公開（`is_private`）と答えるチャンネル */
+  readonly privates: Set<string>
   /** スレッドの発言（根を含む）。キーは `<チャンネルの id>:<根の ts>`。無いスレッドは thread_not_found */
   readonly threads: Map<string, ThreadMessage[]>
   /** `conversations.history` が返す会話の発言。キーはチャンネルの id。無い会話は channel_not_found、`notInChannel` の会話は not_in_channel */
@@ -231,6 +233,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const users = new Map<string, string>()
   const conversations = new Map<string, string>()
   const directs = new Map<string, 'im' | 'mpim'>()
+  const privates = new Set<string>()
   const threads = new Map<string, ThreadMessage[]>()
   const history = new Map<string, ThreadMessage[]>()
   const lookups: string[] = []
@@ -446,6 +449,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
                   name: conversations.get(id) ?? id,
                   is_im: direct === 'im',
                   is_mpim: direct === 'mpim',
+                  is_private: privates.has(id),
                 },
               }
             : { ok: false, error: 'channel_not_found' },
@@ -621,6 +625,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     threads,
     history,
     directs,
+    privates,
     files,
     fileRedirects,
     downloads,

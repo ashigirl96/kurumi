@@ -14,7 +14,7 @@ Kurumi Home の資格情報は `setup-kurumi` が作る。ここは Agent ごと
 - 本番は `kurumi`、開発は `verify-kurumi` の `kcli` で命令を流す。開発の Host は `sh .claude/skills/setup-kurumi/scripts/dev-up.sh <利用者の Slack の user id>` で起こす。
 - Slack の操作（DM を送る、チャンネルを作る、bot を招く、返事を待つ）は `real-slack` の手順で行う。環境ごとの値は手元の指示（`~/.claude/repo-local/github.com/ashigirl96/kurumi.md`）にある。
 
-メッセージのリンクを読む道具は、利用者のみの会話では、その Agent の bot が参加しているどのチャンネルも読み、全員の会話では、その会話の部屋だけを読む。
+メッセージのリンクを読む道具は、利用者のみの会話では、その Agent の bot が参加しているどのチャンネルも読み、全員の会話では、その会話の部屋と、bot が参加している公開チャンネルを読む（非公開チャンネルは読めない）。
 
 ## 1. Agent を作る
 
