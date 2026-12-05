@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -115,8 +116,7 @@ const setup = async (mode: 'current' | 'none' = 'current') => {
     writeFileSync(join(h.places.launchAgents, `${label()}.plist`), 'old host')
   }
   const container = join(newRoot(), 'packages/agent-runtime/container')
-  mkdirSync(container, { recursive: true })
-  copyFileSync(join(agentContainerDir, 'Dockerfile'), join(container, 'Dockerfile'))
+  cpSync(agentContainerDir, container, { recursive: true })
   const connectors = join(newRoot(), 'packages/agent-runtime/connector-container')
   mkdirSync(connectors, { recursive: true })
   for (const name of readdirSync(connectorContainerDir).filter((n) => n !== 'node_modules'))

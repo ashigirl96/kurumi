@@ -1,6 +1,4 @@
 import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -9,14 +7,15 @@ import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sd
 import { Data, Effect, Schedule, Semaphore } from 'effect'
 
 import { TooLarge, writeCapped } from './attachments.ts'
+import { dockerClientBaseEnv, hardeningArgs } from './docker-args.ts'
+import { imageTag } from './image-tag.ts'
 
 const execFileAsync = promisify(execFile)
 
 export const agentContainerDir = join(import.meta.dir, '..', 'container')
 
-// Dockerfile を変えるとタグも変わるので、同じタグのイメージがあれば作り直さずに使える。
-export const agentImageTag = (dockerfilePath = join(agentContainerDir, 'Dockerfile')) =>
-  `kurumi-agent:${createHash('sha256').update(readFileSync(dockerfilePath)).digest('hex').slice(0, 12)}`
+export const agentImageTag = (contextDir = agentContainerDir) =>
+  imageTag('kurumi-agent', contextDir)
 
 export type GitIdentity = { readonly name: string; readonly email: string }
 
@@ -133,8 +132,6 @@ const containerEnv = (
 
 const containerHome = '/home/kurumi'
 
-const dockerClientVariables = ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG']
-
 /** docker の client process に渡す環境。値は argv に載せず（host の ps に見える）、ここに入れて `-e KEY` で受け渡す。 */
 export const dockerClientEnv = (
   config: DockerConfig,
@@ -142,12 +139,7 @@ export const dockerClientEnv = (
   options: SpawnOptions,
   hostEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> => ({
-  ...Object.fromEntries(
-    dockerClientVariables.flatMap((key) => {
-      const value = hostEnv[key]
-      return value === undefined ? [] : [[key, value]]
-    }),
-  ),
+  ...dockerClientBaseEnv(hostEnv),
   ...containerEnv(config, turn, options),
 })
 
@@ -163,31 +155,16 @@ export const dockerRunArgs = (
   return [
     'run',
     '-i',
-    '--rm',
-    '--name',
-    turn.name,
-    '--label',
-    config.label,
-    '--cap-drop',
-    'ALL',
-    '--security-opt',
-    'no-new-privileges',
-    '--user',
-    config.user,
-    '--pids-limit',
-    String(pids),
-    '--memory',
-    memory,
-    // --memory だけでは swap に逃げて上限にならない
-    '--memory-swap',
-    memory,
-    '--cpus',
-    cpus,
-    '--read-only',
-    // Docker の tmpfs は既定で noexec で、/tmp で作った実行ファイルが動かない
-    '--tmpfs',
-    '/tmp:exec',
-    '--init',
+    ...hardeningArgs({
+      name: turn.name,
+      label: config.label,
+      user: config.user,
+      pids,
+      memory,
+      cpus,
+      // Docker の tmpfs は既定で noexec で、/tmp で作った実行ファイルが動かない
+      tmpfs: '/tmp:exec',
+    }),
     '-v',
     `${turn.configDir}:/cfg`,
     '-v',

@@ -1,4 +1,3 @@
-import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 
@@ -389,8 +388,9 @@ const handlers: { [K in Exclude<CommandId, '__complete'>]: Handler } = {
   'image prepare': async ({ options, ctx: { deps } }) => {
     const id = await prepareImage(deps.system, agentContainerDir, {
       rebuild: options.rebuild === 'true',
+      tag: agentImageTag(),
     })
-    deps.out(`${agentImageTag(join(agentContainerDir, 'Dockerfile'))}\t${id}`)
+    deps.out(`${agentImageTag()}\t${id}`)
     const connectorId = await prepareImage(deps.system, connectorContainerDir, {
       rebuild: options.rebuild === 'true',
       tag: connectorImageTag(),

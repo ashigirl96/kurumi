@@ -25,6 +25,8 @@
         "src/real/{approval-hold,isolation-check,kill-host,try}.ts",
         "src/testing/recordings/record.ts",
       ],
+      // Agent のイメージに COPY する file で、Agent が書くスクリプトが import する。
+      "ignore": ["container/opt/**"],
     },
     // Connector Sandbox のイメージに写して動かす。依存は Host と別のこの package.json に置く。
     "packages/agent-runtime/connector-container": {

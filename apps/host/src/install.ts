@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { connectorImageTag } from '@kurumi/agent-runtime/connector-sandbox'
+import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
 
 import {
   createBackup,
@@ -236,8 +237,10 @@ const applyUnderLock = async (
   progress.push({ kind: 'backedUp', backup })
   out(`backup: ${backup}`)
 
-  const id = await prepareImage(system, join(origin.root, 'packages/agent-runtime/container'), {
+  const agentContext = join(origin.root, 'packages/agent-runtime/container')
+  const id = await prepareImage(system, agentContext, {
     rebuild: flags.rebuildImage,
+    tag: agentImageTag(agentContext),
   })
   mkdirSync(dirname(imageRecordPath(homePath, commit)), { recursive: true })
   writeFileSync(imageRecordPath(homePath, commit), `${id}\n`)
