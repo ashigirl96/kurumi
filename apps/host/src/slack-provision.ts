@@ -17,12 +17,12 @@ import {
   readCredential,
   removeConnectionById,
 } from '@kurumi/connections/store'
+import type { VerifyFetch } from '@kurumi/connections/verify'
 import { removeAgent, setChannel } from '@kurumi/settings/store'
 import { slackManifest } from '@kurumi/slack-channel/channel'
 import { Effect } from 'effect'
 
 import { credentialOf, verifiedAccount } from './candidate-input.ts'
-import type { CliDeps } from './cli-types.ts'
 import type { Run } from './connection-store.ts'
 import { readSettings, withDb } from './home-db.ts'
 import type { KurumiHome } from './home.ts'
@@ -38,7 +38,7 @@ import { withConfigToken } from './slack-config.ts'
 import { UserError } from './user-error.ts'
 
 export type Provision = {
-  readonly deps: Pick<CliDeps, 'fetch'>
+  readonly deps: { readonly fetch: VerifyFetch }
   readonly home: KurumiHome
   readonly run: Run
   readonly agent: string
