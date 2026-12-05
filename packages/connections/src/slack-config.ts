@@ -19,8 +19,14 @@ export type SlackConfig = {
   readonly expiresAt: Date | null
 }
 
-/** `sealed` は、読んだ時点の封。作り直しの貸し出しを、読んだ値のままのときだけ取るために使う */
-export type OpenedSlackConfig = SlackConfig & { readonly sealed: Buffer }
+/**
+ * `sealed` は、読んだ時点の封。作り直しの貸し出しを、読んだ値のままのときだけ取るために使う。
+ * `rotating` は、切れていない貸し出しを、別の呼び出しが持っていること
+ */
+export type OpenedSlackConfig = SlackConfig & {
+  readonly sealed: Buffer
+  readonly rotating: boolean
+}
 
 export class AppRecordTaken extends Data.TaggedError('AppRecordTaken')<{
   readonly agent: string
@@ -72,6 +78,7 @@ export const openSlackConfig: S<OpenedSlackConfig | undefined> = sync(({ db, key
     teamId: row.teamId,
     expiresAt: row.expiresAt,
     sealed: row.sealed,
+    rotating: row.leaseUntil !== null && row.leaseUntil > new Date(),
     ...heldOf(unseal(key, configAad, row.sealed)),
   }
 })
