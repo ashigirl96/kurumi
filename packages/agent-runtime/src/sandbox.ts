@@ -12,10 +12,9 @@ import { imageTag } from './image-tag.ts'
 
 const execFileAsync = promisify(execFile)
 
-export const agentContainerDir = join(import.meta.dir, '..', 'images', 'agent-sandbox')
+export const agentImageDir = join(import.meta.dir, '..', 'images', 'agent-sandbox')
 
-export const agentImageTag = (contextDir = agentContainerDir) =>
-  imageTag('kurumi-agent', contextDir)
+export const agentImageTag = (contextDir = agentImageDir) => imageTag('kurumi-agent', contextDir)
 
 export type GitIdentity = { readonly name: string; readonly email: string }
 

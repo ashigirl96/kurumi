@@ -10,9 +10,9 @@ import { imageTag } from './image-tag.ts'
 
 const execFileAsync = promisify(execFile)
 
-export const connectorContainerDir = join(import.meta.dir, '..', 'images', 'connector-sandbox')
+export const connectorImageDir = join(import.meta.dir, '..', 'images', 'connector-sandbox')
 
-export const connectorImageTag = (contextDir = connectorContainerDir) =>
+export const connectorImageTag = (contextDir = connectorImageDir) =>
   imageTag('kurumi-connector', contextDir)
 
 export type ConnectorConfig = {

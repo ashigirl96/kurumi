@@ -15,8 +15,8 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
-import { connectorContainerDir } from '@kurumi/agent-runtime/connector-sandbox'
-import { agentContainerDir } from '@kurumi/agent-runtime/sandbox'
+import { connectorImageDir } from '@kurumi/agent-runtime/connector-sandbox'
+import { agentImageDir } from '@kurumi/agent-runtime/sandbox'
 import { transitionTurn } from '@kurumi/agent-runtime/store'
 import { Effect } from 'effect'
 
@@ -115,12 +115,12 @@ const setup = async (mode: 'current' | 'none' = 'current') => {
     loaded.add(label())
     writeFileSync(join(h.places.launchAgents, `${label()}.plist`), 'old host')
   }
-  const container = join(newRoot(), 'packages/agent-runtime/images/agent-sandbox')
-  cpSync(agentContainerDir, container, { recursive: true })
+  const agentContext = join(newRoot(), 'packages/agent-runtime/images/agent-sandbox')
+  cpSync(agentImageDir, agentContext, { recursive: true })
   const connectors = join(newRoot(), 'packages/agent-runtime/images/connector-sandbox')
   mkdirSync(connectors, { recursive: true })
-  for (const name of readdirSync(connectorContainerDir).filter((n) => n !== 'node_modules'))
-    copyFileSync(join(connectorContainerDir, name), join(connectors, name))
+  for (const name of readdirSync(connectorImageDir).filter((n) => n !== 'node_modules'))
+    copyFileSync(join(connectorImageDir, name), join(connectors, name))
   mkdirSync(join(h.places.releases, previous), { recursive: true })
   mkdirSync(join(h.places.current, '..'), { recursive: true })
   Bun.spawnSync(['ln', '-s', join(h.places.releases, previous), h.places.current])

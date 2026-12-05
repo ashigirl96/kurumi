@@ -245,14 +245,11 @@ const applyUnderLock = async (
   mkdirSync(dirname(imageRecordPath(homePath, commit)), { recursive: true })
   writeFileSync(imageRecordPath(homePath, commit), `${id}\n`)
   out(`image: ${id}`)
-  const connectorId = await prepareImage(
-    system,
-    join(origin.root, 'packages/agent-runtime/images/connector-sandbox'),
-    {
-      rebuild: flags.rebuildImage,
-      tag: connectorImageTag(join(origin.root, 'packages/agent-runtime/images/connector-sandbox')),
-    },
-  )
+  const connectorContext = join(origin.root, 'packages/agent-runtime/images/connector-sandbox')
+  const connectorId = await prepareImage(system, connectorContext, {
+    rebuild: flags.rebuildImage,
+    tag: connectorImageTag(connectorContext),
+  })
   writeFileSync(`${imageRecordPath(homePath, commit)}.connector`, `${connectorId}\n`)
   out(`connector image: ${connectorId}`)
 
