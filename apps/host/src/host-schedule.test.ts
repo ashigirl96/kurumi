@@ -179,6 +179,44 @@ describe.skipIf(!lockSupported)('a schedule registered from the CLI on a running
     ).toEqual([{ root: answer1!.ts }])
   })
 
+  test('a new-post answer split into parts posts only the first part to the main stream and the rest in its thread', async () => {
+    const longAnswer = Array.from({ length: 600 }, (_, i) => `row ${i}`).join('\n')
+    const setClock = await startWithClock([
+      [{ kind: 'say', text: '返事' }],
+      [{ kind: 'say', text: longAnswer }],
+    ])
+    await h.run([
+      'schedule',
+      'add',
+      '--conversation',
+      'D1',
+      '--request',
+      '朝の要約',
+      '--summary',
+      '要約',
+      '--cron',
+      '* * * * *',
+    ])
+    expect((await h.run(['schedule', 'set', '1', '--delivery', 'new-post'])).code).toBe(0)
+    setClock(Date.now() + 61_000)
+    await until('occurrence answered', () => answeredOccurrences() === 1)
+    await until(
+      'answer delivered',
+      () =>
+        query(
+          "select id from outbound_messages where kind = 'final' and state = 'delivered' and body like 'row 0%'",
+        ).length === 1,
+    )
+
+    const parts = replies().slice(1)
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.at(-1)?.text).toContain('row 599')
+    expect(parts.map((p) => p.thread_ts)).toEqual([
+      undefined,
+      ...parts.slice(1).map(() => parts[0]!.ts),
+    ])
+  })
+
   test('shows the working indicator on a thread occurrence, and stopping from it posts the interruption notice', async () => {
     const setClock = await startWithClock(parkedSecondTurn)
     expect(
