@@ -9,6 +9,7 @@ import { type OutboundAttachment, maxAttachmentsPerMessage } from './attachments
 import type { ChannelPort } from './channel.ts'
 import { type CheckJob, type CheckVerdict, checkNoteHeading } from './check-verdict.ts'
 import { postTarget } from './conversation-place.ts'
+import { kurumiServer } from './conversation-tools.ts'
 import { type Policy, forbiddenTools, makeGate, memoryTools } from './gate.ts'
 import { withIndicator } from './indicator.ts'
 import { type SourceMessage, createMaintenanceTurn } from './maintenance-store.ts'
@@ -29,7 +30,6 @@ import {
   type InboundMessageId,
   type TurnId,
 } from './schema.ts'
-import { kurumiServer } from './send-tool.ts'
 import {
   type Access,
   AgentRuntimeDb,
