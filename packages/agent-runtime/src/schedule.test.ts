@@ -276,6 +276,72 @@ describe('止まっていた間の回', () => {
   })
 })
 
+describe('見送った回の知らせを出さない・変える場合', () => {
+  const channel = { channel: 'chat', agent: 'test-agent', room: 'C1' } as const
+  const registerInChannel = (
+    now: number,
+    who: { id: string; name: string; isUser: boolean },
+    extra: {
+      rule?: ScheduleRule
+      lateLimitMs?: number
+      limits?: { active: number; days: number }
+    } = {},
+  ) =>
+    Effect.gen(function* () {
+      yield* setAccess(channel, 'everyone')
+      const parent = yield* ensureParent({ ...channel, kind: 'channel', name: 'general' })
+      const { schedule } = yield* registerSchedule(
+        {
+          agent: 'test-agent',
+          conversationId: parent.id,
+          request: '依頼',
+          summary: Summary('依頼の要約'),
+          rule: extra.rule ?? cronRule('* * * * *', now),
+          registrant: who,
+          lateLimitMs: extra.lateLimitMs ?? 30_000,
+          ...(extra.limits && { limits: extra.limits }),
+        },
+        now,
+      )
+      return schedule
+    })
+
+  test('利用許可を外した会話には、遅れた回でも知らせない', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* registerInChannel(at('00:00:30'), registrant)
+        yield* setAccess(channel, undefined)
+        yield* sweepSchedules(at('00:05:45'))
+        expect(yield* outcomes).toEqual(['late', 'late', 'late', 'late', 'late'])
+        expect(yield* lateNotices).toEqual([])
+      }),
+    )
+  })
+
+  test('次の回が期限より後なら、次の回は無いと知らせる', async () => {
+    const h = harness(() => say('はい'))
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* registerInChannel(
+          at('00:00:30'),
+          { id: 'bot', name: 'bot', isUser: false },
+          {
+            rule: cronRule('0 0 * * *', at('00:00:30')),
+            lateLimitMs: 60 * minute,
+            limits: { active: 5, days: 1 },
+          },
+        )
+        yield* sweepSchedules(at('17:00:00'))
+        const [notice] = yield* lateNotices
+        expect(notice!.body).toContain('この予定に、次の回はありません')
+      }),
+    )
+  })
+})
+
 describe('前の回が動いているとき', () => {
   test('答え終える前の回は、前の回が動いていて飛ばしたと記録される', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))

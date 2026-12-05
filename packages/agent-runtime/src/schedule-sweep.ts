@@ -183,6 +183,13 @@ export const noticeLate = (
       )
       .limit(1)
     if (later) return
+    // 利用許可の無い会話には、時刻どおりの回（access）と同じく何も出さない
+    if (!isAllowed(yield* parentAccessOf(tx, schedule.conversationId), schedule.registrantIsUser))
+      return
+    const upcoming =
+      nextAt !== null && (schedule.expiresAt === null || nextAt < schedule.expiresAt)
+        ? nextAt
+        : null
     const zone = zoneOf(schedule.rule)
     const session = yield* ensureActiveSession(tx, schedule.conversationId)
     yield* tx
@@ -194,9 +201,9 @@ export const noticeLate = (
         body: [
           `*「${schedule.summary}」の予定を見送りました*`,
           `${absoluteTime(occurrence.scheduledAt.getTime(), zone, now)} の回は、予定の時刻から大きく遅れたため起こしませんでした。Mac のスリープなどで Kurumi が止まっていると、こうなります。`,
-          nextAt === null
+          upcoming === null
             ? 'この予定に、次の回はありません。'
-            : `次の回は ${absoluteTime(nextAt.getTime(), zone, now)} です。`,
+            : `次の回は ${absoluteTime(upcoming.getTime(), zone, now)} です。`,
           `${footnoteSeparator}kurumi schedule show ${schedule.id}`,
         ].join('\n'),
         idempotencyKey: `late:${occurrence.id}`,
