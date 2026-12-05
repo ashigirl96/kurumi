@@ -11,6 +11,7 @@
 ```sh
 bun apps/cli/src/real/release-check.ts            # 全部
 bun apps/cli/src/real/release-check.ts --only 3   # 段階 3 だけ（段階 0 の準備は常に流れる）
+bun apps/cli/src/real/release-check.ts --from <commit>   # <commit> を先に入れ、段階 2 で今の HEAD へ更新する
 ```
 
 出力は 1 本の step log で、各コマンドの終了コードと所要時間が出る。段階ごとの結果は最後の summary に並ぶ。トークンは出力に出ない（出力の中身は `***` に置き換える）。
@@ -21,6 +22,7 @@ bun apps/cli/src/real/release-check.ts --only 3   # 段階 3 だけ（段階 0 �
 | --- | --- |
 | 0 | `origin/main` を作る。今の `HEAD` を一時の bare repo に `main` として push し、clone する。更新はこの clone から流す |
 | 1 | 最初の導入。`update` が Release・`current`・wrapper・空の本番の Kurumi Home（所有者は Release）を作る。wrapper から Connection（model は本物、Slack は偽の Slack）、Slack の利用者の id、Agent、Slack の app の割り当て、`launch-agent install` を行い、Host が `connected` を出す。偽の Slack に DM を送り、本物の 1 ターンの返信が届く |
+| 2 | `--from <commit>` のときだけ。段階 1 は <commit> の CLI で導入する。HEAD を push し、入れ済みの古い wrapper から `kurumi update` して HEAD へ更新する。`current` が HEAD に替わり、Host が新しい process で接続し直し、wrapper 越しの補完が出て、もう 1 ターン通る |
 | 3 | Host が動いたまま 2 つ目の Release に更新する。Host が新しい process で接続し直し、`current` が替わり、前の Release が残り、もう 1 ターン通る |
 | 4 | Host の入口が import で落ちる commit を push して `update` する。起動確認で失敗し、`current`・DB・backup・動いている Host が変わらない |
 
