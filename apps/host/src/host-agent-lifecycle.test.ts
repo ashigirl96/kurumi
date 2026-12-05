@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -14,6 +14,9 @@ import {
   until,
 } from './host-test-kit.ts'
 import { lockSupported } from './lock.ts'
+
+// Host は Agent の追加・削除を 1 秒ごとに読み直すので、それを何度も待つ試験は既定の 5 秒を超えることがある。
+setDefaultTimeout(20_000)
 
 let h: ReturnType<typeof openHarness>
 beforeEach(() => void (h = openHarness()))
@@ -136,5 +139,5 @@ describe.skipIf(!lockSupported)('agent create and remove against a running host'
       return turnStates('second').every((s) => s === 'completed' || s === 'interrupted')
     })
     expect(turnStates('second')).toEqual(['completed'])
-  }, 20_000)
+  })
 })
