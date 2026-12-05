@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
-import { readableTime } from '@kurumi/agent-runtime/schedule-rule'
+import { readableTime } from '@kurumi/agent-runtime/schedule/rule'
 
 import { harness } from './cli-harness.ts'
 

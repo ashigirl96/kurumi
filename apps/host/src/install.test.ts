@@ -15,8 +15,8 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
-import { connectorImageDir } from '@kurumi/agent-runtime/connector-sandbox'
-import { agentImageDir } from '@kurumi/agent-runtime/sandbox'
+import { agentImageDir } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
+import { connectorImageDir } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
 import { transitionTurn } from '@kurumi/agent-runtime/store'
 import { Effect } from 'effect'
 

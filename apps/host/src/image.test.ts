@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import { connectorImageTag } from '@kurumi/agent-runtime/connector-sandbox'
-import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
+import { agentImageTag } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
+import { connectorImageTag } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
 
 import { type Responder, harness } from './cli-harness.ts'
 

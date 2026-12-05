@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 
-import { connectorImageTag } from '@kurumi/agent-runtime/connector-sandbox'
-import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
+import { agentImageTag } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
+import { connectorImageTag } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
 
 import type { Origin } from './home.ts'
 import { imageRecordPath } from './paths.ts'

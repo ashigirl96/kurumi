@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { WireFile } from '@kurumi/agent-runtime/connector-wire'
-import type { CallOutcome, Connectors } from '@kurumi/agent-runtime/connectors'
+import { WireFile } from '@kurumi/agent-runtime/sandbox/connector-wire'
+import type { CallOutcome, Connectors } from '@kurumi/agent-runtime/sandbox/connectors'
 import { type Connection, type ConnectorRef } from '@kurumi/connections/model'
 import { parseConnector } from '@kurumi/credential-gateway/connector-call'
 import { normalizeTarget } from '@kurumi/credential-gateway/normalize'

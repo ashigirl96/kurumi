@@ -7,8 +7,7 @@ import { Effect, Layer, Semaphore } from 'effect'
 import { type SqlClient, Statement } from 'effect/sql'
 import { z } from 'zod'
 
-import type { ChannelPort } from '../channel.ts'
-import { addControlRequest } from '../control-store.ts'
+import type { ChannelPort } from '../channel/port.ts'
 import { placeOf } from '../conversation-place.ts'
 import { type SessionKey, agentConfigDir, attachmentsRoot, sessionPaths } from '../paths.ts'
 import {
@@ -21,7 +20,7 @@ import {
   type RuntimeConfig,
   type TurnGrant,
 } from '../runtime.ts'
-import type { TurnSandbox } from '../sandbox.ts'
+import type { TurnSandbox } from '../sandbox/agent-sandbox.ts'
 import {
   controlRequests,
   conversations,
@@ -40,7 +39,8 @@ import {
   setStyle,
   storeInbound,
 } from '../store.ts'
-import { inheritedHeading } from '../turn.ts'
+import { addControlRequest } from '../turn/control-store.ts'
+import { inheritedHeading } from '../turn/turn.ts'
 import { testDbLayer } from './db.ts'
 import type { Script } from './fake-cli.ts'
 import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'

@@ -15,7 +15,7 @@ import {
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import type { TurnSandbox } from '../sandbox.ts'
+import type { TurnSandbox } from '../sandbox/agent-sandbox.ts'
 import type { Script } from './fake-cli.ts'
 import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'
 

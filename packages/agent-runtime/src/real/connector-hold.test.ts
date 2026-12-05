@@ -5,8 +5,8 @@ import { describe, expect, test } from 'bun:test'
 import type { ConnectorRef } from '@kurumi/connections/model'
 import { Effect, Exit, Scope } from 'effect'
 
-import { connectorImageTag, dockerConnectorSandbox } from '../connector-sandbox.ts'
-import { type HostReply, makeConnectors } from '../connectors.ts'
+import { connectorImageTag, dockerConnectorSandbox } from '../sandbox/connector-sandbox.ts'
+import { type HostReply, makeConnectors } from '../sandbox/connectors.ts'
 import { realChecksEnabled, realLabel } from './support.ts'
 
 const github: ConnectorRef = { name: 'github', origin: 'shipped' }

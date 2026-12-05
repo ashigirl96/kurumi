@@ -68,7 +68,7 @@ Preconditions:
 - カードの書き直しは `updates` に出る。`updates` は `blocks` も出すので、ボタンの入れ替わりは `blocks` の `actions` で見る。
 - 会話で作る手順は、haiku が道具を呼ぶかに頼る。新しいスレッドで利用者以外が頼むと、haiku が断ることがある（2026-12-04 は 2 回断り、前に予定を作ったスレッドで頼み直して通った）。断った返事は Host の判断ではないので、`schedules` に行が無いことと返事の文を証拠に残して頼み直す。
 - `threads` 型のチャンネルの本流を届け先にした予定は、`here` でも `new-post` で届き、カードに届け方のボタンは出ない。
-- 期限切れ（既定 30 日）は、生の run では待てない。試験（`packages/agent-runtime/src/schedule-others.test.ts`）で確かめる。
+- 期限切れ（既定 30 日）は、生の run では待てない。試験（`packages/agent-runtime/src/schedule/others.test.ts`）で確かめる。
 - Wake Check の回は、確認が先に流れるので、ターンは見回りの数秒後に始まる。`wait` は登録の後の最初の分の頭から数えて 60〜120 秒を見込む。
 - 予定は毎分進むので、`show`・`stop`・`reset-check` を打つ間に次の回が流れると、`n` が 1 つ先に進む。値をその場で `select id,outcome,check_note from occurrences` と `select check_state from schedules` で読み直し、手順の偶奇の関係で確かめる。決まった値で揃えたいときは、回が記録された直後（`occurrences` の行が増えて `checking` でなくなった直後）に打つ。
 - haiku は `tick echoed n2` を `tickechoed n2` と空白を落として返すことがある。`wait` の正規表現は `'^tick'` にし、note の一致は `occurrences.check_note` で見る。

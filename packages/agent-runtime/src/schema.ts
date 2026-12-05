@@ -14,8 +14,8 @@ import { Brand } from 'effect'
 import { z } from 'zod'
 
 import { AttachmentRef, OutboundAttachment, parseAttachments } from './attachments.ts'
-import type { CheckState } from './check-verdict.ts'
-import type { ScheduleRule } from './schedule-rule.ts'
+import type { CheckState } from './schedule/check-verdict.ts'
+import type { ScheduleRule } from './schedule/rule.ts'
 
 export type TurnId = number & Brand.Brand<'TurnId'>
 export const TurnId = Brand.nominal<TurnId>()

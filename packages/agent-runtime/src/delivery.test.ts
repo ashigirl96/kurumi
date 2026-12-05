@@ -3,7 +3,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { interruptUnassignedInbound } from './control-store.ts'
 import { type EarlierMessage, type InboundInput, Runtime } from './runtime.ts'
 import {
   type Access,
@@ -35,6 +34,7 @@ import {
   stopConversation,
   turnsEnded,
 } from './testing/harness.ts'
+import { interruptUnassignedInbound } from './turn/control-store.ts'
 
 afterEach(disposeSandboxes)
 

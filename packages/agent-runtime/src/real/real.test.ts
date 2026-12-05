@@ -19,16 +19,16 @@ import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { connectorImageTag } from '../connector-sandbox.ts'
 import { agentConfigDir } from '../paths.ts'
-import { stopRelay } from '../relay.ts'
 import { Runtime } from '../runtime.ts'
 import {
   containerAgentConfigDir,
   containerMemoryPluginDir,
   dockerSandbox,
   removeContainers,
-} from '../sandbox.ts'
+} from '../sandbox/agent-sandbox.ts'
+import { connectorImageTag } from '../sandbox/connector-sandbox.ts'
+import { stopRelay } from '../sandbox/relay.ts'
 import { setAccess } from '../store.ts'
 import {
   allInbound,
