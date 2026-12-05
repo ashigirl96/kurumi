@@ -1,1 +1,0 @@
-ALTER TABLE `outbound_messages` ADD `delivered_files` integer DEFAULT 0 NOT NULL;

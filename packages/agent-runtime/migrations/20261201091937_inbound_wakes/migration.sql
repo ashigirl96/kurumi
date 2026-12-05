@@ -1,1 +1,0 @@
-ALTER TABLE `inbound_messages` ADD `wakes` integer DEFAULT true NOT NULL;
