@@ -283,10 +283,49 @@ describe('kurumi schedule', () => {
       'check\tConnection gh',
       '  const a = 1',
       '  return { wake: false }',
+      'check state\tnone',
       ...runs,
     ])
     expect((await h.run(['schedule', 'runs', '1'])).out.split('\n')).toEqual(runs)
     expect((await h.run(['schedule', 'show', '9'])).code).toBe(1)
+    db.close()
+  })
+
+  test('show prints the check state, and reset-check clears it and stops a running check', async () => {
+    const db = await setup()
+    await h.run([
+      'schedule',
+      'add',
+      ...thread,
+      '--request',
+      'x',
+      '--summary',
+      '要約',
+      '--cron',
+      '* * * * *',
+    ])
+    db.run('update schedules set "check" = ?, check_state = ? where id = 1', [
+      JSON.stringify({ connection: 'gh', script: 'return { wake: false }' }),
+      JSON.stringify({ cursor: 'a b' }),
+    ])
+    db.run(
+      "insert into occurrences (schedule_id, scheduled_at, recorded_at, outcome) values (1, ?, 0, 'checking')",
+      [Date.parse('2026-12-04T00:01:00Z')],
+    )
+    const stateLine = async () =>
+      (await h.run(['schedule', 'show', '1'])).out
+        .split('\n')
+        .find((l) => l.startsWith('check state'))
+    expect(await stateLine()).toBe('check state\t{"cursor":"a b"}')
+
+    const reset = await h.run(['schedule', 'reset-check', '1'])
+    expect([reset.code, reset.out]).toEqual([0, 'reset the check state of schedule 1'])
+    expect(await stateLine()).toBe('check state\tnone')
+    expect(db.query('select outcome from occurrences').all()).toEqual([{ outcome: 'stopped' }])
+
+    const again = await h.run(['schedule', 'reset-check', '1'])
+    expect([again.code, again.out]).toEqual([0, 'schedule 1 has no check state'])
+    expect((await h.run(['schedule', 'reset-check', '9'])).code).toBe(1)
     db.close()
   })
 
