@@ -38,7 +38,7 @@ _Avoid_: mode、routing、policy
 _Avoid_: membership、wiring、routing
 
 **Access（利用許可）**:
-1 つのエージェントと 1 つの親の会話の組について、誰の受信メッセージでエージェントを動かすかを利用者が決めたもの。未許可、利用者のみ、全員のいずれか。DM ではいつも利用者のみ。スレッドは親の会話の利用許可に従う。メンションの無い発言を残す会話では、許されない人の発言も参考として会話履歴に残り、エージェントに見える。ただし、その発言はエージェントを動かさず、その人の指示に従う根拠にもならない。
+1 つのエージェントと 1 つの親の会話の組について、誰の受信メッセージでエージェントを動かすかを利用者が決めたもの。未許可、利用者のみ、全員のいずれか。DM ではいつも利用者のみ。スレッドは親の会話の利用許可に従う。メンションの無い発言を残す会話では、許されない人の発言も参考として会話履歴に残り、エージェントに見える。ただし、その発言はエージェントを動かさず、その人の指示に従う根拠にもならない。利用許可は、その会話のターンでエージェントが読める範囲も決める。利用者のみの会話（DM を含む）のターンは、bot が参加しているどのチャンネルも、そのチャンネルの利用許可に関わらず読める。全員の会話のターンは、自分のチャンネルの中だけを読める。会話履歴の検索と、チャットサービスのメッセージ 1 件・スレッド・チャンネルの読み取りは、どれもこの範囲に従う。DM は、リンクからは読めない。
 _Avoid_: permission、allowlist、ACL
 
 **Access Request（利用許可の依頼）**:
@@ -144,7 +144,7 @@ _Avoid_: messages_in、input
 _Avoid_: messages_out、reply、output
 
 **Attachment（添付ファイル）**:
-受信メッセージか送信メッセージに付くファイル。中身の正本はチャットサービスにあり、Kurumi は会話履歴に名前、種類、チャットサービスで引き直すための参照だけを残す。受信の添付ファイルは、送った人に関わらず、その受信メッセージを受け取ったターンの間、中身までエージェントに見える。エージェントがメッセージのリンクを読むと、bot が参加しているチャンネルのメッセージの添付ファイルも、そのターンの間、中身まで見える。送信の添付ファイルは、その送信メッセージが届くか、届けるのを諦めるまで、Kurumi が中身を持つ。
+受信メッセージか送信メッセージに付くファイル。中身の正本はチャットサービスにあり、Kurumi は会話履歴に名前、種類、チャットサービスで引き直すための参照だけを残す。受信の添付ファイルは、送った人に関わらず、その受信メッセージを受け取ったターンの間、中身までエージェントに見える。エージェントがメッセージ 1 件のリンクを読むと、読める範囲のメッセージの添付ファイルも、そのターンの間、中身まで見える。スレッドやチャンネルをまとめて読んだときは、添付ファイルの参照だけが見える。送信の添付ファイルは、その送信メッセージが届くか、届けるのを諦めるまで、Kurumi が中身を持つ。
 _Avoid_: file、media、upload、document
 
 ## 境界
@@ -162,7 +162,7 @@ _Avoid_: secret、token、key
 _Avoid_: OAuth app、integration
 
 **Route（経路）**:
-要求が Connection に届く入口の種類。Connector、MCP サーバー、CLI のいずれか。宛先は Route ごとに利用者が確かめ、Rule は Route を区別しない。
+要求が Connection に届く入口の種類。Connector か CLI のいずれか。宛先は Route ごとに利用者が確かめ、Rule は Route を区別しない。
 _Avoid_: path、channel、entry
 
 **Connector（コネクタ）**:
@@ -170,7 +170,7 @@ Connection を使って外部サービスを操作する Action を提供する�
 _Avoid_: plugin、integration、adapter
 
 **Action（アクション）**:
-エージェントが名前と入力で呼ぶ 1 つの操作。Connector が提供するものと、MCP サーバーの道具が当たる。判断の根拠は、呼んだ Action の名前ではなく、実際に送る要求の中身である。MCP では道具の名前が要求に含まれるので、判断に使う。
+エージェントが名前と入力で呼ぶ、Connector が提供する 1 つの操作。外部サービスへの操作は、Action だけを通る。判断の根拠は、呼んだ Action の名前ではなく、実際に送る要求の中身である。Kurumi の中の機能（送信、会話履歴、予定、チャットサービスの読み取り）は Action ではなく、エージェントの道具として Host が持つ。
 _Avoid_: tool、function、operation
 
 **Assignment（割り当て）**:
@@ -178,7 +178,7 @@ _Avoid_: tool、function、operation
 _Avoid_: grant、permission、binding
 
 **Rule（規則）**:
-Assignment の中で、要求の形に Decision を結び付けるもの。要求の形は、宛先、method、path と、MCP では道具の名前で表す。
+Assignment の中で、要求の形に Decision を結び付けるもの。要求の形は、宛先、method、path で表す。
 _Avoid_: policy、ACL、allowlist
 
 **Decision（判断）**:
@@ -206,7 +206,7 @@ Agent の CLI と、モデルが書いたコードが動く、Turn ごとの隔�
 _Avoid_: container、agent container
 
 **Connector Sandbox（コネクタの実行環境）**:
-Connector と MCP のクライアントが動く、ネットワークも Credential も持たない隔離された環境。外への要求は、すべて Credential Gateway が判断して送る。
+Connector が動く、ネットワークも Credential も持たない隔離された環境。Connector ごとに分ける。外への要求は、すべて Credential Gateway が判断して送る。
 _Avoid_: runner、plugin container
 
 ## 運用
