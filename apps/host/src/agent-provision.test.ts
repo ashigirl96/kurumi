@@ -427,6 +427,19 @@ describe('slack update-app', () => {
     expect(partial.err).toContain('1 of 2 Slack apps were not updated')
     expect(shortcutsOf(apps()[1]!)).toHaveLength(1)
   })
+
+  test('counts an app whose Slack answer is not JSON as failed, and updates the others', async () => {
+    await setup()
+    await h.run(['agent', 'create', 'one'])
+    await h.run(['agent', 'create', 'two'])
+    for (const app of apps()) asOldApp(app)
+    h.slack.failNext.set('apps.manifest.export', [503])
+    const partial = await h.run(['slack', 'update-app'])
+    expect(partial.code).toBe(1)
+    expect(partial.out).toContain('agent one: slack apps.manifest.export: 503')
+    expect(partial.out).toContain('added the shortcut to the Slack app A2 of agent two')
+    expect(partial.err).toContain('1 of 2 Slack apps were not updated')
+  })
 })
 
 const made = async () => {

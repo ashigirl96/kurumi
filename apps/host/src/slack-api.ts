@@ -30,7 +30,10 @@ const request = async (
     redirect: 'manual',
     body,
   })
-  const reply = Reply.parse(await response.json())
+  // 流量制限や 5xx は JSON でない応答で返ることがあり、流し直しで進める失敗として呼び出し側に渡す。
+  const parsed = Reply.safeParse(await response.json().catch(() => undefined))
+  if (!parsed.success) throw new SlackApiError(method, String(response.status))
+  const reply = parsed.data
   if (!reply.ok) throw new SlackApiError(method, reply.error ?? String(response.status))
   return { reply, headers: response.headers }
 }

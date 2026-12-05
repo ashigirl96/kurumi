@@ -101,8 +101,8 @@ export type FakeSlack = {
   }
   /** `tooling.tokens.rotate` の応答を遅らせる（ミリ秒）。同時の呼び出しを重ねるため */
   readonly rotateDelayMs: { value: number }
-  /** メソッドごとに、次の呼び出しから 1 つずつ使う失敗の名前。使い切ると、また成功する */
-  readonly failNext: Map<string, string[]>
+  /** メソッドごとに、次の呼び出しから 1 つずつ使う失敗。名前は `ok: false` の応答、数は JSON でない HTML のその状態の応答。使い切ると、また成功する */
+  readonly failNext: Map<string, (string | number)[]>
   /** 設定トークンで呼んだメソッドの記録。`apps.manifest.create <name>` のように、メソッドと対象を並べる */
   readonly provisioned: string[]
   readonly posts: (z.infer<typeof Post> & { readonly token: string; readonly ts: string })[]
@@ -250,7 +250,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     teamId: identity.teamId,
   }
   const rotateDelayMs = { value: 0 }
-  const failNext = new Map<string, string[]>()
+  const failNext = new Map<string, (string | number)[]>()
   const provisioned: string[] = []
   let appCount = 0
   const ownerOf = (token: string) =>
@@ -276,6 +276,11 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           ? undefined
           : new Response('no')
       const failure = failNext.get(url.pathname.slice('/api/'.length))?.shift()
+      if (typeof failure === 'number')
+        return new Response('<html>unavailable</html>', {
+          status: failure,
+          headers: { 'content-type': 'text/html' },
+        })
       if (failure !== undefined) return Response.json({ ok: false, error: failure })
       if (url.pathname === '/api/tooling.tokens.rotate') {
         const refresh = new URLSearchParams(await request.text()).get('refresh_token')
