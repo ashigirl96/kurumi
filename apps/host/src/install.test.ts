@@ -115,9 +115,9 @@ const setup = async (mode: 'current' | 'none' = 'current') => {
     loaded.add(label())
     writeFileSync(join(h.places.launchAgents, `${label()}.plist`), 'old host')
   }
-  const container = join(newRoot(), 'packages/agent-runtime/container')
+  const container = join(newRoot(), 'packages/agent-runtime/images/agent-sandbox')
   cpSync(agentContainerDir, container, { recursive: true })
-  const connectors = join(newRoot(), 'packages/agent-runtime/connector-container')
+  const connectors = join(newRoot(), 'packages/agent-runtime/images/connector-sandbox')
   mkdirSync(connectors, { recursive: true })
   for (const name of readdirSync(connectorContainerDir).filter((n) => n !== 'node_modules'))
     copyFileSync(join(connectorContainerDir, name), join(connectors, name))
