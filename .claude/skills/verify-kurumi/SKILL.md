@@ -97,6 +97,7 @@ bun $S "$RUN" release                          # 止めた呼び出しに 503 �
 - 返事を確かめやすいよう、モデルには決まった 1 語を答えさせる。haiku で 1 ターンは 2〜10 秒ほど。
 - 複数の部分に分かれる長い答えを確かめるときは、`up.sh --model sonnet` で起こす。haiku は長い答えを縮めて返し、分割が起きない。
 - 配達の途中で Host が落ちる場面は、`hold` で後の部分を止め、`kill -9 "$(cat "$RUN/host.pid")"` で Host を落とし、`release` してから `sh .claude/skills/verify-kurumi/scripts/start-host.sh "$RUN"` で起こし直す。`start-host.sh` は偽の Slack の宛先を Host に渡し、`host.pid` を書き換えるので、`down.sh` が起こし直した Host も止める。止めた呼び出しと捨てた呼び出しは `slack.jsonl` に `hold`・`dropped` として残る。
+- `--app` で送る 2 つ目の Agent は、[`features/cli-setup.md`](features/cli-setup.md) の「2 つ目の Agent」の手順で足す。足した後は `--app` を省くと新しい Agent に届き、既定の Agent には `--app xapp-verify` で送る。
 - `--app` に当たる接続が無いと、送る操作は `no open Socket Mode connection for app ...` で落ちる。
 
 状態は Kurumi Home の DB（`$RUN/home/kurumi.db`）で見る。Host が動いている間も読める。
