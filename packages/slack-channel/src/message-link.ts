@@ -51,6 +51,10 @@ const Messages = z.object({
   ),
 })
 
+const Conversation = z.object({
+  channel: z.object({ is_im: z.boolean().optional(), is_mpim: z.boolean().optional() }),
+})
+
 // 非公開チャンネルでは、参加していない bot に Slack は会話が無いと答える。
 const readFailure = (code: string) =>
   code === 'not_in_channel' || code === 'channel_not_found'
@@ -70,14 +74,27 @@ export const makeSlackReadMessageLink = (
     Effect.gen(function* () {
       const target = parseMessageLink(link)
       if (target === undefined) return yield* refuse(notLink)
-      if (target.room.startsWith('D'))
-        return yield* refuse('DM のメッセージは、リンクから読めません')
       const token = yield* options.botToken
       const { url } = yield* callSlack(apiBase, 'auth.test', token, {})
       if (url === undefined || new URL(url).host !== target.host)
         return yield* refuse(
           `ほかの workspace のリンクです。読めるのは ${url} のメッセージだけです`,
         )
+      const unreadable = Effect.mapError((error: unknown) =>
+        error instanceof SlackApiError
+          ? new MessageUnreadable({ reason: readFailure(error.code) })
+          : error,
+      )
+      // 3 人以上の DM の id は C や G で始まるので、id の頭では見分けられない。
+      const { channel } = yield* readSlack(
+        apiBase,
+        'conversations.info',
+        token,
+        { channel: target.room },
+        Conversation,
+      ).pipe(unreadable)
+      if (channel.is_im || channel.is_mpim)
+        return yield* refuse('DM のメッセージは、リンクから読めません')
       // 返信の窓には根も入るので、ts が一致する 1 件を選ぶ。
       const window = {
         channel: target.room,
@@ -95,13 +112,7 @@ export const makeSlackReadMessageLink = (
               { ...window, ts: target.threadTs },
               Messages,
             )
-      ).pipe(
-        Effect.mapError((error) =>
-          error instanceof SlackApiError
-            ? new MessageUnreadable({ reason: readFailure(error.code) })
-            : error,
-        ),
-      )
+      ).pipe(unreadable)
       const message = messages.find((m) => m.ts === target.ts)
       if (message === undefined) return yield* refuse(missing)
       const sender = message.user ?? message.bot_id ?? '不明'

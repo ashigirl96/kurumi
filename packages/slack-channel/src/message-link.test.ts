@@ -65,7 +65,7 @@ describe('Slack のメッセージのリンクを読む', () => {
     expect(slack.lookups).toContain('conversations.replies C1 1700000000.000100')
   })
 
-  test('リンクの形でないもの・ほかの workspace・DM は、Slack を読まずに理由を返す', async () => {
+  test('リンクの形でないもの・ほかの workspace は、Slack を読まずに理由を返す', async () => {
     const { slack, refusal } = setup()
     for (const notLink of [
       'こんにちは',
@@ -77,8 +77,30 @@ describe('Slack のメッセージのリンクを読む', () => {
     expect(await refusal('https://other.slack.com/archives/C1/p1700000000000100')).toContain(
       'ほかの workspace',
     )
-    expect(await refusal(`${workspace}/archives/D1/p1700000000000100`)).toContain('DM')
     expect(slack.lookups.filter((l) => l.startsWith('conversations.'))).toEqual([])
+  })
+
+  test('DM と 3 人以上の DM は、会話の種類を Slack に確かめて、発言を読まずに断る', async () => {
+    const { slack, refusal } = setup()
+    slack.directs.set('D1', 'im')
+    slack.directs.set('C7', 'mpim')
+    slack.history.set('C7', [{ ts: '1700000000.000100', user: 'U2', text: '内緒' }])
+    for (const room of ['D1', 'C7'])
+      expect(await refusal(`${workspace}/archives/${room}/p1700000000000100`)).toBe(
+        'DM のメッセージは、リンクから読めません',
+      )
+    expect(slack.lookups.filter((l) => l.startsWith('conversations.'))).toEqual([
+      'conversations.info D1',
+      'conversations.info C7',
+    ])
+  })
+
+  test('会話の種類を確かめられなければ、発言を読まずに Slack の失敗を理由にして断る', async () => {
+    const { slack, refusal } = setup()
+    slack.history.set('C1', [{ ts: '1700000000.000100', user: 'U2', text: '本文' }])
+    slack.failNext.set('conversations.info', ['missing_scope'])
+    expect(await refusal(`${workspace}/archives/C1/p1700000000000100`)).toContain('missing_scope')
+    expect(slack.lookups.filter((l) => l.startsWith('conversations.history'))).toEqual([])
   })
 
   test('bot が参加していない会話と、無いメッセージは、それぞれ理由を返す', async () => {

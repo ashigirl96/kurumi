@@ -116,6 +116,8 @@ export type FakeSlack = {
   readonly failStatus: { value: boolean }
   readonly users: Map<string, string>
   readonly conversations: Map<string, string>
+  /** `conversations.info` が DM（`im`）か 3 人以上の DM（`mpim`）と答える会話 */
+  readonly directs: Map<string, 'im' | 'mpim'>
   /** スレッドの発言（根を含む）。キーは `<チャンネルの id>:<根の ts>`。無いスレッドは thread_not_found */
   readonly threads: Map<string, ThreadMessage[]>
   /** `conversations.history` が返す会話の発言。キーはチャンネルの id。無い会話は channel_not_found、`notInChannel` の会話は not_in_channel */
@@ -228,6 +230,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const failStatus = { value: false }
   const users = new Map<string, string>()
   const conversations = new Map<string, string>()
+  const directs = new Map<string, 'im' | 'mpim'>()
   const threads = new Map<string, ThreadMessage[]>()
   const history = new Map<string, ThreadMessage[]>()
   const lookups: string[] = []
@@ -425,10 +428,27 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         )
       }
       if (url.pathname === '/api/conversations.info') {
-        lookups.push(`conversations.info ${url.searchParams.get('channel')}`)
-        const name = conversations.get(url.searchParams.get('channel') ?? '')
+        const id = url.searchParams.get('channel') ?? ''
+        lookups.push(`conversations.info ${id}`)
+        const direct = directs.get(id)
+        // 公開チャンネルは、参加していない bot にも会話の情報を返す。
+        const known =
+          conversations.has(id) ||
+          direct !== undefined ||
+          history.has(id) ||
+          notInChannel.has(id) ||
+          [...threads.keys()].some((key) => key.startsWith(`${id}:`))
         return Response.json(
-          name ? { ok: true, channel: { name } } : { ok: false, error: 'channel_not_found' },
+          known
+            ? {
+                ok: true,
+                channel: {
+                  name: conversations.get(id) ?? id,
+                  is_im: direct === 'im',
+                  is_mpim: direct === 'mpim',
+                },
+              }
+            : { ok: false, error: 'channel_not_found' },
         )
       }
       if (url.pathname === '/api/conversations.replies') {
@@ -593,6 +613,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     conversations,
     threads,
     history,
+    directs,
     files,
     fileRedirects,
     downloads,
