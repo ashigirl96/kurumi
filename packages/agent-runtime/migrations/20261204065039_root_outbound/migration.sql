@@ -1,2 +1,0 @@
-ALTER TABLE `occurrences` ADD `root_outbound_id` integer REFERENCES outbound_messages(id);--> statement-breakpoint
-CREATE UNIQUE INDEX `occurrences_root_outbound` ON `occurrences` (`root_outbound_id`);

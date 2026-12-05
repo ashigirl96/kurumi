@@ -1,1 +1,0 @@
-ALTER TABLE `oauth_clients` ADD `authorize_params` text DEFAULT '' NOT NULL;
