@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -16,6 +16,9 @@ import { lockSupported, release, tryLock } from './lock.ts'
 import { slackLockPath } from './paths.ts'
 import { diffAgents } from './running-agents.ts'
 import type { AgentSettings, WantedAgents } from './startup.ts'
+
+// Host は Agent の追加・削除を 1 秒ごとに読み直すので、それを何度も待つ試験は既定の 5 秒を超えることがある。
+setDefaultTimeout(20_000)
 
 let h: ReturnType<typeof openHarness>
 beforeEach(() => void (h = openHarness()))
