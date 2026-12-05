@@ -99,7 +99,7 @@ export type FakeSlack = {
     rotations: number
     teamId: string
   }
-  /** `tooling.tokens.rotate` の応答を遅らせる（ミリ秒）。同時の呼び出しを重ねるため */
+  /** `tooling.tokens.rotate` が回した後、応答を遅らせる（ミリ秒）。回した後に古いトークンで呼ぶ、同時の呼び出しを重ねるため */
   readonly rotateDelayMs: { value: number }
   /** メソッドごとに、次の呼び出しから 1 つずつ使う失敗。名前は `ok: false` の応答、数は JSON でない HTML のその状態の応答。使い切ると、また成功する */
   readonly failNext: Map<string, (string | number)[]>
@@ -284,13 +284,13 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       if (failure !== undefined) return Response.json({ ok: false, error: failure })
       if (url.pathname === '/api/tooling.tokens.rotate') {
         const refresh = new URLSearchParams(await request.text()).get('refresh_token')
-        if (rotateDelayMs.value > 0) await Bun.sleep(rotateDelayMs.value)
         if (refresh !== configToken.refresh)
           return Response.json({ ok: false, error: 'invalid_refresh_token' })
         configToken.rotations += 1
         configToken.access = `xoxe.xoxp-1-config-${configToken.rotations}`
         configToken.refresh = `xoxe-1-config-${configToken.rotations}`
         configToken.expired = false
+        if (rotateDelayMs.value > 0) await Bun.sleep(rotateDelayMs.value)
         const now = Math.floor(Date.now() / 1000)
         return Response.json({
           ok: true,
