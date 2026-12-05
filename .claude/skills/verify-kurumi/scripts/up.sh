@@ -80,6 +80,7 @@ fi
 unset CLAUDE_REAL_TOKEN GITHUB_REAL_PAT SLACK_REAL_APP_TOKEN SLACK_REAL_BOT_TOKEN
 
 cli migrate
+sed -E 's/.*"id":"([^"]+)".*/\1/' "$run/home/home.json" >"$run/home.id"
 cli agent set --model "$model" \
   --git-name Kurumi --git-email 29683674+ashigirl96@users.noreply.github.com \
   --slack-app verify-slack
