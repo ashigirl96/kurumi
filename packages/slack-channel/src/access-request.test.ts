@@ -24,6 +24,7 @@ const waiting = (body: string): AccessRequestRow => ({
     body,
     receivedAtMs: 1_800_000_000_000,
   },
+  joined: null,
   answer: null,
   answeredBy: null,
   answeredAt: null,
@@ -31,10 +32,10 @@ const waiting = (body: string): AccessRequestRow => ({
   createdAt: new Date(1_800_000_000_000),
 })
 
-const setup = (body = '<@UBOT1> 手伝って') => {
+const setup = (initial = waiting('<@UBOT1> 手伝って')) => {
   const slack = fakeSlack()
   closers.push(() => slack.stop())
-  let row = waiting(body)
+  let row = initial
   const requests = makeSlackAccessRequests({
     apiBase: slack.apiBase,
     agent: 'kurumi',
@@ -84,7 +85,7 @@ describe('利用許可の依頼の DM', () => {
 
   test('本文は、人へのメンションを名前の部品にし、ほかは書式を作らない文字のまま見せる', async () => {
     const { slack, requests } = setup(
-      '<@UBOT1> *会話* <#C9> &lt;b&gt; <https://x.example|安全> &amp;',
+      waiting('<@UBOT1> *会話* <#C9> &lt;b&gt; <https://x.example|安全> &amp;'),
     )
     await Effect.runPromise(requests.announce)
 
@@ -103,4 +104,21 @@ describe('利用許可の依頼の DM', () => {
       }),
     )
   })
+
+  test.each([
+    ['access:user', '「利用者のみ」'],
+    ['access:everyone', '「全員」'],
+  ])(
+    '加わったときの依頼をメンションの無いまま %s で許すと、流し直さず、次のメンションから返事すると伝える',
+    async (actionId, answer) => {
+      const { slack, press } = setup({ ...waiting(''), mention: null, joined: { inviter: 'U2' } })
+      let redelivered = 0
+      await press(actionId, () => Effect.sync(() => ((redelivered += 1), 'stored' as const)))
+
+      expect(redelivered).toBe(0)
+      expect(slack.updates.at(-1)!.text).toBe(
+        `:white_check_mark: <@U1> が${answer}で許しました。<#C1> でメンションされたら返事します。`,
+      )
+    },
+  )
 })

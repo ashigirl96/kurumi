@@ -39,6 +39,25 @@ const inChannel = (id: string, user: string, text: string, threadTs?: string) =>
 const mention = (id: string, user: string, threadTs?: string) =>
   inChannel(id, user, `<@${h.slack.identity.botUserId}> 手伝って`, threadTs)
 
+const joined = (id: string, user: string, inviter?: string) => ({
+  type: 'events_api',
+  envelope_id: id,
+  payload: {
+    event: {
+      type: 'member_joined_channel',
+      user,
+      channel: 'C1',
+      channel_type: 'C',
+      team: 'T1',
+      ...(inviter && { inviter }),
+    },
+  },
+})
+
+const botJoined = (id: string, inviter?: string) => joined(id, h.slack.identity.botUserId, inviter)
+
+const acked = (id: string) => h.slack.acks.some((a) => a.envelope_id === id)
+
 const repliesInChannel = () => h.slack.posts.filter((p) => p.channel === 'C1')
 
 const requestPost = () =>
@@ -321,6 +340,118 @@ describe.skipIf(!lockSupported)('host with Slack', () => {
     serveHost()
     await until('posted at startup', () => requestPost() !== undefined)
     expect(requestPost()).toMatchObject({ channel: 'D1' })
+  })
+
+  test('the bot joining a channel posts one request to the DM with the channel and who added it, and someone else joining posts none', async () => {
+    await setupBase()
+    await createHome()
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(joined('j.0', 'UOTHER', 'U1'))
+    await until('acked', () => acked('j.0'))
+    expect(query('select id from access_requests')).toEqual([])
+
+    h.slack.send(botJoined('j.1', 'UOTHER'))
+    await until('requested', () => requestPost() !== undefined)
+    const post = requestPost()!
+    expect(post).toMatchObject({ channel: 'D1', token: tokens.bot })
+    expect(JSON.stringify(post.blocks)).toContain('<#C1>')
+    expect(JSON.stringify(post.blocks)).toContain('*加えた人* <@UOTHER>')
+    expect(
+      JSON.stringify(post.blocks!.find((b) => b.type === 'actions')).match(/access:\w+/g),
+    ).toEqual(['access:deny', 'access:everyone', 'access:user'])
+    expect(h.slack.posts.filter((p) => p.channel === 'D1')).toHaveLength(1)
+    host.kill()
+  })
+
+  test.each(['access:user', 'access:everyone'])(
+    'the bot joining a conversation that waits for an answer, or that is allowed by %s, posts no request',
+    async (answer) => {
+      await setupBase()
+      await createHome()
+      const host = serveHost()
+      await until('connected', () => h.slack.openConnections() === 1)
+
+      h.slack.send(mention('1.1', 'U1'))
+      await until('requested', () => requestPost() !== undefined)
+      h.slack.send(botJoined('j.1', 'U1'))
+      await until('acked', () => acked('j.1'))
+      expect(query('select id from access_requests')).toHaveLength(1)
+
+      pressAccess(answer)
+      await until('replied', () => repliesInChannel().length === 1)
+      h.slack.send(botJoined('j.2', 'U1'))
+      await until('acked again', () => acked('j.2'))
+      expect(query('select id from access_requests')).toHaveLength(1)
+      expect(h.slack.posts.filter((p) => p.channel === 'D1')).toHaveLength(1)
+      host.kill()
+    },
+  )
+
+  test('after a refusal, adding the bot again posts a new request, and a request without an inviter shows 不明', async () => {
+    await setupBase()
+    await createHome()
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(botJoined('j.1'))
+    await until('requested', () => requestPost() !== undefined)
+    expect(JSON.stringify(requestPost()!.blocks)).toContain('*加えた人* 不明')
+    pressAccess('access:deny')
+    await until('request updated', () => h.slack.updates.length === 1)
+    expect(h.slack.updates[0]!.text).toContain('断りました')
+
+    h.slack.send(botJoined('j.2', 'UOTHER'))
+    await until(
+      'second request',
+      () => h.slack.posts.filter((p) => p.channel === 'D1').length === 2,
+    )
+    expect(query('select answer from access_requests order by id')).toEqual([
+      { answer: 'denied' },
+      { answer: null },
+    ])
+    host.kill()
+  })
+
+  test('the first mention while a join request waits is kept on that request and answered once allowed, and a second is not', async () => {
+    await setupBase()
+    await createHome()
+    const host = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+
+    h.slack.send(botJoined('j.1', 'UOTHER'))
+    await until('requested', () => requestPost() !== undefined)
+    h.slack.send(mention('1.1', 'U1'))
+    await until('first acked', () => acked('1.1'))
+    h.slack.send(mention('1.2', 'U1'))
+    await until('second acked', () => acked('1.2'))
+    expect(query('select id from access_requests')).toHaveLength(1)
+
+    pressAccess('access:user')
+    await until('replied', () => repliesInChannel().length === 1)
+    expect(repliesInChannel()[0]).toMatchObject({ channel: 'C1', thread_ts: '1.1', text: '返事' })
+    await until('request updated', () => h.slack.updates.length === 1)
+    expect(h.slack.updates[0]!.text).toContain('許しました')
+    expect(h.slack.posts.filter((p) => p.channel === 'D1')).toHaveLength(1)
+    host.kill()
+  })
+
+  test('a join request whose DM post failed is posted when the host starts again', async () => {
+    await setupBase()
+    await createHome()
+    h.slack.notInChannel.add('U1')
+    const first = serveHost()
+    await until('connected', () => h.slack.openConnections() === 1)
+    h.slack.send(botJoined('j.1', 'UOTHER'))
+    await until('held', () => query('select id from access_requests').length === 1)
+    first.kill(9)
+    await first.exited
+
+    h.slack.notInChannel.delete('U1')
+    serveHost()
+    await until('posted at startup', () => requestPost() !== undefined)
+    expect(JSON.stringify(requestPost()!.blocks)).toContain('*加えた人* <@UOTHER>')
   })
 
   test('set --slack-user takes effect from the next message without a restart', async () => {

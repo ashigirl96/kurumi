@@ -312,6 +312,9 @@ export type HeldMention = {
   readonly receivedAtMs: number
 }
 
+/** bot がチャンネルに加わったときの依頼の出どころ。加えた人は Slack が付けないことがある */
+export type JoinedBy = { readonly inviter?: string }
+
 export const accessRequests = sqliteTable(
   'access_requests',
   {
@@ -319,7 +322,9 @@ export const accessRequests = sqliteTable(
     channel: text().notNull(),
     agent: text().notNull(),
     room: text().notNull(),
-    mention: text({ mode: 'json' }).$type<HeldMention>().notNull(),
+    // 加わったときの依頼は、待つ間の最初のメンションが来るまで空のまま
+    mention: text({ mode: 'json' }).$type<HeldMention>(),
+    joined: text({ mode: 'json' }).$type<JoinedBy>(),
     answer: text({ enum: accessAnswers }),
     answeredBy: text('answered_by'),
     answeredAt: timestamp('answered_at'),

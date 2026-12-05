@@ -15,6 +15,7 @@ import {
   makeSlackDeliver,
 } from './deliver.ts'
 import { makeSlackIndicator } from './indicator.ts'
+import { makeSlackReadMessageLink } from './message-link.ts'
 import { scheduleActions } from './schedule-card.ts'
 import { makeSlackScheduleNotices, stopAction } from './schedule-notice.ts'
 import { makeSlackSchedulePress } from './schedule-press.ts'
@@ -57,6 +58,7 @@ export const makeSlackChannel = (app: SlackApp, env: SlackApiOptions): ChannelPo
     deliver: makeSlackDeliver(options),
     indicator: makeSlackIndicator(options),
     fetchAttachment: makeSlackFetchAttachment(options),
+    readMessageLink: makeSlackReadMessageLink(options),
   }
 }
 
@@ -127,6 +129,16 @@ export const runSlackChannel = (
                 : Effect.void,
             ),
           ),
+      joined: (join) =>
+        inbox
+          .joined(join)
+          .pipe(
+            Effect.tap((outcome) =>
+              outcome === 'access-requested'
+                ? Effect.forkDetach(accessRequests.announce)
+                : Effect.void,
+            ),
+          ),
       stop: inbox.stopFromIndicator,
       interact: (interaction, redeliver) => {
         if ('kind' in interaction) return env.interact(interaction)
@@ -162,6 +174,7 @@ export const notifyUser = (
   )
 
 const commandsScope = 'commands'
+const joinEvent = 'member_joined_channel'
 
 /** 名前は 24 字、説明は 150 字まで */
 const createAgentShortcut = {
@@ -203,7 +216,7 @@ export const slackManifest = (appName: string) => ({
         // ショートカットに要る。無いと、Slack は manifest を invalid_manifest で断る。
         commandsScope,
       ],
-      // user に files:read を与えると、Slack の公式 MCP が、Kurumi が取り込まないと決めた添付ファイルの中身まで読める。
+      // 添付ファイルは bot の権限で取り込む。user に files:read を与えると、Slack の公式 MCP が bot の参加していないチャンネルの添付ファイルの中身まで読める。
       user: ['search:read.public', 'channels:history', 'chat:write'],
     },
     redirect_urls: ['http://127.0.0.1:53682/callback'],
@@ -212,7 +225,13 @@ export const slackManifest = (appName: string) => ({
   },
   settings: {
     event_subscriptions: {
-      bot_events: ['message.im', 'message.channels', 'message.groups', 'agent_session_stopped'],
+      bot_events: [
+        'message.im',
+        'message.channels',
+        'message.groups',
+        'agent_session_stopped',
+        joinEvent,
+      ],
     },
     interactivity: { is_enabled: true },
     org_deploy_enabled: false,
@@ -237,17 +256,33 @@ const Exported = z.looseObject({
   oauth_config: z
     .looseObject({ scopes: z.looseObject({ bot: z.array(z.string()).optional() }).optional() })
     .optional(),
+  settings: z
+    .looseObject({
+      event_subscriptions: z.looseObject({ bot_events: z.array(z.string()).optional() }).optional(),
+    })
+    .optional(),
 })
 
-/** 作った後の app の manifest に、Agent を作るショートカットと、それに要る `commands` の scope を足す。両方が入っていれば undefined */
-export const withCreateAgentShortcut = (exported: Record<string, unknown>) => {
+/**
+ * 作った後の app の manifest に、Agent を作るショートカットと、それに要る `commands` の scope と、bot が加わった出来事の購読を足す。
+ * 全部が入っていれば undefined
+ */
+export const withShortcutAndJoinEvent = (exported: Record<string, unknown>) => {
   const manifest = Exported.parse(exported)
   const shortcuts = manifest.features?.shortcuts ?? []
   const bot = manifest.oauth_config?.scopes?.bot ?? []
+  const events = manifest.settings?.event_subscriptions?.bot_events ?? []
   const hasShortcut = shortcuts.some((s) => s.callback_id === createAgentId)
-  if (hasShortcut && bot.includes(commandsScope)) return undefined
+  if (hasShortcut && bot.includes(commandsScope) && events.includes(joinEvent)) return undefined
   return {
     ...manifest,
+    settings: {
+      ...manifest.settings,
+      event_subscriptions: {
+        ...manifest.settings?.event_subscriptions,
+        bot_events: [...new Set([...events, joinEvent])],
+      },
+    },
     features: {
       ...manifest.features,
       shortcuts: hasShortcut ? shortcuts : [...shortcuts, createAgentShortcut],

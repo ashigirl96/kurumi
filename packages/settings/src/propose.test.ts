@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import type { RuleRow } from './judge.ts'
-import { proposeFrom } from './propose.ts'
+import { offers, proposeFrom } from './propose.ts'
 
 const rule = (
   id: number,
@@ -70,11 +70,46 @@ describe('proposeFrom', () => {
       ),
     ).toEqual({ kind: 'blocked', rule: rule(1, 'ask', { path: '/**' }) }))
 
-  test('MCP の呼び出しには、道具を絞れない候補を出さない', () => {
+  test('MCP の道具の呼び出しには、同じ宛先・method・path で道具 1 つを許す候補だけを出す', () => {
     const mcp = { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post_message' } }
     expect(proposeFrom({ defaultDecision: 'ask', rules: [] }, mcp)).toEqual({
-      kind: 'blocked',
-      rule: undefined,
+      kind: 'candidates',
+      candidates: [
+        { host, method: 'POST', path: '/mcp', rpcMethod: 'tools/call', tool: 'post_message' },
+      ],
     })
+  })
+
+  test('tools/call でない MCP の要求と、定義が変わった道具には、候補を出さない', () => {
+    const ask = rule(1, 'ask', { path: '/mcp', rpcMethod: 'initialize' })
+    expect(
+      proposeFrom(
+        { defaultDecision: 'ask', rules: [ask] },
+        { ...shape, path: '/mcp', mcp: { method: 'initialize' } },
+      ),
+    ).toEqual({ kind: 'blocked', rule: ask })
+    expect(
+      proposeFrom(
+        { defaultDecision: 'ask', rules: [] },
+        { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post', changed: true } },
+      ),
+    ).toMatchObject({ kind: 'blocked' })
+  })
+
+  test('確定できるのは、出した候補と宛先・method・path・JSON-RPC の method・道具の名前の全部が一致するものだけ', () => {
+    const mcp = { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post_message' } }
+    const proposal = proposeFrom({ defaultDecision: 'ask', rules: [] }, mcp)
+    const offered = {
+      host,
+      method: 'POST',
+      path: '/mcp',
+      rpcMethod: 'tools/call',
+      tool: 'post_message',
+    }
+    expect(offers(proposal, offered)).toBe(true)
+    expect(offers(proposal, { ...offered, tool: 'read_channel' })).toBe(false)
+    expect(offers(proposal, { ...offered, rpcMethod: 'tools/list' })).toBe(false)
+    expect(offers(proposal, { host, method: 'POST', path: '/mcp' })).toBe(false)
+    expect(offers({ kind: 'unassigned' }, offered)).toBe(false)
   })
 })

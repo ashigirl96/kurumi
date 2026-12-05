@@ -1,4 +1,4 @@
-import type { AttachmentRef } from '@kurumi/agent-runtime/attachments'
+import type { JoinInput } from '@kurumi/agent-runtime/access-requests'
 import {
   type EarlierMessage,
   type IndicatorStop,
@@ -13,6 +13,7 @@ import type { InteractReply, Interaction, Submission } from './approval.ts'
 import { toInteraction } from './approval.ts'
 import { type CreateAgentOpen, type CreateAgentSubmit, toCreateAgent } from './create-agent.ts'
 import { type Token, callSlack, defaultApiBase, readSlack, slackChannelName } from './deliver.ts'
+import { SlackFile, UserInfo, toAttachments, unescapeEntities } from './slack-message.ts'
 
 export type SlackLog = {
   readonly event:
@@ -21,6 +22,7 @@ export type SlackLog = {
     | 'open-failed'
     | 'ignored'
     | 'receive-failed'
+    | 'join-failed'
     | 'lookup-failed'
     | 'stop-failed'
     | 'interact-failed'
@@ -36,6 +38,8 @@ export type SocketModeOptions = {
   readonly agent: string
   readonly apiBase?: string
   readonly receive: (input: InboundInput) => Effect.Effect<ReceiveOutcome, unknown>
+  /** 自分の bot がチャンネルに加わったとき */
+  readonly joined: (join: JoinInput) => Effect.Effect<unknown, unknown>
   readonly stop: (request: IndicatorStop) => Effect.Effect<StopOutcome, unknown>
   /** ボタンの押下と、Agent を作るショートカットの操作。無ければ、操作を受け取っても何もしない。`redeliver` は、残していた受信を、`receive` と同じ道（加わる前の発言の読み込みを含む）にもう一度流す */
   readonly interact?: (
@@ -54,40 +58,6 @@ const Envelope = z.object({
   payload: z.unknown().optional(),
 })
 type Envelope = z.infer<typeof Envelope>
-
-const SlackFile = z.looseObject({
-  id: z.string(),
-  name: z.string().optional(),
-  title: z.string().optional(),
-  mimetype: z.string().optional(),
-  size: z.number().optional(),
-  mode: z.string().optional(),
-  is_external: z.boolean().optional(),
-  is_hidden_by_limit: z.boolean().optional(),
-  is_tombstoned: z.boolean().optional(),
-})
-
-/** 読めないと分かるものだけ理由を付ける。Slack Connect の制限などは、取り込むときに `files.info` が答える */
-const unreadableReason = (file: z.infer<typeof SlackFile>) =>
-  file.is_external || file.mode === 'external'
-    ? '外部サービスのファイルで、Slack からは取り込めません'
-    : file.is_hidden_by_limit || file.mode === 'hidden_by_limit'
-      ? 'Slack の無料プランの上限で隠されています'
-      : file.is_tombstoned || file.mode === 'tombstone'
-        ? '削除されたファイルです'
-        : undefined
-
-const toAttachments = (files: readonly z.infer<typeof SlackFile>[]) =>
-  files.map((file): AttachmentRef => {
-    const unavailable = unreadableReason(file)
-    return {
-      name: file.name ?? file.title ?? 'file',
-      type: file.mimetype ?? 'application/octet-stream',
-      ref: file.id,
-      ...(file.size !== undefined && { size: file.size }),
-      ...(unavailable !== undefined && { unavailable }),
-    }
-  })
 
 const MessagePayload = z.object({
   event: z.object({
@@ -112,6 +82,26 @@ const StopPayload = z.object({
     thread_ts: z.string(),
   }),
 })
+
+const JoinPayload = z.object({
+  event: z.object({
+    type: z.literal('member_joined_channel'),
+    user: z.string(),
+    channel: z.string(),
+    inviter: z.string().optional(),
+  }),
+})
+
+/** ほかの人の参加は依頼にしないので、加わったのが自分の bot のときだけ返す */
+const toJoin = (
+  envelope: Envelope,
+  { agent, botUserId }: { readonly agent: string; readonly botUserId: string },
+): JoinInput | undefined => {
+  const parsed = JoinPayload.safeParse(envelope.payload)
+  if (!parsed.success || parsed.data.event.user !== botUserId) return undefined
+  const { channel, inviter } = parsed.data.event
+  return { channel: slackChannelName, agent, room: channel, ...(inviter && { inviter }) }
+}
 
 /** 表示を付けた発言の ts は、イベントの `thread_ts` に戻る */
 const toStop = (
@@ -138,16 +128,6 @@ const ignore = (reason: string): Handled => ({ kind: 'ignore', reason })
 
 const sentenceSubtypes = new Set(['file_share', 'thread_broadcast'])
 
-const unescapeEntities = (text: string) =>
-  text.replace(/&(lt|gt|amp);/g, (_, name: string) => ({ lt: '<', gt: '>', amp: '&' })[name] ?? '')
-
-const UserInfo = z.object({
-  user: z.object({
-    name: z.string(),
-    real_name: z.string().optional(),
-    profile: z.object({ display_name: z.string().optional() }).optional(),
-  }),
-})
 const ConversationInfo = z.object({ channel: z.object({ name: z.string() }) })
 const Replies = z.object({
   messages: z.array(
@@ -351,6 +331,16 @@ export const connectSocketMode = (
       const stop = toStop(envelope, known)
       if (stop) {
         yield* handleStop(stop)
+        ack()
+        return
+      }
+      const join = toJoin(envelope, known)
+      if (join) {
+        const outcome = yield* options.joined(join).pipe(Effect.exit)
+        if (outcome._tag === 'Failure') {
+          options.log({ event: 'join-failed', detail: String(outcome.cause) })
+          return
+        }
         ack()
         return
       }

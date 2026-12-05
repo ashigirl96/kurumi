@@ -62,6 +62,7 @@ import {
 import { transcriptHolds } from './transcript.ts'
 import { type AttachmentStaging, stageAttachments } from './turn-attachments.ts'
 import { type OccurrenceInput, type TurnInput, inboundOf, planTurn } from './turn-input.ts'
+import { readLinkedMessage } from './turn-message-link.ts'
 
 export type TurnGrant = {
   readonly token: string
@@ -264,8 +265,8 @@ const promptOf = (
     const attachments = yield* stageAttachments(
       staging,
       conversation,
-      row,
-      isAllowed(access, row.fromUser),
+      String(row.id),
+      row.attachments ?? [],
     )
     const prompt = JSON.stringify({
       self: { name: conversation.agent },
@@ -900,6 +901,8 @@ const executeTurn = (
                         },
                         markSkip: () =>
                           void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
+                        readMessageLink: (link) =>
+                          run(readLinkedMessage(staging, session.conversation, link)),
                       }),
                     },
                 ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),

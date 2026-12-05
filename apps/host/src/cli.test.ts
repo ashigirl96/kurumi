@@ -224,6 +224,7 @@ describe('slack create-app', () => {
       'message.channels',
       'message.groups',
       'agent_session_stopped',
+      'member_joined_channel',
     ])
     expect(Object.keys(manifest.features.agent_view)).toEqual(['agent_description'])
     expect(manifest.oauth_config.scopes).toEqual({

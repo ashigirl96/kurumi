@@ -1,7 +1,7 @@
-import { and, asc, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import { type HeldMention, accessRequests } from './schema.ts'
+import { type HeldMention, type JoinedBy, accessRequests } from './schema.ts'
 import { type Access, AgentRuntimeDb, writeAccess } from './store.ts'
 
 export type AccessRequestRow = typeof accessRequests.$inferSelect
@@ -28,6 +28,10 @@ const heldOf = (message: HeldInput): HeldMention => ({
   receivedAtMs: message.receivedAt.getTime(),
 })
 
+const waitingKey = [accessRequests.channel, accessRequests.agent, accessRequests.room]
+const waiting = sql`${accessRequests.answer} is null`
+
+/** 加わったときの依頼を待つ間なら、最初のメンションをその依頼に残す */
 export const holdFirstMention = (message: HeldInput) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -40,7 +44,36 @@ export const holdFirstMention = (message: HeldInput) =>
         mention: heldOf(message),
         createdAt: new Date(),
       })
-      .onConflictDoNothing()
+      .onConflictDoUpdate({
+        target: waitingKey,
+        targetWhere: waiting,
+        set: { mention: sql`excluded.mention` },
+        setWhere: isNull(accessRequests.mention),
+      })
+  })
+
+export type JoinInput = JoinedBy & {
+  readonly channel: string
+  readonly agent: string
+  readonly room: string
+}
+
+/** 答えを待つ依頼がすでにあれば作らず、false を返す */
+export const requestOnJoin = (join: JoinInput) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const inserted = yield* db
+      .insert(accessRequests)
+      .values({
+        channel: join.channel,
+        agent: join.agent,
+        room: join.room,
+        joined: join.inviter === undefined ? {} : { inviter: join.inviter },
+        createdAt: new Date(),
+      })
+      .onConflictDoNothing({ target: waitingKey, where: waiting })
+      .returning({ id: accessRequests.id })
+    return inserted.length > 0
   })
 
 export const listUnannounced = (agent: string) =>
@@ -96,8 +129,11 @@ export const answerAccessRequestOnce = (
     return row
   })
 
-export const heldInput = (row: AccessRequestRow): HeldInput & { readonly mentioned: true } => {
-  const { receivedAtMs, ...mention } = row.mention
+export const heldInput = (
+  row: AccessRequestRow,
+  held: HeldMention,
+): HeldInput & { readonly mentioned: true } => {
+  const { receivedAtMs, ...mention } = held
   return {
     channel: row.channel,
     room: row.room,

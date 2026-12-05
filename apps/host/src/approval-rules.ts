@@ -1,7 +1,7 @@
 import { ConnectionStore, findConnection } from '@kurumi/connections/store'
 import { type PendingApproval, shapeOf } from '@kurumi/credential-gateway/request'
 import { addRule } from '@kurumi/settings/judge'
-import { type Proposal, proposeRules } from '@kurumi/settings/propose'
+import { type Proposal, offers, proposeRules } from '@kurumi/settings/propose'
 import { SettingsDb } from '@kurumi/settings/store'
 import type { RuleCandidate, RuleOffer } from '@kurumi/slack-channel/approval'
 import { Effect } from 'effect'
@@ -48,16 +48,7 @@ export const makeApprovalRules = (deps: {
     add: (p: PendingApproval, candidate: RuleCandidate): Effect.Effect<boolean, unknown> =>
       run(
         Effect.gen(function* () {
-          const proposal = yield* propose(p)
-          const still =
-            proposal.kind === 'candidates' &&
-            proposal.candidates.some(
-              (c) =>
-                c.host === candidate.host &&
-                c.method === candidate.method &&
-                c.path === candidate.path,
-            )
-          if (!still) return false
+          if (!offers(yield* propose(p), candidate)) return false
           yield* addRule({
             agent: p.turn.agent,
             connectionId: p.connection.id,

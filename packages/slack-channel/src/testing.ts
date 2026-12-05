@@ -116,8 +116,12 @@ export type FakeSlack = {
   readonly failStatus: { value: boolean }
   readonly users: Map<string, string>
   readonly conversations: Map<string, string>
+  /** `conversations.info` が DM（`im`）か 3 人以上の DM（`mpim`）と答える会話 */
+  readonly directs: Map<string, 'im' | 'mpim'>
   /** スレッドの発言（根を含む）。キーは `<チャンネルの id>:<根の ts>`。無いスレッドは thread_not_found */
   readonly threads: Map<string, ThreadMessage[]>
+  /** `conversations.history` が返す会話の発言。キーはチャンネルの id。無い会話は channel_not_found、`notInChannel` の会話は not_in_channel */
+  readonly history: Map<string, ThreadMessage[]>
   /** `files.info` とダウンロードが返すファイル。キーは file id */
   readonly files: Map<string, FakeFile>
   /** ダウンロードの転送先。キーは file id で、値の URL へ 302 を返す */
@@ -143,7 +147,7 @@ export type FakeSlack = {
   readonly lookups: string[]
   readonly failPostAttempts: Set<number>
   readonly notInChannel: Set<string>
-  readonly identity: { teamId: string; botId: string; botUserId: string }
+  readonly identity: { teamId: string; botId: string; botUserId: string; url: string }
   readonly connections: () => number
   /** 開いたまま、まだ閉じていない接続の数 */
   readonly openConnections: () => number
@@ -226,7 +230,9 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const failStatus = { value: false }
   const users = new Map<string, string>()
   const conversations = new Map<string, string>()
+  const directs = new Map<string, 'im' | 'mpim'>()
   const threads = new Map<string, ThreadMessage[]>()
+  const history = new Map<string, ThreadMessage[]>()
   const lookups: string[] = []
   const files = new Map<string, FakeFile>()
   const fileRedirects = new Map<string, string>()
@@ -240,7 +246,12 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
   const sockets: ServerWebSocket<{ appToken: string }>[] = []
   const failPostAttempts = new Set<number>()
   const notInChannel = new Set<string>()
-  const identity = { teamId: 'T1', botId: 'B1', botUserId: 'UBOT1' }
+  const identity = {
+    teamId: 'T1',
+    botId: 'B1',
+    botUserId: 'UBOT1',
+    url: 'https://kurumi-test.slack.com/',
+  }
   const apps = new Map<string, FakeApp>()
   const configToken = {
     access: 'xoxe.xoxp-1-config',
@@ -405,6 +416,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           team_id: identity.teamId,
           bot_id: identity.botId,
           user_id: identity.botUserId,
+          url: identity.url,
         })
       if (url.pathname === '/api/users.info') {
         lookups.push(`users.info ${url.searchParams.get('user')}`)
@@ -416,10 +428,27 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         )
       }
       if (url.pathname === '/api/conversations.info') {
-        lookups.push(`conversations.info ${url.searchParams.get('channel')}`)
-        const name = conversations.get(url.searchParams.get('channel') ?? '')
+        const id = url.searchParams.get('channel') ?? ''
+        lookups.push(`conversations.info ${id}`)
+        const direct = directs.get(id)
+        // 公開チャンネルは、参加していない bot にも会話の情報を返す。
+        const known =
+          conversations.has(id) ||
+          direct !== undefined ||
+          history.has(id) ||
+          notInChannel.has(id) ||
+          [...threads.keys()].some((key) => key.startsWith(`${id}:`))
         return Response.json(
-          name ? { ok: true, channel: { name } } : { ok: false, error: 'channel_not_found' },
+          known
+            ? {
+                ok: true,
+                channel: {
+                  name: conversations.get(id) ?? id,
+                  is_im: direct === 'im',
+                  is_mpim: direct === 'mpim',
+                },
+              }
+            : { ok: false, error: 'channel_not_found' },
         )
       }
       if (url.pathname === '/api/conversations.replies') {
@@ -429,6 +458,24 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         const messages = threads.get(`${channel}:${root}`)
         return Response.json(
           messages ? { ok: true, messages } : { ok: false, error: 'thread_not_found' },
+        )
+      }
+      if (url.pathname === '/api/conversations.history') {
+        const channel = url.searchParams.get('channel') ?? ''
+        const latest = url.searchParams.get('latest') ?? ''
+        lookups.push(`conversations.history ${channel} ${latest}`)
+        if (notInChannel.has(channel)) return Response.json({ ok: false, error: 'not_in_channel' })
+        const messages = history.get(channel)
+        const oldest = url.searchParams.get('oldest') ?? ''
+        return Response.json(
+          messages
+            ? {
+                ok: true,
+                messages: messages.filter(
+                  (m) => (latest === '' || m.ts <= latest) && (oldest === '' || m.ts >= oldest),
+                ),
+              }
+            : { ok: false, error: 'channel_not_found' },
         )
       }
       if (url.pathname === '/api/files.info') {
@@ -565,6 +612,8 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
     users,
     conversations,
     threads,
+    history,
+    directs,
     files,
     fileRedirects,
     downloads,

@@ -40,9 +40,10 @@ start)
     PATH="$dir/bin:$PATH" nohup $cli connection connect "$conn" --client "$client" --destination "$dest" \
       --scope "$scope" --port "$port" >"$dir/log" 2>&1 </dev/null &
   else
-    # --yes accepts the server's tool definitions as listed; Rules decide what the Agent may call.
+    # With --client, connect pins the tool definitions it lists without asking (--yes only confirms a dynamic
+    # registration); Rules decide what each Agent may call.
     PATH="$dir/bin:$PATH" nohup $cli connection connect "$conn" --mcp https://mcp.slack.com/mcp --client "$client" \
-      --scope "$scope" --port "$port" --yes >"$dir/log" 2>&1 </dev/null &
+      --scope "$scope" --port "$port" >"$dir/log" 2>&1 </dev/null &
   fi
   echo $! >"$dir/pid"
   for _ in $(seq 30); do grep -q '^https://' "$dir/log" && break; sleep 1; done
