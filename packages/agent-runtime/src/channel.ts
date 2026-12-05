@@ -1,5 +1,6 @@
-import type { FetchAttachment, ReadMessageLink } from './attachments.ts'
+import type { FetchAttachment } from './attachments.ts'
 import type { WorkingIndicator } from './indicator.ts'
+import type { ReadMessageLink } from './message-link.ts'
 import type { Deliver } from './outbound.ts'
 
 /** Agent が 1 つの Channel に持つ口。Agent ごとに別の app を持てるよう、Runtime は Agent の設定から引く */

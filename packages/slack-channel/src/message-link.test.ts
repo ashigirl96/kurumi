@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { MessageUnreadable } from '@kurumi/agent-runtime/attachments'
+import { MessageUnreadable } from '@kurumi/agent-runtime/message-link'
 import { Effect } from 'effect'
 
 import { makeSlackFetchAttachment } from './attachment.ts'

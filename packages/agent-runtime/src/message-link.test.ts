@@ -5,13 +5,8 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import {
-  AttachmentUnavailable,
-  type FetchAttachment,
-  type LinkedMessage,
-  MessageUnreadable,
-  type ReadMessageLink,
-} from './attachments.ts'
+import { AttachmentUnavailable, type FetchAttachment } from './attachments.ts'
+import { type LinkedMessage, MessageUnreadable, type ReadMessageLink } from './message-link.ts'
 import { Runtime } from './runtime.ts'
 import { type Access, setAccess, setStyle } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'

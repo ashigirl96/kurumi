@@ -1,4 +1,4 @@
-import { MessageUnreadable, type ReadMessageLink } from '@kurumi/agent-runtime/attachments'
+import { MessageUnreadable, type ReadMessageLink } from '@kurumi/agent-runtime/message-link'
 import { Effect, Option } from 'effect'
 import { z } from 'zod'
 

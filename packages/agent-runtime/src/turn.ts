@@ -262,7 +262,12 @@ const promptOf = (
 ) =>
   Effect.gen(function* () {
     const { humans, access } = yield* conversationFacts(conversation)
-    const attachments = yield* stageAttachments(staging, conversation, row)
+    const attachments = yield* stageAttachments(
+      staging,
+      conversation,
+      String(row.id),
+      row.attachments ?? [],
+    )
     const prompt = JSON.stringify({
       self: { name: conversation.agent },
       conversation: {
@@ -575,7 +580,6 @@ const executeTurn = (
       Effect.sync(() => rmSync(attachmentsDir, { recursive: true, force: true })),
     )
     const staging: AttachmentStaging = { dir: attachmentsDir, channels: deps.agent.channels }
-    let linkReads = 0
     // 答えに付ける添付。答えの行ができるまでは、このターンが持ち主で、答えが出ないまま終わるなら消す。
     const answerFiles: OutboundAttachment[] = []
     yield* Effect.addFinalizer(() =>
@@ -898,7 +902,7 @@ const executeTurn = (
                         markSkip: () =>
                           void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
                         readMessageLink: (link) =>
-                          run(readLinkedMessage(staging, session.conversation, link, ++linkReads)),
+                          run(readLinkedMessage(staging, session.conversation, link)),
                       }),
                     },
                 ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),

@@ -3,10 +3,15 @@ import { dirname, join } from 'node:path'
 
 import { Effect } from 'effect'
 
-import { AttachmentUnavailable, maxAttachmentBytes, safeFileName } from './attachments.ts'
+import {
+  type AttachmentRef,
+  AttachmentUnavailable,
+  maxAttachmentBytes,
+  safeFileName,
+} from './attachments.ts'
 import type { ChannelPort } from './channel.ts'
 import { containerAttachmentsDir } from './sandbox.ts'
-import type { ConversationRow, InboundRow } from './store.ts'
+import type { ConversationRow } from './store.ts'
 
 export type AttachmentStaging = {
   /** このターンの置き場。ターンの終わりに消えるので、ここの持ち主はターン 1 つ */
@@ -25,13 +30,14 @@ export type PromptAttachment = {
 
 const failedToFetch = '取り込みに失敗しました'
 
-/** ターンが受け取る行の添付を、エージェントに見せる形にする。送った人や加わる前の発言かでは絞らない */
+/** 添付を、エージェントに見せる形にする。`folder` は置き場の中で、このターンの読み取りごとに違う名前にする */
 export const stageAttachments = (
   staging: AttachmentStaging,
   conversation: Pick<ConversationRow, 'channel'>,
-  row: Pick<InboundRow, 'id' | 'attachments'>,
+  folder: string,
+  attachments: readonly AttachmentRef[],
 ): Effect.Effect<readonly PromptAttachment[]> =>
-  Effect.forEach(row.attachments ?? [], (attachment, index) =>
+  Effect.forEach(attachments, (attachment, index) =>
     Effect.gen(function* () {
       const shown = { name: attachment.name, type: attachment.type, ref: attachment.ref }
       if (attachment.unavailable !== undefined)
@@ -39,19 +45,19 @@ export const stageAttachments = (
       const fetchAttachment = staging.channels[conversation.channel]?.fetchAttachment
       if (fetchAttachment === undefined)
         return { ...shown, unavailable: 'このチャットでは添付ファイルを取り込めません' }
-      const folder = `${row.id}-${index}`
-      const dest = join(staging.dir, folder, safeFileName(attachment.name))
+      const place = `${folder}-${index}`
+      const dest = join(staging.dir, place, safeFileName(attachment.name))
       return yield* Effect.tryPromise(() => mkdir(dirname(dest), { recursive: true })).pipe(
         Effect.andThen(
           fetchAttachment(attachment, dest, maxAttachmentBytes).pipe(Effect.timeout('90 seconds')),
         ),
         Effect.as({
           ...shown,
-          path: `${containerAttachmentsDir}/${folder}/${safeFileName(attachment.name)}`,
+          path: `${containerAttachmentsDir}/${place}/${safeFileName(attachment.name)}`,
         }),
         Effect.catch((error) =>
           Effect.tryPromise(() =>
-            rm(join(staging.dir, folder), { recursive: true, force: true }),
+            rm(join(staging.dir, place), { recursive: true, force: true }),
           ).pipe(
             Effect.ignore,
             Effect.as({
