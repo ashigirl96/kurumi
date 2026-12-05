@@ -1,4 +1,4 @@
-import type { ScheduleCard } from '@kurumi/agent-runtime/runtime'
+import type { ScheduleCard } from '@kurumi/agent-runtime/schedule/card'
 
 import { plain, plainOr, splitMessage } from './format.ts'
 

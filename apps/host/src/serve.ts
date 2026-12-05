@@ -1,12 +1,12 @@
-import type { CheckJob, CheckVerdict } from '@kurumi/agent-runtime/check-verdict'
 import {
   type AgentConfig,
   type CredentialGatewayPort,
   Runtime,
   type ScheduleConfig,
 } from '@kurumi/agent-runtime/runtime'
-import type { Sandbox } from '@kurumi/agent-runtime/sandbox'
-import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule-store'
+import type { Sandbox } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
+import type { CheckJob, CheckVerdict } from '@kurumi/agent-runtime/schedule/check-verdict'
+import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule/store'
 import { ConnectionStore } from '@kurumi/connections/store'
 import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
 import {

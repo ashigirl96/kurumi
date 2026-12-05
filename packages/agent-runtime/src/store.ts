@@ -43,6 +43,7 @@ import {
   type BranchSpec,
   type ClosingDecision,
   type InboundMessageId,
+  type MaintenanceReason,
   type TurnId,
   type TurnState,
   accessLevels,
@@ -454,6 +455,16 @@ export const interruptDisallowedInbound = Effect.gen(function* () {
       ),
     )
 })
+
+export const createMaintenanceTurn = (sessionId: string, reason: MaintenanceReason) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const [turn] = yield* db
+      .insert(turns)
+      .values({ sessionId, state: 'queued', maintenance: reason })
+      .returning({ id: turns.id })
+    return turn!.id
+  })
 
 export const createTurn = (input: {
   readonly sessionId: string

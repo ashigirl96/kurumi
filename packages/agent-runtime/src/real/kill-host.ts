@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { Effect, Layer } from 'effect'
 
 import { Runtime } from '../runtime.ts'
-import { dockerSandbox } from '../sandbox.ts'
+import { dockerSandbox } from '../sandbox/agent-sandbox.ts'
 import { testDbLayer } from '../testing/db.ts'
 import { realAgent, realGit, startRealStack } from './stack.ts'
 import { killLabel, killRelayName } from './support.ts'

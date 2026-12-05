@@ -1,4 +1,5 @@
-import type { ChannelInbox, ChannelPort } from '@kurumi/agent-runtime/runtime'
+import type { ChannelPort } from '@kurumi/agent-runtime/channel/port'
+import type { ChannelInbox } from '@kurumi/agent-runtime/runtime'
 import { ConnectionStore, readCredential } from '@kurumi/connections/store'
 import { Effect, type Scope } from 'effect'
 

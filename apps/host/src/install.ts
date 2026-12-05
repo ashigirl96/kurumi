@@ -10,8 +10,8 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { connectorImageTag } from '@kurumi/agent-runtime/connector-sandbox'
-import { agentImageTag } from '@kurumi/agent-runtime/sandbox'
+import { agentImageTag } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
+import { connectorImageTag } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
 
 import {
   createBackup,

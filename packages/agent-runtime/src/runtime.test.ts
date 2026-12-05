@@ -6,7 +6,6 @@ import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
 import { SqlClient, Statement } from 'effect/sql'
 import { z } from 'zod'
 
-import { addControlRequest, listPendingControlRequests } from './control-store.ts'
 import { Runtime } from './runtime.ts'
 import type { TurnState } from './schema.ts'
 import { type TurnEnd, resolveClose } from './store.ts'
@@ -38,6 +37,7 @@ import {
   turnEnded,
   turnsEnded,
 } from './testing/harness.ts'
+import { addControlRequest, listPendingControlRequests } from './turn/control-store.ts'
 
 const write = (name: string, file: string, input: Record<string, unknown> = {}) =>
   ({ kind: 'tool', name, input, writes: { path: file, content: 'x' } }) as const
