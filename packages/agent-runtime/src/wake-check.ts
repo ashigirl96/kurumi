@@ -28,6 +28,19 @@ const checkingRow = (tx: Transaction, occurrenceId: number, unstarted = false) =
       ),
     )
 
+const lateIfExpired = (
+  tx: Transaction,
+  occurrence: typeof occurrences.$inferSelect,
+  schedule: ScheduleRow,
+  now: number,
+) =>
+  Effect.gen(function* () {
+    if (now - occurrence.scheduledAt.getTime() <= schedule.lateLimitMs) return false
+    yield* tx.update(occurrences).set({ outcome: 'late' }).where(eq(occurrences.id, occurrence.id))
+    yield* endIfFinished(tx, schedule.id)
+    return true
+  })
+
 /** 外への要求を出した確認を流し直さないよう、始めた印は Connector Sandbox を起こす前に書く */
 export const startCheck = (occurrenceId: number, now: number) =>
   Effect.gen(function* () {
@@ -37,14 +50,7 @@ export const startCheck = (occurrenceId: number, now: number) =>
         const [row] = yield* checkingRow(tx, occurrenceId, true)
         if (!row) return undefined
         const { occurrence, schedule } = row
-        if (now - occurrence.scheduledAt.getTime() > schedule.lateLimitMs) {
-          yield* tx
-            .update(occurrences)
-            .set({ outcome: 'late' })
-            .where(eq(occurrences.id, occurrenceId))
-          yield* endIfFinished(tx, schedule.id)
-          return undefined
-        }
+        if (yield* lateIfExpired(tx, occurrence, schedule, now)) return undefined
         yield* tx
           .update(occurrences)
           .set({ checkStartedAt: new Date(now) })
@@ -157,7 +163,10 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
     )
   })
 
-/** 始めた印のある回は外への要求が出たか分からないので、流し直さずに interrupted で失敗にする */
+/**
+ * 始めた印のある回は外への要求が出たか分からないので、流し直さずに interrupted で失敗にする。
+ * 上限を過ぎた始めていない回は、最初の見回りがそれを動いている前の回と数えて次の回を overlap にしないよう、ここで late にする。
+ */
 export const recoverChecks = (now: number) =>
   Effect.gen(function* () {
     const db = yield* AgentRuntimeDb
@@ -169,8 +178,19 @@ export const recoverChecks = (now: number) =>
     const queued: number[] = []
     let outbound = false
     for (const { id, startedAt } of rows)
-      if (startedAt === null) queued.push(id)
-      else {
+      if (startedAt === null) {
+        const settled = yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            const [row] = yield* checkingRow(tx, id, true)
+            if (!row) return true
+            // 期限の切れた予定は、見回りが expired の知らせを出して終える
+            const expiresAt = row.schedule.expiresAt
+            if (expiresAt !== null && expiresAt.getTime() <= now) return true
+            return yield* lateIfExpired(tx, row.occurrence, row.schedule, now)
+          }),
+        )
+        if (!settled) queued.push(id)
+      } else {
         const done = yield* finishCheck(
           id,
           { kind: 'failed', failure: { kind: 'interrupted' } },
