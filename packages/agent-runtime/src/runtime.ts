@@ -706,7 +706,8 @@ const makeRuntime = (config: RuntimeConfig) =>
     const runOneCheck = (occurrenceId: number) =>
       Effect.gen(function* () {
         const job = yield* startCheck(occurrenceId, scheduleNow())
-        if (!job) return
+        if (job === 'late') yield* outbox.notify
+        if (job === 'late' || !job) return
         const verdict = yield* Effect.tryPromise(async () => runCheck?.(job) ?? unrunCheck).pipe(
           Effect.catch((error) =>
             Effect.logError(`wake check of occurrence ${occurrenceId} threw`, error).pipe(
@@ -753,6 +754,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       const swept = yield* sweepSchedules(scheduleNow())
       for (const target of swept.targets) yield* kick(target)
       for (const agent of swept.noticeAgents) yield* turnDeps.scheduleNotice(agent)
+      if (swept.outbound) yield* outbox.notify
       yield* queueChecks(swept.checks)
       // 見回りの commit の後で落ちた分と、予定の回の枠を待っていた分を拾う。
       yield* kickUnassigned

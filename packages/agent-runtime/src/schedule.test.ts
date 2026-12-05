@@ -5,7 +5,7 @@ import { Deferred, Effect } from 'effect'
 import { Statement } from 'effect/sql'
 
 import { placeOf } from './conversation-place.ts'
-import type { OutboundToDeliver } from './outbound.ts'
+import { type OutboundToDeliver, footnoteSeparator } from './outbound.ts'
 import { Runtime, Undeliverable } from './runtime.ts'
 import { type ScheduleRule, validate } from './schedule-rule.ts'
 import {
@@ -111,6 +111,13 @@ const occurrencesAre = (expected: readonly string[]) =>
     outcomes,
     (rows) => rows.length === expected.length && rows.every((o, i) => o === expected[i]),
   )
+const lateNotices = Effect.map(allOutbound, (rows) =>
+  rows.filter((r) => r.idempotencyKey.startsWith('late:')),
+)
+const lateNoticeDelivered = eventually(
+  'late notice',
+  Effect.map(lateNotices, (rows) => rows.length === 1 && rows[0]!.state === 'delivered'),
+)
 /** 数を渡さなければ、積まれた分が全部届いたら真 */
 const answersDelivered = (count?: number) =>
   Effect.map(allOutbound, (rows) => {
@@ -208,6 +215,7 @@ describe('止まっていた間の回', () => {
             expect((yield* outcomes).join()).toBe(`${'late,'.repeat(9)}woke`)
             const rows = yield* allOccurrences
             expect(rows.at(-1)?.scheduledAt.toISOString()).toBe('2026-12-04T00:10:00.000Z')
+            expect(yield* lateNotices).toEqual([])
           }),
         )
       }),
@@ -227,6 +235,40 @@ describe('止まっていた間の回', () => {
             yield* eventually('all late', occurrencesAre(['late', 'late', 'late', 'late']))
             expect(yield* allTurns).toHaveLength(0)
             expect(yield* allInbound).toHaveLength(0)
+            yield* lateNoticeDelivered
+            const [notice] = yield* lateNotices
+            const [headline, footnote] = notice!.body.split(footnoteSeparator)
+            expect(headline).toContain('「今日の予定をまとめて の要約」の予定を見送りました')
+            expect(headline).toContain('12/8 (火) 0:00 Asia/Tokyo の回は')
+            expect(headline).toContain('次の回は 12/9 (水) 0:00 Asia/Tokyo です')
+            expect(headline).not.toMatch(/cron|\* \*/)
+            expect(footnote).toBe('kurumi schedule show 1')
+          }),
+        )
+      }),
+    )
+  })
+
+  test('1 回きりの予定を見送ったら、届け先の会話に次の回が無いことを知らせる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* registerRule({ kind: 'once', at: '2026-12-04T00:01:00Z' }, clock.ms).pipe(
+          Effect.provide(db),
+        )
+        clock.ms = at('00:01:00') + 25 * 60 * minute
+        yield* boot(
+          Effect.gen(function* () {
+            yield* lateNoticeDelivered
+            expect(yield* outcomes).toEqual(['late'])
+            expect(yield* allTurns).toHaveLength(0)
+            const [notice] = yield* lateNotices
+            expect(notice!.body).toContain('12/4 (金) 0:01 の回は')
+            expect(notice!.body).toContain('この予定に、次の回はありません')
+            expect(notice!.body).not.toContain('それより前')
+            const [session] = yield* allSessions
+            expect(notice!.sessionId).toBe(session!.id)
           }),
         )
       }),
