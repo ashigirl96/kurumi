@@ -76,7 +76,7 @@ export const decide = (
         (r.method === '*' || r.method === shape.method) &&
         hostMatches(r, shape) &&
         matchPath(r.path, shape.path, r.decision === 'allow' ? 'exact' : 'loose') &&
-        // MCP の行は DB の移行で消す。道具を名指す Rule は、どの要求にも当てない
+        // MCP の行は DB の移行で消す
         r.rpcMethod === null &&
         r.tool === null,
     )

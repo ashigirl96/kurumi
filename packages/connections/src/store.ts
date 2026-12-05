@@ -45,7 +45,7 @@ const sync = <A>(use: (store: { db: StoreDb; key: Buffer }) => A): S<A> =>
 
 type Row = typeof connections.$inferSelect
 
-// MCP の行は DB の移行で消す。残った routes.mcp は無いものとして読む
+// MCP の行は DB の移行で消す
 const withoutMcp = (routes: Routes): Routes => {
   const { mcp: _mcp, ...rest } = routes as Routes & { mcp?: unknown }
   return rest

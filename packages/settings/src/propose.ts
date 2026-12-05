@@ -5,7 +5,7 @@ import { type RequestShape, type RuleRow, decide, validateRule } from './judge.t
 import { assignments, rules } from './schema.ts'
 import { type I, SettingsDb } from './store.ts'
 
-/** 承認から確定できる Rule の中身。agent と Connection は承認が決める。MCP の候補だけが道具を名指す */
+/** 承認から確定できる Rule の中身。agent と Connection は承認が決める */
 export type RuleCandidate = {
   readonly host: string
   readonly method: string
