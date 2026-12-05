@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, lt } from 'drizzle-orm'
+import { type SQL, and, desc, eq, inArray, isNotNull, lt } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import {
@@ -8,38 +8,73 @@ import {
   failureReason,
   failureText,
 } from './check-verdict.ts'
+import { decide, deliverWake, noticeLate } from './occurrence-outcome.ts'
 import { footnoteSeparator } from './outbound.ts'
 import { absoluteTime, zoneOf } from './schedule-rule.ts'
 import { type ScheduleRow, endIfFinished, ensureActiveSession } from './schedule-store.ts'
-import { decide, deliverWake, noticeLate } from './schedule-sweep.ts'
 import { occurrences, outboundMessages, schedules } from './schema.ts'
 import { AgentRuntimeDb, type Transaction } from './store.ts'
 
-const checkingRow = (tx: Transaction, occurrenceId: number, unstarted = false) =>
+type OccurrenceRow = typeof occurrences.$inferSelect
+type CheckingRow = { readonly occurrence: OccurrenceRow; readonly schedule: ScheduleRow }
+
+const checkingRows = (tx: Transaction, where: SQL) =>
   tx
     .select({ occurrence: occurrences, schedule: schedules })
     .from(occurrences)
     .innerJoin(schedules, eq(schedules.id, occurrences.scheduleId))
-    .where(
-      and(
-        eq(occurrences.id, occurrenceId),
-        eq(occurrences.outcome, 'checking'),
-        unstarted ? isNull(occurrences.checkStartedAt) : undefined,
-      ),
-    )
+    .where(and(eq(occurrences.outcome, 'checking'), where))
+    .orderBy(occurrences.scheduledAt, occurrences.id)
 
-const lateIfExpired = (
+// Host は Kurumi Home ごとに 1 つなので、owned に無い checking の回は誰も書き終えない
+const settlementOf = ({ occurrence, schedule }: CheckingRow, now: number, owned: boolean) => {
+  if (occurrence.checkStartedAt !== null) return owned ? 'running' : 'interrupted'
+  if (schedule.expiresAt !== null && schedule.expiresAt.getTime() <= now) return 'expiring'
+  if (now - occurrence.scheduledAt.getTime() > schedule.lateLimitMs) return 'late'
+  return owned ? 'waiting' : 'orphaned'
+}
+
+const settle = (tx: Transaction, row: CheckingRow, now: number, owned: boolean) =>
+  Effect.gen(function* () {
+    const settlement = settlementOf(row, now, owned)
+    const { occurrence, schedule } = row
+    if (settlement === 'late') {
+      yield* tx
+        .update(occurrences)
+        .set({ outcome: 'late' })
+        .where(eq(occurrences.id, occurrence.id))
+      yield* endIfFinished(tx, schedule.id)
+      yield* noticeLate(tx, schedule, occurrence, schedule.nextAt, now)
+      return { settlement, outbound: true }
+    }
+    if (settlement === 'interrupted') {
+      const done = yield* finishIn(
+        tx,
+        row,
+        { kind: 'failed', failure: { kind: 'interrupted' } },
+        now,
+      )
+      return { settlement, outbound: done?.outbound ?? false }
+    }
+    return { settlement, outbound: false }
+  })
+
+export const settleChecks = (
   tx: Transaction,
-  occurrence: typeof occurrences.$inferSelect,
-  schedule: ScheduleRow,
+  scheduleId: number,
   now: number,
+  owned: ReadonlySet<number>,
 ) =>
   Effect.gen(function* () {
-    if (now - occurrence.scheduledAt.getTime() <= schedule.lateLimitMs) return false
-    yield* tx.update(occurrences).set({ outcome: 'late' }).where(eq(occurrences.id, occurrence.id))
-    yield* endIfFinished(tx, schedule.id)
-    yield* noticeLate(tx, schedule, occurrence, schedule.nextAt, now)
-    return true
+    const rows = yield* checkingRows(tx, eq(occurrences.scheduleId, scheduleId))
+    const queued: number[] = []
+    let outbound = false
+    for (const row of rows) {
+      const settled = yield* settle(tx, row, now, owned.has(row.occurrence.id))
+      if (settled.settlement === 'orphaned') queued.push(row.occurrence.id)
+      outbound ||= settled.outbound
+    }
+    return { queued, outbound }
   })
 
 /** 外への要求を出した確認を流し直さないよう、始めた印は Connector Sandbox を起こす前に書く */
@@ -48,10 +83,12 @@ export const startCheck = (occurrenceId: number, now: number) =>
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        const [row] = yield* checkingRow(tx, occurrenceId, true)
+        const [row] = yield* checkingRows(tx, eq(occurrences.id, occurrenceId))
         if (!row) return undefined
+        const { settlement } = yield* settle(tx, row, now, true)
+        if (settlement === 'late') return 'late' as const
+        if (settlement !== 'waiting') return undefined
         const { occurrence, schedule } = row
-        if (yield* lateIfExpired(tx, occurrence, schedule, now)) return 'late' as const
         yield* tx
           .update(occurrences)
           .set({ checkStartedAt: new Date(now) })
@@ -86,7 +123,7 @@ export const startCheck = (occurrenceId: number, now: number) =>
 const noticeFirstFailure = (
   tx: Transaction,
   schedule: ScheduleRow,
-  occurrence: typeof occurrences.$inferSelect,
+  occurrence: OccurrenceRow,
   failure: CheckFailure,
   now: number,
 ) =>
@@ -134,79 +171,43 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
     const db = yield* AgentRuntimeDb
     return yield* db.transaction((tx) =>
       Effect.gen(function* () {
-        const [row] = yield* checkingRow(tx, occurrenceId)
-        if (!row) return undefined
-        const { occurrence, schedule } = row
-        const failure = verdict.kind === 'failed' ? verdict.failure : null
-        const outcome =
-          verdict.kind === 'wake'
-            ? yield* decide(tx, schedule, occurrence.scheduledAt.getTime(), now, false)
-            : verdict.kind === 'quiet'
-              ? 'quiet'
-              : 'check-failed'
-        const written = yield* tx
-          .update(occurrences)
-          .set({
-            outcome,
-            checkResult: verdict.kind,
-            checkNote: verdict.kind === 'wake' ? (verdict.note ?? null) : null,
-            checkFailure: failure === null ? null : failureText(failure),
-          })
-          .where(and(eq(occurrences.id, occurrenceId), eq(occurrences.outcome, 'checking')))
-          .returning({ id: occurrences.id })
-        if (written.length === 0) return undefined
-        if (verdict.kind !== 'failed' && verdict.state !== undefined)
-          yield* tx
-            .update(schedules)
-            .set({ checkState: verdict.state })
-            .where(eq(schedules.id, schedule.id))
-        const target =
-          outcome === 'woke' ? yield* deliverWake(tx, schedule, occurrenceId, now) : undefined
-        if (outcome === 'late') yield* noticeLate(tx, schedule, occurrence, schedule.nextAt, now)
-        const told =
-          failure !== null && (yield* noticeFirstFailure(tx, schedule, occurrence, failure, now))
-        yield* endIfFinished(tx, schedule.id)
-        return { target, outbound: told || outcome === 'late' }
+        const [row] = yield* checkingRows(tx, eq(occurrences.id, occurrenceId))
+        return row && (yield* finishIn(tx, row, verdict, now))
       }),
     )
   })
 
-/**
- * `owned` に無い checking の回は、誰も書き終えないまま残った回として片付ける。
- * 始めた印のある回は外への要求が出たか分からないので、流し直さずに interrupted で失敗にする。
- * 上限を過ぎた始めていない回は、見回りがそれを動いている前の回と数えて次の回を overlap にしないよう、ここで late にする。
- */
-export const recoverChecks = (now: number, owned: ReadonlySet<number>) =>
+const finishIn = (tx: Transaction, row: CheckingRow, verdict: CheckVerdict, now: number) =>
   Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    const rows = yield* db
-      .select({ id: occurrences.id, startedAt: occurrences.checkStartedAt })
-      .from(occurrences)
-      .where(eq(occurrences.outcome, 'checking'))
-      .orderBy(occurrences.scheduledAt, occurrences.id)
-    const queued: number[] = []
-    let outbound = false
-    for (const { id, startedAt } of rows.filter((row) => !owned.has(row.id)))
-      if (startedAt === null) {
-        const settled = yield* db.transaction((tx) =>
-          Effect.gen(function* () {
-            const [row] = yield* checkingRow(tx, id, true)
-            if (!row) return 'gone'
-            // 期限の切れた予定は、見回りが expired の知らせを出して終える
-            const expiresAt = row.schedule.expiresAt
-            if (expiresAt !== null && expiresAt.getTime() <= now) return 'gone'
-            return (yield* lateIfExpired(tx, row.occurrence, row.schedule, now)) ? 'late' : 'queued'
-          }),
-        )
-        if (settled === 'queued') queued.push(id)
-        if (settled === 'late') outbound = true
-      } else {
-        const done = yield* finishCheck(
-          id,
-          { kind: 'failed', failure: { kind: 'interrupted' } },
-          now,
-        )
-        outbound ||= done?.outbound ?? false
-      }
-    return { queued, outbound }
+    const { occurrence, schedule } = row
+    const failure = verdict.kind === 'failed' ? verdict.failure : null
+    const outcome =
+      verdict.kind === 'wake'
+        ? yield* decide(tx, schedule, occurrence.scheduledAt.getTime(), now, false)
+        : verdict.kind === 'quiet'
+          ? 'quiet'
+          : 'check-failed'
+    const written = yield* tx
+      .update(occurrences)
+      .set({
+        outcome,
+        checkResult: verdict.kind,
+        checkNote: verdict.kind === 'wake' ? (verdict.note ?? null) : null,
+        checkFailure: failure === null ? null : failureText(failure),
+      })
+      .where(and(eq(occurrences.id, occurrence.id), eq(occurrences.outcome, 'checking')))
+      .returning({ id: occurrences.id })
+    if (written.length === 0) return undefined
+    if (verdict.kind !== 'failed' && verdict.state !== undefined)
+      yield* tx
+        .update(schedules)
+        .set({ checkState: verdict.state })
+        .where(eq(schedules.id, schedule.id))
+    const target =
+      outcome === 'woke' ? yield* deliverWake(tx, schedule, occurrence.id, now) : undefined
+    if (outcome === 'late') yield* noticeLate(tx, schedule, occurrence, schedule.nextAt, now)
+    const told =
+      failure !== null && (yield* noticeFirstFailure(tx, schedule, occurrence, failure, now))
+    yield* endIfFinished(tx, schedule.id)
+    return { target, outbound: told || outcome === 'late' }
   })

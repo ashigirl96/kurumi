@@ -747,7 +747,7 @@ describe('確認の transaction が DB の失敗で落ちた回', () => {
 const swept = (start: number, started: boolean) =>
   Effect.gen(function* () {
     const created = yield* register(everyMinute(start), start)
-    yield* sweepSchedules(at('00:01:00'))
+    yield* sweepSchedules(at('00:01:00'), new Set())
     if (started) yield* startCheck(1, at('00:01:00'))
     return created
   })
@@ -798,7 +798,7 @@ describe('再起動', () => {
         const created = yield* register(everyMinute(clock.ms), clock.ms, {
           lateLimitMs: 90_000,
         }).pipe(Effect.provide(db))
-        yield* sweepSchedules(at('00:01:00')).pipe(Effect.provide(db))
+        yield* sweepSchedules(at('00:01:00'), new Set()).pipe(Effect.provide(db))
         yield* setAccess({ channel: 'chat', agent: 'test-agent', room: 'c1' }, 'user').pipe(
           Effect.provide(db),
         )
@@ -823,7 +823,7 @@ describe('再起動', () => {
         yield* Effect.gen(function* () {
           const once = ruleOf({ kind: 'once', at: '2026-12-04T09:01:00+09:00' }, clock.ms)
           yield* register(once, clock.ms, { lateLimitMs: 90_000 })
-          yield* sweepSchedules(at('00:01:00'))
+          yield* sweepSchedules(at('00:01:00'), new Set())
           const store = yield* AgentRuntimeDb
           yield* store.update(schedules).set({ expiresAt: new Date(at('00:03:00')) })
         }).pipe(Effect.provide(db))
@@ -837,6 +837,103 @@ describe('再起動', () => {
             const notices = yield* store.select().from(scheduleNotices)
             expect(notices.map((n) => n.kind)).toContain('expired')
           }),
+        )
+      }),
+    )
+    expect(checks.jobs).toEqual([])
+  })
+})
+
+describe('確認を始める前の読み直し', () => {
+  test('遅れの上限ちょうどの回は確認を流し、1 ミリ秒過ぎた回は late にする', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (_boot, db) =>
+      Effect.gen(function* () {
+        for (const room of ['c1', 'c2'])
+          yield* register(everyMinute(clock.ms), clock.ms, { room, lateLimitMs: 90_000 })
+        yield* sweepSchedules(at('00:01:00'), new Set())
+        const job = yield* startCheck(1, at('00:01:00') + 90_000)
+        expect(job).toMatchObject({ owner: { kind: 'occurrence', occurrenceId: 1 } })
+        expect(yield* startCheck(2, at('00:01:00') + 90_001)).toBe('late')
+        expect(yield* outcomes).toEqual(['checking', 'late'])
+      }).pipe(Effect.provide(db)),
+    )
+  })
+
+  test('予定の期限を過ぎた回は、確認を流さず、見回りが expired で終えるまで残す', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const h = harness(() => say('はい'), { schedule })
+    await onSharedDb(h, (_boot, db) =>
+      Effect.gen(function* () {
+        yield* register(everyMinute(clock.ms), clock.ms)
+        yield* sweepSchedules(at('00:01:00'), new Set())
+        const store = yield* AgentRuntimeDb
+        yield* store.update(schedules).set({ expiresAt: new Date(at('00:01:10')) })
+        expect(yield* startCheck(1, at('00:01:20'))).toBeUndefined()
+        const [row] = yield* allOccurrences
+        expect(row).toMatchObject({ outcome: 'checking', checkStartedAt: null })
+      }).pipe(Effect.provide(db)),
+    )
+  })
+})
+
+describe('見回りの片付け', () => {
+  test('確認の枠を待つ間に遅れの上限を過ぎた 1 回きりの回は、枠が空く前に late になり、知らせは 1 通', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checkSlots = Semaphore.makeUnsafe(1)
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck, checkSlots })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* checkSlots.take(1)
+        yield* register(
+          ruleOf({ kind: 'once', at: '2026-12-04T09:01:00+09:00' }, clock.ms),
+          clock.ms,
+          { lateLimitMs: 90_000 },
+        )
+        clock.ms = at('00:01:00')
+        yield* eventually('checking', occurrencesAre(['checking']))
+        clock.ms = at('00:03:00')
+        yield* eventually('late', occurrencesAre(['late']))
+        yield* lateNoticeDelivered
+        yield* checkSlots.release(1)
+        const store = yield* AgentRuntimeDb
+        const [ended] = yield* store.select().from(schedules)
+        expect(ended).toMatchObject({ state: 'ended', endReason: 'done' })
+        expect(
+          (yield* allOutbound).filter((r) => r.idempotencyKey.startsWith('late:')),
+        ).toHaveLength(1)
+      }),
+    )
+    expect(checks.jobs).toEqual([])
+  })
+
+  test('1 つの予定の片付けが落ちても、ほかの予定の checking の回は片付ける', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          yield* register(everyMinute(clock.ms), clock.ms, { room: 'c1' })
+          yield* register(
+            ruleOf({ kind: 'once', at: '2026-12-04T09:01:00+09:00' }, clock.ms),
+            clock.ms,
+            { room: 'c2', lateLimitMs: 90_000 },
+          )
+          yield* sweepSchedules(at('00:01:00'), new Set())
+          yield* startCheck(1, at('00:01:00'))
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`CREATE TRIGGER reject_failure_notice BEFORE INSERT ON outbound_messages WHEN NEW.idempotency_key LIKE 'check-failed:%' BEGIN SELECT RAISE(ABORT, 'notice failed'); END`
+        }).pipe(Effect.provide(db))
+        clock.ms = at('00:05:00')
+        yield* boot(
+          eventually(
+            'once late',
+            Effect.map(allOccurrences, (rows) => rows.find((r) => r.id === 2)?.outcome === 'late'),
+          ),
         )
       }),
     )
@@ -858,7 +955,7 @@ describe('見送った回の知らせ', () => {
         yield* register(everyMinute(clock.ms), clock.ms, { lateLimitMs: 30_000 }).pipe(
           Effect.provide(db),
         )
-        yield* sweepSchedules(at('00:01:00')).pipe(Effect.provide(db))
+        yield* sweepSchedules(at('00:01:00'), new Set()).pipe(Effect.provide(db))
         clock.ms = at('00:30:45')
         yield* boot(
           Effect.gen(function* () {
@@ -891,7 +988,7 @@ describe('見送った回の知らせ', () => {
           ruleOf({ kind: 'once', at: '2026-12-04T09:01:00+09:00' }, clock.ms),
           clock.ms,
         ).pipe(Effect.provide(db))
-        yield* sweepSchedules(at('00:01:00')).pipe(Effect.provide(db))
+        yield* sweepSchedules(at('00:01:00'), new Set()).pipe(Effect.provide(db))
         clock.ms = at('00:01:00') + 25 * 3_600_000
         yield* boot(
           Effect.gen(function* () {
@@ -916,7 +1013,7 @@ describe('見送った回の知らせ', () => {
     await onSharedDb(h, (_boot, db) =>
       Effect.gen(function* () {
         yield* register(everyMinute(clock.ms), clock.ms, { lateLimitMs: 90_000 })
-        yield* sweepSchedules(at('00:01:00'))
+        yield* sweepSchedules(at('00:01:00'), new Set())
         expect(yield* startCheck(1, at('00:05:00'))).toBe('late')
         expect(yield* outcomes).toEqual(['late'])
         expect(yield* lateNotices).toEqual([])
@@ -1010,7 +1107,7 @@ describe('確認の要求の記録', () => {
       Effect.gen(function* () {
         const now = at('00:00:30')
         yield* register(everyMinute(now), now)
-        yield* sweepSchedules(at('00:01:00'))
+        yield* sweepSchedules(at('00:01:00'), new Set())
         const db = yield* AgentRuntimeDb
         const [turn] = yield* db
           .insert(turns)
