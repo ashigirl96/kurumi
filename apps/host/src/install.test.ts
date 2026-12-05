@@ -173,6 +173,23 @@ const endTurns = () => {
 }
 
 describe.skipIf(!lockSupported)('__install', () => {
+  test('an install replaces an older release wrapper with the new release one', async () => {
+    await setup()
+    mkdirSync(join(h.places.wrapper, '..'), { recursive: true })
+    writeFileSync(h.places.wrapper, '#!/bin/sh\nexec old-entry "$@"\n', { mode: 0o755 })
+    expect((await install()).code).toBe(0)
+    const { current: link, userHome } = h.places
+    expect(readFileSync(h.places.wrapper, 'utf8')).toBe(`#!/bin/sh
+export KURUMI_USER_HOME='${userHome}'
+current='${link}'
+if [ "\${1:-}" = __complete ]; then
+  shift
+  exec "$current/bun" --no-env-file "$current/apps/host/src/complete.ts" "$@"
+fi
+exec "$current/bun" --no-env-file "$current/apps/host/src/cli.ts" "$@"
+`)
+  })
+
   test('happy path: runs the steps in order and leaves the new release running', async () => {
     await setup()
     breakSchema(dbPath(h.home), 'pending')
