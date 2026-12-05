@@ -1256,6 +1256,33 @@ describe('Runtime', () => {
       )
     })
 
+    test('Agent を外す処理と重なって書かれた受信は取り消され、足し直した Agent は足し直した後の受信にだけ答える', async () => {
+      const h = harness(() => parked(), { requestInterval: '1 hour' })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          const overlapping = yield* Effect.forkChild(
+            runtime.receive(inbound('重なる受信', { agent: 'a' })),
+          )
+          while ((yield* allSessions).length === 0) yield* Effect.yieldNow
+          yield* runtime.removeAgent('a')
+          yield* Fiber.join(overlapping)
+          expect((yield* allInbound).map((m) => [m.body, m.outcome])).toEqual([
+            ['重なる受信', 'interrupted'],
+          ])
+
+          yield* runtime.setAgent('a', h.config.agents.a!)
+          yield* runtime.receive(inbound('足し直した後', { agent: 'a' }))
+          yield* Effect.promise(() => h.sandbox.gate(0).reached('hold'))
+          expect((yield* allInbound).map((m) => [m.body, m.outcome, m.turnId === null])).toEqual([
+            ['重なる受信', 'interrupted', true],
+            ['足し直した後', null, false],
+          ])
+        }),
+      )
+    })
+
     test('消したときに残った Agent 全体の停止の要求は、同じ名前で足し直した Agent の最初のターンを止めない', async () => {
       const h = harness(() => parked(), { requestInterval: '600 millis' })
       await run(
