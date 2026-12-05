@@ -8,6 +8,9 @@ import type { Sandbox } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
 import type { CheckJob, CheckVerdict } from '@kurumi/agent-runtime/schedule/check-verdict'
 import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule/store'
 import { ConnectionStore } from '@kurumi/connections/store'
+import { type StartupFailure, failure } from '@kurumi/home/exit-codes'
+import { release } from '@kurumi/home/lock'
+import { agentDir } from '@kurumi/home/paths'
 import type { InteractReply, Interaction, Submission } from '@kurumi/slack-channel/approval'
 import {
   type SlackChannelRun,
@@ -20,9 +23,6 @@ import type { CreateAgentPort } from '@kurumi/slack-channel/create-agent'
 import { slackChannelName } from '@kurumi/slack-channel/deliver'
 import { Cause, Effect, Exit, Scope, type Semaphore } from 'effect'
 
-import { type StartupFailure, failure } from './exit-codes.ts'
-import { release } from './lock.ts'
-import { agentDir } from './paths.ts'
 import { type RunningAgent, type RunningAgents, diffAgents } from './running-agents.ts'
 import type { AgentSettings, HostSettings, WantedAgents } from './startup.ts'
 

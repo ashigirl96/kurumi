@@ -447,6 +447,8 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 | `--now` | ターンの終わりを待たない。実行中のターンは Interrupted Turn（中断されたターン）になる |
 | `--rebuild-image` | イメージを `docker build --pull --no-cache` で作り直し、土台のイメージの更新を取り込む |
 
+CLI が apps/cli に移る前の commit は、`--commit` で入れられない。`__install` を起こす所で失敗し、`current` も wrapper も変わらず、使われない Release のディレクトリが 1 つ残る（後の `kurumi update` の掃除が消す）。移行前の Release に戻すときは、下の手順のとおり `current` を `previous` に向け直す。
+
 新しい Release には、`kurumi update` を動かしている `bun` を写す。入っている CLI から流すと、今の Release の Bun の版を引き継ぐ。Bun の版を上げるときは、新しい `bun` で clone から `bun run kurumi update` を流す。
 
 同じ commit で流し直しても、同じ状態になる。途中で止まったとき（端末を閉じた、プロセスが落ちた）は、同じコマンドを流し直す。流し直しは、前の実行が止めたままの Host も起動し直す。入れる部分は、ターンを待ち終えて（4）から 13 を終えるまで SIGINT・SIGHUP・SIGTERM で止まらず、最後まで進むか前の状態に戻す。それより前に Ctrl-C を押すと、何も変えずに止まる。`kurumi update` も、入れる部分が終わるまでこの 3 つで止まらず、その終了コードで終わる。
@@ -586,7 +588,7 @@ Host の終了コードを次に示す。
 | 16 | 私設 CA を用意できない |
 | 17 | 中継を確認できない |
 
-コードの表は `src/exit-codes.ts` の `exitCodes` にある。どの確認に落ちたかは、ログに `startup check failed: <確認の名前>: <理由>` の 1 行で出る。
+コードの表は `packages/home/src/exit-codes.ts` の `exitCodes` にある。どの確認に落ちたかは、ログに `startup check failed: <確認の名前>: <理由>` の 1 行で出る。
 
 CLI は、成功で 0、失敗で 1、使い方の誤りで 2 を返す。`kurumi update` は入れる部分の終了コードを返す。
 
@@ -622,7 +624,7 @@ Workspace と HOME は Agent ごとに 1 つで、その Agent のすべての�
 
 ## 本物での確認の手順
 
-隔てた Kurumi Home・LaunchAgent で Release の導入と更新を確かめる手順は、[`src/real/README.md`](src/real/README.md) にある。
+隔てた Kurumi Home・LaunchAgent で Release の導入と更新を確かめる手順は、[`apps/cli/src/real/README.md`](../cli/src/real/README.md) にある。
 
 試験は偽の Slack で動くので、次は本番の環境でしか確かめられない。`kurumi-sandbox` のような検証用の非公開リポジトリを使う。
 

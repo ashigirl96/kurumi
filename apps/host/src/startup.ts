@@ -5,6 +5,15 @@ import { agentConfigDir } from '@kurumi/agent-runtime/paths'
 import type { ScheduleLimits } from '@kurumi/agent-runtime/schedule/store'
 import type { Connection } from '@kurumi/connections/model'
 import { findConnection, listConnections } from '@kurumi/connections/store'
+import { noDb } from '@kurumi/home/db'
+import { dbLayer } from '@kurumi/home/db-layer'
+import { StartupFailure, failure } from '@kurumi/home/exit-codes'
+import { type Origin, type Places, openHome } from '@kurumi/home/home'
+import { lockAndRecordRelease } from '@kurumi/home/host-lock'
+import { connectorHostImage, hostImage } from '@kurumi/home/image'
+import { lockSupported, tryLock } from '@kurumi/home/lock'
+import { agentDir, dbPath, slackLockPath } from '@kurumi/home/paths'
+import { isUpdating } from '@kurumi/home/update-lock'
 import { type AssignmentRow, listAssignments } from '@kurumi/settings/assignment'
 import {
   defaultOccurrenceSlots,
@@ -20,16 +29,6 @@ import {
   listChannels,
 } from '@kurumi/settings/store'
 import { Effect } from 'effect'
-
-import { dbLayer } from './db.ts'
-import { StartupFailure, failure } from './exit-codes.ts'
-import { noDb } from './home-db.ts'
-import { type Origin, type Places, openHome } from './home.ts'
-import { lockAndRecordRelease } from './host-lock.ts'
-import { connectorHostImage, hostImage } from './image.ts'
-import { lockSupported, tryLock } from './lock.ts'
-import { agentDir, dbPath, slackLockPath } from './paths.ts'
-import { isUpdating } from './update-lock.ts'
 
 export type AgentSettings = {
   readonly name: string

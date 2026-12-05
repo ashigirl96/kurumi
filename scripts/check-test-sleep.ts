@@ -6,8 +6,11 @@ const baselinePath = 'scripts/test-sleep-baseline.txt'
 
 // Product code starts some of these by path (main.ts from the LaunchAgent), so imports alone cannot find them.
 const outsideTests = [
-  'apps/host/src/cli.ts',
+  'apps/cli/src/main.ts',
   'apps/host/src/main.ts',
+  // Forwarders that the wrapper starts by path.
+  'apps/host/src/cli.ts',
+  'apps/host/src/complete.ts',
   'packages/agent-runtime/images/connector-sandbox/codemode.ts',
   ...new Bun.Glob('packages/*/drizzle.config.ts').scanSync(root),
 ]
@@ -64,7 +67,7 @@ if (diff.length > 0) {
   console.log(diff.join('\n'))
   console.log(`the sleeps in test code (file:count, > is now) do not match ${baselinePath}.
 Test code is every file of ${sourceGlob} that the files in outsideTests (scripts/check-test-sleep.ts) do not import.
-more: do not sleep before reading state. Wait for the state itself with until (apps/host/src/host-test-kit.ts)
+more: do not sleep before reading state. Wait for the state itself with until (apps/host/src/test-kit.ts)
   or eventually / deliveredRows (packages/agent-runtime/src/testing/harness.ts). To order a fake, hold it on a Deferred gate.
 fewer: lower the count in ${baselinePath}, and delete the line when it reaches 0.
 Raise a count only for a sleep that proves something does not happen, or that waits on real Docker or Claude Code

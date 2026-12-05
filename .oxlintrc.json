@@ -5,7 +5,7 @@
   "ignorePatterns": [
     "packages/*/migrations/**",
     "packages/*/images/connector-sandbox/**",
-    "apps/*/src/fixtures/*/migrations-*/**"
+    "packages/*/src/fixtures/*/migrations-*/**"
   ],
   "categories": {
     "correctness": "error",
@@ -14,6 +14,25 @@
   "rules": {
     // 指定しないと oxlint は import type だけでできた循環を見逃す。
     "import/no-cycle": ["error", { "ignoreTypes": false }],
+    // knip は workspace をまたぐ相対 import を拾わない。他の package は名前（@kurumi/<名前>/…）で import する。
+    "eslint/no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "regex": "^(\\.\\./)+((apps|packages)/)?[^./][^/]*/src/",
+            "message": "workspace をまたぐ相対 import は書かない。@kurumi/<名前>/<file> で import し、package.json に依存を宣言する。"
+          }
+        ]
+      }
+    ],
     "eslint/no-underscore-dangle": ["error", { "allow": ["_tag"] }]
-  }
+  },
+  "overrides": [
+    {
+      // root の skill の script は workspace の package ではなく、@kurumi/ の名前を解決できない。
+      "files": [".claude/skills/**"],
+      "rules": { "eslint/no-restricted-imports": "off" }
+    }
+  ]
 }
