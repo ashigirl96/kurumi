@@ -14,7 +14,8 @@ ENV NPM_CONFIG_PREFIX=/home/kurumi/.npm-global PIP_USER=1 PIP_BREAK_SYSTEM_PACKA
     BUN_INSTALL=/home/kurumi/.bun BUN_INSTALL_BIN=/home/kurumi/.bun/bin \
     PATH=/home/kurumi/.npm-global/bin:/home/kurumi/.local/bin:/home/kurumi/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # resume でも目次を出すと、目次が変わるたびに全文が履歴に積もるので、Session の始まりと圧縮の後にだけ出す。
-COPY opt/kurumi/memory-plugin /opt/kurumi/memory-plugin
+# COPY は手元のファイルの権限を写すので、取り出した環境の umask に関わらず Agent の利用者が読める権限にする
+COPY --chmod=u=rwX,go=rX opt/kurumi/memory-plugin /opt/kurumi/memory-plugin
 COPY --chmod=755 opt/kurumi/actions.mjs /opt/kurumi/actions.mjs
 RUN ln -s /opt/kurumi/actions.mjs /usr/local/bin/kurumi-action
-COPY opt/kurumi/actions-plugin /opt/kurumi/actions-plugin
+COPY --chmod=u=rwX,go=rX opt/kurumi/actions-plugin /opt/kurumi/actions-plugin
