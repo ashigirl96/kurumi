@@ -1,5 +1,4 @@
 FROM oven/bun:1.4.4-debian
-LABEL kurumi.dev/role=agent-image
 WORKDIR /opt/claude
 # Debian の npm 9.2 はプロキシの URL の利用者情報を送らず、Credential Gateway に 407 で断られる。10 系はそれを送る
 # procps は interrupt() で CLI がプロセスの木ごと止めるのに要る
@@ -11,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends procps git gh c
  && npm install -g npm@10.9.2 \
  && claude --version && git --version && gh --version && python3 --version && pip --version && node --version && npm --version
 # 土台のイメージが BUN_INSTALL_BIN を /usr/local/bin に設定しているので、BUN_INSTALL と一緒に上書きする
-ENV HOME=/home/kurumi NPM_CONFIG_PREFIX=/home/kurumi/.npm-global PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1 \
+ENV NPM_CONFIG_PREFIX=/home/kurumi/.npm-global PIP_USER=1 PIP_BREAK_SYSTEM_PACKAGES=1 \
     BUN_INSTALL=/home/kurumi/.bun BUN_INSTALL_BIN=/home/kurumi/.bun/bin \
     PATH=/home/kurumi/.npm-global/bin:/home/kurumi/.local/bin:/home/kurumi/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # resume でも目次を出すと、目次が変わるたびに全文が履歴に積もるので、Session の始まりと圧縮の後にだけ出す。
