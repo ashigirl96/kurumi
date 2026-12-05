@@ -10,6 +10,7 @@ apps/host/src/host-schedule-others.test.ts:4
 apps/host/src/host-schedule.test.ts:2
 apps/host/src/host-slack.test.ts:4
 apps/host/src/host-startup.test.ts:1
+apps/host/src/host-test-kit.ts:1
 apps/host/src/mcp.test.ts:1
 apps/host/src/oauth.test.ts:2
 packages/agent-runtime/src/branch.test.ts:13
@@ -31,6 +32,11 @@ packages/agent-runtime/src/schedule-tools.test.ts:1
 packages/agent-runtime/src/schedule.test.ts:8
 packages/agent-runtime/src/testing/db.test.ts:1
 packages/agent-runtime/src/testing/fake-cli.test.ts:5
+packages/agent-runtime/src/testing/fake-cli.ts:1
+packages/agent-runtime/src/testing/fake-connector.ts:1
+packages/agent-runtime/src/testing/fake-sandbox.ts:1
+packages/agent-runtime/src/testing/harness.ts:1
+packages/agent-runtime/src/testing/recordings/record.ts:6
 packages/agent-runtime/src/threads.test.ts:4
 packages/credential-gateway/src/approvals.test.ts:1
 packages/credential-gateway/src/gateway.test.ts:6
