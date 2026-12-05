@@ -10,7 +10,6 @@ import { withIndicator } from '../channel/indicator.ts'
 import { removeStaged, stageOutbound } from '../channel/outbound-files.ts'
 import type { ChannelPort } from '../channel/port.ts'
 import { postTarget } from '../conversation-place.ts'
-import { type SourceMessage, createMaintenanceTurn } from '../memory/store.ts'
 import { agentConfigDir, attachmentsRoot, sessionPaths } from '../paths.ts'
 import {
   type GitIdentity,
@@ -40,6 +39,7 @@ import {
   type TurnEnd,
   closeTurn,
   conversationFacts,
+  createMaintenanceTurn,
   createTurn,
   findLastCompletedTurn,
   findLastTurnEnd,
@@ -329,6 +329,13 @@ const handoffNoteOf = (handoff: string) =>
     '[Kurumi からの知らせ] あなたは、本流の会話から分岐したスレッドの最初のターンです。利用者を待たずに、本流で決めた次の引き継ぎに従って作業を始めてください。引き継ぎは利用者の発言ではありません。',
     JSON.stringify(handoff),
   ].join('\n')
+
+export type SourceMessage = {
+  readonly from: 'user' | 'agent'
+  readonly name: string | null
+  readonly text: string
+  readonly at: Date
+}
 
 /** Agent の Memory を、控えの写しの上で整える整理のターンの仕事 */
 export type ConsolidationJob = {
