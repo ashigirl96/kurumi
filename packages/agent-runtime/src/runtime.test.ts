@@ -10,7 +10,7 @@ import {
 import { dirname, join, relative as relativePath } from 'node:path'
 
 import { Deferred, Effect, Exit, Fiber, Layer } from 'effect'
-import { SqlClient } from 'effect/sql'
+import { SqlClient, Statement } from 'effect/sql'
 import { z } from 'zod'
 
 import { addControlRequest, listPendingControlRequests } from './control-store.ts'
@@ -766,6 +766,35 @@ describe('Runtime', () => {
           expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered'])
           yield* deliveredRows(1)
         }),
+      )
+      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['final', '答え']])
+    })
+
+    test('答えを書き終えたターンの completed の書き込みが 1 度落ちても、completed で閉じ、中断を知らせない', async () => {
+      const h = harness(() => say('答え'))
+      let failed = false
+      const failCompletedOnce: Statement.Transformer = (statement, sql) => {
+        const [text, params] = statement.compile()
+        if (failed || !text.startsWith('update "turns"') || !params.includes('completed'))
+          return Effect.succeed(statement)
+        failed = true
+        return Effect.succeed(sql.unsafe('select * from completed_write_failed'))
+      }
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          yield* runtime.receive(inbound('答えて'))
+          yield* eventually(
+            'turn ended',
+            Effect.map(allTurns, (rows) => rows[0]?.endedAt != null),
+          )
+          expect(failed).toBe(true)
+          expect((yield* allTurns)[0]).toMatchObject({ state: 'completed', endReason: null })
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered'])
+          yield* deliveredRows(1)
+        }),
+        failCompletedOnce,
       )
       expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['final', '答え']])
     })
