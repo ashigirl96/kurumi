@@ -2,6 +2,7 @@ import { join } from 'node:path'
 
 import { Cause, Data, Duration, Effect, Exit, Option, Queue, Schedule } from 'effect'
 
+import { logFailureOnChange } from './failure-log.ts'
 import { outboxRoot, removeStaged } from './outbound-files.ts'
 import { type Rewrite, type ScheduleCard, cardsOfOutbound, rewritesOf } from './schedule-card.ts'
 import type { TurnId } from './schema.ts'
@@ -153,8 +154,11 @@ export const makeOutbox = (
           ? markUndeliverable(next.id)
           : releaseOutbound(next.id)
       yield* record.pipe(
-        Effect.tapError((error) => Effect.logWarning(`outbound ${next.id} not recorded`, error)),
-        Effect.retry(Schedule.spaced(retryDelay)),
+        Effect.catch((error) =>
+          Effect.logWarning(`outbound ${next.id} not recorded`, error).pipe(
+            Effect.andThen(record.pipe(Effect.retry(Schedule.spaced(retryDelay)))),
+          ),
+        ),
       )
       // 届くか諦めるかした行が、送るファイルの置き場の最後の持ち主なので、ここで消す。
       const dir = agentDirOf(next.agent)
@@ -173,11 +177,8 @@ export const makeOutbox = (
     })
 
     const run = deliverOne.pipe(
-      Effect.catchCause((cause) =>
-        Effect.logError('outbound loop failed', cause).pipe(
-          Effect.andThen(Effect.sleep(retryDelay)),
-        ),
-      ),
+      Effect.tapCause(() => Effect.sleep(retryDelay)),
+      logFailureOnChange('outbound loop failed'),
       Effect.forever,
     )
 

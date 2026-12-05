@@ -25,6 +25,7 @@ import type { ChannelPort } from './channel.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
 import { addControlRequest, interruptUnassignedInbound } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
+import { logFailureOnChange } from './failure-log.ts'
 import { type Policy } from './gate.ts'
 import {
   type IndicatorStop,
@@ -684,13 +685,13 @@ const makeRuntime = (config: RuntimeConfig) =>
       yield* Effect.promise(() => moveConversationDirs(agent.dir))
       rmSync(attachmentsRoot(agent.dir), { recursive: true, force: true })
     }
+    const logRequestFailure = logFailureOnChange('control request failed')
     const checkRequests = (kinds: RequestKinds) =>
-      control.handleRequests(kinds).pipe(
-        Effect.catchCause((cause) => Effect.logError('control request failed', cause)),
-        Effect.provideService(AgentRuntimeDb, db),
-      )
+      control
+        .handleRequests(kinds)
+        .pipe(logRequestFailure, Effect.provideService(AgentRuntimeDb, db))
     const checkMaintenance = maintenance.sweepConsolidation.pipe(
-      Effect.catchCause((cause) => Effect.logError('maintenance sweep failed', cause)),
+      logFailureOnChange('maintenance sweep failed'),
       Effect.provideService(AgentRuntimeDb, db),
     )
     const scheduleNow = turnDeps.scheduleNow
@@ -737,7 +738,7 @@ const makeRuntime = (config: RuntimeConfig) =>
       if (recovered.outbound) yield* outbox.notify
       yield* queueChecks(recovered.queued)
     }).pipe(
-      Effect.catchCause((cause) => Effect.logError('wake check recovery failed', cause)),
+      logFailureOnChange('wake check recovery failed'),
       Effect.provideService(AgentRuntimeDb, db),
     )
     const checkSchedules = Effect.gen(function* () {
@@ -747,12 +748,9 @@ const makeRuntime = (config: RuntimeConfig) =>
       yield* queueChecks(swept.checks)
       // 見回りの commit の後で落ちた分と、予定の回の枠を待っていた分を拾う。
       yield* kickUnassigned
-    }).pipe(
-      Effect.catchCause((cause) => Effect.logError('schedule sweep failed', cause)),
-      Effect.provideService(AgentRuntimeDb, db),
-    )
+    }).pipe(logFailureOnChange('schedule sweep failed'), Effect.provideService(AgentRuntimeDb, db))
     const checkAccess = enforceAccess.pipe(
-      Effect.catchCause((cause) => Effect.logError('access check failed', cause)),
+      logFailureOnChange('access check failed'),
       Effect.provideService(AgentRuntimeDb, db),
     )
     // 止まっている間に下げた利用許可も、復旧で待ちの受信を回す前に効かせる。
