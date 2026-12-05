@@ -1,0 +1,1 @@
+ALTER TABLE `schedules` ADD `check_state` text;

@@ -15,9 +15,18 @@ export type CheckFailure =
   /** 確認を始めた後で Host が止まった */
   | { readonly kind: 'interrupted' }
 
+export type CheckState =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly CheckState[]
+  | { readonly [key: string]: CheckState }
+
+/** `state` を省いた結果は前の値を残し、null は消す */
 export type CheckVerdict =
-  | { readonly kind: 'wake'; readonly note?: string }
-  | { readonly kind: 'quiet' }
+  | { readonly kind: 'wake'; readonly note?: string; readonly state?: CheckState }
+  | { readonly kind: 'quiet'; readonly state?: CheckState }
   | { readonly kind: 'failed'; readonly failure: CheckFailure }
 
 /** 本文が返した文は上流のデータから作られうるので、利用者の指示と混ざらないよう、地の文と分けてこの見出しの下に JSON の文字列で置く */
@@ -31,8 +40,8 @@ export type CheckJob = {
   readonly agent: string
   readonly connection: string
   readonly script: string
-  /** ISO の時刻 */
-  readonly input: { readonly now: string; readonly since: string }
+  /** `now` と `since` は ISO の時刻 */
+  readonly input: { readonly now: string; readonly since: string; readonly state: CheckState }
 }
 
 export const failureText = (failure: CheckFailure) =>
