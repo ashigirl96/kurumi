@@ -456,8 +456,11 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
         const root = url.searchParams.get('ts') ?? ''
         lookups.push(`conversations.replies ${channel} ${root}`)
         const messages = threads.get(`${channel}:${root}`)
+        const limit = Number(url.searchParams.get('limit') ?? messages?.length ?? 0)
         return Response.json(
-          messages ? { ok: true, messages } : { ok: false, error: 'thread_not_found' },
+          messages
+            ? { ok: true, messages: messages.slice(0, limit) }
+            : { ok: false, error: 'thread_not_found' },
         )
       }
       if (url.pathname === '/api/conversations.history') {
@@ -471,9 +474,13 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           messages
             ? {
                 ok: true,
-                messages: messages.filter(
-                  (m) => (latest === '' || m.ts <= latest) && (oldest === '' || m.ts >= oldest),
-                ),
+                // 本物と同じに、新しい順に limit 件まで返す
+                messages: messages
+                  .filter(
+                    (m) => (latest === '' || m.ts <= latest) && (oldest === '' || m.ts >= oldest),
+                  )
+                  .toSorted((a, b) => b.ts.localeCompare(a.ts))
+                  .slice(0, Number(url.searchParams.get('limit') ?? messages.length)),
               }
             : { ok: false, error: 'channel_not_found' },
         )

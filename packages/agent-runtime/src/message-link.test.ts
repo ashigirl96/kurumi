@@ -6,7 +6,12 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { AttachmentUnavailable, type FetchAttachment } from './attachments.ts'
-import { type LinkedMessage, MessageUnreadable, type ReadMessageLink } from './message-link.ts'
+import {
+  type LinkedMessage,
+  type MessageLinkRead,
+  MessageUnreadable,
+  type ReadMessageLink,
+} from './message-link.ts'
 import { Runtime } from './runtime.ts'
 import { type Access, setAccess, setStyle } from './store.ts'
 import type { Script } from './testing/fake-cli.ts'
@@ -26,10 +31,10 @@ afterEach(disposeSandboxes)
 
 const link = 'https://kurumi-test.slack.com/archives/C9/p1700000000000100'
 
-const reading = (then: Script['first'] = {}): Script => ({
+const reading = (then: Script['first'] = {}, input: object = {}): Script => ({
   first: {
     steps: [
-      { kind: 'tool', name: 'mcp__kurumi__read_message_link', input: { link } },
+      { kind: 'tool', name: 'mcp__kurumi__read_message_link', input: { link, ...input } },
       ...(then?.steps ?? []),
       { kind: 'say', text: '読んだ' },
     ],
@@ -79,7 +84,8 @@ describe('メッセージのリンクを読む道具', () => {
   test('本文・投稿した人・時刻と、添付の置き場の path を返す。読めない添付は理由付きで、置いた添付はターンが終わると消える', async () => {
     const links: string[] = []
     const h = harness(() => reading({ steps: [{ kind: 'park', name: 'hold' }] }), {
-      readMessageLink: (given) => Effect.sync(() => void links.push(given)).pipe(Effect.as(posted)),
+      readMessageLink: (given) =>
+        Effect.sync(() => void links.push(given.link)).pipe(Effect.as([posted])),
       fetchAttachment,
     })
     let content = ''
@@ -156,18 +162,19 @@ describe('メッセージのリンクを読む道具', () => {
     expect(result.text).toContain('読めません')
   })
 
-  test('呼んだ会話の利用許可が「全員」でも「利用者のみ」でも、同じものを読め、添付の中身まで渡る', async () => {
-    const h = harness(() => reading(), {
-      readMessageLink: () => Effect.succeed(posted),
-      fetchAttachment,
+  test('呼んだ会話の利用許可で、読める範囲を Channel に渡す。利用者のみはどの部屋も、全員は自分の部屋だけ', async () => {
+    const requests: MessageLinkRead[] = []
+    const h = harness(() => reading({}, { read: 'channel', limit: 7 }), {
+      readMessageLink: (given) => Effect.sync(() => void requests.push(given)).pipe(Effect.as([])),
     })
-    const results = await run(
+    await run(
       h,
       Effect.gen(function* () {
         const runtime = yield* Runtime
         const rooms: [string, Access][] = [
           ['C1', 'everyone'],
           ['C2', 'user'],
+          ['C3', 'user'],
         ]
         for (const [room, access] of rooms) {
           const key = { channel: 'chat', agent: 'test-agent', room }
@@ -177,26 +184,44 @@ describe('メッセージのリンクを読む道具', () => {
             inbound('読んで', { room, conversationKind: 'channel', conversationName: room }),
           )
         }
-        yield* eventually('turns completed', turnsEnded(2))
-        return yield* Effect.forEach(rooms, ([room]) => lastResult(h, room))
+        yield* eventually('turns completed', turnsEnded(3))
       }),
     )
-    const shown = results.map((r) => {
-      const read = Read.parse(JSON.parse(r.text))
-      return {
-        ...read,
-        attachments: read.attachments?.map(({ path, ...a }) => ({
-          ...a,
-          fetched: path !== undefined,
-        })),
-      }
+    expect(requests.map((r) => [r.read, r.limit])).toEqual([
+      ['channel', 7],
+      ['channel', 7],
+      ['channel', 7],
+    ])
+    expect(requests.map((r) => r.scope).toSorted((a, b) => a.kind.localeCompare(b.kind))).toEqual([
+      { kind: 'any' },
+      { kind: 'any' },
+      { kind: 'room', room: 'C1' },
+    ])
+  })
+
+  test('スレッドとチャンネルの読み取りは、発言ごとのリンクと添付の参照だけを返す', async () => {
+    const h = harness(() => reading({}, { read: 'thread' }), {
+      readMessageLink: () => Effect.succeed([{ ...posted, link }]),
+      fetchAttachment,
     })
-    expect(shown[0]).toEqual(shown[1])
-    expect(shown[0]!.attachments?.[0]).toEqual({
-      name: 'shot.png',
-      type: 'image/png',
-      ref: 'F1',
-      fetched: true,
+    const result = await run(
+      h,
+      Effect.gen(function* () {
+        yield* (yield* Runtime).receive(inbound('読んで'))
+        yield* eventually('turn completed', turnsEnded(1))
+        return yield* lastResult(h)
+      }),
+    )
+    expect(JSON.parse(result.text)).toEqual({
+      messages: [
+        {
+          sender: { id: 'U2', name: 'Alice' },
+          postedAt: '2023-11-14T22:13:20.000Z',
+          text: '図です',
+          link,
+          attachments: posted.attachments,
+        },
+      ],
     })
   })
 })

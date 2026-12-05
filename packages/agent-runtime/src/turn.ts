@@ -901,8 +901,8 @@ const executeTurn = (
                         },
                         markSkip: () =>
                           void (readAtSkip = readByModel(promptUuid, Ref.getUnsafe(progress))),
-                        readMessageLink: (link) =>
-                          run(readLinkedMessage(staging, session.conversation, link)),
+                        readMessageLink: (request) =>
+                          run(readLinkedMessage(staging, session.conversation, request)),
                       }),
                     },
                 ...(deps.agent.model === undefined ? {} : { model: deps.agent.model }),

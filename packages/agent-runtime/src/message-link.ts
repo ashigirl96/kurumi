@@ -9,6 +9,20 @@ export type LinkedMessage = {
   readonly postedAt: Date
   readonly body: string
   readonly attachments?: readonly AttachmentRef[]
+  /** スレッドとチャンネルの読み取りでは、その発言のリンク。次の読み取りに渡せる */
+  readonly link?: string
+}
+
+export type ReadMode = 'message' | 'thread' | 'channel'
+
+/** 読める部屋。呼んだ会話の利用許可と部屋から Host が決め、エージェントには決めさせない */
+export type ReadScope = { readonly kind: 'any' } | { readonly kind: 'room'; readonly room: string }
+
+export type MessageLinkRead = {
+  readonly link: string
+  readonly read: ReadMode
+  readonly limit: number
+  readonly scope: ReadScope
 }
 
 /** ReadMessageLink が、読めないと分かったときに失敗させる。`reason` はそのままエージェントに見える */
@@ -16,5 +30,7 @@ export class MessageUnreadable extends Data.TaggedError('MessageUnreadable')<{
   readonly reason: string
 }> {}
 
-/** チャンネルのメッセージのリンクを読む口。読めないと分かったら MessageUnreadable */
-export type ReadMessageLink = (link: string) => Effect.Effect<LinkedMessage, unknown>
+/** チャンネルのリンクを読む口。古い順に返し、`message` は 1 件。読めないと分かったら MessageUnreadable */
+export type ReadMessageLink = (
+  request: MessageLinkRead,
+) => Effect.Effect<readonly LinkedMessage[], unknown>
