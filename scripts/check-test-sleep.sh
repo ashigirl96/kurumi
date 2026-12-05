@@ -3,7 +3,7 @@ set -eu
 cd "$(git rev-parse --show-toplevel)"
 
 baseline=scripts/test-sleep-baseline.txt
-actual=$(find apps packages -path '*/node_modules' -prune -o -type f \( -name '*.test.ts' -o -path 'packages/*/src/testing/*.ts' -o -path apps/host/src/host-test-kit.ts \) -exec grep -cHE 'Bun\.sleep|Effect\.sleep|setTimeout\(' {} + | grep -v ':0$' | LC_ALL=C sort)
+actual=$(find apps packages -path '*/node_modules' -prune -o -type f \( -name '*.test.ts' -o -path 'packages/*/src/testing.ts' -o -path 'packages/*/src/testing/*.ts' -o -path 'apps/host/src/fixtures/*.ts' -o -path apps/host/src/host-test-kit.ts -o -path apps/host/src/cli-harness.ts -o -path apps/host/src/test-support.ts \) -exec grep -cHE 'Bun\.sleep|Effect\.sleep|setTimeout\(' {} + | grep -v ':0$' | LC_ALL=C sort)
 
 if ! diff=$(printf '%s\n' "$actual" | diff "$baseline" -); then
 	echo "$diff"

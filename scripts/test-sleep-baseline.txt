@@ -42,3 +42,4 @@ packages/credential-gateway/src/approvals.test.ts:1
 packages/credential-gateway/src/gateway.test.ts:6
 packages/credential-gateway/src/passthrough.test.ts:2
 packages/slack-channel/src/channel.test.ts:3
+packages/slack-channel/src/testing.ts:1

@@ -5,14 +5,18 @@ cd "$(git rev-parse --show-toplevel)"
 rules=packages/connections/src/names.ts
 rule_line='^export const [A-Za-z0-9_$]* = \(/.*/\)[a-z]*$'
 
-unreadable=$(grep '^export const ' "$rules" | grep -v "$rule_line" || true)
-if [ -n "$unreadable" ]; then
-	echo "$unreadable"
-	echo "$rules: write each rule on one line as export const <name> = /<pattern>/<flags>, or this check cannot read it"
+unreadable=$(grep -v '^$' "$rules" | grep -v "$rule_line" || true)
+parsed=$(sed -n "s|$rule_line|\1|p" "$rules" | LC_ALL=C sort)
+# A line that the shape above accepts can still hold two rules or a rule and more code, so compare with what the module exports.
+exported=$(bun -e "for (const v of Object.values(await import('./$rules'))) console.log(String(v))" | LC_ALL=C sort)
+if [ -n "$unreadable" ] || [ "$parsed" != "$exported" ]; then
+	printf '%s\n' "$unreadable"
+	printf 'parsed:\n%s\nexported:\n%s\n' "$parsed" "$exported"
+	echo "$rules: hold only rules, each on one line as export const <name> = /<pattern>/<flags>, or this check cannot read them"
 	exit 1
 fi
 
-copies=$(sed -n "s|$rule_line|\1|p" "$rules" | sort -u | while IFS= read -r rule; do
+copies=$(printf '%s\n' "$parsed" | sort -u | while IFS= read -r rule; do
 	grep -rnF --include='*.ts' --exclude-dir=node_modules -e "$rule" apps packages | grep -v "^$rules:" || true
 done)
 
