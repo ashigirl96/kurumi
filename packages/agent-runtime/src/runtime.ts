@@ -23,7 +23,7 @@ import {
 import type { AttachmentRef } from './attachments.ts'
 import type { ChannelPort } from './channel.ts'
 import type { CheckJob, CheckVerdict } from './check-verdict.ts'
-import { addControlRequest } from './control-store.ts'
+import { addControlRequest, interruptUnassignedInbound } from './control-store.ts'
 import { type RequestKinds, makeControl } from './control.ts'
 import { type Policy } from './gate.ts'
 import {
@@ -632,6 +632,11 @@ const makeRuntime = (config: RuntimeConfig) =>
         const received = toNewInbound(message, conversation.id)
         const session = yield* ensureSession(conversation, received)
         const stored = yield* storeInbound(received)
+        const agentRemovedWhileStoring = stored !== undefined && !agents.has(message.agent)
+        if (agentRemovedWhileStoring) {
+          yield* interruptUnassignedInbound({ agent: message.agent })
+          return 'stored' as const
+        }
         const running = activeTurns.get(session.conversationId)
         // 下げる前の利用許可のターンには押し込まない。読み直しが止める。
         const pushed =
