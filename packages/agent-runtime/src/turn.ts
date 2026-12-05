@@ -2,7 +2,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { type HookCallback, type SDKUserMessage, query } from '@anthropic-ai/claude-agent-sdk'
-import { Data, Deferred, Duration, Effect, Option, Ref, Stream } from 'effect'
+import { Data, Deferred, Duration, Effect, Fiber, Option, Ref, Stream } from 'effect'
 import { z } from 'zod'
 
 import { type OutboundAttachment, maxAttachmentsPerMessage } from './attachments.ts'
@@ -932,7 +932,7 @@ const executeTurn = (
           return { _tag: 'Completed' } satisfies TurnEnd
         }
         return undefined
-      })
+      }).pipe(Effect.uninterruptible)
 
     const end = yield* Effect.scoped(
       Effect.gen(function* () {
@@ -1046,7 +1046,14 @@ const executeTurn = (
           Effect.tap(() => interruptAndCancelQueued(q)),
           Effect.map((reason): TurnEnd => ({ _tag: 'Interrupted', reason })),
         )
-        const raced = yield* Effect.raceAllFirst([read, hostStop, Deferred.await(gateClosed)])
+        const reader = yield* Effect.forkScoped(read)
+        const raced = yield* Effect.raceAllFirst([
+          Fiber.join(reader),
+          hostStop,
+          Deferred.await(gateClosed),
+        ])
+        // 止める側が勝っても、読み終えた出力の処理（答えの行と closing への移り）は終えてから閉じ方を決める。
+        yield* Fiber.interrupt(reader)
         const stopped = (yield* Deferred.isDone(control.stop))
           ? yield* Deferred.await(control.stop)
           : undefined
@@ -1063,7 +1070,11 @@ const executeTurn = (
         lastAssistantUuid: final.lastAssistantUuid,
         decision: decisionOf(final),
       })
-    if (!(yield* closeAs(end))) {
+    // 行が closing に進んでいれば答えは書き終えているので、止める側が勝っても completed で閉じる。
+    const closed =
+      (end._tag === 'Interrupted' && (yield* closeAs({ _tag: 'Completed' }))) ||
+      (yield* closeAs(end))
+    if (!closed) {
       yield* Effect.logError(`turn ${turnId} was not in a state to close as ${end._tag}`)
       yield* closeAs({ _tag: 'Interrupted', reason: 'host_error' })
     }

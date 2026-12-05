@@ -725,6 +725,51 @@ describe('Runtime', () => {
   })
 
   describe('ターンの終わり方', () => {
+    test('答えを書いている途中で時間切れが勝っても、答えを書き終えて completed で閉じ、中断を知らせない', async () => {
+      const h = harness(() => ({ first: { steps: [holdStep], finish: { text: '答え' } } }), {
+        turnTimeout: '3 seconds',
+      })
+      await run(
+        h,
+        Effect.gen(function* () {
+          const runtime = yield* Runtime
+          const sql = yield* SqlClient.SqlClient
+          yield* runtime.receive(inbound('答えて'))
+          yield* atHold(h)
+          yield* eventually(
+            'init handled',
+            Effect.map(allSessions, (rows) => rows[0]?.claudeSessionId != null),
+          )
+          // DB の鍵を握り、result を読んだ Host を答えの行の書き込みで待たせたまま、時間切れの停止を勝たせる。
+          const held = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          yield* sql
+            .withTransaction(
+              Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release))),
+            )
+            .pipe(Effect.forkChild)
+          yield* Deferred.await(held)
+          h.sandbox.gate(0).release('hold')
+          yield* eventually(
+            'interrupt reached the CLI',
+            Effect.sync(() => JSON.stringify(h.sandbox.received(0)).includes('"interrupt"')),
+          )
+          yield* Deferred.succeed(release, undefined)
+          yield* eventually(
+            'turn ended',
+            Effect.map(allTurns, (rows) => rows[0]?.endedAt != null),
+          )
+          expect((yield* allTurns)[0]).toMatchObject({
+            state: 'completed',
+            endReason: null,
+          })
+          expect((yield* allInbound).map((m) => m.outcome)).toEqual(['answered'])
+          yield* deliveredRows(1)
+        }),
+      )
+      expect(h.delivered.map((m) => [m.kind, m.body])).toEqual([['final', '答え']])
+    })
+
     test('閉じる時に DB のターンの状態が想定とずれていても、host_error の interrupted で閉じ直して知らせる', async () => {
       const h = harness(() => ({
         first: { steps: [holdStep], finish: { isError: true, terminalReason: 'api_error' } },
