@@ -28,7 +28,6 @@ import type { CliDeps, Handler } from './cli-types.ts'
 import type { CommandSpec } from './command-spec.ts'
 import { parseDestinations } from './connection-commands.ts'
 import { withStore } from './connection-store.ts'
-import { connectMcp } from './mcp-commands.ts'
 import { UserError } from './user-error.ts'
 
 const text = { kind: 'text' } as const
@@ -75,15 +74,10 @@ export const oauthCommands = {
     words: ['connection', 'connect'],
     args: [{ name: 'name', value: { kind: 'new' } }],
     options: [
-      { name: 'client', value: text },
-      { name: 'destination', value: text },
-      // リモートの MCP サーバー。--client が無ければ、サーバーが受けるなら Host が動的に登録する
-      { name: 'mcp', value: text },
+      { name: 'client', value: text, required: true },
+      { name: 'destination', value: text, required: true },
       { name: 'scope', value: text },
       { name: 'port', value: text },
-      { name: 'yes', value: 'flag' },
-      // 手で登録した Client で、resource を付けると断るサーバーのとき
-      { name: 'no-resource', value: 'flag' },
     ],
     access: 'write',
   },
@@ -142,7 +136,6 @@ const consent = async (
   app: OAuthApp,
   scope: string,
   port: number,
-  resource?: string,
   authorizeParams = '',
 ): Promise<Tokens> => {
   const received = Promise.withResolvers<URL>()
@@ -169,14 +162,7 @@ const consent = async (
   )
   try {
     const redirectUri = `http://127.0.0.1:${server.port}/callback`
-    const started = await startConsent(
-      endpoints,
-      app,
-      redirectUri,
-      scope,
-      resource,
-      authorizeParams,
-    )
+    const started = await startConsent(endpoints, app, redirectUri, scope, authorizeParams)
     deps.out(`authorization server: ${new URL(endpoints.authorization).origin}`)
     deps.out(
       `token endpoint: ${new URL(endpoints.token).origin}${new URL(endpoints.token).pathname}`,
@@ -190,7 +176,7 @@ const consent = async (
     const callback = await received.promise
     let tokens: Tokens
     try {
-      tokens = await exchangeCode(endpoints, app, started, redirectUri, callback, resource)
+      tokens = await exchangeCode(endpoints, app, started, redirectUri, callback)
     } catch (e) {
       if (e instanceof Rejected) throw new UserError(`the provider refused: ${e.message}`)
       throw e
@@ -305,44 +291,13 @@ export const oauthHandlers = {
   'connection connect': async ({ args: [name = ''], options, ctx }) => {
     const { deps, home } = ctx
     if (!nameRule.test(name)) throw new UserError(`invalid name ${name}`)
-    if (options.mcp !== undefined) {
-      if (options.destination !== undefined)
-        throw new UserError('--destination is not used with --mcp; the destination is the URL')
-      return connectMcp(
-        name,
-        options.mcp,
-        {
-          client: options.client,
-          scope: (options.scope ?? '').trim(),
-          port: parsePort(options.port),
-          yes: options.yes === 'true',
-          resource: options['no-resource'] !== 'true',
-          consent: (endpoints, app, scope, port, resource, authorizeParams) =>
-            consent(deps, endpoints, app, scope, port, resource, authorizeParams),
-          clientOf: (client) => clientOf(client, deps, home),
-        },
-        ctx,
-      )
-    }
-    if (options.client === undefined || options.destination === undefined)
-      throw new UserError('--client and --destination are required (or give --mcp)')
-    if (options.yes === 'true' || options['no-resource'] === 'true')
-      throw new UserError('--yes and --no-resource go with --mcp')
     const hosts = parseDestinations(options.destination ?? '')
     const port = parsePort(options.port)
     const scope = (options.scope ?? '').trim()
     const { app, endpoints, client } = await clientOf(options.client ?? '', deps, home)
     if (await withStore(home, deps.places, 'create', findConnection({ name })))
       throw new UserError(`a connection named ${name} already exists`)
-    const tokens = await consent(
-      deps,
-      endpoints,
-      app,
-      scope,
-      port,
-      undefined,
-      client.authorizeParams,
-    )
+    const tokens = await consent(deps, endpoints, app, scope, port, client.authorizeParams)
     await withStore(
       home,
       deps.places,
@@ -379,15 +334,7 @@ export const oauthHandlers = {
     const scope = [...new Set(`${connection.oauth.scope} ${options.scope ?? ''}`.split(/\s+/))]
       .filter((s) => s !== '')
       .join(' ')
-    const tokens = await consent(
-      deps,
-      endpoints,
-      app,
-      scope,
-      port,
-      undefined,
-      client.authorizeParams,
-    )
+    const tokens = await consent(deps, endpoints, app, scope, port, client.authorizeParams)
     await withStore(
       home,
       deps.places,

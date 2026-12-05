@@ -15,7 +15,6 @@ const failure = (error: string) => Response.json({ error }, { status: 400 })
 export const fakeOAuth = (options: { rotate?: boolean } = {}) => {
   const authorizations: URLSearchParams[] = []
   const calls: TokenCall[] = []
-  const registrations: Record<string, unknown>[] = []
   const codes = new Map<string, { challenge: string; scope: string; offline: boolean }>()
   const valid = new Set<string>()
   let issued = 0
@@ -24,8 +23,6 @@ export const fakeOAuth = (options: { rotate?: boolean } = {}) => {
     hold: Promise.resolve(),
     rotate: options.rotate ?? true,
     expiresIn: 3600,
-    issuer: 'https://auth.example.test',
-    registration: true,
     /** Google のように、認可の要求に access_type=offline が無ければ更新用の値を出さない */
     offlineOnly: false,
   }
@@ -61,22 +58,6 @@ export const fakeOAuth = (options: { rotate?: boolean } = {}) => {
         back.searchParams.set('state', url.searchParams.get('state') ?? '')
         return Response.redirect(back.href, 302)
       }
-      // 動的な登録を受ける認可サーバーのメタデータ（RFC 8414）と登録口（RFC 7591）。issuer は `issuer` で名乗る
-      if (url.pathname === '/.well-known/oauth-authorization-server')
-        return Response.json({
-          issuer: state.issuer,
-          authorization_endpoint: `${url.origin}/authorize`,
-          token_endpoint: `${url.origin}/token`,
-          ...(state.registration && { registration_endpoint: `${url.origin}/register` }),
-          code_challenge_methods_supported: ['S256'],
-        })
-      if (url.pathname === '/register') {
-        const body: unknown = await req.json()
-        registrations.push(
-          typeof body === 'object' && body !== null ? Object.fromEntries(Object.entries(body)) : {},
-        )
-        return Response.json({ client_id: `dynamic-${registrations.length}` }, { status: 201 })
-      }
       if (url.pathname === '/token' || url.pathname === '/token2') {
         const form = new URLSearchParams(await req.text())
         const grant = form.get('grant_type') ?? ''
@@ -103,7 +84,6 @@ export const fakeOAuth = (options: { rotate?: boolean } = {}) => {
   return {
     origin: `http://127.0.0.1:${server.port}`,
     authorizations,
-    registrations,
     calls,
     state,
     refreshCalls: () => calls.filter((c) => c.grant === 'refresh_token'),

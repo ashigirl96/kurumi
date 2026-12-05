@@ -70,46 +70,12 @@ describe('proposeFrom', () => {
       ),
     ).toEqual({ kind: 'blocked', rule: rule(1, 'ask', { path: '/**' }) }))
 
-  test('MCP の道具の呼び出しには、同じ宛先・method・path で道具 1 つを許す候補だけを出す', () => {
-    const mcp = { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post_message' } }
-    expect(proposeFrom({ defaultDecision: 'ask', rules: [] }, mcp)).toEqual({
-      kind: 'candidates',
-      candidates: [
-        { host, method: 'POST', path: '/mcp', rpcMethod: 'tools/call', tool: 'post_message' },
-      ],
-    })
-  })
-
-  test('tools/call でない MCP の要求と、定義が変わった道具には、候補を出さない', () => {
-    const ask = rule(1, 'ask', { path: '/mcp', rpcMethod: 'initialize' })
-    expect(
-      proposeFrom(
-        { defaultDecision: 'ask', rules: [ask] },
-        { ...shape, path: '/mcp', mcp: { method: 'initialize' } },
-      ),
-    ).toEqual({ kind: 'blocked', rule: ask })
-    expect(
-      proposeFrom(
-        { defaultDecision: 'ask', rules: [] },
-        { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post', changed: true } },
-      ),
-    ).toMatchObject({ kind: 'blocked' })
-  })
-
-  test('確定できるのは、出した候補と宛先・method・path・JSON-RPC の method・道具の名前の全部が一致するものだけ', () => {
-    const mcp = { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post_message' } }
-    const proposal = proposeFrom({ defaultDecision: 'ask', rules: [] }, mcp)
-    const offered = {
-      host,
-      method: 'POST',
-      path: '/mcp',
-      rpcMethod: 'tools/call',
-      tool: 'post_message',
-    }
+  test('確定できるのは、出した候補と宛先・method・path の全部が一致するものだけ', () => {
+    const proposal = proposeFrom({ defaultDecision: 'ask', rules: [] }, shape)
+    const offered = { host, method: 'POST', path: '/repos/o/r/issues/42' }
     expect(offers(proposal, offered)).toBe(true)
-    expect(offers(proposal, { ...offered, tool: 'read_channel' })).toBe(false)
-    expect(offers(proposal, { ...offered, rpcMethod: 'tools/list' })).toBe(false)
-    expect(offers(proposal, { host, method: 'POST', path: '/mcp' })).toBe(false)
+    expect(offers(proposal, { ...offered, path: '/repos/o/r/issues/43' })).toBe(false)
+    expect(offers(proposal, { ...offered, method: 'DELETE' })).toBe(false)
     expect(offers({ kind: 'unassigned' }, offered)).toBe(false)
   })
 })

@@ -124,14 +124,10 @@ export const connectorRunArgs = (config: ConnectorConfig, o: ConnectorRunOptions
   ...(o.mount === undefined ? [] : ['-v', `${o.mount}:/connector:ro`]),
   config.image,
   'bun',
-  ...(o.connector.origin === 'mcp'
-    ? ['/opt/connector/mcp.ts']
-    : [
-        '/opt/connector/codemode.ts',
-        o.mode,
-        o.connector.name,
-        ...(o.mount === undefined ? [] : ['/connector']),
-      ]),
+  '/opt/connector/codemode.ts',
+  o.mode,
+  o.connector.name,
+  ...(o.mount === undefined ? [] : ['/connector']),
 ]
 
 export type FetchOptions = {

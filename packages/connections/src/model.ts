@@ -37,25 +37,10 @@ export const overrideHeaders = [
   'x-forwarded-uri',
 ] as const
 
-/** 同梱の Connector は名前だけ。外から足した Connector は、固定した木の digest も持つ。'mcp' は MCP のクライアント（`ConnectorRoute` には入らない） */
+/** 同梱の Connector は名前だけ。外から足した Connector は、固定した木の digest も持つ */
 export type ConnectorRef =
   | { readonly name: string; readonly origin: 'shipped' }
   | { readonly name: string; readonly origin: 'added'; readonly digest: string }
-  | { readonly name: 'mcp'; readonly origin: 'mcp' }
-
-export const mcpRef: ConnectorRef = { name: 'mcp', origin: 'mcp' }
-
-/** Kurumi が扱う MCP の版。先頭を initialize で出し、サーバーが選んだ版がこの中にあれば、その版で続ける */
-export const mcpProtocols = ['2025-11-25', '2025-06-18'] as const
-export type McpProtocol = (typeof mcpProtocols)[number]
-export const isMcpProtocol = (v: unknown): v is McpProtocol => mcpProtocols.some((p) => p === v)
-
-/** 利用者が確かめた MCP サーバー。protocol は確かめたときにサーバーが選んだ版、tools は道具ごとの定義の sha256 */
-export type McpRoute = {
-  readonly url: HostPort & { readonly path: string }
-  readonly protocol: string
-  readonly tools: Readonly<Record<string, string>>
-}
 
 /** Connector が使う宛先の別名の、利用者が確かめた写し。basePath は '/' で始まり '/' で終わる */
 export type ConnectorTarget = HostPort & {
@@ -75,7 +60,6 @@ export type ConnectorRoute = {
 export type Routes = {
   readonly cli?: { readonly destinations: readonly HostPort[] }
   readonly connector?: ConnectorRoute
-  readonly mcp?: McpRoute
 }
 
 export type ConnectionState = (typeof connectionStates)[number]

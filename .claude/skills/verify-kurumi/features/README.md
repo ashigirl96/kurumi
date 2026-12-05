@@ -56,5 +56,4 @@ H1 の題と、利用者から見た振る舞いの 1 段落で始め、次の 4
 次の利用者の面は、偽の Slack の run だけでは通せないか、まだ手順を通していない。手順を通したら機能の file にする。
 
 - **OAuth の Connection**（`oauth-client`、`connection connect|reconnect`）。同意にブラウザと OAuth の提供元が要る。
-- **リモートの MCP**（`connection route add --mcp`）。ゲートウェイは loopback と LAN を断るので、手元の偽の MCP サーバーには Agent から届かない。
 - **`connection discard-credentials`・設定トークンの無い `slack create-app`**。鍵を退避して Host を起こし直す手順、manifest を開くブラウザがそれぞれ要る。設定トークンのある `slack create-app` と `agent create`・`agent remove` は、偽の Slack の `apps`（`slack.ts <run> apps`）で通る。

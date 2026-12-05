@@ -218,7 +218,7 @@ describe('slack create-app', () => {
     expect(manifest.settings.socket_mode_enabled).toBe(true)
     expect(manifest.settings.token_rotation_enabled).toBe(false)
     expect(manifest.settings.app_level_token_rotation_enabled).toBe(false)
-    expect(manifest.settings.is_mcp_enabled).toBe(true)
+    expect(manifest.settings.is_mcp_enabled).toBeUndefined()
     expect(manifest.settings.event_subscriptions.bot_events).toEqual([
       'message.im',
       'message.channels',
@@ -242,10 +242,7 @@ describe('slack create-app', () => {
         'files:write',
         'commands',
       ],
-      user: ['search:read.public', 'channels:history', 'chat:write'],
     })
-    expect(manifest.oauth_config.redirect_urls).toEqual(['http://127.0.0.1:53682/callback'])
-    expect(manifest.oauth_config.pkce_enabled).toBe(false)
     expect(manifest.features.slash_commands).toBeUndefined()
     expect(manifest.features.shortcuts).toEqual([
       expect.objectContaining({ type: 'global', callback_id: 'create_agent' }),

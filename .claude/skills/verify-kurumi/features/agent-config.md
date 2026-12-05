@@ -38,5 +38,5 @@ Preconditions:
 - 作業場所・HOME・Session の `cfg` に置いた `CLAUDE.md` は読まれない。そこに置いて効かないのは仕様である。
 - 同じ run で `session-commands` の `reset` を流した後だと、`config-next-turn` は新しい Session の上で動く。同じ Session のまま効くことを示すときは、`sessions` の `D1` の `active` の id が前後で同じかを見る。
 - サブエージェントの説明の書き換えは、圧縮か次の Session から効く（`kcli conversation reset --conversation D1`）。
-- リモートの MCP は `.mcp.json` ではなく、Connection の MCP の Route（Connector Sandbox）で使う。
+- 外の MCP サーバーは使わない。外部サービスへの Action は Connector だけで届く。
 - 2026-12-04 に 7 つとも通した。

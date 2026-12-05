@@ -372,6 +372,7 @@ export const toolCalls = sqliteTable('tool_calls', {
   startedAt: timestamp('started_at').notNull(),
 })
 
+// MCP の行は DB の移行で消す
 export const requestRoutes = ['cli', 'connector', 'mcp', 'egress'] as const
 export const requestOutcomes = ['sent', 'refused', 'unknown'] as const
 export const approvalAnswers = ['approved', 'denied', 'unanswered'] as const
@@ -392,7 +393,7 @@ export const gatewayRequests = sqliteTable(
     connectionId: text('connection_id'),
     // Connection を消した後も読めるように、名前の写しを残す。
     connectionName: text('connection_name'),
-    // 宛先が決まる前に断った Connector・MCP の要求は、host と port が null。
+    // 宛先が決まる前に断った Connector の要求は、host と port が null。
     host: text(),
     port: integer(),
     // 復号しない通信（tunnel）は、method と path が null。
@@ -411,7 +412,7 @@ export const gatewayRequests = sqliteTable(
     status: integer(),
     bodyBytes: integer('body_bytes'),
     bodySha256: text('body_sha256'),
-    // MCP の Route の、JSON-RPC の method と道具の名前（どちらも Host が検査した値）。toolChanged は、確かめた後に定義が変わっていたとき true。
+    // MCP の行は DB の移行で消す。
     rpcMethod: text('rpc_method'),
     tool: text(),
     toolChanged: integer('tool_changed', { mode: 'boolean' }),

@@ -36,16 +36,8 @@ const reconnectFix = (connection: Connection) =>
     ? `利用者が \`kurumi connection reconnect ${connection.name}\` で同意し直す。`
     : `利用者が \`kurumi connection replace ${connection.name}\` で値を入れ直す。`
 
-const approvalRequired = (
-  connection: Connection,
-  route: Route,
-  interactive: boolean,
-  mcp: JudgedRequest['mcp'],
-) => {
-  const fix =
-    route === 'mcp' && mcp?.tool !== undefined
-      ? `\`kurumi rule add ${connection.name} --decision allow --rpc tools/call --tool ${mcp.tool}\``
-      : `\`kurumi rule add ${connection.name} --decision allow --method <メソッド> --path <パス>\``
+const approvalRequired = (connection: Connection, route: Route, interactive: boolean) => {
+  const fix = `\`kurumi rule add ${connection.name} --decision allow --method <メソッド> --path <パス>\``
   return refusal(
     'approval-required',
     !interactive
@@ -161,9 +153,7 @@ export const preview =
       const routed =
         (route === 'cli'
           ? connection.routes.cli?.destinations
-          : route === 'connector'
-            ? Object.values(connection.routes.connector?.targets ?? {})
-            : connection.routes.mcp && [connection.routes.mcp.url]) ?? []
+          : Object.values(connection.routes.connector?.targets ?? {})) ?? []
       if (!routed.some((d) => d.host === destination.host && d.port === destination.port))
         return {
           connection,
@@ -196,7 +186,7 @@ export const preview =
   }
 
 /**
- * 3 つの Route が通る 1 本の道。失敗しない（断るのも結果の 1 つ）。
+ * どの Route も通る 1 本の道。失敗しない（断るのも結果の 1 つ）。
  * 口が失敗したら、閉じる側に倒して送らない。
  */
 export const handle =
@@ -216,9 +206,6 @@ export const handle =
       method: judged?.method ?? null,
       path: judged?.path ?? null,
       queryNames: judged ? queryNames(judged.query) : null,
-      rpcMethod: judged?.mcp?.method ?? null,
-      tool: judged?.mcp?.tool ?? null,
-      toolChanged: judged?.mcp?.tool === undefined ? null : (judged.mcp.changed ?? false),
       decision: judgment?.kind === 'decided' ? judgment.decision : null,
       rule: judgment?.kind === 'decided' ? ruleLabel(judgment) : null,
       ...(submission.labels && { labels: submission.labels }),
@@ -246,11 +233,10 @@ export const handle =
       if (judgment.decision === 'ask') {
         const approvals = ports.approvals
         if (route === 'cli' || !turn.interactive || approvals === undefined)
-          return yield* settle(approvalRequired(connection, route, turn.interactive, judged.mcp))
+          return yield* settle(approvalRequired(connection, route, turn.interactive))
         const pending: Omit<PendingApproval, 'expiresAt'> = {
           id: crypto.randomUUID(),
           turn,
-          route,
           connection: { id: connection.id, name: connection.name, service: connection.service },
           request: judged,
           bodySha256: sha256(judged.body),
@@ -268,8 +254,7 @@ export const handle =
             ),
             Effect.catch(() => Effect.succeed(undefined)),
           )
-        if (result === undefined)
-          return yield* settle(approvalRequired(connection, route, true, judged.mcp))
+        if (result === undefined) return yield* settle(approvalRequired(connection, route, true))
         if (result.answer !== 'approved') {
           answered =
             result.answer === 'denied'
@@ -306,18 +291,6 @@ export const handle =
             '登録の前の試しは、GET と HEAD しか送らない。この要求は予定の回で許される判断だが、送っていない。',
           ),
         )
-
-      if (judgment.decision === 'allow' && judged.mcp?.changed && judged.mcp.tool !== undefined)
-        yield* (
-          ports.notices?.toolChanged({
-            agent: turn.agent,
-            connection: { id: connection.id, name: connection.name },
-            tool: judged.mcp.tool,
-            pinned: Object.hasOwn(connection.routes.mcp?.tools ?? {}, judged.mcp.tool)
-              ? connection.routes.mcp?.tools[judged.mcp.tool]
-              : undefined,
-          }) ?? Effect.void
-        ).pipe(Effect.ignore)
 
       const attachment =
         current.destinations.find((d) => d.host === destination.host && d.port === destination.port)

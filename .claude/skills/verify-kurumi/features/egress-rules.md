@@ -34,7 +34,7 @@ Preconditions:
 ## Gotchas
 
 - `gateway_requests` に `route='egress'` で出る Anthropic でも GitHub でもない宛先は、トークンの属する組織が配る OpenTelemetry の送り先で、異常ではない。
-- `ask` の Rule で Slack の承認依頼が出るのは Connector と MCP の Route だけである。CLI の Route は `approval-required` で断る。承認依頼の確かめ方は [connector-actions.md](connector-actions.md) にある。
+- `ask` の Rule で Slack の承認依頼が出るのは Connector の Route だけである。CLI の Route は `approval-required` で断る。承認依頼の確かめ方は [connector-actions.md](connector-actions.md) にある。
 - `egress allow` と `rule` は `--agent` を省くと既定の Agent `kurumi` に効く。
 - `ask` に当たった要求の断りの文は、ターンで変わる。利用者の DM や発言のターンでは `kurumi rule add ... --decision allow` を勧める。承認を尋ねられないターン（予定の回と夜の整理）では、Route によらず「会話の無い Turn（予定の回・整理）では承認を尋ねられない」とだけ言い、Rule を勧めない。DB の `refusal` はどちらも `approval-required` である。予定の回での確かめは `schedule.md` にある。
 - 2026-12-04 に 5 つとも通した。

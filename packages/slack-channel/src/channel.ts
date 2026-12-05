@@ -62,7 +62,7 @@ export const makeSlackChannel = (app: SlackApp, env: SlackApiOptions): ChannelPo
   }
 }
 
-export type SlackChannelEnv = SlackApiOptions & {
+type SlackChannelEnv = SlackApiOptions & {
   /** Kurumi Home の利用者。設定は動いている間に変わるので、使うたびに読む */
   readonly userId: Effect.Effect<string, Error>
   readonly log: (entry: object) => void
@@ -155,24 +155,6 @@ export const runSlackChannel = (
     yield* Effect.forkScoped(scheduleNotices.announce)
   })
 
-/** Agent の app から、利用者の DM に 1 通送る */
-export const notifyUser = (
-  app: SlackApp,
-  env: SlackApiOptions & Pick<SlackChannelEnv, 'userId'>,
-  text: string,
-) =>
-  Effect.all([app.botToken, env.userId]).pipe(
-    Effect.flatMap(([token, channel]) =>
-      callSlack(env.apiBase ?? defaultApiBase, 'chat.postMessage', token, {
-        channel,
-        text,
-        unfurl_links: false,
-        unfurl_media: false,
-      }),
-    ),
-    Effect.asVoid,
-  )
-
 const commandsScope = 'commands'
 const joinEvent = 'member_joined_channel'
 
@@ -216,12 +198,7 @@ export const slackManifest = (appName: string) => ({
         // ショートカットに要る。無いと、Slack は manifest を invalid_manifest で断る。
         commandsScope,
       ],
-      // 添付ファイルは bot の権限で取り込む。user に files:read を与えると、Slack の公式 MCP が bot の参加していないチャンネルの添付ファイルの中身まで読める。
-      user: ['search:read.public', 'channels:history', 'chat:write'],
     },
-    redirect_urls: ['http://127.0.0.1:53682/callback'],
-    // PKCE を有効にすると app は公開クライアントになり、戻せない。
-    pkce_enabled: false,
   },
   settings: {
     event_subscriptions: {
@@ -236,8 +213,6 @@ export const slackManifest = (appName: string) => ({
     interactivity: { is_enabled: true },
     org_deploy_enabled: false,
     socket_mode_enabled: true,
-    // 鍵を省いた manifest を当て直すと、Slack は MCP サーバーを Off に戻す。
-    is_mcp_enabled: true,
     token_rotation_enabled: false,
     // Host は app-level token の更新を持たず、有効にすると後から外せないため。
     app_level_token_rotation_enabled: false,

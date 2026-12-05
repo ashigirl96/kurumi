@@ -4,7 +4,7 @@ Slack の Channel。Socket Mode で受け、Runtime の `receive` に渡し、Ru
 
 ## Slack の app を作る
 
-app は Agent ごとに作る。`bun run kurumi slack create-app --agent <agent>` が、その Agent の設定（Socket Mode、bot の権限 `chat:write`・`im:history`・`im:read`・`channels:history`・`groups:history`・`channels:read`・`groups:read`・`users:read`・`assistant:write`・`files:read`・`files:write`、user の権限に Slack の公式 MCP が使う `search:read.public`・`channels:history`・`chat:write`（`files:read` は与えない）、イベント `message.im`・`message.channels`・`message.groups`・`agent_session_stopped`、承認のボタンとモーダルに要る Interactivity、App Home の Messages Tab）を埋めた作成の画面を開く。`channels:join` と `channels:manage` は与えない。設定の中身は `src/channel.ts` にある。設定トークンを Kurumi Home に置いていれば、導入と app-level のトークンの受け取りと資格情報の登録まで、API で行う。置いていなければ、導入と app-level のトークン（`connections:write`）の発行、資格情報の登録は [`apps/host/README.md`](../../apps/host/README.md) の手順で行う。Agent を会話に参加させるときは、その会話に Agent の bot を招待する（`/invite @<app>`）。
+app は Agent ごとに作る。`bun run kurumi slack create-app --agent <agent>` が、その Agent の設定（Socket Mode、bot の権限 `chat:write`・`im:history`・`im:read`・`channels:history`・`groups:history`・`channels:read`・`groups:read`・`users:read`・`assistant:write`・`files:read`・`files:write`、イベント `message.im`・`message.channels`・`message.groups`・`agent_session_stopped`、承認のボタンとモーダルに要る Interactivity、App Home の Messages Tab）を埋めた作成の画面を開く。`channels:join` と `channels:manage` は与えない。設定の中身は `src/channel.ts` にある。設定トークンを Kurumi Home に置いていれば、導入と app-level のトークンの受け取りと資格情報の登録まで、API で行う。置いていなければ、導入と app-level のトークン（`connections:write`）の発行、資格情報の登録は [`apps/host/README.md`](../../apps/host/README.md) の手順で行う。Agent を会話に参加させるときは、その会話に Agent の bot を招待する（`/invite @<app>`）。
 
 ## API
 

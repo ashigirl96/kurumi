@@ -16,8 +16,6 @@
     "./oauth-store": "./src/oauth-store.ts",
     "./declaration": "./src/declaration.ts",
     "./connector-route": "./src/connector-route.ts",
-    "./mcp": "./src/mcp.ts",
-    "./mcp-store": "./src/mcp-store.ts",
     "./names": "./src/names.ts",
     "./slack-config": "./src/slack-config.ts"
   },
