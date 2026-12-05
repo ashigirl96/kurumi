@@ -362,10 +362,11 @@ kurumi schedule add --conversation <id> --request '<依頼の文>' --summary '<�
 kurumi schedule add --conversation <id> --request '<依頼の文>' --summary '<利用者に見せる一行>' --every-weeks 2 --at 09:00 --anchor 2026-12-07 --weekdays mon
 kurumi schedule list
 kurumi schedule runs <id>                       # 回ごとの結果（起こした・遅れ・前の回が動いていた・利用許可・確認の結果）
-kurumi schedule show <id>                       # 予定の Wake Check（Connection と本文）と、回ごとの結果・確認の失敗の種類
+kurumi schedule show <id>                       # 予定の Wake Check（Connection と本文と状態）と、回ごとの結果・確認の失敗の種類
 kurumi schedule set <id> [--delivery here|new-post] [--request ...] [--summary ...] [--cron ... | --at ... | --every-days N ...] [--late-limit 分]
 kurumi schedule pause|resume|remove <id>
 kurumi schedule extend <id> [--days N]          # 利用者以外が登録した予定の期限を延ばす
+kurumi schedule reset-check <id>                # Wake Check の状態を消し、走っている確認を止める
 ```
 
 - 時刻の規則は 3 種類ある。1 回限り（`--at` に時差付きの日時）、cron の 5 欄（`--cron`。月末の `L`、最終金曜の `5#L`、第 2 火曜の `2#2` を読む）、起点からの N 日・N 週（`--every-days`・`--every-weeks` に `--at HH:MM` と `--anchor YYYY-MM-DD`、週なら `--weekdays`）。祝日を除く営業日と隔月は表せないので断る。最短の間隔は 1 分である。
@@ -381,10 +382,10 @@ kurumi schedule extend <id> [--days N]          # 利用者以外が登録した
 
 #### 起こす前の確認（Wake Check）
 
-エージェントは、会話で予定を登録するとき（`schedule_create` の `check`）、1 つの Connection に対する Wake Check（起こす前の確認）を添えられる。Wake Check は、予定の回ごとに、LLM を介さずに、その Connection の Connector Sandbox で Code Mode の本文として流れる。本文は `{ wake: false }` か `{ wake: true, note }` だけを返し、それ以外（`return` の書き忘れを含む）は失敗になる。
+エージェントは、会話で予定を登録するとき（`schedule_create` の `check`）、1 つの Connection に対する Wake Check（起こす前の確認）を添えられる。Wake Check は、予定の回ごとに、LLM を介さずに、その Connection の Connector Sandbox で Code Mode の本文として流れる。本文は `{ wake: false }` か `{ wake: true, note }`（どちらにも `state` を添えられる）だけを返し、それ以外（`return` の書き忘れを含む）は失敗になる。
 
 - 使える Connection は、Connector の Route があるものだけである。MCP の Route と CLI の Route の Connection は、`no-connector` で失敗になる。本文の中の Action は 1 つずつ `await` する。並べて呼ぶと Connector Sandbox が捨てられ、`sandbox-failed` になる。
-- 本文の中で `input.now`（その回の時刻）と `input.since`（確認が成功した直前の回の時刻。無ければ予定を登録した時刻）が読める。状態は回をまたいで持てない。
+- 本文の中で `input.now`（その回の時刻）と `input.since`（確認が成功した直前の回の時刻。無ければ予定を登録した時刻）が読める。本文は小さな JSON の状態を 1 つ、回をまたいで持てる。`state`（JSON にして 4 KiB まで。超えると `bad-result` で失敗）を返すと、次の回に `input.state` で届く。返さなければ前の値のまま、`null` を返すと消え、値が無いうちの `input.state` は `null` である。失敗した回は値を変えないので、次の回は最後に成功した回の値を受け取る（`since` と同じ規則）。登録の前の試しが返した `state` は、最初の値になる。利用者は `kurumi schedule show` で値を見て、`kurumi schedule reset-check` で消せる。消すと、走っている確認の回は `stopped` になる（古い値から作った値で書き戻さないため）。
 - 確認の要求は、予定の回のターンと同じく、予定の Agent の Assignment と Rule で判断され、承認は尋ねずに断られる。Rule が許せば書き込みも送る。確認は、1 つの回で多くても 1 回だけ流す。Host が確認の途中で落ちたら、始めていた回は流し直さず `interrupted` で失敗にする。
 - 結果は、Host が見た事実を先に使う。Credential Gateway が断った・結果が分からない・上流が 5xx か 429 を返した場合は、本文が捕まえて `{ wake: false }` を返しても失敗にする。時間は全体で 30 秒、同時に流す確認は 2 つである。
 - 失敗した回は起こさない。成功の後の最初の失敗に限り、届け先の会話に、何を起こせなかったか・理由・次に確かめる時刻の知らせが出る。詳しくは `kurumi schedule show <id>` の回の一覧で見る。
