@@ -14,7 +14,7 @@ export class SlackApiError extends Error {
 
 const Reply = z.looseObject({ ok: z.boolean(), error: z.string().optional() })
 
-const call = async (
+const request = async (
   doFetch: VerifyFetch,
   method: string,
   token: string | undefined,
@@ -32,8 +32,10 @@ const call = async (
   })
   const reply = Reply.parse(await response.json())
   if (!reply.ok) throw new SlackApiError(method, reply.error ?? String(response.status))
-  return reply
+  return { reply, headers: response.headers }
 }
+
+const call = (...args: Parameters<typeof request>) => request(...args).then((r) => r.reply)
 
 const form = (
   doFetch: VerifyFetch,
@@ -110,18 +112,32 @@ export const exportManifest = async (doFetch: VerifyFetch, token: string, appId:
       ),
     )
 
-/** manifest は全部を置き換える。返すのは、scope が変わって入れ直しが要るか */
+/** manifest は全部を置き換える。scope を足しても、入れ直すまで bot のトークンには付かない */
 export const updateManifest = async (
   doFetch: VerifyFetch,
   token: string,
   appId: string,
   manifest: object,
 ) => {
-  const reply = await form(doFetch, 'apps.manifest.update', token, {
+  await form(doFetch, 'apps.manifest.update', token, {
     app_id: appId,
     manifest: JSON.stringify(manifest),
   })
-  return Reflect.get(reply, 'permissions_updated') === true
+}
+
+/** トークンが今持つ scope。Slack は応答の `x-oauth-scopes` ヘッダーで返す */
+export const tokenScopes = async (doFetch: VerifyFetch, token: string) => {
+  const { headers } = await request(
+    doFetch,
+    'auth.test',
+    token,
+    '',
+    'application/x-www-form-urlencoded',
+  )
+  const scopes = headers.get('x-oauth-scopes')
+  // 無いのを「scope が無い」と読むと、入れ直すたびに app-level のトークンが増え続ける。
+  if (scopes === null) throw new SlackApiError('auth.test', 'no x-oauth-scopes header')
+  return scopes.split(',')
 }
 
 /**

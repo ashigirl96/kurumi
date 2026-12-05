@@ -78,6 +78,8 @@ type FakeApp = {
   readonly name: string
   readonly botToken: string
   readonly appTokens: string[]
+  /** 最後の `apps.developerInstall` で bot に与えた scope。bot のトークンの `auth.test` が `x-oauth-scopes` で返す */
+  botScopes: string[]
   /** `apps.icon.set` で受けた画像の大きさ（バイト） */
   icon?: number
   /** `apps.manifest.create` と `apps.manifest.update` で受けた manifest */
@@ -330,6 +332,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
             name: created,
             botToken: `xoxb-1-${id}`,
             appTokens: [],
+            botScopes: [],
             manifest: name.data,
             deleted: false,
           })
@@ -365,6 +368,7 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
           return Response.json({ ok: false, error: 'invalid_arguments' })
         const appToken = `xapp-1-${app.id}-${app.appTokens.length + 1}`
         app.appTokens.push(appToken)
+        app.botScopes = body.bot_scopes.map(String)
         return Response.json({
           ok: true,
           api_access_tokens: { bot: app.botToken, app_level: appToken, user: `xoxp-1-${app.id}` },
@@ -376,12 +380,15 @@ export const fakeSlack = (options: { deaf?: boolean } = {}): FakeSlack => {
       if (url.pathname === '/api/auth.test' && owner)
         return owner.deleted
           ? Response.json({ ok: false, error: 'invalid_auth' })
-          : Response.json({
-              ok: true,
-              team_id: configToken.teamId,
-              bot_id: `B-${owner.id}`,
-              user_id: `UB-${owner.id}`,
-            })
+          : Response.json(
+              {
+                ok: true,
+                team_id: configToken.teamId,
+                bot_id: `B-${owner.id}`,
+                user_id: `UB-${owner.id}`,
+              },
+              { headers: { 'x-oauth-scopes': owner.botScopes.join(',') } },
+            )
       if (url.pathname === '/api/apps.connections.open')
         return Response.json({
           ok: true,

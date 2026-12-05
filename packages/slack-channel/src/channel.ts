@@ -161,9 +161,9 @@ export const notifyUser = (
     Effect.asVoid,
   )
 
-/** 名前は 24 字、説明は 150 字まで */
 const commandsScope = 'commands'
 
+/** 名前は 24 字、説明は 150 字まで */
 const createAgentShortcut = {
   name: 'Agent を作る',
   type: 'global',
