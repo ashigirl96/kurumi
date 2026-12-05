@@ -11,7 +11,7 @@ import {
 import { footnoteSeparator } from './outbound.ts'
 import { absoluteTime, zoneOf } from './schedule-rule.ts'
 import { type ScheduleRow, endIfFinished, ensureActiveSession } from './schedule-store.ts'
-import { decide, deliverWake } from './schedule-sweep.ts'
+import { decide, deliverWake, noticeLate } from './schedule-sweep.ts'
 import { occurrences, outboundMessages, schedules } from './schema.ts'
 import { AgentRuntimeDb, type Transaction } from './store.ts'
 
@@ -38,6 +38,7 @@ const lateIfExpired = (
     if (now - occurrence.scheduledAt.getTime() <= schedule.lateLimitMs) return false
     yield* tx.update(occurrences).set({ outcome: 'late' }).where(eq(occurrences.id, occurrence.id))
     yield* endIfFinished(tx, schedule.id)
+    yield* noticeLate(tx, schedule, occurrence, schedule.nextAt, now)
     return true
   })
 
@@ -50,7 +51,7 @@ export const startCheck = (occurrenceId: number, now: number) =>
         const [row] = yield* checkingRow(tx, occurrenceId, true)
         if (!row) return undefined
         const { occurrence, schedule } = row
-        if (yield* lateIfExpired(tx, occurrence, schedule, now)) return undefined
+        if (yield* lateIfExpired(tx, occurrence, schedule, now)) return 'late' as const
         yield* tx
           .update(occurrences)
           .set({ checkStartedAt: new Date(now) })
@@ -161,10 +162,11 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
             .where(eq(schedules.id, schedule.id))
         const target =
           outcome === 'woke' ? yield* deliverWake(tx, schedule, occurrenceId, now) : undefined
+        if (outcome === 'late') yield* noticeLate(tx, schedule, occurrence, schedule.nextAt, now)
         const told =
           failure !== null && (yield* noticeFirstFailure(tx, schedule, occurrence, failure, now))
         yield* endIfFinished(tx, schedule.id)
-        return { target, outbound: told }
+        return { target, outbound: told || outcome === 'late' }
       }),
     )
   })
@@ -189,14 +191,15 @@ export const recoverChecks = (now: number, owned: ReadonlySet<number>) =>
         const settled = yield* db.transaction((tx) =>
           Effect.gen(function* () {
             const [row] = yield* checkingRow(tx, id, true)
-            if (!row) return true
+            if (!row) return 'gone'
             // 期限の切れた予定は、見回りが expired の知らせを出して終える
             const expiresAt = row.schedule.expiresAt
-            if (expiresAt !== null && expiresAt.getTime() <= now) return true
-            return yield* lateIfExpired(tx, row.occurrence, row.schedule, now)
+            if (expiresAt !== null && expiresAt.getTime() <= now) return 'gone'
+            return (yield* lateIfExpired(tx, row.occurrence, row.schedule, now)) ? 'late' : 'queued'
           }),
         )
-        if (!settled) queued.push(id)
+        if (settled === 'queued') queued.push(id)
+        if (settled === 'late') outbound = true
       } else {
         const done = yield* finishCheck(
           id,

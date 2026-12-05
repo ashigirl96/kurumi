@@ -1,7 +1,8 @@
-import { and, eq, isNotNull, isNull, lt, lte, ne, or } from 'drizzle-orm'
+import { and, eq, gt, isNotNull, isNull, lt, lte, ne, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
-import { next } from './schedule-rule.ts'
+import { footnoteSeparator } from './outbound.ts'
+import { absoluteTime, next, zoneOf } from './schedule-rule.ts'
 import {
   type ScheduleRow,
   type SessionTarget,
@@ -16,6 +17,7 @@ import {
   conversations,
   inboundMessages,
   occurrences,
+  outboundMessages,
   scheduleNotices,
   schedules,
 } from './schema.ts'
@@ -84,7 +86,7 @@ const sweepOne = (id: number, now: number) =>
             .values({ scheduleId: id, kind: 'expired', eventAt: expiresAt })
             .onConflictDoNothing()
           yield* afterScheduleChange(tx, id)
-          return { target: undefined, noticeAgent: schedule.agent, checks: [] }
+          return { target: undefined, noticeAgent: schedule.agent, checks: [], outbound: false }
         }
         if (
           schedule.state !== 'active' ||
@@ -109,7 +111,7 @@ const sweepOne = (id: number, now: number) =>
               outcome,
             })
             .onConflictDoNothing()
-            .returning({ id: occurrences.id })
+            .returning()
         const missed = due.slice(0, -1)
         for (let i = 0; i < missed.length; i += batch)
           yield* tx
@@ -133,6 +135,9 @@ const sweepOne = (id: number, now: number) =>
           occurrence && outcome === 'woke'
             ? yield* deliverWake(tx, schedule, occurrence.id, now)
             : undefined
+        const missedAll = occurrence !== undefined && outcome === 'late'
+        if (missedAll)
+          yield* noticeLate(tx, schedule, occurrence, at === undefined ? null : new Date(at), now)
         // once の予定を確認の間も止めたり消したりできるよう、確認が終わるまで予定を終えない
         const finishing = at === undefined && !checking
         yield* tx
@@ -150,9 +155,61 @@ const sweepOne = (id: number, now: number) =>
           target,
           noticeAgent: undefined,
           checks: occurrence && checking ? [occurrence.id] : [],
+          outbound: missedAll,
         }
       }),
     )
+  })
+
+/** 最新の回まで見送ったときだけ知らせる。後ろに回が残るなら、その回の結果に任せる */
+export const noticeLate = (
+  tx: Transaction,
+  schedule: ScheduleRow,
+  occurrence: typeof occurrences.$inferSelect,
+  nextAt: Date | null,
+  now: number,
+) =>
+  Effect.gen(function* () {
+    // 見回りがまだ取り戻していない回は、見回りが記録するときに決める
+    if (nextAt !== null && nextAt.getTime() <= now) return
+    const [later] = yield* tx
+      .select({ id: occurrences.id })
+      .from(occurrences)
+      .where(
+        and(
+          eq(occurrences.scheduleId, schedule.id),
+          gt(occurrences.scheduledAt, occurrence.scheduledAt),
+        ),
+      )
+      .limit(1)
+    if (later) return
+    // 利用許可の無い会話には、時刻どおりの回（access）と同じく何も出さない
+    if (!isAllowed(yield* parentAccessOf(tx, schedule.conversationId), schedule.registrantIsUser))
+      return
+    const upcoming =
+      nextAt !== null && (schedule.expiresAt === null || nextAt < schedule.expiresAt)
+        ? nextAt
+        : null
+    const zone = zoneOf(schedule.rule)
+    const session = yield* ensureActiveSession(tx, schedule.conversationId)
+    yield* tx
+      .insert(outboundMessages)
+      .values({
+        sessionId: session.id,
+        turnId: null,
+        kind: 'notice',
+        body: [
+          `*「${schedule.summary}」の予定を見送りました*`,
+          `${absoluteTime(occurrence.scheduledAt.getTime(), zone, now)} の回は、予定の時刻から大きく遅れたため起こしませんでした。Mac のスリープなどで Kurumi が止まっていると、こうなります。`,
+          upcoming === null
+            ? 'この予定に、次の回はありません。'
+            : `次の回は ${absoluteTime(upcoming.getTime(), zone, now)} です。`,
+          `${footnoteSeparator}kurumi schedule show ${schedule.id}`,
+        ].join('\n'),
+        idempotencyKey: `late:${occurrence.id}`,
+        state: 'pending',
+      })
+      .onConflictDoNothing()
   })
 
 export const deliverWake = (
@@ -239,6 +296,7 @@ export const sweepSchedules = (now: number) =>
     const targets: SessionTarget[] = []
     const noticeAgents = new Set<string>()
     const checks: number[] = []
+    let outbound = false
     for (const { id } of due) {
       const swept = yield* sweepOne(id, now).pipe(
         Effect.catchCause((cause) =>
@@ -249,6 +307,7 @@ export const sweepSchedules = (now: number) =>
       if (target && !targets.some((t) => t.id === target.id)) targets.push(target)
       if (swept?.noticeAgent) noticeAgents.add(swept.noticeAgent)
       checks.push(...(swept?.checks ?? []))
+      outbound ||= swept?.outbound ?? false
     }
-    return { targets, noticeAgents: [...noticeAgents], checks }
+    return { targets, noticeAgents: [...noticeAgents], checks, outbound }
   })
