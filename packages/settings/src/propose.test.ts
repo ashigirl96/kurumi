@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import type { RuleRow } from './judge.ts'
-import { proposeFrom } from './propose.ts'
+import { offers, proposeFrom } from './propose.ts'
 
 const rule = (
   id: number,
@@ -94,5 +94,22 @@ describe('proposeFrom', () => {
         { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post', changed: true } },
       ),
     ).toMatchObject({ kind: 'blocked' })
+  })
+
+  test('確定できるのは、出した候補と宛先・method・path・JSON-RPC の method・道具の名前の全部が一致するものだけ', () => {
+    const mcp = { ...shape, path: '/mcp', mcp: { method: 'tools/call', tool: 'post_message' } }
+    const proposal = proposeFrom({ defaultDecision: 'ask', rules: [] }, mcp)
+    const offered = {
+      host,
+      method: 'POST',
+      path: '/mcp',
+      rpcMethod: 'tools/call',
+      tool: 'post_message',
+    }
+    expect(offers(proposal, offered)).toBe(true)
+    expect(offers(proposal, { ...offered, tool: 'read_channel' })).toBe(false)
+    expect(offers(proposal, { ...offered, rpcMethod: 'tools/list' })).toBe(false)
+    expect(offers(proposal, { host, method: 'POST', path: '/mcp' })).toBe(false)
+    expect(offers({ kind: 'unassigned' }, offered)).toBe(false)
   })
 })

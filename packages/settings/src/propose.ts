@@ -6,7 +6,7 @@ import { assignments, rules } from './schema.ts'
 import { type I, SettingsDb } from './store.ts'
 
 /** 承認から確定できる Rule の中身。agent と Connection は承認が決める。MCP の候補だけが道具を名指す */
-type Candidate = {
+export type RuleCandidate = {
   readonly host: string
   readonly method: string
   readonly path: string
@@ -16,13 +16,13 @@ type Candidate = {
 
 export type Proposal =
   | { readonly kind: 'unassigned' }
-  | { readonly kind: 'candidates'; readonly candidates: readonly Candidate[] }
+  | { readonly kind: 'candidates'; readonly candidates: readonly RuleCandidate[] }
   /** どの許可の Rule を足しても通らない。rule が無ければ、書ける Rule が無い */
   | { readonly kind: 'blocked'; readonly rule: RuleRow | undefined }
 
 const idLike = /^(\d+|[0-9a-f]{7,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
-type Shape = Omit<Candidate, 'host'>
+type Shape = Omit<RuleCandidate, 'host'>
 
 // 道具を名指さない許可の Rule は道具の呼び出しに当たらないので、MCP の候補は道具 1 つだけで、path も広げない
 const mcpShapes = (shape: RequestShape, mcp: NonNullable<RequestShape['mcp']>): Shape[] =>
@@ -76,6 +76,18 @@ export const proposeFrom = (
     ? { kind: 'candidates', candidates }
     : { kind: 'blocked', rule: decide(assignment, shape).rule }
 }
+
+/** 承認の画面から戻った候補を、Host が今作り直した候補と照らす。どれか 1 つと全部の項目が一致するときだけ確定できる */
+export const offers = (proposal: Proposal, candidate: RuleCandidate) =>
+  proposal.kind === 'candidates' &&
+  proposal.candidates.some(
+    (c) =>
+      c.host === candidate.host &&
+      c.method === candidate.method &&
+      c.path === candidate.path &&
+      c.rpcMethod === candidate.rpcMethod &&
+      c.tool === candidate.tool,
+  )
 
 export const proposeRules = (
   agent: string,
