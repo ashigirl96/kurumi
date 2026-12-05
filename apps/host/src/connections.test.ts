@@ -244,6 +244,8 @@ describe('the key file and the store', () => {
 })
 
 const cli = join(import.meta.dir, 'cli.ts')
+// 並べて起こした bun のプロセスの起動は、負荷の下で既定の 5 秒の枠を超えることがある。
+const spawnedTestTimeout = 20_000
 const spawnCli = (argv: string[], stdin: string) =>
   Bun.spawn(['bun', '--no-env-file', cli, ...argv], {
     env: { ...process.env, KURUMI_HOME: h.home, KURUMI_USER_HOME: h.places.userHome },
@@ -252,27 +254,33 @@ const spawnCli = (argv: string[], stdin: string) =>
     stderr: 'pipe',
   })
 
-test('commands started together in an empty Kurumi Home settle on one id and one key and lose no write', async () => {
-  const names = Array.from({ length: 6 }, (_, i) => `conn-${i}`)
-  const procs = names.map((n) =>
-    spawnCli(
-      ['connection', 'add', n, '--destination', `${n}.example.test`, '--header', 'authorization'],
-      `${secret}-${n}\n`,
-    ),
-  )
-  const codes = await Promise.all(procs.map((p) => p.exited))
-  const errs = await Promise.all(procs.map((p) => new Response(p.stderr).text()))
-  expect(errs.join('')).toBe('')
-  expect(codes).toEqual(names.map(() => 0))
+test(
+  'commands started together in an empty Kurumi Home settle on one id and one key and lose no write',
+  async () => {
+    const names = Array.from({ length: 6 }, (_, i) => `conn-${i}`)
+    const procs = names.map((n) =>
+      spawnCli(
+        ['connection', 'add', n, '--destination', `${n}.example.test`, '--header', 'authorization'],
+        `${secret}-${n}\n`,
+      ),
+    )
+    const codes = await Promise.all(procs.map((p) => p.exited))
+    const errs = await Promise.all(procs.map((p) => new Response(p.stderr).text()))
+    expect(errs.join('')).toBe('')
+    expect(codes).toEqual(names.map(() => 0))
 
-  const home = homeOf()
-  expect(readdirSync(h.places.keys)).toEqual([`${home.id}.key`])
-  expect(readdirSync(h.home).filter((f) => f.startsWith('home.json.'))).toEqual([])
-  const found = (await readStore(listConnections)).toSorted((a, b) => a.name.localeCompare(b.name))
-  expect(found.map((c) => c.name)).toEqual(names)
-  for (const c of found)
-    expect(await readStore(readCredential(c.id))).toEqual({ value: `${secret}-${c.name}` })
-})
+    const home = homeOf()
+    expect(readdirSync(h.places.keys)).toEqual([`${home.id}.key`])
+    expect(readdirSync(h.home).filter((f) => f.startsWith('home.json.'))).toEqual([])
+    const found = (await readStore(listConnections)).toSorted((a, b) =>
+      a.name.localeCompare(b.name),
+    )
+    expect(found.map((c) => c.name)).toEqual(names)
+    for (const c of found)
+      expect(await readStore(readCredential(c.id))).toEqual({ value: `${secret}-${c.name}` })
+  },
+  spawnedTestTimeout,
+)
 
 describe('exclusive', () => {
   test('a second holder in the same process waits for the first without stalling it', async () => {
@@ -680,26 +688,38 @@ describe('connection discard-credentials', () => {
   })
 })
 
-test('commands run together lose no write', async () => {
-  for (const n of ['a', 'b', 'c'])
-    expect(
-      await spawnCli(
-        ['connection', 'add', n, '--destination', `${n}.example.test`, '--header', 'authorization'],
-        `${secret}\n`,
-      ).exited,
-    ).toBe(0)
-  const procs = [
-    spawnCli(['connection', 'replace', 'a'], 'value-a\n'),
-    spawnCli(['connection', 'replace', 'b'], 'value-b\n'),
-    spawnCli(['connection', 'stop', 'c'], ''),
-    spawnCli(['connection', 'add', 'd', '--destination', 'd.example.test'], ''),
-  ]
-  expect(await Promise.all(procs.map((p) => p.exited))).toEqual([0, 0, 0, 0])
-  expect(await valueOf('a')).toEqual({ value: 'value-a' })
-  expect(await valueOf('b')).toEqual({ value: 'value-b' })
-  expect(await stateOf('c')).toBe('stopped')
-  expect(await stateOf('d')).toBe('usable')
-})
+test(
+  'commands run together lose no write',
+  async () => {
+    for (const n of ['a', 'b', 'c'])
+      expect(
+        await spawnCli(
+          [
+            'connection',
+            'add',
+            n,
+            '--destination',
+            `${n}.example.test`,
+            '--header',
+            'authorization',
+          ],
+          `${secret}\n`,
+        ).exited,
+      ).toBe(0)
+    const procs = [
+      spawnCli(['connection', 'replace', 'a'], 'value-a\n'),
+      spawnCli(['connection', 'replace', 'b'], 'value-b\n'),
+      spawnCli(['connection', 'stop', 'c'], ''),
+      spawnCli(['connection', 'add', 'd', '--destination', 'd.example.test'], ''),
+    ]
+    expect(await Promise.all(procs.map((p) => p.exited))).toEqual([0, 0, 0, 0])
+    expect(await valueOf('a')).toEqual({ value: 'value-a' })
+    expect(await valueOf('b')).toEqual({ value: 'value-b' })
+    expect(await stateOf('c')).toBe('stopped')
+    expect(await stateOf('d')).toBe('usable')
+  },
+  spawnedTestTimeout,
+)
 
 describe('backup', () => {
   const stamp = { now: 0, previous: undefined, commit: 'a'.repeat(40) }
