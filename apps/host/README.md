@@ -143,35 +143,6 @@ kurumi connection connect acme-mail --client acme --destination api.example.com 
 - `connection connect` と `reconnect` は、提供元が更新用の値を返さず、access token に期限があるときに知らせる。
 - 許可の長さは提供元で決まる。
   - Google: OAuth の app の公開ステータスが「テスト中」の間、更新用の値は 7 日で切れる。週に 1 回再接続するか、app を公開する。
-  - Slack の公式 MCP（PKCE も token rotation も有効にしていない app）: 利用者のトークンに期限は無く、更新用の値も無い。利用者か workspace の管理者が app の許可を外したときだけ再接続する。
-
-### リモートの MCP サーバー
-
-リモートの MCP サーバーは、Connection の Route の 1 つである。MCP のクライアントはネットワークも Credential も持たない Connector Sandbox で動く。Host は要求を 1 つの JSON-RPC のメッセージとして読み、知っている鍵から組み立て直し、ヘッダーとトークンを自分で付けて送る。2 つの読み方で食い違いうる本文（大小違いや重複のキー、バッチ）、知らない method、method の無い本文（サーバーからの問いへの答え）、2 つ目の要求は、送らずに断る。サーバーからの問いには答えない。MCP の版は 2025-11-25 を求め、サーバーが 2025-06-18 を選べばそれでも続ける。ほかの版は断る。POST だけを使う。
-
-```sh
-kurumi connection connect mail --mcp https://mcp.example.com/mcp                 # 動的な登録を受けるサーバー。確かめるのは認可サーバーだけ
-kurumi connection connect mail --mcp https://mcp.example.com/mcp --client acme   # 自分で登録した Client
-kurumi connection route add mail --mcp https://mcp.example.com/mcp              # 別の方法で作った Connection に。道具の定義が変わったら流し直して確かめる
-kurumi rule add mail --decision allow --rpc tools/call --tool read_channel
-```
-
-- 認可とトークンの要求に `resource=<MCP の URL>`（RFC 8707）を付け、別の resource を名乗るメタデータのサーバーは断る。この値を断るサーバーには、`--client` と一緒に `--no-resource` を付ける。
-- 確かめた道具の定義は sha256 で固定する。後で定義が変わった道具は、Rule が許していても、確かめ直すまで承認に回る。広く許した Connection（Default Decision が `allow`）では通し、変わったことを記録して DM を 1 回送る。`initialize` と `tools/list` は、Rule か Default Decision の `deny` が止めない限り通る。Agent は道具を Action として `describe` で見つけ（出力の定義を含む）、ほかの Action と同じく呼ぶ。
-- Slack の公式 MCP は動的な登録を受けない。Kurumi の bot の app（「3. Slack の app を作る」）が OAuth の Client を兼ねる。`kurumi slack create-app` が作る app には、利用者の scope（`search:read.public`・`channels:history`・`chat:write`）と戻り先 `http://127.0.0.1:53682/callback` が入り、MCP サーバーが有効で、PKCE は無効になっている（有効にすると app は公開クライアントになり、戻せない）。利用者は `Basic Information` から Client ID と Client Secret を控えて `oauth-client add` に渡す。`connection connect` の `--port` は戻り先に合わせて `53682` にする。Slack は同じ利用者と同じ app に同じトークンを渡すので、開発と本番の Host が 1 つの app を共にすると 1 本のトークンを共にし、片方で取り消すともう片方も止まる。
-
-```sh
-kurumi oauth-client add slack-mcp --client-id <id> \
-  --authorization-endpoint https://slack.com/oauth/v2_user/authorize \
-  --token-endpoint https://slack.com/api/oauth.v2.user.access          # Client の秘密を尋ねる
-kurumi connection connect slack-mcp --mcp https://mcp.slack.com/mcp --client slack-mcp \
-  --scope 'search:read.public channels:history chat:write' --port 53682
-kurumi assignment add slack-mcp --agent kurumi                         # 個人用の Agent ごとに
-kurumi rule add slack-mcp --agent kurumi --decision allow --rpc tools/call --tool slack_read_channel
-```
-
-- Slack の公式 MCP の Connection は、Kurumi Home に 1 つ作り、Agent には Assignment と Rule で割り当てる。OAuth Client には、消せない既定の Agent `kurumi` の app を使う。ほかの Agent の app を使うと、その Agent を消したときに app と一緒にトークンが効かなくなる。
-- この Connection は利用者の名義で、利用者の Slack の見え方を持つ。Rule と Default Decision は、その Agent が動くどの会話のどの発言者にも同じに効くので、`slack-mcp` などの利用者の資格情報は、個人用の Agent（DM と、利用許可が利用者のみの会話で動く Agent）にだけ割り当てる。全員の部屋で使う Agent には別の Agent を作り、割り当てない。
 
 ## 3. Slack の app を作る
 
@@ -222,7 +193,6 @@ kurumi slack update-app [--agent <name>]
 - Socket Mode と、App Home の Messages Tab を使う。Interactivity も有効にする（承認依頼のボタンの操作を受けるため）。すでに作った app には、manifest を直して適用しない限り効かない。
 - イベントは `message.im`、`message.channels`、`message.groups`（非公開チャンネル）と、bot がチャンネルに加わったことを知る `member_joined_channel` を購読する。
 - Slack にスラッシュコマンドは無い。停止とやり直しは管理の CLI で行う。`kurumi conversation stop --conversation <部屋> [--thread <ts>]` は、その会話 1 つのターンと待ちの受信を止める。`kurumi agent stop` は Agent のすべての会話のターンを止める。`kurumi conversation reset --conversation <部屋> [--thread <ts>]` は、その会話の Session だけを新しくし、スレッドの Session には触れない（`--agent` を省くと `kurumi`）。CLI は要求の行を DB に書き、動いている Host が 1 秒以内に読んで実行する。Host が止まっていれば、次の起動で実行する。
-- app は Slack の公式 MCP の OAuth Client も兼ねるので、利用者の scope と戻り先が入り、MCP サーバーも有効になる（「リモートの MCP サーバー」）。
 - bot の権限は `chat:write`、`im:history`、`im:read`、`channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`assistant:write`、`commands`（ショートカットに要る）だけである。`*:read` の 3 つは、Agent に伝える会話と送り手の名前を引くために使う。名前を引けないと、名前の代わりに id を伝える。`channels:join` と `channels:manage` は与えないので、bot は自分からチャンネルに入らない。bot を会話に入れるのは Slack の招待（`/invite @<app>`）で、外すのも Slack の操作である。
 
 1. 画面の内容を確かめて app を作り、`Install to Workspace` で導入する。
@@ -302,7 +272,7 @@ kurumi assignment add gh --agent work --cli --allow
   | 配布物の設定 | 扱い | 理由 |
   | --- | --- | --- |
   | `hooks/hooks.json` のフック | 読む | コンテナの中で、Agent と同じ権限（書けるのは作業場所・HOME・`cfg` と `/tmp` だけで、`/agent-config` は読み取り専用）で動く。Tool Gate の拒否を `allow` と答えても覆せない |
-  | `.mcp.json` の MCP サーバー | 読まない（`strictMcpConfig`） | リモートの MCP サーバーは Connection の Route として Connector Sandbox で動かし、Agent の CLI には任せない |
+  | `.mcp.json` の MCP サーバー | 読まない（`strictMcpConfig`） | 外の MCP サーバーは使わない。外部サービスへの Action は Connector だけで届く |
 
 - Agent の Memory（記憶）は、作業場所の `memory/` にエージェントが書く Markdown で、`memory/MEMORY.md` がその目次である。目次と記憶の書き方の案内は、新しい Session の始まりと圧縮の後に、8000 バイトを上限として文脈に入る。resume では入らないので、目次の変更は次の圧縮か次の Session から効く。Host は記憶のファイルを読まない。
 - Host が動かすのは、Slack の app を割り当てた Agent だけである。app の無い Agent は設定が足りなくても起動を止めない。
@@ -391,7 +361,7 @@ kurumi schedule reset-check <id>                # Wake Check の状態を消し�
 
 エージェントは、会話で予定を登録するとき（`schedule_create` の `check`）、1 つの Connection に対する Wake Check（起こす前の確認）を添えられる。Wake Check は、予定の回ごとに、LLM を介さずに、その Connection の Connector Sandbox で Code Mode の本文として流れる。本文は `{ wake: false }` か `{ wake: true, note }`（どちらにも `state` を添えられる）だけを返し、それ以外（`return` の書き忘れを含む）は失敗になる。
 
-- 使える Connection は、Connector の Route があるものだけである。MCP の Route と CLI の Route の Connection は、`no-connector` で失敗になる。本文の中の Action は 1 つずつ `await` する。並べて呼ぶと Connector Sandbox が捨てられ、`sandbox-failed` になる。
+- 使える Connection は、Connector の Route があるものだけである。CLI の Route だけの Connection は、`no-connector` で失敗になる。本文の中の Action は 1 つずつ `await` する。並べて呼ぶと Connector Sandbox が捨てられ、`sandbox-failed` になる。
 - 本文の中で `input.now`（その回の時刻）と `input.since`（確認が成功した直前の回の時刻。無ければ予定を登録した時刻）が読める。本文は小さな JSON の状態を 1 つ、回をまたいで持てる。`state`（JSON にして 4 KiB まで。超えると `bad-result` で失敗）を返すと、次の回に `input.state` で届く。返さなければ前の値のまま、`null` を返すと消え、値が無いうちの `input.state` は `null` である。失敗した回は値を変えないので、次の回は最後に成功した回の値を受け取る（`since` と同じ規則）。登録の前の試しが返した `state` は、最初の値になる。利用者は `kurumi schedule show` で値を見て、`kurumi schedule reset-check` で消せる。消すと、走っている確認の回は `stopped` になる（古い値から作った値で書き戻さないため）。
 - 確認の要求は、予定の回のターンと同じく、予定の Agent の Assignment と Rule で判断され、承認は尋ねずに断られる。Rule が許せば書き込みも送る。確認は、1 つの回で多くても 1 回だけ流す。Host が確認の途中で落ちたら、始めていた回は流し直さず `interrupted` で失敗にする。
 - 結果は、Host が見た事実を先に使う。Credential Gateway が断った・結果が分からない・上流が 5xx か 429 を返した場合は、本文が捕まえて `{ wake: false }` を返しても失敗にする。時間は全体で 30 秒、同時に流す確認は 2 つである。

@@ -158,4 +158,4 @@ sh .claude/skills/verify-kurumi/scripts/down.sh "$RUN"
 - 偽の Slack では、本物の Slack（Socket Mode の接続の振り分け、manifest、`users.info` の本物の応答、Slack の表示）は分からない。偽の Slack は `auth.test` に `T1`/`B1`/`UBOT1` を返す。これは「本物の Slack に繋ぐ」で確かめる。
 - LaunchAgent・Release・`kurumi update`。これは `apps/host/src/real/release-check.ts`（`apps/host/src/real/README.md`）が受け持つ。
 - コンテナの隔離と SDK の版に依る振る舞い。これは `packages/agent-runtime/src/real/`（`KURUMI_REAL_CHECKS=1`）が受け持つ。
-- OAuth の Connection とリモートの MCP。前提と理由は [`features/README.md`](features/README.md) の「地図にまだ無いもの」にある。
+- OAuth の Connection。前提と理由は [`features/README.md`](features/README.md) の「地図にまだ無いもの」にある。

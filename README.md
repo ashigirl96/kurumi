@@ -60,7 +60,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     Gateway["Credential Gateway"]
-    Engine["Codemode or MCP client<br/>no network, no Credential"]
+    Engine["Codemode<br/>no network, no Credential"]
 
     Gateway -->|"stdio: Action call<br/>or Wake Check script"| Engine
     Engine -->|"stdio: each request"| Gateway
