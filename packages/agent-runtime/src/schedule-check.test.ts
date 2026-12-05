@@ -881,6 +881,35 @@ describe('見送った回の知らせ', () => {
     expect(checks.jobs).toEqual([])
   })
 
+  test('始めていない確認を残した 1 回きりの予定は、再起動の片付けが見送りを知らせる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck })
+    await onSharedDb(h, (boot, db) =>
+      Effect.gen(function* () {
+        yield* register(
+          ruleOf({ kind: 'once', at: '2026-12-04T09:01:00+09:00' }, clock.ms),
+          clock.ms,
+        ).pipe(Effect.provide(db))
+        yield* sweepSchedules(at('00:01:00')).pipe(Effect.provide(db))
+        clock.ms = at('00:01:00') + 25 * 3_600_000
+        yield* boot(
+          Effect.gen(function* () {
+            yield* eventually(
+              'late notice',
+              Effect.map(lateNotices, (rows) => rows.some((r) => r.state === 'delivered')),
+            )
+            expect(yield* outcomes).toEqual(['late'])
+            const notices = yield* lateNotices
+            expect(notices.map((n) => n.idempotencyKey)).toEqual(['late:1'])
+            expect(notices[0]!.body).toContain('この予定に、次の回はありません')
+          }),
+        )
+      }),
+    )
+    expect(checks.jobs).toEqual([])
+  })
+
   test('見回りがまだ取り戻していない回の確認が遅れても、知らせない', async () => {
     const { clock, schedule } = clockOf(at('00:00:30'))
     const h = harness(() => say('はい'), { schedule })
