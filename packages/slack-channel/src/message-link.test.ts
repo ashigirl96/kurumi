@@ -192,7 +192,7 @@ describe('Slack のメッセージのリンクを読む', () => {
     )
     const page = await read(`${workspace}/archives/C1/p1700000004000100`, 'channel', { limit: 2 })
     expect(page.map((m) => m.body)).toEqual(['発言3', '発言4'])
-    const older = await read(page[0]!.link!, 'channel', { limit: 2 })
+    const older = await read(page[0]!.link, 'channel', { limit: 2 })
     expect(older.map((m) => m.body)).toEqual(['発言2', '発言3'])
     for (const latest of [`${workspace}/archives/C1`, '<#C1>', '<#C1|general>']) {
       const now = await read(latest, 'channel', { limit: 3 })
