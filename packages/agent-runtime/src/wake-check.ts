@@ -75,6 +75,7 @@ export const startCheck = (occurrenceId: number, now: number) =>
           input: {
             now: occurrence.scheduledAt.toISOString(),
             since: (earlier?.scheduledAt ?? schedule.createdAt).toISOString(),
+            state: schedule.checkState ?? null,
           },
         } satisfies CheckJob
       }),
@@ -153,6 +154,11 @@ export const finishCheck = (occurrenceId: number, verdict: CheckVerdict, now: nu
           .where(and(eq(occurrences.id, occurrenceId), eq(occurrences.outcome, 'checking')))
           .returning({ id: occurrences.id })
         if (written.length === 0) return undefined
+        if (verdict.kind !== 'failed' && verdict.state !== undefined)
+          yield* tx
+            .update(schedules)
+            .set({ checkState: verdict.state })
+            .where(eq(schedules.id, schedule.id))
         const target =
           outcome === 'woke' ? yield* deliverWake(tx, schedule, occurrenceId, now) : undefined
         const told =

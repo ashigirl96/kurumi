@@ -147,7 +147,7 @@ const job = (script: string, over: Partial<CheckJob> = {}): CheckJob => ({
   agent: 'a',
   connection: 'gh',
   script,
-  input: { now: '2026-12-04T00:01:00.000Z', since: '2026-12-04T00:00:00.000Z' },
+  input: { now: '2026-12-04T00:01:00.000Z', since: '2026-12-04T00:00:00.000Z', state: null },
   ...over,
 })
 const failure = (kind: string, rest: object = {}) => ({
@@ -242,6 +242,37 @@ describe('check runner', () => {
       ['a note over 4 KiB', "return { wake: true, note: 'あ'.repeat(1366) }"],
     ])('%s is a bad result', async (_name, script) => {
       expect(await run(job(script))).toEqual(failure('bad-result'))
+    })
+
+    test('a state over 4 KiB serialized is a bad result, and one of exactly 4 KiB is accepted', async () => {
+      expect(await run(job("return { wake: false, state: 'a'.repeat(4095) }"))).toEqual(
+        failure('bad-result'),
+      )
+      expect(await run(job("return { wake: false, state: 'a'.repeat(4094) }"))).toEqual({
+        kind: 'quiet',
+        state: 'a'.repeat(4094),
+      })
+    })
+
+    test('a state is passed through on both variants, null stays null, and no state stays absent', async () => {
+      expect(await run(job('return { wake: true, state: { n: [1, null, true] } }'))).toEqual({
+        kind: 'wake',
+        state: { n: [1, null, true] },
+      })
+      expect(await run(job('return { wake: false, state: null }'))).toEqual({
+        kind: 'quiet',
+        state: null,
+      })
+      expect(await run(job('return { wake: false }'))).toEqual({ kind: 'quiet' })
+    })
+
+    test('the script reads the state it was given as input.state', async () => {
+      const out = await run(
+        job('return { wake: false, state: input.state.n + 1 }', {
+          input: { now: 'n', since: 's', state: { n: 41 } },
+        }),
+      )
+      expect(out).toEqual({ kind: 'quiet', state: 42 })
     })
 
     test('a note of exactly 4 KiB is accepted', async () => {

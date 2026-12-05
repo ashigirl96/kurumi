@@ -448,6 +448,7 @@ describe('Wake Check を添えた予定の登録', () => {
             input: {
               now: schedule!.nextAt!.toISOString(),
               since: '2026-12-04T00:00:30.000Z',
+              state: null,
             },
           },
         ])
@@ -457,6 +458,36 @@ describe('Wake Check を添えた予定の登録', () => {
           'Check trial returned { wake: true } with a note of 3 characters',
         )
         expect(result!.text).not.toContain('3 件')
+      }),
+    )
+  })
+
+  test('試しが返した state は、予定の最初の値になる。書き込みで止まった試しは何も入れない', async () => {
+    const seeded = trialWith({ kind: 'quiet', state: { cursor: 'x' } })
+    const first = setup(create(), at('00:00:30'), { runCheck: seeded.runCheck })
+    await run(
+      first.h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        const [schedule] = yield* allSchedules
+        expect(schedule?.checkState).toEqual({ cursor: 'x' })
+      }),
+    )
+    const stopped = trialWith({
+      kind: 'failed',
+      failure: { kind: 'refused', refusal: 'trial-write' },
+    })
+    const second = setup(create(), at('00:00:30'), { runCheck: stopped.runCheck })
+    await run(
+      second.h,
+      Effect.gen(function* () {
+        const runtime = yield* Runtime
+        yield* runtime.receive(inbound('毎朝見て'))
+        yield* eventually('turn', turnsEnded(1))
+        const [schedule] = yield* allSchedules
+        expect(schedule?.checkState).toBeNull()
       }),
     )
   })

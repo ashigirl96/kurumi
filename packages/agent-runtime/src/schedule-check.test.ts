@@ -4,10 +4,16 @@ import { asc } from 'drizzle-orm'
 import { Effect, Semaphore } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-import type { CheckJob, CheckVerdict } from './check-verdict.ts'
+import type { CheckJob, CheckState, CheckVerdict } from './check-verdict.ts'
 import { footnoteSeparator } from './outbound.ts'
 import { type ScheduleRule, validate } from './schedule-rule.ts'
-import { pauseSchedule, registerSchedule, removeSchedule, setSchedule } from './schedule-store.ts'
+import {
+  pauseSchedule,
+  registerSchedule,
+  removeSchedule,
+  resetCheckState,
+  setSchedule,
+} from './schedule-store.ts'
 import { sweepSchedules } from './schedule-sweep.ts'
 import {
   Summary,
@@ -60,6 +66,7 @@ const register = (
     delivery?: 'here' | 'new-post'
     lateLimitMs?: number
     check?: WakeCheck
+    checkState?: CheckState
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -81,6 +88,7 @@ const register = (
         delivery: over.delivery,
         lateLimitMs: over.lateLimitMs,
         check: over.check ?? check,
+        checkState: over.checkState,
       },
       now,
     )
@@ -128,8 +136,8 @@ describe('Wake Check の結果で、予定の回がエージェントを起こ�
         expect(yield* allTurns).toEqual([])
         expect(yield* allInbound).toEqual([])
         expect(checks.jobs.map((j) => j.input)).toEqual([
-          { now: '2026-12-04T00:01:00.000Z', since: created.createdAt.toISOString() },
-          { now: '2026-12-04T00:02:00.000Z', since: '2026-12-04T00:01:00.000Z' },
+          { now: '2026-12-04T00:01:00.000Z', since: created.createdAt.toISOString(), state: null },
+          { now: '2026-12-04T00:02:00.000Z', since: '2026-12-04T00:01:00.000Z', state: null },
         ])
         expect(checks.jobs[0]).toMatchObject({
           owner: { kind: 'occurrence', occurrenceId: 1 },
@@ -143,6 +151,118 @@ describe('Wake Check の結果で、予定の回がエージェントを起こ�
       }),
     )
     expect(h.sandbox.spawns).toHaveLength(0)
+  })
+
+  test('次の回は、最後に成功した確認が返した state を受け取る。失敗は変えず、state の無い結果は前の値を残し、null は消す', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checks = verdicts(
+      { kind: 'quiet', state: { cursor: 'a', seen: [1, 2] } },
+      upstream,
+      quiet,
+      { kind: 'quiet', state: null },
+      quiet,
+    )
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(everyMinute(clock.ms), clock.ms)
+        let count = 0
+        for (const time of ['00:01:00', '00:02:00', '00:03:00', '00:04:00', '00:05:00']) {
+          clock.ms = at(time)
+          count += 1
+          yield* eventually(
+            time,
+            Effect.map(outcomes, (rows) => rows.length === count && !rows.includes('checking')),
+          )
+        }
+        expect(checks.jobs.map((j) => j.input.state)).toEqual([
+          null,
+          { cursor: 'a', seen: [1, 2] },
+          { cursor: 'a', seen: [1, 2] },
+          { cursor: 'a', seen: [1, 2] },
+          null,
+        ])
+      }),
+    )
+  })
+
+  test('登録が渡した最初の値は、最初の回の input.state になる', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), { schedule, runCheck: checks.runCheck })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* register(everyMinute(clock.ms), clock.ms, { checkState: { since: 'trial' } })
+        clock.ms = at('00:01:00')
+        yield* eventually('first', occurrencesAre(['quiet']))
+        expect(checks.jobs[0]?.input.state).toEqual({ since: 'trial' })
+      }),
+    )
+  })
+
+  test('reset-check は値を消し、走っている確認を stopped にして、その確認の値を書き戻させない', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const checks = verdicts(quiet)
+    const h = harness(() => say('はい'), {
+      schedule,
+      runCheck: async (job) => {
+        if (checks.jobs.length > 0) return checks.runCheck(job)
+        checks.jobs.push(job)
+        started.resolve()
+        await gate.promise
+        return { kind: 'quiet', state: 'from-old' }
+      },
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const db = yield* AgentRuntimeDb
+        const created = yield* register(everyMinute(clock.ms), clock.ms, { checkState: 'old' })
+        clock.ms = at('00:01:00')
+        yield* Effect.promise(() => started.promise)
+        expect(checks.jobs[0]?.input.state).toBe('old')
+        expect(yield* resetCheckState(created.id, user)).toBe(true)
+        expect(yield* outcomes).toEqual(['stopped'])
+        expect(yield* resetCheckState(created.id, user)).toBe(false)
+        gate.resolve()
+        clock.ms = at('00:02:00')
+        yield* eventually('second', occurrencesAre(['stopped', 'quiet']))
+        expect(checks.jobs[1]?.input.state).toBeNull()
+        const [row] = yield* db.select().from(schedules)
+        expect(row?.checkState).toBeNull()
+      }),
+    )
+  })
+
+  test('最後の回の確認中に reset-check で止めると、予定を終え、カードを書き直す', async () => {
+    const { clock, schedule } = clockOf(at('00:00:30'))
+    const gate = Promise.withResolvers<void>()
+    const h = harness(() => say('はい'), {
+      schedule,
+      runCheck: async () => (await gate.promise, { kind: 'quiet' }),
+    })
+    await run(
+      h,
+      Effect.gen(function* () {
+        const once = yield* register(
+          ruleOf({ kind: 'once', at: '2026-12-04T09:01:00+09:00' }, clock.ms),
+          clock.ms,
+          { checkState: 'old' },
+        )
+        clock.ms = at('00:01:00')
+        yield* eventually('checking', occurrencesAre(['checking']))
+        expect(yield* resetCheckState(once.id, user)).toBe(true)
+        gate.resolve()
+        const db = yield* AgentRuntimeDb
+        const [row] = yield* db.select().from(schedules)
+        expect([row?.state, row?.endReason]).toEqual(['ended', 'done'])
+        expect((yield* allOutbound).map((o) => o.kind)).toContain('schedule-refresh')
+      }),
+    )
   })
 
   test('wake なら、ターンが 1 つ動き、note は受信の本文ではなく、外部のデータとして入力に入る', async () => {

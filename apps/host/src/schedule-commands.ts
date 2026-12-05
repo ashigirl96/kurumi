@@ -15,6 +15,7 @@ import {
   pauseSchedule,
   registerSchedule,
   removeSchedule,
+  resetCheckState,
   resumeSchedule,
   setSchedule,
   userActor,
@@ -106,6 +107,12 @@ export const scheduleCommands = {
     args: [{ name: 'id', value: text }],
     // 既定は、予定の Agent の設定の日数
     options: [{ name: 'days', value: text }],
+    access: 'write',
+  },
+  'schedule reset-check': {
+    words: ['schedule', 'reset-check'],
+    args: [{ name: 'id', value: text }],
+    options: [],
     access: 'write',
   },
   'schedule runs': {
@@ -320,6 +327,12 @@ export const scheduleHandlers = {
     )
     deps.out(extended ? `extended schedule ${id}` : `schedule ${id} is unchanged`)
   },
+  'schedule reset-check': async ({ args: [id = ''], ctx: { deps, home } }) => {
+    const cleared = await changeOf(home.path, (user) => resetCheckState(idOf(id), user))
+    deps.out(
+      cleared ? `reset the check state of schedule ${id}` : `schedule ${id} has no check state`,
+    )
+  },
   'schedule runs': async ({ args: [id = ''], ctx: { deps, home } }) => {
     const { schedule, rows } = await occurrencesOf(home.path, idOf(id))
     printRuns(deps.out, schedule, rows)
@@ -332,6 +345,9 @@ export const scheduleHandlers = {
     else {
       deps.out(`check\tConnection ${schedule.check.connection}`)
       for (const line of schedule.check.script.split('\n')) deps.out(`  ${line}`)
+      deps.out(
+        `check state\t${schedule.checkState == null ? 'none' : JSON.stringify(schedule.checkState)}`,
+      )
     }
     printRuns(deps.out, schedule, rows)
   },

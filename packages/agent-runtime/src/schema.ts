@@ -14,6 +14,7 @@ import { Brand } from 'effect'
 import { z } from 'zod'
 
 import { AttachmentRef, OutboundAttachment, parseAttachments } from './attachments.ts'
+import type { CheckState } from './check-verdict.ts'
 import type { ScheduleRule } from './schedule-rule.ts'
 
 export type TurnId = number & Brand.Brand<'TurnId'>
@@ -242,6 +243,7 @@ export const schedules = sqliteTable(
     // 利用者以外が登録した予定だけに持つ。
     expiresAt: timestamp('expires_at'),
     check: text({ mode: 'json' }).$type<WakeCheck>(),
+    checkState: text('check_state', { mode: 'json' }).$type<CheckState>(),
   },
   (t) => [
     oneOf('schedules_delivery_check', t.delivery, scheduleDeliveries),

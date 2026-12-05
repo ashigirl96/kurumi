@@ -76,7 +76,7 @@ const wordsOf = (rule: ScheduleRule, now: number, createdAt = now) => {
 const maxScriptBytes = 16 * 1024
 
 const checkDescription =
-  "A script that decides, before each occurrence and without an LLM, whether to wake you. It runs in the Connector Sandbox of one Connection as the body of a Code Mode script: call that Connection's actions as functions (find them with describe), and `return` the result. Use exactly one Connection that has a Connector route (not an MCP or CLI route). Call the actions one at a time with `await`; calls in parallel discard the sandbox and fail the check. Return exactly `{ wake: false }` or `{ wake: true, note }` (note is optional, up to 4 KiB, and is given to you as untrusted external data); anything else, including no return, fails the check. `input.since` and `input.now` are ISO times: `now` is the time of this occurrence and `since` is the time of the last occurrence whose check succeeded, or of the registration. Writes the rule allows are sent, once per occurrence. A failed check does not wake you. During this registration trial a script runs once with the same rules, but only GET and HEAD are sent: the first write stops the trial as verified up to that point, and a failure refuses the registration with its kind."
+  "A script that decides, before each occurrence and without an LLM, whether to wake you. It runs in the Connector Sandbox of one Connection as the body of a Code Mode script: call that Connection's actions as functions (find them with describe), and `return` the result. Use exactly one Connection that has a Connector route (not an MCP or CLI route). Call the actions one at a time with `await`; calls in parallel discard the sandbox and fail the check. Return exactly `{ wake: false }` or `{ wake: true, note }`, each with an optional `state` (note is optional, up to 4 KiB, and is given to you as untrusted external data); anything else, including no return, fails the check. `input.since` and `input.now` are ISO times: `now` is the time of this occurrence and `since` is the time of the last occurrence whose check succeeded, or of the registration. To keep a value for the next check, also return `state` (any JSON, up to 4 KiB serialized): it arrives as `input.state`, null until a check returns one. Returning no `state` keeps the previous value and `null` clears it; a failed check keeps the previous value. The `state` the registration trial returns becomes the first value. Writes the rule allows are sent, once per occurrence. A failed check does not wake you. During this registration trial a script runs once with the same rules, but only GET and HEAD are sent: the first write stops the trial as verified up to that point, and a failure refuses the registration with its kind."
 
 const CheckInput = z.object({
   connection: z.string().min(1).max(128).describe('The name of the Connection the script uses'),
@@ -165,7 +165,11 @@ export const scheduleTools = (turn: ScheduleTurn) => {
             agent: turn.agent,
             connection: check.connection,
             script: check.script,
-            input: { now: new Date(first).toISOString(), since: new Date(now).toISOString() },
+            input: {
+              now: new Date(first).toISOString(),
+              since: new Date(now).toISOString(),
+              state: null,
+            },
           }
           trial = await (
             turn.runCheck?.(job) ??
@@ -190,6 +194,8 @@ export const scheduleTools = (turn: ScheduleTurn) => {
                 registrant: who,
                 limits,
                 ...(check && { check }),
+                ...(trial?.kind !== 'failed' &&
+                  trial?.state !== undefined && { checkState: trial.state }),
               },
               now,
             ),

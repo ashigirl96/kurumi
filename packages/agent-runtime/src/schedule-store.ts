@@ -1,6 +1,7 @@
-import { and, asc, count, desc, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { Data, Effect } from 'effect'
 
+import type { CheckState } from './check-verdict.ts'
 import { postTargetOf } from './conversation-place.ts'
 import {
   type ScheduleRule,
@@ -188,6 +189,7 @@ export type NewSchedule = {
   /** 利用者以外が登録するときに必要。利用者の登録には掛けない */
   readonly limits?: ScheduleLimits
   readonly check?: WakeCheck
+  readonly checkState?: CheckState
 }
 
 // 変更の後に呼び、エージェントが返事を書く時点の revision を置き場所に残す。付いた後の置き場所は変えない
@@ -261,6 +263,7 @@ export const registerSchedule = (input: NewSchedule, now: number) =>
             lateLimitMs: input.lateLimitMs ?? defaultLateLimitMs(input.rule),
             createdAt: new Date(now),
             check: input.check ?? null,
+            checkState: input.checkState,
             ...(limits && { expiresAt: new Date(now + limits.days * dayMs) }),
           })
           .returning()
@@ -332,7 +335,7 @@ const haltChecks = (tx: Transaction, scheduleId: number) =>
       .set({ outcome: 'stopped' })
       .where(and(eq(occurrences.scheduleId, scheduleId), eq(occurrences.outcome, 'checking')))
     // 止めた回の確認はもう終わりの書き込みができないので、最後の回だった予定はここで終える
-    yield* finishIfDone(tx, scheduleId)
+    return (yield* finishIfDone(tx, scheduleId)).length > 0
   })
 
 /** 走っている確認が、止められた・消された・変えられた予定の回を起こさないよう、予定の変更と同じ transaction で呼ぶ。カードも書き直す */
@@ -516,6 +519,29 @@ const patchSchedule = (tx: Transaction, schedule: ScheduleRow, patch: SchedulePa
     if (changed.length === 0) return false
     yield* afterScheduleChange(tx, schedule.id)
     return true
+  })
+
+/** 古い値から作った値で書き戻さないよう、値を消したときは走っている確認を止める */
+export const resetCheckState = (id: number, who: Actor | TurnActor) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        const [schedule] = yield* findSchedule(tx, id, who)
+        const actor = yield* actorOf(tx, who)
+        if (!schedule) return yield* new ScheduleRefused({ reason: `予定 ${id} は無い` })
+        if (!may('change', actor, schedule))
+          return yield* new ScheduleRefused({ reason: 'この操作は利用者だけができる' })
+        const cleared = yield* tx
+          .update(schedules)
+          .set({ checkState: null })
+          .where(and(eq(schedules.id, id), isNotNull(schedules.checkState)))
+          .returning({ id: schedules.id })
+        if (cleared.length === 0) return false
+        if (yield* haltChecks(tx, id)) yield* refreshCards(tx, id)
+        return true
+      }),
+    )
   })
 
 export const getSchedule = (id: number) =>
