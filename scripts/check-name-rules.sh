@@ -3,7 +3,7 @@ set -eu
 cd "$(git rev-parse --show-toplevel)"
 
 rules=packages/connections/src/names.ts
-rule_line='^export const [A-Za-z0-9_$]* = \(/.*/\)[a-z]*$'
+rule_line='^export const [A-Za-z0-9_$]* = \(/.*/[a-z]*\)$'
 
 unreadable=$(grep -v '^$' "$rules" | grep -v "$rule_line" || true)
 parsed=$(sed -n "s|$rule_line|\1|p" "$rules" | LC_ALL=C sort)
@@ -16,7 +16,7 @@ if [ -n "$unreadable" ] || [ "$parsed" != "$exported" ]; then
 	exit 1
 fi
 
-copies=$(printf '%s\n' "$parsed" | sort -u | while IFS= read -r rule; do
+copies=$(printf '%s\n' "$parsed" | sed 's|[a-z]*$||' | sort -u | while IFS= read -r rule; do
 	grep -rnF --include='*.ts' --exclude-dir=node_modules -e "$rule" apps packages | grep -v "^$rules:" || true
 done)
 
