@@ -2,7 +2,7 @@ import { MessageUnreadable, type ReadMessageLink } from '@kurumi/agent-runtime/a
 import { Effect, Option } from 'effect'
 import { z } from 'zod'
 
-import { botNotMember } from './attachment.ts'
+import { failureReason, messageMissing } from './attachment.ts'
 import {
   SlackApiError,
   type SlackApiOptions,
@@ -15,7 +15,6 @@ import { SlackFile, UserInfo, toAttachments, unescapeEntities } from './socket-m
 
 const notLink =
   'Slack のメッセージのリンクの形ではありません（https://<workspace>.slack.com/archives/<会話>/p<数字>）'
-const missing = 'メッセージが見つかりません（削除されたか、リンクが違います）'
 
 /** パーマリンクの末尾は、ts の小数点を外して p を付けたもの */
 const permalinkStamp = /^p(\d{10})(\d{6})$/
@@ -55,14 +54,6 @@ const Conversation = z.object({
   channel: z.object({ is_im: z.boolean().optional(), is_mpim: z.boolean().optional() }),
 })
 
-// 非公開チャンネルでは、参加していない bot に Slack は会話が無いと答える。
-const readFailure = (code: string) =>
-  code === 'not_in_channel' || code === 'channel_not_found'
-    ? botNotMember
-    : code === 'thread_not_found'
-      ? missing
-      : `Slack が ${code} を返しました`
-
 const refuse = (reason: string) => Effect.fail(new MessageUnreadable({ reason }))
 
 /** 読める範囲は、この Agent の bot が参加している会話だけ。呼んだ会話の利用許可や投稿した人では絞らない */
@@ -82,7 +73,7 @@ export const makeSlackReadMessageLink = (
         )
       const unreadable = Effect.mapError((error: unknown) =>
         error instanceof SlackApiError
-          ? new MessageUnreadable({ reason: readFailure(error.code) })
+          ? new MessageUnreadable({ reason: failureReason(error.code) })
           : error,
       )
       // 3 人以上の DM の id は C や G で始まるので、id の頭では見分けられない。
@@ -114,7 +105,7 @@ export const makeSlackReadMessageLink = (
             )
       ).pipe(unreadable)
       const message = messages.find((m) => m.ts === target.ts)
-      if (message === undefined) return yield* refuse(missing)
+      if (message === undefined) return yield* refuse(messageMissing)
       const sender = message.user ?? message.bot_id ?? '不明'
       const name =
         message.user === undefined

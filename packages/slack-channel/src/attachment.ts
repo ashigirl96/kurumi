@@ -30,17 +30,24 @@ const FileInfo = z.object({
   }),
 })
 
-export const botNotMember =
+const botNotMember =
   'その会話に、この Agent の bot が参加していません。読ませるには、bot をそのチャンネルに招いてください'
 
-const infoFailure = (code: string) =>
-  code === 'not_visible'
-    ? botNotMember
-    : code === 'file_not_found'
-      ? 'ファイルが見つかりません（削除されたか、この Agent から見えません）'
-      : code === 'missing_scope'
-        ? 'Slack の app に files:read の権限がありません'
-        : `Slack が ${code} を返しました`
+export const messageMissing = 'メッセージが見つかりません（削除されたか、リンクが違います）'
+
+// 非公開チャンネルでは、参加していない bot に Slack は会話が無いと答える。
+const failureReasons: Readonly<Record<string, string>> = {
+  not_in_channel: botNotMember,
+  channel_not_found: botNotMember,
+  not_visible: botNotMember,
+  thread_not_found: messageMissing,
+  file_not_found: 'ファイルが見つかりません（削除されたか、この Agent から見えません）',
+  missing_scope: 'Slack の app に、この読み取りに要る権限がありません（missing_scope）',
+}
+
+/** bot のトークンで読んだときの Slack のエラーコードを、エージェントに返す理由の文にする */
+export const failureReason = (code: string) =>
+  failureReasons[code] ?? `Slack が ${code} を返しました`
 
 const tooLarge = (maxBytes: number) =>
   new AttachmentUnavailable({ reason: `${maxBytes / 1024 / 1024} MiB の上限を超えています` })
@@ -66,7 +73,7 @@ export const makeSlackFetchAttachment = (
       ).pipe(
         Effect.mapError((error) =>
           error instanceof SlackApiError
-            ? new AttachmentUnavailable({ reason: infoFailure(error.code) })
+            ? new AttachmentUnavailable({ reason: failureReason(error.code) })
             : error,
         ),
       )
