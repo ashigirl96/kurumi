@@ -5,25 +5,14 @@ import { Effect } from 'effect'
 import {
   type ConversationId,
   InboundMessageId,
-  type MaintenanceReason,
   conversations,
   inboundMessages,
   memoryConsolidations,
   outboundMessages,
   sessions,
-  turns,
 } from '../schema.ts'
 import { type ConversationRow, AgentRuntimeDb, allowedUnder, toConversation } from '../store.ts'
-
-export const createMaintenanceTurn = (sessionId: string, reason: MaintenanceReason) =>
-  Effect.gen(function* () {
-    const db = yield* AgentRuntimeDb
-    const [turn] = yield* db
-      .insert(turns)
-      .values({ sessionId, state: 'queued', maintenance: reason })
-      .returning({ id: turns.id })
-    return turn!.id
-  })
+import type { SourceMessage } from '../turn/turn.ts'
 
 export const insertConsolidation = (row: typeof memoryConsolidations.$inferInsert) =>
   Effect.gen(function* () {
@@ -53,13 +42,6 @@ export const consolidationState = (agent: string) =>
       } satisfies HistoryPosition,
     }
   })
-
-export type SourceMessage = {
-  readonly from: 'user' | 'agent'
-  readonly name: string | null
-  readonly text: string
-  readonly at: Date
-}
 
 /** `from` より後の統合に渡す発言を `limit` 件まで、会話ごとにまとめ、渡した最後の位置を添えて返す */
 export const historySince = (agent: string, from: HistoryPosition, limit: number) =>

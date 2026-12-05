@@ -24,6 +24,7 @@ import {
   insertSession,
   setAccess,
   setStyle,
+  createMaintenanceTurn,
 } from '../store.ts'
 import type { Script, Step } from '../testing/fake-cli.ts'
 import {
@@ -57,7 +58,6 @@ import {
   removeWithoutLinks,
   restoreMemory,
 } from './memory.ts'
-import { createMaintenanceTurn } from './store.ts'
 
 afterEach(disposeSandboxes)
 
