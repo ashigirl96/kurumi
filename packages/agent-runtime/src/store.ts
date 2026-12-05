@@ -33,7 +33,6 @@ import {
   placeOf,
   postTarget,
   parentColumn,
-  postTargetOf,
   threadRootColumn,
   unrootedColumnPattern,
 } from './conversation-place.ts'
@@ -1284,7 +1283,9 @@ export const claimNextOutbound = (skipSessions: readonly string[]) =>
       .set({ state: 'sending' })
       .where(and(eq(outboundMessages.id, next.id), eq(outboundMessages.state, 'pending')))
       .returning({ id: outboundMessages.id })
-    return claimed.length === 1 ? { ...next, threadRoot: postTargetOf(next.threadRoot) } : undefined
+    if (claimed.length !== 1) return undefined
+    const place = placeOf(next.threadRoot)
+    return { ...next, threadRoot: postTarget(place), startsThread: place.kind === 'unrooted' }
   })
 
 export const hasUnsentOutbound = (agent: string) =>

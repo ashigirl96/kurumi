@@ -132,7 +132,7 @@ const message = (
 })
 
 describe('Slack へのファイルのアップロード', () => {
-  test('本文を投稿してから、3 段のアップロードで、会話（スレッドなら根）へ出す。ファイルだけの答えは本文を投稿しない', async () => {
+  test('本文を投稿してから、3 段のアップロードで、会話（スレッドなら根、根がまだ無いスレッドなら本文の投稿）へ出す。ファイルだけの答えは本文を投稿しない', async () => {
     const { slack, dir } = setup()
     const deliver = withLedger(
       makeSlackDeliver({
@@ -144,7 +144,13 @@ describe('Slack へのファイルのアップロード', () => {
       deliver(message(files(dir, ['a.txt']), { body: 'できました', threadRoot: '1.1' })),
     )
     await Effect.runPromise(deliver(message(files(dir, ['b.txt']), { id: 2 })))
-    expect(slack.posts.map((p) => p.text)).toEqual(['できました'])
+    await Effect.runPromise(
+      deliver(message(files(dir, ['c.txt']), { id: 3, body: 'まとめ', startsThread: true })),
+    )
+    expect(slack.posts.map((p) => [p.text, p.thread_ts])).toEqual([
+      ['できました', '1.1'],
+      ['まとめ', undefined],
+    ])
     expect(
       slack.uploads.map((u) => [
         u.name,
@@ -157,6 +163,7 @@ describe('Slack へのファイルのアップロード', () => {
     ).toEqual([
       ['a.txt', 'a.txt', '中身 a.txt', 'C1', '1.1', 'xoxb-test'],
       ['b.txt', 'b.txt', '中身 b.txt', 'C1', undefined, 'xoxb-test'],
+      ['c.txt', 'c.txt', '中身 c.txt', 'C1', slack.posts[1]!.ts, 'xoxb-test'],
     ])
   })
 

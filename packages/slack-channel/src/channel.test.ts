@@ -618,6 +618,37 @@ describe('makeSlackDeliver', () => {
     expect(slack.posts.at(-1)?.thread_ts).toBeUndefined()
   })
 
+  test('根がまだ無いスレッドへの送信メッセージは、1 つ目の部分だけを本流へ出し、続きの部分は送り直しでもその部分のスレッドへ出す', async () => {
+    const slack = fakeSlack()
+    closers.push(() => slack.stop())
+    slack.failPostAttempts.add(2)
+    const deliver = withLedger(
+      makeSlackDeliver({
+        botToken: Effect.succeed('xoxb-test'),
+        apiBase: slack.apiBase,
+      }),
+    )
+    const outbound = {
+      id: 1,
+      channel: 'slack',
+      room: 'C1',
+      agent: 'personal',
+      sessionId: 's',
+      turnId: null,
+      attachments: [],
+      cards: [],
+      kind: 'final' as const,
+      body: longBody,
+      startsThread: true,
+    }
+    expect(Exit.isFailure(await Effect.runPromiseExit(deliver(outbound)))).toBe(true)
+    await Effect.runPromise(deliver(outbound))
+    const [first, ...rest] = slack.posts
+    expect(rest.length).toBeGreaterThan(0)
+    expect(first?.thread_ts).toBeUndefined()
+    expect(rest.every((p) => p.thread_ts === first?.ts)).toBe(true)
+  })
+
   test('分割した投稿の k 番目が 1 度失敗しても、送り直しは続きから投稿し各部分がちょうど 1 度ずつ届く', async () => {
     const reference = await post('final', longBody)
     for (const k of [1, 2, reference.length]) {
