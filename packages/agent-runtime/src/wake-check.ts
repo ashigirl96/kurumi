@@ -8,10 +8,10 @@ import {
   failureReason,
   failureText,
 } from './check-verdict.ts'
+import { decide, deliverWake, noticeLate } from './occurrence-outcome.ts'
 import { footnoteSeparator } from './outbound.ts'
 import { absoluteTime, zoneOf } from './schedule-rule.ts'
 import { type ScheduleRow, endIfFinished, ensureActiveSession } from './schedule-store.ts'
-import { decide, deliverWake, noticeLate } from './schedule-sweep.ts'
 import { occurrences, outboundMessages, schedules } from './schema.ts'
 import { AgentRuntimeDb, type Transaction } from './store.ts'
 
