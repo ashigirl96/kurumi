@@ -15,7 +15,7 @@ import {
   type RunStatus,
   type Template,
 } from '@kurumi/host-api'
-import { Context, Effect, Exit, FiberSet, Layer } from 'effect'
+import { Cause, Context, Effect, Exit, FiberSet, Layer } from 'effect'
 
 import { dockerLabel, executeRun, runDirs } from './run.ts'
 
@@ -88,6 +88,9 @@ export class Kurumi extends Context.Service<
               try: () => {
                 const t = Object.hasOwn(templates, template) ? templates[template] : undefined
                 if (!t) throw new ConnectionError(`unknown template: ${template}`)
+                // 秘密は Credential Gateway がヘッダーに入れ、制御文字があると要求の処理の中で throw する
+                if (!/^[\x21-\x7e]+$/.test(secret))
+                  throw new ConnectionError('the secret must be printable ASCII without spaces')
                 if (!secret.startsWith(t.secretPrefix))
                   throw new ConnectionError(
                     `the secret for ${template} must start with ${t.secretPrefix}`,
@@ -150,7 +153,10 @@ export class Kurumi extends Context.Service<
                     finish(
                       Exit.isSuccess(exit)
                         ? statusOf(exit.value)
-                        : { _tag: 'failed', reason: String(Exit.isFailure(exit) && exit.cause) },
+                        : {
+                            _tag: 'failed',
+                            reason: Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '',
+                          },
                     ),
                   ),
                 ),

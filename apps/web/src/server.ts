@@ -21,7 +21,10 @@ const webToken = (() => {
   } catch (e) {
     if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST')) throw e
   }
-  return readFileSync(path, 'utf8').trim()
+  const token = readFileSync(path, 'utf8').trim()
+  // 書き込みの途中で落ちた空のファイルを通すと、トークンの無い要求が中継される
+  if (!/^[0-9a-f]{64}$/.test(token)) throw new Error(`${path} is broken: delete it and restart`)
+  return token
 })()
 
 const same = (a: string, b: string) =>
