@@ -167,6 +167,7 @@ export class Kurumi extends Context.Service<
                 startedAt: Date.now(),
                 status: { _tag: 'running' },
                 events: [],
+                toolCalls: [],
               }
               runs.set(id, run)
               yield* Effect.logInfo(`run ${id} started`, { connectionNames })
@@ -183,6 +184,7 @@ export class Kurumi extends Context.Service<
                   credentials,
                   plugins: uses,
                   onEvent: (e) => update(id, (r) => ({ ...r, events: [...r.events, e] })),
+                  onToolCalls: (f) => update(id, (r) => ({ ...r, toolCalls: f(r.toolCalls) })),
                 }).pipe(
                   Effect.onExit((exit) =>
                     finish(

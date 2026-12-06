@@ -56,6 +56,20 @@ export const RunStatus = Schema.Union([
 ])
 export type RunStatus = typeof RunStatus.Type
 
+export const ToolCall = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  input: Schema.Record(Schema.String, Schema.String),
+  startedAt: Schema.Number,
+  result: Schema.optional(
+    Schema.Struct({ isError: Schema.Boolean, output: Schema.String, finishedAt: Schema.Number }),
+  ),
+})
+export type ToolCall = typeof ToolCall.Type
+
+/** Host が Run ごとに持つ Tool Call の上限。Web も表示に使う */
+export const toolCallLimits = { calls: 200, characters: 4_000 } as const
+
 export const Run = Schema.Struct({
   id: Schema.String,
   prompt: Schema.String,
@@ -66,6 +80,7 @@ export const Run = Schema.Struct({
   finishedAt: Schema.optional(Schema.Number),
   status: RunStatus,
   events: Schema.Array(GatewayEvent),
+  toolCalls: Schema.Array(ToolCall),
 })
 export type Run = typeof Run.Type
 

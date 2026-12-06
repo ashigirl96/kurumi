@@ -65,6 +65,7 @@ const runs: Run[] = [
     startedAt: now - 5000,
     status: { _tag: 'running' },
     events: [],
+    toolCalls: [],
   },
   {
     id: 'run-2',
@@ -86,6 +87,7 @@ const runs: Run[] = [
         status: 201,
       },
     ],
+    toolCalls: [],
   },
   {
     id: 'run-3',
@@ -97,6 +99,7 @@ const runs: Run[] = [
     finishedAt: now - 3_500_000,
     status: { _tag: 'failed', reason: 'boom' },
     events: [{ kind: 'refused', status: 403, host: 'evil.test', port: 443 }],
+    toolCalls: [],
   },
 ]
 const refresh = () => Promise.resolve()
