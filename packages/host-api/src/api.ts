@@ -201,6 +201,12 @@ class RunsGroup extends HttpApiGroup.make('runs').add(
     success: Run.pipe(HttpApiSchema.status(202)),
     error: [RunRejected, WorkspaceNotFound, WorkspaceBusy],
   }),
+  /** 終わった Run には何もせず、今の Run を返す */
+  HttpApiEndpoint.post('cancel', '/runs/:id/cancel', {
+    params: { id: Schema.String },
+    success: Run,
+    error: RunNotFound,
+  }),
 ) {}
 
 class WorkspacesGroup extends HttpApiGroup.make('workspaces').add(

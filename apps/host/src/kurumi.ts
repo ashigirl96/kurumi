@@ -20,7 +20,7 @@ import {
   type WorkspaceDetail,
   WorkspaceNotFound,
 } from '@kurumi/host-api'
-import { Cause, Context, Effect, Exit, FiberSet, Layer, Struct } from 'effect'
+import { Cause, Context, Effect, Exit, FiberMap, Layer, Struct } from 'effect'
 
 import type { PluginUse } from './codemode.ts'
 import { dockerLabel, executeRun, RunSetupError } from './run.ts'
@@ -80,6 +80,7 @@ export class Kurumi extends Context.Service<
       readonly connectionNames: readonly string[]
       readonly workspaceId?: string | undefined
     }) => Effect.Effect<Run, RunRejected | WorkspaceNotFound | WorkspaceBusy>
+    readonly cancelRun: (id: string) => Effect.Effect<Run, RunNotFound>
     readonly listWorkspaces: Effect.Effect<readonly Workspace[]>
     readonly getWorkspace: (id: string) => Effect.Effect<WorkspaceDetail, WorkspaceNotFound>
   }
@@ -97,7 +98,11 @@ export class Kurumi extends Context.Service<
           (s) => Effect.sync(s.close),
         )
         // Host が止まると、走っている Run の fiber を中断し、その片付けを待つ
-        const fibers = yield* FiberSet.make()
+        const fibers = yield* FiberMap.make<string>()
+        // Run の記録と fiber の登録の間に止める要求が入らないよう、同期で fork する
+        const fork = yield* FiberMap.runtime(fibers)()
+        // 利用者が止めた Run。中断を interrupted（user）と interrupted（host）に分ける
+        const cancelled = new Set<string>()
         // 古い順。走っている Run の Tool Call と出来事は、終えるまでここにだけある
         const runs = new Map<string, RunRecord>(
           listWorkspaces(home)
@@ -183,6 +188,17 @@ export class Kurumi extends Context.Service<
             return run ? Effect.succeed(toRun(run)) : Effect.fail(new RunNotFound({ id }))
           },
 
+          // fiber は Agent Sandbox と Credential Gateway を消し、記録を書き終えてから終わるので、返す Run は片付けの後のもの
+          cancelRun: (id) =>
+            Effect.gen(function* () {
+              if (runs.get(id)?.status._tag === 'running') {
+                cancelled.add(id)
+                yield* FiberMap.remove(fibers, id)
+              }
+              const run = runs.get(id)
+              return run ? toRun(run) : yield* new RunNotFound({ id })
+            }),
+
           listWorkspaces: Effect.sync(() =>
             listWorkspaces(home)
               .toSorted((a, b) => b.createdAt - a.createdAt)
@@ -234,12 +250,15 @@ export class Kurumi extends Context.Service<
               }
               // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
               writeRun(home, run)
-              busy.set(workspace.id, { _tag: 'running', runId: id })
-              runs.set(id, run)
               yield* Effect.logInfo(`run ${id} started`, { connectionNames })
               const finish = (status: RunStatus) =>
                 Effect.sync(() =>
-                  update(id, (r) => ({ ...r, status, finishedAt: Date.now() })),
+                  update(id, (r) => ({
+                    // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
+                    ...(status._tag === 'interrupted' ? Struct.omit(r, ['uuid']) : r),
+                    status,
+                    finishedAt: Date.now(),
+                  })),
                 ).pipe(
                   Effect.andThen(Effect.try(() => writeRun(home, runs.get(id)!))),
                   Effect.catch((e) => Effect.logWarning(`could not record run ${id}`, e)),
@@ -271,15 +290,17 @@ export class Kurumi extends Context.Service<
                   onUuid: (uuid) => update(id, (r) => ({ ...r, uuid })),
                 })
               })
-              yield* FiberSet.run(
-                fibers,
+              busy.set(workspace.id, { _tag: 'running', runId: id })
+              runs.set(id, run)
+              fork(
+                id,
                 execute.pipe(
                   Effect.onExit((exit) =>
                     finish(
                       Exit.isSuccess(exit)
                         ? statusOf(exit.value)
                         : Cause.hasInterruptsOnly(exit.cause)
-                          ? { _tag: 'interrupted', by: 'host' }
+                          ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
                           : { _tag: 'failed', reason: reasonOf(exit.cause) },
                     ),
                   ),

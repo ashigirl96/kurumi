@@ -195,6 +195,17 @@ const run = Command.make('run').pipe(
         'Show a Run with its tool calls and the HTTP requests the gateway observed',
       ),
     ),
+    Command.make(
+      'cancel',
+      { id: Argument.String('id').pipe(Argument.withDescription('Run id')) },
+      Effect.fn(function* ({ id }) {
+        yield* printRun(yield* (yield* Host).runs.cancel({ params: { id } }))
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Stop a running Run once its sandbox is removed; a finished Run is left as it is',
+      ),
+    ),
   ]),
 )
 

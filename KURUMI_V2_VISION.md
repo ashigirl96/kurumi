@@ -223,7 +223,7 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 | --- | --- | --- |
 | host | `GET /api/status` Hostの状態 | なし |
 | connections | `GET /api/connections` 一覧、`GET /api/templates` 雛形、`POST /api/connections` 追加、`DELETE /api/connections/:name` 削除 | `ConnectionRejected`（400）、`ConnectionNotFound`（404） |
-| runs | `GET /api/runs` 一覧、`GET /api/runs/:id` 詳細、`POST /api/runs` 開始（Workspaceの指定は省ける） | `RunRejected`（400）、`RunNotFound`（404）、`WorkspaceNotFound`（404）、`WorkspaceBusy`（409） |
+| runs | `GET /api/runs` 一覧、`GET /api/runs/:id` 詳細、`POST /api/runs` 開始（Workspaceの指定は省ける）、`POST /api/runs/:id/cancel` 中断（終わったRunはそのまま返す） | `RunRejected`（400）、`RunNotFound`（404）、`WorkspaceNotFound`（404）、`WorkspaceBusy`（409） |
 | workspaces | `GET /api/workspaces` 一覧、`GET /api/workspaces/:id` 詳細（WorkspaceとそのRunの一覧） | `WorkspaceNotFound`（404） |
 
 秘密は `POST /api/connections` の本文でだけ受け取り、どの応答にも入れない。Runの状態は `running`・`succeeded`（返事）・`failed`（理由）・`interrupted`（利用者が止めた `user` か、Hostが止まった `host` か）のタグ付きの共用体で表し、Credential Gatewayの出来事をRunに積む。RunはWorkspaceのIDとSessionのIDを持つ。Workspaceを指定しないRunは新しいWorkspaceで動き、Runが動いているWorkspaceへのRunの開始は `WorkspaceBusy` で断る。
@@ -235,7 +235,7 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 `Kurumi`（`apps/host/src/kurumi.ts`）が、Hostのユースケースを提供する唯一のサービスである。HTTP・CLI・Reactに依存しない。Host APIの型（`packages/host-api` のスキーマ）を入出力に使うので、契約とサービスの間に変換の層を置かない。
 
 - Connectionは、今の保管（`packages/connections` の SQLite）に読み書きする。
-- Runは、受け付けた時点で `running` として記録して応答し、Hostの寿命に結んだfiberの中で実行する。Hostが止まると、走っているRunを中断し、コンテナ・中継・ネットワーク・Credential Gatewayを片付けてから終わる。
+- Runは、受け付けた時点で `running` として記録して応答し、Hostの寿命に結んだfiberの中で実行する。Hostが止まると、走っているRunを中断し、コンテナ・中継・ネットワーク・Credential Gatewayを片付けてから終わる。利用者がRunを止めたときも、同じ片付けを終えてから応答する。
 - Workspace・Session・Runの記録は、Kurumi Homeの `workspaces/<WorkspaceのID>/` の下のファイルに置き、一時ファイルに書いてから名前を変える。Hostが落ちても古い中身か新しい中身のどちらかになり、再起動の後も残る。走っているRunのTool CallとCredential Gatewayの出来事はHostのメモリにだけあり、Runを終えたときに記録に入る。Hostが落ちたときに動いていたRunは、次の起動で `interrupted`（`host`）になり、再実行しない。
 - 会話の文脈はClaude Agent SDKのSessionの保存と再開で引き継ぎ、Kurumiは独自の会話の履歴を持たない。Hostは、前のRunの最後の発言が会話記録に残っているかを確かめてから再開し、残っていなければ会話記録の消失としてRunを失敗させる。
 

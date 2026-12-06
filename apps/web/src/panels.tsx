@@ -388,6 +388,25 @@ const ToolCalls = ({ run }: { run: Run }) =>
     </ol>
   )
 
+const StopRun = ({ id }: { id: string }) => {
+  const [message, setMessage] = useState<string>()
+  return (
+    <div>
+      <Button
+        onClick={() =>
+          void host((h) => h.runs.cancel({ params: { id } })).then(
+            () => setMessage(undefined),
+            (e: Error) => setMessage(e.message),
+          )
+        }
+      >
+        Stop {id}
+      </Button>
+      <InlineError message={message} />
+    </div>
+  )
+}
+
 const RunItem = ({ run }: { run: Run }) => (
   <Collapsible className="card run" defaultOpen={run.status._tag === 'running'}>
     <CollapsibleTrigger>
@@ -434,6 +453,7 @@ const RunItem = ({ run }: { run: Run }) => (
             </div>
           ) : null}
         </dl>
+        {run.status._tag === 'running' ? <StopRun id={run.id} /> : null}
         {run.status._tag === 'succeeded' ? (
           <div>
             <h3>Result</h3>
