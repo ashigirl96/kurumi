@@ -345,7 +345,7 @@ const ToolCalls = ({ run }: { run: Run }) =>
         const state = callState(call, run)
         return (
           <li key={call.id}>
-            <Collapsible defaultOpen={state === 'running'}>
+            <Collapsible>
               <CollapsibleTrigger>
                 <span className="run-head">
                   <span className="mono">{call.name}</span>

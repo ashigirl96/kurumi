@@ -197,7 +197,7 @@ test('a Run shows its Plugins, and says the gateway events are HTTP observations
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
 
-test('Tool Call は実行中だけ開き、終わったものは改行を詰めた入力の見出しから開ける', () => {
+test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見出しから開ける', () => {
   const command = "codemode exec '\nawait github.issue.get({ number: 1 })\n'"
   const run: Run = {
     ...runs[0]!,
@@ -214,7 +214,7 @@ test('Tool Call は実行中だけ開き、終わったものは改行を詰め�
     ],
   }
   render(<RunsPanel runs={[run]} connections={connections} refresh={refresh} />)
-  expect(screen.getAllByText('/work/a.ts').map((e) => e.tagName)).toContain('PRE')
+  expect(screen.getAllByText('/work/a.ts').map((e) => e.tagName)).not.toContain('PRE')
   expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
     'running',
   )
