@@ -588,9 +588,16 @@ export const RunsPanel = ({
 
 const WorkspaceView = ({
   detail: { workspace: w, runs, staleSandbox },
+  removed,
 }: {
   detail: WorkspaceDetail
+  removed: () => void
 }) => {
+  const [message, setMessage] = useState<string>()
+  const remove = () =>
+    void host((h) => h.workspaces.remove({ params: { id: w.id } })).then(removed, (e: Error) =>
+      setMessage(e.message),
+    )
   const bySession = Map.groupBy(runs, (r) => r.sessionId)
   return (
     <div className="stack">
@@ -621,6 +628,35 @@ const WorkspaceView = ({
           </dd>
         </div>
       </dl>
+      <div>
+        <AlertDialog
+          onOpenChange={(open, details) => {
+            if (!open && details.returnValue === 'confirm') remove()
+          }}
+        >
+          <AlertDialogTrigger>Remove workspace {w.id}</AlertDialogTrigger>
+          <AlertDialogBackdrop />
+          <AlertDialogContent>
+            <div data-slot="stack">
+              <AlertDialogTitle>Remove workspace {w.id}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Its files, conversation transcripts and run records are deleted.
+              </AlertDialogDescription>
+            </div>
+            <div data-slot="row">
+              <AlertDialogClose>Keep workspace {w.id}</AlertDialogClose>
+              <AlertDialogClose
+                data-variant="destructive"
+                value="confirm"
+                data-agent-confirm={`Deletes workspace ${w.id} with its files, transcripts and run records`}
+              >
+                Yes, delete workspace {w.id}
+              </AlertDialogClose>
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+      <InlineError message={message} />
       {[...new Set([w.sessionId, ...bySession.keys()])].map((sid) => {
         const name = `Session ${sid}${sid === w.sessionId ? ' (active)' : ''}`
         const sessionRuns = bySession.get(sid) ?? []
@@ -643,10 +679,12 @@ export const WorkspacesPanel = ({
   workspaces,
   detail,
   select,
+  refresh,
 }: {
   workspaces?: readonly Workspace[] | undefined
   detail?: WorkspaceDetail | undefined
-  select: (id: string) => void
+  select: (id: string | undefined) => void
+  refresh: () => Promise<unknown>
 }) => (
   <section aria-label="Workspaces" className="stack">
     {workspaces === undefined ? (
@@ -683,6 +721,12 @@ export const WorkspacesPanel = ({
         </tbody>
       </ScrollTable>
     )}
-    {detail ? <WorkspaceView detail={detail} /> : null}
+    {detail ? (
+      <WorkspaceView
+        key={detail.workspace.id}
+        detail={detail}
+        removed={() => (select(undefined), void refresh())}
+      />
+    ) : null}
   </section>
 )

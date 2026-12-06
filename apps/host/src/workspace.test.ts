@@ -58,11 +58,15 @@ test('Workspace を指定しない Run は新しい Workspace を作り、そこ
     const first = await ok(start())
     expect(first.workspaceId).toMatch(/^[0-9a-f]{12}$/)
     expect(first.sessionId).toMatch(/^[0-9a-f-]{36}$/)
-    expect(await failure(start(first.workspaceId))).toMatchObject({
+    const running = {
       _tag: 'WorkspaceBusy',
       id: first.workspaceId,
       reason: { _tag: 'running', runId: first.id },
-    })
+    }
+    expect(await failure(start(first.workspaceId))).toMatchObject(running)
+    expect(
+      await failure((c) => c.workspaces.remove({ params: { id: first.workspaceId } })),
+    ).toMatchObject(running)
     const other = await ok(start())
     expect(other.workspaceId).not.toBe(first.workspaceId)
 
@@ -235,18 +239,114 @@ test('古い Agent Sandbox が消えたと Docker で確かめられるまで、
     try {
       const after = await clientOf(again)
       expect(await after.failure(start(ws))).toMatchObject(refused)
+      expect(await after.failure((c) => c.workspaces.remove({ params: { id: ws } }))).toMatchObject(
+        refused,
+      )
       docker.failPs()
       expect(await after.failure(start(ws))).toMatchObject(refused)
+      expect(await after.failure((c) => c.workspaces.remove({ params: { id: ws } }))).toMatchObject(
+        refused,
+      )
       expect(await after.ok((c) => c.workspaces.get({ params: { id: ws } }))).toMatchObject({
         staleSandbox: true,
       })
       docker.failPs(false)
       docker.allowRemove()
-      expect(await after.ok(start(ws))).toMatchObject({ workspaceId: ws })
+      const next = await after.ok(start(ws))
+      expect(next).toMatchObject({ workspaceId: ws })
+      await until(
+        () => after.ok((c) => c.runs.get({ params: { id: next.id } })),
+        (r) => r.status._tag !== 'running',
+      )
+      await after.ok((c) => c.workspaces.remove({ params: { id: ws } }))
+      expect((await after.ok((c) => c.workspaces.list())).map((w) => w.id)).not.toContain(ws)
       const other = await after.ok(start())
       expect(
         await after.ok((c) => c.workspaces.get({ params: { id: other.workspaceId } })),
       ).toMatchObject({ staleSandbox: false })
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
+test('Workspace を消すと、作業ファイル・会話記録・Run の記録が一緒に消え、Agent が置いたリンクの先は消さない', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const run = await ok(start())
+    const ws = run.workspaceId
+    await until(
+      () => ok((c) => c.runs.get({ params: { id: run.id } })),
+      (r) => r.status._tag !== 'running',
+    )
+    const dir = join(h.home, 'workspaces', ws)
+    const outside = join(docker.bin, 'outside')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'keep.txt'), 'host')
+    const projects = join(dir, 'sessions', run.sessionId, 'projects')
+    mkdirSync(projects, { recursive: true })
+    symlinkSync(outside, join(dir, 'files', 'dir-link'))
+    symlinkSync(join(outside, 'keep.txt'), join(dir, 'files', 'file-link'))
+    symlinkSync(outside, join(projects, '-work'))
+
+    await ok((c) => c.workspaces.remove({ params: { id: ws } }))
+    expect((await ok((c) => c.workspaces.list())).map((w) => w.id)).not.toContain(ws)
+    expect(await failure((c) => c.workspaces.get({ params: { id: ws } }))).toMatchObject({
+      _tag: 'WorkspaceNotFound',
+    })
+    expect(await failure(start(ws))).toMatchObject({ _tag: 'WorkspaceNotFound', id: ws })
+    expect(await failure((c) => c.runs.get({ params: { id: run.id } }))).toMatchObject({
+      _tag: 'RunNotFound',
+    })
+    expect((await ok((c) => c.runs.list())).map((r) => r.id)).not.toContain(run.id)
+    expect(readdirSync(join(h.home, 'workspaces'))).not.toContain(ws)
+    expect(readdirSync(join(h.home, 'tmp')).filter((n) => n.includes(ws))).toEqual([])
+    expect(readdirSync(outside)).toEqual(['keep.txt'])
+    expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('host')
+
+    for (const id of [ws, '../workspaces'])
+      expect(await failure((c) => c.workspaces.remove({ params: { id } }))).toMatchObject({
+        _tag: 'WorkspaceNotFound',
+        id,
+      })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('古い Agent Sandbox を確かめている間に Host が落ちると、起こし直した後も Workspace は全部残っていて、消し直せる', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  const home = h.home
+  try {
+    const { ok } = await clientOf(h)
+    const run = await ok(start())
+    const ws = run.workspaceId
+    await until(
+      () => ok((c) => c.runs.get({ params: { id: run.id } })),
+      (r) => r.status._tag !== 'running',
+    )
+    writeFileSync(join(home, 'workspaces', ws, 'files', 'work.txt'), 'draft')
+    docker.slowPs()
+    const removing = ok((c) => c.workspaces.remove({ params: { id: ws } })).catch(() => undefined)
+    await until(docker.waitingPs, Boolean)
+    await h.kill()
+    await removing
+    docker.slowPs(false)
+
+    const again = await docker.start(home)
+    try {
+      const after = await clientOf(again)
+      const detail = await after.ok((c) => c.workspaces.get({ params: { id: ws } }))
+      expect(detail.runs.map((r) => r.id)).toEqual([run.id])
+      expect(readFileSync(join(detail.workspace.files, 'work.txt'), 'utf8')).toBe('draft')
+      await after.ok((c) => c.workspaces.remove({ params: { id: ws } }))
     } finally {
       await again.stop()
     }

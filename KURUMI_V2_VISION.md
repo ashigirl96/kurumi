@@ -224,7 +224,7 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 | host | `GET /api/status` Hostの状態 | なし |
 | connections | `GET /api/connections` 一覧、`GET /api/templates` 雛形、`POST /api/connections` 追加、`DELETE /api/connections/:name` 削除 | `ConnectionRejected`（400）、`ConnectionNotFound`（404） |
 | runs | `GET /api/runs` 一覧、`GET /api/runs/:id` 詳細、`POST /api/runs` 開始（Workspaceの指定は省ける） | `RunRejected`（400）、`RunNotFound`（404）、`WorkspaceNotFound`（404）、`WorkspaceBusy`（409） |
-| workspaces | `GET /api/workspaces` 一覧、`GET /api/workspaces/:id` 詳細（WorkspaceとそのRunの一覧） | `WorkspaceNotFound`（404） |
+| workspaces | `GET /api/workspaces` 一覧、`GET /api/workspaces/:id` 詳細（WorkspaceとそのRunの一覧）、`DELETE /api/workspaces/:id` 削除（作業ファイル・会話記録・Runの記録） | `WorkspaceNotFound`（404）、`WorkspaceBusy`（409） |
 
 秘密は `POST /api/connections` の本文でだけ受け取り、どの応答にも入れない。Runの状態は `running`・`succeeded`（返事）・`failed`（理由）・`interrupted`（利用者が止めた `user` か、Hostが止まった `host` か）のタグ付きの共用体で表し、Credential Gatewayの出来事をRunに積む。RunはWorkspaceのIDとSessionのIDを持つ。Workspaceを指定しないRunは新しいWorkspaceで動き、Runが動いているWorkspaceへのRunの開始は `WorkspaceBusy` で断る。
 

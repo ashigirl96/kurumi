@@ -216,6 +216,11 @@ class WorkspacesGroup extends HttpApiGroup.make('workspaces').add(
     success: WorkspaceDetail,
     error: WorkspaceNotFound,
   }),
+  /** 作業ファイル・会話記録・Run の記録を一緒に消す */
+  HttpApiEndpoint.delete('remove', '/workspaces/:id', {
+    params: { id: Schema.String },
+    error: [WorkspaceNotFound, WorkspaceBusy],
+  }),
 ) {}
 
 /** Host・CLI・Web の中継が共に使う Kurumi Home の場所 */

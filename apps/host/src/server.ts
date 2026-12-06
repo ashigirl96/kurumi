@@ -61,6 +61,7 @@ const WorkspacesHandlers = HttpApiBuilder.group(
     return handlers.handleAll({
       list: () => kurumi.listWorkspaces,
       get: ({ params }) => kurumi.getWorkspace(params.id),
+      remove: ({ params }) => kurumi.removeWorkspace(params.id),
     })
   }),
 )

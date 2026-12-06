@@ -83,6 +83,7 @@ case "$1 $2" in
 "logs "*) echo listening;;
 "ps -aq")
   [ -f "$dir/ps-fails" ] && exit 1
+  [ -f "$dir/ps-slow" ] && { : > "$dir/ps-waiting"; /bin/sleep 5; }
   [ -f "$dir/leftover" ] || exit 0
   ws=$(/bin/cat "$dir/leftover")
   case "$*" in *dev.kurumi.workspace=*) case "$*" in *"dev.kurumi.workspace=$ws"*) ;; *) exit 0;; esac;; esac
@@ -104,6 +105,10 @@ esac
     allowRemove: () => writeFileSync(join(bin, 'removable'), ''),
     failPs: (fail = true) =>
       fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),
+    /** `docker ps` が答えるまで 5 秒かかり、問い合わせが始まると `waitingPs` が true になる */
+    slowPs: (slow = true) =>
+      slow ? writeFileSync(join(bin, 'ps-slow'), '') : rmSync(join(bin, 'ps-slow')),
+    waitingPs: () => existsSync(join(bin, 'ps-waiting')),
     claudeArgs: () =>
       existsSync(join(bin, 'claude-args'))
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')

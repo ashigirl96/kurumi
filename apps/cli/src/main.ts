@@ -233,6 +233,16 @@ const workspace = Command.make('workspace').pipe(
         }
       }),
     ).pipe(Command.withDescription('Show a Workspace with its Runs grouped by Session')),
+    Command.make(
+      'remove',
+      { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
+      Effect.fn(function* ({ id }) {
+        yield* (yield* Host).workspaces.remove({ params: { id } })
+        yield* Console.log(`removed ${id}`)
+      }),
+    ).pipe(
+      Command.withDescription('Remove a Workspace with its files, transcripts and Run records'),
+    ),
   ]),
 )
 

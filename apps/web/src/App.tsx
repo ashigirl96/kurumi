@@ -101,6 +101,7 @@ export const App = () => {
               workspaces={workspaces.value}
               detail={detail.value}
               select={setSelected}
+              refresh={workspaces.refresh}
             />
           </TabsPanel>
         </Tabs>

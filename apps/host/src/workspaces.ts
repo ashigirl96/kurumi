@@ -13,6 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -111,6 +112,17 @@ export const writeRun = (home: string, run: RunRecord) =>
     join(workspaceDir(home, run.workspaceId), 'runs', `${run.id}.json`),
     encodeRun(run),
   )
+
+/**
+ * `tmp/` へ名前を変えた時点で一覧から消え、消し残しは起動のときに `tmp/` ごと消える。
+ * 再帰の削除は Agent が置いたリンクの先を辿らず、リンクそのものを消す
+ */
+export const removeWorkspace = async (home: string, id: string) => {
+  const trash = join(tmpDir(home), `removed-${id}`)
+  mkdirSync(tmpDir(home), { recursive: true, mode: 0o700 })
+  renameSync(workspaceDir(home, id), trash)
+  await rm(trash, { recursive: true, force: true }).catch(() => undefined)
+}
 
 /**
  * 起動のときに、落ちた Host が残したものを片付ける。Run は再実行しない。

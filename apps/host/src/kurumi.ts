@@ -32,6 +32,7 @@ import {
   readRuns,
   readWorkspace,
   recover,
+  removeWorkspace,
   type RunRecord,
   startOf,
   type StoredWorkspace,
@@ -82,6 +83,7 @@ export class Kurumi extends Context.Service<
     }) => Effect.Effect<Run, RunRejected | WorkspaceNotFound | WorkspaceBusy>
     readonly listWorkspaces: Effect.Effect<readonly Workspace[]>
     readonly getWorkspace: (id: string) => Effect.Effect<WorkspaceDetail, WorkspaceNotFound>
+    readonly removeWorkspace: (id: string) => Effect.Effect<void, WorkspaceNotFound | WorkspaceBusy>
   }
 >()('kurumi/host/Kurumi') {
   static readonly layer = (home: string) =>
@@ -228,6 +230,22 @@ export class Kurumi extends Context.Service<
                   .map(toRun),
                 staleSandbox,
               }
+            }),
+
+          removeWorkspace: (id) =>
+            Effect.gen(function* () {
+              yield* findWorkspace(id)
+              // 古い Agent Sandbox を確かめる間の理由のまま、一覧から消えるまで持つ
+              yield* claim(id, { _tag: 'staleSandbox' })
+              yield* Effect.promise(() => removeWorkspace(home, id)).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    for (const r of runs.values()) if (r.workspaceId === id) runs.delete(r.id)
+                  }),
+                ),
+                Effect.ensuring(release(id)),
+              )
+              yield* Effect.logInfo(`workspace ${id} removed`)
             }),
 
           startRun: ({ prompt, connectionNames, workspaceId }) =>

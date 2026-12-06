@@ -129,7 +129,7 @@ test('Run を Workspace で続け、Workspace の一覧と、Session ごとに�
   }
 })
 
-test('古い Agent Sandbox が残る Workspace は、詳細にそう出し、Run を断る', async () => {
+test('古い Agent Sandbox が残る Workspace は、詳細にそう出し、Run と削除を断る。消えた後は消せる', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
@@ -138,9 +138,22 @@ test('古い Agent Sandbox が残る Workspace は、詳細にそう出し、Run
       /workspace (\w+)/.exec((await kurumi(['run', 'start', '-c', 'anthropic', 'hi'], h)).err) ?? []
     docker.leftover(ws!)
     expect((await kurumi(['workspace', 'show', ws!], h)).out).toContain('stale sandbox\tyes\n')
-    expect(await kurumi(['run', 'start', '-w', ws!, '-c', 'anthropic', 'again'], h)).toMatchObject({
+    const busy = {
       code: 1,
       err: `kurumi: workspace ${ws} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed\n`,
+    }
+    expect(await kurumi(['run', 'start', '-w', ws!, '-c', 'anthropic', 'again'], h)).toMatchObject(
+      busy,
+    )
+    expect(await kurumi(['workspace', 'remove', ws!], h)).toMatchObject(busy)
+    docker.allowRemove()
+    expect(await kurumi(['workspace', 'remove', ws!], h)).toMatchObject({
+      code: 0,
+      out: `removed ${ws}\n`,
+    })
+    expect(await kurumi(['workspace', 'remove', ws!], h)).toMatchObject({
+      code: 1,
+      err: `kurumi: no workspace ${ws}\n`,
     })
   } finally {
     await h.stop()

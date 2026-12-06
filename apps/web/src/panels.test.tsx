@@ -242,13 +242,14 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
 })
 
 test('Workspace の一覧から詳細を開き、有効な Session と、Session ごとにまとめた Run を見せる', () => {
-  const opened: string[] = []
+  const opened: (string | undefined)[] = []
   const agent = createAgent()
   render(
     <WorkspacesPanel
       workspaces={workspaces}
       detail={{ workspace: workspaces[0]!, runs: runs.slice(0, 2), staleSandbox: true }}
       select={(id) => opened.push(id)}
+      refresh={refresh}
     />,
   )
   expect(named(agent)).toContain('Show bbbbbbbbbbbb')
@@ -270,4 +271,27 @@ test('止まった Run は、失敗ではなく中断として、誰が止めた
   fireEvent.click(screen.getByText('break things'))
   expect(screen.getAllByText(/Interrupted because the Host stopped/).length).toBeGreaterThan(0)
   expect(screen.queryByText('Failure reason')).toBeNull()
+})
+
+test('Workspace の詳細に削除の操作を置き、Agent は確かめずに消せない', async () => {
+  const agent = createAgent({ allow: (step) => !step.confirm })
+  render(
+    <WorkspacesPanel
+      workspaces={workspaces}
+      detail={{ workspace: workspaces[1]!, runs: [], staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  expect(named(agent)).toContain('Remove workspace bbbbbbbbbbbb')
+  const remove = await agent.act({
+    steps: [
+      {
+        ref: 'Remove workspace bbbbbbbbbbbb',
+        action: 'press',
+        args: ['Yes, delete workspace bbbbbbbbbbbb'],
+      },
+    ],
+  })
+  expect(remove.ok).toBe(false)
 })
