@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
-import { HostApi } from '@kurumi/host-api'
+import { HostApi, hostTokenPath } from '@kurumi/host-api'
 import { Effect } from 'effect'
 import { flow } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
@@ -110,4 +112,15 @@ test('許した Web の出自のほかと、自分の番地でない Host ヘッ
   })
   expect(post.status).toBe(403)
   expect(await ok((c) => c.connections.list())).toEqual([])
+})
+
+test('同じ port で起こした 2 つ目の Host は落ち、動いている Host のトークンを替えない', async () => {
+  const second = Bun.spawn(['bun', join(import.meta.dir, 'main.ts')], {
+    env: { ...process.env, KURUMI_HOME: host.home, KURUMI_HOST_PORT: new URL(host.url).port },
+    stdout: 'ignore',
+    stderr: 'ignore',
+  })
+  expect(await second.exited).not.toBe(0)
+  expect(readFileSync(hostTokenPath(host.home), 'utf8')).toBe(host.token)
+  expect((await ok((c) => c.status())).pid).not.toBe(second.pid)
 })
