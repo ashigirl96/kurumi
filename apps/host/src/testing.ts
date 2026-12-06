@@ -1,7 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+import { hostTokenPath } from '@kurumi/host-api'
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -26,8 +28,12 @@ export const startHost = async (webOrigin = 'http://localhost:5173') => {
     stderr: 'ignore',
   })
   const url = `http://127.0.0.1:${port}`
+  let token = ''
   for (let i = 0; ; i++) {
-    const up = await fetch(`${url}/api/status`).then(
+    if (existsSync(hostTokenPath(home))) token = readFileSync(hostTokenPath(home), 'utf8')
+    const up = await fetch(`${url}/api/status`, {
+      headers: { authorization: `Bearer ${token}` },
+    }).then(
       (r) => r.ok,
       () => false,
     )
@@ -38,6 +44,7 @@ export const startHost = async (webOrigin = 'http://localhost:5173') => {
   return {
     home,
     url,
+    token,
     stop: async () => {
       proc.kill('SIGINT')
       await proc.exited

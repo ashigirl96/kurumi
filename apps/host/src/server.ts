@@ -1,3 +1,5 @@
+import { timingSafeEqual } from 'node:crypto'
+
 import { BunHttpServer } from '@effect/platform-bun'
 import { HostApi } from '@kurumi/host-api'
 import { Effect, Layer } from 'effect'
@@ -47,11 +49,15 @@ export type ServerOptions = {
   readonly port: number
   /** ブラウザからの要求を受けてよい Web の出自 */
   readonly webOrigins: readonly string[]
+  readonly token: string
 }
 
+const sameSecret = (a: string, b: string) =>
+  a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
+
 /**
- * 自分の番地でない Host ヘッダー（DNS rebinding）と、許していない Origin（ほかのサイトのページ）の要求を断る。
- * Host API は 127.0.0.1 の上で、Connection を足し Run を始められるため。
+ * Host API は Connection を足し Run を始められる。Docker Desktop ではどのコンテナからも 127.0.0.1 に届き Host ヘッダーも偽れるので、
+ * Kurumi Home のトークンを求める。Web の中継はトークンを付けて流すので、ほかのサイトのページの Origin と、自分の番地でない Host ヘッダーも断る。
  */
 const guard =
   (o: ServerOptions) =>
@@ -60,8 +66,9 @@ const guard =
       const { headers } = yield* HttpServerRequest.HttpServerRequest
       const host = headers['host']
       const origin = headers['origin']
+      const authorized = sameSecret(headers['authorization'] ?? '', `Bearer ${o.token}`)
       const hostAllowed = host === `127.0.0.1:${o.port}` || host === `localhost:${o.port}`
-      if (!hostAllowed || (origin !== undefined && !o.webOrigins.includes(origin)))
+      if (!authorized || !hostAllowed || (origin !== undefined && !o.webOrigins.includes(origin)))
         return HttpServerResponse.empty({ status: 403 })
       return yield* app
     })

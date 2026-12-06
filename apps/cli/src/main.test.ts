@@ -11,7 +11,7 @@ afterAll(() => host.stop())
 
 const kurumi = async (args: string[], { stdin = '', url = host.url } = {}) => {
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), ...args], {
-    env: { ...process.env, KURUMI_HOST_URL: url },
+    env: { ...process.env, KURUMI_HOST_URL: url, KURUMI_HOME: host.home },
     stdin: new Blob([stdin]),
     stdout: 'pipe',
     stderr: 'pipe',
@@ -52,6 +52,21 @@ test('Host が断った操作は、理由を 1 行で出して 1 で終わる', 
   expect(noModel.err).toContain('name a connection for api.anthropic.com:443')
   const missing = await kurumi(['connection', 'remove', 'nope'])
   expect(missing).toMatchObject({ code: 1, err: 'kurumi: no connection named nope\n' })
+})
+
+test('Host のトークンが無ければ、Host を起こすよう出して 1 で終わる。--help は Host 無しでも出る', async () => {
+  const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), 'status'], {
+    env: { ...process.env, KURUMI_HOST_URL: host.url, KURUMI_HOME: '/nonexistent-kurumi-home' },
+    stderr: 'pipe',
+  })
+  expect(await proc.exited).toBe(1)
+  expect(await new Response(proc.stderr).text()).toContain('start the Host with bun run host')
+  const help = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), '--help'], {
+    env: { ...process.env, KURUMI_HOME: '/nonexistent-kurumi-home' },
+    stdout: 'pipe',
+  })
+  expect(await help.exited).toBe(0)
+  expect(await new Response(help.stdout).text()).toContain('Operate and observe the Kurumi Host')
 })
 
 test('Host に繋がらなければ、そう出して 1 で終わる', async () => {

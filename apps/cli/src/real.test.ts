@@ -13,7 +13,7 @@ afterAll(() => host?.stop())
 
 const kurumi = async (args: string[], stdin = '') => {
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), ...args], {
-    env: { ...process.env, KURUMI_HOST_URL: host.url },
+    env: { ...process.env, KURUMI_HOST_URL: host.url, KURUMI_HOME: host.home },
     stdin: new Blob([stdin]),
     stdout: 'pipe',
     stderr: 'pipe',

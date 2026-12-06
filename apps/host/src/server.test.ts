@@ -2,7 +2,8 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 
 import { HostApi } from '@kurumi/host-api'
 import { Effect } from 'effect'
-import { FetchHttpClient } from 'effect/http'
+import { flow } from 'effect'
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
 
 import { startHost } from './testing.ts'
@@ -15,11 +16,10 @@ afterAll(() => host.stop())
 
 const call = <A, E>(f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>) =>
   Effect.runPromise(
-    HttpApiClient.make(HostApi, { baseUrl: host.url }).pipe(
-      Effect.flatMap(f),
-      Effect.result,
-      Effect.provide(FetchHttpClient.layer),
-    ),
+    HttpApiClient.make(HostApi, {
+      baseUrl: host.url,
+      transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(host.token))),
+    }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
   )
 
 const ok = async <A, E>(f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>) => {
@@ -81,15 +81,31 @@ test('断るときは、型の付いたエラーを返す', async () => {
   expect(await ok((c) => c.runs.list())).toEqual([])
 })
 
-test('許した Web の出自のほかと、自分の番地でない Host ヘッダーの要求は断る', async () => {
+test('Kurumi Home のトークンが無い・違う要求は、127.0.0.1 からでも断る', async () => {
   const status = (headers: Record<string, string>) =>
     fetch(`${host.url}/api/status`, { headers }).then((r) => r.status)
+  expect(await status({})).toBe(403)
+  expect(await status({ authorization: 'Bearer wrong' })).toBe(403)
+  expect(await status({ authorization: `Bearer ${host.token}` })).toBe(200)
+  const add = await fetch(`${host.url}/api/connections`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ template: 'github', secret: 'github_pat_no_token' }),
+  })
+  expect(add.status).toBe(403)
+  expect(await ok((c) => c.connections.list())).toEqual([])
+})
+
+test('許した Web の出自のほかと、自分の番地でない Host ヘッダーの要求は、トークンがあっても断る', async () => {
+  const auth = { authorization: `Bearer ${host.token}` }
+  const status = (headers: Record<string, string>) =>
+    fetch(`${host.url}/api/status`, { headers: { ...auth, ...headers } }).then((r) => r.status)
   expect(await status({ origin: 'http://localhost:5173' })).toBe(200)
   expect(await status({ origin: 'https://evil.example' })).toBe(403)
   expect(await status({ host: 'evil.example' })).toBe(403)
   const post = await fetch(`${host.url}/api/connections`, {
     method: 'POST',
-    headers: { origin: 'https://evil.example', 'content-type': 'text/plain' },
+    headers: { ...auth, origin: 'https://evil.example', 'content-type': 'text/plain' },
     body: JSON.stringify({ template: 'github', secret: 'github_pat_csrf' }),
   })
   expect(post.status).toBe(403)

@@ -129,6 +129,9 @@ class RunsGroup extends HttpApiGroup.make('runs').add(
   }),
 ) {}
 
+/** Host が起動のたびに書く、Host API の資格情報のファイル（0600）。CLI と Web の中継がここから読む */
+export const hostTokenPath = (home: string) => `${home}/host-token`
+
 export class HostApi extends HttpApi.make('kurumi-host')
   .add(HostGroup)
   .add(ConnectionsGroup)

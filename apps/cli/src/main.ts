@@ -1,9 +1,15 @@
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
 import { BunRuntime, BunServices } from '@effect/platform-bun'
-import { HostApi, type Run } from '@kurumi/host-api'
-import { Config, Console, Context, Effect, Layer, Option, Schedule } from 'effect'
+import { HostApi, hostTokenPath, type Run } from '@kurumi/host-api'
+import { Config, Console, Context, Data, Effect, flow, Layer, Option, Schedule } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
-import { FetchHttpClient } from 'effect/http'
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
+
+class HostTokenMissing extends Data.TaggedError('HostTokenMissing')<{ readonly path: string }> {}
 
 class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()(
   'kurumi/cli/Host',
@@ -14,7 +20,18 @@ class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()
       const baseUrl = yield* Config.String('KURUMI_HOST_URL').pipe(
         Config.withDefault('http://127.0.0.1:7420'),
       )
-      return yield* HttpApiClient.make(HostApi, { baseUrl })
+      const home = yield* Config.String('KURUMI_HOME').pipe(
+        Config.withDefault(join(homedir(), '.kurumi-v2')),
+      )
+      const path = hostTokenPath(home)
+      const token = yield* Effect.try({
+        try: () => readFileSync(path, 'utf8').trim(),
+        catch: () => new HostTokenMissing({ path }),
+      })
+      return yield* HttpApiClient.make(HostApi, {
+        baseUrl,
+        transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(token))),
+      })
     }),
   ).pipe(Layer.provide(FetchHttpClient.layer))
 }
@@ -140,6 +157,7 @@ const run = Command.make('run').pipe(
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
   Command.withSubcommands([status, connection, run]),
+  Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
     ConnectionRejected: (e) => fail(e.message),
@@ -147,8 +165,8 @@ Command.make('kurumi').pipe(
     RunRejected: (e) => fail(e.message),
     RunNotFound: (e) => fail(`no run ${e.id}`),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
+    HostTokenMissing: (e) => fail(`no Host token at ${e.path}; start the Host with bun run host`),
   }),
-  Effect.provide(Host.layer),
   Effect.provide(BunServices.layer),
   BunRuntime.runMain,
 )
