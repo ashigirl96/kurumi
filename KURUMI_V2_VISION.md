@@ -2,7 +2,7 @@
 
 > Kurumiはエージェントが存在し、安全に動ける環境を提供する。Codemodeはエージェントができることを提供する。
 
-**文書の位置づけ：** v2の設計方針・再構築の出発点（2026-12-07。同日、Host・CLI・Webの分離と操作・観測の開発原則を反映）
+**文書の位置づけ：** v2の設計方針・再構築の出発点（2026-12-07。同日、Host・CLI・Webの分離と操作・観測の開発原則、Codemodeの導入方針（#348）を反映）
 
 この文書は、Kurumi v2を作ることになった経緯、最初に残すべき最小構成、将来的に目指す世界観を記述する。開発者とClaude Codeなどのエージェントが、個別の実装判断をする際に同じ設計意図を参照できるようにすることが目的である。
 
@@ -57,6 +57,8 @@ Kurumi側もCodemodeを利用しており、個々の外部サービスを直接
 
 また、Action実行の前後をKurumiがラップできれば、個々のプラグインにKurumi固有の認可、承認、監査、記録処理を埋め込まずに済む可能性がある。
 
+この発想は#348で調べて試し、Action単位の制御を信頼できる側に置かず、外部サービスへの認可をCredential Gatewayで強制する方針にした（6章）。
+
 ### 1.3 なぜ既存コードのリファクタリングだけではないのか
 
 当初はMCPのCodemodeへの移行を中心に考えていたが、議論を進める中で、Conversation、Turn、Scheduler、Botなどの概念をそもそも現在の形で維持する必要があるのか、という疑問が生まれた。
@@ -109,7 +111,7 @@ Codemodeが既に提供する外部サービスのプラグインや実行機構
 | Agent SDK | 実行状態、実行結果 | 実装済み（Runの開始・一覧・詳細、実行中・成功・失敗、返事） |
 | Connection | 接続先、接続状態 | 接続先は実装済み。接続状態は未実装 |
 | Credential Gateway | 通信経路、認可結果、通信履歴 | Runごとの通信履歴（送った要求・断った要求）は実装済み |
-| Codemode | プラグイン、利用可能なAction、実行状況 | 未実装 |
+| Codemode | プラグイン、利用可能なAction、実行状況 | 未実装。Phase 2でPluginとActionの一覧、RunごとのPluginを足す。実行状況はCredential Gatewayの出来事で見る（5.3） |
 | 認可・承認 | 適用された規則、承認待ちの操作 | 未実装 |
 
 資格情報などの機密情報はCLIやWebに露出させない。
@@ -276,162 +278,114 @@ Host APIはConnectionを足し、Runを始められるので、HostはCLIやWeb�
 
 ---
 
-## 5. 最終的に目指す世界 — Codemodeを機能拡張の基盤にする
+## 5. Codemodeの導入 — 機能はAgent Sandboxの中で提供する
 
-最小構成が成立した後、Codemodeをその上に導入する。
+この章と6章は、#348の調査・試作とGrillingで合意した方針である（2026-12-07）。
 
-最終的な目標は、エージェントが能動的に利用する機能の定義・発見・実行を、可能な限りCodemodeのプラグインとActionの形式に統一することである。
-
-Kurumiのコアは、Gmailのメール検索方法やSlackのメッセージ送信方法を知らなくてよい。個々の操作はプラグインが定義し、Kurumiはそれを安全に実行できる環境と制御を提供する。
+CodemodeはAgentが使える機能の定義・発見・実行を担い、安全性を保証する境界にはしない。Codemodeと本物のPluginはAgent Sandboxの中だけで動く。外部サービスへの認可は、Codemodeを経てもBashを経ても、Credential Gatewayで強制する。
 
 ```mermaid
 flowchart TD
-    H["Host"] --> A["Agent SDK / Agent Sandbox"]
-    A --> B["共通の Action 実行境界"]
-    B --> PRE["Before: 実行可否・認可・必要な承認"]
-    PRE --> CM["Codemode: プラグインの発見・実行"]
-
-    subgraph Plugins["Codemode Plugins"]
-        E["既存プラグイン: Slack / Gmail / Calendar"]
-        K["独自プラグイン: Kurumi / その他"]
+    CLI["CLI"] -->|"Host API"| API
+    Web["Web"] -->|"Host API"| API
+    subgraph Host["Host"]
+        API["Host API<br/>GET /api/actions"] --> K["Kurumi（Application Service）"]
+        K --> Store[("Connection の保管<br/>Connection ごとに多くて 1 つの Plugin")]
+        LIST[("Action の一覧<br/>イメージを作るときに codemode actions --json で出す")] --> K
+        K -->|"Run の開始時に、許した Connection から作る"| GEN[("Run のディレクトリ<br/>cfg/rules/kurumi-actions.md<br/>codemode の設定（偽の値）")]
+        K -->|"Run ごとに 1 つ起こす"| GW
+        subgraph GW["Credential Gateway"]
+            CORE["宛先の判断・Credential の付与・出来事"]
+            POL["Policy の口（必要になってから）"]
+            CORE -.-> POL
+        end
     end
-    CM --> E
-    CM --> K
-    E --> G["Credential Gateway"]
-    G --> C["Connection"]
-    G --> API["External APIs"]
-    K --> HC["制限された Host 機能の呼び出し"]
-    HC --> CORE["Kurumi の必要な内部機能"]
-    E -.->|"実行結果"| POST["After: 監査・結果の記録・必要な状態更新"]
-    K -.->|"実行結果"| POST
-    POST -.->|"結果 / エラー"| A
+    subgraph AS["Agent Sandbox（--internal のネットワーク）"]
+        CC["Claude Code CLI<br/>settingSources: user で rules を読む"] -->|"Bash"| EX["codemode exec<br/>モデルのコードと同梱の Plugin"]
+        CC -->|"Bash"| ANY["git・gh・curl など"]
+    end
+    GEN -.->|"rules は /cfg に、設定は /.codemode に読み取り専用で mount"| AS
+    EX -->|"HTTPS_PROXY"| Relay["中継"]
+    ANY -->|"HTTPS_PROXY"| Relay
+    CC -->|"HTTPS_PROXY"| Relay
+    Relay --> CORE
+    CORE --> EXT["外部の API"]
+    Relay -.->|"内部機能が要るときだけ<br/>予約した宛先 kurumi.internal"| INT["Host の内部機能の API"]
 ```
 
-この図では、実行時の主要な呼び出し方向と結果の返却を示している。Before/AfterはKurumiが管理する論理的な実行境界であり、現時点で特定のCodemode APIや新しいミドルウェアパッケージの採用が決まったわけではない。
+### 5.1 機能の提供：CodemodeとPlugin
 
-### 5.1 外部サービスは既存プラグインを再利用する
+- Codemode（`@shiftlabs/codemode` 0.48.0）をAgent Sandboxのイメージに入れる。AgentはBashから `codemode exec` でコードを動かし、1つのコードで複数のActionを組み合わせられる。
+- Codemodeに同梱のPluginをそのまま使う。Kurumiは外部サービスのAPIの包みを書かない。
+- ConnectionはTemplateから写した、対応するPlugin（名前と、秘密を入れる設定の欄の名前）を多くて1つ持つ。Pluginを持たないConnectionは、BashやCLIから直接使う。
+- Runの開始時、HostはRunで名指したConnectionからCodemodeの設定を作り、Agent Sandboxの `/.codemode/config.json` に読み取り専用で置く。設定の秘密は偽の値で、本物のCredentialはCredential Gatewayが付ける。
+- 新しい外部サービスは、Templateに宛先・付け方・対応するPluginを足せば使える。HostやCredential Gatewayに、サービスごとのActionを登録しない。
 
-例えば、Gmailの検索・取得・送信、Slackの検索・投稿・チャンネル操作などは、既存のCodemodeプラグインで提供されているものを優先する。
+### 5.2 Agentに使えるActionを知らせる
 
-外部サービスが一つ増えても、HostやCredential Gatewayに、そのサービス固有のActionを登録するコードを毎回追加しなくてよい構造を目指す。認証方式や通信先に固有の対応が本当に必要であれば、その宣言や共通機構を拡張する。
+- Actionの定義の正本は、イメージに入れたPluginのコードである。イメージを作るときに `codemode actions --json` で同梱の全Pluginの一覧を出し、Hostはイメージのタグごとに1度取り出して、ConnectionのPluginで絞る。HostはCodemodeに依存せず、Pluginのコードを読まない。
+- Runの開始時、HostはRunで実際に許したConnectionから、`$CLAUDE_CONFIG_DIR/rules/kurumi-actions.md` を作る。中身は、Actionの名前・読み書きの別・1行の説明と、`codemode exec` と `actions.describe` の使い方である。入力の詳しい形は、Agentが `actions.describe` で調べる。
+- Claude Codeは `settingSources: ['user']` でこのファイルを読む。Sessionを再開したときも読み直す（#348の試作で確認した）。
+- 生成するファイルは正本ではない。Connectionを変えたときに同期する仕組みは作らず、Runの開始のたびに作り直す。人間が管理する指示（`CLAUDE.md`）とは別のファイルにする。
+- 生成するファイルとCodemodeの設定は作業場所の外に置き、Agentが作業場所をcommitしても混ざらないようにする。
+- 案内は認可ではない。Agentが生成されたファイルや設定を書き換えても、外への要求はRunのConnectionとCredential Gatewayで決まり、権限は増えない。
 
-### 5.2 Kurumi自身の機能もプラグインとして表現する
+### 5.3 CLI・Webから操作・観測する
 
-将来、Kurumiに独自の会話管理やスケジュール機能が必要になった場合も、エージェントに対する公開形式を別途MCPで実装するのではなく、Codemodeのプラグインとして表現できないかをまず検討する。
+- `GET /api/actions` で、PluginとActionの一覧を返す。
+- Runの詳細に、そのRunで使えたPluginを出す。
+- 実行状況は、Credential Gatewayの出来事（送った要求・断った要求）で見る。
 
-例えば、将来的に以下のようなActionがあり得る。
+### 5.4 Kurumi自身の内部機能
 
-```typescript
-// エージェントから見た呼び出しイメージ。実際のAPIや機能を確定するものではない。
-await gmail.message.list({ q: "is:unread" });
-await slack.channel.history({ channel: "C123" });
-await kurumi.conversation.search({ query: "設計方針" });
-await kurumi.schedule.create({ /* 必要な入力 */ });
-```
-
-ここで重要なのは、Gmail、Slack、Kurumi固有の機能が同じ形式で発見・実行できることであり、上記の会話やスケジュール機能を必ず実装するという意味ではない。
-
-内部機能は外部APIと異なり、Hostが管理する状態やファイルに触れる可能性がある。外部プラグインが動く隔離環境にHost全体の権限を与えるのではなく、必要な操作だけを公開した制限付きの入口を通じて実行する。実行主体、対象範囲、有効期間などは信頼できる側で決定する。
-
-### 5.3 プラグインの追加だけで機能を拡張できる
-
-機能追加の中心がプラグインになることを目指す。既存プラグインは依存として利用し、必要な独自プラグインだけをKurumi側で実装する。
-
-例えば、論理的には次のような構成が考えられる。
-
-```text
-plugins/
-  gmail/             # 既存プラグインの参照・設定
-  slack/             # 既存プラグインの参照・設定
-  google-calendar/   # 既存プラグインの参照・設定
-  kurumi/            # 必要になった独自プラグイン
-```
-
-このツリーは将来的な管理方法のイメージである。既存プラグインのソースコードをKurumiにコピーする必要はない。Codemodeが標準で提供するプラグインの登録・読み込み方法が利用できるなら、不要なディレクトリや独自の登録機構も作らない。
-
-理想は、新しいプラグインの追加が、その定義・宣言・設定の追加で完結し、通常はコアの変更を必要としない状態である。
-
-### 5.4 エージェントに利用可能な機能を最初から知らせる
-
-現状の `kurumi-action list` や `describe` のように、モデルが毎回何を利用できるかを調べなければならない方式だけに依存しない。
-
-プラグインの定義と、当該エージェントに許されたConnectionや機能を基に、利用可能なActionの名前、説明、必要に応じた入力スキーマを自動生成し、モデルに渡すコンテキストに展開する。
-
-```mermaid
-flowchart LR
-    P["プラグインの定義"] --> L["利用可能な Action 一覧の生成"]
-    C["Connection / 利用可能な権限"] --> L
-    L --> I["モデルのコンテキスト"]
-    I --> A["Agent"]
-    A --> X["共通の Action 実行境界"]
-```
-
-これによって、エージェントは余分な検索を行わず、自分ができることを把握した状態で仕事を始められる。
-
-すべての入力スキーマを常に展開するか、名前と概要だけを先に渡し、詳細を必要に応じて取得するかは、トークン消費、モデルの発見精度、機能数に応じて判断する。Claude Agent SDKのセッション中に動的な情報をどう更新するかも検証する。
-
-なお、コンテキストに表示されていることは実行許可を保証しない。実際の認可は、実行時点の権限と要求内容に基づいて信頼できる側で行う。資格情報自体をコンテキストに含めてはならない。
+Kurumi自身の内部機能（会話の検索、予定など）は、外部のCredentialを持たず、Hostの状態に触れるので、外部サービスと分けて扱う。必要になったら、Agent Sandboxの `kurumi` Pluginが、Credential Gatewayの予約した宛先（`kurumi.internal`）を通してHostの内部機能のAPIを呼ぶ。Runの識別はCredential Gatewayが決め、認可はHostの内部機能のAPIが行う。必要になるまで、この経路は作らない。
 
 ---
 
-## 6. Codemodeの前後をKurumiが制御する
+## 6. 認可はCredential Gatewayで強制する
 
-Kurumiの役割は、外部サービスのAPIを自分で再実装することではなく、Actionを安全に実行し、その結果をシステムとして適切に扱うことである。
+### 6.1 3段の認可
 
-```mermaid
-sequenceDiagram
-    participant A as Agent
-    participant W as Action実行境界
-    participant M as Codemode / Plugin
-    participant G as Credential Gateway
-    participant C as Connection
-    participant E as External API
+| 段 | 何で決まるか | 例 |
+| --- | --- | --- |
+| 1. Runに許したConnection | HostがRunの開始時に名指す | Slackを使わないRunにはSlackのConnectionを渡さない。Credential Gatewayは宛先ごと断る |
+| 2. Credential自体の権限 | 外部サービスに登録した権限の範囲 | どのRunにもDMを読ませないなら、Slackのbotのtokenに `im:history` を付けない |
+| 3. Policy | Runの文脈 | 公開チャンネルから起こしたRunは、そのチャンネルだけを読み書きできる |
 
-    A->>W: Actionと入力を渡す
-    W->>W: Before：主体・入力・利用権限を確認
-    W->>M: 許可したActionを実行
-    M->>G: 外部への具体的な通信要求
-    G->>C: 接続情報・資格情報を解決
-    G->>G: 宛先・要求内容の認可／必要な承認
-    G->>E: 資格情報を付与して送信
-    E-->>G: 応答
-    G-->>M: 応答（秘密情報を露出しない）
-    M-->>W: Actionの結果またはエラー
-    W->>W: After：結果・実行状態を記録
-    W-->>A: 結果または適切なエラー
-```
+Credential GatewayはRunごとに1つである。Codemodeを経てもBashを経ても、外部サービスへの要求は同じCredential Gatewayを通り、同じ規則で判断される。ConnectionとCredentialの権限で足りるときは、Policyを作らない。
 
-### 6.1 Before：実行前
+### 6.2 Policy（必要になってから）
 
-Action名、入力、呼び出し主体、使用するConnection、実行可能な範囲などを確認する。Action単位で判断できる拒否や承認は、可能であればこの境界で処理する。
+Policyは、Kurumi固有の制約が要るときに初めて足す。#348の試作で、次の形が成り立つことを確かめた。
 
-複数Actionを含むコードを実行する場合も、コード全体を一度承認しただけで個別のActionが自由に動ける設計にはしない。個々のAction実行に対して、必要な制御を適用できることが望ましい。
+- Credential Gatewayのコアは、Connectionごとの任意の口だけを持つ。コアは本文を溜めてPolicyに渡し、断るか、Policyが読んだ値から作り直した本文を送る。サービス固有の規則は、コアの外の別のファイルに書く。
+- Policyは許可の表で書く。例えば「DMなら断る」ではなく「Runのチャンネルなら通す」と書く。IDの形から種類を見分けずに済む。
+- Policyの寿命はRunと同じで、Runの文脈はHostがRunの開始時に渡す。
+- 本文を溜めるのは、PolicyのあるConnectionだけで、上限を設ける。
+- 作り直した本文を送るのは、Policyと外部サービスで引数の読み方が食い違う余地を残さないためである。試作では、JSONの重複した鍵を、Policyは後ろの値で、上流は元のバイト列で受け取った。
 
-### 6.2 Credential Gateway：外部通信時
+### 6.3 Action単位の制御を外して失うもの
 
-Actionの実行前チェックと、外部への具体的な通信の認可は別の役割である。
+Actionを信頼できる側で実行しないので、次の保証は持たない。これらが要る要求が出たPhaseで、応答を見るPolicyや内部機能の経路などの手段を決める。
 
-一つのActionが複数のAPIリクエストを発行することもあれば、実際の宛先や要求内容がActionの実行中に初めて判明することもある。そのため、Action名やプラグインの `read` / `write` という宣言だけを信頼して、外部通信を許可してはならない。
+- Actionの名前つきの記録。Credential Gatewayが知るのはHTTPの要求だけである。
+- 複数の要求にまたがる承認。例えばファイルのアップロードは複数の要求に分かれ、途中で断ると副作用が残る。
+- 要求だけでは決められない規則。例えばGmailのmessageのIDから、ラベルで絞る規則である。
 
-Gatewayは、通信が行われる時点で、実際の宛先、メソッド、パス、必要に応じて本文などを確認する。承認が必要な場合は、モデルの説明だけではなく、実際に行われる操作を根拠に判断できるようにする。
+一方、HTTPの要求で判断するので、承認の根拠は実際に送る要求そのものになる。
 
-エージェントと外部プラグインに本物の資格情報を渡さず、信頼できる側で必要なときだけ付与する。また、隔離やネットワーク制御によってGatewayを迂回できないことを保証する。
+### 6.4 通信の状態と副作用
 
-### 6.3 After：実行後
+Credential Gatewayの出来事の `sent`・`failed` は通信の状態であり、外部サービスでの副作用の成否を保証しない。例えば、`failed` でも外部サービスが要求を処理していることがある。副作用の成否が要る処理は、外部サービスの状態を確かめて判断する。
 
-Actionの結果、失敗、拒否、外部操作の成否が不明な場合などを適切に扱う。必要に応じてKurumi側で監査記録やDBへの保存、状態更新を行う。
+### 6.5 先送りした論点
 
-ただし、すべての結果を無条件にDBへ保存する必要はない。何を保存するかは実際の要求から決める。監査情報に資格情報や不要な私的データを残さないことにも注意する。
-
-外部サービスへの書き込みが成功した後にKurumi側の保存が失敗する可能性もある。外部の副作用をDBトランザクションのように巻き戻せるとは限らない。結果が不明な操作を安易に再試行せず、必要に応じて重複防止や復旧方法を設計する。
-
-### 6.4 実装に先立って確認すること
-
-このBefore/After構造は設計上の意図であり、Codemodeの既存フックだけで実現できることが確認済みという意味ではない。
-
-Codemodeの `connectionProvider`、`credentialBroker`、Action実行時のイベント・フックなどを調査し、どこまで標準機構を利用できるかを確認する。もし不足する場合にのみ、Kurumi側の薄いラッパーや必要最小限の拡張を検討する。
-
-複数のActionを含むコード、内部プラグイン、失敗時の挙動まで含めて制御が成立するかを検証することが重要である。Codemodeをラップするためだけに、独自の汎用フレームワークを新たに作ることは目的ではない。
+- OAuthのCredentialの更新。方向として、Credential Gatewayがrefresh tokenを持って更新し、常に有効なaccess tokenを付ける。サービスごとではなく、OAuthとして汎用に書く。
+- 外部サービスの応答を考慮した認可。Policyに応答を渡すか、Credential Gatewayが先に問い合わせるか。
+- 人間による承認と、その待ち時間。`codemode exec` の既定の時間の上限（30秒）と、Credential Gatewayが要求を握る時間を合わせる。
+- Policyの置き場所のpackage、Runの文脈の型、Pluginの版を上げたときの許可の表の保守。
+- 本文の上限の値と、ファイルのアップロードのような大きい本文の扱い。
+- 実行結果と監査記録の永続化。
 
 ---
 
@@ -464,12 +418,12 @@ flowchart TD
     V1["Phase 1: 必要な基盤だけを残す"]
     V15["Phase 1.5: Host・CLI・Web を分離する"]
     V2["Phase 2: Codemode の導入"]
-    V3["Phase 3: 実行境界と安全性の検証"]
+    V3["Phase 3: Kurumi 固有の制約（Policy）"]
     V4["Phase 4: 必要なプラグイン・機能を追加"]
     V0 --> V1 --> V15 --> V2 --> V3 --> V4
 ```
 
-これは暫定的な順序であり、実装の詳細や全機能の復活を約束するロードマップではない。Phase 2で実サービスへのアクセスを許可する前に、Phase 1で維持するGatewayの制御に加え、必要な実行時の認可境界が成立していることを確認する。
+これは暫定的な順序であり、実装の詳細や全機能の復活を約束するロードマップではない。Phase 2で実サービスへアクセスさせるのは、Runで名指したConnectionの宛先だけであり、認可はCredential Gatewayが行う（6章）。
 
 ### Phase 0：既存の設計から自由になる
 
@@ -495,13 +449,13 @@ Host、Agent SDK、Credential Gateway、Connectionの四つの責務に必要な
 
 ### Phase 2：Codemodeを導入する
 
-既存のプラグイン読み込み・Action実行の機構を調査し、最小限の統合を試す。この段階では、テスト用の安全なActionや通信先でプラグインの読み込み・発見・実行が成立することを確認する。
+CodemodeとCodemodeに同梱のPluginをAgent Sandboxに入れ、Pluginの読み込み・発見・Actionの実行が成立することを確認する（5章）。対象は同梱の `github` のPluginと、今ある `github` のConnectionである。Credential Gatewayは変えない。
 
 以前の `kurumi-action` やConnector Sandboxをそのまま復元することは前提としない。ただし、旧実装が持っていた有効な隔離や安全性の保証は、必要に応じて新しい構造にも引き継ぐ。
 
-### Phase 3：実行前後を制御できるようにする
+### Phase 3：Kurumi固有の制約を足せるようにする
 
-標準のCodemodeの機構を活用しながら、必要な実行前後の制御、権限チェック、Gatewayとの連携、監査・記録を成立させる。外部プラグインがGatewayを迂回できないことも検証する。
+ConnectionとCredentialの権限で表せない、Runの文脈に応じた制約が要るときに、Credential GatewayにPolicyの口を足す（6.2）。Pluginが、Codemodeを経てもBashを経ても、Credential Gatewayを迂回できないことを検証する。
 
 ### Phase 4：必要な機能を追加する
 
@@ -541,7 +495,7 @@ flowchart TD
     GW -->|"型だけ"| Conn
 ```
 
-CLIとWebはHostのパッケージに依存しない（CLIの試験だけが、本物のHostを起こす補助を使う）。将来の `actions`（Codemodeとの統合・実行境界）や `plugins` は、必要になった時点で足す。空のパッケージは作らない。
+CLIとWebはHostのパッケージに依存しない（CLIの試験だけが、本物のHostを起こす補助を使う）。Codemodeの導入では新しいパッケージを足さない。CodemodeとPluginはAgent Sandboxのイメージに入る。Policyの置き場所は、必要になった時点で決める。空のパッケージは作らない。
 
 パッケージ分割は、依存関係の方向、変更単位、隔離境界、テストの必要性などを理由として決める。責務が異なることだけを理由に独立したパッケージやサービスへ分けない。
 
@@ -554,8 +508,9 @@ CLIとWebはHostのパッケージに依存しない（CLIの試験だけが、�
 - `main` を維持し、`v2` で最小構成から再構築する。
 - 既存の機能、独自のデータモデル、既存データの互換性を維持することを前提としない。
 - Host、Agent SDK、Credential Gateway、Connectionの四つの責務を最初の基盤とする。
-- 将来的にはCodemodeを機能拡張の中心に据え、既存プラグインを積極的に再利用する。
-- 機能の発見と実行の入口を統一し、Kurumi固有の処理はできる限り共通の実行境界に集約する。
+- Codemodeを機能拡張の中心に据え、既存プラグインを積極的に再利用する。CodemodeとPluginはAgent Sandboxの中だけで動き、安全性を保証する境界にはしない（5章）。
+- 外部サービスへの認可は、Connection、Credential自体の権限、必要に応じたPolicyの3段で考え、Credential Gatewayで強制する。Credential GatewayはRunごとに1つである（6章）。
+- Agentに使えるActionは、Runの開始時に、実際に許したConnectionから生成するファイルで知らせる。生成するファイルは正本ではない（5.2）。
 - 安全性を犠牲にして構造を単純化しない。
 - HostはCLIとWebから独立したサーバーで、唯一の実行主体である。Credential GatewayはHostのプロセスの中でRunごとに起こし、ConnectionはHostが保管する。
 - CLIとWebは同じHost API（EffectのHttpApi）のクライアントで、ドメインの処理・状態・永続化を持たない。
@@ -565,9 +520,7 @@ CLIとWebはHostのパッケージに依存しない（CLIの試験だけが、�
 
 - Runの状態と通信履歴を永続化するか。今はHostのメモリにあり、Hostを止めると消える。
 - Hostの状態の変化をCLIとWebへ押し出すか（今は問い合わせを繰り返す）。
-- Codemodeの標準APIだけで、Action単位の前後処理や内部機能の呼び出しをどこまで実現できるか。
-- Codemodeとサンドボックスの具体的な配置、既存のConnector Sandboxの隔離方式をどこまで再利用するか。
-- Action一覧をどの粒度で、どのタイミングでモデルのコンテキストに展開するか。
+- 6.5の先送りした論点（OAuthの更新、応答を考慮した認可、人間による承認、Policyの置き場所と保守、本文の上限）。
 - 実行結果や監査記録の永続化方式。DBの有無・スキーマ・マイグレーションは要求から決める。
 - Slackの受信・返信配信、Conversation、Turn、Bot、Schedulerなどを将来的にどのように実現するか。
 - 旧AssignmentやRuleのような概念を再導入する必要があるか。必要な認可の性質と、既存のデータモデルを再利用することは区別する。
@@ -619,6 +572,6 @@ Kurumi v2で目指すのは、機能が少ないエージェントではない�
 
 **以前存在していた機能だから復活させるのではなく、必要になったから追加する。**
 
-Kurumiはエージェントの実行環境と安全性に責任を持つ。Codemodeは、その環境でエージェントが利用できる機能の定義・発見・実行の基盤となる。個々の機能はプラグインとして追加され、共通の実行境界の内側で制御される。
+Kurumiはエージェントの実行環境と安全性に責任を持つ。Codemodeは、その環境でエージェントが利用できる機能の定義・発見・実行の基盤となる。個々の機能はプラグインとして追加され、外部への要求はCredential Gatewayで制御される。
 
 この関係を崩さずに機能を積み上げられる状態が、v2の目指す世界である。
