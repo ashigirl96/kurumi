@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
+import type { ToolCall } from '@kurumi/host-api'
 import { dockerLabel } from '@kurumi/host/run'
 import { startHost } from '@kurumi/host/testing'
 
@@ -46,8 +47,17 @@ test.skipIf(token === undefined)(
     expect(r.code).toBe(0)
     expect(r.out).toContain('kurumi-ok')
     const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
-    const run: { workspace: string } = JSON.parse((await kurumi(['run', 'show', id])).out)
+    const run: { workspace: string; toolCalls: ToolCall[] } = JSON.parse(
+      (await kurumi(['run', 'show', id])).out,
+    )
     expect(await Bun.file(join(run.workspace, 'answer.txt')).text()).toContain('kurumi-ok')
+    expect(run.toolCalls).toContainEqual(
+      expect.objectContaining({
+        name: 'Bash',
+        input: expect.objectContaining({ command: expect.stringContaining('answer.txt') }),
+        result: expect.objectContaining({ isError: false }),
+      }),
+    )
     expect(await leftovers(['ps', '-a'])).toBe('')
     expect(await leftovers(['network', 'ls'])).toBe('')
   },
@@ -89,10 +99,19 @@ test.skipIf(token === undefined || githubPat === undefined)(
       ])
       expect(r.code).toBe(0)
       const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
-      const run: { plugins: string[]; events: { kind: string; host?: string }[] } = JSON.parse(
-        (await kurumi(['run', 'show', id])).out,
-      )
+      const run: {
+        plugins: string[]
+        events: { kind: string; host?: string }[]
+        toolCalls: ToolCall[]
+      } = JSON.parse((await kurumi(['run', 'show', id])).out)
       expect(run.plugins).toEqual(['github'])
+      expect(run.toolCalls).toContainEqual(
+        expect.objectContaining({
+          name: 'Bash',
+          input: expect.objectContaining({ command: expect.stringContaining('codemode exec') }),
+          result: expect.objectContaining({ isError: false }),
+        }),
+      )
       // 出来事は HTTP の観測で、どの Action が動いたかの証明ではない。comment は GitHub で確かめる
       expect(run.events).toContainEqual(
         expect.objectContaining({ kind: 'sent', host: 'api.github.com' }),
