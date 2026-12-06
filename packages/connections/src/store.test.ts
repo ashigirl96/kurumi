@@ -45,6 +45,43 @@ test('秘密は封をして置き、一覧には出さず、開き直しても�
   reopened.close()
 })
 
+test('Template の Plugin は Connection に写り、Plugin の無い Connection も足せる', () => {
+  const store = openConnections(fresh())
+  store.add('github', github, 'pat', templates['github']!.plugin)
+  store.add('anthropic', anthropic, 'oat')
+  expect(store.list()).toEqual([
+    { name: 'anthropic', destinations: [...anthropic] },
+    { name: 'github', destinations: [...github], plugin: { name: 'github', secretField: 'token' } },
+  ])
+  store.close()
+})
+
+test('plugin の列が無い古い保管を開いても、既にある Connection は Plugin なしで読め、何度開いても壊れない', () => {
+  const dir = fresh()
+  const first = openConnections(dir)
+  first.add('anthropic', anthropic, 'oat')
+  first.close()
+  const db = new Database(join(dir, 'connections.db'))
+  const row = db.query<{ secret: Uint8Array }, []>('select secret from connections').get()!
+  db.run('drop table connections')
+  db.run(
+    'create table connections (name text primary key, destinations text not null, secret blob not null) strict',
+  )
+  db.query('insert into connections values (?, ?, ?)').run(
+    'anthropic',
+    JSON.stringify(anthropic),
+    row.secret,
+  )
+  db.close()
+
+  for (let i = 0; i < 2; i++) {
+    const store = openConnections(dir)
+    expect(store.list()).toEqual([{ name: 'anthropic', destinations: [...anthropic] }])
+    expect(store.credentials(['anthropic']).get('api.anthropic.com:443')?.secret).toBe('oat')
+    store.close()
+  }
+})
+
 test('名指さなかった Connection の秘密は渡さない', () => {
   const store = openConnections(fresh())
   store.add('github', github, 'pat')

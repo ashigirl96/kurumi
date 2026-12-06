@@ -17,14 +17,19 @@ export type Credential = {
   readonly secret: string
 }
 
+/** Codemode の Plugin の名前と、その Plugin の設定で秘密を入れる欄の名前 */
+export type PluginBinding = { readonly name: string; readonly secretField: string }
+
 export type Connection = {
   readonly name: string
   readonly destinations: readonly Destination[]
+  readonly plugin?: PluginBinding
 }
 
 export type Template = {
   readonly destinations: readonly Destination[]
   readonly secretPrefix: string
+  readonly plugin?: PluginBinding
 }
 
 const bearer: Attachment = { kind: 'header', header: 'authorization', prefix: 'Bearer ' }
@@ -40,5 +45,6 @@ export const templates: Readonly<Record<string, Template>> = {
       { host: 'api.github.com', port: 443, attach: bearer },
     ],
     secretPrefix: 'github_pat_',
+    plugin: { name: 'github', secretField: 'token' },
   },
 }

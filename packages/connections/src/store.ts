@@ -9,6 +9,7 @@ import {
   type Destination,
   type HostPortKey,
   keyOf,
+  type PluginBinding,
 } from './model.ts'
 import { seal, unseal } from './seal.ts'
 
@@ -16,11 +17,13 @@ export class ConnectionError extends Error {}
 
 const nameRule = /^[a-z0-9][a-z0-9-]{0,62}$/
 
-type Row = { name: string; destinations: string; secret: Uint8Array }
+type Row = { name: string; destinations: string; secret: Uint8Array; plugin: string | null }
 
 const toConnection = (row: Row): Connection => {
   const destinations: Destination[] = JSON.parse(row.destinations)
-  return { name: row.name, destinations }
+  return row.plugin === null
+    ? { name: row.name, destinations }
+    : { name: row.name, destinations, plugin: JSON.parse(row.plugin) satisfies PluginBinding }
 }
 
 export const openConnections = (dir: string) => {
@@ -31,6 +34,14 @@ export const openConnections = (dir: string) => {
   db.run(
     'create table if not exists connections (name text primary key, destinations text not null, secret blob not null) strict',
   )
+  // 列を足す前の保管は、既にある行を書き換えず、Plugin なしのまま読む
+  if (
+    !db
+      .query<{ name: string }, []>('pragma table_info(connections)')
+      .all()
+      .some((c) => c.name === 'plugin')
+  )
+    db.run('alter table connections add column plugin text')
   const keyPath = join(dir, 'connections.key')
   const key = readKey(keyPath) ?? createKey(keyPath)
   const rows = () => db.query<Row, []>('select * from connections order by name').all()
@@ -38,7 +49,12 @@ export const openConnections = (dir: string) => {
   return {
     list: (): Connection[] => rows().map(toConnection),
 
-    add: (name: string, destinations: readonly Destination[], secret: string) => {
+    add: (
+      name: string,
+      destinations: readonly Destination[],
+      secret: string,
+      plugin?: PluginBinding,
+    ) => {
       if (!nameRule.test(name)) throw new ConnectionError(`invalid connection name: ${name}`)
       if (secret === '') throw new ConnectionError('the secret is empty')
       // 1 つの宛先の秘密を 1 つに決めるため、ほかの Connection と宛先を共有させない
@@ -51,11 +67,14 @@ export const openConnections = (dir: string) => {
           throw new ConnectionError(`${keyOf(d)} already belongs to connection ${owner}`)
       }
       try {
-        db.query('insert into connections values (?, ?, ?)').run(
+        db.query(
+          'insert into connections (name, destinations, secret, plugin) values (?, ?, ?, ?)',
+        ).run(
           name,
           JSON.stringify(destinations),
           // aad に名前を入れ、封を別の行へ写しても開けないようにする
           seal(key, name, secret),
+          plugin === undefined ? null : JSON.stringify(plugin),
         )
       } catch (e) {
         if (String(e).includes('UNIQUE'))
