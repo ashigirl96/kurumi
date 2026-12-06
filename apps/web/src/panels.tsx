@@ -344,29 +344,42 @@ const ToolCalls = ({ run }: { run: Run }) =>
       {run.toolCalls.map((call) => {
         const state = callState(call, run)
         return (
-          <li key={call.id} className="stack">
-            <span className="run-head">
-              <span className="mono">{call.name}</span>
-              <span className="badge" data-state={state}>
-                {state}
-              </span>
-              <span className="muted">
-                <Time ms={call.startedAt} />
-              </span>
-            </span>
-            <dl className="stack">
-              {Object.entries(call.input).map(([key, value]) => (
-                <div key={key}>
-                  <dt className="mono muted">{key}</dt>
-                  <dd>
-                    <pre>{value}</pre>
-                  </dd>
+          <li key={call.id}>
+            <Collapsible defaultOpen={state === 'running'}>
+              <CollapsibleTrigger>
+                <span className="run-head">
+                  <span className="mono">{call.name}</span>
+                  <span className="badge" data-state={state}>
+                    {state}
+                  </span>
+                  <span className="run-prompt mono muted">
+                    {Object.values(call.input)[0]?.replaceAll(/\s+/g, ' ')}
+                  </span>
+                  <span className="muted">
+                    <Time ms={call.startedAt} />
+                  </span>
+                </span>
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                <div className="stack">
+                  <dl className="stack">
+                    {Object.entries(call.input).map(([key, value]) => (
+                      <div key={key}>
+                        <dt className="mono muted">{key}</dt>
+                        <dd>
+                          <pre>{value}</pre>
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {call.result ? (
+                    <pre className={call.result.isError ? 'error' : undefined}>
+                      {call.result.output}
+                    </pre>
+                  ) : null}
                 </div>
-              ))}
-            </dl>
-            {call.result ? (
-              <pre className={call.result.isError ? 'error' : undefined}>{call.result.output}</pre>
-            ) : null}
+              </CollapsiblePanel>
+            </Collapsible>
           </li>
         )
       })}

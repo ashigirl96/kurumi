@@ -19,7 +19,7 @@ Element.prototype.checkVisibility = () => true
 document.elementFromPoint = () => null
 document.elementsFromPoint = () => []
 
-const { cleanup, render, screen } = await import('@testing-library/react')
+const { cleanup, fireEvent, render, screen } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
 const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel } = await import('./panels.tsx')
 
@@ -197,7 +197,7 @@ test('a Run shows its Plugins, and says the gateway events are HTTP observations
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
 
-test('実行中の Run は Tool Call のコードと出力、実行中の印を見せる', () => {
+test('Tool Call は実行中だけ開き、終わったものは改行を詰めた入力の見出しから開ける', () => {
   const command = "codemode exec '\nawait github.issue.get({ number: 1 })\n'"
   const run: Run = {
     ...runs[0]!,
@@ -214,10 +214,13 @@ test('実行中の Run は Tool Call のコードと出力、実行中の印を�
     ],
   }
   render(<RunsPanel runs={[run]} connections={connections} refresh={refresh} />)
-  expect(screen.getByText(command, { normalizer: (x) => x }).tagName).toBe('PRE')
-  expect(screen.getByText('issue body')).toBeTruthy()
+  expect(screen.getAllByText('/work/a.ts').map((e) => e.tagName)).toContain('PRE')
   expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
     'running',
   )
+  expect(screen.queryByText('issue body')).toBeNull()
+  fireEvent.click(screen.getByText("codemode exec ' await github.issue.get({ number: 1 }) '"))
+  expect(screen.getByText(command, { normalizer: (x) => x }).tagName).toBe('PRE')
+  expect(screen.getByText('issue body')).toBeTruthy()
   expect(screen.getByText('succeeded')).toBeTruthy()
 })
