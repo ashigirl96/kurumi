@@ -51,10 +51,11 @@ wait_listen() {
 wait_listen host "$host_port"
 wait_listen web "$web_port"
 
-printf 'export KURUMI_HOME=%s KURUMI_HOST_URL=%s\n' "$home" "http://127.0.0.1:$host_port" >"$state/env"
+quote() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
+printf 'export KURUMI_HOME=%s KURUMI_HOST_URL=%s\n' "$(quote "$home")" "http://127.0.0.1:$host_port" >"$state/env"
 cat >"$state/urls" <<EOF
 Host: http://127.0.0.1:$host_port
-Web:  http://localhost:$web_port (open $home/web.webloc to sign in)
-CLI:  . $state/env && bun run kurumi <command>
+Web:  http://localhost:$web_port (open $(quote "$home/web.webloc") to sign in)
+CLI:  . $(quote "$state/env") && bun run kurumi <command>
 EOF
 cat "$state/urls"
