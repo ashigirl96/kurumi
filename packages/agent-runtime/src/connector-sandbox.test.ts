@@ -7,7 +7,7 @@ import {
   type ConnectorConfig,
   LineTooLong,
   boundedLines,
-  connectorContainerDir,
+  connectorImageDir,
   connectorFetchArgs,
   connectorImageTag,
   connectorRunArgs,
@@ -94,7 +94,7 @@ test('the image tag comes from every file of the build context but the ignored o
   expect(connectorImageTag()).toMatch(/^kurumi-connector:[0-9a-f]{12}$/)
   const dir = mkdtempSync(join(tmpdir(), 'kurumi-context-'))
   try {
-    cpSync(connectorContainerDir, dir, {
+    cpSync(connectorImageDir, dir, {
       recursive: true,
       filter: (src) => !src.includes('node_modules'),
     })

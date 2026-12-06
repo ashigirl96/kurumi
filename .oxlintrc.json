@@ -4,7 +4,7 @@
   "options": { "typeAware": true },
   "ignorePatterns": [
     "packages/*/migrations/**",
-    "packages/*/connector-container/**",
+    "packages/*/images/connector-sandbox/**",
     "apps/*/src/fixtures/*/migrations-*/**"
   ],
   "categories": {

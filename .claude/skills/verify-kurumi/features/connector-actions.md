@@ -32,7 +32,7 @@ Preconditions:
 - **今後も許す。** `approval:always` を押すと、`views` の最後の行に `callback_id` が `approval:always` のモーダルが出る。候補は狭い順で、選択肢の `value` は `0` から始まる番号。`submit 0` で確定すると、`kcli rule list` に `<id>	kurumi	<conn>	allow	POST	postman-echo.com	/post	approval	*	*` の行（タブ区切り、`source` の列は `approval`）が足され、行は `approved|sent||200` になる。書き換えた文は `今回だけ` の無い `<@U1> が許しました。` で、`今後も許す Rule を足しました: POST postman-echo.com /…` が付く（path は伏せる）。次の手順のために `kcli rule remove <id>` で Rule を消す。
 - **断る。** もう 1 回頼んで `approval:deny` を押すと、行は `denied|refused|approval-denied` で、`status` と `send_started_at` が空。書き換えた文は `:no_entry: <@U1> が断りました。`。エージェントは `approval-denied` を答える。
 - **ファイル。** `dm "a.txt に <文> を書き、<Connector の説明> に渡して、返ったファイルの中身を DONE <中身> で答えて"`。エージェントは `--file ./a.txt --out <dir>` を自分で付け、答えの `files` に返ったファイルの path が出る。作業場所の `$RUN/home/agents/kurumi/work/<dir>/` に同じ中身がある。
-- **後始末。** `down.sh` の後、`ps -Ao ppid,command | awk '$1==1 && /bun / && /(fake-connector|fake-cli|connector-container)/'` が空で、`docker ps -a --filter "label=kurumi.agent=$id"` が空である。コンテナの名前には run の印が無いので、Kurumi Home の識別子の名札で絞る。`down.sh` は `home/` を消すので、識別子は `down.sh` の前に `id=$(jq -r .id "$RUN/home/home.json")` で読んでおく。
+- **後始末。** `down.sh` の後、`ps -Ao ppid,command | awk '$1==1 && /bun / && /(fake-connector|fake-cli|connector-sandbox)/'` が空で、`docker ps -a --filter "label=kurumi.agent=$id"` が空である。コンテナの名前には run の印が無いので、Kurumi Home の識別子の名札で絞る。`down.sh` は `home/` を消すので、識別子は `down.sh` の前に `id=$(jq -r .id "$RUN/home/home.json")` で読んでおく。
 
 ## Gotchas
 
@@ -42,6 +42,6 @@ Preconditions:
 - Credential Gateway は loopback と private のアドレスへの送信を断るので、手元に起こした偽の上流には届かない。動いている Host には上流を差し替える設定も無い。承認の確かめは公開のエコーサービスに作った値で送る。
 - `up.sh --github real` が作る GitHub の Connection（`gh` 用の付け方）には、同梱の `github` の Connector の Route を足せない（付け方が食い違う）。同じ PAT で別の Connection（`--header authorization --format 'Bearer {value}'`）を作って Route にする。
 - Action の要求の path が `/` で始まると、承認の前に `malformed` で断られる。path は宛先の `baseUrl` の path に続く部分を、先頭の `/` を外して書く。断りの文が直し方を書くので、Action が受け取る文と `gateway_requests` の `refusal` を見る。
-- Connector のイメージは Connector の中身（`connector-container/`）の要約値でタグが決まる。そこを変えたコードで起こすときは、`up.sh` の `image prepare` が新しいイメージを作るので数分かかる。
+- Connector のイメージは Connector の中身（`images/connector-sandbox/`）の要約値でタグが決まる。そこを変えたコードで起こすときは、`up.sh` の `image prepare` が新しいイメージを作るので数分かかる。
 - `staticCredential` の `targets` の各宛先には `methods`（例 `['POST']`）を書き、要求に付けるヘッダーは `allowedHeaders` に並べる。`methods` が無いと、`connector add` は `connector <名前> cannot be used: the declaration has an unknown shape` で断る。
 - 2026-12-04 に 5 つとも通した（Action を 2 つ持つ 1 つの Connector と、Default Decision が ask の 1 つの Connection で。要求を出さないファイルの Action は承認を待たない）。

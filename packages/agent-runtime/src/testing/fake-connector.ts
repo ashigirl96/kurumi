@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 
-import { type Engine, run } from '../../connector-container/wire.ts'
+import { type Engine, run } from '../../images/connector-sandbox/wire.ts'
 
 /** 台帳どおりに動く Connector。口の手順は本物の `wire.ts` で、差し替えるのは Engine だけ */
 type Step =
