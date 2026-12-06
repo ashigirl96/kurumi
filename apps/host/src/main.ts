@@ -1,5 +1,6 @@
+import { dlopen, FFIType } from 'bun:ffi'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,34 +10,16 @@ import { Config, Effect, Layer, Option } from 'effect'
 
 import { serverLayer } from './server.ts'
 
-const codeOf = (e: unknown) => (e instanceof Error && 'code' in e ? e.code : undefined)
-
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return codeOf(e) === 'EPERM'
-  }
-}
-
-/** 1 つの Kurumi Home に Host は 1 つ。起動時の片付けとトークンの書き込みが、動いている Host の Run とトークンを壊さないようにする */
-const claimHome = (home: string) => {
-  const path = join(home, 'host.pid')
-  for (;;) {
-    try {
-      writeFileSync(path, String(process.pid), { flag: 'wx', mode: 0o600 })
-      process.once('exit', () => rmSync(path, { force: true }))
-      return
-    } catch (e) {
-      if (codeOf(e) !== 'EEXIST') throw e
-    }
-    const pid = Number(readFileSync(path, 'utf8'))
-    // shortcut: 落ちた Host の pid を別のプロセスが使い回していると起動を断る。そのときは host.pid を消す
-    if (Number.isInteger(pid) && pid > 0 && alive(pid))
-      throw new Error(`a Host (pid ${pid}) already uses ${home}`)
-    rmSync(path, { force: true })
-  }
+/** OS がプロセスの終わりに外す錠なので、落ちた Host の錠は残らず、同時に起こした Host もどちらか 1 つしか取れない */
+const lockHome = (home: string) => {
+  const libc = dlopen(process.platform === 'darwin' ? 'libc.dylib' : 'libc.so.6', {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  })
+  const LOCK_EX = 2
+  const LOCK_NB = 4
+  const fd = openSync(join(home, 'host.lock'), 'a', 0o600)
+  if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0)
+    throw new Error(`another Host already uses ${home}`)
 }
 
 const options = Effect.gen(function* () {
@@ -45,7 +28,7 @@ const options = Effect.gen(function* () {
   const webOrigin = yield* Config.String('KURUMI_WEB_ORIGIN').pipe(Config.option)
   const token = randomBytes(32).toString('hex')
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  claimHome(home)
+  lockHome(home)
   const webOrigins = Option.match(webOrigin, {
     onNone: () => ['http://localhost:5173', 'http://127.0.0.1:5173'],
     onSome: (origin) => [origin],

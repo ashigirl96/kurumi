@@ -130,8 +130,11 @@ class RunsGroup extends HttpApiGroup.make('runs').add(
 ) {}
 
 /** Host・CLI・Web の中継が共に使う Kurumi Home の場所 */
-export const kurumiHome = (env: Record<string, string | undefined>, userHome: string) =>
-  env['KURUMI_HOME'] ?? `${userHome}/.kurumi`
+export const kurumiHome = (env: Record<string, string | undefined>, userHome: string) => {
+  const home = env['KURUMI_HOME'] ?? `${userHome}/.kurumi`
+  // docker run -v は相対パスを名前付きボリュームと読む
+  return home.startsWith('/') ? home : `${process.cwd()}/${home}`
+}
 
 /** Web のページが入場のトークンを付けるヘッダー。Web のサーバーが確かめ、Host へは流さない */
 export const webTokenHeader = 'x-kurumi-web-token'

@@ -44,6 +44,9 @@ export const containerEnv = (spec: SandboxSpec): Record<string, string> => {
     https_proxy: proxy,
     http_proxy: proxy,
     NODE_USE_ENV_PROXY: '1',
+    // コンテナの中で起こしたサーバーへの要求は Credential Gateway に断られる
+    NO_PROXY: 'localhost,127.0.0.1,::1',
+    no_proxy: 'localhost,127.0.0.1,::1',
     SSL_CERT_FILE: containerCaBundle,
     NODE_EXTRA_CA_CERTS: containerCaBundle,
     GIT_SSL_CAINFO: containerCaBundle,

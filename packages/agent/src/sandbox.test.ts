@@ -47,6 +47,7 @@ test('コンテナの環境は、中継を経たプロキシと CA の束を指�
   const env = containerEnv(spec)
   expect(env['HTTPS_PROXY']).toBe('http://kurumi:turn-token@kurumi-abc-relay:3128')
   expect(env['SSL_CERT_FILE']).toBe('/etc/kurumi/ca.pem')
+  expect(env['NO_PROXY']).toBe('localhost,127.0.0.1,::1')
   expect(env['CLAUDE_CODE_OAUTH_TOKEN']).toBe('kurumi-dummy-oauth-token')
 })
 
