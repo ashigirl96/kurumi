@@ -75,3 +75,11 @@ test('関係のないメッセージでは同じ配列を返す', () => {
   const calls: readonly ToolCall[] = []
   expect(recordToolCalls(calls, message({ type: 'system' }), 0, token)).toBe(calls)
 })
+
+test('id か name が文字列でない tool_use は記録しない', () => {
+  const content = [
+    { type: 'tool_use', id: 7, name: 'Bash', input: {} },
+    { type: 'tool_use', id: 'b', name: { x: 1 }, input: {} },
+  ]
+  expect(record([message({ type: 'assistant', message: { content } })])).toEqual([])
+})

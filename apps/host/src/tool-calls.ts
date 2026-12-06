@@ -32,8 +32,19 @@ export const recordToolCalls = (
 ): readonly ToolCall[] => {
   if (message.type === 'assistant') {
     const added = message.message.content.flatMap((b): ToolCall[] =>
-      b.type === 'tool_use' && !calls.some((c) => c.id === b.id)
-        ? [{ id: b.id, name: b.name, input: inputOf(b.input, proxyToken), startedAt: now }]
+      // メッセージは Agent Sandbox の CLI が書くので型どおりと信じず、Run の一覧の応答を壊す形の Tool Call は記録しない
+      b.type === 'tool_use' &&
+      typeof b.id === 'string' &&
+      typeof b.name === 'string' &&
+      !calls.some((c) => c.id === b.id)
+        ? [
+            {
+              id: b.id,
+              name: store(b.name, proxyToken),
+              input: inputOf(b.input, proxyToken),
+              startedAt: now,
+            },
+          ]
         : [],
     )
     return added.length === 0 ? calls : [...calls, ...added].slice(-toolCallLimits.calls)
