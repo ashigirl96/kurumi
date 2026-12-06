@@ -18,5 +18,5 @@
     "resolveJsonModule": true,
     "types": ["bun"]
   },
-  "include": ["apps/*/src", "packages/*/src", "scripts"]
+  "include": ["apps/host/src", "apps/cli/src", "packages/*/src"]
 }

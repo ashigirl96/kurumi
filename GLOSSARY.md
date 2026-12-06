@@ -5,11 +5,23 @@
 ## 実行
 
 **Host（ホスト）**:
-利用者の Mac で動く Kurumi のプロセス。Run ごとに Credential Gateway、中継、Agent Sandbox を作り、終わったら消す。常駐しない。
-_Avoid_: server、daemon
+利用者の Mac で動く、Kurumi の唯一の実行主体のサーバー。Connection の保管、Run の実行と状態、Credential Gateway と Agent Sandbox を持つ。Run ごとに Credential Gateway、中継、Agent Sandbox を作り、終わったら消す。
+_Avoid_: backend、daemon
+
+**Host API（Host の API）**:
+CLI と Web が Host を操作し状態を読むための、ただ 1 つの操作の契約。操作の名前・入力・出力・エラーを型で決め、CLI と Web は同じ定義から作ったクライアントで呼ぶ。秘密を応答に入れない。
+_Avoid_: backend API、REST API
+
+**CLI（コマンドライン）**:
+Host API を呼ぶ端末の入口。引数と標準入出力だけを受け持ち、ドメインの処理も状態も持たない。
+_Avoid_: client、tool
+
+**Web（ウェブ画面）**:
+Host API を呼ぶ、開発者が Host の状態を見て操作する画面。CLI でできる操作と確認はここでもできる。ドメインの処理も状態も持たない。
+_Avoid_: dashboard、frontend、UI
 
 **Run（実行）**:
-1 つのプロンプトを、1 つの Agent Sandbox の中のエージェントが最後まで処理する 1 回。Run どうしは文脈も作業場所も共有しない。続きの会話は持たない。
+1 つのプロンプトを、1 つの Agent Sandbox の中のエージェントが最後まで処理する 1 回。状態は実行中・成功・失敗のいずれかで、Host がメモリに持ち、Host を止めると消える。Run どうしは文脈も作業場所も共有しない。続きの会話は持たない。
 _Avoid_: turn、session、job
 
 **Agent（エージェント）**:

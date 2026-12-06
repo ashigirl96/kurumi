@@ -1,0 +1,159 @@
+import { randomBytes } from 'node:crypto'
+
+import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import { templates } from '@kurumi/connections/model'
+import { ConnectionError, openConnections } from '@kurumi/connections/store'
+import {
+  type Connection,
+  ConnectionNotFound,
+  ConnectionRejected,
+  type HostStatus,
+  type Run,
+  RunNotFound,
+  RunRejected,
+  type RunStatus,
+  type Template,
+} from '@kurumi/host-api'
+import { Context, Effect, Exit, FiberSet, Layer } from 'effect'
+
+import { executeRun, runDirs } from './run.ts'
+
+const modelApi = 'api.anthropic.com:443'
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+const statusOf = (result: SDKResultMessage): RunStatus =>
+  result.subtype === 'success' && !result.is_error
+    ? { _tag: 'succeeded', result: result.result }
+    : { _tag: 'failed', reason: result.subtype === 'success' ? result.result : result.subtype }
+
+/** Host の唯一のユースケースの入口。HTTP にも CLI にも依存しない */
+export class Kurumi extends Context.Service<
+  Kurumi,
+  {
+    readonly status: Effect.Effect<HostStatus>
+    readonly listConnections: Effect.Effect<readonly Connection[]>
+    readonly listTemplates: Effect.Effect<readonly Template[]>
+    readonly addConnection: (input: {
+      readonly template: string
+      readonly name?: string | undefined
+      readonly secret: string
+    }) => Effect.Effect<Connection, ConnectionRejected>
+    readonly removeConnection: (name: string) => Effect.Effect<void, ConnectionNotFound>
+    readonly listRuns: Effect.Effect<readonly Run[]>
+    readonly getRun: (id: string) => Effect.Effect<Run, RunNotFound>
+    readonly startRun: (input: {
+      readonly prompt: string
+      readonly connectionNames: readonly string[]
+    }) => Effect.Effect<Run, RunRejected>
+  }
+>()('kurumi/host/Kurumi') {
+  static readonly layer = (home: string) =>
+    Layer.effect(
+      Kurumi,
+      Effect.gen(function* () {
+        const store = yield* Effect.acquireRelease(
+          Effect.sync(() => openConnections(home)),
+          (s) => Effect.sync(s.close),
+        )
+        // Host が止まると、走っている Run の fiber を中断し、その片付けを待つ
+        const fibers = yield* FiberSet.make()
+        const runs = new Map<string, Run>()
+        const startedAt = Date.now()
+        const update = (id: string, change: (run: Run) => Run) => {
+          const run = runs.get(id)
+          if (run) runs.set(id, change(run))
+        }
+
+        return Kurumi.of({
+          status: Effect.sync(() => ({
+            startedAt,
+            home,
+            pid: process.pid,
+            runningRuns: [...runs.values()].filter((r) => r.status._tag === 'running').length,
+          })),
+
+          listConnections: Effect.sync(() => store.list()),
+
+          listTemplates: Effect.succeed(
+            Object.entries(templates).map(([name, t]) => ({ name, ...t })),
+          ),
+
+          addConnection: ({ template, name, secret }) =>
+            Effect.try({
+              try: () => {
+                const t = templates[template]
+                if (!t) throw new ConnectionError(`unknown template: ${template}`)
+                if (!secret.startsWith(t.secretPrefix))
+                  throw new ConnectionError(
+                    `the secret for ${template} must start with ${t.secretPrefix}`,
+                  )
+                store.add(name ?? template, t.destinations, secret)
+                return { name: name ?? template, destinations: t.destinations }
+              },
+              catch: (e) => new ConnectionRejected({ message: messageOf(e) }),
+            }),
+
+          removeConnection: (name) =>
+            Effect.try({
+              try: () => store.remove(name),
+              catch: () => new ConnectionNotFound({ name }),
+            }),
+
+          listRuns: Effect.sync(() => [...runs.values()].toReversed()),
+
+          getRun: (id) => {
+            const run = runs.get(id)
+            return run ? Effect.succeed(run) : Effect.fail(new RunNotFound({ id }))
+          },
+
+          startRun: ({ prompt, connectionNames }) =>
+            Effect.gen(function* () {
+              const credentials = yield* Effect.try({
+                try: () => store.credentials(connectionNames),
+                catch: (e) => new RunRejected({ message: messageOf(e) }),
+              })
+              if (!credentials.has(modelApi))
+                return yield* new RunRejected({
+                  message: `name a connection for ${modelApi} (e.g. anthropic)`,
+                })
+              const id = randomBytes(6).toString('hex')
+              const run: Run = {
+                id,
+                prompt,
+                connectionNames,
+                workspace: runDirs(home, id).workspaceDir,
+                startedAt: Date.now(),
+                status: { _tag: 'running' },
+                events: [],
+              }
+              runs.set(id, run)
+              yield* Effect.logInfo(`run ${id} started`, { connectionNames })
+              const finish = (status: RunStatus) =>
+                Effect.sync(() =>
+                  update(id, (r) => ({ ...r, status, finishedAt: Date.now() })),
+                ).pipe(Effect.andThen(Effect.logInfo(`run ${id} ${status._tag}`)))
+              yield* FiberSet.run(
+                fibers,
+                executeRun({
+                  home,
+                  id,
+                  prompt,
+                  credentials,
+                  onEvent: (e) => update(id, (r) => ({ ...r, events: [...r.events, e] })),
+                }).pipe(
+                  Effect.onExit((exit) =>
+                    finish(
+                      Exit.isSuccess(exit)
+                        ? statusOf(exit.value)
+                        : { _tag: 'failed', reason: String(Exit.isFailure(exit) && exit.cause) },
+                    ),
+                  ),
+                ),
+              )
+              return run
+            }),
+        })
+      }),
+    )
+}

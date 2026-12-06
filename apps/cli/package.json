@@ -1,0 +1,13 @@
+{
+  "name": "@kurumi/cli",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@effect/platform-bun": "catalog:",
+    "@kurumi/host-api": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@kurumi/host": "workspace:*"
+  }
+}

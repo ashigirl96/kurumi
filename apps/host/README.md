@@ -1,39 +1,58 @@
-# Kurumi の Host
+# Kurumi の Host・CLI・Web
 
-`kurumi` は、1 つのプロンプトを隔離したコンテナの中の Claude Code で最後まで動かす CLI である。会話の続きは持たない。
+Kurumi は 3 つの実行単位で動く。Host が唯一の実行主体で、CLI と Web は同じ Host API（`packages/host-api`）を通して Host を操作し、状態を読む。CLI と Web はドメインの処理も永続化も持たない。
 
-## 使い方
+| 実行単位 | 場所 | 役目 |
+| --- | --- | --- |
+| Host | `apps/host` | Effect の HttpApi のサーバー。Connection の保管、Run の実行と状態、Credential Gateway とサンドボックスを持つ |
+| CLI | `apps/cli` | Effect CLI。引数と標準入出力だけを受け持つ |
+| Web | `apps/web` | React と UI SDK（`@ui-sdk/react`）。開発者が Host の状態を見て操作する画面 |
+
+## 起動
 
 前提は Docker Desktop for Mac と Bun。Kurumi Home の既定は `~/.kurumi-v2` で、`KURUMI_HOME` で変える。
 
 ```sh
 bun install
-# 秘密は標準入力で渡す。引数には載せない
-printf %s "$CLAUDE_CODE_OAUTH_TOKEN" | bun run kurumi connection add anthropic
-printf %s "$GITHUB_PAT" | bun run kurumi connection add github
-bun run kurumi connection list
-bun run kurumi run -c anthropic -c github 'kurumi-sandbox の README を読んで要約して'
-bun run kurumi connection remove github
+bun run host                      # Host を 127.0.0.1:7420 で起こす（KURUMI_HOST_PORT で変える）
+bun run web                       # 別の端末で。http://localhost:5173 を開く
+bun run kurumi status             # 別の端末で。CLI は KURUMI_HOST_URL（既定 http://127.0.0.1:7420）に繋ぐ
 ```
 
-- `connection add <template>` の雛形は `anthropic`（`api.anthropic.com`）と `github`（`github.com` と `api.github.com`）。`--name` で別の名前を付けられる。
-- `run` は、`-c` で名指した Connection の宛先にだけ秘密を付ける。モデルの API も Connection なので、`-c anthropic` が要る。
-- 初めての `run` はエージェントのイメージを build する（数分かかる）。イメージのタグは `packages/agent/images/agent-sandbox/` の中身の hash で決まる。
-- 返事は標準出力に、作業場所の path と、Credential Gateway が断った要求は標準エラーに出る。作業場所は `<Kurumi Home>/runs/<id>/work` に残る。
+Web の開発サーバーは `/api` を Host に中継する。Web の出自が `http://localhost:5173` でなければ、Host を `KURUMI_WEB_ORIGIN` を付けて起こす。
+
+## 操作
+
+CLI と Web は同じ操作を持つ。
+
+| 操作 | CLI | Web |
+| --- | --- | --- |
+| Host の状態 | `kurumi status` | Host |
+| Connection の一覧・雛形 | `kurumi connection list`・`kurumi connection templates` | Connections |
+| Connection を足す | `printf %s "$TOKEN" \| kurumi connection add anthropic [--name <名前>]` | Connections の add |
+| Connection を消す | `kurumi connection remove <名前>` | Connections の remove |
+| Run を始める | `kurumi run start -c anthropic [-c github] [--detach] '<プロンプト>'` | Runs の start |
+| Run の一覧・詳細 | `kurumi run list`・`kurumi run show <id>` | Runs |
+
+- 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
+- `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が断った要求を標準エラーに出す。`--detach` は始めたらすぐ戻る。
+- Run の状態は Host のメモリにあり、Host を止めると消える。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わる。作業場所は `<Kurumi Home>/runs/<id>/work` に残る。
 
 ## 1 回の Run
 
-1. Connection の保管から、名指した Connection の秘密を読む（`packages/connections`）。
-2. Credential Gateway を `127.0.0.1` の空いている port で起こし、Run だけのプロキシの資格情報を決める（`packages/credential-gateway`）。
-3. 外へ出る経路の無い `--internal` のネットワークと、そこへ繋いだ秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
-4. Claude Agent SDK の `query()` が、CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。
-5. 終わったら、コンテナ・中継・ネットワーク・Credential Gateway を消す。
+1. Host API の `POST /api/runs` を Kurumi のサービスが受け、名指した Connection の秘密を保管から読む。モデルの API の Connection が無ければ断る。
+2. Run を `running` で記録して応答し、裏の fiber で残りを進める。
+3. Credential Gateway を `127.0.0.1` の空いている port で起こす（`packages/credential-gateway`）。
+4. `--internal` のネットワークと、秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
+5. Claude Agent SDK の `query()` が、CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。Gateway の出来事は Run に積む。
+6. 終わったら、結果を `succeeded` か `failed` で記録し、コンテナ・中継・ネットワーク・Credential Gateway を消す。
 
 ## 守っていること
 
+- Host は `127.0.0.1` だけで待つ。自分の番地でない `Host` ヘッダー（DNS rebinding）と、許した Web の出自でない `Origin`（ほかのサイトのページ）の要求は 403 で断る。
 - コンテナには本物の秘密を渡さない。CLI と `gh` には偽の値を渡し、Credential Gateway がクライアントの認証ヘッダーを本物の値に置き換える。
 - コンテナは `--read-only`、`--cap-drop ALL`、`no-new-privileges`、ホストの利用者の uid で動く。外の名前は引けず、外へ出る経路は中継と Credential Gateway だけである。
-- Credential Gateway は、プロキシの資格情報を持たない要求を `407`、名指した Connection の宛先でない `CONNECT` と平文の HTTP を `403` で断る。宛先の TLS は Kurumi の CA の証明書で終え、上流へは宛先の名前で証明書を確かめて送る。
+- Credential Gateway は、プロキシの資格情報を持たない要求を `407`、名指した Connection の宛先でない `CONNECT` と平文の HTTP を `403` で断る。
 - 秘密は `connections.db` に AES-256-GCM で封をして置き、鍵は隣の `connections.key`（0600）に置く。
 - SDK の `settingSources: []` と `strictMcpConfig` で、エージェントが書ける作業場所の設定・hooks・MCP を読ませない。
 
@@ -44,7 +63,7 @@ bun run kurumi connection remove github
 ## 試験
 
 ```sh
-sh scripts/check-test.sh                                   # docker の要らない試験
+sh scripts/check-test.sh                                          # docker の要らない試験（Host API と CLI は本物の Host を起こす）
 KURUMI_DOCKER_CHECKS=1 bun test apps/host/src/isolation.test.ts   # 本物の Docker での隔離
-CLAUDE_REAL_TOKEN=<sk-ant-oat…> bun test apps/host/src/real.test.ts # 本物の Claude Code での 1 回の Run
+CLAUDE_REAL_TOKEN=<sk-ant-oat…> bun test apps/cli/src/real.test.ts # CLI から Host を通した、本物の Claude Code での 1 回の Run
 ```

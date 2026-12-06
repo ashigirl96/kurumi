@@ -1,0 +1,61 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { join } from 'node:path'
+
+import { startHost } from '@kurumi/host/testing'
+
+let host: Awaited<ReturnType<typeof startHost>>
+beforeAll(async () => {
+  host = await startHost()
+})
+afterAll(() => host.stop())
+
+const kurumi = async (args: string[], { stdin = '', url = host.url } = {}) => {
+  const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), ...args], {
+    env: { ...process.env, KURUMI_HOST_URL: url },
+    stdin: new Blob([stdin]),
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  return { out, err, code }
+}
+
+test('Host の状態を Host API から読む', async () => {
+  const r = await kurumi(['status'])
+  expect(r.code).toBe(0)
+  expect(r.out).toContain(`home\t${host.home}`)
+})
+
+test('Connection を標準入力の秘密で足し、一覧に秘密を出さず、消せる', async () => {
+  expect((await kurumi(['connection', 'add', 'github'], { stdin: 'github_pat_abc\n' })).code).toBe(
+    0,
+  )
+  const listed = await kurumi(['connection', 'list'])
+  expect(listed.out).toBe('github\tgithub.com:443 api.github.com:443\n')
+  expect(listed.out).not.toContain('github_pat_abc')
+  expect((await kurumi(['connection', 'remove', 'github'])).code).toBe(0)
+  expect((await kurumi(['connection', 'list'])).out).toBe('')
+})
+
+test('Host が断った操作は、理由を 1 行で出して 1 で終わる', async () => {
+  const wrong = await kurumi(['connection', 'add', 'anthropic'], { stdin: 'github_pat_abc' })
+  expect(wrong).toMatchObject({
+    code: 1,
+    err: 'kurumi: the secret for anthropic must start with sk-ant-oat\n',
+  })
+  const noModel = await kurumi(['run', 'start', 'hello'])
+  expect(noModel.code).toBe(1)
+  expect(noModel.err).toContain('name a connection for api.anthropic.com:443')
+  const missing = await kurumi(['connection', 'remove', 'nope'])
+  expect(missing).toMatchObject({ code: 1, err: 'kurumi: no connection named nope\n' })
+})
+
+test('Host に繋がらなければ、そう出して 1 で終わる', async () => {
+  const r = await kurumi(['status'], { url: 'http://127.0.0.1:9' })
+  expect(r.code).toBe(1)
+  expect(r.err).toContain('kurumi: cannot reach the Host')
+})

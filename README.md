@@ -3,12 +3,15 @@
 A secure agent, just for me.
 
 ```mermaid
-flowchart LR
-    CLI["kurumi run"]
-    Store[("Connection store")]
+flowchart TD
+    CLI["CLI<br/>apps/cli, Effect CLI"]
+    Web["Web<br/>apps/web, React + UI SDK"]
+    Contract["Host API contract<br/>packages/host-api, HttpApi"]
 
-    subgraph Host["Host"]
-        SDK["Claude Agent SDK"]
+    subgraph Host["Host server, apps/host"]
+        API["HttpApi handlers"]
+        App["Kurumi service<br/>runs in memory"]
+        Store[("Connection store")]
         Gateway["Credential Gateway"]
     end
 
@@ -21,10 +24,15 @@ flowchart LR
 
     External["External services"]
 
-    CLI --> SDK
-    SDK <-->|"docker run, stdio"| Agent
+    CLI -->|"HttpApiClient"| API
+    Web -->|"HttpApiClient"| API
+    Contract -.- CLI
+    Contract -.- Web
+    Contract -.- API
+    API --> App
+    App --> Store
+    App -->|"Claude Agent SDK, docker run"| Agent
     Agent -->|"HTTPS_PROXY, per-run token"| Relay
-    Relay -->|"host.docker.internal"| Gateway
-    Store -->|"named Connections only"| Gateway
+    Relay --> Gateway
     Gateway -->|"Credential attached"| External
 ```

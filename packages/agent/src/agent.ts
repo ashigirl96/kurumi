@@ -2,7 +2,11 @@ import { query, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 
 import type { Sandbox } from './sandbox.ts'
 
-export const runAgent = async (sandbox: Sandbox, prompt: string): Promise<SDKResultMessage> => {
+export const runAgent = async (
+  sandbox: Sandbox,
+  prompt: string,
+  signal?: AbortSignal,
+): Promise<SDKResultMessage> => {
   const q = query({
     prompt,
     options: {
@@ -23,6 +27,7 @@ export const runAgent = async (sandbox: Sandbox, prompt: string): Promise<SDKRes
       },
     },
   })
+  signal?.addEventListener('abort', () => q.close(), { once: true })
   try {
     for await (const message of q) if (message.type === 'result') return message
   } finally {

@@ -3,8 +3,8 @@
   // どの package も repo の外に公開しないので、package の入口の export も使われていなければ指摘する。
   "includeEntryExports": true,
   "workspaces": {
-    "apps/host": {
-      "entry": ["src/main.ts"],
-    },
+    "apps/host": { "entry": ["src/main.ts"] },
+    "apps/cli": { "entry": ["src/main.ts"] },
+    "apps/web": { "entry": ["src/main.tsx"] },
   },
 }

@@ -1,0 +1,154 @@
+import { BunRuntime, BunServices } from '@effect/platform-bun'
+import { HostApi, type Run } from '@kurumi/host-api'
+import { Config, Console, Context, Effect, Layer, Option, Schedule } from 'effect'
+import { Argument, Command, Flag } from 'effect/cli'
+import { FetchHttpClient } from 'effect/http'
+import { HttpApiClient } from 'effect/http-api'
+
+class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()(
+  'kurumi/cli/Host',
+) {
+  static readonly layer = Layer.effect(
+    Host,
+    Effect.gen(function* () {
+      const baseUrl = yield* Config.String('KURUMI_HOST_URL').pipe(
+        Config.withDefault('http://127.0.0.1:7420'),
+      )
+      return yield* HttpApiClient.make(HostApi, { baseUrl })
+    }),
+  ).pipe(Layer.provide(FetchHttpClient.layer))
+}
+
+const fail = (message: string) =>
+  Console.error(`kurumi: ${message}`).pipe(
+    Effect.andThen(Effect.sync(() => (process.exitCode = 1))),
+  )
+
+const printRun = (run: Run) =>
+  Console.log(
+    `${run.id}\t${run.status._tag}\t${new Date(run.startedAt).toISOString()}\t${run.prompt}`,
+  )
+
+const status = Command.make(
+  'status',
+  {},
+  Effect.fn(function* () {
+    const s = yield* (yield* Host).status()
+    yield* Console.log(`home\t${s.home}`)
+    yield* Console.log(`pid\t${s.pid}`)
+    yield* Console.log(`started\t${new Date(s.startedAt).toISOString()}`)
+    yield* Console.log(`running runs\t${s.runningRuns}`)
+  }),
+).pipe(Command.withDescription('Show the state of the Host'))
+
+const connection = Command.make('connection').pipe(
+  Command.withDescription('Manage Connections'),
+  Command.withSubcommands([
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const c of yield* (yield* Host).connections.list())
+          yield* Console.log(
+            `${c.name}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}`,
+          )
+      }),
+    ),
+    Command.make(
+      'templates',
+      {},
+      Effect.fn(function* () {
+        for (const t of yield* (yield* Host).connections.templates())
+          yield* Console.log(
+            `${t.name}\t${t.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}`,
+          )
+      }),
+    ),
+    Command.make(
+      'add',
+      {
+        template: Argument.String('template'),
+        name: Flag.String('name').pipe(Flag.optional),
+      },
+      Effect.fn(function* ({ template, name }) {
+        // 秘密は argv に載せない（ps に見える）
+        const secret = (yield* Effect.promise(() => Bun.stdin.text())).trim()
+        const added = yield* (yield* Host).connections.add({
+          payload: { template, name: Option.getOrUndefined(name), secret },
+        })
+        yield* Console.log(`added ${added.name}`)
+      }),
+    ).pipe(Command.withDescription('Add a Connection, reading the secret from stdin')),
+    Command.make(
+      'remove',
+      { name: Argument.String('name') },
+      Effect.fn(function* ({ name }) {
+        yield* (yield* Host).connections.remove({ params: { name } })
+        yield* Console.log(`removed ${name}`)
+      }),
+    ),
+  ]),
+)
+
+const run = Command.make('run').pipe(
+  Command.withDescription('Start and observe Runs'),
+  Command.withSubcommands([
+    Command.make(
+      'start',
+      {
+        prompt: Argument.String('prompt'),
+        connections: Flag.String('connection').pipe(Flag.withAlias('c'), Flag.atLeast(0)),
+        detach: Flag.Boolean('detach').pipe(Flag.withDefault(false)),
+      },
+      Effect.fn(function* ({ prompt, connections, detach }) {
+        const host = yield* Host
+        const started = yield* host.runs.start({
+          payload: { prompt, connectionNames: connections },
+        })
+        yield* Console.error(`kurumi: run ${started.id}, workspace ${started.workspace}`)
+        if (detach) return
+        const done = yield* host.runs.get({ params: { id: started.id } }).pipe(
+          Effect.repeat({
+            schedule: Schedule.spaced('1 second'),
+            until: (r) => r.status._tag !== 'running',
+          }),
+        )
+        for (const e of done.events)
+          if (e.kind !== 'sent') yield* Console.error(`kurumi: gateway ${JSON.stringify(e)}`)
+        if (done.status._tag === 'succeeded') yield* Console.log(done.status.result)
+        if (done.status._tag === 'failed') yield* fail(`the run failed: ${done.status.reason}`)
+      }),
+    ),
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const r of yield* (yield* Host).runs.list()) yield* printRun(r)
+      }),
+    ),
+    Command.make(
+      'show',
+      { id: Argument.String('id') },
+      Effect.fn(function* ({ id }) {
+        const r = yield* (yield* Host).runs.get({ params: { id } })
+        yield* Console.log(JSON.stringify(r, null, 2))
+      }),
+    ),
+  ]),
+)
+
+Command.make('kurumi').pipe(
+  Command.withDescription('Operate and observe the Kurumi Host'),
+  Command.withSubcommands([status, connection, run]),
+  Command.run({ version: '2.0.0' }),
+  Effect.catchTags({
+    ConnectionRejected: (e) => fail(e.message),
+    ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
+    RunRejected: (e) => fail(e.message),
+    RunNotFound: (e) => fail(`no run ${e.id}`),
+    HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
+  }),
+  Effect.provide(Host.layer),
+  Effect.provide(BunServices.layer),
+  BunRuntime.runMain,
+)

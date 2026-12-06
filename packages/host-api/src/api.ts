@@ -1,0 +1,136 @@
+import { Schema } from 'effect'
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from 'effect/http-api'
+
+const Attachment = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('header'), header: Schema.String, prefix: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal('basic'), username: Schema.String }),
+])
+
+const Destination = Schema.Struct({ host: Schema.String, port: Schema.Number, attach: Attachment })
+
+export const Connection = Schema.Struct({
+  name: Schema.String,
+  destinations: Schema.Array(Destination),
+})
+export type Connection = typeof Connection.Type
+
+export const Template = Schema.Struct({
+  name: Schema.String,
+  destinations: Schema.Array(Destination),
+  secretPrefix: Schema.String,
+})
+export type Template = typeof Template.Type
+
+const GatewayEvent = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('refused'),
+    status: Schema.Literals([400, 403, 407]),
+    host: Schema.optional(Schema.String),
+    port: Schema.optional(Schema.Number),
+  }),
+  Schema.Struct({
+    kind: Schema.Literals(['sent', 'failed']),
+    connection: Schema.String,
+    host: Schema.String,
+    port: Schema.Number,
+    method: Schema.String,
+    path: Schema.String,
+    status: Schema.optional(Schema.Number),
+  }),
+])
+
+export const RunStatus = Schema.Union([
+  Schema.TaggedStruct('running', {}),
+  Schema.TaggedStruct('succeeded', { result: Schema.String }),
+  Schema.TaggedStruct('failed', { reason: Schema.String }),
+])
+export type RunStatus = typeof RunStatus.Type
+
+export const Run = Schema.Struct({
+  id: Schema.String,
+  prompt: Schema.String,
+  connectionNames: Schema.Array(Schema.String),
+  workspace: Schema.String,
+  startedAt: Schema.Number,
+  finishedAt: Schema.optional(Schema.Number),
+  status: RunStatus,
+  events: Schema.Array(GatewayEvent),
+})
+export type Run = typeof Run.Type
+
+export const HostStatus = Schema.Struct({
+  startedAt: Schema.Number,
+  home: Schema.String,
+  pid: Schema.Number,
+  runningRuns: Schema.Number,
+})
+export type HostStatus = typeof HostStatus.Type
+
+export class ConnectionRejected extends Schema.TaggedError<ConnectionRejected>()(
+  'ConnectionRejected',
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+
+export class ConnectionNotFound extends Schema.TaggedError<ConnectionNotFound>()(
+  'ConnectionNotFound',
+  { name: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
+export class RunRejected extends Schema.TaggedError<RunRejected>()(
+  'RunRejected',
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+
+export class RunNotFound extends Schema.TaggedError<RunNotFound>()(
+  'RunNotFound',
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
+class HostGroup extends HttpApiGroup.make('host', { topLevel: true }).add(
+  HttpApiEndpoint.get('status', '/status', { success: HostStatus }),
+) {}
+
+class ConnectionsGroup extends HttpApiGroup.make('connections').add(
+  HttpApiEndpoint.get('list', '/connections', { success: Schema.Array(Connection) }),
+  HttpApiEndpoint.get('templates', '/templates', { success: Schema.Array(Template) }),
+  HttpApiEndpoint.post('add', '/connections', {
+    payload: Schema.Struct({
+      template: Schema.String,
+      name: Schema.optional(Schema.String),
+      secret: Schema.String,
+    }),
+    success: Connection.pipe(HttpApiSchema.status(201)),
+    error: ConnectionRejected,
+  }),
+  HttpApiEndpoint.delete('remove', '/connections/:name', {
+    params: { name: Schema.String },
+    error: ConnectionNotFound,
+  }),
+) {}
+
+class RunsGroup extends HttpApiGroup.make('runs').add(
+  HttpApiEndpoint.get('list', '/runs', { success: Schema.Array(Run) }),
+  HttpApiEndpoint.get('get', '/runs/:id', {
+    params: { id: Schema.String },
+    success: Run,
+    error: RunNotFound,
+  }),
+  HttpApiEndpoint.post('start', '/runs', {
+    payload: Schema.Struct({
+      prompt: Schema.NonEmptyString,
+      connectionNames: Schema.Array(Schema.String),
+    }),
+    success: Run.pipe(HttpApiSchema.status(202)),
+    error: RunRejected,
+  }),
+) {}
+
+export class HostApi extends HttpApi.make('kurumi-host')
+  .add(HostGroup)
+  .add(ConnectionsGroup)
+  .add(RunsGroup)
+  .prefix('/api') {}

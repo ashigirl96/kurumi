@@ -2,9 +2,17 @@
   "name": "@kurumi/host",
   "private": true,
   "type": "module",
+  "exports": {
+    "./run": "./src/run.ts",
+    "./testing": "./src/testing.ts"
+  },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "catalog:",
+    "@effect/platform-bun": "catalog:",
     "@kurumi/agent": "workspace:*",
     "@kurumi/connections": "workspace:*",
-    "@kurumi/credential-gateway": "workspace:*"
+    "@kurumi/credential-gateway": "workspace:*",
+    "@kurumi/host-api": "workspace:*",
+    "effect": "catalog:"
   }
 }
