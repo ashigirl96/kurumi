@@ -12,7 +12,6 @@ const filesOf = (contextDir: string, prefix = ''): string[] =>
       return statSync(join(contextDir, name)).isDirectory() ? filesOf(contextDir, name) : [name]
     })
 
-/** タグは build のコンテキストの全ファイルの hash で決まる。ファイルを変えるとタグが変わるので、手で上げない */
 export const agentImageTag = (contextDir = agentImageDir) => {
   const hash = createHash('sha256')
   for (const name of filesOf(contextDir))
@@ -23,7 +22,6 @@ export const agentImageTag = (contextDir = agentImageDir) => {
   return `kurumi-v2-agent:${hash.digest('hex').slice(0, 12)}`
 }
 
-/** タグのイメージが無ければ build する。build の出力は標準エラーに流す */
 export const ensureImage = async (tag = agentImageTag(), contextDir = agentImageDir) => {
   const inspect = Bun.spawn(['docker', 'image', 'inspect', tag], {
     stdout: 'ignore',
@@ -31,7 +29,7 @@ export const ensureImage = async (tag = agentImageTag(), contextDir = agentImage
   })
   if ((await inspect.exited) === 0) return tag
   const build = Bun.spawn(['docker', 'build', '-t', tag, contextDir], {
-    stdout: 'inherit',
+    stdout: 2,
     stderr: 'inherit',
   })
   if ((await build.exited) !== 0) throw new Error(`docker build ${tag} failed`)

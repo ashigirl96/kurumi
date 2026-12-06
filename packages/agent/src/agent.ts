@@ -2,10 +2,6 @@ import { query, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 
 import type { Sandbox } from './sandbox.ts'
 
-/**
- * 1 つのプロンプトを、サンドボックスの中の Claude Code CLI で最後まで動かす。
- * SDK はホストに残し、CLI だけをコンテナで動かす。
- */
 export const runAgent = async (sandbox: Sandbox, prompt: string): Promise<SDKResultMessage> => {
   const q = query({
     prompt,
@@ -15,8 +11,7 @@ export const runAgent = async (sandbox: Sandbox, prompt: string): Promise<SDKRes
       // 作業場所と HOME はエージェントが書けるので、そこの設定・hooks・MCP を読ませない
       settingSources: [],
       strictMcpConfig: true,
-      // 隔離はコンテナと Credential Gateway が受け持つので、CLI の確認はすべて許す。
-      // bypassPermissions は、トークンの組織の管理された設定が止めていると効かない
+      // 隔離はコンテナと Credential Gateway に任せ、組織の設定で止められうる bypassPermissions の代わりに全部許す
       canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
       spawnClaudeCodeProcess: (options) => {
         const entrypoint = options.env['CLAUDE_CODE_ENTRYPOINT']

@@ -5,26 +5,27 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ensureImage } from '@kurumi/agent/image'
-import { openSandbox, type Sandbox } from '@kurumi/agent/sandbox'
+import { openSandbox, removeSandbox, type Sandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
+import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type CredentialGateway, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 
 import { dockerLabel } from './run.ts'
 
-// 本物の Docker Desktop for Mac が要る。中継は host.docker.internal でホストの 127.0.0.1 に届く前提
 const portOf = (server: Server) => {
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('not listening')
   return address.port
 }
 
-const enabled = process.env['KURUMI_DOCKER_CHECKS'] === '1'
+const enabled = process.env['KURUMI_DOCKER_CHECKS'] === '1' && process.platform === 'darwin'
 
 const secret = 'real-secret-value'
 let dir: string
 let echo: Server
 let gateway: CredentialGateway
 let sandbox: Sandbox
+let spec: SandboxSpec | undefined
 
 beforeAll(async () => {
   if (!enabled) return
@@ -37,8 +38,8 @@ beforeAll(async () => {
   const token = crypto.randomUUID()
   gateway = await startCredentialGateway({
     ca,
-    token,
-    credentials: new Map([
+    proxyToken: token,
+    credentials: new Map<HostPortKey, Credential>([
       [
         'api.example.test:443',
         {
@@ -58,7 +59,7 @@ beforeAll(async () => {
     homeDir: join(dir, 'home'),
   }
   for (const d of Object.values(dirs)) mkdirSync(d)
-  sandbox = await openSandbox({
+  spec = {
     name: `kurumi-v2-iso-${token.slice(0, 8)}`,
     label: dockerLabel,
     image,
@@ -66,13 +67,14 @@ beforeAll(async () => {
     ...dirs,
     caBundlePath: ca.bundlePath,
     gatewayPort: gateway.port,
-    token,
-  })
+    proxyToken: token,
+  }
+  sandbox = await openSandbox(spec)
 }, 600_000)
 
 afterAll(async () => {
   if (!enabled) return
-  await sandbox?.dispose()
+  if (spec) await removeSandbox(spec)
   gateway?.stop()
   echo?.close()
   rmSync(dir, { recursive: true, force: true })

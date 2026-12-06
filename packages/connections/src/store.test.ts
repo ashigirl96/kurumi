@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterEach, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,6 +65,22 @@ test('同じ名前・同じ宛先の 2 つ目と、悪い名前と空の秘密�
   expect(store.list()).toEqual([])
   expect(() => store.remove('github')).toThrow('no connection named github')
   store.close()
+})
+
+test('封を別の名前の行へ写しても開けない', () => {
+  const dir = fresh()
+  const store = openConnections(dir)
+  store.add('github', github, 'pat')
+  store.add('anthropic', anthropic, 'oat')
+  store.close()
+  const db = new Database(join(dir, 'connections.db'))
+  db.run(
+    "update connections set secret = (select secret from connections where name = 'github') where name = 'anthropic'",
+  )
+  db.close()
+  const reopened = openConnections(dir)
+  expect(() => reopened.credentials(['anthropic'])).toThrow()
+  reopened.close()
 })
 
 test('鍵が違えば秘密は開けない', () => {

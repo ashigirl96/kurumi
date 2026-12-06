@@ -15,7 +15,6 @@ const usage = `usage:
 
 class UsageError extends Error {}
 
-/** main の Kurumi Home（~/.kurumi と worktree の .kurumi）と分ける */
 const home = process.env['KURUMI_HOME'] ?? join(homedir(), '.kurumi-v2')
 
 const connection = async (args: string[]) => {
@@ -34,8 +33,10 @@ const connection = async (args: string[]) => {
       const template = templates[target]
       if (!template) throw new UsageError(`unknown template: ${target}`)
       const secret = (await Bun.stdin.text()).trim()
-      if (!secret.startsWith(template.prefix))
-        throw new ConnectionError(`the secret for ${target} must start with ${template.prefix}`)
+      if (!secret.startsWith(template.secretPrefix))
+        throw new ConnectionError(
+          `the secret for ${target} must start with ${template.secretPrefix}`,
+        )
       store.add(values.name ?? target, template.destinations, secret)
     } else if (command === 'remove' && target !== undefined) store.remove(target)
     else throw new UsageError(usage)
@@ -53,7 +54,7 @@ const run = async (args: string[]) => {
   if (positionals.length !== 1) throw new UsageError(usage)
   const { workspace, result } = await runOnce({
     home,
-    connections: values.connection ?? [],
+    connectionNames: values.connection ?? [],
     prompt: positionals[0]!,
     log: (e) => {
       if (e.kind !== 'sent') console.error(`kurumi: gateway ${JSON.stringify(e)}`)

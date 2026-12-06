@@ -4,31 +4,32 @@ import { join } from 'node:path'
 
 import { runAgent } from '@kurumi/agent/agent'
 import { ensureImage } from '@kurumi/agent/image'
-import { openSandbox } from '@kurumi/agent/sandbox'
-import { openConnections } from '@kurumi/connections/store'
+import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
+import { ConnectionError, openConnections } from '@kurumi/connections/store'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 
-/** Kurumi が作るコンテナとネットワークの名札。main の Kurumi の名札と重ならない */
 export const dockerLabel = 'kurumi-v2'
+
+const modelApi = 'api.anthropic.com:443'
 
 export type RunOptions = {
   readonly home: string
-  /** この実行の Credential Gateway が秘密を付けてよい Connection */
-  readonly connections: readonly string[]
+  readonly connectionNames: readonly string[]
   readonly prompt: string
   readonly log?: (event: GatewayEvent) => void
 }
 
-/** 1 回の実行ごとに、作業場所・Credential Gateway・中継・ネットワークを作り、終わったら作業場所のほかを消す */
 export const runOnce = async (o: RunOptions) => {
   const store = openConnections(o.home)
   let credentials
   try {
-    credentials = store.credentials(o.connections)
+    credentials = store.credentials(o.connectionNames)
   } finally {
     store.close()
   }
+  if (!credentials.has(modelApi))
+    throw new ConnectionError(`name a connection for ${modelApi} (e.g. -c anthropic)`)
   const [ca, image] = await Promise.all([ensureCa(join(o.home, 'ca')), ensureImage()])
   const id = randomBytes(6).toString('hex')
   const dir = join(o.home, 'runs', id)
@@ -38,25 +39,32 @@ export const runOnce = async (o: RunOptions) => {
     homeDir: join(dir, 'home'),
   }
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 })
-  const token = randomBytes(24).toString('hex')
-  const gateway = await startCredentialGateway({ ca, token, credentials, log: o.log })
-  try {
-    const sandbox = await openSandbox({
-      name: `kurumi-v2-${id}`,
-      label: dockerLabel,
-      image,
-      user: `${process.getuid!()}:${process.getgid!()}`,
-      ...dirs,
-      caBundlePath: ca.bundlePath,
-      gatewayPort: gateway.port,
-      token,
-    })
-    try {
-      return { workspace: dirs.workspaceDir, result: await runAgent(sandbox, o.prompt) }
-    } finally {
-      await sandbox.dispose()
-    }
-  } finally {
+  const proxyToken = randomBytes(24).toString('hex')
+  const gateway = await startCredentialGateway({ ca, proxyToken, credentials, log: o.log })
+  const spec: SandboxSpec = {
+    name: `kurumi-v2-${id}`,
+    label: dockerLabel,
+    image,
+    user: `${process.getuid!()}:${process.getgid!()}`,
+    ...dirs,
+    caBundlePath: ca.bundlePath,
+    gatewayPort: gateway.port,
+    proxyToken,
+  }
+  const cleanUp = async () => {
+    await removeSandbox(spec)
     gateway.stop()
+  }
+  // 既定の SIGINT は finally を走らせずに終わり、-d で起こした中継とネットワークが残る
+  const interrupted = () => void cleanUp().finally(() => process.exit(130))
+  process.once('SIGINT', interrupted)
+  process.once('SIGTERM', interrupted)
+  try {
+    const result = await runAgent(await openSandbox(spec), o.prompt)
+    return { workspace: dirs.workspaceDir, result }
+  } finally {
+    process.off('SIGINT', interrupted)
+    process.off('SIGTERM', interrupted)
+    await cleanUp()
   }
 }

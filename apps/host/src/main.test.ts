@@ -35,7 +35,7 @@ test('Connection を標準入力の秘密で足し、一覧に秘密を出さず
   expect((await kurumi(home, ['connection', 'list'])).out).toBe('')
 })
 
-test('雛形と違う種類の秘密と、無い Connection を名指す実行は、コンテナを作る前に断る', async () => {
+test('雛形と違う種類の秘密と、無い Connection やモデルの API の無い Connection を名指す実行は、コンテナを作る前に断る', async () => {
   const home = mkdtempSync(join(tmpdir(), 'kurumi-home-'))
   homes.push(home)
   const wrong = await kurumi(home, ['connection', 'add', 'anthropic'], 'github_pat_abc')
@@ -44,4 +44,8 @@ test('雛形と違う種類の秘密と、無い Connection を名指す実行�
   const missing = await kurumi(home, ['run', '-c', 'anthropic', 'hello'])
   expect(missing.code).toBe(2)
   expect(missing.err).toContain('no connection named anthropic')
+  expect((await kurumi(home, ['connection', 'add', 'github'], 'github_pat_abc')).code).toBe(0)
+  const noModel = await kurumi(home, ['run', '-c', 'github', 'hello'])
+  expect(noModel.code).toBe(2)
+  expect(noModel.err).toContain('name a connection for api.anthropic.com:443')
 })

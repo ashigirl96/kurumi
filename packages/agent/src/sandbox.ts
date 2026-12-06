@@ -4,34 +4,25 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 
-/** 1 回の実行のコンテナ・ネットワーク・中継を決める値 */
 export type SandboxSpec = {
-  /** コンテナとネットワークの名前。中継はこれに `-relay` を付ける */
   readonly name: string
-  /** 作ったコンテナとネットワークに付ける名札 */
   readonly label: string
   readonly image: string
-  /** `uid:gid`。Docker Desktop for Mac は mount のファイルをホストの利用者に写すので、ホストの利用者にする */
+  /** `uid:gid` */
   readonly user: string
   readonly configDir: string
   readonly workspaceDir: string
   readonly homeDir: string
-  /** Credential Gateway の CA を足した証明書の束。読み取り専用で mount する */
   readonly caBundlePath: string
-  /** ホストの `127.0.0.1` で待つ Credential Gateway の port */
   readonly gatewayPort: number
-  /** Credential Gateway のプロキシの資格情報。本物の秘密ではない */
-  readonly token: string
+  readonly proxyToken: string
 }
 
 export type Sandbox = {
-  /** 外へ出られないネットワークの上で、イメージの `command` を動かす */
   readonly spawn: (
     command: readonly string[],
     options?: { readonly env?: Record<string, string>; readonly signal?: AbortSignal },
   ) => ChildProcessByStdio<Writable, Readable, null>
-  /** コンテナ・中継・ネットワークを消す。途中まで作った状態からでも片付く */
-  readonly dispose: () => Promise<void>
 }
 
 const relayPort = 3128
@@ -40,9 +31,9 @@ const containerHome = '/home/kurumi'
 
 const relayName = (spec: SandboxSpec) => `${spec.name}-relay`
 
-/** コンテナの中の環境。本物の秘密は入れない。CLI と gh は、値が無いと要求を送らないので偽の値を渡す */
+/** CLI と gh は資格情報が無いと要求を送らないので、偽の値を渡す */
 export const containerEnv = (spec: SandboxSpec): Record<string, string> => {
-  const proxy = `http://kurumi:${spec.token}@${relayName(spec)}:${relayPort}`
+  const proxy = `http://kurumi:${spec.proxyToken}@${relayName(spec)}:${relayPort}`
   return {
     CLAUDE_CONFIG_DIR: '/cfg',
     CLAUDE_CODE_OAUTH_TOKEN: 'kurumi-dummy-oauth-token',
@@ -57,7 +48,7 @@ export const containerEnv = (spec: SandboxSpec): Record<string, string> => {
     NODE_EXTRA_CA_CERTS: containerCaBundle,
     GIT_SSL_CAINFO: containerCaBundle,
     REQUESTS_CA_BUNDLE: containerCaBundle,
-    // 裏の仕事が残ると、result の後に CLI が自分で次のターンを始める
+    // 裏の仕事は、最初の result でコンテナごと消える
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     // CLI は system prompt の今日の日付をプロセスの時刻帯で作る
@@ -117,6 +108,7 @@ export const dockerRunArgs = (
   ...command,
 ]
 
+// host.docker.internal がホストの 127.0.0.1 に届くのは Docker Desktop だけ
 const forwarder = (gatewayPort: number) => `
 import { connect, createServer } from 'node:net'
 createServer((client) => {
@@ -130,7 +122,6 @@ createServer((client) => {
 }).listen(${relayPort}, '0.0.0.0', () => console.log('listening'))
 `
 
-/** 中継は秘密を持たない。bridge に居て、実行のネットワークの中の接続を Credential Gateway へ流すだけ */
 export const relayRunArgs = (spec: SandboxSpec): string[] => [
   'run',
   '-d',
@@ -176,15 +167,13 @@ const dockerClientEnv = () =>
     }),
   )
 
-/**
- * `--internal`（外へ出る経路の無い）ネットワークを作り、中継だけを繋ぐ。
- * コンテナの外への通信は、中継と Credential Gateway を通る経路しかない。
- */
+/** 途中まで作った状態からでも片付く */
+export const removeSandbox = async (spec: SandboxSpec) => {
+  await docker('rm', '-f', spec.name, relayName(spec)).catch(() => {})
+  await docker('network', 'rm', spec.name).catch(() => {})
+}
+
 export const openSandbox = async (spec: SandboxSpec): Promise<Sandbox> => {
-  const dispose = async () => {
-    await docker('rm', '-f', spec.name, relayName(spec)).catch(() => {})
-    await docker('network', 'rm', spec.name).catch(() => {})
-  }
   try {
     await docker('network', 'create', '--internal', '--label', spec.label, spec.name)
     await docker(...relayRunArgs(spec))
@@ -198,7 +187,7 @@ export const openSandbox = async (spec: SandboxSpec): Promise<Sandbox> => {
       await Bun.sleep(100)
     }
   } catch (e) {
-    await dispose()
+    await removeSandbox(spec)
     throw e
   }
   return {
@@ -210,6 +199,5 @@ export const openSandbox = async (spec: SandboxSpec): Promise<Sandbox> => {
         signal: options.signal,
       })
     },
-    dispose,
   }
 }

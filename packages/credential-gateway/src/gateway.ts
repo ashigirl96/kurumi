@@ -8,13 +8,13 @@ import {
 } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isIP, type Socket } from 'node:net'
+import { pipeline } from 'node:stream'
 import { TLSSocket } from 'node:tls'
 
-import type { Attachment, Credential, HostPort } from '@kurumi/connections/model'
+import type { Attachment, Credential, HostPortKey } from '@kurumi/connections/model'
 
 import { type Ca, issueLeaf } from './ca.ts'
 
-/** 秘密もクエリも入らない */
 export type GatewayEvent =
   | {
       readonly kind: 'refused'
@@ -34,18 +34,16 @@ export type GatewayEvent =
 
 export type GatewayOptions = {
   readonly ca: Ca
-  /** コンテナに渡すプロキシの資格情報。これを持たない要求は 407 で断る */
-  readonly token: string
-  /** キーは宛先の `host:port`。ここに無い宛先へは繋がない */
-  readonly credentials: ReadonlyMap<string, Credential>
+  readonly proxyToken: string
+  readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly log?: (event: GatewayEvent) => void
-  /** 試験だけが渡す。キーは宛先の `host:port`、値はその代わりに送る上流の基底 URL */
-  readonly upstreams?: Readonly<Record<string, string>>
+  /** 試験だけが渡す。値は宛先の代わりに送る上流の基底 URL */
+  readonly upstreams?: Readonly<Record<HostPortKey, string>>
 }
 
 export type CredentialGateway = { readonly port: number; readonly stop: () => void }
 
-type Tunnel = HostPort & { readonly credential: Credential }
+type Tunnel = Target & { readonly credential: Credential }
 
 const dropped = [
   'connection',
@@ -67,7 +65,9 @@ const attach = (headers: IncomingHttpHeaders, a: Attachment, secret: string) => 
   else headers.authorization = `Basic ${Buffer.from(`${a.username}:${secret}`).toString('base64')}`
 }
 
-const parseTarget = (target: string): HostPort | undefined => {
+type Target = { readonly host: string; readonly port: number }
+
+const parseTarget = (target: string): Target | undefined => {
   const i = target.lastIndexOf(':')
   const port = Number(target.slice(i + 1))
   const host = target.slice(0, i).toLowerCase()
@@ -84,10 +84,6 @@ const listen = (server: ReturnType<typeof createServer>) =>
     })
   })
 
-/**
- * HTTP の転送プロキシ。`credentials` の宛先への CONNECT だけを受け、TLS を Kurumi の CA の証明書で終えて、
- * 要求ごとに秘密を付けて送る。ほかの宛先と平文の要求は断る。`127.0.0.1` の空いている port で待つ。
- */
 export const startCredentialGateway = async (o: GatewayOptions): Promise<CredentialGateway> => {
   const log = o.log ?? (() => {})
   const sockets = new Set<Socket>()
@@ -100,7 +96,7 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     const auth = req.headers['proxy-authorization'] ?? ''
     if (!/^basic /i.test(auth)) return false
     const decoded = Buffer.from(auth.slice(6), 'base64').toString()
-    return decoded.slice(decoded.indexOf(':') + 1) === o.token
+    return decoded.slice(decoded.indexOf(':') + 1) === o.proxyToken
   }
 
   const leafFor = (host: string) => {
@@ -130,7 +126,8 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
       return
     }
     const headers: IncomingHttpHeaders = { ...req.headers }
-    for (const h of dropped) delete headers[h]
+    const listed = (req.headers.connection ?? '').split(',')
+    for (const h of [...dropped, ...listed]) delete headers[h.trim().toLowerCase()]
     attach(headers, t.credential.attach, t.credential.secret)
     headers.host = t.port === 443 ? t.host : `${t.host}:${t.port}`
     const override = o.upstreams?.[`${t.host}:${t.port}`]
@@ -145,7 +142,6 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
         : { host: t.host, port: t.port, path, ...(isIP(t.host) ? {} : { servername: t.host }) }),
       method,
       headers,
-      // 接続を使い回さなければ、切れた接続での送り直しが起きない
       agent: false,
     })
     upstreams.add(upstream)
@@ -155,14 +151,17 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
       const out = { ...r.headers }
       for (const h of ['connection', 'keep-alive', 'transfer-encoding']) delete out[h]
       res.writeHead(r.statusCode ?? 502, out)
-      r.pipe(res)
+      // 上流が途中で切れたら、利用側の接続も切って待たせない
+      pipeline(r, res, () => {})
     })
+    // 利用側が切れたら、上流への要求も止める
+    res.once('close', () => upstream.destroy())
     upstream.on('error', () => {
       log({ kind: 'failed', ...event })
       if (res.headersSent) res.destroy()
       else res.writeHead(502, { connection: 'close' }).end()
     })
-    req.pipe(upstream)
+    pipeline(req, upstream, () => {})
   }
 
   const inner = createServer((req, res) => {

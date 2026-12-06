@@ -13,7 +13,7 @@ const opensslBin = existsSync('/usr/bin/openssl') ? '/usr/bin/openssl' : 'openss
 
 export type Ca = { readonly certPem: string; readonly keyPem: string }
 
-export type CaFiles = Ca & { readonly certPath: string; readonly bundlePath: string }
+export type CaFiles = Ca & { readonly bundlePath: string }
 
 const openssl = async (...args: string[]) => (await execFileAsync(opensslBin, args)).stdout
 
@@ -28,7 +28,6 @@ const withTmpDir = async <A>(use: (dir: string) => Promise<A>): Promise<A> => {
   }
 }
 
-/** `dir` に CA の鍵（0600）と証明書を無ければ作る。`bundlePath` は、OS の根の証明書に Kurumi の CA を足した束 */
 export const ensureCa = async (dir: string): Promise<CaFiles> => {
   await mkdir(dir, { recursive: true })
   const keyPath = join(dir, 'ca.key')
@@ -60,7 +59,7 @@ export const ensureCa = async (dir: string): Promise<CaFiles> => {
   const certPem = await readFile(certPath, 'utf8')
   const bundlePath = join(dir, 'bundle.crt')
   await writeFile(bundlePath, `${rootCertificates.join('\n')}\n${certPem}`)
-  return { certPem, keyPem: await readFile(keyPath, 'utf8'), certPath, bundlePath }
+  return { certPem, keyPem: await readFile(keyPath, 'utf8'), bundlePath }
 }
 
 export const issueLeaf = (

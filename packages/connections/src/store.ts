@@ -3,14 +3,18 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { createKey, readKey } from './key.ts'
-import type { Connection, Credential, Destination } from './model.ts'
+import {
+  type Connection,
+  type Credential,
+  type Destination,
+  type HostPortKey,
+  keyOf,
+} from './model.ts'
 import { seal, unseal } from './seal.ts'
 
 export class ConnectionError extends Error {}
 
 const nameRule = /^[a-z0-9][a-z0-9-]{0,62}$/
-
-const keyOf = (d: { host: string; port: number }) => `${d.host}:${d.port}`
 
 type Row = { name: string; destinations: string; secret: Uint8Array }
 
@@ -19,7 +23,6 @@ const toConnection = (row: Row): Connection => {
   return { name: row.name, destinations }
 }
 
-/** `dir` に `connections.db`（封をした秘密）と `connections.key`（封の鍵、0600）を置く */
 export const openConnections = (dir: string) => {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const dbPath = join(dir, 'connections.db')
@@ -51,6 +54,7 @@ export const openConnections = (dir: string) => {
         db.query('insert into connections values (?, ?, ?)').run(
           name,
           JSON.stringify(destinations),
+          // aad に名前を入れ、封を別の行へ写しても開けないようにする
           seal(key, name, secret),
         )
       } catch (e) {
@@ -65,10 +69,9 @@ export const openConnections = (dir: string) => {
         throw new ConnectionError(`no connection named ${name}`)
     },
 
-    /** 名指した Connection の宛先ごとの秘密。1 つでも無ければ断る */
-    credentials: (names: readonly string[]): ReadonlyMap<string, Credential> => {
+    credentials: (names: readonly string[]): ReadonlyMap<HostPortKey, Credential> => {
       const byName = new Map(rows().map((r) => [r.name, r]))
-      const out = new Map<string, Credential>()
+      const out = new Map<HostPortKey, Credential>()
       for (const name of new Set(names)) {
         const row = byName.get(name)
         if (row === undefined) throw new ConnectionError(`no connection named ${name}`)

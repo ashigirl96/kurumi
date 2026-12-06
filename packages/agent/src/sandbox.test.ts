@@ -13,7 +13,7 @@ const spec: SandboxSpec = {
   homeDir: '/h/runs/abc/home',
   caBundlePath: '/h/ca/bundle.crt',
   gatewayPort: 54321,
-  token: 'turn-token',
+  proxyToken: 'turn-token',
 }
 
 const pairs = (args: readonly string[]) =>

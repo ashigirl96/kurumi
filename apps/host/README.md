@@ -37,6 +37,10 @@ bun run kurumi connection remove github
 - 秘密は `connections.db` に AES-256-GCM で封をして置き、鍵は隣の `connections.key`（0600）に置く。
 - SDK の `settingSources: []` と `strictMcpConfig` で、エージェントが書ける作業場所の設定・hooks・MCP を読ませない。
 
+## 作業場所を開くときの注意
+
+作業場所の中身はエージェントが書いたもので、信頼しない。コンテナが書いたファイルはホストでは利用者の持ち物に見えるので、git の `safe.directory` の検査が効かない。エージェントが `.git/config` に `core.fsmonitor` などを書いていると、ホストで `git status` を流しただけでそのコマンドがホストで動く。作業場所の repo は、`.git/config` を読んでから git を流す。
+
 ## 試験
 
 ```sh
