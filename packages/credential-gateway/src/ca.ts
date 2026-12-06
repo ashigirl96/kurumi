@@ -28,7 +28,20 @@ const withTmpDir = async <A>(use: (dir: string) => Promise<A>): Promise<A> => {
   }
 }
 
-export const ensureCa = async (dir: string): Promise<CaFiles> => {
+const creating = new Map<string, Promise<CaFiles>>()
+
+/** 同時に始まった Run が、互いの鍵や、走っている Run がマウントした束を書き換えないよう、1 つの dir では 1 度だけ作る */
+export const ensureCa = (dir: string): Promise<CaFiles> => {
+  let pending = creating.get(dir)
+  if (!pending) {
+    pending = createCa(dir)
+    creating.set(dir, pending)
+    pending.catch(() => creating.delete(dir))
+  }
+  return pending
+}
+
+const createCa = async (dir: string): Promise<CaFiles> => {
   await mkdir(dir, { recursive: true })
   const keyPath = join(dir, 'ca.key')
   const certPath = join(dir, 'ca.crt')

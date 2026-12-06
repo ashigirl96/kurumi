@@ -14,8 +14,6 @@ const options = Effect.gen(function* () {
   const webOrigin = yield* Config.String('KURUMI_WEB_ORIGIN').pipe(Config.option)
   const token = randomBytes(32).toString('hex')
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  writeFileSync(hostTokenPath(home), token, { mode: 0o600 })
-  chmodSync(hostTokenPath(home), 0o600)
   const webOrigins = Option.match(webOrigin, {
     onNone: () => ['http://localhost:5173', 'http://127.0.0.1:5173'],
     onSome: (origin) => [origin],
@@ -23,4 +21,13 @@ const options = Effect.gen(function* () {
   return { port, home, webOrigins, token }
 })
 
-Layer.launch(Layer.unwrap(Effect.map(options, serverLayer))).pipe(BunRuntime.runMain)
+/** port を取れずに落ちた 2 つ目の Host が、動いている Host のトークンを上書きしないよう、bind の後に書く */
+const writeToken = ({ home, token }: { home: string; token: string }) =>
+  Effect.sync(() => {
+    writeFileSync(hostTokenPath(home), token, { mode: 0o600 })
+    chmodSync(hostTokenPath(home), 0o600)
+  })
+
+Layer.launch(
+  Layer.unwrap(Effect.map(options, (o) => serverLayer(o).pipe(Layer.tap(() => writeToken(o))))),
+).pipe(BunRuntime.runMain)

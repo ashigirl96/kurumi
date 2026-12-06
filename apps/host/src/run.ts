@@ -9,7 +9,8 @@ import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { Effect } from 'effect'
 
-export const dockerLabel = 'kurumi'
+/** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
+export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
 
 export const runDirs = (home: string, id: string) => {
   const dir = join(home, 'runs', id)
@@ -49,7 +50,7 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
   )
   const spec: SandboxSpec = {
     name: `kurumi-${input.id}`,
-    label: dockerLabel,
+    label: dockerLabel(input.home),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,

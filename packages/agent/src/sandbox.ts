@@ -173,6 +173,13 @@ export const removeSandbox = async (spec: SandboxSpec) => {
   await docker('network', 'rm', spec.name).catch(() => {})
 }
 
+/** finalizer の走らなかった Run（Host の kill -9 など）が残した、名札の付いたコンテナとネットワークを消す */
+export const removeLabeled = async (label: string) => {
+  const ids = (await docker('ps', '-aq', '--filter', `label=${label}`)).split('\n').filter(Boolean)
+  if (ids.length > 0) await docker('rm', '-f', ...ids)
+  await docker('network', 'prune', '-f', '--filter', `label=${label}`)
+}
+
 export const openSandbox = async (spec: SandboxSpec): Promise<Sandbox> => {
   try {
     await docker('network', 'create', '--internal', '--label', spec.label, spec.name)

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import { removeLabeled } from '@kurumi/agent/sandbox'
 import { templates } from '@kurumi/connections/model'
 import { ConnectionError, openConnections } from '@kurumi/connections/store'
 import {
@@ -16,7 +17,7 @@ import {
 } from '@kurumi/host-api'
 import { Context, Effect, Exit, FiberSet, Layer } from 'effect'
 
-import { executeRun, runDirs } from './run.ts'
+import { dockerLabel, executeRun, runDirs } from './run.ts'
 
 const modelApi = 'api.anthropic.com:443'
 
@@ -52,6 +53,9 @@ export class Kurumi extends Context.Service<
     Layer.effect(
       Kurumi,
       Effect.gen(function* () {
+        yield* Effect.tryPromise(() => removeLabeled(dockerLabel(home))).pipe(
+          Effect.catch((e) => Effect.logWarning('could not remove leftover runs', e)),
+        )
         const store = yield* Effect.acquireRelease(
           Effect.sync(() => openConnections(home)),
           (s) => Effect.sync(s.close),
@@ -82,7 +86,7 @@ export class Kurumi extends Context.Service<
           addConnection: ({ template, name, secret }) =>
             Effect.try({
               try: () => {
-                const t = templates[template]
+                const t = Object.hasOwn(templates, template) ? templates[template] : undefined
                 if (!t) throw new ConnectionError(`unknown template: ${template}`)
                 if (!secret.startsWith(t.secretPrefix))
                   throw new ConnectionError(

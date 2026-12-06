@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import {
   type ClientRequest,
   createServer,
@@ -96,7 +97,9 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     const auth = req.headers['proxy-authorization'] ?? ''
     if (!/^basic /i.test(auth)) return false
     const decoded = Buffer.from(auth.slice(6), 'base64').toString()
-    return decoded.slice(decoded.indexOf(':') + 1) === o.proxyToken
+    const given = Buffer.from(decoded.slice(decoded.indexOf(':') + 1))
+    const expected = Buffer.from(o.proxyToken)
+    return given.length === expected.length && timingSafeEqual(given, expected)
   }
 
   const leafFor = (host: string) => {

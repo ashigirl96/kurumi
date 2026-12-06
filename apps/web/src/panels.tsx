@@ -359,7 +359,14 @@ export const RunsPanel = ({
         className="card form"
         onSubmit={(e) => {
           e.preventDefault()
-          void host((h) => h.runs.start({ payload: { prompt, connectionNames: chosen } })).then(
+          void host((h) =>
+            h.runs.start({
+              payload: {
+                prompt,
+                connectionNames: chosen.filter((n) => connections.some((c) => c.name === n)),
+              },
+            }),
+          ).then(
             () => (setMessage(undefined), setPrompt(''), refresh()),
             (err: Error) => setMessage(err.message),
           )
