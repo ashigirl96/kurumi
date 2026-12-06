@@ -5,7 +5,7 @@ A secure agent, just for me.
 ```mermaid
 flowchart TD
     CLI["CLI<br/>apps/cli, Effect CLI"]
-    Web["Web<br/>apps/web, React + UI SDK"]
+    Web["Web<br/>apps/web, React + UI SDK on Bun.serve"]
     Contract["Host API contract<br/>packages/host-api, HttpApi"]
 
     subgraph Host["Host server, apps/host"]

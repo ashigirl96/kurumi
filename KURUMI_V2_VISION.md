@@ -209,7 +209,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | Host | `apps/host` | EffectのHttpApiのサーバー。ドメインの処理、状態、永続化、Agent SDK・サンドボックス・Credential Gatewayの起動を担う | 表示 |
 | CLI | `apps/cli` | Effect CLI。引数の解析、標準入出力、終了コード | ドメインの処理、状態、永続化 |
-| Web | `apps/web` | React と UI SDK（`@ui-sdk/react`）。開発者がHostの内部状態を見て操作する画面。CLIでできる操作と確認はWebでもできる | ドメインの処理、状態、永続化 |
+| Web | `apps/web` | React と UI SDK（`@ui-sdk/react`）の画面と、それを配る Bun のサーバー（`Bun.serve` の HTML import）。開発者がHostの内部状態を見て操作する画面。CLIでできる操作と確認はWebでもできる | ドメインの処理、状態、永続化 |
 
 Host自体の起動は、Host APIを使えない操作なので、CLIからではなく `bun run host` で行う。
 
@@ -268,10 +268,10 @@ sequenceDiagram
 
 Host APIはConnectionを足し、Runを始められるので、HostはCLIやWebから独立していても、無防備にはしない。
 
-- Hostは `127.0.0.1` だけで待つ。
+- Hostは `127.0.0.1` だけで待ち、起動のたびに作るトークン（`<Kurumi Home>/host-token`、0600）が無い要求を403で断る。Docker Desktopではどのコンテナからもホストの `127.0.0.1` に届き、`Host` ヘッダーも偽れるため。CLIはトークンをKurumi Homeから読む。
 - 自分の番地でない `Host` ヘッダー（DNS rebinding）の要求を403で断る。
-- 許したWebの出自（既定は `http://localhost:5173`、`KURUMI_WEB_ORIGIN` で変える）でない `Origin` の要求を403で断る。ほかのサイトのページからの要求を止めるため。
-- Webの開発サーバーは `/api` をHostへ中継するので、ブラウザからは同じ出自に見え、HostにCORSを足さない。
+- 許したWebの出自（既定は `http://localhost:5173` と `http://127.0.0.1:5173`、`KURUMI_WEB_ORIGIN` で変える）でない `Origin` の要求を403で断る。
+- WebのBunのサーバーは `/api` をHostへ中継し、そのときにトークンを付ける。ブラウザにはトークンを渡さない。ブラウザからは同じ出自に見えるので、HostにCORSを足さない。中継がトークンを付けるので、ほかのサイトのページからの要求はHostの `Origin` の検査と、中継の `Host` ヘッダーの検査で止める。
 
 ---
 
