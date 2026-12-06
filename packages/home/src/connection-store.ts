@@ -8,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -96,6 +97,12 @@ const createStoreFile = (file: string, key: Buffer, homeId: string) => {
   }
 }
 
+// macOS の SQLite は、開いた DB の別の名前が消えるとその接続を SQLITE_IOERR_VNODE で断る。期限は、消す前に落ちた作り手の名前が残るときのため。
+const waitForCreatorsTemp = async (file: string) => {
+  const deadline = Date.now() + 5_000
+  while (statSync(file).nlink > 1 && Date.now() < deadline) await Bun.sleep(10)
+}
+
 const openForWrite = (file: string) => {
   const sqlite = new Database(file)
   sqlite.run('PRAGMA busy_timeout = 5000')
@@ -103,7 +110,7 @@ const openForWrite = (file: string) => {
   return sqlite
 }
 
-const acquire = (home: KurumiHome, places: Places, mode: Mode) => {
+const acquire = async (home: KurumiHome, places: Places, mode: Mode) => {
   const file = connectionsDbPath(home.path)
   const keyFile = keyFileOf(home, places)
   const refused = (why: string) =>
@@ -131,6 +138,7 @@ const acquire = (home: KurumiHome, places: Places, mode: Mode) => {
     throw refused(
       `the connection store exists but its key file is ${malformed ? 'malformed' : 'missing'}; ${ways(keyFile)}`,
     )
+  await waitForCreatorsTemp(file)
   const sqlite = openForWrite(file)
   try {
     // backup から戻したファイルは WAL ではないので、開くたびに確かめる。
@@ -166,15 +174,15 @@ export const storeLayer = (
   Layer.effect(
     ConnectionStore,
     Effect.acquireRelease(
-      Effect.suspend(() => {
-        try {
-          const { db, key } = acquire(home, places, mode)
-          return Effect.succeed({ db, key })
-        } catch (e) {
-          if (e instanceof StoreRefused || e instanceof SchemaMismatch) return Effect.fail(e)
-          throw e
-        }
-      }),
+      Effect.promise(() =>
+        acquire(home, places, mode).then(
+          ({ db, key }) => Effect.succeed({ db, key }),
+          (e: unknown) => {
+            if (e instanceof StoreRefused || e instanceof SchemaMismatch) return Effect.fail(e)
+            throw e
+          },
+        ),
+      ).pipe(Effect.flatten),
       ({ db }) => Effect.sync(() => db.$client.close()),
     ),
   )
