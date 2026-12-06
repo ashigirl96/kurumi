@@ -226,11 +226,16 @@ const workspace = Command.make('workspace').pipe(
       'show',
       { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
       Effect.fn(function* ({ id }) {
-        const { workspace: w, runs } = yield* (yield* Host).workspaces.get({ params: { id } })
+        const {
+          workspace: w,
+          runs,
+          staleSandbox,
+        } = yield* (yield* Host).workspaces.get({ params: { id } })
         yield* Console.log(`id\t${w.id}`)
         yield* Console.log(`session\t${w.sessionId}`)
         yield* Console.log(`files\t${w.files}`)
         yield* Console.log(`running\t${w.runningRunId ?? '-'}`)
+        yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
         yield* Console.log(`created\t${new Date(w.createdAt).toISOString()}`)
         const bySession = Map.groupBy(runs, (r) => r.sessionId)
         for (const sid of new Set([w.sessionId, ...bySession.keys()])) {
@@ -254,7 +259,12 @@ Command.make('kurumi').pipe(
     RunRejected: (e) => fail(e.message),
     RunNotFound: (e) => fail(`no run ${e.id}`),
     WorkspaceNotFound: (e) => fail(`no workspace ${e.id}`),
-    WorkspaceBusy: (e) => fail(`workspace ${e.id} is busy: run ${e.reason.runId} is running`),
+    WorkspaceBusy: (e) =>
+      fail(
+        e.reason._tag === 'running'
+          ? `workspace ${e.id} is busy: run ${e.reason.runId} is running`
+          : `workspace ${e.id} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed`,
+      ),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
     HostTokenMissing: (e) =>
       fail(

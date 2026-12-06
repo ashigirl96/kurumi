@@ -17,9 +17,12 @@ import { type Start, tmpDir } from './workspaces.ts'
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
 
+export const workspaceLabel = (workspaceId: string) => `dev.kurumi.workspace=${workspaceId}`
+
 export type RunInput = {
   readonly home: string
   readonly id: string
+  readonly workspaceId: string
   readonly prompt: string
   readonly workspaceDir: string
   readonly projectsDir: string
@@ -90,6 +93,7 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
   const spec: SandboxSpec = {
     name: `kurumi-${input.id}`,
     label: dockerLabel(input.home),
+    workspaceLabel: workspaceLabel(input.workspaceId),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,

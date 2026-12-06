@@ -81,7 +81,15 @@ case "$1 $2" in
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
   exit 1;;
 "logs "*) echo listening;;
-"image inspect"|"network create"|"run -d"|"network connect"|"rm -f"|"network rm"|"ps -aq"|"network prune") exit 0;;
+"ps -aq")
+  [ -f "$dir/ps-fails" ] && exit 1
+  [ -f "$dir/leftover" ] || exit 0
+  ws=$(/bin/cat "$dir/leftover")
+  case "$*" in *dev.kurumi.workspace=*) case "$*" in *"dev.kurumi.workspace=$ws"*) ;; *) exit 0;; esac;; esac
+  echo "leftover-$ws";;
+"rm -f")
+  case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
+"image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
 *) exit 1;;
 esac
 `,
@@ -91,6 +99,11 @@ esac
   return {
     bin,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
+    /** その Workspace の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない */
+    leftover: (workspaceId: string) => writeFileSync(join(bin, 'leftover'), workspaceId),
+    allowRemove: () => writeFileSync(join(bin, 'removable'), ''),
+    failPs: (fail = true) =>
+      fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),
     claudeArgs: () =>
       existsSync(join(bin, 'claude-args'))
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')

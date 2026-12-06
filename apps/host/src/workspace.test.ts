@@ -257,3 +257,49 @@ test('終わった Run を止める要求は何も変えずに今の Run を返�
     docker.remove()
   }
 })
+
+test('古い Agent Sandbox が消えたと Docker で確かめられるまで、その Workspace の Run を断り、Host を起こし直しても断る', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  const home = h.home
+  try {
+    const { ok, failure } = await clientOf(h)
+    const first = await ok(start())
+    const ws = first.workspaceId
+    await until(
+      () => ok((c) => c.runs.get({ params: { id: first.id } })),
+      (r) => r.status._tag !== 'running',
+    )
+    docker.leftover(ws)
+    const refused = { _tag: 'WorkspaceBusy', id: ws, reason: { _tag: 'staleSandbox' } }
+    expect(await failure(start(ws))).toMatchObject(refused)
+    expect(await ok((c) => c.workspaces.get({ params: { id: ws } }))).toMatchObject({
+      staleSandbox: true,
+    })
+    await h.kill()
+
+    // 起動のときの片付けでも消せないが、起動は続く
+    const again = await docker.start(home)
+    try {
+      const after = await clientOf(again)
+      expect(await after.failure(start(ws))).toMatchObject(refused)
+      docker.failPs()
+      expect(await after.failure(start(ws))).toMatchObject(refused)
+      expect(await after.ok((c) => c.workspaces.get({ params: { id: ws } }))).toMatchObject({
+        staleSandbox: true,
+      })
+      docker.failPs(false)
+      docker.allowRemove()
+      expect(await after.ok(start(ws))).toMatchObject({ workspaceId: ws })
+      const other = await after.ok(start())
+      expect(
+        await after.ok((c) => c.workspaces.get({ params: { id: other.workspaceId } })),
+      ).toMatchObject({ staleSandbox: false })
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})

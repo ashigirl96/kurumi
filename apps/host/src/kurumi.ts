@@ -1,6 +1,6 @@
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import { ensureImage, readActions } from '@kurumi/agent/image'
-import { removeLabeled } from '@kurumi/agent/sandbox'
+import { labeledContainers, removeLabeled, removeLabeledContainers } from '@kurumi/agent/sandbox'
 import { type PluginBinding, templates } from '@kurumi/connections/model'
 import { ConnectionError, openConnections } from '@kurumi/connections/store'
 import {
@@ -23,7 +23,7 @@ import {
 import { Cause, Context, Effect, Exit, FiberMap, Layer, Struct } from 'effect'
 
 import type { PluginUse } from './codemode.ts'
-import { dockerLabel, executeRun, RunSetupError } from './run.ts'
+import { dockerLabel, executeRun, RunSetupError, workspaceLabel } from './run.ts'
 import {
   createWorkspace,
   listWorkspaces,
@@ -119,12 +119,32 @@ export class Kurumi extends Context.Service<
         }
         const withRunning = (w: StoredWorkspace): Workspace => {
           const reason = busy.get(w.id)
-          return reason ? { ...w, runningRunId: reason.runId } : w
+          return reason?._tag === 'running' ? { ...w, runningRunId: reason.runId } : w
         }
         const findWorkspace = (id: string) => {
           const w = readWorkspace(home, id)
           return w ? Effect.succeed(w) : Effect.fail(new WorkspaceNotFound({ id }))
         }
+        const sandboxLabels = (id: string) => [dockerLabel(home), workspaceLabel(id)]
+        const release = (id: string) => Effect.sync(() => busy.delete(id))
+        /**
+         * Workspace の排他を取る。前の Run の Agent のコンテナを消し直し、消えたと Docker で確かめられなければ断る。
+         * 確かめる間も排他を持つので、同時に来た操作は片方だけが通る
+         */
+        const claim = (id: string, reason: WorkspaceBusy['reason']) =>
+          Effect.gen(function* () {
+            const held = busy.get(id)
+            if (held) return yield* new WorkspaceBusy({ id, reason: held })
+            busy.set(id, { _tag: 'staleSandbox' })
+            yield* Effect.tryPromise(() => removeLabeledContainers(sandboxLabels(id))).pipe(
+              Effect.tapError((e) =>
+                Effect.logWarning(`could not confirm the old agent sandbox of ${id} is gone`, e),
+              ),
+              Effect.mapError(() => new WorkspaceBusy({ id, reason: { _tag: 'staleSandbox' } })),
+              Effect.onError(() => release(id)),
+            )
+            return yield* Effect.sync(() => void busy.set(id, reason))
+          })
         const latestUuid = (w: StoredWorkspace) =>
           [...runs.values()].findLast(
             (r) => r.workspaceId === w.id && r.sessionId === w.sessionId && r.uuid !== undefined,
@@ -206,13 +226,25 @@ export class Kurumi extends Context.Service<
           ),
 
           getWorkspace: (id) =>
-            Effect.map(findWorkspace(id), (w) => ({
-              workspace: withRunning(w),
-              runs: [...runs.values()]
-                .filter((r) => r.workspaceId === w.id)
-                .toReversed()
-                .map(toRun),
-            })),
+            Effect.gen(function* () {
+              const w = yield* findWorkspace(id)
+              // 動いている Run のコンテナは古くない
+              const staleSandbox =
+                busy.get(w.id)?._tag === 'running'
+                  ? false
+                  : yield* Effect.tryPromise(() => labeledContainers(sandboxLabels(w.id))).pipe(
+                      Effect.map((ids) => ids.length > 0),
+                      Effect.orElseSucceed(() => true),
+                    )
+              return {
+                workspace: withRunning(w),
+                runs: [...runs.values()]
+                  .filter((r) => r.workspaceId === w.id)
+                  .toReversed()
+                  .map(toRun),
+                staleSandbox,
+              }
+            }),
 
           startRun: ({ prompt, connectionNames, workspaceId }) =>
             Effect.gen(function* () {
@@ -233,9 +265,11 @@ export class Kurumi extends Context.Service<
                 workspaceId === undefined
                   ? createWorkspace(home)
                   : yield* findWorkspace(workspaceId)
-              const held = busy.get(workspace.id)
-              if (held) return yield* new WorkspaceBusy({ id: workspace.id, reason: held })
               const id = newId()
+              // 新しい Workspace には、前の Run のコンテナが無い
+              yield* workspaceId === undefined
+                ? Effect.sync(() => busy.set(workspace.id, { _tag: 'running', runId: id }))
+                : claim(workspace.id, { _tag: 'running', runId: id })
               const run: RunRecord = {
                 id,
                 prompt,
@@ -249,7 +283,9 @@ export class Kurumi extends Context.Service<
                 toolCalls: [],
               }
               // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
-              writeRun(home, run)
+              yield* Effect.sync(() => writeRun(home, run)).pipe(
+                Effect.onError(() => release(workspace.id)),
+              )
               yield* Effect.logInfo(`run ${id} started`, { connectionNames })
               const finish = (status: RunStatus) =>
                 Effect.sync(() =>
@@ -262,7 +298,7 @@ export class Kurumi extends Context.Service<
                 ).pipe(
                   Effect.andThen(Effect.try(() => writeRun(home, runs.get(id)!))),
                   Effect.catch((e) => Effect.logWarning(`could not record run ${id}`, e)),
-                  Effect.ensuring(Effect.sync(() => busy.delete(workspace.id))),
+                  Effect.ensuring(release(workspace.id)),
                   Effect.andThen(Effect.logInfo(`run ${id} ${status._tag}`)),
                 )
               const projects = projectsDir(home, workspace.id, workspace.sessionId)
@@ -279,6 +315,7 @@ export class Kurumi extends Context.Service<
                 return yield* executeRun({
                   home,
                   id,
+                  workspaceId: workspace.id,
                   prompt,
                   workspaceDir: workspace.files,
                   projectsDir: projects,
@@ -290,7 +327,6 @@ export class Kurumi extends Context.Service<
                   onUuid: (uuid) => update(id, (r) => ({ ...r, uuid })),
                 })
               })
-              busy.set(workspace.id, { _tag: 'running', runId: id })
               runs.set(id, run)
               fork(
                 id,
