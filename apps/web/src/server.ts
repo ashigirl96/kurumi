@@ -67,7 +67,7 @@ const server = Bun.serve({
 })
 
 const signIn = `http://localhost:${server.port}/#token=${webToken}`
-// launchd から起こすと標準出力はログのファイルになるので、入場の URL は端末にだけ出し、Finder から開ける 0600 のファイルに置く
+// 標準出力はログのファイルのこともあるので、入場の URL は端末にだけ出し、Finder から開ける 0600 のファイルに置く
 writeFileSync(
   join(home, 'web.webloc'),
   `<?xml version="1.0" encoding="UTF-8"?>
