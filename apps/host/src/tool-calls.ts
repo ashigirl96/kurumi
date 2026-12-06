@@ -1,58 +1,75 @@
-import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import { type ToolCall, toolCallLimits } from '@kurumi/host-api'
+import { Option, Schema } from 'effect'
+
+const ToolUse = Schema.Struct({
+  type: Schema.Literal('tool_use'),
+  id: Schema.String,
+  name: Schema.String,
+  input: Schema.Record(Schema.String, Schema.Unknown),
+})
+
+const ToolResult = Schema.Struct({
+  type: Schema.Literal('tool_result'),
+  tool_use_id: Schema.String,
+  is_error: Schema.optional(Schema.Unknown),
+  content: Schema.optional(
+    Schema.Union([
+      Schema.String,
+      Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) })),
+    ]),
+  ),
+})
+
+const decodeMessage = Schema.decodeUnknownOption(
+  Schema.Struct({
+    type: Schema.Literals(['assistant', 'user']),
+    message: Schema.Struct({ content: Schema.Array(Schema.Unknown) }),
+  }),
+)
+
+const decodeBlock = Schema.decodeUnknownOption(Schema.Union([ToolUse, ToolResult]))
 
 const store = (text: string, proxyToken: string) => {
   const concealed = text.replaceAll(proxyToken, '[proxy token]')
-  const cut = concealed.length - toolCallLimits.characters
-  return cut > 0
-    ? `${concealed.slice(0, toolCallLimits.characters)}\n[${cut} characters cut]`
-    : concealed
+  const limit = toolCallLimits.charactersPerText
+  const cut = concealed.length - limit
+  return cut > 0 ? `${concealed.slice(0, limit)}\n[${cut} characters cut]` : concealed
 }
 
-const outputOf = (
-  content: string | readonly { readonly type: string; readonly text?: string }[] | undefined,
-) =>
+const outputOf = (content: typeof ToolResult.Type.content) =>
   typeof content === 'string'
     ? content
     : (content ?? []).map((b) => (b.type === 'text' ? (b.text ?? '') : `[${b.type}]`)).join('\n')
 
-const inputOf = (input: unknown, proxyToken: string) =>
-  Object.fromEntries(
-    Object.entries(typeof input === 'object' && input !== null ? input : {}).map(([k, v]) => [
-      k,
-      store(typeof v === 'string' ? v : (JSON.stringify(v) ?? ''), proxyToken),
-    ]),
-  )
-
 export const recordToolCalls = (
   calls: readonly ToolCall[],
-  message: SDKMessage,
+  message: unknown,
   now: number,
   proxyToken: string,
 ): readonly ToolCall[] => {
-  if (message.type === 'assistant') {
-    const added = message.message.content.flatMap((b): ToolCall[] =>
-      // メッセージは Agent Sandbox の CLI が書くので型どおりと信じず、Run の一覧の応答を壊す形の Tool Call は記録しない
-      b.type === 'tool_use' &&
-      typeof b.id === 'string' &&
-      typeof b.name === 'string' &&
-      !calls.some((c) => c.id === b.id)
-        ? [
-            {
-              id: b.id,
-              name: store(b.name, proxyToken),
-              input: inputOf(b.input, proxyToken),
-              startedAt: now,
-            },
-          ]
-        : [],
-    )
-    return added.length === 0 ? calls : [...calls, ...added].slice(-toolCallLimits.calls)
-  }
-  if (message.type !== 'user' || typeof message.message.content === 'string') return calls
-  const results = message.message.content.flatMap((b) => (b.type === 'tool_result' ? [b] : []))
-  if (results.length === 0) return calls
-  return calls.map((c) => {
+  const decoded = decodeMessage(message)
+  if (Option.isNone(decoded)) return calls
+  const blocks = decoded.value.message.content.flatMap((b) => Option.toArray(decodeBlock(b)))
+  const added = blocks.flatMap((b): ToolCall[] =>
+    b.type === 'tool_use' && !calls.some((c) => c.id === b.id)
+      ? [
+          {
+            id: b.id,
+            name: store(b.name, proxyToken),
+            input: Object.fromEntries(
+              Object.entries(b.input).map(([k, v]) => [
+                k,
+                store(typeof v === 'string' ? v : (JSON.stringify(v) ?? ''), proxyToken),
+              ]),
+            ),
+            startedAt: now,
+          },
+        ]
+      : [],
+  )
+  const results = blocks.flatMap((b) => (b.type === 'tool_result' ? [b] : []))
+  if (added.length === 0 && results.length === 0) return calls
+  return [...calls, ...added].slice(-toolCallLimits.callsPerRun).map((c) => {
     const block = results.find((b) => b.tool_use_id === c.id)
     return block === undefined
       ? c

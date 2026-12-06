@@ -432,8 +432,8 @@ const RunItem = ({ run }: { run: Run }) => (
           <p className="muted">
             Recorded from the messages the Claude Agent SDK received from the agent. The agent can
             shape them, so they are not an audit record. Kurumi keeps the latest{' '}
-            {toolCallLimits.calls} tool calls of a Run and cuts each input and output at{' '}
-            {toolCallLimits.characters} characters.
+            {toolCallLimits.callsPerRun} tool calls of a Run and cuts each input and output at{' '}
+            {toolCallLimits.charactersPerText} characters.
           </p>
           <ToolCalls run={run} />
         </div>

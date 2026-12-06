@@ -67,8 +67,7 @@ export const ToolCall = Schema.Struct({
 })
 export type ToolCall = typeof ToolCall.Type
 
-/** Host が Run ごとに持つ Tool Call の上限。Web も表示に使う */
-export const toolCallLimits = { calls: 200, characters: 4_000 } as const
+export const toolCallLimits = { callsPerRun: 200, charactersPerText: 4_000 } as const
 
 export const Run = Schema.Struct({
   id: Schema.String,
