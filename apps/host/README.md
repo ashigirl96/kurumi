@@ -71,21 +71,33 @@ CLI と Web は同じ操作を持つ。
 | Connection の一覧・雛形 | `kurumi connection list`・`kurumi connection templates` | Connections |
 | Connection を足す | `printf %s "$TOKEN" \| kurumi connection add anthropic [--name <名前>]` | Connections の add |
 | Connection を消す | `kurumi connection remove <名前>` | Connections の remove |
+| Action の一覧 | `kurumi action list` | Actions |
 | Run を始める | `kurumi run start -c anthropic [-c github] [--detach] '<プロンプト>'` | Runs の start |
 | Run の一覧・詳細 | `kurumi run list`・`kurumi run show <id>` | Runs |
 
+- `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin が出る。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
-- `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が断った要求を標準エラーに出す。`--detach` は始めたらすぐ戻る。
+- `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
 - Run の状態は Host のメモリにあり、Host を止めると消える。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わる。作業場所は `<Kurumi Home>/runs/<id>/work` に残る。
+
+## Codemode の Plugin
+
+Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の Action を 1 つのコードで組み合わせて呼べる。Codemode はイメージに入れた `@shiftlabs/codemode` で、`codemode` は bun で動かす（イメージの `node` 20 の `fetch` は `HTTPS_PROXY` を読まず、中継を通らないため）。Plugin は Agent Sandbox の中でだけ動き、安全性の境界は今までどおり Agent Sandbox と Credential Gateway が持つ。
+
+- Template が `plugin` を持つとき（今は `github` だけ）、Connection を足すときにその対応が Connection に写る。**既にある Connection は Plugin を持たない**（自動では書き込まない）。Codemode から使うには、Connection を消して足し直す。
+- Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/runs/<id>/cfg/rules/kurumi-actions.md` で、使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
+- `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、Plugin を持つ Connection を名指した Run だけが `the Action list is unavailable: <原因>` で失敗し、Plugin を持たない Run と、ほかの操作は影響を受けない。
+- Credential Gateway の出来事（`sent`・`failed`・`refused`）は HTTP 通信の観測で、どの Action が動いたかも、外部サービスでの副作用の成否も保証しない。
 
 ## 1 回の Run
 
 1. Host API の `POST /api/runs` を Kurumi のサービスが受け、名指した Connection の秘密を保管から読む。モデルの API の Connection が無ければ断る。
 2. Run を `running` で記録して応答し、裏の fiber で残りを進める。
-3. Credential Gateway を `127.0.0.1` の空いている port で起こす（`packages/credential-gateway`）。
-4. `--internal` のネットワークと、秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
-5. Claude Agent SDK の `query()` が、CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。Gateway の出来事は Run に積む。
-6. 終わったら、結果を `succeeded` か `failed` で記録し、コンテナ・中継・ネットワーク・Credential Gateway を消す。
+3. Codemode の設定と Action の案内を作る。Action の一覧は、Plugin を持つ Connection を名指したときだけ読む（名指さない Run は connections が空で、案内は Action が無いと書く）。
+4. Credential Gateway を `127.0.0.1` の空いている port で起こす（`packages/credential-gateway`）。
+5. `--internal` のネットワークと、秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
+6. Claude Agent SDK の `query()` が、CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。Gateway の出来事は Run に積む。
+7. 終わったら、結果を `succeeded` か `failed` で記録し、コンテナ・中継・ネットワーク・Credential Gateway を消す。
 
 ## 守っていること
 
@@ -95,7 +107,7 @@ CLI と Web は同じ操作を持つ。
 - コンテナは `--read-only`、`--cap-drop ALL`、`no-new-privileges`、ホストの利用者の uid で動く。外の名前は引けず、外へ出る経路は中継と Credential Gateway だけである。
 - Credential Gateway は、プロキシの資格情報を持たない要求を `407`、名指した Connection の宛先でない `CONNECT` と平文の HTTP を `403` で断る。
 - 秘密は `connections.db` に AES-256-GCM で封をして置き、鍵は隣の `connections.key`（0600）に置く。
-- SDK の `settingSources: []` と `strictMcpConfig` で、エージェントが書ける作業場所の設定・hooks・MCP を読ませない。
+- SDK の `settingSources: ['user']` は Run の設定のディレクトリ（`/cfg`）の `rules/` などを読む。エージェントがそこを書き換えても効くのはコンテナの中だけで、外への要求は Credential Gateway が判断する。`strictMcpConfig` で、MCP の設定は読ませない。
 
 ## 作業場所を開くときの注意
 
@@ -106,5 +118,5 @@ CLI と Web は同じ操作を持つ。
 ```sh
 sh scripts/check-test.sh                                          # docker の要らない試験（Host API と CLI は本物の Host を起こす）
 KURUMI_DOCKER_CHECKS=1 bun test apps/host/src/isolation.test.ts   # 本物の Docker での隔離
-CLAUDE_REAL_TOKEN=<sk-ant-oat…> bun test apps/cli/src/real.test.ts # CLI から Host を通した、本物の Claude Code での 1 回の Run
+CLAUDE_REAL_TOKEN=<sk-ant-oat…> bun test apps/cli/src/real.test.ts # CLI から Host を通した、本物の Claude Code での 1 回の Run（GITHUB_REAL_PAT も付けると、github の Plugin で kurumi-sandbox の issue に comment を書く試験も流れる）
 ```

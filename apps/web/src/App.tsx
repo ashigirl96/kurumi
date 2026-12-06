@@ -2,7 +2,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { useCallback, useEffect, useState } from 'react'
 
 import { host } from './host.ts'
-import { ConnectionsPanel, HostPanel, RunsPanel } from './panels.tsx'
+import { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel } from './panels.tsx'
 
 /** Host の状態を `ms` ごとに読み直す。Web は状態を持たず、表示するだけ */
 const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
@@ -27,6 +27,7 @@ const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
 const loadStatus = () => host((c) => c.status())
 const loadConnections = () => host((c) => c.connections.list())
 const loadTemplates = () => host((c) => c.connections.templates())
+const loadActions = () => host((c) => c.actions.list())
 const loadRuns = () => host((c) => c.runs.list())
 
 const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
@@ -44,6 +45,7 @@ export const App = () => {
   const status = usePoll(loadStatus, 2000)
   const connections = usePoll(loadConnections, 5000)
   const templates = usePoll(loadTemplates, 60_000)
+  const actions = usePoll(loadActions, 60_000)
   const runs = usePoll(loadRuns, 1000)
   const reachable = status.error ? false : status.value ? true : undefined
 
@@ -58,6 +60,7 @@ export const App = () => {
           <TabsList aria-label="Kurumi">
             <TabsTab value="host">Host</TabsTab>
             <TabsTab value="connections">Connections</TabsTab>
+            <TabsTab value="actions">Actions</TabsTab>
             <TabsTab value="runs">Runs</TabsTab>
           </TabsList>
           <TabsPanel value="host">
@@ -69,6 +72,9 @@ export const App = () => {
               templates={templates.value ?? []}
               refresh={connections.refresh}
             />
+          </TabsPanel>
+          <TabsPanel value="actions">
+            <ActionsPanel actions={actions.value} error={actions.error} />
           </TabsPanel>
           <TabsPanel value="runs">
             <RunsPanel

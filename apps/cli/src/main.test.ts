@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { join } from 'node:path'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 
 import { templates } from '@kurumi/connections/model'
 import { startHost } from '@kurumi/host/testing'
@@ -10,9 +12,9 @@ beforeAll(async () => {
 })
 afterAll(() => host.stop())
 
-const kurumi = async (args: string[], { stdin = '', url = host.url } = {}) => {
+const kurumi = async (args: string[], { stdin = '', url = host.url, home = host.home } = {}) => {
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), ...args], {
-    env: { ...process.env, KURUMI_HOST_URL: url, KURUMI_HOME: host.home },
+    env: { ...process.env, KURUMI_HOST_URL: url, KURUMI_HOME: home },
     stdin: new Blob([stdin]),
     stdout: 'pipe',
     stderr: 'pipe',
@@ -36,10 +38,49 @@ test('Connection を標準入力の秘密で足し、一覧に秘密を出さず
     0,
   )
   const listed = await kurumi(['connection', 'list'])
-  expect(listed.out).toBe('github\tgithub.com:443 api.github.com:443\n')
+  expect(listed.out).toBe('github\tgithub.com:443 api.github.com:443\tgithub\n')
   expect(listed.out).not.toContain('github_pat_abc')
+  expect((await kurumi(['connection', 'add', 'anthropic'], { stdin: 'sk-ant-oat-abc' })).code).toBe(
+    0,
+  )
+  expect((await kurumi(['connection', 'list'])).out).toContain('api.anthropic.com:443\t-\n')
+  expect((await kurumi(['connection', 'templates'])).out).toBe(
+    'anthropic\tapi.anthropic.com:443\t-\ngithub\tgithub.com:443 api.github.com:443\tgithub\n',
+  )
   expect((await kurumi(['connection', 'remove', 'github'])).code).toBe(0)
+  expect((await kurumi(['connection', 'remove', 'anthropic'])).code).toBe(0)
   expect((await kurumi(['connection', 'list'])).out).toBe('')
+})
+
+test('Action の一覧を、Template が名指した Plugin の分だけ、タブ区切りで 1 行に 1 つ出す。読めなければ 1 行で出して 1 で終わる', async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
+  const actions = [
+    { plugin: 'github', action: 'issue.get', access: 'read', description: 'Get an issue' },
+    { plugin: 'slack', action: 'message.send', access: 'write', description: 'Send a message' },
+  ]
+  writeFileSync(
+    join(bin, 'docker'),
+    `#!/bin/sh\ncase "$1 $2" in\n"image inspect") exit 0;;\n"run --rm") echo '${JSON.stringify(actions)}';;\n*) exit 1;;\nesac\n`,
+  )
+  chmodSync(join(bin, 'docker'), 0o755)
+  const withDocker = await startHost('http://localhost:5173', {
+    PATH: `${bin}:${dirname(process.execPath)}`,
+  })
+  const withoutDocker = await startHost('http://localhost:5173', {
+    PATH: dirname(process.execPath),
+  })
+  try {
+    const listed = await kurumi(['action', 'list'], withDocker)
+    expect(listed).toMatchObject({ code: 0, out: 'github\tissue.get\tread\tGet an issue\n' })
+    const unavailable = await kurumi(['action', 'list'], withoutDocker)
+    expect(unavailable.code).toBe(1)
+    expect(unavailable.err).toStartWith('kurumi: the Action list is unavailable: ')
+    expect(unavailable.err.trimEnd().split('\n')).toHaveLength(1)
+  } finally {
+    await withDocker.stop()
+    await withoutDocker.stop()
+    rmSync(bin, { recursive: true, force: true })
+  }
 })
 
 test('Host が断った操作は、理由を 1 行で出して 1 で終わる', async () => {
@@ -83,7 +124,7 @@ test('Zsh の補完を CLI の定義から作る。Template は保管が知る�
   for (const line of [
     "'connection:Manage Connections'",
     "'remove:Remove a Connection'",
-    "'show:Show a Run with its gateway events'",
+    "'show:Show a Run and the HTTP requests the gateway observed'",
     `:Template to make the Connection from:(${Object.keys(templates).join(' ')})`,
     "'*--connection[Connection the Run may use (repeatable)]:value:'",
   ])

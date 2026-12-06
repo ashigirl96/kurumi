@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 
 import { HostApi, hostTokenPath } from '@kurumi/host-api'
 import { Effect } from 'effect'
@@ -42,10 +43,12 @@ test('Host の状態と雛形を返す', async () => {
   const status = await ok((c) => c.status())
   expect(status.home).toBe(host.home)
   expect(status.runningRuns).toBe(0)
-  expect((await ok((c) => c.connections.templates())).map((t) => t.name)).toEqual([
-    'anthropic',
-    'github',
+  const templates = await ok((c) => c.connections.templates())
+  expect(templates.map((t) => [t.name, t.plugin])).toEqual([
+    ['anthropic', undefined],
+    ['github', 'github'],
   ])
+  expect(JSON.stringify(templates)).not.toContain('secretField')
 })
 
 test('Connection を足し、一覧に出し、消す。秘密はどの応答にも出ない', async () => {
@@ -54,9 +57,20 @@ test('Connection を足し、一覧に出し、消す。秘密はどの応答に
     c.connections.add({ payload: { template: 'github', name: 'gh', secret } }),
   )
   expect(added.name).toBe('gh')
+  expect(added.plugin).toBe('github')
+  const anthropic = await ok((c) =>
+    c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-never-shown' } }),
+  )
+  expect(anthropic.plugin).toBeUndefined()
   const listed = await ok((c) => c.connections.list())
-  expect(listed.map((x) => x.name)).toEqual(['gh'])
+  expect(listed.map((x) => [x.name, x.plugin])).toEqual([
+    ['anthropic', undefined],
+    ['gh', 'github'],
+  ])
   expect(JSON.stringify([added, listed])).not.toContain(secret)
+  expect(JSON.stringify([added, listed])).not.toContain('sk-ant-oat-never-shown')
+  expect(JSON.stringify(listed)).not.toContain('secretField')
+  await ok((c) => c.connections.remove({ params: { name: 'anthropic' } }))
   await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
   expect(await ok((c) => c.connections.list())).toEqual([])
 })
@@ -123,4 +137,84 @@ test('同じ port で起こした 2 つ目の Host は落ち、動いている H
   expect(await second.exited).not.toBe(0)
   expect(readFileSync(hostTokenPath(host.home), 'utf8')).toBe(host.token)
   expect((await ok((c) => c.status())).pid).not.toBe(second.pid)
+})
+
+test('Docker が見つからない Host は、Action の一覧だけを断り、ほかの操作は今までどおり動く', async () => {
+  const noDocker = await startHost('http://localhost:5173', { PATH: dirname(process.execPath) })
+  try {
+    const client = (
+      f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<unknown, unknown>,
+    ) =>
+      Effect.runPromise(
+        HttpApiClient.make(HostApi, {
+          baseUrl: noDocker.url,
+          transformClient: HttpClient.mapRequest(
+            flow(HttpClientRequest.bearerToken(noDocker.token)),
+          ),
+        }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
+      )
+    const actions = await client((c) => c.actions.list())
+    expect(actions).toMatchObject({ _tag: 'Failure', failure: { _tag: 'ActionsUnavailable' } })
+    expect(await client((c) => c.status())).toMatchObject({ _tag: 'Success' })
+    expect(await client((c) => c.connections.list())).toMatchObject({
+      _tag: 'Success',
+      success: [],
+    })
+  } finally {
+    await noDocker.stop()
+  }
+})
+
+test('Action の一覧を読めない Host は、Plugin を持つ Connection を名指した Run だけを、理由を添えて失敗させる', async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
+  // image inspect だけが通り、イメージの中身を読む docker run は失敗する
+  writeFileSync(
+    join(bin, 'docker'),
+    '#!/bin/sh\ncase "$1 $2" in\n"image inspect") exit 0;;\n"run --rm") echo "no actions here" >&2; exit 1;;\n*) exit 1;;\nesac\n',
+  )
+  chmodSync(join(bin, 'docker'), 0o755)
+  const fake = await startHost('http://localhost:5173', {
+    PATH: `${bin}:${dirname(process.execPath)}`,
+  })
+  try {
+    const client = <A, E>(f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>) =>
+      Effect.runPromise(
+        HttpApiClient.make(HostApi, {
+          baseUrl: fake.url,
+          transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(fake.token))),
+        }).pipe(Effect.flatMap(f), Effect.provide(FetchHttpClient.layer)),
+      )
+    await client((c) =>
+      c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
+    )
+    await client((c) =>
+      c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
+    )
+    const finished = async (connectionNames: string[]) => {
+      const started = await client((c) =>
+        c.runs.start({ payload: { prompt: 'hi', connectionNames } }),
+      )
+      for (let i = 0; i < 100; i++) {
+        const run = await client((c) => c.runs.get({ params: { id: started.id } }))
+        if (run.status._tag !== 'running') return run
+        await Bun.sleep(100)
+      }
+      throw new Error('the Run did not finish')
+    }
+    const withPlugin = await finished(['anthropic', 'github'])
+    expect(withPlugin.plugins).toEqual(['github'])
+    expect(withPlugin.status).toMatchObject({ _tag: 'failed' })
+    const reason = withPlugin.status._tag === 'failed' ? withPlugin.status.reason : ''
+    expect(reason).toContain('the Action list is unavailable:')
+    expect(reason).toContain('no actions here')
+
+    const withoutPlugin = await finished(['anthropic'])
+    expect(withoutPlugin.plugins).toEqual([])
+    expect(withoutPlugin.status).toMatchObject({ _tag: 'failed' })
+    const other = withoutPlugin.status._tag === 'failed' ? withoutPlugin.status.reason : ''
+    expect(other).not.toContain('Action list')
+  } finally {
+    await fake.stop()
+    rmSync(bin, { recursive: true, force: true })
+  }
 })

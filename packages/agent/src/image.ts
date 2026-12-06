@@ -35,3 +35,45 @@ export const ensureImage = async (tag = agentImageTag(), contextDir = agentImage
   if ((await build.exited) !== 0) throw new Error(`docker build ${tag} failed`)
   return tag
 }
+
+const actionsPath = '/opt/kurumi/actions.json'
+
+export type ImageAction = {
+  readonly plugin: string
+  readonly action: string
+  readonly access: 'read' | 'write'
+  readonly description: string
+}
+
+const readActionsFromImage = async (tag: string): Promise<ImageAction[]> => {
+  const proc = Bun.spawn(['docker', 'run', '--rm', '--network', 'none', tag, 'cat', actionsPath], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  if (code !== 0) throw new Error(`could not read ${actionsPath} from ${tag}: ${err.trim()}`)
+  // 入力の Schema は 2MB を超える一覧の大半なので、覚えるのは使う欄だけにする
+  const all: ImageAction[] = JSON.parse(out)
+  return all.map(({ plugin, action, access, description }) => ({
+    plugin,
+    action,
+    access,
+    description,
+  }))
+}
+
+const actionsByTag = new Map<string, Promise<ImageAction[]>>()
+
+/** イメージのタグごとに 1 度だけ取り出して覚える。失敗は覚えず、次に呼べばやり直す */
+export const readActions = (tag: string): Promise<ImageAction[]> => {
+  const known = actionsByTag.get(tag)
+  if (known !== undefined) return known
+  const read = readActionsFromImage(tag)
+  actionsByTag.set(tag, read)
+  read.catch(() => actionsByTag.delete(tag))
+  return read
+}

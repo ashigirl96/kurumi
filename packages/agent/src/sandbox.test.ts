@@ -9,6 +9,7 @@ const spec: SandboxSpec = {
   image: 'kurumi-agent:x',
   user: '501:20',
   configDir: '/h/runs/abc/cfg',
+  codemodeDir: '/h/runs/abc/codemode',
   workspaceDir: '/h/runs/abc/work',
   homeDir: '/h/runs/abc/home',
   caBundlePath: '/h/ca/bundle.crt',
@@ -29,6 +30,7 @@ test('エージェントのコンテナは、実行のネットワークだけ�
     '--user 501:20',
     '--label kurumi',
     '-v /h/ca/bundle.crt:/etc/kurumi/ca.pem:ro',
+    '-v /h/runs/abc/codemode:/.codemode:ro',
   ])
     expect(p).toContain(expected)
   expect(args).toContain('--read-only')

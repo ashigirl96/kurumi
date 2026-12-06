@@ -65,17 +65,17 @@ const connection = Command.make('connection').pipe(
       Effect.fn(function* () {
         for (const c of yield* (yield* Host).connections.list())
           yield* Console.log(
-            `${c.name}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}`,
+            `${c.name}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${c.plugin ?? '-'}`,
           )
       }),
-    ).pipe(Command.withDescription('List Connections and their destinations')),
+    ).pipe(Command.withDescription('List Connections with their destinations and Plugin')),
     Command.make(
       'templates',
       {},
       Effect.fn(function* () {
         for (const t of yield* (yield* Host).connections.templates())
           yield* Console.log(
-            `${t.name}\t${t.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}`,
+            `${t.name}\t${t.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${t.plugin ?? '-'}`,
           )
       }),
     ).pipe(Command.withDescription('List the Templates a Connection can be made from')),
@@ -110,6 +110,20 @@ const connection = Command.make('connection').pipe(
   ]),
 )
 
+const action = Command.make('action').pipe(
+  Command.withDescription('Observe the Actions Agents can call'),
+  Command.withSubcommands([
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const a of yield* (yield* Host).actions.list())
+          yield* Console.log(`${a.plugin}\t${a.action}\t${a.access}\t${a.description}`)
+      }),
+    ).pipe(Command.withDescription('List the Actions of the Plugins Kurumi supports')),
+  ]),
+)
+
 const run = Command.make('run').pipe(
   Command.withDescription('Start and observe Runs'),
   Command.withSubcommands([
@@ -141,7 +155,8 @@ const run = Command.make('run').pipe(
           }),
         )
         for (const e of done.events)
-          if (e.kind !== 'sent') yield* Console.error(`kurumi: gateway ${JSON.stringify(e)}`)
+          if (e.kind !== 'sent')
+            yield* Console.error(`kurumi: gateway observed ${JSON.stringify(e)}`)
         if (done.status._tag === 'succeeded') yield* Console.log(done.status.result)
         if (done.status._tag === 'failed') yield* fail(`the run failed: ${done.status.reason}`)
       }),
@@ -160,17 +175,18 @@ const run = Command.make('run').pipe(
         const r = yield* (yield* Host).runs.get({ params: { id } })
         yield* Console.log(JSON.stringify(r, null, 2))
       }),
-    ).pipe(Command.withDescription('Show a Run with its gateway events')),
+    ).pipe(Command.withDescription('Show a Run and the HTTP requests the gateway observed')),
   ]),
 )
 
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, run]),
+  Command.withSubcommands([status, connection, action, run]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
     ConnectionRejected: (e) => fail(e.message),
+    ActionsUnavailable: (e) => fail(`the Action list is unavailable: ${e.message}`),
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
     RunRejected: (e) => fail(e.message),
     RunNotFound: (e) => fail(`no run ${e.id}`),

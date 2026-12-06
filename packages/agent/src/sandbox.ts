@@ -11,6 +11,7 @@ export type SandboxSpec = {
   /** `uid:gid` */
   readonly user: string
   readonly configDir: string
+  readonly codemodeDir: string
   readonly workspaceDir: string
   readonly homeDir: string
   readonly caBundlePath: string
@@ -94,6 +95,8 @@ export const dockerRunArgs = (
   '/tmp:exec',
   '-v',
   `${spec.configDir}:/cfg`,
+  '-v',
+  `${spec.codemodeDir}:/.codemode:ro`,
   '-v',
   `${spec.workspaceDir}:/work`,
   '-v',
