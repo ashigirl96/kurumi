@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
 
 import { BunRuntime, BunServices } from '@effect/platform-bun'
-import { HostApi, hostTokenPath, type Run } from '@kurumi/host-api'
+import { HostApi, hostTokenPath, kurumiHome, type Run } from '@kurumi/host-api'
 import { Config, Console, Context, Data, Effect, flow, Layer, Option, Schedule } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
@@ -20,10 +19,7 @@ class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()
       const baseUrl = yield* Config.String('KURUMI_HOST_URL').pipe(
         Config.withDefault('http://127.0.0.1:7420'),
       )
-      const home = yield* Config.String('KURUMI_HOME').pipe(
-        Config.withDefault(join(homedir(), '.kurumi-v2')),
-      )
-      const path = hostTokenPath(home)
+      const path = hostTokenPath(kurumiHome(process.env, homedir()))
       const token = yield* Effect.try({
         try: () => readFileSync(path, 'utf8').trim(),
         catch: () => new HostTokenMissing({ path }),

@@ -57,5 +57,5 @@ _Avoid_: proxy、vault
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Run ごとの作業場所を持つ。既定は `~/.kurumi-v2` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Run ごとの作業場所を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile

@@ -19,7 +19,7 @@ export const agentImageTag = (contextDir = agentImageDir) => {
       .update(`${name}\0`)
       .update(readFileSync(join(contextDir, name)))
       .update('\0')
-  return `kurumi-v2-agent:${hash.digest('hex').slice(0, 12)}`
+  return `kurumi-agent:${hash.digest('hex').slice(0, 12)}`
 }
 
 export const ensureImage = async (tag = agentImageTag(), contextDir = agentImageDir) => {

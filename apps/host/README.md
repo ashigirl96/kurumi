@@ -10,7 +10,7 @@ Kurumi は 3 つの実行単位で動く。Host が唯一の実行主体で、CL
 
 ## 起動
 
-前提は Docker Desktop for Mac と Bun。Kurumi Home の既定は `~/.kurumi-v2` で、`KURUMI_HOME` で変える。
+前提は Docker Desktop for Mac と Bun。Kurumi Home の既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 
 ```sh
 bun install

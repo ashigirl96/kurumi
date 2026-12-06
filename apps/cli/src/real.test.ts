@@ -23,7 +23,7 @@ const kurumi = async (args: string[], stdin = '') => {
 }
 
 const leftovers = async (kind: 'ps -a' | 'network ls') => {
-  const proc = Bun.spawn(['sh', '-c', `docker ${kind} -q --filter label=kurumi-v2`], {
+  const proc = Bun.spawn(['sh', '-c', `docker ${kind} -q --filter label=kurumi`], {
     stdout: 'pipe',
   })
   return (await new Response(proc.stdout).text()).trim()

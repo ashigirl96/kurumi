@@ -60,7 +60,7 @@ beforeAll(async () => {
   }
   for (const d of Object.values(dirs)) mkdirSync(d)
   spec = {
-    name: `kurumi-v2-iso-${token.slice(0, 8)}`,
+    name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel,
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,

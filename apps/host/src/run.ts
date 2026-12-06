@@ -9,7 +9,7 @@ import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import { Effect } from 'effect'
 
-export const dockerLabel = 'kurumi-v2'
+export const dockerLabel = 'kurumi'
 
 export const runDirs = (home: string, id: string) => {
   const dir = join(home, 'runs', id)
@@ -48,7 +48,7 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
     (g) => Effect.sync(g.stop),
   )
   const spec: SandboxSpec = {
-    name: `kurumi-v2-${input.id}`,
+    name: `kurumi-${input.id}`,
     label: dockerLabel,
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
