@@ -126,8 +126,12 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
       return
     }
     const headers: IncomingHttpHeaders = { ...req.headers }
-    const listed = (req.headers.connection ?? '').split(',')
-    for (const h of [...dropped, ...listed]) delete headers[h.trim().toLowerCase()]
+    // 本文の区切りは、Connection で名指されても消さない
+    const listed = (req.headers.connection ?? '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter((h) => h !== 'content-length' && h !== 'transfer-encoding')
+    for (const h of [...dropped, ...listed]) delete headers[h]
     attach(headers, t.credential.attach, t.credential.secret)
     headers.host = t.port === 443 ? t.host : `${t.host}:${t.port}`
     const override = o.upstreams?.[`${t.host}:${t.port}`]

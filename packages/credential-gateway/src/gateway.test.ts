@@ -172,6 +172,15 @@ test('Connection ヘッダーが名指した区間だけのヘッダーは、上
   expect(headers['x-kept']).toBe('1')
 })
 
+test('Connection ヘッダーが本文の長さを名指しても、長さは消さない', async () => {
+  const r = await curl('https://api.example.test/len', {
+    args: ['-H', 'connection: content-length', '-d', 'hello'],
+  })
+  const seen = JSON.parse(r.body)
+  expect(seen.headers['content-length']).toBe('5')
+  expect(seen.body).toBe('hello')
+})
+
 test('止めた後は、どの要求も通らない', async () => {
   const other = await startCredentialGateway({
     ca,
