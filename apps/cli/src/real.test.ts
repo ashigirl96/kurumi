@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
+import { dockerLabel } from '@kurumi/host/run'
 import { startHost } from '@kurumi/host/testing'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
@@ -22,8 +23,8 @@ const kurumi = async (args: string[], stdin = '') => {
   return { out, code }
 }
 
-const leftovers = async (kind: 'ps -a' | 'network ls') => {
-  const proc = Bun.spawn(['sh', '-c', `docker ${kind} -q --filter label=kurumi`], {
+const leftovers = async (kind: ['ps', '-a'] | ['network', 'ls']) => {
+  const proc = Bun.spawn(['docker', ...kind, '-q', '--filter', `label=${dockerLabel(host.home)}`], {
     stdout: 'pipe',
   })
   return (await new Response(proc.stdout).text()).trim()
@@ -45,8 +46,8 @@ test.skipIf(token === undefined)(
     const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
     const run: { workspace: string } = JSON.parse((await kurumi(['run', 'show', id])).out)
     expect(await Bun.file(join(run.workspace, 'answer.txt')).text()).toContain('kurumi-ok')
-    expect(await leftovers('ps -a')).toBe('')
-    expect(await leftovers('network ls')).toBe('')
+    expect(await leftovers(['ps', '-a'])).toBe('')
+    expect(await leftovers(['network', 'ls'])).toBe('')
   },
   300_000,
 )
