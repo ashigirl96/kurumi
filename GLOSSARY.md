@@ -20,21 +20,25 @@ _Avoid_: client、tool
 Host API を呼ぶ、開発者が Host の状態を見て操作する画面。CLI でできる操作と確認はここでもできる。ドメインの処理も状態も持たない。
 _Avoid_: dashboard、frontend、UI
 
+**Workspace（作業場所）**:
+エージェントが読み書きするファイルを残す場所。有効な Session を 1 つ持ち、Session をリセットしても残る。コンテナの `/work` に当たる。
+_Avoid_: workdir、sandbox、project
+
+**Session（セッション）**:
+1 つの Workspace の中で続く、エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぐ。利用者がリセットすると、Workspace は新しい Session に替わり、古い Session の会話は消える。それまでの Run の記録は残る。文脈は Claude Agent SDK の Session が持ち、Kurumi は独自の会話の履歴を持たない。
+_Avoid_: conversation、thread、chat、turn
+
 **Run（実行）**:
-1 つのプロンプトを、1 つの Agent Sandbox の中のエージェントが最後まで処理する 1 回。状態は実行中・成功・失敗のいずれかで、Host がメモリに持ち、Host を止めると消える。Run どうしは文脈も作業場所も共有しない。続きの会話は持たない。
-_Avoid_: turn、session、job
+1 つの Session の中で、1 つのプロンプトを、1 つの Agent Sandbox の中のエージェントが最後まで処理する 1 回。状態は実行中・成功・失敗・中断のいずれかで、中断は利用者が止めたか Host が止まったときである。同じ Session で同時に動く Run は 1 つまでで、中断・失敗した Run を自動で再実行しない。
+_Avoid_: turn、job
 
 **Agent（エージェント）**:
 Run の中で、Agent Sandbox の Claude Code CLI として動き、プロンプトを処理する主体。Claude Agent SDK はホストに残り、CLI だけがコンテナで動く。
 _Avoid_: bot
 
 **Tool Call（ツール呼び出し）**:
-Run の中で Agent が Claude Code のツール（Bash・Read など）を 1 回呼んだこと。名前・入力・結果・失敗を、Claude Agent SDK のメッセージから Host が上限付きで記録し、Run と同じ寿命でメモリに持つ。Agent が中身を左右できるので、監査の記録には使わない。`codemode exec` も Bash の Tool Call として見える。
+Run の中で Agent が Claude Code のツール（Bash・Read など）を 1 回呼んだこと。名前・入力・結果・失敗を、Claude Agent SDK のメッセージから Host が上限付きで記録し、Run と同じ寿命で持つ。Agent が中身を左右できるので、監査の記録には使わない。`codemode exec` も Bash の Tool Call として見える。
 _Avoid_: Action、tool use、audit log
-
-**Workspace（作業場所）**:
-1 つの Run が持つ、エージェントが読み書きするファイルの置き場。コンテナの `/work` に当たり、Run が終わっても Kurumi Home に残る。
-_Avoid_: workdir、sandbox
 
 **Agent Sandbox（エージェントの実行環境）**:
 エージェントの CLI と、モデルが書いたコードが動く、Run ごとの隔離された環境。外へ出る経路の無いネットワークに居て、Credential を持たず、外への通信はすべて中継を経て Credential Gateway を通る。
@@ -75,5 +79,5 @@ _Avoid_: connector、integration、extension
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Run ごとの作業場所を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Workspace と Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile
