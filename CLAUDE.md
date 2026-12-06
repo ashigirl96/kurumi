@@ -34,8 +34,5 @@ CI は `static`（`bun run check:static`）と `test`（`bun run test`）を Lin
 
 This repository uses the Effect Typescript library.
 
-Before writing any Effect code, first read `apps/host/node_modules/effect/AGENTS.md`
-**completely**, and follow the links in the file when required.
-
-If you need to learn more about particular Effect apis and concepts that the
-guide doesn't cover, search through the source code in `apps/host/node_modules/effect/src`.
+Before writing any Effect code, first read `node_modules/effect/AGENTS.md` **completely**, and follow the links in the file when required.
+If you need to learn more about particular Effect apis and concepts that the guide doesn't cover, search through the source code in `node_modules/effect/src`.
