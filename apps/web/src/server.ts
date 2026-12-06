@@ -56,7 +56,7 @@ const toHost = async (req: Request) => {
     headers,
     body: req.body,
     redirect: 'manual',
-  })
+  }).catch(() => Response.json({ message: `cannot reach the Host at ${hostUrl}` }, { status: 503 }))
 }
 
 const server = Bun.serve({
@@ -66,4 +66,18 @@ const server = Bun.serve({
   development: process.env['NODE_ENV'] !== 'production' && { hmr: true, console: true },
 })
 
-console.log(`Kurumi Web: http://localhost:${server.port}/#token=${webToken}`)
+const signIn = `http://localhost:${server.port}/#token=${webToken}`
+// launchd から起こすと標準出力はログのファイルになるので、入場の URL は端末にだけ出し、Finder から開ける 0600 のファイルに置く
+writeFileSync(
+  join(home, 'web.webloc'),
+  `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>URL</key><string>${signIn}</string></dict></plist>
+`,
+  { mode: 0o600 },
+)
+console.log(
+  process.stdout.isTTY
+    ? `Kurumi Web: ${signIn}`
+    : `Kurumi Web: http://localhost:${server.port} (sign in by opening ${join(home, 'web.webloc')})`,
+)

@@ -15,11 +15,11 @@ Kurumi は 3 つの実行単位で動く。Host が唯一の実行主体で、CL
 ```sh
 bun install
 bun run host                      # Host を 127.0.0.1:7420 で起こす（KURUMI_HOST_PORT で変える）
-bun run web                       # 別の端末で。出てきた http://localhost:5173/#token=… を開く（KURUMI_WEB_PORT で変える）
+bun run web                       # 別の端末で。端末に出る http://localhost:5173/#token=… を開く（KURUMI_WEB_PORT で変える）
 bun run kurumi status             # 別の端末で。CLI は KURUMI_HOST_URL（既定 http://127.0.0.1:7420）に繋ぐ
 ```
 
-Host は起動のたびに Host API のトークンを `<Kurumi Home>/host-token`（0600）に書く。CLI はそれを読んで Host API を呼ぶ。Web のサーバー（`apps/web/src/server.ts`）は `/api` を Host に中継し、そのときにトークンを付ける。ブラウザにはトークンを渡さない。中継するのは、起動時に出す入場の URL（`<Kurumi Home>/web-token`、0600 から作る）を開いたページが、`x-kurumi-web-token` ヘッダーを付けた要求だけである。ページは URL の `#token=` を `localStorage` に移してアドレスバーから消す。クッキーはポートを区別せず `localhost` のほかのポートにも送られるので使わない。入場のトークンを替えるときは、`web-token` を消して Web を起こし直す。Web を 5173 のほかの port で開くなら、Host を `KURUMI_WEB_ORIGIN=http://localhost:<port>` を付けて起こす。
+Host は起動のたびに Host API のトークンを `<Kurumi Home>/host-token`（0600）に書く。CLI はそれを読んで Host API を呼ぶ。Web のサーバー（`apps/web/src/server.ts`）は `/api` を Host に中継し、そのときにトークンを付ける。ブラウザにはトークンを渡さない。中継するのは、起動時に出す入場の URL（`<Kurumi Home>/web-token`、0600 から作る）を開いたページが、`x-kurumi-web-token` ヘッダーを付けた要求だけである。ページは URL の `#token=` を `localStorage` に移してアドレスバーから消す。Web は入場の URL を、標準出力が端末のときだけ出し、いつも `<Kurumi Home>/web.webloc`（0600）に書く。クッキーはポートを区別せず `localhost` のほかのポートにも送られるので使わない。入場のトークンを替えるときは、`web-token` を消して Web を起こし直す。Web を 5173 のほかの port で開くなら、Host を `KURUMI_WEB_ORIGIN=http://localhost:<port>` を付けて起こす。
 
 ## 操作
 

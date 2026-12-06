@@ -25,7 +25,7 @@ const messageOf = (e: unknown) => {
   if (e._tag === 'RunNotFound' && 'id' in e) return `no run ${String(e.id)}`
   if (e._tag === 'HttpClientError')
     return 'message' in e && /\(401 /.test(String(e.message))
-      ? 'open the sign-in URL that `bun run web` printed'
+      ? 'open web.webloc in the Kurumi Home to sign in'
       : 'cannot reach the Host'
   return 'message' in e ? String(e.message) : String(e._tag)
 }
