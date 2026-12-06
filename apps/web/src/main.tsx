@@ -1,10 +1,14 @@
 import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
+import { createRoot, type Root } from 'react-dom/client'
 
 import { App } from './App.tsx'
 
-createRoot(document.getElementById('root')!).render(
+const app = (
   <StrictMode>
     <App />
-  </StrictMode>,
+  </StrictMode>
 )
+
+// HMR で読み直されても、同じ root に描き直す
+const hot: { root?: Root } = import.meta.hot.data
+;(hot.root ??= createRoot(document.getElementById('root')!)).render(app)

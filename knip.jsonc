@@ -5,6 +5,7 @@
   "workspaces": {
     "apps/host": { "entry": ["src/main.ts"] },
     "apps/cli": { "entry": ["src/main.ts"] },
-    "apps/web": { "entry": ["src/main.tsx"] },
+    // src/index.html が main.tsx を読み込む。Knip は HTML の import を辿らない。
+    "apps/web": { "entry": ["src/server.ts", "src/main.tsx"] },
   },
 }
