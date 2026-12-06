@@ -60,6 +60,7 @@ export const Run = Schema.Struct({
   id: Schema.String,
   prompt: Schema.String,
   connectionNames: Schema.Array(Schema.String),
+  plugins: Schema.Array(Schema.String),
   workspace: Schema.String,
   startedAt: Schema.Number,
   finishedAt: Schema.optional(Schema.Number),

@@ -20,11 +20,17 @@ import {
 } from '@kurumi/host-api'
 import { Cause, Context, Effect, Exit, FiberSet, Layer } from 'effect'
 
-import { dockerLabel, executeRun, runDirs } from './run.ts'
+import type { PluginUse } from './codemode.ts'
+import { dockerLabel, executeRun, RunSetupError, runDirs } from './run.ts'
 
 const modelApi = 'api.anthropic.com:443'
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+const reasonOf = (cause: Cause.Cause<unknown>) => {
+  const e = Cause.squash(cause)
+  return e instanceof RunSetupError ? e.message : Cause.pretty(cause)
+}
 
 const statusOf = (result: SDKResultMessage): RunStatus =>
   result.subtype === 'success' && !result.is_error
@@ -146,11 +152,17 @@ export class Kurumi extends Context.Service<
                 return yield* new RunRejected({
                   message: `name a connection for ${modelApi} (e.g. anthropic)`,
                 })
+              const connections = new Map(store.list().map((c) => [c.name, c]))
+              const uses: PluginUse[] = [...new Set(connectionNames)].flatMap((name) => {
+                const plugin = connections.get(name)?.plugin
+                return plugin === undefined ? [] : [{ connection: name, plugin }]
+              })
               const id = randomBytes(6).toString('hex')
               const run: Run = {
                 id,
                 prompt,
                 connectionNames,
+                plugins: [...new Set(uses.map((u) => u.plugin.name))],
                 workspace: runDirs(home, id).workspaceDir,
                 startedAt: Date.now(),
                 status: { _tag: 'running' },
@@ -169,6 +181,7 @@ export class Kurumi extends Context.Service<
                   id,
                   prompt,
                   credentials,
+                  plugins: uses,
                   onEvent: (e) => update(id, (r) => ({ ...r, events: [...r.events, e] })),
                 }).pipe(
                   Effect.onExit((exit) =>
@@ -177,7 +190,7 @@ export class Kurumi extends Context.Service<
                         ? statusOf(exit.value)
                         : {
                             _tag: 'failed',
-                            reason: Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '',
+                            reason: Exit.isFailure(exit) ? reasonOf(exit.cause) : '',
                           },
                     ),
                   ),

@@ -12,8 +12,8 @@ export const runAgent = async (
     options: {
       cwd: '/work',
       systemPrompt: { type: 'preset', preset: 'claude_code' },
-      // 作業場所と HOME はエージェントが書けるので、そこの設定・hooks・MCP を読ませない
-      settingSources: [],
+      // エージェントが設定のディレクトリを書き換えても、効くのはコンテナの中だけで、外への要求は Credential Gateway が判断する
+      settingSources: ['user'],
       strictMcpConfig: true,
       // 隔離はコンテナと Credential Gateway に任せ、組織の設定で止められうる bypassPermissions の代わりに全部許す
       canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),

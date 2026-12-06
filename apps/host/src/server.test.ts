@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { HostApi, hostTokenPath } from '@kurumi/host-api'
@@ -161,5 +162,59 @@ test('Docker が見つからない Host は、Action の一覧だけを断り、
     })
   } finally {
     await noDocker.stop()
+  }
+})
+
+test('Action の一覧を読めない Host は、Plugin を持つ Connection を名指した Run だけを、理由を添えて失敗させる', async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
+  // image inspect だけが通り、イメージの中身を読む docker run は失敗する
+  writeFileSync(
+    join(bin, 'docker'),
+    '#!/bin/sh\ncase "$1 $2" in\n"image inspect") exit 0;;\n"run --rm") echo "no actions here" >&2; exit 1;;\n*) exit 1;;\nesac\n',
+  )
+  chmodSync(join(bin, 'docker'), 0o755)
+  const fake = await startHost('http://localhost:5173', {
+    PATH: `${bin}:${dirname(process.execPath)}`,
+  })
+  try {
+    const client = <A, E>(f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>) =>
+      Effect.runPromise(
+        HttpApiClient.make(HostApi, {
+          baseUrl: fake.url,
+          transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(fake.token))),
+        }).pipe(Effect.flatMap(f), Effect.provide(FetchHttpClient.layer)),
+      )
+    await client((c) =>
+      c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
+    )
+    await client((c) =>
+      c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
+    )
+    const finished = async (connectionNames: string[]) => {
+      const started = await client((c) =>
+        c.runs.start({ payload: { prompt: 'hi', connectionNames } }),
+      )
+      for (let i = 0; i < 100; i++) {
+        const run = await client((c) => c.runs.get({ params: { id: started.id } }))
+        if (run.status._tag !== 'running') return run
+        await Bun.sleep(100)
+      }
+      throw new Error('the Run did not finish')
+    }
+    const withPlugin = await finished(['anthropic', 'github'])
+    expect(withPlugin.plugins).toEqual(['github'])
+    expect(withPlugin.status).toMatchObject({ _tag: 'failed' })
+    const reason = withPlugin.status._tag === 'failed' ? withPlugin.status.reason : ''
+    expect(reason).toContain('the Action list is unavailable:')
+    expect(reason).toContain('no actions here')
+
+    const withoutPlugin = await finished(['anthropic'])
+    expect(withoutPlugin.plugins).toEqual([])
+    expect(withoutPlugin.status).toMatchObject({ _tag: 'failed' })
+    const other = withoutPlugin.status._tag === 'failed' ? withoutPlugin.status.reason : ''
+    expect(other).not.toContain('Action list')
+  } finally {
+    await fake.stop()
+    rmSync(bin, { recursive: true, force: true })
   }
 })

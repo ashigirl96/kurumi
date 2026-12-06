@@ -4,13 +4,19 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { ensureImage } from '@kurumi/agent/image'
+import { ensureImage, readActions } from '@kurumi/agent/image'
 import { openSandbox, removeSandbox, type Sandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
-import type { Credential, HostPortKey } from '@kurumi/connections/model'
+import { type Credential, type HostPortKey, templates } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
-import { type CredentialGateway, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
+import {
+  type CredentialGateway,
+  type GatewayEvent,
+  startCredentialGateway,
+} from '@kurumi/credential-gateway/gateway'
 
+import { writeCodemodeFiles } from './codemode.ts'
 import { dockerLabel } from './run.ts'
+import { startHost } from './testing.ts'
 
 const portOf = (server: Server) => {
   const address = server.address()
@@ -21,24 +27,27 @@ const portOf = (server: Server) => {
 const enabled = process.env['KURUMI_DOCKER_CHECKS'] === '1' && process.platform === 'darwin'
 
 const secret = 'real-secret-value'
+const githubSecret = 'real-github-secret'
 let dir: string
 let echo: Server
 let gateway: CredentialGateway
 let sandbox: Sandbox
 let spec: SandboxSpec | undefined
+const events: GatewayEvent[] = []
 
 beforeAll(async () => {
   if (!enabled) return
   dir = mkdtempSync(join(tmpdir(), 'kurumi-isolation-'))
   const [ca, image] = await Promise.all([ensureCa(join(dir, 'ca')), ensureImage()])
   echo = createServer((req, res) =>
-    res.end(JSON.stringify({ authorization: req.headers.authorization })),
+    res.end(JSON.stringify({ authorization: req.headers.authorization, url: req.url })),
   )
   await new Promise<void>((r) => echo.listen(0, '127.0.0.1', r))
   const token = crypto.randomUUID()
   gateway = await startCredentialGateway({
     ca,
     proxyToken: token,
+    log: (e) => events.push(e),
     credentials: new Map<HostPortKey, Credential>([
       [
         'api.example.test:443',
@@ -48,17 +57,33 @@ beforeAll(async () => {
           secret,
         },
       ],
+      [
+        'api.github.com:443',
+        {
+          connection: 'github',
+          attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
+          secret: githubSecret,
+        },
+      ],
     ]),
     upstreams: {
       'api.example.test:443': `http://127.0.0.1:${portOf(echo)}`,
+      'api.github.com:443': `http://127.0.0.1:${portOf(echo)}`,
     },
   })
   const dirs = {
     configDir: join(dir, 'cfg'),
+    codemodeDir: join(dir, 'codemode'),
     workspaceDir: join(dir, 'work'),
     homeDir: join(dir, 'home'),
   }
   for (const d of Object.values(dirs)) mkdirSync(d)
+  // Run の開始と同じ準備。example の Connection は Plugin を持たない
+  writeCodemodeFiles(
+    dirs,
+    [{ connection: 'github', plugin: templates['github']!.plugin! }],
+    await readActions(image),
+  )
   spec = {
     name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel(dir),
@@ -114,7 +139,7 @@ test.skipIf(!enabled)(
   'Connection の宛先には、コンテナが持たない秘密を Credential Gateway が付ける',
   async () => {
     const r = await sh('curl -s -H "authorization: Bearer fake" https://api.example.test/x')
-    expect(JSON.parse(r.out)).toEqual({ authorization: `Bearer ${secret}` })
+    expect(JSON.parse(r.out)).toMatchObject({ authorization: `Bearer ${secret}` })
     expect((await sh('env; cat /etc/kurumi/ca.pem')).out).not.toContain(secret)
   },
 )
@@ -123,3 +148,70 @@ test.skipIf(!enabled)('ルートは書けず、作業場所は書ける', async 
   expect((await sh('touch /opt/x')).code).not.toBe(0)
   expect((await sh('touch /work/x /tmp/x')).code).toBe(0)
 })
+
+test.skipIf(!enabled)(
+  'Plugin の Action は偽の上流に届き、上流には偽の値ではなく本物の秘密が届く',
+  async () => {
+    const r = await sh(
+      `codemode exec 'return await github.issue.get({ owner: "o", repo: "r", issueNumber: 7 })'`,
+    )
+    expect(r.code).toBe(0)
+    expect(JSON.parse(r.out)).toEqual({
+      authorization: `Bearer ${githubSecret}`,
+      url: '/repos/o/r/issues/7',
+    })
+    expect((await sh('cat /.codemode/config.json')).out).not.toContain(githubSecret)
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'エージェントが自分で書いた別の Plugin の設定でも、Run の Connection に無い宛先への要求は Credential Gateway に断られる',
+  async () => {
+    const r = await sh(
+      `mkdir -p /tmp/p/.codemode && cd /tmp/p && echo '{"connections":[{"name":"stripe","plugin":"stripe","config":{"secretKey":"sk_test_dummy"}}]}' > .codemode/config.json && codemode exec 'return await stripe.balance.get({})' 2>&1`,
+    )
+    expect(r.code).not.toBe(0)
+    expect(events).toContainEqual({
+      kind: 'refused',
+      status: 403,
+      host: 'api.stripe.com',
+      port: 443,
+    })
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Plugin を持たない Connection の Plugin は読み込まれず、/work に Codemode の設定も案内も無い',
+  async () => {
+    const connected: { plugin: string }[] = JSON.parse(
+      (await sh('codemode actions --connected --json')).out,
+    )
+    expect(new Set(connected.map((a) => a.plugin))).toEqual(new Set(['github']))
+    expect((await sh('ls -d /work/.codemode /work/rules /work/.claude 2>&1')).code).not.toBe(0)
+    expect((await sh('find /work -name "kurumi-actions.md" -o -name config.json')).out).toBe('')
+    expect((await sh('cat /cfg/rules/kurumi-actions.md')).out).toContain('github.issue.get')
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'GET /api/actions は、本物のイメージから github の Action を返す',
+  async () => {
+    const host = await startHost()
+    try {
+      const res = await fetch(`${host.url}/api/actions`, {
+        headers: { authorization: `Bearer ${host.token}` },
+      })
+      const actions: { plugin: string; action: string }[] = JSON.parse(await res.text())
+      expect(res.status).toBe(200)
+      expect(actions).toHaveLength(37)
+      expect(new Set(actions.map((a) => a.plugin))).toEqual(new Set(['github']))
+      expect(actions.map((a) => a.action)).toContain('issue.get')
+    } finally {
+      await host.stop()
+    }
+  },
+  60_000,
+)
