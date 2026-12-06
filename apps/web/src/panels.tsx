@@ -586,7 +586,11 @@ export const RunsPanel = ({
   )
 }
 
-const WorkspaceView = ({ detail: { workspace: w, runs } }: { detail: WorkspaceDetail }) => {
+const WorkspaceView = ({
+  detail: { workspace: w, runs, staleSandbox },
+}: {
+  detail: WorkspaceDetail
+}) => {
   const bySession = Map.groupBy(runs, (r) => r.sessionId)
   return (
     <div className="stack">
@@ -605,6 +609,10 @@ const WorkspaceView = ({ detail: { workspace: w, runs } }: { detail: WorkspaceDe
         <div>
           <dt>Running run</dt>
           <dd className="mono">{w.runningRunId ?? '—'}</dd>
+        </div>
+        <div>
+          <dt>Old agent sandbox</dt>
+          <dd>{staleSandbox ? 'Not confirmed gone' : 'None'}</dd>
         </div>
         <div>
           <dt>Created</dt>

@@ -1,11 +1,17 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ensureImage, readActions } from '@kurumi/agent/image'
-import { openSandbox, removeSandbox, type Sandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
+import {
+  labeledContainers,
+  openSandbox,
+  removeSandbox,
+  type Sandbox,
+  type SandboxSpec,
+} from '@kurumi/agent/sandbox'
 import { type Credential, type HostPortKey, templates } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import {
@@ -15,7 +21,7 @@ import {
 } from '@kurumi/credential-gateway/gateway'
 
 import { writeCodemodeFiles } from './codemode.ts'
-import { dockerLabel } from './run.ts'
+import { dockerLabel, workspaceLabel } from './run.ts'
 import { startHost } from './testing.ts'
 import { createWorkspace, projectsDir } from './workspaces.ts'
 
@@ -92,6 +98,7 @@ beforeAll(async () => {
   spec = {
     name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel(dir),
+    workspaceLabel: workspaceLabel(workspace.id),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,
@@ -174,6 +181,42 @@ test.skipIf(!enabled)(
       expect(found.out).toBe('')
     } finally {
       await removeSandbox(next)
+    }
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Agent は mount の元の files/ と projects/ そのものを、Agent Sandbox の中から替えられない',
+  async () => {
+    for (const target of ['/work', '/cfg/projects']) {
+      expect((await sh(`mv ${target} ${target}-moved`)).code).not.toBe(0)
+      expect((await sh(`rmdir ${target}`)).code).not.toBe(0)
+      expect((await sh(`echo still > ${target}/mounted`)).code).toBe(0)
+    }
+    for (const source of [spec!.workspaceDir, spec!.projectsDir]) {
+      expect(lstatSync(source).isDirectory()).toBe(true)
+      expect(readFileSync(join(source, 'mounted'), 'utf8')).toBe('still\n')
+    }
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Docker に、その Workspace の Agent のコンテナだけを、Kurumi Home と Workspace の名札で問い合わせられる',
+  async () => {
+    const labels = [spec!.label, spec!.workspaceLabel]
+    const running = sh('sleep 5')
+    try {
+      let ids: string[] = []
+      for (let i = 0; i < 50 && ids.length === 0; i++) {
+        ids = await labeledContainers(labels)
+        await Bun.sleep(100)
+      }
+      expect(ids).toHaveLength(1)
+      expect(await labeledContainers([spec!.label, workspaceLabel('000000000000')])).toEqual([])
+    } finally {
+      await running
     }
   },
   60_000,

@@ -99,6 +99,8 @@ export const WorkspaceDetail = Schema.Struct({
   workspace: Workspace,
   /** 新しい順。Session ごとにまとめるのは見せる側 */
   runs: Schema.Array(Run),
+  /** 前の Run の Agent のコンテナが残っているか。Docker に問い合わせられないときも true */
+  staleSandbox: Schema.Boolean,
 })
 export type WorkspaceDetail = typeof WorkspaceDetail.Type
 
@@ -150,7 +152,11 @@ export class WorkspaceBusy extends Schema.TaggedError<WorkspaceBusy>()(
   'WorkspaceBusy',
   {
     id: Schema.String,
-    reason: Schema.Union([Schema.TaggedStruct('running', { runId: Schema.String })]),
+    reason: Schema.Union([
+      Schema.TaggedStruct('running', { runId: Schema.String }),
+      /** 古い Agent Sandbox の停止を確かめられない */
+      Schema.TaggedStruct('staleSandbox', {}),
+    ]),
   },
   { httpApiStatus: 409 },
 ) {}

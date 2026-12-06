@@ -237,6 +237,7 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 - Connectionは、今の保管（`packages/connections` の SQLite）に読み書きする。
 - Runは、受け付けた時点で `running` として記録して応答し、Hostの寿命に結んだfiberの中で実行する。Hostが止まると、走っているRunを中断し、コンテナ・中継・ネットワーク・Credential Gatewayを片付けてから終わる。
 - Workspace・Session・Runの記録は、Kurumi Homeの `workspaces/<WorkspaceのID>/` の下のファイルに置き、一時ファイルに書いてから名前を変える。Hostが落ちても古い中身か新しい中身のどちらかになり、再起動の後も残る。走っているRunのTool CallとCredential Gatewayの出来事はHostのメモリにだけあり、Runを終えたときに記録に入る。Hostが落ちたときに動いていたRunは、次の起動で `interrupted`（`host`）になり、再実行しない。
+- Agentのコンテナには、Kurumi HomeとWorkspaceの名札を付ける。Hostは、Workspaceを指定したRunを受け付ける前に、その名札のコンテナをDockerに問い合わせて消し直す。消えたと確かめられない（コンテナが残る、Dockerに問い合わせられない）間は、古いAgent Sandboxの停止を確かめられないという理由の `WorkspaceBusy` で断る。Hostが覚えていなくても名札で見分けるので、再起動の後も同じく守る。Workspaceの詳細は、古いAgent Sandboxが残っているかを返す。
 - 会話の文脈はClaude Agent SDKのSessionの保存と再開で引き継ぎ、Kurumiは独自の会話の履歴を持たない。Hostは、前のRunの最後の発言が会話記録に残っているかを確かめてから再開し、残っていなければ会話記録の消失としてRunを失敗させる。
 
 ドメイン、状態管理、永続化のための空の層は作らない。今あるドメインは `packages/agent`・`packages/credential-gateway`・`packages/connections` で、サービスはそれらを直接使う。

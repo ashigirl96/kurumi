@@ -81,6 +81,7 @@ CLI と Web は同じ操作を持つ。
 - `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
 - `--workspace` を付けると、その Workspace の有効な Session の続きとして Run が動き、Agent は前の Run の会話を覚えていて、前の Run のファイルを `/work` で読める。付けなければ新しい Workspace ができる。`run start` は標準エラーに Run・Workspace・Session の ID を出す。同じ Workspace で Run が動いている間は、次の Run が `workspace <id> is busy: run <id> is running` で断られる。
 - `workspace show` は、有効な Session の ID、作業ファイルの置き場所（`files`）、動いている Run と、Session ごとにまとめた Run の一覧を出す。
+- 前の Run のコンテナが残っている Workspace は、Host がそのコンテナを消せたと Docker で確かめるまで、次の Run を `workspace <id> is busy: the old agent sandbox is not confirmed gone; ...` で断る。消えた後に同じ操作を送り直せば受け付けられる。`workspace show` の `stale sandbox` が、残っているか（Docker に問い合わせられないときも `yes`）を出す。
 - Workspace・Session・Run の記録は Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行しない。
 - 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。
 

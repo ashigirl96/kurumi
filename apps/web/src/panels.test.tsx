@@ -247,7 +247,7 @@ test('Workspace の一覧から詳細を開き、有効な Session と、Session
   render(
     <WorkspacesPanel
       workspaces={workspaces}
-      detail={{ workspace: workspaces[0]!, runs: runs.slice(0, 2) }}
+      detail={{ workspace: workspaces[0]!, runs: runs.slice(0, 2), staleSandbox: true }}
       select={(id) => opened.push(id)}
     />,
   )
@@ -260,6 +260,7 @@ test('Workspace の一覧から詳細を開き、有効な Session と、Session
   const old = screen.getByRole('region', { name: 'Session s-old' })
   expect(within(old).getByText('run-2')).toBeTruthy()
   expect(screen.getByText('/h/workspaces/aaaaaaaaaaaa/files')).toBeTruthy()
+  expect(screen.getByText('Old agent sandbox').nextSibling?.textContent).toBe('Not confirmed gone')
 })
 
 test('止まった Run は、失敗ではなく中断として、誰が止めたかを見せる', () => {

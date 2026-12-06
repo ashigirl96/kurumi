@@ -7,6 +7,8 @@ const execFileAsync = promisify(execFile)
 export type SandboxSpec = {
   readonly name: string
   readonly label: string
+  /** Agent のコンテナにだけ付ける。作業ファイルと会話記録を mount したまま残ったものを、Host が覚えていなくても見分ける */
+  readonly workspaceLabel: string
   readonly image: string
   /** `uid:gid` */
   readonly user: string
@@ -76,6 +78,8 @@ export const dockerRunArgs = (
   spec.name,
   '--label',
   spec.label,
+  '--label',
+  spec.workspaceLabel,
   '--cap-drop',
   'ALL',
   '--security-opt',
@@ -183,10 +187,21 @@ export const removeSandbox = async (spec: SandboxSpec) => {
   await docker('network', 'rm', spec.name).catch(() => {})
 }
 
+/** 名札をすべて持つコンテナの ID。Docker に問い合わせられなければ throw する */
+export const labeledContainers = async (labels: readonly string[]) =>
+  (await docker('ps', '-aq', ...labels.flatMap((l) => ['--filter', `label=${l}`])))
+    .split('\n')
+    .filter(Boolean)
+
+/** 名札をすべて持つコンテナを消す。消せなければ throw する */
+export const removeLabeledContainers = async (labels: readonly string[]) => {
+  const ids = await labeledContainers(labels)
+  if (ids.length > 0) await docker('rm', '-f', ...ids)
+}
+
 /** finalizer の走らなかった Run（Host の kill -9 など）が残した、名札の付いたコンテナとネットワークを消す */
 export const removeLabeled = async (label: string) => {
-  const ids = (await docker('ps', '-aq', '--filter', `label=${label}`)).split('\n').filter(Boolean)
-  if (ids.length > 0) await docker('rm', '-f', ...ids)
+  await removeLabeledContainers([label])
   await docker('network', 'prune', '-f', '--filter', `label=${label}`)
 }
 

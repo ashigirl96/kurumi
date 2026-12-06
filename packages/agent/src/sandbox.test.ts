@@ -6,6 +6,7 @@ import { containerEnv, dockerRunArgs, relayRunArgs, type SandboxSpec } from './s
 const spec: SandboxSpec = {
   name: 'kurumi-abc',
   label: 'kurumi',
+  workspaceLabel: 'kurumi.workspace=w',
   image: 'kurumi-agent:x',
   user: '501:20',
   configDir: '/h/runs/abc/cfg',
@@ -30,6 +31,7 @@ test('エージェントのコンテナは、実行のネットワークだけ�
     '--security-opt no-new-privileges',
     '--user 501:20',
     '--label kurumi',
+    '--label kurumi.workspace=w',
     '-v /h/ca/bundle.crt:/etc/kurumi/ca.pem:ro',
     '-v /h/runs/abc/codemode:/.codemode:ro',
     '-v /h/workspaces/w/files:/work',
@@ -62,6 +64,8 @@ test('中継は bridge に居てネットワークの間の転送を止め、ホ
   expect(p).toContain('--name kurumi-abc-relay')
   expect(p).toContain('--network bridge')
   expect(p).toContain('--sysctl net.ipv4.ip_forward=0')
+  // 中継は Workspace のファイルを mount しないので、古い Agent Sandbox の確認の対象にしない
+  expect(p).not.toContain('--label kurumi.workspace=w')
   expect(args.at(-1)).toContain("connect(54321, 'host.docker.internal')")
 })
 
