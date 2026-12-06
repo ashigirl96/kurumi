@@ -2,21 +2,12 @@
   "name": "@kurumi/cli",
   "private": true,
   "type": "module",
-  "exports": {
-    "./testing": "./src/testing.ts"
-  },
   "dependencies": {
-    "@kurumi/agent-runtime": "workspace:*",
-    "@kurumi/connections": "workspace:*",
-    "@kurumi/home": "workspace:*",
-    "@kurumi/settings": "workspace:*",
-    "@kurumi/slack-channel": "workspace:*",
+    "@effect/platform-bun": "catalog:",
+    "@kurumi/host-api": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {
-    "@effect/sql-sqlite-bun": "catalog:",
-    "@kurumi/credential-gateway": "workspace:*",
-    "drizzle-orm": "catalog:",
-    "zod": "catalog:"
+    "@kurumi/host": "workspace:*"
   }
 }

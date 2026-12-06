@@ -1,0 +1,161 @@
+import { afterAll, afterEach, expect, test } from 'bun:test'
+
+import { GlobalRegistrator } from '@happy-dom/global-registrator'
+import type { Connection, Run, Template } from '@kurumi/host-api'
+
+declare global {
+  // oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
+  var __UI_SDK_STRICT__: boolean | undefined
+}
+
+GlobalRegistrator.register()
+// oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
+globalThis.__UI_SDK_STRICT__ = true
+HTMLElement.prototype.showPopover = () => {}
+HTMLElement.prototype.hidePopover = () => {}
+Element.prototype.getAnimations = () => []
+Element.prototype.scrollIntoView = () => {}
+Element.prototype.checkVisibility = () => true
+document.elementFromPoint = () => null
+document.elementsFromPoint = () => []
+
+const { cleanup, render, screen } = await import('@testing-library/react')
+const { createAgent } = await import('@ui-sdk/react/agent')
+const { ConnectionsPanel, HostPanel, RunsPanel } = await import('./panels.tsx')
+
+afterEach(cleanup)
+afterAll(async () => {
+  cleanup()
+  await new Promise((done) => setImmediate(done))
+  await GlobalRegistrator.unregister()
+})
+
+const connections: Connection[] = [
+  {
+    name: 'anthropic',
+    destinations: [
+      {
+        host: 'api.anthropic.com',
+        port: 443,
+        attach: { kind: 'header', header: 'x-api-key', prefix: '' },
+      },
+    ],
+  },
+  {
+    name: 'github',
+    destinations: [
+      {
+        host: 'api.github.com',
+        port: 443,
+        attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
+      },
+    ],
+  },
+]
+const templates: Template[] = connections.map((c) => ({ ...c, secretPrefix: '' }))
+const now = Date.now()
+const runs: Run[] = [
+  {
+    id: 'run-1',
+    prompt: 'summarize the repo',
+    connectionNames: ['anthropic'],
+    workspace: '/tmp/ws/1',
+    startedAt: now - 5000,
+    status: { _tag: 'running' },
+    events: [],
+  },
+  {
+    id: 'run-2',
+    prompt: 'open a pull request',
+    connectionNames: ['anthropic', 'github'],
+    workspace: '/tmp/ws/2',
+    startedAt: now - 90_000,
+    finishedAt: now - 30_000,
+    status: { _tag: 'succeeded', result: 'done' },
+    events: [
+      {
+        kind: 'sent',
+        connection: 'github',
+        host: 'api.github.com',
+        port: 443,
+        method: 'POST',
+        path: '/pulls',
+        status: 201,
+      },
+    ],
+  },
+  {
+    id: 'run-3',
+    prompt: 'break things',
+    connectionNames: [],
+    workspace: '/tmp/ws/3',
+    startedAt: now - 3_600_000,
+    finishedAt: now - 3_500_000,
+    status: { _tag: 'failed', reason: 'boom' },
+    events: [{ kind: 'refused', status: 403, host: 'evil.test', port: 443 }],
+  },
+]
+const refresh = () => Promise.resolve()
+
+type Agent = ReturnType<typeof createAgent>
+const named = (agent: Agent) => {
+  const entries = agent
+    .snapshot()
+    .filter((entry) => !entry.offPage && entry.component !== 'more' && entry.component !== 'closed')
+  for (const entry of entries)
+    expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
+  return entries.map((entry) => entry.label)
+}
+
+test('an agent finds every Connections control by name and can fill the form', async () => {
+  const agent = createAgent({ allow: (step) => !step.confirm })
+  render(<ConnectionsPanel connections={connections} templates={templates} refresh={refresh} />)
+
+  const labels = named(agent)
+  for (const label of [
+    'Template',
+    'Connection name (optional)',
+    'Secret',
+    'Add connection',
+    'Remove anthropic',
+    'Remove github',
+  ]) {
+    expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  }
+
+  const result = await agent.act({
+    steps: [
+      { ref: 'Connection name (optional)', action: 'setValue', args: ['work'] },
+      { ref: 'Secret', action: 'setValue', args: ['github_pat_fake'] },
+    ],
+  })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(screen.getByLabelText<HTMLInputElement>('Connection name (optional)').value).toBe('work')
+
+  const remove = await agent.act({
+    steps: [{ ref: 'Remove github', action: 'press', args: ['Yes, delete github'] }],
+  })
+  expect(remove.ok).toBe(false)
+})
+
+test('an agent finds every Runs control by name and can write a prompt', async () => {
+  const agent = createAgent()
+  render(<RunsPanel runs={runs} connections={connections} refresh={refresh} />)
+
+  const labels = named(agent)
+  for (const label of ['Prompt', 'anthropic', 'github', 'Start run']) {
+    expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  }
+  expect(labels.filter((l) => l?.includes('run-2'))).toHaveLength(1)
+
+  const result = await agent.act({
+    steps: [{ ref: 'Prompt', action: 'setValue', args: ['hello'] }],
+  })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Prompt').value).toBe('hello')
+})
+
+test('the Host panel says when the Host cannot be reached', () => {
+  render(<HostPanel error="cannot reach the Host" />)
+  expect(screen.getByRole('alert').textContent).toContain('cannot reach the Host')
+})

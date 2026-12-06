@@ -1,70 +1,48 @@
-import { dockerSandbox } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
-import { dockerConnectorSandbox } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
-import { startRelay, stopRelay } from '@kurumi/agent-runtime/sandbox/relay'
-import { exitOnFailure, failure } from '@kurumi/home/exit-codes'
-import { detectEntry, homePathOf } from '@kurumi/home/home'
-import { defaultApiBase } from '@kurumi/slack-channel/deliver'
-import { Cause, Effect, Exit, Fiber } from 'effect'
+import { dlopen, FFIType } from 'bun:ffi'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
-import { dockerNames } from './docker-names.ts'
-import { runHost } from './host.ts'
-import { preflight } from './preflight.ts'
+import { BunRuntime } from '@effect/platform-bun'
+import { hostTokenPath, kurumiHome } from '@kurumi/host-api'
+import { Config, Effect, Layer, Option } from 'effect'
 
-const { origin, places, homeOverride } = detectEntry()
-const homePath = homePathOf(origin, places, homeOverride)
-const relayPort = 3128
-const slackApiBase = process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase
+import { serverLayer } from './server.ts'
 
-const logLine = (entry: object) =>
-  console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
-
-const program = runHost({
-  entry: { origin, places, homePath },
-  sandbox: ({ gatewayPort, ca, image, home, connectorImage }) =>
-    Effect.gen(function* () {
-      const names = dockerNames(home.id)
-      yield* preflight(image, connectorImage)
-      const user = `${process.getuid!()}:${process.getgid!()}`
-      const startThisRelay = startRelay({
-        image,
-        name: names.relay,
-        port: relayPort,
-        gatewayPort,
-        label: names.relayLabel,
-        user,
-      })
-      yield* Effect.acquireRelease(
-        startThisRelay.pipe(Effect.mapError((e) => failure('relay', e.cause))),
-        () => stopRelay(names.relay).pipe(Effect.ignore),
-      )
-      return {
-        sandbox: dockerSandbox({
-          image,
-          relay: { name: names.relay, port: relayPort, start: startThisRelay },
-          caBundlePath: ca.bundlePath,
-          user,
-          label: names.agentLabel,
-        }),
-        // 名札は Agent Sandbox と同じなので、今の掃除が Connector Sandbox も拾う。
-        connectors: dockerConnectorSandbox({
-          image: connectorImage,
-          label: names.agentLabel,
-          user,
-        }),
-      }
-    }),
-  slackApiBase,
-  log: logLine,
-}).pipe(Effect.scoped)
-
-// Effect.never は event loop を握らないので、timer で process を生かす。
-setInterval(() => {}, 2 ** 30)
-const main = Effect.runFork(program.pipe(Effect.catchTags({ StartupFailure: exitOnFailure })))
-main.addObserver((result) => {
-  const stopped = Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)
-  if (Exit.isFailure(result) && !stopped) console.error(Cause.pretty(result.cause))
-  process.exit(stopped ? 0 : 1)
-})
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => void Effect.runFork(Fiber.interrupt(main)))
+/** OS がプロセスの終わりに外す錠なので、落ちた Host の錠は残らず、同時に起こした Host もどちらか 1 つしか取れない */
+const lockHome = (home: string) => {
+  const libc = dlopen(process.platform === 'darwin' ? 'libc.dylib' : 'libc.so.6', {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  })
+  const LOCK_EX = 2
+  const LOCK_NB = 4
+  const fd = openSync(join(home, 'host.lock'), 'a', 0o600)
+  if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0)
+    throw new Error(`another Host already uses ${home}`)
 }
+
+const options = Effect.gen(function* () {
+  const port = yield* Config.Port('KURUMI_HOST_PORT').pipe(Config.withDefault(7420))
+  const home = kurumiHome(process.env, homedir())
+  const webOrigin = yield* Config.String('KURUMI_WEB_ORIGIN').pipe(Config.option)
+  const token = randomBytes(32).toString('hex')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  lockHome(home)
+  const webOrigins = Option.match(webOrigin, {
+    onNone: () => ['http://localhost:5173', 'http://127.0.0.1:5173'],
+    onSome: (origin) => [origin],
+  })
+  return { port, home, webOrigins, token }
+})
+
+/** port を取れずに落ちた 2 つ目の Host が、動いている Host のトークンを上書きしないよう、bind の後に書く */
+const writeToken = ({ home, token }: { home: string; token: string }) =>
+  Effect.sync(() => {
+    writeFileSync(hostTokenPath(home), token, { mode: 0o600 })
+    chmodSync(hostTokenPath(home), 0o600)
+  })
+
+Layer.launch(
+  Layer.unwrap(Effect.map(options, (o) => serverLayer(o).pipe(Layer.tap(() => writeToken(o))))),
+).pipe(BunRuntime.runMain)

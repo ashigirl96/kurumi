@@ -1,0 +1,13 @@
+{
+  "name": "@kurumi/agent",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./agent": "./src/agent.ts",
+    "./image": "./src/image.ts",
+    "./sandbox": "./src/sandbox.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "catalog:"
+  }
+}

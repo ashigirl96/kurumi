@@ -3,19 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./gateway": "./src/gateway.ts",
-    "./approvals": "./src/approvals.ts",
     "./ca": "./src/ca.ts",
-    "./request": "./src/request.ts",
-    "./pipeline": "./src/pipeline.ts",
-    "./connector-call": "./src/connector-call.ts",
-    "./normalize": "./src/normalize.ts",
-    "./testing": "./src/testing.ts",
-    "./candidate-seed": "./src/candidate-seed.ts"
+    "./gateway": "./src/gateway.ts"
   },
   "dependencies": {
-    "@kurumi/connections": "workspace:*",
-    "@kurumi/settings": "workspace:*",
-    "effect": "catalog:"
+    "@kurumi/connections": "workspace:*"
   }
 }

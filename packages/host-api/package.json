@@ -1,0 +1,11 @@
+{
+  "name": "@kurumi/host-api",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/api.ts"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  }
+}

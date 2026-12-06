@@ -1,0 +1,417 @@
+import type { Connection, HostStatus, Run, Template } from '@kurumi/host-api'
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@ui-sdk/react/alert-dialog'
+import { Button } from '@ui-sdk/react/button'
+import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
+import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@ui-sdk/react/field'
+import { Input } from '@ui-sdk/react/input'
+import {
+  PasswordInput,
+  PasswordInputControl,
+  PasswordInputToggle,
+} from '@ui-sdk/react/password-input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/react/select'
+import { Textarea } from '@ui-sdk/react/textarea'
+import { type ReactNode, useState } from 'react'
+
+import { absoluteTime, relativeTime } from './format.ts'
+import { host } from './host.ts'
+
+type Destinations = Pick<Connection, 'destinations'>
+
+const destinations = (c: Destinations) => c.destinations.map((d) => `${d.host}:${d.port}`)
+
+const Time = ({ ms }: { ms: number }) => (
+  <time dateTime={new Date(ms).toISOString()} title={absoluteTime(ms)}>
+    {relativeTime(ms, Date.now())}
+  </time>
+)
+
+const InlineError = ({ message }: { message?: string | undefined }) =>
+  message ? (
+    <p role="alert" className="error">
+      <span aria-hidden="true">⚠ </span>
+      {message}
+    </p>
+  ) : null
+
+const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>
+
+const ScrollTable = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div role="region" aria-label={label} tabIndex={0} className="scroll">
+    <table>
+      <caption className="sr-only">{label}</caption>
+      {children}
+    </table>
+  </div>
+)
+
+const statusMark = { running: '●', succeeded: '✓', failed: '✕' } as const
+
+const StatusBadge = ({ status }: { status: Run['status']['_tag'] }) => (
+  <span className="badge" data-status={status}>
+    <span aria-hidden="true">{statusMark[status]}</span> {status}
+  </span>
+)
+
+export const HostPanel = ({
+  status,
+  error,
+}: {
+  status?: HostStatus | undefined
+  error?: string
+}) => (
+  <section aria-label="Host" className="stack">
+    <InlineError message={error} />
+    {status ? (
+      <dl className="facts">
+        <div>
+          <dt>Home</dt>
+          <dd className="mono">{status.home}</dd>
+        </div>
+        <div>
+          <dt>PID</dt>
+          <dd className="mono">{status.pid}</dd>
+        </div>
+        <div>
+          <dt>Started</dt>
+          <dd>
+            <Time ms={status.startedAt} />
+          </dd>
+        </div>
+        <div>
+          <dt>Running runs</dt>
+          <dd className="mono">{status.runningRuns}</dd>
+        </div>
+      </dl>
+    ) : error ? null : (
+      <Empty>Connecting to the Host…</Empty>
+    )}
+  </section>
+)
+
+const ConnectionRow = ({
+  connection,
+  remove,
+}: {
+  connection: Connection
+  remove: (name: string) => void
+}) => (
+  <tr>
+    <td className="mono">{connection.name}</td>
+    <td className="mono">{destinations(connection).join(' ')}</td>
+    <td className="actions">
+      <AlertDialog
+        onOpenChange={(open, details) => {
+          if (!open && details.returnValue === 'confirm') remove(connection.name)
+        }}
+      >
+        <AlertDialogTrigger>Remove {connection.name}</AlertDialogTrigger>
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <div data-slot="stack">
+            <AlertDialogTitle>Remove connection {connection.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Its stored secret is deleted. Runs that name it will fail to start.
+            </AlertDialogDescription>
+          </div>
+          <div data-slot="row">
+            <AlertDialogClose>Keep {connection.name}</AlertDialogClose>
+            <AlertDialogClose
+              data-variant="destructive"
+              value="confirm"
+              data-agent-confirm={`Deletes the ${connection.name} connection and its stored secret`}
+            >
+              Yes, delete {connection.name}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+    </td>
+  </tr>
+)
+
+export const ConnectionsPanel = ({
+  connections,
+  templates,
+  refresh,
+}: {
+  connections?: readonly Connection[] | undefined
+  templates: readonly Template[]
+  refresh: () => Promise<unknown>
+}) => {
+  const [template, setTemplate] = useState('anthropic')
+  const [name, setName] = useState('')
+  const [secret, setSecret] = useState('')
+  const [message, setMessage] = useState<string>()
+  const act = (call: () => Promise<unknown>) =>
+    call().then(
+      () => (setMessage(undefined), refresh()),
+      (e: Error) => setMessage(e.message),
+    )
+  const items = templates.map((t) => ({
+    value: t.name,
+    label: `${t.name} (${destinations(t).join(' ')})`,
+  }))
+
+  return (
+    <section aria-label="Connections" className="stack">
+      {connections === undefined ? (
+        <Empty>Loading connections…</Empty>
+      ) : connections.length === 0 ? (
+        <Empty>No connections yet. Add one below.</Empty>
+      ) : (
+        <ScrollTable label="Connections list">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Destinations</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {connections.map((c) => (
+              <ConnectionRow
+                key={c.name}
+                connection={c}
+                remove={(n) =>
+                  void act(() => host((h) => h.connections.remove({ params: { name: n } })))
+                }
+              />
+            ))}
+          </tbody>
+        </ScrollTable>
+      )}
+      <form
+        className="card form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void act(() =>
+            host((h) =>
+              h.connections.add({
+                payload: { template, name: name === '' ? undefined : name, secret },
+              }),
+            ).then(() => setSecret('')),
+          )
+        }}
+      >
+        <h2>Add a connection</h2>
+        <Field>
+          <FieldLabel>Template</FieldLabel>
+          <Select
+            items={items}
+            value={template}
+            onValueChange={(v) => v !== null && setTemplate(v)}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {items.map((i) => (
+                <SelectItem key={i.value} value={i.value}>
+                  {i.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field>
+          <FieldLabel>Connection name (optional)</FieldLabel>
+          <Input value={name} onValueChange={setName} placeholder="defaults to the template name" />
+        </Field>
+        <Field>
+          <FieldLabel>Secret</FieldLabel>
+          <PasswordInput value={secret} onValueChange={setSecret} autoComplete="off">
+            <PasswordInputControl />
+            <PasswordInputToggle aria-label="Show secret" />
+          </PasswordInput>
+        </Field>
+        <InlineError message={message} />
+        <div>
+          <Button type="submit" data-variant="solid">
+            Add connection
+          </Button>
+        </div>
+      </form>
+    </section>
+  )
+}
+
+const EventsTable = ({ run }: { run: Run }) =>
+  run.events.length === 0 ? (
+    <Empty>No Credential Gateway events yet.</Empty>
+  ) : (
+    <ScrollTable label={`Credential Gateway events of run ${run.id}`}>
+      <thead>
+        <tr>
+          <th scope="col">Kind</th>
+          <th scope="col">Connection</th>
+          <th scope="col">Host:port</th>
+          <th scope="col">Request</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {run.events.map((e, i) => (
+          <tr key={i}>
+            <td>
+              <span className="badge" data-event={e.kind}>
+                {e.kind}
+              </span>
+            </td>
+            <td className="mono">{'connection' in e ? e.connection : ''}</td>
+            <td className="mono">{e.host ? `${e.host}:${e.port}` : ''}</td>
+            <td className="mono">{'method' in e ? `${e.method} ${e.path}` : ''}</td>
+            <td className="mono">{e.status ?? ''}</td>
+          </tr>
+        ))}
+      </tbody>
+    </ScrollTable>
+  )
+
+const RunItem = ({ run }: { run: Run }) => (
+  <Collapsible className="card run" defaultOpen={run.status._tag === 'running'}>
+    <CollapsibleTrigger>
+      <span className="run-head">
+        <StatusBadge status={run.status._tag} />
+        <span className="mono muted">{run.id}</span>
+        <span className="run-prompt">{run.prompt}</span>
+        <span className="muted">
+          <Time ms={run.startedAt} />
+        </span>
+      </span>
+    </CollapsibleTrigger>
+    <CollapsiblePanel>
+      <div className="stack">
+        <dl className="facts">
+          <div>
+            <dt>Connections</dt>
+            <dd className="mono">{run.connectionNames.join(', ') || '—'}</dd>
+          </div>
+          <div>
+            <dt>Workspace</dt>
+            <dd className="mono">{run.workspace}</dd>
+          </div>
+          <div>
+            <dt>Started</dt>
+            <dd>
+              <Time ms={run.startedAt} />
+            </dd>
+          </div>
+          {run.finishedAt ? (
+            <div>
+              <dt>Finished</dt>
+              <dd>
+                <Time ms={run.finishedAt} />
+              </dd>
+            </div>
+          ) : null}
+        </dl>
+        {run.status._tag === 'succeeded' ? (
+          <div>
+            <h3>Result</h3>
+            <pre>{run.status.result}</pre>
+          </div>
+        ) : null}
+        {run.status._tag === 'failed' ? (
+          <div>
+            <h3>Failure reason</h3>
+            <pre className="error">{run.status.reason}</pre>
+          </div>
+        ) : null}
+        <div>
+          <h3>Credential Gateway events</h3>
+          <EventsTable run={run} />
+        </div>
+      </div>
+    </CollapsiblePanel>
+  </Collapsible>
+)
+
+export const RunsPanel = ({
+  runs,
+  connections,
+  refresh,
+}: {
+  runs?: readonly Run[] | undefined
+  connections: readonly Connection[]
+  refresh: () => Promise<unknown>
+}) => {
+  const [prompt, setPrompt] = useState('')
+  const [chosen, setChosen] = useState<readonly string[]>(['anthropic'])
+  const [message, setMessage] = useState<string>()
+  const toggle = (name: string, on: boolean) =>
+    setChosen((now) => (on ? [...now, name] : now.filter((n) => n !== name)))
+
+  return (
+    <section aria-label="Runs" className="stack">
+      <form
+        className="card form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void host((h) =>
+            h.runs.start({
+              payload: {
+                prompt,
+                connectionNames: chosen.filter((n) => connections.some((c) => c.name === n)),
+              },
+            }),
+          ).then(
+            () => (setMessage(undefined), setPrompt(''), refresh()),
+            (err: Error) => setMessage(err.message),
+          )
+        }}
+      >
+        <h2>Start a run</h2>
+        <Field>
+          <FieldLabel>Prompt</FieldLabel>
+          <Textarea rows={3} value={prompt} onValueChange={setPrompt} />
+        </Field>
+        <FieldSet>
+          <FieldLegend>Connections for this run</FieldLegend>
+          {connections.length === 0 ? (
+            <Empty>No connections to choose from.</Empty>
+          ) : (
+            <FieldGroup className="choices">
+              {connections.map((c) => (
+                <Field key={c.name}>
+                  <Checkbox
+                    checked={chosen.includes(c.name)}
+                    onCheckedChange={(next) => toggle(c.name, next === true)}
+                  >
+                    <CheckboxIndicator aria-hidden="true" />
+                  </Checkbox>
+                  <FieldLabel>{c.name}</FieldLabel>
+                </Field>
+              ))}
+            </FieldGroup>
+          )}
+        </FieldSet>
+        <InlineError message={message} />
+        <div>
+          <Button type="submit" data-variant="solid">
+            Start run
+          </Button>
+        </div>
+      </form>
+      <h2>Runs</h2>
+      {runs === undefined ? (
+        <Empty>Loading runs…</Empty>
+      ) : runs.length === 0 ? (
+        <Empty>No runs yet. Start one above.</Empty>
+      ) : (
+        runs.map((r) => <RunItem key={r.id} run={r} />)
+      )}
+    </section>
+  )
+}

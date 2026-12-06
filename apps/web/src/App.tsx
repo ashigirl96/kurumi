@@ -1,0 +1,84 @@
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
+import { useCallback, useEffect, useState } from 'react'
+
+import { host } from './host.ts'
+import { ConnectionsPanel, HostPanel, RunsPanel } from './panels.tsx'
+
+/** Host の状態を `ms` ごとに読み直す。Web は状態を持たず、表示するだけ */
+const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
+  const [value, setValue] = useState<A>()
+  const [error, setError] = useState<string>()
+  const refresh = useCallback(
+    () =>
+      load().then(
+        (v) => (setValue(v), setError(undefined)),
+        (e: Error) => setError(e.message),
+      ),
+    [load],
+  )
+  useEffect(() => {
+    void refresh()
+    const timer = setInterval(() => void refresh(), ms)
+    return () => clearInterval(timer)
+  }, [refresh, ms])
+  return { value, error, refresh }
+}
+
+const loadStatus = () => host((c) => c.status())
+const loadConnections = () => host((c) => c.connections.list())
+const loadTemplates = () => host((c) => c.connections.templates())
+const loadRuns = () => host((c) => c.runs.list())
+
+const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
+  const state = reachable === undefined ? 'checking' : reachable ? 'up' : 'down'
+  const text = { checking: 'Checking Host…', up: 'Host reachable', down: 'Host unreachable' }[state]
+  return (
+    <p role="status" className="indicator" data-state={state}>
+      <span aria-hidden="true" className="dot" />
+      {text}
+    </p>
+  )
+}
+
+export const App = () => {
+  const status = usePoll(loadStatus, 2000)
+  const connections = usePoll(loadConnections, 5000)
+  const templates = usePoll(loadTemplates, 60_000)
+  const runs = usePoll(loadRuns, 1000)
+  const reachable = status.error ? false : status.value ? true : undefined
+
+  return (
+    <>
+      <header className="top">
+        <h1>Kurumi</h1>
+        <HostIndicator reachable={reachable} />
+      </header>
+      <main>
+        <Tabs defaultValue="host">
+          <TabsList aria-label="Kurumi">
+            <TabsTab value="host">Host</TabsTab>
+            <TabsTab value="connections">Connections</TabsTab>
+            <TabsTab value="runs">Runs</TabsTab>
+          </TabsList>
+          <TabsPanel value="host">
+            <HostPanel status={status.value} error={status.error} />
+          </TabsPanel>
+          <TabsPanel value="connections">
+            <ConnectionsPanel
+              connections={connections.value}
+              templates={templates.value ?? []}
+              refresh={connections.refresh}
+            />
+          </TabsPanel>
+          <TabsPanel value="runs">
+            <RunsPanel
+              runs={runs.value}
+              connections={connections.value ?? []}
+              refresh={runs.refresh}
+            />
+          </TabsPanel>
+        </Tabs>
+      </main>
+    </>
+  )
+}

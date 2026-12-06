@@ -4,9 +4,8 @@ import { dirname } from 'node:path'
 
 const shape = /^[0-9a-f]{64}$/
 
-export class KeyFileMalformed extends Error {}
+class KeyFileMalformed extends Error {}
 
-/** 無ければ undefined。形が違えば KeyFileMalformed */
 export const readKey = (path: string): Buffer | undefined => {
   let text: string
   try {
@@ -19,11 +18,10 @@ export const readKey = (path: string): Buffer | undefined => {
   return Buffer.from(text, 'hex')
 }
 
-/** 先に作られていたら、それを読む。上書きしない */
 export const createKey = (path: string): Buffer => {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  // 書き終えたものだけを現れさせる。path に直接 wx で作ると、読む側が空のファイルを見る。
+  // path に直接 wx で作ると、書き終える前に読む側が空のファイルを見る
   writeFileSync(temp, `${randomBytes(32).toString('hex')}\n`, { mode: 0o600 })
   try {
     linkSync(temp, path)

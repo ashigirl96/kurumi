@@ -2,45 +2,10 @@
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   // どの package も repo の外に公開しないので、package の入口の export も使われていなければ指摘する。
   "includeEntryExports": true,
-  // `kurumi connector add --from` が Connector Sandbox に読み込ませる package で、repo の中からは import しない。
-  "ignore": [".claude/skills/*/connectors/**"],
   "workspaces": {
-    ".": {
-      "entry": [".claude/skills/*/scripts/**/*.ts"],
-    },
-    "apps/cli": {
-      // wrapper が path で起こす入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
-      "entry": [
-        "src/main.ts",
-        "src/complete.ts",
-        "src/fixtures/read-credential.ts",
-        "src/real/release-check.ts",
-      ],
-    },
-    "apps/host": {
-      // 入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
-      "entry": ["src/main.ts", "src/fixtures/serve-host.ts", "src/fixtures/start-host.ts"],
-    },
-    "packages/home": {
-      // テストが Bun.spawn で起こす file。
-      "entry": ["src/fixtures/spawn-child.ts"],
-      // generate.sh が drizzle-kit に --schema で渡す。
-      "drizzle": { "entry": ["src/fixtures/rebuild/schema.v*.ts"] },
-      // src/fixtures/rebuild/generate.sh が bunx で流す。Knip は sh の file の中を読まない。
-      "ignoreDependencies": ["drizzle-kit"],
-    },
-    "packages/agent-runtime": {
-      // テストが Bun.spawn で、README が `bun <path>` で起こす file。
-      "entry": [
-        "src/real/{approval-hold,isolation-check,kill-host,try}.ts",
-        "src/testing/recordings/record.ts",
-      ],
-      // Agent のイメージに COPY する file で、Agent が書くスクリプトが import する。
-      "ignore": ["images/agent-sandbox/opt/**"],
-    },
-    // Connector Sandbox のイメージに写して動かす。依存は Host と別のこの package.json に置く。
-    "packages/agent-runtime/images/connector-sandbox": {
-      "entry": ["codemode.ts"],
-    },
+    "apps/host": { "entry": ["src/main.ts"] },
+    "apps/cli": { "entry": ["src/main.ts"] },
+    // src/index.html が main.tsx を読み込む。Knip は HTML の import を辿らない。
+    "apps/web": { "entry": ["src/server.ts", "src/main.tsx"] },
   },
 }

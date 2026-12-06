@@ -7,17 +7,13 @@ import { join } from 'node:path'
 import { rootCertificates } from 'node:tls'
 import { promisify } from 'node:util'
 
-import { Data, Effect } from 'effect'
-
 const execFileAsync = promisify(execFile)
 
 const opensslBin = existsSync('/usr/bin/openssl') ? '/usr/bin/openssl' : 'openssl'
 
-export class CaError extends Data.TaggedError('CaError')<{ readonly cause: unknown }> {}
-
 export type Ca = { readonly certPem: string; readonly keyPem: string }
 
-export type CaFiles = Ca & { readonly certPath: string; readonly bundlePath: string }
+export type CaFiles = Ca & { readonly bundlePath: string }
 
 const openssl = async (...args: string[]) => (await execFileAsync(opensslBin, args)).stdout
 
@@ -32,43 +28,52 @@ const withTmpDir = async <A>(use: (dir: string) => Promise<A>): Promise<A> => {
   }
 }
 
-export const ensureCa = (dir: string): Effect.Effect<CaFiles, CaError> =>
-  Effect.tryPromise({
-    try: async () => {
-      await mkdir(dir, { recursive: true })
-      const keyPath = join(dir, 'ca.key')
-      const certPath = join(dir, 'ca.crt')
-      if (!existsSync(keyPath) || !existsSync(certPath)) {
-        await writeFile(keyPath, await ecKey(), { mode: 0o600 })
-        await chmod(keyPath, 0o600)
-        await withTmpDir(async (tmp) => {
-          const conf = join(tmp, 'ca.cnf')
-          await writeFile(
-            conf,
-            '[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=Kurumi Credential Gateway CA\n[ext]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n',
-          )
-          await openssl(
-            'req',
-            '-x509',
-            '-new',
-            '-key',
-            keyPath,
-            '-config',
-            conf,
-            '-days',
-            '3650',
-            '-out',
-            certPath,
-          )
-        })
-      }
-      const certPem = await readFile(certPath, 'utf8')
-      const bundlePath = join(dir, 'bundle.crt')
-      await writeFile(bundlePath, `${rootCertificates.join('\n')}\n${certPem}`)
-      return { certPem, keyPem: await readFile(keyPath, 'utf8'), certPath, bundlePath }
-    },
-    catch: (cause) => new CaError({ cause }),
-  })
+const creating = new Map<string, Promise<CaFiles>>()
+
+/** 同時に始まった Run が、互いの鍵や、走っている Run がマウントした束を書き換えないよう、1 つの dir では 1 度だけ作る */
+export const ensureCa = (dir: string): Promise<CaFiles> => {
+  let pending = creating.get(dir)
+  if (!pending) {
+    pending = createCa(dir)
+    creating.set(dir, pending)
+    pending.catch(() => creating.delete(dir))
+  }
+  return pending
+}
+
+const createCa = async (dir: string): Promise<CaFiles> => {
+  await mkdir(dir, { recursive: true })
+  const keyPath = join(dir, 'ca.key')
+  const certPath = join(dir, 'ca.crt')
+  if (!existsSync(keyPath) || !existsSync(certPath)) {
+    await writeFile(keyPath, await ecKey(), { mode: 0o600 })
+    await chmod(keyPath, 0o600)
+    await withTmpDir(async (tmp) => {
+      const conf = join(tmp, 'ca.cnf')
+      await writeFile(
+        conf,
+        '[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=Kurumi Credential Gateway CA\n[ext]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n',
+      )
+      await openssl(
+        'req',
+        '-x509',
+        '-new',
+        '-key',
+        keyPath,
+        '-config',
+        conf,
+        '-days',
+        '3650',
+        '-out',
+        certPath,
+      )
+    })
+  }
+  const certPem = await readFile(certPath, 'utf8')
+  const bundlePath = join(dir, 'bundle.crt')
+  await writeFile(bundlePath, `${rootCertificates.join('\n')}\n${certPem}`)
+  return { certPem, keyPem: await readFile(keyPath, 'utf8'), bundlePath }
+}
 
 export const issueLeaf = (
   ca: Ca,

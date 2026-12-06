@@ -35,7 +35,7 @@ script は `scripts/` にあり、repo の root から `sh .claude/skills/land-p
 
 ### 2. 検証
 
-この head で、検証役の subagent を **1 つだけ** 起こす。依頼文は [`verifier-brief.md`](verifier-brief.md) を読ませ、PR 番号・head の SHA・base の SHA と、その PR で利用者の道筋に当たる確かめ方（`verify-kurumi` で Host を動かす、本物の CLI を base と head に流す、など）を添える。検証役は PR に判定（`PASS`・`PASS+NOTES`・`FAIL`）をコメントで残す。
+この head で、検証役の subagent を **1 つだけ** 起こす。依頼文は [`verifier-brief.md`](verifier-brief.md) を読ませ、PR 番号・head の SHA・base の SHA と、その PR で利用者の道筋に当たる確かめ方（本物の `kurumi` を base と head に流す、など）を添える。検証役は PR に判定（`PASS`・`PASS+NOTES`・`FAIL`）をコメントで残す。
 
 - 判定を書いたのが、その PR を書いていない agent であること。CI の緑とレビューの bot は判定に数えない。
 - `FAIL` なら merge しない。理由を PR の持ち主に返し、次の PR に進む。
