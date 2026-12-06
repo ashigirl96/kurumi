@@ -133,6 +133,9 @@ class RunsGroup extends HttpApiGroup.make('runs').add(
 export const kurumiHome = (env: Record<string, string | undefined>, userHome: string) =>
   env['KURUMI_HOME'] ?? `${userHome}/.kurumi`
 
+/** Web のページが入場のトークンを付けるヘッダー。Web のサーバーが確かめ、Host へは流さない */
+export const webTokenHeader = 'x-kurumi-web-token'
+
 /** Host が起動のたびに書く、Host API の資格情報のファイル（0600）。CLI と Web の中継がここから読む */
 export const hostTokenPath = (home: string) => `${home}/host-token`
 

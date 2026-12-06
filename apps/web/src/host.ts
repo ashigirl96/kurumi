@@ -1,13 +1,23 @@
-import { HostApi } from '@kurumi/host-api'
+import { HostApi, webTokenHeader } from '@kurumi/host-api'
 import { Effect } from 'effect'
-import { FetchHttpClient } from 'effect/http'
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
 
 type Client = HttpApiClient.ForApi<typeof HostApi>
 
-const client = HttpApiClient.make(HostApi, { baseUrl: window.location.origin }).pipe(
-  Effect.provide(FetchHttpClient.layer),
-)
+const storageKey = 'kurumi-web-token'
+const fromUrl = new URLSearchParams(window.location.hash.slice(1)).get('token')
+if (fromUrl) {
+  localStorage.setItem(storageKey, fromUrl)
+  history.replaceState(null, '', window.location.pathname)
+}
+
+const client = HttpApiClient.make(HostApi, {
+  baseUrl: window.location.origin,
+  transformClient: HttpClient.mapRequest((request) =>
+    HttpClientRequest.setHeader(request, webTokenHeader, localStorage.getItem(storageKey) ?? ''),
+  ),
+}).pipe(Effect.provide(FetchHttpClient.layer))
 
 const messageOf = (e: unknown) => {
   if (typeof e !== 'object' || e === null || !('_tag' in e)) return String(e)

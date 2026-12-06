@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { webTokenHeader } from '@kurumi/host-api'
 import { freePort, startHost } from '@kurumi/host/testing'
 
 let host: Awaited<ReturnType<typeof startHost>>
@@ -32,12 +33,8 @@ const startWeb = async (home: string) => {
     if (i > 100) throw new Error('the Web did not start')
     await Bun.sleep(100)
   }
-  const signIn = await fetch(
-    `${url}/sign-in?token=${readFileSync(join(home, 'web-token'), 'utf8')}`,
-    { redirect: 'manual' },
-  )
-  const cookie = signIn.headers.get('set-cookie')!.split(';')[0]!
-  return { proc, url, cookie }
+  const token = readFileSync(join(home, 'web-token'), 'utf8')
+  return { proc, url, token }
 }
 
 beforeAll(async () => {
@@ -49,14 +46,14 @@ afterAll(async () => {
   await host.stop()
 })
 
-test('端末の URL で入ったブラウザの /api だけを、トークンを付けて Host へ中継する', async () => {
+test('入場のトークンを付けた /api だけを、Host のトークンに付け替えて中継する', async () => {
   expect(await (await fetch(web.url)).text()).toContain('<div id="root">')
-  const status = await fetch(`${web.url}/api/status`, { headers: { cookie: web.cookie } })
+  const status = await fetch(`${web.url}/api/status`, { headers: { [webTokenHeader]: web.token } })
   expect(status.status).toBe(200)
   expect((await status.json()).home).toBe(host.home)
 })
 
-test('入場のクッキーが無い要求は、Host ヘッダーを偽っても中継しない', async () => {
+test('入場のトークンが無い・違う要求は、Host ヘッダーを偽っても中継しない', async () => {
   expect((await fetch(`${web.url}/api/status`)).status).toBe(401)
   const forged = await fetch(`${web.url}/api/connections`, {
     method: 'POST',
@@ -64,12 +61,14 @@ test('入場のクッキーが無い要求は、Host ヘッダーを偽っても
     body: JSON.stringify({ template: 'github', secret: 'github_pat_from_container' }),
   })
   expect(forged.status).toBe(401)
-  expect((await fetch(`${web.url}/sign-in?token=wrong`, { redirect: 'manual' })).status).toBe(403)
+  expect(
+    (await fetch(`${web.url}/api/status`, { headers: { [webTokenHeader]: 'wrong' } })).status,
+  ).toBe(401)
 })
 
-test('自分の番地でない Host ヘッダーの要求は、クッキーがあっても中継しない', async () => {
+test('自分の番地でない Host ヘッダーの要求は、入場のトークンがあっても中継しない', async () => {
   const r = await fetch(`${web.url}/api/status`, {
-    headers: { host: 'evil.example', cookie: web.cookie },
+    headers: { host: 'evil.example', [webTokenHeader]: web.token },
   })
   expect(r.status).toBe(403)
 })
@@ -79,7 +78,7 @@ test('ほかのサイトのページからの書き込みは、中継しても H
     method: 'POST',
     headers: {
       origin: 'https://evil.example',
-      cookie: web.cookie,
+      [webTokenHeader]: web.token,
       'content-type': 'application/json',
     },
     body: JSON.stringify({ template: 'github', secret: 'github_pat_csrf' }),
@@ -92,7 +91,8 @@ test('Host のトークンが無ければ 503 を返す', async () => {
   const other = await startWeb(home)
   try {
     expect(
-      (await fetch(`${other.url}/api/status`, { headers: { cookie: other.cookie } })).status,
+      (await fetch(`${other.url}/api/status`, { headers: { [webTokenHeader]: other.token } }))
+        .status,
     ).toBe(503)
   } finally {
     other.proc.kill()
