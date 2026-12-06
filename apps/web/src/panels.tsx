@@ -1,4 +1,4 @@
-import type { Connection, HostStatus, Run, Template } from '@kurumi/host-api'
+import type { Action, Connection, HostStatus, Run, Template } from '@kurumi/host-api'
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -108,6 +108,7 @@ const ConnectionRow = ({
   <tr>
     <td className="mono">{connection.name}</td>
     <td className="mono">{destinations(connection).join(' ')}</td>
+    <td className="mono">{connection.plugin ?? '—'}</td>
     <td className="actions">
       <AlertDialog
         onOpenChange={(open, details) => {
@@ -174,6 +175,7 @@ export const ConnectionsPanel = ({
             <tr>
               <th scope="col">Name</th>
               <th scope="col">Destinations</th>
+              <th scope="col">Plugin</th>
               <th scope="col">
                 <span className="sr-only">Actions</span>
               </th>
@@ -247,6 +249,44 @@ export const ConnectionsPanel = ({
   )
 }
 
+export const ActionsPanel = ({
+  actions,
+  error,
+}: {
+  actions?: readonly Action[] | undefined
+  error?: string | undefined
+}) => (
+  <section aria-label="Actions" className="stack">
+    <InlineError message={error} />
+    {actions === undefined ? (
+      error ? null : (
+        <Empty>Loading actions…</Empty>
+      )
+    ) : (
+      <ScrollTable label="Actions list">
+        <thead>
+          <tr>
+            <th scope="col">Plugin</th>
+            <th scope="col">Action</th>
+            <th scope="col">Access</th>
+            <th scope="col">Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {actions.map((a) => (
+            <tr key={`${a.plugin}.${a.action}`}>
+              <td className="mono">{a.plugin}</td>
+              <td className="mono">{a.action}</td>
+              <td className="mono">{a.access}</td>
+              <td>{a.description}</td>
+            </tr>
+          ))}
+        </tbody>
+      </ScrollTable>
+    )}
+  </section>
+)
+
 const EventsTable = ({ run }: { run: Run }) =>
   run.events.length === 0 ? (
     <Empty>No Credential Gateway events yet.</Empty>
@@ -299,6 +339,10 @@ const RunItem = ({ run }: { run: Run }) => (
             <dd className="mono">{run.connectionNames.join(', ') || '—'}</dd>
           </div>
           <div>
+            <dt>Plugins</dt>
+            <dd className="mono">{run.plugins.join(', ') || '—'}</dd>
+          </div>
+          <div>
             <dt>Workspace</dt>
             <dd className="mono">{run.workspace}</dd>
           </div>
@@ -331,6 +375,10 @@ const RunItem = ({ run }: { run: Run }) => (
         ) : null}
         <div>
           <h3>Credential Gateway events</h3>
+          <p className="muted">
+            These are the HTTP requests the Credential Gateway observed. They do not show which
+            Action ran, or whether it took effect at the external service.
+          </p>
           <EventsTable run={run} />
         </div>
       </div>

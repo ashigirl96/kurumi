@@ -21,7 +21,7 @@ document.elementsFromPoint = () => []
 
 const { cleanup, render, screen } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
-const { ConnectionsPanel, HostPanel, RunsPanel } = await import('./panels.tsx')
+const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel } = await import('./panels.tsx')
 
 afterEach(cleanup)
 afterAll(async () => {
@@ -43,6 +43,7 @@ const connections: Connection[] = [
   },
   {
     name: 'github',
+    plugin: 'github',
     destinations: [
       {
         host: 'api.github.com',
@@ -59,6 +60,7 @@ const runs: Run[] = [
     id: 'run-1',
     prompt: 'summarize the repo',
     connectionNames: ['anthropic'],
+    plugins: [],
     workspace: '/tmp/ws/1',
     startedAt: now - 5000,
     status: { _tag: 'running' },
@@ -68,6 +70,7 @@ const runs: Run[] = [
     id: 'run-2',
     prompt: 'open a pull request',
     connectionNames: ['anthropic', 'github'],
+    plugins: ['github'],
     workspace: '/tmp/ws/2',
     startedAt: now - 90_000,
     finishedAt: now - 30_000,
@@ -88,6 +91,7 @@ const runs: Run[] = [
     id: 'run-3',
     prompt: 'break things',
     connectionNames: [],
+    plugins: [],
     workspace: '/tmp/ws/3',
     startedAt: now - 3_600_000,
     finishedAt: now - 3_500_000,
@@ -158,4 +162,34 @@ test('an agent finds every Runs control by name and can write a prompt', async (
 test('the Host panel says when the Host cannot be reached', () => {
   render(<HostPanel error="cannot reach the Host" />)
   expect(screen.getByRole('alert').textContent).toContain('cannot reach the Host')
+})
+
+test('the Actions panel lists each Action, and shows why the list is unavailable', () => {
+  const { unmount } = render(
+    <ActionsPanel
+      actions={[
+        { plugin: 'github', action: 'issue.get', access: 'read', description: 'Get an issue' },
+        {
+          plugin: 'github',
+          action: 'issue.comment',
+          access: 'write',
+          description: 'Add a comment',
+        },
+      ]}
+    />,
+  )
+  const rows = screen.getAllByRole('row').map((r) => r.textContent)
+  expect(rows).toContain('githubissue.getreadGet an issue')
+  expect(rows).toContain('githubissue.commentwriteAdd a comment')
+  unmount()
+
+  render(<ActionsPanel error="docker: command not found" />)
+  expect(screen.getByRole('alert').textContent).toContain('docker: command not found')
+  expect(screen.queryByRole('table')).toBeNull()
+})
+
+test('a Run shows its Plugins, and says the gateway events are HTTP observations', () => {
+  render(<RunsPanel runs={runs} connections={connections} refresh={refresh} />)
+  expect(screen.getAllByText('Plugins').length).toBeGreaterThan(0)
+  expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
