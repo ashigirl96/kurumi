@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   cpSync,
   existsSync,
+  linkSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -19,7 +20,7 @@ import {
   listConnections,
   readCredential,
 } from '@kurumi/connections/store'
-import { connectionNames, withStore } from '@kurumi/home/connection-store'
+import { connectionNames, withStore, withStoreRun } from '@kurumi/home/connection-store'
 import { type KurumiHome, placesOf } from '@kurumi/home/home'
 import { tryHostLock } from '@kurumi/home/host-lock'
 import { lockSupported, release } from '@kurumi/home/lock'
@@ -281,6 +282,20 @@ test(
   },
   spawnedTestTimeout,
 )
+
+test('a command that opens the store while its creator still holds the temporary name is not broken when that name goes', async () => {
+  await addConnection('internal')
+  const creatorsTemp = `${storeFile()}.creator.tmp`
+  linkSync(storeFile(), creatorsTemp)
+  const { promise: removed, resolve: markRemoved } = Promise.withResolvers<void>()
+  const listed = withStoreRun(homeOf(), h.places, 'create', async (run) => {
+    await removed
+    return run(listConnections)
+  })
+  rmSync(creatorsTemp)
+  markRemoved()
+  expect((await listed).map((c) => c.name)).toEqual(['internal'])
+})
 
 describe('exclusive', () => {
   test('a second holder in the same process waits for the first without stalling it', async () => {
