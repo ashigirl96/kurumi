@@ -161,7 +161,10 @@ Command.make('kurumi').pipe(
     RunRejected: (e) => fail(e.message),
     RunNotFound: (e) => fail(`no run ${e.id}`),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
-    HostTokenMissing: (e) => fail(`no Host token at ${e.path}; start the Host with bun run host`),
+    HostTokenMissing: (e) =>
+      fail(
+        `no Host token at ${e.path}; start the Host with bun run host or kurumi-launchd start host`,
+      ),
   }),
   Effect.provide(BunServices.layer),
   BunRuntime.runMain,

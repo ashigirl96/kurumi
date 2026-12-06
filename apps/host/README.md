@@ -21,6 +21,37 @@ bun run kurumi status             # 別の端末で。CLI は KURUMI_HOST_URL（
 
 Host は起動のたびに Host API のトークンを `<Kurumi Home>/host-token`（0600）に書く。CLI はそれを読んで Host API を呼ぶ。Web のサーバー（`apps/web/src/server.ts`）は `/api` を Host に中継し、そのときにトークンを付ける。ブラウザにはトークンを渡さない。中継するのは、起動時に出す入場の URL（`<Kurumi Home>/web-token`、0600 から作る）を開いたページが、`x-kurumi-web-token` ヘッダーを付けた要求だけである。ページは URL の `#token=` を `localStorage` に移してアドレスバーから消す。Web は入場の URL を、標準出力が端末のときだけ出し、いつも `<Kurumi Home>/web.webloc`（0600）に書く。クッキーはポートを区別せず `localhost` のほかのポートにも送られるので使わない。入場のトークンを替えるときは、`web-token` を消して Web を起こし直す。Web を 5173 のほかの port で開くなら、Host を `KURUMI_WEB_ORIGIN=http://localhost:<port>` を付けて起こす。
 
+## 常駐
+
+`kurumi-launchd`（`apps/launchd` の Effect CLI。`bun run launchd` も同じ）が、Host と Web を、この checkout から launchd の LaunchAgent として動かす。ログインすると起き、落ちたら launchd が 10 秒ほどで起こし直す。CLI は常駐させない。どちらも既定の Kurumi Home（`~/.kurumi`）と port（7420・5173）で動く。
+
+| | Host | Web |
+| --- | --- | --- |
+| label | `dev.kurumi.host` | `dev.kurumi.web` |
+| plist | `~/Library/LaunchAgents/dev.kurumi.host.plist` | `~/Library/LaunchAgents/dev.kurumi.web.plist` |
+| 動かすもの | `bun apps/host/src/main.ts`（作業ディレクトリは checkout） | `bun src/server.ts`（作業ディレクトリは `apps/web`、`NODE_ENV=production`） |
+| ログ | `~/Library/Logs/kurumi/host.log` | `~/Library/Logs/kurumi/web.log` |
+
+```sh
+(cd apps/launchd && bun link)     # ~/.bun/bin/kurumi-launchd を、この checkout の apps/launchd/src/main.ts に繋ぐ
+kurumi-launchd --completions zsh > ~/.zsh/completions/_kurumi-launchd   # Zsh の補完
+kurumi-launchd install         # plist を書いて登録し、両方を起こす。もう一度流すと書き直して起こし直す
+kurumi-launchd uninstall       # 両方を止めて plist を消す（ログは残す）
+kurumi-launchd status          # launchd の状態・pid・最後の終了コード。Host 自身の状態は bun run kurumi status
+kurumi-launchd restart web     # Web だけを起こし直す。Host と走っている Run には触らない
+kurumi-launchd restart host    # Host を起こし直す。走っている Run は中断して片付ける
+kurumi-launchd stop host       # 止める（次のログインか start までそのまま）
+kurumi-launchd start host
+kurumi-launchd logs web        # ログの末尾を追う
+```
+
+- 入場: 最初の 1 回だけ、Finder で `~/.kurumi/web.webloc` を開く（⌘⇧G で `~/.kurumi` へ行き、ダブルクリック）か、`open ~/.kurumi/web.webloc` を流す。入場のトークンはそのブラウザの `localStorage` に残るので、以降は http://localhost:5173 のブックマークから開ける。入場のトークンはログに出さない。
+- 再起動と認証: Host は起動のたびに `host-token` を替える。Web の中継と CLI は要求のたびにそれを読むので、どちらも起こし直さずに繋がる。Web の入場のトークン（`web-token`）は再起動しても変わらない。Web が先に起きて Host がまだ無い間、中継は 503 を返す。
+- 停止: launchd は SIGTERM を送り、60 秒（`ExitTimeOut`）待つ。Host はその間に、走っている Run のコンテナ・中継・ネットワーク・Credential Gateway を消して終わる。
+- PATH: launchd の PATH は `/usr/bin:/bin:/usr/sbin:/sbin` だけなので、`install` が `bun` と `docker` の場所を plist に書く。Host の起動には Docker が要らないので、ログインの直後に Docker Desktop より先に起きてよい。Docker が起きる前に始めた Run は失敗する。
+- 二重起動: 同じ port の 2 つ目の Host は、port を取れずに落ち、`host-token` を書き替えない。`install` は、7420 か 5173 を launchd のほかのプロセス（端末の `bun run host` など）が持っていれば断る。常駐の間に開発で手で起こすなら、`KURUMI_HOME`・`KURUMI_HOST_PORT`・`KURUMI_WEB_PORT`・`KURUMI_HOST_URL`・`KURUMI_WEB_ORIGIN` を別の値にするか、`kurumi-launchd stop host` で止めてから起こす。
+- 動かすコード: plist は `install` を流した checkout を指す。branch を替えたり pull したりしたら `restart` で反映する。worktree からの `install` は断る（worktree は消えるため）。
+
 ## 操作
 
 CLI と Web は同じ操作を持つ。

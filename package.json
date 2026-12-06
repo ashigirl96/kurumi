@@ -29,6 +29,7 @@
     "check:linux": "sh scripts/check-linux.sh",
     "test": "bun test ./apps ./packages",
     "host": "bun apps/host/src/main.ts",
+    "launchd": "bun apps/launchd/src/main.ts",
     "web": "bun --hot apps/web/src/server.ts"
   },
   "devDependencies": {

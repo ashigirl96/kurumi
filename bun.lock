@@ -36,6 +36,16 @@
         "effect": "catalog:",
       },
     },
+    "apps/launchd": {
+      "name": "@kurumi/launchd",
+      "bin": {
+        "kurumi-launchd": "src/main.ts",
+      },
+      "dependencies": {
+        "@effect/platform-bun": "catalog:",
+        "effect": "catalog:",
+      },
+    },
     "apps/web": {
       "name": "@kurumi/web",
       "dependencies": {
@@ -143,6 +153,8 @@
     "@kurumi/host": ["@kurumi/host@workspace:apps/host"],
 
     "@kurumi/host-api": ["@kurumi/host-api@workspace:packages/host-api"],
+
+    "@kurumi/launchd": ["@kurumi/launchd@workspace:apps/launchd"],
 
     "@kurumi/web": ["@kurumi/web@workspace:apps/web"],
 
