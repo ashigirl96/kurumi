@@ -1,0 +1,211 @@
+import { expect, test } from 'bun:test'
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { HostApi } from '@kurumi/host-api'
+import { Effect, flow } from 'effect'
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
+import { HttpApiClient } from 'effect/http-api'
+
+import { fakeDocker } from './testing.ts'
+
+type Client = HttpApiClient.ForApi<typeof HostApi>
+
+/** 同じ Kurumi Home で起こし直した Host では、Connection は残っていて、足し直しは断られるだけでよい */
+const clientOf = async (h: { readonly url: string; readonly token: string }) => {
+  const call = <A, E>(f: (c: Client) => Effect.Effect<A, E>) =>
+    Effect.runPromise(
+      HttpApiClient.make(HostApi, {
+        baseUrl: h.url,
+        transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(h.token))),
+      }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
+    )
+  await call((c) =>
+    c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
+  )
+  return {
+    ok: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
+      const r = await call(f)
+      if (r._tag === 'Failure') throw new Error(`unexpected failure: ${JSON.stringify(r.failure)}`)
+      return r.success
+    },
+    failure: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
+      const r = await call(f)
+      if (r._tag === 'Success') throw new Error('expected a failure')
+      return r.failure
+    },
+  }
+}
+
+const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => {
+  for (let i = 0; i < 100; i++) {
+    const a = await read()
+    if (done(a)) return a
+    await Bun.sleep(100)
+  }
+  throw new Error('timed out')
+}
+
+const start = (workspaceId?: string) => (c: Client) =>
+  c.runs.start({ payload: { prompt: 'hi', connectionNames: ['anthropic'], workspaceId } })
+
+test('Workspace を指定しない Run は新しい Workspace を作り、そこで Run が動いている間は、次の Run を WorkspaceBusy で断る', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const first = await ok(start())
+    expect(first.workspaceId).toMatch(/^[0-9a-f]{12}$/)
+    expect(first.sessionId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(await failure(start(first.workspaceId))).toMatchObject({
+      _tag: 'WorkspaceBusy',
+      id: first.workspaceId,
+      reason: { _tag: 'running', runId: first.id },
+    })
+    const other = await ok(start())
+    expect(other.workspaceId).not.toBe(first.workspaceId)
+
+    expect(await ok((c) => c.workspaces.list())).toContainEqual({
+      id: first.workspaceId,
+      createdAt: expect.any(Number),
+      sessionId: first.sessionId,
+      files: join(h.home, 'workspaces', first.workspaceId, 'files'),
+      runningRunId: first.id,
+    })
+    const detail = await ok((c) => c.workspaces.get({ params: { id: first.workspaceId } }))
+    expect(detail.workspace.sessionId).toBe(first.sessionId)
+    expect(detail.runs.map((r) => [r.id, r.sessionId])).toEqual([[first.id, first.sessionId]])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('存在しない Workspace と、Host が作る ID の形でない Workspace は WorkspaceNotFound で断り、パスに使わない', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const made = await ok(start())
+    const outside = join(h.home, 'outside')
+    mkdirSync(outside)
+    writeFileSync(
+      join(outside, 'workspace.json'),
+      readFileSync(join(h.home, 'workspaces', made.workspaceId, 'workspace.json')),
+    )
+    for (const id of ['000000000000', '../outside', `${made.workspaceId}/../../outside`]) {
+      expect(await failure(start(id))).toMatchObject({ _tag: 'WorkspaceNotFound', id })
+      expect(await failure((c) => c.workspaces.get({ params: { id } }))).toMatchObject({
+        _tag: 'WorkspaceNotFound',
+      })
+    }
+    expect(readdirSync(outside)).toEqual(['workspace.json'])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Session の始め方は会話記録で決まり、リンクに替えられた会話記録は会話記録の消失として Run を失敗させる', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const finished = async (workspaceId?: string) => {
+      const run = await ok(start(workspaceId))
+      return until(
+        () => ok((c) => c.runs.get({ params: { id: run.id } })),
+        (r) => r.status._tag !== 'running',
+      )
+    }
+    const first = await finished()
+    const { workspaceId: ws, sessionId: sid } = first
+    const projects = join(h.home, 'workspaces', ws, 'sessions', sid, 'projects')
+    expect(first.status._tag).toBe('failed')
+    expect(docker.claudeArgs()[0]).toContain(`--session-id=${sid}`)
+    expect(docker.claudeArgs()[0]).toContain(`-v ${projects}:/cfg/projects`)
+    expect(docker.claudeArgs()[0]).toContain(`-v ${join(h.home, 'workspaces', ws, 'files')}:/work`)
+    const settings = JSON.parse(readFileSync(join(docker.bin, 'settings.json'), 'utf8'))
+    expect(settings.cleanupPeriodDays).toBeGreaterThanOrEqual(36500)
+    expect(readdirSync(join(h.home, 'tmp', 'runs'))).toEqual([])
+
+    // 最初の Run が会話記録を書く前に失敗したので、次の Run も新しい会話として始まる
+    expect((await finished(ws)).sessionId).toBe(sid)
+    expect(docker.claudeArgs()[1]).toContain(`--session-id=${sid}`)
+    expect(docker.claudeArgs()[1]).not.toContain('--resume')
+
+    // 返事の前に中断された Run の会話記録があれば、その続きから始まる
+    mkdirSync(join(projects, '-work'))
+    const transcript = join(projects, '-work', `${sid}.jsonl`)
+    writeFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: crypto.randomUUID() })}\n`)
+    await finished(ws)
+    expect(docker.claudeArgs()[2]).toContain(`--resume=${sid}`)
+
+    const elsewhere = join(docker.bin, 'elsewhere')
+    mkdirSync(elsewhere)
+    writeFileSync(join(elsewhere, `${sid}.jsonl`), readFileSync(transcript))
+    rmSync(transcript)
+    symlinkSync(join(elsewhere, `${sid}.jsonl`), transcript)
+    expect((await finished(ws)).status).toMatchObject({
+      _tag: 'failed',
+      reason: expect.stringContaining('transcript is lost'),
+    })
+
+    rmSync(join(projects, '-work'), { recursive: true })
+    symlinkSync(elsewhere, join(projects, '-work'))
+    expect((await finished(ws)).status).toMatchObject({
+      _tag: 'failed',
+      reason: expect.stringContaining('transcript is lost'),
+    })
+    expect(docker.claudeArgs()).toHaveLength(3)
+    expect(readdirSync(elsewhere)).toEqual([`${sid}.jsonl`])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Host を Run の途中で kill -9 で止めて起こし直すと、記録は残り、その Run は Tool Call も出来事も無い interrupted（host）になる', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  const home = h.home
+  try {
+    const run = await (await clientOf(h)).ok(start())
+    await until(docker.claudeArgs, (lines) => lines.length === 1)
+    const ws = join(home, 'workspaces', run.workspaceId)
+    const legacy = join(home, 'runs', 'legacy', 'work')
+    mkdirSync(legacy, { recursive: true })
+    writeFileSync(join(legacy, 'keep.txt'), 'v2')
+    mkdirSync(join(ws, 'sessions', crypto.randomUUID(), 'projects'), { recursive: true })
+    // Workspace を作る途中で落ちた Host が残すもの
+    mkdirSync(join(home, 'tmp', 'half-made', 'files'), { recursive: true })
+    writeFileSync(join(home, 'tmp', 'half-made', 'workspace.json'), '{}')
+    await h.kill()
+
+    const again = await docker.start(home)
+    try {
+      const { ok } = await clientOf(again)
+      expect(await ok((c) => c.runs.get({ params: { id: run.id } }))).toMatchObject({
+        status: { _tag: 'interrupted', by: 'host' },
+        events: [],
+        toolCalls: [],
+      })
+      expect((await ok((c) => c.workspaces.list())).map((w) => [w.id, w.runningRunId])).toEqual([
+        [run.workspaceId, undefined],
+      ])
+      const detail = await ok((c) => c.workspaces.get({ params: { id: run.workspaceId } }))
+      expect(detail.runs.map((r) => r.id)).toEqual([run.id])
+      expect(readdirSync(join(home, 'tmp'))).toEqual([])
+      expect(readdirSync(join(ws, 'sessions'))).toEqual([run.sessionId])
+      expect(readFileSync(join(legacy, 'keep.txt'), 'utf8')).toBe('v2')
+      expect(await ok(start(run.workspaceId))).toMatchObject({ sessionId: run.sessionId })
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})

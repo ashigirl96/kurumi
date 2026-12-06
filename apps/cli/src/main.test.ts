@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { templates } from '@kurumi/connections/model'
-import { startHost } from '@kurumi/host/testing'
+import { fakeDocker, startHost } from '@kurumi/host/testing'
 
 let host: Awaited<ReturnType<typeof startHost>>
 beforeAll(async () => {
@@ -94,6 +94,38 @@ test('Host が断った操作は、理由を 1 行で出して 1 で終わる', 
   expect(noModel.err).toContain('name a connection for api.anthropic.com:443')
   const missing = await kurumi(['connection', 'remove', 'nope'])
   expect(missing).toMatchObject({ code: 1, err: 'kurumi: no connection named nope\n' })
+})
+
+test('Run を Workspace で続け、Workspace の一覧と、Session ごとにまとめた Run を出す。動いている Workspace への Run は断る', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  try {
+    expect(
+      (await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })).code,
+    ).toBe(0)
+    const started = await kurumi(['run', 'start', '--detach', '-c', 'anthropic', 'hi'], h)
+    const [, runId, ws, sid] =
+      /run (\w+), workspace (\w+), session ([\w-]+)/.exec(started.err) ?? []
+    expect(started.code).toBe(0)
+    expect((await kurumi(['workspace', 'list'], h)).out).toMatch(
+      new RegExp(`^${ws}\t${sid}\t\\S+\t${runId}\n$`),
+    )
+    const shown = await kurumi(['workspace', 'show', ws!], h)
+    expect(shown.out).toContain(`session\t${sid}\n`)
+    expect(shown.out).toContain(`\nsession ${sid} (active)\n${runId}\trunning\t`)
+    expect(await kurumi(['run', 'start', '-w', ws!, '-c', 'anthropic', 'again'], h)).toMatchObject({
+      code: 1,
+      err: `kurumi: workspace ${ws} is busy: run ${runId} is running\n`,
+    })
+    expect(await kurumi(['workspace', 'show', 'nope'], h)).toMatchObject({
+      code: 1,
+      err: 'kurumi: no workspace nope\n',
+    })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
 })
 
 test('Host のトークンが無ければ、Host を起こすよう出して 1 で終わる。--help は Host 無しでも出る', async () => {

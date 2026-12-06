@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { ToolCall } from '@kurumi/host-api'
@@ -22,9 +23,37 @@ const kurumi = async (args: string[], stdin = '') => {
     stdout: 'pipe',
     stderr: 'pipe',
   })
-  const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
-  return { out, code }
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  return { out, err, code }
 }
+
+/** `kurumi run start` を流し、標準エラーに出た Workspace と Session の ID を添えて返す */
+const start = async (prompt: string, ...args: string[]) => {
+  const r = await kurumi(['run', 'start', '-c', 'anthropic', ...args, prompt])
+  const [, run = '', workspace = '', session = ''] =
+    /run (\w+), workspace (\w+), session ([\w-]+)/.exec(r.err) ?? []
+  return { ...r, run, workspace, session }
+}
+
+const transcriptOf = (workspace: string, session: string) =>
+  join(
+    host.home,
+    'workspaces',
+    workspace,
+    'sessions',
+    session,
+    'projects',
+    '-work',
+    `${session}.jsonl`,
+  )
+
+const word = () => `kurumi-${crypto.randomUUID().slice(0, 8)}`
+const remember = (w: string) => `Remember this code word: ${w}. Reply with exactly: ok`
+const recall = 'What code word did I ask you to remember? Reply with just the code word.'
 
 const leftovers = async (kind: ['ps', '-a'] | ['network', 'ls']) => {
   const proc = Bun.spawn(['docker', ...kind, '-q', '--filter', `label=${dockerLabel(host.home)}`], {
@@ -47,10 +76,11 @@ test.skipIf(token === undefined)(
     expect(r.code).toBe(0)
     expect(r.out).toContain('kurumi-ok')
     const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
-    const run: { workspace: string; toolCalls: ToolCall[] } = JSON.parse(
+    const run: { workspaceId: string; toolCalls: ToolCall[] } = JSON.parse(
       (await kurumi(['run', 'show', id])).out,
     )
-    expect(await Bun.file(join(run.workspace, 'answer.txt')).text()).toContain('kurumi-ok')
+    const files = /^files\t(.+)$/m.exec((await kurumi(['workspace', 'show', run.workspaceId])).out)
+    expect(await Bun.file(join(files![1]!, 'answer.txt')).text()).toContain('kurumi-ok')
     expect(run.toolCalls).toContainEqual(
       expect.objectContaining({
         name: 'Bash',
@@ -128,4 +158,115 @@ test.skipIf(token === undefined || githubPat === undefined)(
     }
   },
   300_000,
+)
+
+test.skipIf(token === undefined)(
+  '同じ Workspace の 2 つ目の Run の Agent が、1 つ目の Run で伝えた言葉を答え、1 つ目の Run のファイルを /work で読める',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const code = word()
+    const content = word()
+    const first = await start(
+      `Remember this code word: ${code}. Also write the text ${content} into /work/note.txt with the Bash tool. Reply with exactly: ok`,
+    )
+    expect(first.code).toBe(0)
+    const second = await start(
+      'What code word did I ask you to remember? Also read /work/note.txt with the Bash tool. Reply with the code word, a space, and the content of the file.',
+      '--workspace',
+      first.workspace,
+    )
+    expect(second.code).toBe(0)
+    expect(second.session).toBe(first.session)
+    expect(second.out).toContain(code)
+    expect(second.out).toContain(content)
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  '会話記録を消した後と、発言の行を抜いた後の Run は、会話記録の消失という理由で失敗する',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const removed = await start(remember(word()))
+    expect(removed.code).toBe(0)
+    rmSync(transcriptOf(removed.workspace, removed.session))
+    const afterRemoval = await start(recall, '--workspace', removed.workspace)
+    expect(afterRemoval.code).toBe(1)
+    expect(afterRemoval.err).toContain('transcript is lost')
+
+    const stripped = await start(remember(word()))
+    expect(stripped.code).toBe(0)
+    const path = transcriptOf(stripped.workspace, stripped.session)
+    const lines = readFileSync(path, 'utf8').split('\n')
+    const kept = lines.filter((l) => !/"type":"(user|assistant)"/.test(l))
+    expect(kept.length).toBeLessThan(lines.length)
+    writeFileSync(path, kept.join('\n'))
+    const afterStrip = await start(recall, '--workspace', stripped.workspace)
+    expect(afterStrip.code).toBe(1)
+    expect(afterStrip.err).toContain('transcript is lost')
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  'コンパクションの後も、前の Run の uuid が会話記録に残り、同じ Session の Run が続く',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const code = word()
+    const first = await start(remember(code))
+    expect(first.code).toBe(0)
+    const compacted = await start('/compact', '--workspace', first.workspace)
+    expect(compacted.code).toBe(0)
+    expect(readFileSync(transcriptOf(first.workspace, first.session), 'utf8')).toContain(
+      'compact_boundary',
+    )
+    const after = await start(recall, '--workspace', first.workspace)
+    expect(after.code).toBe(0)
+    expect(after.out).toContain(code)
+    const again = await start('Reply with exactly: still-ok', '--workspace', first.workspace)
+    expect(again.code).toBe(0)
+    expect(again.out).toContain('still-ok')
+  },
+  600_000,
+)
+
+// Host を起こし直すので、最後に置く
+test.skipIf(token === undefined)(
+  'Host を Run の途中で kill -9 で止めて起こし直すと、残ったコンテナが消えた後、同じ Workspace の次の Run が前の会話を覚えている',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const code = word()
+    const first = await start(remember(code))
+    expect(first.code).toBe(0)
+    const long = await start(
+      'Run `sleep 120` with the Bash tool, then reply with exactly: done',
+      '--workspace',
+      first.workspace,
+      '--detach',
+    )
+    expect(long.code).toBe(0)
+    for (let i = 0; ; i++) {
+      const run: { toolCalls: ToolCall[] } = JSON.parse(
+        (await kurumi(['run', 'show', long.run])).out,
+      )
+      if (run.toolCalls.length > 0) break
+      if (i > 120) throw new Error('the agent did not call a tool')
+      await Bun.sleep(1000)
+    }
+    const home = host.home
+    await host.kill()
+    host = await startHost('http://localhost:5173', {}, home)
+    for (let i = 0; (await leftovers(['ps', '-a'])) !== ''; i++) {
+      if (i > 60) throw new Error('the leftover container did not go away')
+      await Bun.sleep(1000)
+    }
+    const interrupted: { status: unknown } = JSON.parse(
+      (await kurumi(['run', 'show', long.run])).out,
+    )
+    expect(interrupted.status).toEqual({ _tag: 'interrupted', by: 'host' })
+    const after = await start(recall, '--workspace', first.workspace)
+    expect(after.code).toBe(0)
+    expect(after.out).toContain(code)
+  },
+  600_000,
 )

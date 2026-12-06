@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto'
-
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import { ensureImage, readActions } from '@kurumi/agent/image'
 import { removeLabeled } from '@kurumi/agent/sandbox'
@@ -17,11 +15,28 @@ import {
   RunRejected,
   type RunStatus,
   type Template,
+  type Workspace,
+  WorkspaceBusy,
+  type WorkspaceDetail,
+  WorkspaceNotFound,
 } from '@kurumi/host-api'
-import { Cause, Context, Effect, Exit, FiberSet, Layer } from 'effect'
+import { Cause, Context, Effect, Exit, FiberSet, Layer, Struct } from 'effect'
 
 import type { PluginUse } from './codemode.ts'
-import { dockerLabel, executeRun, RunSetupError, runDirs } from './run.ts'
+import { dockerLabel, executeRun, RunSetupError } from './run.ts'
+import {
+  createWorkspace,
+  listWorkspaces,
+  newId,
+  projectsDir,
+  readRuns,
+  readWorkspace,
+  recover,
+  type RunRecord,
+  startOf,
+  type StoredWorkspace,
+  writeRun,
+} from './workspaces.ts'
 
 const modelApi = 'api.anthropic.com:443'
 
@@ -36,6 +51,9 @@ const statusOf = (result: SDKResultMessage): RunStatus =>
   result.subtype === 'success' && !result.is_error
     ? { _tag: 'succeeded', result: result.result }
     : { _tag: 'failed', reason: result.subtype === 'success' ? result.result : result.subtype }
+
+/** 最後の発言の uuid は会話記録の検査にだけ使い、Host API の応答に出さない */
+const toRun = (r: RunRecord): Run => Struct.omit(r, ['uuid'])
 
 /** 応答には Plugin の名前だけを出す。秘密を入れる欄の名前は Host の中に留める */
 const withPluginName = <T extends { readonly plugin?: PluginBinding }>({ plugin, ...rest }: T) =>
@@ -60,7 +78,10 @@ export class Kurumi extends Context.Service<
     readonly startRun: (input: {
       readonly prompt: string
       readonly connectionNames: readonly string[]
-    }) => Effect.Effect<Run, RunRejected>
+      readonly workspaceId?: string | undefined
+    }) => Effect.Effect<Run, RunRejected | WorkspaceNotFound | WorkspaceBusy>
+    readonly listWorkspaces: Effect.Effect<readonly Workspace[]>
+    readonly getWorkspace: (id: string) => Effect.Effect<WorkspaceDetail, WorkspaceNotFound>
   }
 >()('kurumi/host/Kurumi') {
   static readonly layer = (home: string) =>
@@ -70,18 +91,39 @@ export class Kurumi extends Context.Service<
         yield* Effect.tryPromise(() => removeLabeled(dockerLabel(home))).pipe(
           Effect.catch((e) => Effect.logWarning('could not remove leftover runs', e)),
         )
+        yield* Effect.sync(() => recover(home))
         const store = yield* Effect.acquireRelease(
           Effect.sync(() => openConnections(home)),
           (s) => Effect.sync(s.close),
         )
         // Host が止まると、走っている Run の fiber を中断し、その片付けを待つ
         const fibers = yield* FiberSet.make()
-        const runs = new Map<string, Run>()
+        // 古い順。走っている Run の Tool Call と出来事は、終えるまでここにだけある
+        const runs = new Map<string, RunRecord>(
+          listWorkspaces(home)
+            .flatMap((w) => readRuns(home, w.id))
+            .toSorted((a, b) => a.startedAt - b.startedAt)
+            .map((r) => [r.id, r]),
+        )
+        // Host が唯一の実行主体なので、Workspace の排他はメモリで足りる
+        const busy = new Map<string, WorkspaceBusy['reason']>()
         const startedAt = Date.now()
-        const update = (id: string, change: (run: Run) => Run) => {
+        const update = (id: string, change: (run: RunRecord) => RunRecord) => {
           const run = runs.get(id)
           if (run) runs.set(id, change(run))
         }
+        const withRunning = (w: StoredWorkspace): Workspace => {
+          const reason = busy.get(w.id)
+          return reason ? { ...w, runningRunId: reason.runId } : w
+        }
+        const findWorkspace = (id: string) => {
+          const w = readWorkspace(home, id)
+          return w ? Effect.succeed(w) : Effect.fail(new WorkspaceNotFound({ id }))
+        }
+        const latestUuid = (w: StoredWorkspace) =>
+          [...runs.values()].findLast(
+            (r) => r.workspaceId === w.id && r.sessionId === w.sessionId && r.uuid !== undefined,
+          )?.uuid
 
         return Kurumi.of({
           status: Effect.sync(() => ({
@@ -90,7 +132,6 @@ export class Kurumi extends Context.Service<
             pid: process.pid,
             runningRuns: [...runs.values()].filter((r) => r.status._tag === 'running').length,
           })),
-
           listConnections: Effect.sync(() => store.list().map(withPluginName)),
 
           listTemplates: Effect.succeed(
@@ -135,14 +176,29 @@ export class Kurumi extends Context.Service<
               catch: () => new ConnectionNotFound({ name }),
             }),
 
-          listRuns: Effect.sync(() => [...runs.values()].toReversed()),
+          listRuns: Effect.sync(() => [...runs.values()].toReversed().map(toRun)),
 
           getRun: (id) => {
             const run = runs.get(id)
-            return run ? Effect.succeed(run) : Effect.fail(new RunNotFound({ id }))
+            return run ? Effect.succeed(toRun(run)) : Effect.fail(new RunNotFound({ id }))
           },
 
-          startRun: ({ prompt, connectionNames }) =>
+          listWorkspaces: Effect.sync(() =>
+            listWorkspaces(home)
+              .toSorted((a, b) => b.createdAt - a.createdAt)
+              .map(withRunning),
+          ),
+
+          getWorkspace: (id) =>
+            Effect.map(findWorkspace(id), (w) => ({
+              workspace: withRunning(w),
+              runs: [...runs.values()]
+                .filter((r) => r.workspaceId === w.id)
+                .toReversed()
+                .map(toRun),
+            })),
+
+          startRun: ({ prompt, connectionNames, workspaceId }) =>
             Effect.gen(function* () {
               const credentials = yield* Effect.try({
                 try: () => store.credentials(connectionNames),
@@ -157,48 +213,79 @@ export class Kurumi extends Context.Service<
                 const plugin = connections.get(name)?.plugin
                 return plugin === undefined ? [] : [{ connection: name, plugin }]
               })
-              const id = randomBytes(6).toString('hex')
-              const run: Run = {
+              const workspace =
+                workspaceId === undefined
+                  ? createWorkspace(home)
+                  : yield* findWorkspace(workspaceId)
+              const held = busy.get(workspace.id)
+              if (held) return yield* new WorkspaceBusy({ id: workspace.id, reason: held })
+              const id = newId()
+              const run: RunRecord = {
                 id,
                 prompt,
                 connectionNames,
                 plugins: [...new Set(uses.map((u) => u.plugin.name))],
-                workspace: runDirs(home, id).workspaceDir,
+                workspaceId: workspace.id,
+                sessionId: workspace.sessionId,
                 startedAt: Date.now(),
                 status: { _tag: 'running' },
                 events: [],
                 toolCalls: [],
               }
+              // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
+              writeRun(home, run)
+              busy.set(workspace.id, { _tag: 'running', runId: id })
               runs.set(id, run)
               yield* Effect.logInfo(`run ${id} started`, { connectionNames })
               const finish = (status: RunStatus) =>
                 Effect.sync(() =>
                   update(id, (r) => ({ ...r, status, finishedAt: Date.now() })),
-                ).pipe(Effect.andThen(Effect.logInfo(`run ${id} ${status._tag}`)))
-              yield* FiberSet.run(
-                fibers,
-                executeRun({
+                ).pipe(
+                  Effect.andThen(Effect.try(() => writeRun(home, runs.get(id)!))),
+                  Effect.catch((e) => Effect.logWarning(`could not record run ${id}`, e)),
+                  Effect.ensuring(Effect.sync(() => busy.delete(workspace.id))),
+                  Effect.andThen(Effect.logInfo(`run ${id} ${status._tag}`)),
+                )
+              const projects = projectsDir(home, workspace.id, workspace.sessionId)
+              const execute = Effect.gen(function* () {
+                const start = yield* Effect.promise(() =>
+                  startOf(projects, workspace.sessionId, latestUuid(workspace)),
+                )
+                if (start === undefined)
+                  return yield* Effect.fail(
+                    new RunSetupError(
+                      `the conversation transcript is lost, so the agent would not know the earlier conversation of session ${workspace.sessionId}`,
+                    ),
+                  )
+                return yield* executeRun({
                   home,
                   id,
                   prompt,
+                  workspaceDir: workspace.files,
+                  projectsDir: projects,
+                  start,
                   credentials,
                   plugins: uses,
                   onEvent: (e) => update(id, (r) => ({ ...r, events: [...r.events, e] })),
                   onToolCalls: (f) => update(id, (r) => ({ ...r, toolCalls: f(r.toolCalls) })),
-                }).pipe(
+                  onUuid: (uuid) => update(id, (r) => ({ ...r, uuid })),
+                })
+              })
+              yield* FiberSet.run(
+                fibers,
+                execute.pipe(
                   Effect.onExit((exit) =>
                     finish(
                       Exit.isSuccess(exit)
                         ? statusOf(exit.value)
-                        : {
-                            _tag: 'failed',
-                            reason: Exit.isFailure(exit) ? reasonOf(exit.cause) : '',
-                          },
+                        : Cause.hasInterruptsOnly(exit.cause)
+                          ? { _tag: 'interrupted', by: 'host' }
+                          : { _tag: 'failed', reason: reasonOf(exit.cause) },
                     ),
                   ),
                 ),
               )
-              return run
+              return toRun(run)
             }),
         })
       }),

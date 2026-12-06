@@ -13,6 +13,8 @@ export type SandboxSpec = {
   readonly configDir: string
   readonly codemodeDir: string
   readonly workspaceDir: string
+  /** Session の会話記録の置き場。/cfg の残りは Run ごとに新しい */
+  readonly projectsDir: string
   readonly homeDir: string
   readonly caBundlePath: string
   readonly gatewayPort: number
@@ -95,6 +97,8 @@ export const dockerRunArgs = (
   '/tmp:exec',
   '-v',
   `${spec.configDir}:/cfg`,
+  '-v',
+  `${spec.projectsDir}:/cfg/projects`,
   '-v',
   `${spec.codemodeDir}:/.codemode:ro`,
   '-v',

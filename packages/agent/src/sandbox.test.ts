@@ -10,7 +10,8 @@ const spec: SandboxSpec = {
   user: '501:20',
   configDir: '/h/runs/abc/cfg',
   codemodeDir: '/h/runs/abc/codemode',
-  workspaceDir: '/h/runs/abc/work',
+  workspaceDir: '/h/workspaces/w/files',
+  projectsDir: '/h/workspaces/w/sessions/s/projects',
   homeDir: '/h/runs/abc/home',
   caBundlePath: '/h/ca/bundle.crt',
   gatewayPort: 54321,
@@ -31,6 +32,8 @@ test('エージェントのコンテナは、実行のネットワークだけ�
     '--label kurumi',
     '-v /h/ca/bundle.crt:/etc/kurumi/ca.pem:ro',
     '-v /h/runs/abc/codemode:/.codemode:ro',
+    '-v /h/workspaces/w/files:/work',
+    '-v /h/workspaces/w/sessions/s/projects:/cfg/projects',
   ])
     expect(p).toContain(expected)
   expect(args).toContain('--read-only')

@@ -6,6 +6,8 @@ import {
   type Template,
   type ToolCall,
   toolCallLimits,
+  type Workspace,
+  type WorkspaceDetail,
 } from '@kurumi/host-api'
 import {
   AlertDialog,
@@ -62,7 +64,7 @@ const ScrollTable = ({ label, children }: { label: string; children: ReactNode }
   </div>
 )
 
-const statusMark = { running: '●', succeeded: '✓', failed: '✕' } as const
+const statusMark = { running: '●', succeeded: '✓', failed: '✕', interrupted: '■' } as const
 
 const StatusBadge = ({ status }: { status: Run['status']['_tag'] }) => (
   <span className="badge" data-status={status}>
@@ -411,7 +413,11 @@ const RunItem = ({ run }: { run: Run }) => (
           </div>
           <div>
             <dt>Workspace</dt>
-            <dd className="mono">{run.workspace}</dd>
+            <dd className="mono">{run.workspaceId}</dd>
+          </div>
+          <div>
+            <dt>Session</dt>
+            <dd className="mono">{run.sessionId}</dd>
           </div>
           <div>
             <dt>Started</dt>
@@ -440,6 +446,13 @@ const RunItem = ({ run }: { run: Run }) => (
             <pre className="error">{run.status.reason}</pre>
           </div>
         ) : null}
+        {run.status._tag === 'interrupted' ? (
+          <p>
+            {run.status.by === 'host'
+              ? 'Interrupted because the Host stopped.'
+              : 'Interrupted by the user.'}
+          </p>
+        ) : null}
         <div>
           <h3>Tool calls</h3>
           <p className="muted">
@@ -463,16 +476,28 @@ const RunItem = ({ run }: { run: Run }) => (
   </Collapsible>
 )
 
+const newWorkspace = 'new'
+
 export const RunsPanel = ({
   runs,
   connections,
+  workspaces,
   refresh,
 }: {
   runs?: readonly Run[] | undefined
   connections: readonly Connection[]
+  workspaces: readonly Workspace[]
   refresh: () => Promise<unknown>
 }) => {
   const [prompt, setPrompt] = useState('')
+  const [workspaceId, setWorkspaceId] = useState(newWorkspace)
+  const workspaceItems = [
+    { value: newWorkspace, label: 'New workspace' },
+    ...workspaces.map((w) => ({
+      value: w.id,
+      label: `${w.id}${w.runningRunId ? ` (run ${w.runningRunId} running)` : ''}`,
+    })),
+  ]
   const [chosen, setChosen] = useState<readonly string[]>(['anthropic'])
   const [message, setMessage] = useState<string>()
   const toggle = (name: string, on: boolean) =>
@@ -489,6 +514,7 @@ export const RunsPanel = ({
               payload: {
                 prompt,
                 connectionNames: chosen.filter((n) => connections.some((c) => c.name === n)),
+                workspaceId: workspaceId === newWorkspace ? undefined : workspaceId,
               },
             }),
           ).then(
@@ -501,6 +527,25 @@ export const RunsPanel = ({
         <Field>
           <FieldLabel>Prompt</FieldLabel>
           <Textarea rows={3} value={prompt} onValueChange={setPrompt} />
+        </Field>
+        <Field>
+          <FieldLabel>Workspace</FieldLabel>
+          <Select
+            items={workspaceItems}
+            value={workspaceId}
+            onValueChange={(v) => v !== null && setWorkspaceId(v)}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {workspaceItems.map((i) => (
+                <SelectItem key={i.value} value={i.value}>
+                  {i.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </Field>
         <FieldSet>
           <FieldLegend>Connections for this run</FieldLegend>
@@ -540,3 +585,96 @@ export const RunsPanel = ({
     </section>
   )
 }
+
+const WorkspaceView = ({ detail: { workspace: w, runs } }: { detail: WorkspaceDetail }) => {
+  const bySession = Map.groupBy(runs, (r) => r.sessionId)
+  return (
+    <div className="stack">
+      <h2>
+        Workspace <span className="mono">{w.id}</span>
+      </h2>
+      <dl className="facts">
+        <div>
+          <dt>Active session</dt>
+          <dd className="mono">{w.sessionId}</dd>
+        </div>
+        <div>
+          <dt>Files</dt>
+          <dd className="mono">{w.files}</dd>
+        </div>
+        <div>
+          <dt>Running run</dt>
+          <dd className="mono">{w.runningRunId ?? '—'}</dd>
+        </div>
+        <div>
+          <dt>Created</dt>
+          <dd>
+            <Time ms={w.createdAt} />
+          </dd>
+        </div>
+      </dl>
+      {[...new Set([w.sessionId, ...bySession.keys()])].map((sid) => {
+        const name = `Session ${sid}${sid === w.sessionId ? ' (active)' : ''}`
+        const sessionRuns = bySession.get(sid) ?? []
+        return (
+          <section key={sid} aria-label={name} className="stack">
+            <h3>{name}</h3>
+            {sessionRuns.length === 0 ? (
+              <Empty>No runs in this session yet.</Empty>
+            ) : (
+              sessionRuns.map((r) => <RunItem key={r.id} run={r} />)
+            )}
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+export const WorkspacesPanel = ({
+  workspaces,
+  detail,
+  select,
+}: {
+  workspaces?: readonly Workspace[] | undefined
+  detail?: WorkspaceDetail | undefined
+  select: (id: string) => void
+}) => (
+  <section aria-label="Workspaces" className="stack">
+    {workspaces === undefined ? (
+      <Empty>Loading workspaces…</Empty>
+    ) : workspaces.length === 0 ? (
+      <Empty>No workspaces yet. Start a run to make one.</Empty>
+    ) : (
+      <ScrollTable label="Workspaces list">
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col">Active session</th>
+            <th scope="col">Created</th>
+            <th scope="col">Running run</th>
+            <th scope="col">
+              <span className="sr-only">Actions</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {workspaces.map((w) => (
+            <tr key={w.id}>
+              <td className="mono">{w.id}</td>
+              <td className="mono">{w.sessionId}</td>
+              <td>
+                <Time ms={w.createdAt} />
+              </td>
+              <td className="mono">{w.runningRunId ?? '—'}</td>
+              <td className="actions">
+                <Button onClick={() => select(w.id)}>Show {w.id}</Button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </ScrollTable>
+    )}
+    {detail ? <WorkspaceView detail={detail} /> : null}
+  </section>
+)

@@ -72,20 +72,36 @@ CLI と Web は同じ操作を持つ。
 | Connection を足す | `printf %s "$TOKEN" \| kurumi connection add anthropic [--name <名前>]` | Connections の add |
 | Connection を消す | `kurumi connection remove <名前>` | Connections の remove |
 | Action の一覧 | `kurumi action list` | Actions |
-| Run を始める | `kurumi run start -c anthropic [-c github] [--detach] '<プロンプト>'` | Runs の start |
+| Run を始める | `kurumi run start -c anthropic [-c github] [--workspace <Workspace>] [--detach] '<プロンプト>'` | Runs の start（Workspace を選ぶ） |
 | Run の一覧・詳細 | `kurumi run list`・`kurumi run show <id>` | Runs |
+| Workspace の一覧・詳細 | `kurumi workspace list`・`kurumi workspace show <id>` | Workspaces |
 
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin が出る。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
 - `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
-- Run の状態は Host のメモリにあり、Host を止めると消える。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わる。作業場所は `<Kurumi Home>/runs/<id>/work` に残る。
+- `--workspace` を付けると、その Workspace の有効な Session の続きとして Run が動き、Agent は前の Run の会話を覚えていて、前の Run のファイルを `/work` で読める。付けなければ新しい Workspace ができる。`run start` は標準エラーに Run・Workspace・Session の ID を出す。同じ Workspace で Run が動いている間は、次の Run が `workspace <id> is busy: run <id> is running` で断られる。
+- `workspace show` は、有効な Session の ID、作業ファイルの置き場所（`files`）、動いている Run と、Session ごとにまとめた Run の一覧を出す。
+- Workspace・Session・Run の記録は Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行しない。
+- 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。
+
+```text
+<Kurumi Home>/
+  workspaces/<Workspace の ID>/
+    workspace.json                 # 有効な Session の ID
+    files/                         # /work に mount する
+    sessions/<Session の ID>/projects/  # /cfg/projects に mount する。Claude Code が会話記録を書く
+    runs/<Run の ID>.json          # Run の記録。どこにも mount しない
+  tmp/                             # Host の一時物。起動のたびに中を消す
+    runs/<Run の ID>/              # Run ごとの /cfg・/.codemode・HOME。Run が終わると消す
+  runs/                            # 前の v2 の作業場所。Host は触れない
+```
 
 ## Codemode の Plugin
 
 Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の Action を 1 つのコードで組み合わせて呼べる。Codemode はイメージに入れた `@shiftlabs/codemode` で、`codemode` は bun で動かす（イメージの `node` 20 の `fetch` は `HTTPS_PROXY` を読まず、中継を通らないため）。Plugin は Agent Sandbox の中でだけ動き、安全性の境界は今までどおり Agent Sandbox と Credential Gateway が持つ。
 
 - Template が `plugin` を持つとき（今は `github` だけ）、Connection を足すときにその対応が Connection に写る。**既にある Connection は Plugin を持たない**（自動では書き込まない）。Codemode から使うには、Connection を消して足し直す。
-- Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/runs/<id>/cfg/rules/kurumi-actions.md` で、使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
+- Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/tmp/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/tmp/runs/<id>/cfg/rules/kurumi-actions.md` で、使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
 - `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、Plugin を持つ Connection を名指した Run だけが `the Action list is unavailable: <原因>` で失敗し、Plugin を持たない Run と、ほかの操作は影響を受けない。
 - Credential Gateway の出来事（`sent`・`failed`・`refused`）は HTTP 通信の観測で、どの Action が動いたかも、外部サービスでの副作用の成否も保証しない。
 

@@ -53,6 +53,18 @@ const RunsHandlers = HttpApiBuilder.group(
   }),
 )
 
+const WorkspacesHandlers = HttpApiBuilder.group(
+  HostApi,
+  'workspaces',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: () => kurumi.listWorkspaces,
+      get: ({ params }) => kurumi.getWorkspace(params.id),
+    })
+  }),
+)
+
 export type ServerOptions = {
   readonly home: string
   readonly port: number
@@ -85,7 +97,13 @@ const guard =
 export const serverLayer = (o: ServerOptions) =>
   HttpRouter.serve(
     HttpApiBuilder.layer(HostApi).pipe(
-      Layer.provide([HostHandlers, ConnectionsHandlers, ActionsHandlers, RunsHandlers]),
+      Layer.provide([
+        HostHandlers,
+        ConnectionsHandlers,
+        ActionsHandlers,
+        RunsHandlers,
+        WorkspacesHandlers,
+      ]),
     ),
     { middleware: guard(o), disableLogger: true },
   ).pipe(
