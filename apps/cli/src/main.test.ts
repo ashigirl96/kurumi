@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
+import { templates } from '@kurumi/connections/model'
 import { startHost } from '@kurumi/host/testing'
 
 let host: Awaited<ReturnType<typeof startHost>>
@@ -73,4 +74,19 @@ test('Host に繋がらなければ、そう出して 1 で終わる', async () 
   const r = await kurumi(['status'], { url: 'http://127.0.0.1:9' })
   expect(r.code).toBe(1)
   expect(r.err).toContain('kurumi: cannot reach the Host')
+})
+
+test('Zsh の補完を CLI の定義から作る。Template は保管が知る名前を候補に出す', async () => {
+  const r = await kurumi(['--completions', 'zsh'])
+  expect(r.code).toBe(0)
+  expect(r.out).toStartWith('#compdef kurumi')
+  for (const line of [
+    "'connection:Manage Connections'",
+    "'remove:Remove a Connection'",
+    "'show:Show a Run with its gateway events'",
+    `:Template to make the Connection from:(${Object.keys(templates).join(' ')})`,
+    "'*--connection[Connection the Run may use (repeatable)]:value:'",
+  ])
+    expect(r.out).toContain(line)
+  expect((await kurumi(['connection', 'add', 'nope'])).code).not.toBe(0)
 })

@@ -15,8 +15,12 @@
     },
     "apps/cli": {
       "name": "@kurumi/cli",
+      "bin": {
+        "kurumi": "src/main.ts",
+      },
       "dependencies": {
         "@effect/platform-bun": "catalog:",
+        "@kurumi/connections": "workspace:*",
         "@kurumi/host-api": "workspace:*",
         "effect": "catalog:",
       },

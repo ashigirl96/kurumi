@@ -1,7 +1,9 @@
+#!/usr/bin/env bun
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 
 import { BunRuntime, BunServices } from '@effect/platform-bun'
+import { templates } from '@kurumi/connections/model'
 import { HostApi, hostTokenPath, kurumiHome, type Run } from '@kurumi/host-api'
 import { Config, Console, Context, Data, Effect, flow, Layer, Option, Schedule } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
@@ -66,7 +68,7 @@ const connection = Command.make('connection').pipe(
             `${c.name}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}`,
           )
       }),
-    ),
+    ).pipe(Command.withDescription('List Connections and their destinations')),
     Command.make(
       'templates',
       {},
@@ -76,12 +78,17 @@ const connection = Command.make('connection').pipe(
             `${t.name}\t${t.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}`,
           )
       }),
-    ),
+    ).pipe(Command.withDescription('List the Templates a Connection can be made from')),
     Command.make(
       'add',
       {
-        template: Argument.String('template'),
-        name: Flag.String('name').pipe(Flag.optional),
+        template: Argument.Literals('template', Object.keys(templates)).pipe(
+          Argument.withDescription('Template to make the Connection from'),
+        ),
+        name: Flag.String('name').pipe(
+          Flag.withDescription('Name of the Connection (default: the template)'),
+          Flag.optional,
+        ),
       },
       Effect.fn(function* ({ template, name }) {
         // 秘密は argv に載せない（ps に見える）
@@ -94,12 +101,12 @@ const connection = Command.make('connection').pipe(
     ).pipe(Command.withDescription('Add a Connection, reading the secret from stdin')),
     Command.make(
       'remove',
-      { name: Argument.String('name') },
+      { name: Argument.String('name').pipe(Argument.withDescription('Connection to remove')) },
       Effect.fn(function* ({ name }) {
         yield* (yield* Host).connections.remove({ params: { name } })
         yield* Console.log(`removed ${name}`)
       }),
-    ),
+    ).pipe(Command.withDescription('Remove a Connection')),
   ]),
 )
 
@@ -109,9 +116,16 @@ const run = Command.make('run').pipe(
     Command.make(
       'start',
       {
-        prompt: Argument.String('prompt'),
-        connections: Flag.String('connection').pipe(Flag.withAlias('c'), Flag.atLeast(0)),
-        detach: Flag.Boolean('detach').pipe(Flag.withDefault(false)),
+        prompt: Argument.String('prompt').pipe(Argument.withDescription('Prompt for the agent')),
+        connections: Flag.String('connection').pipe(
+          Flag.withAlias('c'),
+          Flag.withDescription('Connection the Run may use (repeatable)'),
+          Flag.atLeast(0),
+        ),
+        detach: Flag.Boolean('detach').pipe(
+          Flag.withDescription('Return once the Run has started'),
+          Flag.withDefault(false),
+        ),
       },
       Effect.fn(function* ({ prompt, connections, detach }) {
         const host = yield* Host
@@ -131,22 +145,22 @@ const run = Command.make('run').pipe(
         if (done.status._tag === 'succeeded') yield* Console.log(done.status.result)
         if (done.status._tag === 'failed') yield* fail(`the run failed: ${done.status.reason}`)
       }),
-    ),
+    ).pipe(Command.withDescription('Start a Run and wait for its reply')),
     Command.make(
       'list',
       {},
       Effect.fn(function* () {
         for (const r of yield* (yield* Host).runs.list()) yield* printRun(r)
       }),
-    ),
+    ).pipe(Command.withDescription('List Runs, newest first')),
     Command.make(
       'show',
-      { id: Argument.String('id') },
+      { id: Argument.String('id').pipe(Argument.withDescription('Run id')) },
       Effect.fn(function* ({ id }) {
         const r = yield* (yield* Host).runs.get({ params: { id } })
         yield* Console.log(JSON.stringify(r, null, 2))
       }),
-    ),
+    ).pipe(Command.withDescription('Show a Run with its gateway events')),
   ]),
 )
 

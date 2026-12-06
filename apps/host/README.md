@@ -52,6 +52,15 @@ kurumi-launchd logs web        # ログの末尾を追う
 - 二重起動: 同じ port の 2 つ目の Host は、port を取れずに落ち、`host-token` を書き替えない。`install` は、7420 か 5173 を launchd のほかのプロセス（端末の `bun run host` など）が持っていれば断る。常駐の間に開発で手で起こすなら、`KURUMI_HOME`・`KURUMI_HOST_PORT`・`KURUMI_WEB_PORT`・`KURUMI_HOST_URL`・`KURUMI_WEB_ORIGIN` を別の値にするか、`kurumi-launchd stop host` で止めてから起こす。
 - 動かすコード: plist は `install` を流した checkout を指す。branch を替えたり pull したりしたら `restart` で反映する。worktree からの `install` は断る（worktree は消えるため）。
 
+## CLI を `kurumi` で呼ぶ・Zsh の補完
+
+```sh
+(cd apps/cli && bun link)                                  # ~/.bun/bin/kurumi を、この checkout の apps/cli/src/main.ts に繋ぐ
+kurumi --completions zsh > ~/.zsh/completions/_kurumi      # fpath にあるディレクトリに置き、新しいシェルで効く
+```
+
+補完は Effect CLI の `--completions` が CLI の定義（`apps/cli/src/main.ts` の Command・Flag・Argument と説明）から作る。補完のための定義はほかに持たない。コマンド・サブコマンド・オプションと、Template の名前（`connection add` の引数）を補う。Connection の名前と Run の id は Host に聞かないと分からないので補わない。CLI のコマンドやオプションを変えたら、2 行目を流し直す。外すときは `bun unlink`（`apps/cli` で）と `_kurumi` を消す。
+
 ## 操作
 
 CLI と Web は同じ操作を持つ。
