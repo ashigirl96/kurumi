@@ -39,7 +39,7 @@ _Avoid_: container、agent container
 ## 境界
 
 **Connection（接続）**:
-1 つの外部サービスとの繋がり。Credential と、それを送ってよい宛先と付け方を持つ。宛先は 1 つの Connection だけに属する。Kurumi Home ごとに保管する。
+1 つの外部サービスとの繋がり。Credential と、それを送ってよい宛先と付け方を持ち、多くて 1 つの Plugin に対応する。宛先は 1 つの Connection だけに属する。Kurumi Home ごとに保管する。
 _Avoid_: integration、account、link
 
 **Credential（資格情報）**:
@@ -47,12 +47,26 @@ Connection が持つ、外部サービスに自分を証明するための秘密
 _Avoid_: secret、token、key
 
 **Template（雛形）**:
-Connection を足すときに宛先と付け方を写す、同梱のデータ。Connection は足した後、雛形と結び付かない。
+Connection を足すときに宛先と付け方、対応する Plugin を写す、同梱のデータ。Connection は足した後、雛形と結び付かない。
 _Avoid_: candidate、preset
 
 **Credential Gateway（資格情報ゲートウェイ）**:
 エージェントの外への通信をすべて受けるもの。Run で名指した Connection の宛先への要求だけを通し、Credential を付けて送る。それ以外の宛先と、プロキシの資格情報を持たない要求は断る。Run ごとに 1 つ作る。
 _Avoid_: proxy、vault
+
+**Policy（ポリシー）**:
+Run の文脈に応じて、ある Connection への要求を Credential Gateway が追加で断る規則。Connection と Credential の権限で足りないときだけ置く。
+_Avoid_: rule、permission、ACL
+
+## 機能
+
+**Action（アクション）**:
+Agent がコードから呼び出せる、名前付きの操作。名前・説明・入力の形・読み書きの別を持つ。
+_Avoid_: tool、command、operation
+
+**Plugin（プラグイン）**:
+関連する Action をまとめ、Codemode に提供するもの。
+_Avoid_: connector、integration、extension
 
 ## 運用
 
