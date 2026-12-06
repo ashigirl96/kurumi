@@ -210,7 +210,7 @@ const run = Command.make('run').pipe(
 )
 
 const workspace = Command.make('workspace').pipe(
-  Command.withDescription('Observe Workspaces and their Sessions'),
+  Command.withDescription('Observe, reset and remove Workspaces'),
   Command.withSubcommands([
     Command.make(
       'list',
@@ -245,6 +245,18 @@ const workspace = Command.make('workspace').pipe(
       }),
     ).pipe(Command.withDescription('Show a Workspace with its Runs grouped by Session')),
     Command.make(
+      'reset',
+      { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
+      Effect.fn(function* ({ id }) {
+        const w = yield* (yield* Host).workspaces.reset({ params: { id } })
+        yield* Console.log(`reset ${w.id}, session ${w.sessionId}`)
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Start a new Session in the Workspace; its files and Runs stay, the old conversation is deleted',
+      ),
+    ),
+    Command.make(
       'remove',
       { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
       Effect.fn(function* ({ id }) {
@@ -273,7 +285,9 @@ Command.make('kurumi').pipe(
       fail(
         e.reason._tag === 'running'
           ? `workspace ${e.id} is busy: run ${e.reason.runId} is running`
-          : `workspace ${e.id} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed`,
+          : e.reason._tag === 'resetting'
+            ? `workspace ${e.id} is busy: it is being reset`
+            : `workspace ${e.id} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed`,
       ),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
     HostTokenMissing: (e) =>

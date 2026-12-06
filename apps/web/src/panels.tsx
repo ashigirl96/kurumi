@@ -608,15 +608,22 @@ export const RunsPanel = ({
 
 const WorkspaceView = ({
   detail: { workspace: w, runs, staleSandbox },
+  refresh,
   removed,
 }: {
   detail: WorkspaceDetail
+  refresh: () => Promise<unknown>
   removed: () => void
 }) => {
   const [message, setMessage] = useState<string>()
   const remove = () =>
     void host((h) => h.workspaces.remove({ params: { id: w.id } })).then(removed, (e: Error) =>
       setMessage(e.message),
+    )
+  const reset = () =>
+    host((h) => h.workspaces.reset({ params: { id: w.id } })).then(
+      () => (setMessage(undefined), refresh()),
+      (e: Error) => setMessage(e.message),
     )
   const bySession = Map.groupBy(runs, (r) => r.sessionId)
   return (
@@ -649,6 +656,33 @@ const WorkspaceView = ({
         </div>
       </dl>
       <div>
+        <AlertDialog
+          onOpenChange={(open, details) => {
+            if (!open && details.returnValue === 'confirm') void reset()
+          }}
+        >
+          <AlertDialogTrigger>Reset {w.id}</AlertDialogTrigger>
+          <AlertDialogBackdrop />
+          <AlertDialogContent>
+            <div data-slot="stack">
+              <AlertDialogTitle>Reset the session of workspace {w.id}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                The next run starts a new conversation. The files and past runs stay; the old
+                conversation is deleted and cannot be resumed.
+              </AlertDialogDescription>
+            </div>
+            <div data-slot="row">
+              <AlertDialogClose>Keep the session</AlertDialogClose>
+              <AlertDialogClose
+                data-variant="destructive"
+                value="confirm"
+                data-agent-confirm={`Deletes the conversation of workspace ${w.id}`}
+              >
+                Yes, reset {w.id}
+              </AlertDialogClose>
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
         <AlertDialog
           onOpenChange={(open, details) => {
             if (!open && details.returnValue === 'confirm') remove()
@@ -745,6 +779,7 @@ export const WorkspacesPanel = ({
       <WorkspaceView
         key={detail.workspace.id}
         detail={detail}
+        refresh={refresh}
         removed={() => (select(undefined), void refresh())}
       />
     ) : null}

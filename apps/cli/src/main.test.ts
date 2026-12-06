@@ -192,6 +192,31 @@ test('Host に繋がらなければ、そう出して 1 で終わる', async () 
   expect(r.err).toContain('kurumi: cannot reach the Host')
 })
 
+test('Workspace をリセットすると新しい Session を出し、前の Run は古い Session の下に出す', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
+    const started = await kurumi(['run', 'start', '-c', 'anthropic', 'hi'], h)
+    const [, runId, ws, sid] =
+      /run (\w+), workspace (\w+), session ([\w-]+)/.exec(started.err) ?? []
+    const reset = await kurumi(['workspace', 'reset', ws!], h)
+    expect(reset.code).toBe(0)
+    const [, next] = new RegExp(`^reset ${ws}, session ([\\w-]+)\n$`).exec(reset.out) ?? []
+    expect(next).toMatch(/^[0-9a-f-]{36}$/)
+    expect(next).not.toBe(sid)
+    const shown = (await kurumi(['workspace', 'show', ws!], h)).out
+    expect(shown).toContain(`\nsession ${next} (active)\n\nsession ${sid}\n${runId}\tfailed\t`)
+    expect(await kurumi(['workspace', 'reset', 'nope'], h)).toMatchObject({
+      code: 1,
+      err: 'kurumi: no workspace nope\n',
+    })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
 test('Zsh の補完を CLI の定義から作る。Template は保管が知る名前を候補に出す', async () => {
   const r = await kurumi(['--completions', 'zsh'])
   expect(r.code).toBe(0)

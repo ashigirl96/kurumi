@@ -113,6 +113,28 @@ export const writeRun = (home: string, run: RunRecord) =>
     encodeRun(run),
   )
 
+/** Agent が置いたリンクの先は消さない。Bun の再帰の削除はリンクそのものだけを消す（#352 の P12） */
+const removeInactiveSessions = (home: string, ws: StoredWorkspace) => {
+  const sessions = join(workspaceDir(home, ws.id), 'sessions')
+  for (const sid of entries(sessions))
+    if (sid !== ws.sessionId) rmSync(join(sessions, sid), { recursive: true, force: true })
+}
+
+/**
+ * 有効な Session は `workspace.json` だけで決まるので、名前を変えた時点で切り替わる。
+ * その後に落ちても、古い Session のディレクトリは次の起動で消える
+ */
+export const resetSession = (home: string, ws: StoredWorkspace): StoredWorkspace => {
+  const reset = { ...ws, sessionId: crypto.randomUUID() }
+  writeAtomically(
+    home,
+    join(workspaceDir(home, ws.id), 'workspace.json'),
+    JSON.stringify({ createdAt: ws.createdAt, sessionId: reset.sessionId }),
+  )
+  removeInactiveSessions(home, reset)
+  return reset
+}
+
 /**
  * `tmp/` へ名前を変えた時点で一覧から消え、消し残しは起動のときに `tmp/` ごと消える。
  * 再帰の削除は Agent が置いたリンクの先を辿らず、リンクそのものを消す
@@ -131,9 +153,7 @@ export const removeWorkspace = async (home: string, id: string) => {
 export const recover = (home: string) => {
   rmSync(tmpDir(home), { recursive: true, force: true })
   for (const ws of listWorkspaces(home)) {
-    const sessions = join(workspaceDir(home, ws.id), 'sessions')
-    for (const sid of entries(sessions))
-      if (sid !== ws.sessionId) rmSync(join(sessions, sid), { recursive: true, force: true })
+    removeInactiveSessions(home, ws)
     for (const run of readRuns(home, ws.id))
       if (run.status._tag === 'running')
         writeRun(home, { ...run, status: { _tag: 'interrupted', by: 'host' } })

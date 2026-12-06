@@ -27,7 +27,9 @@ const messageOf = (e: unknown) => {
   if (e._tag === 'WorkspaceBusy' && 'id' in e && 'reason' in e)
     return Predicate.hasProperty(e.reason, 'runId')
       ? `workspace ${String(e.id)} is busy: run ${String(e.reason.runId)} is running`
-      : `workspace ${String(e.id)} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed`
+      : Predicate.isTagged(e.reason, 'resetting')
+        ? `workspace ${String(e.id)} is busy: it is being reset`
+        : `workspace ${String(e.id)} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed`
   if (e._tag === 'HttpClientError')
     return 'message' in e && /\(401 /.test(String(e.message))
       ? 'open web.webloc in the Kurumi Home to sign in'

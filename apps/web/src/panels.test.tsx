@@ -264,6 +264,26 @@ test('Workspace の一覧から詳細を開き、有効な Session と、Session
   expect(screen.getByText('Old agent sandbox').nextSibling?.textContent).toBe('Not confirmed gone')
 })
 
+test('Workspace の詳細でリセットを選べ、Agent は確かめずにリセットできない', async () => {
+  const agent = createAgent({ allow: (step) => !step.confirm })
+  render(
+    <WorkspacesPanel
+      workspaces={workspaces}
+      detail={{ workspace: workspaces[0]!, runs: runs.slice(0, 2), staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  expect(named(agent)).toContain('Reset aaaaaaaaaaaa')
+  const reset = await agent.act({
+    steps: [{ ref: 'Reset aaaaaaaaaaaa', action: 'press', args: ['Yes, reset aaaaaaaaaaaa'] }],
+  })
+  expect(reset.ok).toBe(false)
+  fireEvent.click(screen.getByText('Reset aaaaaaaaaaaa'))
+  expect(screen.getByText('Reset the session of workspace aaaaaaaaaaaa?')).toBeTruthy()
+  expect(screen.getByText(/files and past runs stay/)).toBeTruthy()
+})
+
 test('動いている Run の詳細にだけ、止める操作を名前付きで置く', () => {
   const agent = createAgent()
   render(

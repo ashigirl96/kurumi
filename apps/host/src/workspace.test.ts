@@ -49,6 +49,8 @@ const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => 
 const start = (workspaceId?: string) => (c: Client) =>
   c.runs.start({ payload: { prompt: 'hi', connectionNames: ['anthropic'], workspaceId } })
 
+const reset = (id: string) => (c: Client) => c.workspaces.reset({ params: { id } })
+
 test('Workspace を指定しない Run は新しい Workspace を作り、そこで Run が動いている間は、次の Run を WorkspaceBusy で断る', async () => {
   const docker = fakeDocker()
   docker.hang()
@@ -321,6 +323,80 @@ test('古い Agent Sandbox が消えたと Docker で確かめられるまで、
   }
 })
 
+test('リセットは新しい Session の Workspace を返し、作業ファイルと Run の記録を残し、古い Session のディレクトリをリンクの先を辿らずに消す', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  const home = h.home
+  try {
+    const before = await clientOf(h)
+    const run = await before.ok(start())
+    const ws = run.workspaceId
+    expect(await before.failure(reset(ws))).toMatchObject({
+      _tag: 'WorkspaceBusy',
+      id: ws,
+      reason: { _tag: 'running', runId: run.id },
+    })
+    await until(docker.claudeArgs, (lines) => lines.length === 1)
+    await h.kill()
+
+    const again = await docker.start(home)
+    try {
+      const { ok, failure } = await clientOf(again)
+      const dir = join(home, 'workspaces', ws)
+      writeFileSync(join(dir, 'files', 'kept.txt'), 'kept')
+      // Agent が古い Session の会話記録の置き場に置いた、Host のファイルへのリンク
+      const hostOwned = join(home, 'host-owned')
+      mkdirSync(hostOwned)
+      writeFileSync(join(hostOwned, 'secret.txt'), 'keep me')
+      const projects = join(dir, 'sessions', run.sessionId, 'projects')
+      mkdirSync(projects, { recursive: true })
+      symlinkSync(hostOwned, join(projects, '-work'))
+      symlinkSync(join(hostOwned, 'secret.txt'), join(projects, 'secret.jsonl'))
+
+      docker.leftover(ws)
+      expect(await failure(reset(ws))).toMatchObject({
+        _tag: 'WorkspaceBusy',
+        id: ws,
+        reason: { _tag: 'staleSandbox' },
+      })
+      docker.allowRemove()
+
+      docker.holdPs()
+      const resetting = ok(reset(ws))
+      await until(docker.psHeld, Boolean)
+      expect(await failure(start(ws))).toMatchObject({
+        _tag: 'WorkspaceBusy',
+        id: ws,
+        reason: { _tag: 'resetting' },
+      })
+      docker.holdPs(false)
+      const after = await resetting
+
+      expect(after).toMatchObject({ id: ws, files: join(dir, 'files') })
+      expect(after.sessionId).toMatch(/^[0-9a-f-]{36}$/)
+      expect(after.sessionId).not.toBe(run.sessionId)
+      expect(readFileSync(join(dir, 'files', 'kept.txt'), 'utf8')).toBe('kept')
+      expect(readdirSync(join(dir, 'sessions'))).toEqual([])
+      expect(readdirSync(hostOwned)).toEqual(['secret.txt'])
+      expect(readFileSync(join(hostOwned, 'secret.txt'), 'utf8')).toBe('keep me')
+
+      const detail = await ok((c) => c.workspaces.get({ params: { id: ws } }))
+      expect(detail.workspace.sessionId).toBe(after.sessionId)
+      expect(detail.runs.map((r) => [r.id, r.sessionId])).toEqual([[run.id, run.sessionId]])
+      expect(await ok(start(ws))).toMatchObject({ sessionId: after.sessionId })
+      await until(docker.claudeArgs, (lines) => lines.length === 2)
+      expect(docker.claudeArgs()[1]).toContain(`--session-id=${after.sessionId}`)
+      expect(await failure(reset('../outside'))).toMatchObject({ _tag: 'WorkspaceNotFound' })
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
 test('Workspace を消すと、作業ファイル・会話記録・Run の記録が一緒に消え、Agent が置いたリンクの先は消さない', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
@@ -381,12 +457,12 @@ test('古い Agent Sandbox を確かめている間に Host が落ちると、�
       (r) => r.status._tag !== 'running',
     )
     writeFileSync(join(home, 'workspaces', ws, 'files', 'work.txt'), 'draft')
-    docker.slowPs()
+    docker.holdPs()
     const removing = ok((c) => c.workspaces.remove({ params: { id: ws } })).catch(() => undefined)
-    await until(docker.waitingPs, Boolean)
+    await until(docker.psHeld, Boolean)
     await h.kill()
     await removing
-    docker.slowPs(false)
+    docker.holdPs(false)
 
     const again = await docker.start(home)
     try {

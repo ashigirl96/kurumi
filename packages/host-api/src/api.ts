@@ -154,6 +154,7 @@ export class WorkspaceBusy extends Schema.TaggedError<WorkspaceBusy>()(
     id: Schema.String,
     reason: Schema.Union([
       Schema.TaggedStruct('running', { runId: Schema.String }),
+      Schema.TaggedStruct('resetting', {}),
       /** 古い Agent Sandbox の停止を確かめられない */
       Schema.TaggedStruct('staleSandbox', {}),
     ]),
@@ -221,6 +222,12 @@ class WorkspacesGroup extends HttpApiGroup.make('workspaces').add(
     params: { id: Schema.String },
     success: WorkspaceDetail,
     error: WorkspaceNotFound,
+  }),
+  /** 作業ファイルと Run の記録を残し、新しい Session に替える。古い Session の会話記録は消す */
+  HttpApiEndpoint.post('reset', '/workspaces/:id/reset', {
+    params: { id: Schema.String },
+    success: Workspace,
+    error: [WorkspaceNotFound, WorkspaceBusy],
   }),
   /** 作業ファイル・会話記録・Run の記録を一緒に消す */
   HttpApiEndpoint.delete('remove', '/workspaces/:id', {

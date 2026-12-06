@@ -32,6 +32,7 @@ import {
   readRuns,
   readWorkspace,
   recover,
+  resetSession,
   removeWorkspace,
   type RunRecord,
   startOf,
@@ -84,6 +85,9 @@ export class Kurumi extends Context.Service<
     readonly cancelRun: (id: string) => Effect.Effect<Run, RunNotFound>
     readonly listWorkspaces: Effect.Effect<readonly Workspace[]>
     readonly getWorkspace: (id: string) => Effect.Effect<WorkspaceDetail, WorkspaceNotFound>
+    readonly resetWorkspace: (
+      id: string,
+    ) => Effect.Effect<Workspace, WorkspaceNotFound | WorkspaceBusy>
     readonly removeWorkspace: (id: string) => Effect.Effect<void, WorkspaceNotFound | WorkspaceBusy>
   }
 >()('kurumi/host/Kurumi') {
@@ -131,21 +135,21 @@ export class Kurumi extends Context.Service<
         const release = (id: string) => Effect.sync(() => busy.delete(id))
         /**
          * Workspace の排他を取る。前の Run の Agent のコンテナを消し直し、消えたと Docker で確かめられなければ断る。
-         * 確かめる間も排他を持つので、同時に来た操作は片方だけが通る
+         * 確かめる間も、始めた操作の理由で排他を持つので、同時に来た操作は片方だけが通り、何が先に来たかを知る
          */
         const claim = (id: string, reason: WorkspaceBusy['reason']) =>
           Effect.gen(function* () {
             const held = busy.get(id)
             if (held) return yield* new WorkspaceBusy({ id, reason: held })
-            busy.set(id, { _tag: 'staleSandbox' })
-            yield* Effect.tryPromise(() => removeLabeledContainers(sandboxLabels(id))).pipe(
+            busy.set(id, reason)
+            return yield* Effect.tryPromise(() => removeLabeledContainers(sandboxLabels(id))).pipe(
               Effect.tapError((e) =>
                 Effect.logWarning(`could not confirm the old agent sandbox of ${id} is gone`, e),
               ),
               Effect.mapError(() => new WorkspaceBusy({ id, reason: { _tag: 'staleSandbox' } })),
               Effect.onError(() => release(id)),
+              Effect.asVoid,
             )
-            return yield* Effect.sync(() => void busy.set(id, reason))
           })
         const latestUuid = (w: StoredWorkspace) =>
           [...runs.values()].findLast(
@@ -246,6 +250,15 @@ export class Kurumi extends Context.Service<
                   .map(toRun),
                 staleSandbox,
               }
+            }),
+
+          resetWorkspace: (id) =>
+            Effect.gen(function* () {
+              const w = yield* findWorkspace(id)
+              yield* claim(w.id, { _tag: 'resetting' })
+              return yield* Effect.sync(() => resetSession(home, w)).pipe(
+                Effect.ensuring(release(w.id)),
+              )
             }),
 
           removeWorkspace: (id) =>

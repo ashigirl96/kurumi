@@ -242,6 +242,23 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
+  'リセットの後の Run の Agent は、リセットの前の Run で伝えた言葉を答えられない',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const code = word()
+    const first = await start(remember(code))
+    expect(first.code).toBe(0)
+    const reset = await kurumi(['workspace', 'reset', first.workspace])
+    expect(reset.code).toBe(0)
+    const after = await start(recall, '--workspace', first.workspace)
+    expect(after.code).toBe(0)
+    expect(after.session).not.toBe(first.session)
+    expect(after.out).not.toContain(code)
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
   'ツールの呼び出しの途中で止めた Run の後の Run が、同じ Session の会話を続け、呼び出しが途中で終わったことを答える',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
