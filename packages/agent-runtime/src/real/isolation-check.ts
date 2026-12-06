@@ -8,7 +8,6 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { connectorImageTag } from '../connector-sandbox.ts'
 import {
   type DockerConfig,
   type Sandbox,
@@ -17,7 +16,8 @@ import {
   dockerRunArgs,
   dockerSandbox,
   turnNetwork,
-} from '../sandbox.ts'
+} from '../sandbox/agent-sandbox.ts'
+import { connectorImageTag } from '../sandbox/connector-sandbox.ts'
 import { connectorSandboxChecks, prepareConnectorCheck } from './connector-isolation.ts'
 import { type RealStack, realAgent, realGit, startRealStack } from './stack.ts'
 import { askDirectly } from './support.ts'

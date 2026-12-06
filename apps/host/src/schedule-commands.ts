@@ -4,7 +4,7 @@ import {
   readableTime,
   validate,
   zoneOf,
-} from '@kurumi/agent-runtime/schedule-rule'
+} from '@kurumi/agent-runtime/schedule/rule'
 import {
   type Actor,
   ScheduleRefused,
@@ -19,7 +19,7 @@ import {
   resumeSchedule,
   setSchedule,
   userActor,
-} from '@kurumi/agent-runtime/schedule-store'
+} from '@kurumi/agent-runtime/schedule/store'
 import { Summary } from '@kurumi/agent-runtime/schema'
 import type { AgentRuntimeDb } from '@kurumi/agent-runtime/store'
 import { type SettingsDb, getAgentScheduleLimits, getSlackUser } from '@kurumi/settings/store'

@@ -1,4 +1,4 @@
-import type { Deliver, OutboundToDeliver } from '@kurumi/agent-runtime/runtime'
+import type { Deliver, OutboundToDeliver } from '@kurumi/agent-runtime/channel/outbound'
 import type { ServerWebSocket } from 'bun'
 import { Effect } from 'effect'
 import { z } from 'zod'

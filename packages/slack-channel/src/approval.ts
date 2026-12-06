@@ -1,4 +1,4 @@
-import type { TurnOrigin } from '@kurumi/agent-runtime/turn-origin'
+import type { TurnOrigin } from '@kurumi/agent-runtime/turn/origin'
 import type { ApprovalView } from '@kurumi/credential-gateway/approvals'
 import type { ApprovalResult, PendingApproval } from '@kurumi/credential-gateway/request'
 import { Deferred, Effect, Option } from 'effect'

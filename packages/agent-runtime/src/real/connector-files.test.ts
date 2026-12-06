@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import type { ConnectorRef } from '@kurumi/connections/model'
 import { Effect, Exit, Scope } from 'effect'
 
-import { connectorImageTag, dockerConnectorSandbox } from '../connector-sandbox.ts'
-import { makeConnectors } from '../connectors.ts'
+import { connectorImageTag, dockerConnectorSandbox } from '../sandbox/connector-sandbox.ts'
+import { makeConnectors } from '../sandbox/connectors.ts'
 import { realChecksEnabled, realLabel } from './support.ts'
 
 const shout: ConnectorRef = { name: 'shout', origin: 'added', digest: 'test' }

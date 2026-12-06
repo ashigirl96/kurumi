@@ -8,8 +8,9 @@ import { createInterface } from 'node:readline'
 import { Effect, Layer } from 'effect'
 import { SqlClient } from 'effect/sql'
 
-import { type OutboundToDeliver, Runtime } from '../runtime.ts'
-import { agentImageTag, dockerSandbox } from '../sandbox.ts'
+import type { OutboundToDeliver } from '../channel/outbound.ts'
+import { Runtime } from '../runtime.ts'
+import { agentImageTag, dockerSandbox } from '../sandbox/agent-sandbox.ts'
 import { sqliteDbLayer } from '../testing/db.ts'
 import { realAgent, realGit, startRealStack } from './stack.ts'
 

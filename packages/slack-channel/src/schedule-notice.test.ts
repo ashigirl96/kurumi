@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import type { ScheduleNoticeRow } from '@kurumi/agent-runtime/schedule-store'
+import type { ScheduleNoticeRow } from '@kurumi/agent-runtime/schedule/store'
 import { Summary } from '@kurumi/agent-runtime/schema'
 import { Effect } from 'effect'
 

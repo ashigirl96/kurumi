@@ -1,11 +1,6 @@
 import type { JoinInput } from '@kurumi/agent-runtime/access-requests'
-import {
-  type EarlierMessage,
-  type IndicatorStop,
-  type InboundInput,
-  type ReceiveOutcome,
-  type StopOutcome,
-} from '@kurumi/agent-runtime/runtime'
+import type { IndicatorStop, StopOutcome } from '@kurumi/agent-runtime/channel/indicator'
+import type { EarlierMessage, InboundInput, ReceiveOutcome } from '@kurumi/agent-runtime/runtime'
 import { Duration, Effect, Option, type Scope } from 'effect'
 import { z } from 'zod'
 

@@ -5,10 +5,10 @@ import { join } from 'node:path'
 
 import {
   type OutboundToDeliver,
-  type ScheduleCard,
   Undeliverable,
   footnoteSeparator,
-} from '@kurumi/agent-runtime/runtime'
+} from '@kurumi/agent-runtime/channel/outbound'
+import type { ScheduleCard } from '@kurumi/agent-runtime/schedule/card'
 import { Effect } from 'effect'
 
 import { makeSlackDeliver } from './deliver.ts'

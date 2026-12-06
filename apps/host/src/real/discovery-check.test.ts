@@ -3,8 +3,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { rmSync } from 'node:fs'
 
-import { connectorImageTag, dockerConnectorSandbox } from '@kurumi/agent-runtime/connector-sandbox'
-import { makeConnectors } from '@kurumi/agent-runtime/connectors'
 import { prepareConnectorCheck } from '@kurumi/agent-runtime/real/connector-isolation'
 import { type RealStack, realAgent, startRealStack } from '@kurumi/agent-runtime/real/stack'
 import {
@@ -14,6 +12,11 @@ import {
   until,
 } from '@kurumi/agent-runtime/real/support'
 import { Runtime } from '@kurumi/agent-runtime/runtime'
+import {
+  connectorImageTag,
+  dockerConnectorSandbox,
+} from '@kurumi/agent-runtime/sandbox/connector-sandbox'
+import { makeConnectors } from '@kurumi/agent-runtime/sandbox/connectors'
 import {
   allOutbound,
   allToolCalls,

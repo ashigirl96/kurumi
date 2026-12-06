@@ -10,8 +10,9 @@ import { makeApprovals } from '@kurumi/credential-gateway/approvals'
 import { fakeUpstream } from '@kurumi/credential-gateway/testing'
 import { Effect, Layer } from 'effect'
 
-import { type OutboundToDeliver, Runtime } from '../runtime.ts'
-import { agentImageTag, dockerSandbox } from '../sandbox.ts'
+import type { OutboundToDeliver } from '../channel/outbound.ts'
+import { Runtime } from '../runtime.ts'
+import { agentImageTag, dockerSandbox } from '../sandbox/agent-sandbox.ts'
 import { sqliteDbLayer } from '../testing/db.ts'
 import { realAgent, realGit, startRealStack } from './stack.ts'
 

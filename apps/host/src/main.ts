@@ -1,6 +1,6 @@
-import { dockerConnectorSandbox } from '@kurumi/agent-runtime/connector-sandbox'
-import { startRelay, stopRelay } from '@kurumi/agent-runtime/relay'
-import { dockerSandbox } from '@kurumi/agent-runtime/sandbox'
+import { dockerSandbox } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
+import { dockerConnectorSandbox } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
+import { startRelay, stopRelay } from '@kurumi/agent-runtime/sandbox/relay'
 import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 

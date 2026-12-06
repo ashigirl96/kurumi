@@ -1,0 +1,138 @@
+import { and, asc, eq, gt, inArray, isNotNull, ne, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/sqlite-core'
+import { Effect } from 'effect'
+
+import {
+  type ConversationId,
+  InboundMessageId,
+  conversations,
+  inboundMessages,
+  memoryConsolidations,
+  outboundMessages,
+  sessions,
+} from '../schema.ts'
+import { type ConversationRow, AgentRuntimeDb, allowedUnder, toConversation } from '../store.ts'
+import type { SourceMessage } from '../turn/turn.ts'
+
+export const insertConsolidation = (row: typeof memoryConsolidations.$inferInsert) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    yield* db.insert(memoryConsolidations).values(row)
+  })
+
+export type HistoryPosition = { readonly inbound: number; readonly outbound: number }
+
+/** 重なって次の夜にやり直す統合は、読み始めの位置（from）に数えない */
+export const consolidationState = (agent: string) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const rows = yield* db
+      .select()
+      .from(memoryConsolidations)
+      .where(eq(memoryConsolidations.agent, agent))
+    const merged = rows
+      .filter((r) => r.outcome === 'merged')
+      .toSorted((a, b) => a.endedAt.getTime() - b.endedAt.getTime())
+      .at(-1)
+    return {
+      lastAttempt: Math.max(0, ...rows.map((r) => r.endedAt.getTime())),
+      from: {
+        inbound: merged?.lastInboundId ?? 0,
+        outbound: merged?.lastOutboundId ?? 0,
+      } satisfies HistoryPosition,
+    }
+  })
+
+/** `from` より後の統合に渡す発言を `limit` 件まで、会話ごとにまとめ、渡した最後の位置を添えて返す */
+export const historySince = (agent: string, from: HistoryPosition, limit: number) =>
+  Effect.gen(function* () {
+    const db = yield* AgentRuntimeDb
+    const parent = alias(conversations, 'parent')
+    const parentOf = eq(parent.id, sql`coalesce(${conversations.parentId}, ${conversations.id})`)
+    const received = yield* db
+      .select({
+        id: inboundMessages.id,
+        conversation: conversations,
+        name: inboundMessages.senderName,
+        text: inboundMessages.body,
+        at: inboundMessages.receivedAt,
+      })
+      .from(inboundMessages)
+      .innerJoin(conversations, eq(conversations.id, inboundMessages.conversationId))
+      .innerJoin(parent, parentOf)
+      .where(
+        and(
+          eq(conversations.agent, agent),
+          gt(inboundMessages.id, InboundMessageId(from.inbound)),
+          allowedUnder(parent.access),
+        ),
+      )
+      .orderBy(asc(inboundMessages.id))
+      .limit(limit)
+    const sent = yield* db
+      .select({
+        id: outboundMessages.id,
+        state: outboundMessages.state,
+        conversation: conversations,
+        text: outboundMessages.body,
+        at: outboundMessages.createdAt,
+      })
+      .from(outboundMessages)
+      .innerJoin(sessions, eq(sessions.id, outboundMessages.sessionId))
+      .innerJoin(conversations, eq(conversations.id, sessions.conversationId))
+      .innerJoin(parent, parentOf)
+      .where(
+        and(
+          eq(conversations.agent, agent),
+          gt(outboundMessages.id, from.outbound),
+          inArray(outboundMessages.kind, ['final', 'progress']),
+          ne(outboundMessages.state, 'failed'),
+          isNotNull(parent.access),
+        ),
+      )
+      .orderBy(asc(outboundMessages.id))
+      .limit(limit)
+    // まだ送っている返事より後は、次の統合に回す。位置を越えると、送り終えても読まれない。
+    const sending = sent.findIndex((o) => o.state !== 'delivered')
+    const settled = sending < 0 ? sent : sent.slice(0, sending)
+    // 受信と送信をそれぞれ id の順のまま時刻で合わせるので、渡した分はどちらも id の頭からの連なりになり、位置で続きを表せる。
+    const picked: { readonly conversation: ConversationRow; readonly message: SourceMessage }[] = []
+    let i = 0
+    let j = 0
+    while (picked.length < limit && (i < received.length || j < settled.length)) {
+      const r = received[i]
+      const o = settled[j]
+      if (o && (!r || o.at.getTime() < r.at.getTime())) {
+        picked.push({
+          conversation: toConversation(o.conversation),
+          message: { from: 'agent', name: null, text: o.text, at: o.at },
+        })
+        j++
+      } else if (r) {
+        picked.push({
+          conversation: toConversation(r.conversation),
+          message: { from: 'user', name: r.name, text: r.text, at: r.at },
+        })
+        i++
+      }
+    }
+    const grouped = new Map<
+      ConversationId,
+      { conversation: ConversationRow; messages: SourceMessage[] }
+    >()
+    for (const { conversation, message } of picked) {
+      const group = grouped.get(conversation.id) ?? { conversation, messages: [] }
+      group.messages.push(message)
+      grouped.set(conversation.id, group)
+    }
+    return {
+      sources: [...grouped.values()].map((g) => ({
+        conversation: g.conversation,
+        messages: g.messages.toSorted((a, b) => a.at.getTime() - b.at.getTime()),
+      })),
+      position: {
+        inbound: received[i - 1]?.id ?? from.inbound,
+        outbound: settled[j - 1]?.id ?? from.outbound,
+      } satisfies HistoryPosition,
+    }
+  })

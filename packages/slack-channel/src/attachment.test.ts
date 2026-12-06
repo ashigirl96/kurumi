@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { AttachmentUnavailable } from '@kurumi/agent-runtime/attachments'
-import type { OutboundToDeliver } from '@kurumi/agent-runtime/runtime'
+import type { OutboundToDeliver } from '@kurumi/agent-runtime/channel/outbound'
 import { Runtime } from '@kurumi/agent-runtime/runtime'
 import {
   deliveredRows,
