@@ -13,7 +13,7 @@ description: 今の branch の PR に Codex のレビューを頼んで指摘を
 
 1 周は次の 3 つ:
 
-1. `gh pr comment <PR> --body-file .claude/skills/landing/review-request.md` でレビューを頼む。
+1. `gh pr comment <PR> --body '@codex review'` でレビューを頼む。何を見るかは、Codex が root の `AGENTS.md` の `## Code Review Rules` から読む。
 2. `sh .claude/skills/landing/scripts/wait-codex.sh <PR> <PR の head の SHA>` を background で流し、終わりの知らせを待つ。exit 0 は指摘なし、1 は指摘あり（指摘を `--- comment <id> <path>:<line>` の区切りで出す）、8 は 30 分返らなかった。
 3. 指摘ごとに、本物の問題なら直し、直さないなら理由を `gh api 'repos/{owner}/{repo}/pulls/<PR>/comments/<id>/replies' -f body=<理由>` でその指摘に返す。直したものを push する。
 
