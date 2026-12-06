@@ -1,0 +1,12 @@
+{
+  "name": "@kurumi/launchd",
+  "private": true,
+  "bin": {
+    "kurumi-launchd": "src/main.ts"
+  },
+  "type": "module",
+  "dependencies": {
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
+  }
+}

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,16 +9,16 @@ import { freePort, startHost } from '@kurumi/host/testing'
 let host: Awaited<ReturnType<typeof startHost>>
 let web: Awaited<ReturnType<typeof startWeb>>
 
-const startWeb = async (home: string) => {
+const startWeb = async (home: string, hostUrl = host.url) => {
   const port = await freePort()
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'server.ts')], {
     env: {
       ...process.env,
       KURUMI_HOME: home,
-      KURUMI_HOST_URL: host.url,
+      KURUMI_HOST_URL: hostUrl,
       KURUMI_WEB_PORT: String(port),
     },
-    stdout: 'ignore',
+    stdout: 'pipe',
     stderr: 'ignore',
   })
   const url = `http://127.0.0.1:${port}`
@@ -98,4 +98,31 @@ test('Host のトークンが無ければ 503 を返す', async () => {
     other.proc.kill()
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+test('Host に届かなければ 503 を返す', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'kurumi-web-'))
+  writeFileSync(join(home, 'host-token'), 'stale')
+  const other = await startWeb(home, `http://127.0.0.1:${await freePort()}`)
+  try {
+    expect(
+      (await fetch(`${other.url}/api/status`, { headers: { [webTokenHeader]: other.token } }))
+        .status,
+    ).toBe(503)
+  } finally {
+    other.proc.kill()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('端末でない標準出力（launchd のログ）に入場のトークンを出さず、web.webloc に入場の URL を置く', async () => {
+  const webloc = readFileSync(join(host.home, 'web.webloc'), 'utf8')
+  expect(webloc).toContain(
+    `<string>http://localhost:${new URL(web.url).port}/#token=${web.token}</string>`,
+  )
+  expect(statSync(join(host.home, 'web.webloc')).mode & 0o777).toBe(0o600)
+  web.proc.kill()
+  const log = await new Response(web.proc.stdout).text()
+  expect(log).toContain('web.webloc')
+  expect(log).not.toContain(web.token)
 })

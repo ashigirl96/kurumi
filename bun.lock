@@ -15,8 +15,12 @@
     },
     "apps/cli": {
       "name": "@kurumi/cli",
+      "bin": {
+        "kurumi": "src/main.ts",
+      },
       "dependencies": {
         "@effect/platform-bun": "catalog:",
+        "@kurumi/connections": "workspace:*",
         "@kurumi/host-api": "workspace:*",
         "effect": "catalog:",
       },
@@ -33,6 +37,16 @@
         "@kurumi/connections": "workspace:*",
         "@kurumi/credential-gateway": "workspace:*",
         "@kurumi/host-api": "workspace:*",
+        "effect": "catalog:",
+      },
+    },
+    "apps/launchd": {
+      "name": "@kurumi/launchd",
+      "bin": {
+        "kurumi-launchd": "src/main.ts",
+      },
+      "dependencies": {
+        "@effect/platform-bun": "catalog:",
         "effect": "catalog:",
       },
     },
@@ -143,6 +157,8 @@
     "@kurumi/host": ["@kurumi/host@workspace:apps/host"],
 
     "@kurumi/host-api": ["@kurumi/host-api@workspace:packages/host-api"],
+
+    "@kurumi/launchd": ["@kurumi/launchd@workspace:apps/launchd"],
 
     "@kurumi/web": ["@kurumi/web@workspace:apps/web"],
 

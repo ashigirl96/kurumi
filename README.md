@@ -23,7 +23,10 @@ flowchart TD
     end
 
     External["External services"]
+    Launchd["launchd<br/>LaunchAgents dev.kurumi.host, dev.kurumi.web"]
 
+    Launchd -.->|"keeps running"| Host
+    Launchd -.->|"keeps running"| Web
     CLI -->|"HttpApiClient"| API
     Web -->|"HttpApiClient"| API
     Contract -.- CLI
