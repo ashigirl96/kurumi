@@ -108,10 +108,10 @@ Codemodeが既に提供する外部サービスのプラグインや実行機構
 | 機能 | CLI・Webから操作・観測したい内容 | 現状 |
 | --- | --- | --- |
 | Host | 起動状態、稼働状況 | 実装済み（Kurumi Home、PID、起動時刻、実行中のRunの数） |
-| Agent SDK | 実行状態、実行結果 | 実装済み（Runの開始・一覧・詳細、実行中・成功・失敗、返事） |
+| Agent SDK | 実行状態、実行結果、ツールの呼び出し | 実装済み（Runの開始・一覧・詳細、実行中・成功・失敗、返事、RunごとのTool Call） |
 | Connection | 接続先、接続状態 | 接続先は実装済み。接続状態は未実装 |
 | Credential Gateway | 通信経路、認可結果、通信履歴 | Runごとの通信履歴（送った要求・断った要求）は実装済み |
-| Codemode | プラグイン、利用可能なAction、実行状況 | 未実装。Phase 2でPluginとActionの一覧、RunごとのPluginを足す。実行状況はCredential Gatewayの出来事で見る（5.3） |
+| Codemode | プラグイン、利用可能なAction、実行状況 | 未実装。Phase 2でPluginとActionの一覧、RunごとのPluginを足す。実行状況は、Tool Callの `codemode exec` とCredential Gatewayの出来事で見る（5.3） |
 | 認可・承認 | 適用された規則、承認待ちの操作 | 未実装 |
 
 資格情報などの機密情報はCLIやWebに露出させない。
@@ -334,7 +334,9 @@ flowchart TD
 
 - `GET /api/actions` で、PluginとActionの一覧を返す。
 - Runの詳細に、そのRunで使えたPluginを出す。
-- 実行状況は、Credential Gatewayの出来事（送った要求・断った要求）で見る。
+- 実行状況は、Tool Callとして記録した `codemode exec` のコードと結果、Credential Gatewayの出来事（送った要求・断った要求）で見る。
+- Tool Callは、Claude Agent SDKがHostに渡すメッセージ（`tool_use` と `tool_result`）から、ツールを問わず同じ仕組みで記録する。Codemode専用の記録は作らない。
+- Tool CallはAgentが中身を左右できる観測で、監査の記録ではない。HTTPの要求の正本はCredential Gatewayの出来事である。件数と文字数に上限を置き、Runのプロキシのトークンを伏せ、Runと同じくメモリにだけ持つ。
 
 ### 5.4 Kurumi自身の内部機能
 

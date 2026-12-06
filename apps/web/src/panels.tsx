@@ -1,4 +1,12 @@
-import type { Action, Connection, HostStatus, Run, Template } from '@kurumi/host-api'
+import {
+  type Action,
+  type Connection,
+  type HostStatus,
+  type Run,
+  type Template,
+  type ToolCall,
+  toolCallLimits,
+} from '@kurumi/host-api'
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -319,6 +327,65 @@ const EventsTable = ({ run }: { run: Run }) =>
     </ScrollTable>
   )
 
+const callState = (call: ToolCall, run: Run) =>
+  call.result === undefined
+    ? run.status._tag === 'running'
+      ? 'running'
+      : 'no result'
+    : call.result.isError
+      ? 'failed'
+      : 'succeeded'
+
+const ToolCalls = ({ run }: { run: Run }) =>
+  run.toolCalls.length === 0 ? (
+    <Empty>No tool calls yet.</Empty>
+  ) : (
+    <ol className="stack tool-calls">
+      {run.toolCalls.map((call) => {
+        const state = callState(call, run)
+        return (
+          <li key={call.id}>
+            <Collapsible>
+              <CollapsibleTrigger>
+                <span className="run-head">
+                  <span className="mono">{call.name}</span>
+                  <span className="badge" data-state={state}>
+                    {state}
+                  </span>
+                  <span className="run-prompt mono muted">
+                    {Object.values(call.input)[0]?.replaceAll(/\s+/g, ' ')}
+                  </span>
+                  <span className="muted">
+                    <Time ms={call.startedAt} />
+                  </span>
+                </span>
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                <div className="stack">
+                  <dl className="stack">
+                    {Object.entries(call.input).map(([key, value]) => (
+                      <div key={key}>
+                        <dt className="mono muted">{key}</dt>
+                        <dd>
+                          <pre>{value}</pre>
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {call.result ? (
+                    <pre className={call.result.isError ? 'error' : undefined}>
+                      {call.result.output}
+                    </pre>
+                  ) : null}
+                </div>
+              </CollapsiblePanel>
+            </Collapsible>
+          </li>
+        )
+      })}
+    </ol>
+  )
+
 const RunItem = ({ run }: { run: Run }) => (
   <Collapsible className="card run" defaultOpen={run.status._tag === 'running'}>
     <CollapsibleTrigger>
@@ -373,6 +440,16 @@ const RunItem = ({ run }: { run: Run }) => (
             <pre className="error">{run.status.reason}</pre>
           </div>
         ) : null}
+        <div>
+          <h3>Tool calls</h3>
+          <p className="muted">
+            Recorded from the messages the Claude Agent SDK received from the agent. The agent can
+            shape them, so they are not an audit record. Kurumi keeps the latest{' '}
+            {toolCallLimits.callsPerRun} tool calls of a Run and cuts each input and output at{' '}
+            {toolCallLimits.charactersPerText} characters.
+          </p>
+          <ToolCalls run={run} />
+        </div>
         <div>
           <h3>Credential Gateway events</h3>
           <p className="muted">

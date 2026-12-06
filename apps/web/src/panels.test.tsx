@@ -19,7 +19,7 @@ Element.prototype.checkVisibility = () => true
 document.elementFromPoint = () => null
 document.elementsFromPoint = () => []
 
-const { cleanup, render, screen } = await import('@testing-library/react')
+const { cleanup, fireEvent, render, screen } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
 const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel } = await import('./panels.tsx')
 
@@ -65,6 +65,7 @@ const runs: Run[] = [
     startedAt: now - 5000,
     status: { _tag: 'running' },
     events: [],
+    toolCalls: [],
   },
   {
     id: 'run-2',
@@ -86,6 +87,7 @@ const runs: Run[] = [
         status: 201,
       },
     ],
+    toolCalls: [],
   },
   {
     id: 'run-3',
@@ -97,6 +99,7 @@ const runs: Run[] = [
     finishedAt: now - 3_500_000,
     status: { _tag: 'failed', reason: 'boom' },
     events: [{ kind: 'refused', status: 403, host: 'evil.test', port: 443 }],
+    toolCalls: [],
   },
 ]
 const refresh = () => Promise.resolve()
@@ -192,4 +195,32 @@ test('a Run shows its Plugins, and says the gateway events are HTTP observations
   render(<RunsPanel runs={runs} connections={connections} refresh={refresh} />)
   expect(screen.getAllByText('Plugins').length).toBeGreaterThan(0)
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
+})
+
+test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見出しから開ける', () => {
+  const command = "codemode exec '\nawait github.issue.get({ number: 1 })\n'"
+  const run: Run = {
+    ...runs[0]!,
+    id: 'run-tools',
+    toolCalls: [
+      {
+        id: 't1',
+        name: 'Bash',
+        input: { command },
+        startedAt: now,
+        result: { isError: false, output: 'issue body', finishedAt: now },
+      },
+      { id: 't2', name: 'Read', input: { file_path: '/work/a.ts' }, startedAt: now },
+    ],
+  }
+  render(<RunsPanel runs={[run]} connections={connections} refresh={refresh} />)
+  expect(screen.getAllByText('/work/a.ts').map((e) => e.tagName)).not.toContain('PRE')
+  expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
+    'running',
+  )
+  expect(screen.queryByText('issue body')).toBeNull()
+  fireEvent.click(screen.getByText("codemode exec ' await github.issue.get({ number: 1 }) '"))
+  expect(screen.getByText(command, { normalizer: (x) => x }).tagName).toBe('PRE')
+  expect(screen.getByText('issue body')).toBeTruthy()
+  expect(screen.getByText('succeeded')).toBeTruthy()
 })

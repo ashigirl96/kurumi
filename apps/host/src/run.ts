@@ -7,9 +7,11 @@ import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sand
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
+import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
 import { type PluginUse, writeCodemodeFiles } from './codemode.ts'
+import { recordToolCalls } from './tool-calls.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
@@ -31,6 +33,7 @@ export type RunInput = {
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly plugins: readonly PluginUse[]
   readonly onEvent: (event: GatewayEvent) => void
+  readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
 }
 
 /** Run の準備で止まった理由。利用者に見せる文なので、そのまま Run の失敗の理由にする */
@@ -81,5 +84,12 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
     Effect.tryPromise(() => openSandbox(spec)),
     () => Effect.promise(() => removeSandbox(spec)),
   )
-  return yield* Effect.tryPromise((signal) => runAgent(sandbox, input.prompt, signal))
+  return yield* Effect.tryPromise((signal) =>
+    runAgent(
+      sandbox,
+      input.prompt,
+      (m) => input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken)),
+      signal,
+    ),
+  )
 }, Effect.scoped)

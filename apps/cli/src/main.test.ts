@@ -124,7 +124,7 @@ test('Zsh の補完を CLI の定義から作る。Template は保管が知る�
   for (const line of [
     "'connection:Manage Connections'",
     "'remove:Remove a Connection'",
-    "'show:Show a Run and the HTTP requests the gateway observed'",
+    "'show:Show a Run with its tool calls and the HTTP requests the gateway observed'",
     `:Template to make the Connection from:(${Object.keys(templates).join(' ')})`,
     "'*--connection[Connection the Run may use (repeatable)]:value:'",
   ])

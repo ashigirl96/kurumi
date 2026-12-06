@@ -207,14 +207,17 @@ td.actions {
   font-family: var(--ui-font-mono);
   font-size: 0.75rem;
   &[data-status='running'],
+  &[data-state='running'],
   &[data-event='refused'] {
     color: var(--busy);
   }
   &[data-status='succeeded'],
+  &[data-state='succeeded'],
   &[data-event='sent'] {
     color: var(--ok);
   }
   &[data-status='failed'],
+  &[data-state='failed'],
   &[data-event='failed'] {
     color: var(--bad);
   }

@@ -175,7 +175,11 @@ const run = Command.make('run').pipe(
         const r = yield* (yield* Host).runs.get({ params: { id } })
         yield* Console.log(JSON.stringify(r, null, 2))
       }),
-    ).pipe(Command.withDescription('Show a Run and the HTTP requests the gateway observed')),
+    ).pipe(
+      Command.withDescription(
+        'Show a Run with its tool calls and the HTTP requests the gateway observed',
+      ),
+    ),
   ]),
 )
 
