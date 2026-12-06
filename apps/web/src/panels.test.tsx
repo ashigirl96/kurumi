@@ -196,3 +196,28 @@ test('a Run shows its Plugins, and says the gateway events are HTTP observations
   expect(screen.getAllByText('Plugins').length).toBeGreaterThan(0)
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
+
+test('実行中の Run は Tool Call のコードと出力、実行中の印を見せる', () => {
+  const command = "codemode exec '\nawait github.issue.get({ number: 1 })\n'"
+  const run: Run = {
+    ...runs[0]!,
+    id: 'run-tools',
+    toolCalls: [
+      {
+        id: 't1',
+        name: 'Bash',
+        input: { command },
+        startedAt: now,
+        result: { isError: false, output: 'issue body', finishedAt: now },
+      },
+      { id: 't2', name: 'Read', input: { file_path: '/work/a.ts' }, startedAt: now },
+    ],
+  }
+  render(<RunsPanel runs={[run]} connections={connections} refresh={refresh} />)
+  expect(screen.getByText(command, { normalizer: (x) => x }).tagName).toBe('PRE')
+  expect(screen.getByText('issue body')).toBeTruthy()
+  expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
+    'running',
+  )
+  expect(screen.getByText('succeeded')).toBeTruthy()
+})
