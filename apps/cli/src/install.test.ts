@@ -184,9 +184,9 @@ export KURUMI_USER_HOME='${userHome}'
 current='${link}'
 if [ "\${1:-}" = __complete ]; then
   shift
-  exec "$current/bun" --no-env-file "$current/apps/host/src/complete.ts" "$@"
+  exec "$current/bun" --no-env-file "$current/apps/cli/src/complete.ts" "$@"
 fi
-exec "$current/bun" --no-env-file "$current/apps/host/src/cli.ts" "$@"
+exec "$current/bun" --no-env-file "$current/apps/cli/src/main.ts" "$@"
 `)
   })
 

@@ -4,13 +4,11 @@ import { dirname, join, relative } from 'node:path'
 const root = join(import.meta.dir, '..')
 const baselinePath = 'scripts/test-sleep-baseline.txt'
 
-// Product code starts some of these by path (main.ts from the LaunchAgent), so imports alone cannot find them.
+// Product code starts some of these by path (main.ts from the LaunchAgent, the CLI entries from the wrapper), so imports alone cannot find them.
 const outsideTests = [
+  'apps/cli/src/complete.ts',
   'apps/cli/src/main.ts',
   'apps/host/src/main.ts',
-  // Forwarders that the wrapper starts by path.
-  'apps/host/src/cli.ts',
-  'apps/host/src/complete.ts',
   'packages/agent-runtime/images/connector-sandbox/codemode.ts',
   ...new Bun.Glob('packages/*/drizzle.config.ts').scanSync(root),
 ]

@@ -9,19 +9,17 @@
       "entry": [".claude/skills/*/scripts/**/*.ts"],
     },
     "apps/cli": {
-      // 入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
-      "entry": ["src/main.ts", "src/fixtures/read-credential.ts", "src/real/release-check.ts"],
+      // wrapper が path で起こす入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
+      "entry": [
+        "src/main.ts",
+        "src/complete.ts",
+        "src/fixtures/read-credential.ts",
+        "src/real/release-check.ts",
+      ],
     },
     "apps/host": {
       // 入口と、テストが Bun.spawn で、README が `bun <path>` で起こす file。
-      // src/cli.ts と src/complete.ts は、wrapper が path で起こす転送の file。
-      "entry": [
-        "src/main.ts",
-        "src/cli.ts",
-        "src/complete.ts",
-        "src/fixtures/serve-host.ts",
-        "src/fixtures/start-host.ts",
-      ],
+      "entry": ["src/main.ts", "src/fixtures/serve-host.ts", "src/fixtures/start-host.ts"],
     },
     "packages/home": {
       // テストが Bun.spawn で起こす file。
