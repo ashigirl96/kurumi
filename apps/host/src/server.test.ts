@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { HostApi, hostTokenPath } from '@kurumi/host-api'
 import { Effect } from 'effect'
@@ -42,10 +42,12 @@ test('Host の状態と雛形を返す', async () => {
   const status = await ok((c) => c.status())
   expect(status.home).toBe(host.home)
   expect(status.runningRuns).toBe(0)
-  expect((await ok((c) => c.connections.templates())).map((t) => t.name)).toEqual([
-    'anthropic',
-    'github',
+  const templates = await ok((c) => c.connections.templates())
+  expect(templates.map((t) => [t.name, t.plugin])).toEqual([
+    ['anthropic', undefined],
+    ['github', 'github'],
   ])
+  expect(JSON.stringify(templates)).not.toContain('secretField')
 })
 
 test('Connection を足し、一覧に出し、消す。秘密はどの応答にも出ない', async () => {
@@ -54,9 +56,20 @@ test('Connection を足し、一覧に出し、消す。秘密はどの応答に
     c.connections.add({ payload: { template: 'github', name: 'gh', secret } }),
   )
   expect(added.name).toBe('gh')
+  expect(added.plugin).toBe('github')
+  const anthropic = await ok((c) =>
+    c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-never-shown' } }),
+  )
+  expect(anthropic.plugin).toBeUndefined()
   const listed = await ok((c) => c.connections.list())
-  expect(listed.map((x) => x.name)).toEqual(['gh'])
+  expect(listed.map((x) => [x.name, x.plugin])).toEqual([
+    ['anthropic', undefined],
+    ['gh', 'github'],
+  ])
   expect(JSON.stringify([added, listed])).not.toContain(secret)
+  expect(JSON.stringify([added, listed])).not.toContain('sk-ant-oat-never-shown')
+  expect(JSON.stringify(listed)).not.toContain('secretField')
+  await ok((c) => c.connections.remove({ params: { name: 'anthropic' } }))
   await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
   expect(await ok((c) => c.connections.list())).toEqual([])
 })
@@ -123,4 +136,30 @@ test('同じ port で起こした 2 つ目の Host は落ち、動いている H
   expect(await second.exited).not.toBe(0)
   expect(readFileSync(hostTokenPath(host.home), 'utf8')).toBe(host.token)
   expect((await ok((c) => c.status())).pid).not.toBe(second.pid)
+})
+
+test('Docker が見つからない Host は、Action の一覧だけを断り、ほかの操作は今までどおり動く', async () => {
+  const noDocker = await startHost('http://localhost:5173', { PATH: dirname(process.execPath) })
+  try {
+    const client = (
+      f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<unknown, unknown>,
+    ) =>
+      Effect.runPromise(
+        HttpApiClient.make(HostApi, {
+          baseUrl: noDocker.url,
+          transformClient: HttpClient.mapRequest(
+            flow(HttpClientRequest.bearerToken(noDocker.token)),
+          ),
+        }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
+      )
+    const actions = await client((c) => c.actions.list())
+    expect(actions).toMatchObject({ _tag: 'Failure', failure: { _tag: 'ActionsUnavailable' } })
+    expect(await client((c) => c.status())).toMatchObject({ _tag: 'Success' })
+    expect(await client((c) => c.connections.list())).toMatchObject({
+      _tag: 'Success',
+      success: [],
+    })
+  } finally {
+    await noDocker.stop()
+  }
 })

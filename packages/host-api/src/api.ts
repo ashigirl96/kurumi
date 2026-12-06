@@ -11,6 +11,7 @@ const Destination = Schema.Struct({ host: Schema.String, port: Schema.Number, at
 export const Connection = Schema.Struct({
   name: Schema.String,
   destinations: Schema.Array(Destination),
+  plugin: Schema.optional(Schema.String),
 })
 export type Connection = typeof Connection.Type
 
@@ -18,8 +19,17 @@ export const Template = Schema.Struct({
   name: Schema.String,
   destinations: Schema.Array(Destination),
   secretPrefix: Schema.String,
+  plugin: Schema.optional(Schema.String),
 })
 export type Template = typeof Template.Type
+
+export const Action = Schema.Struct({
+  plugin: Schema.String,
+  action: Schema.String,
+  access: Schema.Literals(['read', 'write']),
+  description: Schema.String,
+})
+export type Action = typeof Action.Type
 
 const GatewayEvent = Schema.Union([
   Schema.Struct({
@@ -90,6 +100,12 @@ export class RunNotFound extends Schema.TaggedError<RunNotFound>()(
   { httpApiStatus: 404 },
 ) {}
 
+export class ActionsUnavailable extends Schema.TaggedError<ActionsUnavailable>()(
+  'ActionsUnavailable',
+  { message: Schema.String },
+  { httpApiStatus: 503 },
+) {}
+
 class HostGroup extends HttpApiGroup.make('host', { topLevel: true }).add(
   HttpApiEndpoint.get('status', '/status', { success: HostStatus }),
 ) {}
@@ -109,6 +125,13 @@ class ConnectionsGroup extends HttpApiGroup.make('connections').add(
   HttpApiEndpoint.delete('remove', '/connections/:name', {
     params: { name: Schema.String },
     error: ConnectionNotFound,
+  }),
+) {}
+
+class ActionsGroup extends HttpApiGroup.make('actions').add(
+  HttpApiEndpoint.get('list', '/actions', {
+    success: Schema.Array(Action),
+    error: ActionsUnavailable,
   }),
 ) {}
 
@@ -145,5 +168,6 @@ export const hostTokenPath = (home: string) => `${home}/host-token`
 export class HostApi extends HttpApi.make('kurumi-host')
   .add(HostGroup)
   .add(ConnectionsGroup)
+  .add(ActionsGroup)
   .add(RunsGroup)
   .prefix('/api') {}

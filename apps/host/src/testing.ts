@@ -14,12 +14,16 @@ export const freePort = () =>
   })
 
 /** 一時の Kurumi Home で、本物の Host のプロセスを起こす。`stop` は起こしたプロセスだけを止める */
-export const startHost = async (webOrigin = 'http://localhost:5173') => {
+export const startHost = async (
+  webOrigin = 'http://localhost:5173',
+  env: Record<string, string> = {},
+) => {
   const home = mkdtempSync(join(tmpdir(), 'kurumi-host-'))
   const port = await freePort()
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts')], {
     env: {
       ...process.env,
+      ...env,
       KURUMI_HOME: home,
       KURUMI_HOST_PORT: String(port),
       KURUMI_WEB_ORIGIN: webOrigin,

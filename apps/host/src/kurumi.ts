@@ -1,10 +1,13 @@
 import { randomBytes } from 'node:crypto'
 
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import { ensureImage, readActions } from '@kurumi/agent/image'
 import { removeLabeled } from '@kurumi/agent/sandbox'
-import { templates } from '@kurumi/connections/model'
+import { type PluginBinding, templates } from '@kurumi/connections/model'
 import { ConnectionError, openConnections } from '@kurumi/connections/store'
 import {
+  type Action,
+  ActionsUnavailable,
   type Connection,
   ConnectionNotFound,
   ConnectionRejected,
@@ -28,6 +31,10 @@ const statusOf = (result: SDKResultMessage): RunStatus =>
     ? { _tag: 'succeeded', result: result.result }
     : { _tag: 'failed', reason: result.subtype === 'success' ? result.result : result.subtype }
 
+/** 応答には Plugin の名前だけを出す。秘密を入れる欄の名前は Host の中に留める */
+const withPluginName = <T extends { readonly plugin?: PluginBinding }>({ plugin, ...rest }: T) =>
+  plugin === undefined ? rest : { ...rest, plugin: plugin.name }
+
 /** Host の唯一のユースケースの入口。HTTP にも CLI にも依存しない */
 export class Kurumi extends Context.Service<
   Kurumi,
@@ -35,6 +42,7 @@ export class Kurumi extends Context.Service<
     readonly status: Effect.Effect<HostStatus>
     readonly listConnections: Effect.Effect<readonly Connection[]>
     readonly listTemplates: Effect.Effect<readonly Template[]>
+    readonly listActions: Effect.Effect<readonly Action[], ActionsUnavailable>
     readonly addConnection: (input: {
       readonly template: string
       readonly name?: string | undefined
@@ -77,11 +85,21 @@ export class Kurumi extends Context.Service<
             runningRuns: [...runs.values()].filter((r) => r.status._tag === 'running').length,
           })),
 
-          listConnections: Effect.sync(() => store.list()),
+          listConnections: Effect.sync(() => store.list().map(withPluginName)),
 
           listTemplates: Effect.succeed(
-            Object.entries(templates).map(([name, t]) => ({ name, ...t })),
+            Object.entries(templates).map(([name, t]) => ({ name, ...withPluginName(t) })),
           ),
+
+          listActions: Effect.tryPromise({
+            try: async () => {
+              const plugins = new Set(
+                Object.values(templates).flatMap((t) => (t.plugin ? [t.plugin.name] : [])),
+              )
+              return (await readActions(await ensureImage())).filter((a) => plugins.has(a.plugin))
+            },
+            catch: (e) => new ActionsUnavailable({ message: messageOf(e) }),
+          }),
 
           addConnection: ({ template, name, secret }) =>
             Effect.try({
@@ -95,8 +113,12 @@ export class Kurumi extends Context.Service<
                   throw new ConnectionError(
                     `the secret for ${template} must start with ${t.secretPrefix}`,
                   )
-                store.add(name ?? template, t.destinations, secret)
-                return { name: name ?? template, destinations: t.destinations }
+                store.add(name ?? template, t.destinations, secret, t.plugin)
+                return withPluginName({
+                  name: name ?? template,
+                  destinations: t.destinations,
+                  ...(t.plugin ? { plugin: t.plugin } : {}),
+                })
               },
               catch: (e) => new ConnectionRejected({ message: messageOf(e) }),
             }),

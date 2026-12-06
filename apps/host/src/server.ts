@@ -31,6 +31,15 @@ const ConnectionsHandlers = HttpApiBuilder.group(
   }),
 )
 
+const ActionsHandlers = HttpApiBuilder.group(
+  HostApi,
+  'actions',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({ list: () => kurumi.listActions })
+  }),
+)
+
 const RunsHandlers = HttpApiBuilder.group(
   HostApi,
   'runs',
@@ -76,7 +85,7 @@ const guard =
 export const serverLayer = (o: ServerOptions) =>
   HttpRouter.serve(
     HttpApiBuilder.layer(HostApi).pipe(
-      Layer.provide([HostHandlers, ConnectionsHandlers, RunsHandlers]),
+      Layer.provide([HostHandlers, ConnectionsHandlers, ActionsHandlers, RunsHandlers]),
     ),
     { middleware: guard(o), disableLogger: true },
   ).pipe(
