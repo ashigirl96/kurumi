@@ -28,6 +28,10 @@ _Avoid_: turn、session、job
 Run の中で、Agent Sandbox の Claude Code CLI として動き、プロンプトを処理する主体。Claude Agent SDK はホストに残り、CLI だけがコンテナで動く。
 _Avoid_: bot
 
+**Tool Call（ツール呼び出し）**:
+Run の中で Agent が Claude Code のツール（Bash・Read など）を 1 回呼んだこと。名前・入力・結果・失敗を、Claude Agent SDK のメッセージから Host が上限付きで記録し、Run と同じ寿命でメモリに持つ。Agent が中身を左右できるので、監査の記録には使わない。`codemode exec` も Bash の Tool Call として見える。
+_Avoid_: Action、tool use、audit log
+
 **Workspace（作業場所）**:
 1 つの Run が持つ、エージェントが読み書きするファイルの置き場。コンテナの `/work` に当たり、Run が終わっても Kurumi Home に残る。
 _Avoid_: workdir、sandbox
