@@ -506,7 +506,7 @@ const connectorSandboxOf = (image: string) =>
     user: `${process.getuid!()}:${process.getgid!()}`,
   })
 
-export const main = () =>
+const main = () =>
   runCli(process.argv.slice(2), {
     ...detectEntry(),
     system: realSystem,

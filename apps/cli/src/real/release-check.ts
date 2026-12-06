@@ -224,11 +224,7 @@ const askAndWait = async (note: (s: string) => void, what: string) => {
   )
 }
 
-// --from で移行前の commit を入れるときは、CLI の入口が apps/host/src/cli.ts にある。
-const cloneCli = () =>
-  existsSync(join(clone, 'apps/cli/src/main.ts'))
-    ? join(clone, 'apps/cli/src/main.ts')
-    : join(clone, 'apps/host/src/cli.ts')
+const cloneCli = () => join(clone, 'apps/cli/src/main.ts')
 const slackEnv = () => ({ KURUMI_SLACK_API_BASE: slack.apiBase })
 const updateFrom = (root: string) =>
   run([bun, cloneCli(), 'update'], {

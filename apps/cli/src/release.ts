@@ -150,7 +150,6 @@ export const switchCurrent = (places: Places, target: string) => {
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`
 
-// wrapper は転送の file を指す。current を移行前の Release に戻しても kurumi が動くように。
 export const writeWrapper = (places: Places) => {
   const current = shellQuote(places.current)
   const script = `#!/bin/sh
@@ -158,9 +157,9 @@ export KURUMI_USER_HOME=${shellQuote(places.userHome)}
 current=${current}
 if [ "\${1:-}" = __complete ]; then
   shift
-  exec "$current/bun" --no-env-file "$current/apps/host/src/complete.ts" "$@"
+  exec "$current/bun" --no-env-file "$current/apps/cli/src/complete.ts" "$@"
 fi
-exec "$current/bun" --no-env-file "$current/apps/host/src/cli.ts" "$@"
+exec "$current/bun" --no-env-file "$current/apps/cli/src/main.ts" "$@"
 `
   const temp = `${places.wrapper}.new`
   mkdirSync(dirname(places.wrapper), { recursive: true })

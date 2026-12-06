@@ -447,7 +447,7 @@ kurumi update [--commit <rev>] [--now] [--rebuild-image]
 | `--now` | ターンの終わりを待たない。実行中のターンは Interrupted Turn（中断されたターン）になる |
 | `--rebuild-image` | イメージを `docker build --pull --no-cache` で作り直し、土台のイメージの更新を取り込む |
 
-CLI が apps/cli に移る前の commit は、`--commit` で入れられない。`__install` を起こす所で失敗し、`current` も wrapper も変わらず、使われない Release のディレクトリが 1 つ残る（後の `kurumi update` の掃除が消す）。移行前の Release に戻すときは、下の手順のとおり `current` を `previous` に向け直す。
+CLI が apps/cli に移る前の commit は、`--commit` で入れられない。`__install` を起こす所で失敗し、`current` も wrapper も変わらず、使われない Release のディレクトリが 1 つ残る（後の `kurumi update` の掃除が消す）。下の手順で `current` を移行前の Release に向け直しても、wrapper が指す `apps/cli` の入口がその Release に無いので、`kurumi` は動かない。
 
 新しい Release には、`kurumi update` を動かしている `bun` を写す。入っている CLI から流すと、今の Release の Bun の版を引き継ぐ。Bun の版を上げるときは、新しい `bun` で clone から `bun run kurumi update` を流す。
 

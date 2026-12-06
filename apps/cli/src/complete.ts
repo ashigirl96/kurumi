@@ -17,7 +17,7 @@ const sourcesOf = ({ origin, places, homeOverride }: Entry): Sources => {
 export const completeIn = (words: readonly string[], entry: Entry) =>
   complete(words, sourcesOf(entry))
 
-export const main = () => {
+const main = () => {
   try {
     const lines = completeIn(process.argv.slice(2), detectEntry())
     if (lines.length > 0) console.log(lines.join('\n'))

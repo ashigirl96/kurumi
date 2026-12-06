@@ -7,7 +7,6 @@
   },
   "dependencies": {
     "@kurumi/agent-runtime": "workspace:*",
-    "@kurumi/cli": "workspace:*",
     "@kurumi/connections": "workspace:*",
     "@kurumi/credential-gateway": "workspace:*",
     "@kurumi/home": "workspace:*",
@@ -15,5 +14,8 @@
     "@kurumi/slack-channel": "workspace:*",
     "effect": "catalog:",
     "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@kurumi/cli": "workspace:*"
   }
 }

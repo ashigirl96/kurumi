@@ -174,10 +174,10 @@ describe('wrapper and current', () => {
         await new Response(Bun.spawn([weird.wrapper, ...args], { stdout: 'pipe' }).stdout).text()
       ).trim()
     expect(await run('connection', 'list')).toBe(
-      `${weird.userHome}|--no-env-file ${weird.current}/apps/host/src/cli.ts connection list`,
+      `${weird.userHome}|--no-env-file ${weird.current}/apps/cli/src/main.ts connection list`,
     )
     expect(await run('__complete', 'connection', 'remove', '')).toBe(
-      `${weird.userHome}|--no-env-file ${weird.current}/apps/host/src/complete.ts connection remove`,
+      `${weird.userHome}|--no-env-file ${weird.current}/apps/cli/src/complete.ts connection remove`,
     )
   })
 

@@ -3,8 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./complete": "./src/complete.ts",
-    "./main": "./src/main.ts",
     "./testing": "./src/testing.ts"
   },
   "dependencies": {
