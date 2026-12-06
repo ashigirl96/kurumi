@@ -1,70 +1,84 @@
-import { dockerSandbox } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
-import { dockerConnectorSandbox } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
-import { startRelay, stopRelay } from '@kurumi/agent-runtime/sandbox/relay'
-import { exitOnFailure, failure } from '@kurumi/home/exit-codes'
-import { detectEntry, homePathOf } from '@kurumi/home/home'
-import { defaultApiBase } from '@kurumi/slack-channel/deliver'
-import { Cause, Effect, Exit, Fiber } from 'effect'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { parseArgs } from 'node:util'
 
-import { dockerNames } from './docker-names.ts'
-import { runHost } from './host.ts'
-import { preflight } from './preflight.ts'
+import { templates } from '@kurumi/connections/model'
+import { ConnectionError, openConnections } from '@kurumi/connections/store'
 
-const { origin, places, homeOverride } = detectEntry()
-const homePath = homePathOf(origin, places, homeOverride)
-const relayPort = 3128
-const slackApiBase = process.env.KURUMI_SLACK_API_BASE ?? defaultApiBase
+import { runOnce } from './run.ts'
 
-const logLine = (entry: object) =>
-  console.log(JSON.stringify({ time: new Date().toISOString(), ...entry }))
+const usage = `usage:
+  kurumi connection add <template> [--name <name>]   read the secret from stdin (templates: ${Object.keys(templates).join(', ')})
+  kurumi connection list
+  kurumi connection remove <name>
+  kurumi run [--connection <name>]... <prompt>`
 
-const program = runHost({
-  entry: { origin, places, homePath },
-  sandbox: ({ gatewayPort, ca, image, home, connectorImage }) =>
-    Effect.gen(function* () {
-      const names = dockerNames(home.id)
-      yield* preflight(image, connectorImage)
-      const user = `${process.getuid!()}:${process.getgid!()}`
-      const startThisRelay = startRelay({
-        image,
-        name: names.relay,
-        port: relayPort,
-        gatewayPort,
-        label: names.relayLabel,
-        user,
-      })
-      yield* Effect.acquireRelease(
-        startThisRelay.pipe(Effect.mapError((e) => failure('relay', e.cause))),
-        () => stopRelay(names.relay).pipe(Effect.ignore),
-      )
-      return {
-        sandbox: dockerSandbox({
-          image,
-          relay: { name: names.relay, port: relayPort, start: startThisRelay },
-          caBundlePath: ca.bundlePath,
-          user,
-          label: names.agentLabel,
-        }),
-        // 名札は Agent Sandbox と同じなので、今の掃除が Connector Sandbox も拾う。
-        connectors: dockerConnectorSandbox({
-          image: connectorImage,
-          label: names.agentLabel,
-          user,
-        }),
-      }
-    }),
-  slackApiBase,
-  log: logLine,
-}).pipe(Effect.scoped)
+class UsageError extends Error {}
 
-// Effect.never は event loop を握らないので、timer で process を生かす。
-setInterval(() => {}, 2 ** 30)
-const main = Effect.runFork(program.pipe(Effect.catchTags({ StartupFailure: exitOnFailure })))
-main.addObserver((result) => {
-  const stopped = Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)
-  if (Exit.isFailure(result) && !stopped) console.error(Cause.pretty(result.cause))
-  process.exit(stopped ? 0 : 1)
-})
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => void Effect.runFork(Fiber.interrupt(main)))
+/** main の Kurumi Home（~/.kurumi と worktree の .kurumi）と分ける */
+const home = process.env['KURUMI_HOME'] ?? join(homedir(), '.kurumi-v2')
+
+const connection = async (args: string[]) => {
+  const { positionals, values } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { name: { type: 'string' } },
+  })
+  const [command, target] = positionals
+  const store = openConnections(home)
+  try {
+    if (command === 'list' && target === undefined) {
+      for (const c of store.list())
+        console.log(`${c.name}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}`)
+    } else if (command === 'add' && target !== undefined) {
+      const template = templates[target]
+      if (!template) throw new UsageError(`unknown template: ${target}`)
+      const secret = (await Bun.stdin.text()).trim()
+      if (!secret.startsWith(template.prefix))
+        throw new ConnectionError(`the secret for ${target} must start with ${template.prefix}`)
+      store.add(values.name ?? target, template.destinations, secret)
+    } else if (command === 'remove' && target !== undefined) store.remove(target)
+    else throw new UsageError(usage)
+  } finally {
+    store.close()
+  }
 }
+
+const run = async (args: string[]) => {
+  const { positionals, values } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { connection: { type: 'string', short: 'c', multiple: true } },
+  })
+  if (positionals.length !== 1) throw new UsageError(usage)
+  const { workspace, result } = await runOnce({
+    home,
+    connections: values.connection ?? [],
+    prompt: positionals[0]!,
+    log: (e) => {
+      if (e.kind !== 'sent') console.error(`kurumi: gateway ${JSON.stringify(e)}`)
+    },
+  })
+  console.error(`kurumi: workspace ${workspace}`)
+  if (result.subtype !== 'success') {
+    console.error(`kurumi: the agent stopped: ${result.subtype}`)
+    return 1
+  }
+  console.log(result.result)
+  return result.is_error ? 1 : 0
+}
+
+const main = async ([command, ...rest]: string[]) => {
+  try {
+    if (command === 'connection') await connection(rest)
+    else if (command === 'run') return await run(rest)
+    else throw new UsageError(usage)
+    return 0
+  } catch (e) {
+    if (!(e instanceof UsageError || e instanceof ConnectionError)) throw e
+    console.error(e.message)
+    return 2
+  }
+}
+
+process.exitCode = await main(process.argv.slice(2))

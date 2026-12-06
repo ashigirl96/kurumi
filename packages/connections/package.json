@@ -4,32 +4,6 @@
   "type": "module",
   "exports": {
     "./model": "./src/model.ts",
-    "./schema": "./src/schema.ts",
-    "./migrations": "./src/migrations.ts",
-    "./seal": "./src/seal.ts",
-    "./key": "./src/key.ts",
-    "./store": "./src/store.ts",
-    "./attach": "./src/attach.ts",
-    "./candidates": "./src/candidates.ts",
-    "./verify": "./src/verify.ts",
-    "./oauth": "./src/oauth.ts",
-    "./oauth-store": "./src/oauth-store.ts",
-    "./declaration": "./src/declaration.ts",
-    "./connector-route": "./src/connector-route.ts",
-    "./names": "./src/names.ts",
-    "./slack-config": "./src/slack-config.ts",
-    "./testing/fake-oauth": "./src/testing/fake-oauth.ts"
-  },
-  "scripts": {
-    "generate": "drizzle-kit generate"
-  },
-  "dependencies": {
-    "drizzle-orm": "catalog:",
-    "effect": "catalog:",
-    "oauth4webapi": "3.8.9",
-    "zod": "catalog:"
-  },
-  "devDependencies": {
-    "drizzle-kit": "catalog:"
+    "./store": "./src/store.ts"
   }
 }

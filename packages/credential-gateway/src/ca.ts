@@ -7,13 +7,9 @@ import { join } from 'node:path'
 import { rootCertificates } from 'node:tls'
 import { promisify } from 'node:util'
 
-import { Data, Effect } from 'effect'
-
 const execFileAsync = promisify(execFile)
 
 const opensslBin = existsSync('/usr/bin/openssl') ? '/usr/bin/openssl' : 'openssl'
-
-export class CaError extends Data.TaggedError('CaError')<{ readonly cause: unknown }> {}
 
 export type Ca = { readonly certPem: string; readonly keyPem: string }
 
@@ -32,43 +28,40 @@ const withTmpDir = async <A>(use: (dir: string) => Promise<A>): Promise<A> => {
   }
 }
 
-export const ensureCa = (dir: string): Effect.Effect<CaFiles, CaError> =>
-  Effect.tryPromise({
-    try: async () => {
-      await mkdir(dir, { recursive: true })
-      const keyPath = join(dir, 'ca.key')
-      const certPath = join(dir, 'ca.crt')
-      if (!existsSync(keyPath) || !existsSync(certPath)) {
-        await writeFile(keyPath, await ecKey(), { mode: 0o600 })
-        await chmod(keyPath, 0o600)
-        await withTmpDir(async (tmp) => {
-          const conf = join(tmp, 'ca.cnf')
-          await writeFile(
-            conf,
-            '[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=Kurumi Credential Gateway CA\n[ext]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n',
-          )
-          await openssl(
-            'req',
-            '-x509',
-            '-new',
-            '-key',
-            keyPath,
-            '-config',
-            conf,
-            '-days',
-            '3650',
-            '-out',
-            certPath,
-          )
-        })
-      }
-      const certPem = await readFile(certPath, 'utf8')
-      const bundlePath = join(dir, 'bundle.crt')
-      await writeFile(bundlePath, `${rootCertificates.join('\n')}\n${certPem}`)
-      return { certPem, keyPem: await readFile(keyPath, 'utf8'), certPath, bundlePath }
-    },
-    catch: (cause) => new CaError({ cause }),
-  })
+/** `dir` に CA の鍵（0600）と証明書を無ければ作る。`bundlePath` は、OS の根の証明書に Kurumi の CA を足した束 */
+export const ensureCa = async (dir: string): Promise<CaFiles> => {
+  await mkdir(dir, { recursive: true })
+  const keyPath = join(dir, 'ca.key')
+  const certPath = join(dir, 'ca.crt')
+  if (!existsSync(keyPath) || !existsSync(certPath)) {
+    await writeFile(keyPath, await ecKey(), { mode: 0o600 })
+    await chmod(keyPath, 0o600)
+    await withTmpDir(async (tmp) => {
+      const conf = join(tmp, 'ca.cnf')
+      await writeFile(
+        conf,
+        '[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=Kurumi Credential Gateway CA\n[ext]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n',
+      )
+      await openssl(
+        'req',
+        '-x509',
+        '-new',
+        '-key',
+        keyPath,
+        '-config',
+        conf,
+        '-days',
+        '3650',
+        '-out',
+        certPath,
+      )
+    })
+  }
+  const certPem = await readFile(certPath, 'utf8')
+  const bundlePath = join(dir, 'bundle.crt')
+  await writeFile(bundlePath, `${rootCertificates.join('\n')}\n${certPem}`)
+  return { certPem, keyPem: await readFile(keyPath, 'utf8'), certPath, bundlePath }
+}
 
 export const issueLeaf = (
   ca: Ca,

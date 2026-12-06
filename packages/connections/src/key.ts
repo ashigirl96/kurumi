@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 
 const shape = /^[0-9a-f]{64}$/
 
-export class KeyFileMalformed extends Error {}
+class KeyFileMalformed extends Error {}
 
 /** 無ければ undefined。形が違えば KeyFileMalformed */
 export const readKey = (path: string): Buffer | undefined => {

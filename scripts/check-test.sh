@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 workers=$(($(getconf _NPROCESSORS_ONLN) / 2))
 [ "$workers" -lt 1 ] && workers=1
 [ "$workers" -gt 12 ] && workers=12
-TMPDIR="$tmp/" bun test --parallel="$workers" --timings=test-timings.json ./apps ./packages "$@"
+TMPDIR="$tmp/" bun test --parallel="$workers" ./apps ./packages "$@"
 rc=$?
 # 試験が消し忘れたものは開発者の $TMPDIR に溜まり、子の bun の起動を遅くするので、残したら落とす。
 left=$(ls -A "$tmp")

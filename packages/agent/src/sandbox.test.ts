@@ -1,0 +1,65 @@
+import { expect, test } from 'bun:test'
+
+import { agentImageDir, agentImageTag } from './image.ts'
+import { containerEnv, dockerRunArgs, relayRunArgs, type SandboxSpec } from './sandbox.ts'
+
+const spec: SandboxSpec = {
+  name: 'kurumi-v2-abc',
+  label: 'kurumi-v2',
+  image: 'kurumi-v2-agent:x',
+  user: '501:20',
+  configDir: '/h/runs/abc/cfg',
+  workspaceDir: '/h/runs/abc/work',
+  homeDir: '/h/runs/abc/home',
+  caBundlePath: '/h/ca/bundle.crt',
+  gatewayPort: 54321,
+  token: 'turn-token',
+}
+
+const pairs = (args: readonly string[]) =>
+  args.flatMap((a, i) => (i > 0 ? [`${args[i - 1]} ${a}`] : []))
+
+test('エージェントのコンテナは、実行のネットワークだけに繋ぎ、権限を落として、ルートを読み取り専用にする', () => {
+  const args = dockerRunArgs(spec, ['claude', '--print'], ['HTTPS_PROXY'])
+  const p = pairs(args)
+  for (const expected of [
+    '--network kurumi-v2-abc',
+    '--cap-drop ALL',
+    '--security-opt no-new-privileges',
+    '--user 501:20',
+    '--label kurumi-v2',
+    '-v /h/ca/bundle.crt:/etc/kurumi/ca.pem:ro',
+  ])
+    expect(p).toContain(expected)
+  expect(args).toContain('--read-only')
+  expect(args).toContain('--rm')
+  expect(args.slice(-3)).toEqual(['kurumi-v2-agent:x', 'claude', '--print'])
+})
+
+test('値は argv に載せず、キーだけを渡す', () => {
+  const env = containerEnv(spec)
+  const args = dockerRunArgs(spec, ['claude'], Object.keys(env))
+  expect(args.join(' ')).not.toContain('turn-token')
+  expect(pairs(args)).toContain('-e HTTPS_PROXY')
+})
+
+test('コンテナの環境は、中継を経たプロキシと CA の束を指し、本物の秘密の代わりに偽の値を持つ', () => {
+  const env = containerEnv(spec)
+  expect(env['HTTPS_PROXY']).toBe('http://kurumi:turn-token@kurumi-v2-abc-relay:3128')
+  expect(env['SSL_CERT_FILE']).toBe('/etc/kurumi/ca.pem')
+  expect(env['CLAUDE_CODE_OAUTH_TOKEN']).toBe('kurumi-dummy-oauth-token')
+})
+
+test('中継は bridge に居てネットワークの間の転送を止め、ホストの Credential Gateway の port へ流す', () => {
+  const args = relayRunArgs(spec)
+  const p = pairs(args)
+  expect(p).toContain('--name kurumi-v2-abc-relay')
+  expect(p).toContain('--network bridge')
+  expect(p).toContain('--sysctl net.ipv4.ip_forward=0')
+  expect(args.at(-1)).toContain("connect(54321, 'host.docker.internal')")
+})
+
+test('イメージのタグはコンテキストの中身から決まる', () => {
+  expect(agentImageTag()).toMatch(/^kurumi-v2-agent:[0-9a-f]{12}$/)
+  expect(agentImageTag(agentImageDir)).toBe(agentImageTag())
+})

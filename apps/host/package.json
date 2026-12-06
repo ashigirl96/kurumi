@@ -2,20 +2,9 @@
   "name": "@kurumi/host",
   "private": true,
   "type": "module",
-  "scripts": {
-    "start": "bun src/main.ts"
-  },
   "dependencies": {
-    "@kurumi/agent-runtime": "workspace:*",
+    "@kurumi/agent": "workspace:*",
     "@kurumi/connections": "workspace:*",
-    "@kurumi/credential-gateway": "workspace:*",
-    "@kurumi/home": "workspace:*",
-    "@kurumi/settings": "workspace:*",
-    "@kurumi/slack-channel": "workspace:*",
-    "effect": "catalog:",
-    "zod": "catalog:"
-  },
-  "devDependencies": {
-    "@kurumi/cli": "workspace:*"
+    "@kurumi/credential-gateway": "workspace:*"
   }
 }
