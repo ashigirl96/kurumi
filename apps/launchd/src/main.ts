@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { BunRuntime, BunServices } from '@effect/platform-bun'
-import { Console, Data, Effect } from 'effect'
+import { Console, Data, Effect, Schedule } from 'effect'
 import { Argument, Command } from 'effect/cli'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 
@@ -55,8 +55,30 @@ const output = Effect.fnUntraced(function* (command: string, args: readonly stri
 const loaded = (name: Name) =>
   Effect.map(exitCode('launchctl', ['print', target(name)], false), (code) => code === 0)
 
+// bootout は Host が ExitTimeOut の間に Run を片付けている途中でも 36 で戻るので、登録が消えるまで待つ
 const stop = Effect.fnUntraced(function* (name: Name) {
-  if (yield* loaded(name)) yield* exec('launchctl', ['bootout', target(name)])
+  if (!(yield* loaded(name))) return
+  yield* exitCode('launchctl', ['bootout', target(name)]).pipe(
+    Effect.filterOrFail(
+      (code) => code === 0 || code === 36,
+      (code) =>
+        new LaunchdError({ message: `launchctl bootout ${target(name)} exited with ${code}` }),
+    ),
+  )
+  yield* loaded(name).pipe(
+    Effect.filterOrFail(
+      (still) => !still,
+      () => new LaunchdError({ message: `${label(name)} did not stop within 70 seconds` }),
+    ),
+    Effect.retry(Schedule.spaced('1 second').pipe(Schedule.upTo({ times: 70 }))),
+  )
+})
+
+const start = Effect.fnUntraced(function* (name: Name) {
+  if (!existsSync(plistPath(name)))
+    return yield* new LaunchdError({ message: `${plistPath(name)} is missing; run install first` })
+  if (yield* loaded(name)) return yield* exec('launchctl', ['kickstart', target(name)])
+  return yield* exec('launchctl', ['bootstrap', domain, plistPath(name)])
 })
 
 // worktree は消えるので、そこを指す LaunchAgent はやがて起きられなくなる
@@ -139,9 +161,9 @@ const launchd = Command.make('kurumi-launchd').pipe(
         }
       }),
     ).pipe(Command.withDescription('Show the launchd state, pid and last exit code of both')),
-    Command.make('start', { name: nameArgument }, ({ name }) =>
-      exec('launchctl', ['bootstrap', domain, plistPath(name)]),
-    ).pipe(Command.withDescription('Load one and start it')),
+    Command.make('start', { name: nameArgument }, ({ name }) => start(name)).pipe(
+      Command.withDescription('Load one and start it'),
+    ),
     Command.make('stop', { name: nameArgument }, ({ name }) => stop(name)).pipe(
       Command.withDescription('Stop one until the next login or start'),
     ),
