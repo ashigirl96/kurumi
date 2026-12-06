@@ -13,21 +13,35 @@
         "typescript": "^7.0.2",
       },
     },
+    "apps/cli": {
+      "name": "@kurumi/cli",
+      "dependencies": {
+        "@kurumi/agent-runtime": "workspace:*",
+        "@kurumi/connections": "workspace:*",
+        "@kurumi/home": "workspace:*",
+        "@kurumi/settings": "workspace:*",
+        "@kurumi/slack-channel": "workspace:*",
+        "effect": "catalog:",
+      },
+      "devDependencies": {
+        "@effect/sql-sqlite-bun": "catalog:",
+        "@kurumi/credential-gateway": "workspace:*",
+        "drizzle-orm": "catalog:",
+        "zod": "catalog:",
+      },
+    },
     "apps/host": {
       "name": "@kurumi/host",
       "dependencies": {
-        "@effect/sql-sqlite-bun": "catalog:",
         "@kurumi/agent-runtime": "workspace:*",
+        "@kurumi/cli": "workspace:*",
         "@kurumi/connections": "workspace:*",
         "@kurumi/credential-gateway": "workspace:*",
+        "@kurumi/home": "workspace:*",
         "@kurumi/settings": "workspace:*",
         "@kurumi/slack-channel": "workspace:*",
-        "drizzle-orm": "catalog:",
         "effect": "catalog:",
         "zod": "catalog:",
-      },
-      "devDependencies": {
-        "drizzle-kit": "catalog:",
       },
     },
     "packages/agent-runtime": {
@@ -64,6 +78,22 @@
         "@kurumi/connections": "workspace:*",
         "@kurumi/settings": "workspace:*",
         "effect": "catalog:",
+      },
+    },
+    "packages/home": {
+      "name": "@kurumi/home",
+      "dependencies": {
+        "@effect/sql-sqlite-bun": "catalog:",
+        "@kurumi/agent-runtime": "workspace:*",
+        "@kurumi/connections": "workspace:*",
+        "@kurumi/settings": "workspace:*",
+        "@kurumi/slack-channel": "workspace:*",
+        "drizzle-orm": "catalog:",
+        "effect": "catalog:",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "drizzle-kit": "catalog:",
       },
     },
     "packages/settings": {
@@ -132,9 +162,13 @@
 
     "@kurumi/agent-runtime": ["@kurumi/agent-runtime@workspace:packages/agent-runtime"],
 
+    "@kurumi/cli": ["@kurumi/cli@workspace:apps/cli"],
+
     "@kurumi/connections": ["@kurumi/connections@workspace:packages/connections"],
 
     "@kurumi/credential-gateway": ["@kurumi/credential-gateway@workspace:packages/credential-gateway"],
+
+    "@kurumi/home": ["@kurumi/home@workspace:packages/home"],
 
     "@kurumi/host": ["@kurumi/host@workspace:apps/host"],
 

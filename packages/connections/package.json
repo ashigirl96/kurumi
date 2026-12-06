@@ -17,7 +17,8 @@
     "./declaration": "./src/declaration.ts",
     "./connector-route": "./src/connector-route.ts",
     "./names": "./src/names.ts",
-    "./slack-config": "./src/slack-config.ts"
+    "./slack-config": "./src/slack-config.ts",
+    "./testing/fake-oauth": "./src/testing/fake-oauth.ts"
   },
   "scripts": {
     "generate": "drizzle-kit generate"

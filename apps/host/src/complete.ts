@@ -1,24 +1,5 @@
-import { type Sources, complete } from './completion.ts'
-import { connectionNames } from './connection-store.ts'
-import { type Origin, type Places, detectEntry, homePathOf, openHome } from './home.ts'
+// wrapper（release.ts の `writeWrapper`）と、移行前の Release の `kurumi update` が、この path で補完を起こす。
+// 本番と開発の両方が、CLI が apps/cli にある Release になったら消す。
+import { main } from '@kurumi/cli/complete'
 
-type Entry = { origin: Origin; places: Places; homeOverride: string | undefined }
-
-const sourcesOf = ({ origin, places, homeOverride }: Entry): Sources => {
-  try {
-    const home = openHome(homePathOf(origin, places, homeOverride), origin, places, 'open').path
-    return { connections: [...connectionNames(home).values()] }
-  } catch {
-    return { connections: [] }
-  }
-}
-
-export const completeIn = (words: readonly string[], entry: Entry) =>
-  complete(words, sourcesOf(entry))
-
-if (import.meta.main) {
-  try {
-    const lines = completeIn(process.argv.slice(2), detectEntry())
-    if (lines.length > 0) console.log(lines.join('\n'))
-  } catch {}
-}
+main()

@@ -1,12 +1,12 @@
 import { dockerSandbox } from '@kurumi/agent-runtime/sandbox/agent-sandbox'
 import { dockerConnectorSandbox } from '@kurumi/agent-runtime/sandbox/connector-sandbox'
 import { startRelay, stopRelay } from '@kurumi/agent-runtime/sandbox/relay'
+import { exitOnFailure, failure } from '@kurumi/home/exit-codes'
+import { detectEntry, homePathOf } from '@kurumi/home/home'
 import { defaultApiBase } from '@kurumi/slack-channel/deliver'
 import { Cause, Effect, Exit, Fiber } from 'effect'
 
 import { dockerNames } from './docker-names.ts'
-import { exitOnFailure, failure } from './exit-codes.ts'
-import { detectEntry, homePathOf } from './home.ts'
 import { runHost } from './host.ts'
 import { preflight } from './preflight.ts'
 

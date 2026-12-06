@@ -5,10 +5,10 @@ import { Step } from '@kurumi/agent-runtime/testing/fake-cli'
 import type { Script as ConnectorScript } from '@kurumi/agent-runtime/testing/fake-connector'
 import { fakeConnectorSandbox } from '@kurumi/agent-runtime/testing/fake-connector-sandbox'
 import { fakeSandbox } from '@kurumi/agent-runtime/testing/fake-sandbox'
+import { exitOnFailure } from '@kurumi/home/exit-codes'
 import { Duration, Effect } from 'effect'
 import { z } from 'zod'
 
-import { exitOnFailure } from '../exit-codes.ts'
 import { runHost } from '../host.ts'
 
 const [config = '', slackApiBase = '', script = 'reply', extra = '{}'] = process.argv.slice(2)

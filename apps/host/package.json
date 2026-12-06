@@ -3,21 +3,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "bun src/main.ts",
-    "generate-fixtures": "sh src/fixtures/rebuild/generate.sh"
+    "start": "bun src/main.ts"
   },
   "dependencies": {
-    "@effect/sql-sqlite-bun": "catalog:",
     "@kurumi/agent-runtime": "workspace:*",
+    "@kurumi/cli": "workspace:*",
     "@kurumi/connections": "workspace:*",
     "@kurumi/credential-gateway": "workspace:*",
+    "@kurumi/home": "workspace:*",
     "@kurumi/settings": "workspace:*",
     "@kurumi/slack-channel": "workspace:*",
-    "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "zod": "catalog:"
-  },
-  "devDependencies": {
-    "drizzle-kit": "catalog:"
   }
 }
