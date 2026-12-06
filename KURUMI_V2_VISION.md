@@ -271,6 +271,7 @@ Host APIはConnectionを足し、Runを始められるので、HostはCLIやWeb�
 - Hostは `127.0.0.1` だけで待ち、起動のたびに作るトークン（`<Kurumi Home>/host-token`、0600）が無い要求を403で断る。Docker Desktopではどのコンテナからもホストの `127.0.0.1` に届き、`Host` ヘッダーも偽れるため。CLIはトークンをKurumi Homeから読む。
 - 自分の番地でない `Host` ヘッダー（DNS rebinding）の要求を403で断る。
 - 許したWebの出自（既定は `http://localhost:5173` と `http://127.0.0.1:5173`、`KURUMI_WEB_ORIGIN` で変える）でない `Origin` の要求を403で断る。
+- WebのBunのサーバーは、起動時に端末へ出す入場のURL（`<Kurumi Home>/web-token`、0600 から作る）を開いて `HttpOnly`・`SameSite=Strict` のクッキーを受け取ったブラウザの要求だけを中継する。コンテナからはWebのサーバーにも届き、ヘッダーも偽れるため。
 - WebのBunのサーバーは `/api` をHostへ中継し、そのときにトークンを付ける。ブラウザにはトークンを渡さない。ブラウザからは同じ出自に見えるので、HostにCORSを足さない。中継がトークンを付けるので、ほかのサイトのページからの要求はHostの `Origin` の検査と、中継の `Host` ヘッダーの検査で止める。
 
 ---

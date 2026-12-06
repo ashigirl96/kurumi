@@ -15,11 +15,11 @@ Kurumi は 3 つの実行単位で動く。Host が唯一の実行主体で、CL
 ```sh
 bun install
 bun run host                      # Host を 127.0.0.1:7420 で起こす（KURUMI_HOST_PORT で変える）
-bun run web                       # 別の端末で。Bun のサーバーが http://localhost:5173 で画面を配る（KURUMI_WEB_PORT で変える）
+bun run web                       # 別の端末で。出てきた http://localhost:5173/sign-in?token=… を開く（KURUMI_WEB_PORT で変える）
 bun run kurumi status             # 別の端末で。CLI は KURUMI_HOST_URL（既定 http://127.0.0.1:7420）に繋ぐ
 ```
 
-Host は起動のたびに Host API のトークンを `<Kurumi Home>/host-token`（0600）に書く。CLI はそれを読んで Host API を呼ぶ。Web のサーバー（`apps/web/src/server.ts`）は `/api` を Host に中継し、そのときにトークンを付ける。ブラウザにはトークンを渡さない。Web を 5173 のほかの port で開くなら、Host を `KURUMI_WEB_ORIGIN=http://localhost:<port>` を付けて起こす。
+Host は起動のたびに Host API のトークンを `<Kurumi Home>/host-token`（0600）に書く。CLI はそれを読んで Host API を呼ぶ。Web のサーバー（`apps/web/src/server.ts`）は `/api` を Host に中継し、そのときにトークンを付ける。ブラウザにはトークンを渡さない。中継するのは、起動時に出す入場の URL（`<Kurumi Home>/web-token`、0600 から作る）を開いて `HttpOnly`・`SameSite=Strict` のクッキーを受け取ったブラウザの要求だけである。Web を 5173 のほかの port で開くなら、Host を `KURUMI_WEB_ORIGIN=http://localhost:<port>` を付けて起こす。
 
 ## 操作
 
@@ -50,7 +50,7 @@ CLI と Web は同じ操作を持つ。
 ## 守っていること
 
 - Host は `127.0.0.1` だけで待ち、Kurumi Home のトークンが無い要求を 403 で断る。Docker Desktop ではどのコンテナからも `host.docker.internal` でホストの `127.0.0.1` に届くため。
-- Host は、自分の番地でない `Host` ヘッダー（DNS rebinding）と、許した Web の出自でない `Origin`（ほかのサイトのページ）の要求も 403 で断る。Web のサーバーはトークンを付けて中継するので、ほかのサイトのページはここで止める。Web のサーバーも、自分の番地でない `Host` ヘッダーの要求を中継しない。
+- Host は、自分の番地でない `Host` ヘッダー（DNS rebinding）と、許した Web の出自でない `Origin`（ほかのサイトのページ）の要求も 403 で断る。Web のサーバーはトークンを付けて中継するので、ほかのサイトのページはここで止める。Web のサーバーは、入場のクッキーが無い要求と、自分の番地でない `Host` ヘッダーの要求を中継しない。コンテナからは Web のサーバーにも届き、ヘッダーも偽れるため。
 - コンテナには本物の秘密を渡さない。CLI と `gh` には偽の値を渡し、Credential Gateway がクライアントの認証ヘッダーを本物の値に置き換える。
 - コンテナは `--read-only`、`--cap-drop ALL`、`no-new-privileges`、ホストの利用者の uid で動く。外の名前は引けず、外へ出る経路は中継と Credential Gateway だけである。
 - Credential Gateway は、プロキシの資格情報を持たない要求を `407`、名指した Connection の宛先でない `CONNECT` と平文の HTTP を `403` で断る。
