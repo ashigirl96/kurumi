@@ -214,6 +214,54 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、記録�
   }
 })
 
+test('動いている Run を止めると、片付けを終えてから interrupted（user）の Run を返し、同じ Workspace の次の Run を始められる', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const run = await ok(start())
+    await until(docker.claudeArgs, (lines) => lines.length === 1)
+
+    const cancelled = await ok((c) => c.runs.cancel({ params: { id: run.id } }))
+    expect(cancelled).toMatchObject({
+      id: run.id,
+      status: { _tag: 'interrupted', by: 'user' },
+      finishedAt: expect.any(Number),
+    })
+    expect(readdirSync(join(h.home, 'tmp', 'runs'))).toEqual([])
+    expect(await ok((c) => c.runs.cancel({ params: { id: run.id } }))).toEqual(cancelled)
+    expect(await ok((c) => c.runs.get({ params: { id: run.id } }))).toEqual(cancelled)
+
+    expect(await ok(start(run.workspaceId))).toMatchObject({ sessionId: run.sessionId })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('終わった Run を止める要求は何も変えずに今の Run を返し、存在しない Run を止める要求は RunNotFound で断る', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const run = await ok(start())
+    const failed = await until(
+      () => ok((c) => c.runs.get({ params: { id: run.id } })),
+      (r) => r.status._tag !== 'running',
+    )
+    expect(failed.status._tag).toBe('failed')
+    expect(await ok((c) => c.runs.cancel({ params: { id: run.id } }))).toEqual(failed)
+    expect(await failure((c) => c.runs.cancel({ params: { id: '000000000000' } }))).toMatchObject({
+      _tag: 'RunNotFound',
+      id: '000000000000',
+    })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
 test('古い Agent Sandbox が消えたと Docker で確かめられるまで、その Workspace の Run を断り、Host を起こし直しても断る', async () => {
   const docker = fakeDocker()
   const h = await docker.start()

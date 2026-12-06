@@ -119,6 +119,16 @@ test('Run を Workspace で続け、Workspace の一覧と、Session ごとに�
       code: 1,
       err: `kurumi: workspace ${ws} is busy: run ${runId} is running\n`,
     })
+    const cancelled = await kurumi(['run', 'cancel', runId!], h)
+    expect(cancelled.code).toBe(0)
+    expect(cancelled.out).toMatch(new RegExp(`^${runId}\tinterrupted\t\\S+\thi\n$`))
+    expect(await kurumi(['run', 'cancel', 'nope'], h)).toMatchObject({
+      code: 1,
+      err: 'kurumi: no run nope\n',
+    })
+    expect(
+      (await kurumi(['run', 'start', '--detach', '-w', ws!, '-c', 'anthropic', 'again'], h)).code,
+    ).toBe(0)
     expect(await kurumi(['workspace', 'show', 'nope'], h)).toMatchObject({
       code: 1,
       err: 'kurumi: no workspace nope\n',

@@ -264,6 +264,16 @@ test('Workspace の一覧から詳細を開き、有効な Session と、Session
   expect(screen.getByText('Old agent sandbox').nextSibling?.textContent).toBe('Not confirmed gone')
 })
 
+test('動いている Run の詳細にだけ、止める操作を名前付きで置く', () => {
+  const agent = createAgent()
+  render(
+    <RunsPanel runs={runs} connections={connections} workspaces={workspaces} refresh={refresh} />,
+  )
+  const labels = named(agent)
+  expect(labels).toContain('Stop run-1')
+  expect(labels.filter((l) => l?.startsWith('Stop '))).toEqual(['Stop run-1'])
+})
+
 test('止まった Run は、失敗ではなく中断として、誰が止めたかを見せる', () => {
   const run: Run = { ...runs[2]!, id: 'run-host', status: { _tag: 'interrupted', by: 'host' } }
   render(<RunsPanel runs={[run]} connections={connections} workspaces={[]} refresh={refresh} />)

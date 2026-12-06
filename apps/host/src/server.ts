@@ -49,6 +49,7 @@ const RunsHandlers = HttpApiBuilder.group(
       list: () => kurumi.listRuns,
       get: ({ params }) => kurumi.getRun(params.id),
       start: ({ payload }) => kurumi.startRun(payload),
+      cancel: ({ params }) => kurumi.cancelRun(params.id),
     })
   }),
 )

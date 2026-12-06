@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { ToolCall } from '@kurumi/host-api'
+import type { Run, ToolCall } from '@kurumi/host-api'
 import { dockerLabel } from '@kurumi/host/run'
 import { startHost } from '@kurumi/host/testing'
 
@@ -49,6 +49,17 @@ const transcriptOf = (workspace: string, session: string) =>
     'projects',
     '-work',
     `${session}.jsonl`,
+  )
+
+/** CLI の起動を待たずに Host API を呼ぶ */
+const api = async (path: string, method = 'GET'): Promise<Pick<Run, 'toolCalls' | 'status'>> =>
+  JSON.parse(
+    await (
+      await fetch(`${host.url}/api${path}`, {
+        method,
+        headers: { authorization: `Bearer ${host.token}` },
+      })
+    ).text(),
   )
 
 const word = () => `kurumi-${crypto.randomUUID().slice(0, 8)}`
@@ -226,6 +237,71 @@ test.skipIf(token === undefined)(
     const again = await start('Reply with exactly: still-ok', '--workspace', first.workspace)
     expect(again.code).toBe(0)
     expect(again.out).toContain('still-ok')
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  'ツールの呼び出しの途中で止めた Run の後の Run が、同じ Session の会話を続け、呼び出しが途中で終わったことを答える',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const code = word()
+    const first = await start(remember(code))
+    expect(first.code).toBe(0)
+    const long = await start(
+      'Run `sleep 120 && echo slept` with the Bash tool, then reply with exactly: done',
+      '--workspace',
+      first.workspace,
+      '--detach',
+    )
+    expect(long.code).toBe(0)
+    for (let i = 0; ; i++) {
+      const run: { toolCalls: ToolCall[] } = JSON.parse(
+        (await kurumi(['run', 'show', long.run])).out,
+      )
+      if (run.toolCalls.length > 0) break
+      if (i > 120) throw new Error('the agent did not call a tool')
+      await Bun.sleep(1000)
+    }
+    const cancelled = await kurumi(['run', 'cancel', long.run])
+    expect(cancelled.code).toBe(0)
+    expect(cancelled.out).toStartWith(`${long.run}\tinterrupted\t`)
+    expect(await leftovers(['ps', '-a'])).toBe('')
+    expect(await leftovers(['network', 'ls'])).toBe('')
+    const shown: { status: unknown } = JSON.parse((await kurumi(['run', 'show', long.run])).out)
+    expect(shown.status).toEqual({ _tag: 'interrupted', by: 'user' })
+
+    const after = await start(
+      'What code word did I ask you to remember? Did the sleep command in the previous turn print "slept"? Reply with the code word, a space, and then yes if it printed "slept", or no if it was cut off or you do not know.',
+      '--workspace',
+      first.workspace,
+    )
+    expect(after.code).toBe(0)
+    expect(after.session).toBe(first.session)
+    expect(after.out).toContain(code)
+    expect(after.out.toLowerCase()).toMatch(/\bno\b/)
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  '発言が流れた直後に止めた Run の後も、同じ Session の Run は会話記録の消失で失敗しない',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const run = await start(
+      'Run `echo 1` with the Bash tool, then reply with exactly: done',
+      '--detach',
+    )
+    expect(run.code).toBe(0)
+    // CLI の起動を待たずに止め、Claude Code が会話記録に書く前の発言を狙う
+    for (let i = 0; (await api(`/runs/${run.run}`)).toolCalls.length === 0; i++) {
+      if (i > 12_000) throw new Error('the agent did not call a tool')
+      await Bun.sleep(10)
+    }
+    expect((await api(`/runs/${run.run}/cancel`, 'POST')).status._tag).toBe('interrupted')
+    const after = await start('Reply with exactly: still-ok', '--workspace', run.workspace)
+    expect(after.err).not.toContain('transcript is lost')
+    expect(after.code).toBe(0)
   },
   600_000,
 )
