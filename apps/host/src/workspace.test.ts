@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { HostApi } from '@kurumi/host-api'
+import { HostApi, WorkspaceBusy } from '@kurumi/host-api'
 import { Effect, flow } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
@@ -168,6 +168,47 @@ test('Session の始め方は会話記録で決まり、リンクに替えられ
     expect(readdirSync(elsewhere)).toEqual([`${sid}.jsonl`])
   } finally {
     await h.stop()
+    docker.remove()
+  }
+})
+
+test('改行の無い長すぎる行を含む会話記録は、メモリに載せきらずに会話記録の消失として Run を失敗させる', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  const home = h.home
+  try {
+    const first = await (await clientOf(h)).ok(start())
+    const { workspaceId: ws, sessionId: sid } = first
+    await until(docker.claudeArgs, (lines) => lines.length === 1)
+    await h.kill()
+    const uuid = crypto.randomUUID()
+    const record = join(home, 'workspaces', ws, 'runs', `${first.id}.json`)
+    writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), uuid }))
+    const transcript = join(home, 'workspaces', ws, 'sessions', sid, 'projects', '-work')
+    mkdirSync(transcript, { recursive: true })
+    writeFileSync(
+      join(transcript, `${sid}.jsonl`),
+      `${'x'.repeat(64 * 1024 * 1024)}\n${JSON.stringify({ type: 'assistant', uuid })}\n`,
+    )
+
+    const again = await docker.start(home)
+    try {
+      const { ok } = await clientOf(again)
+      const run = await ok(start(ws))
+      expect(
+        await until(
+          () => ok((c) => c.runs.get({ params: { id: run.id } })),
+          (r) => r.status._tag !== 'running',
+        ),
+      ).toMatchObject({
+        status: { _tag: 'failed', reason: expect.stringContaining('transcript is lost') },
+      })
+      expect(docker.claudeArgs()).toHaveLength(1)
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
     docker.remove()
   }
 })
@@ -476,6 +517,112 @@ test('古い Agent Sandbox を確かめている間に Host が落ちると、�
     }
   } finally {
     rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
+test('Workspace を消している間に来た Run の開始とリセットは、削除中という理由で断る', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const run = await ok(start())
+    const ws = run.workspaceId
+    await until(
+      () => ok((c) => c.runs.get({ params: { id: run.id } })),
+      (r) => r.status._tag !== 'running',
+    )
+    docker.holdPs()
+    const removing = ok((c) => c.workspaces.remove({ params: { id: ws } }))
+    await until(docker.psHeld, Boolean)
+    const refused = { _tag: 'WorkspaceBusy', id: ws, reason: { _tag: 'removing' } }
+    const refusedStart = await failure(start(ws))
+    expect(refusedStart).toMatchObject(refused)
+    // Web は、Host API のクライアントが返す WorkspaceBusy から文を作る
+    expect(refusedStart).toBeInstanceOf(WorkspaceBusy)
+    expect(await failure(reset(ws))).toMatchObject(refused)
+    docker.holdPs(false)
+    await removing
+    expect(await failure(start(ws))).toMatchObject({ _tag: 'WorkspaceNotFound', id: ws })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Run を始める前に古い Agent Sandbox を確かめている間も、API が見せる Run の ID はどれも引け、断った開始は Run を作らない', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const first = await ok(start())
+    const ws = first.workspaceId
+    await until(
+      () => ok((c) => c.runs.get({ params: { id: first.id } })),
+      (r) => r.status._tag !== 'running',
+    )
+    docker.leftover(ws)
+    expect(await failure(start(ws))).toMatchObject({ _tag: 'WorkspaceBusy', id: ws })
+    expect((await ok((c) => c.runs.list())).map((r) => r.id)).toEqual([first.id])
+
+    docker.allowRemove()
+    docker.holdPs()
+    const starting = ok(start(ws))
+    await until(docker.psHeld, Boolean)
+    const busy = await failure(start(ws))
+    expect(busy).toMatchObject({ _tag: 'WorkspaceBusy', id: ws })
+    const shown = [
+      ...('reason' in busy && busy.reason._tag === 'running' ? [busy.reason.runId] : []),
+      ...(await ok((c) => c.workspaces.list())).flatMap((w) => w.runningRunId ?? []),
+    ]
+    for (const id of shown) await ok((c) => c.runs.get({ params: { id } }))
+    docker.holdPs(false)
+    const next = await starting
+    expect(await ok((c) => c.runs.get({ params: { id: next.id } }))).toMatchObject({
+      workspaceId: ws,
+    })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('途中で切られた要求と、ファイルの操作で失敗したリセットは、Workspace を塞いだままにしない', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const finished = async (id: string) =>
+      until(
+        () => ok((c) => c.runs.get({ params: { id } })),
+        (r) => r.status._tag !== 'running',
+      )
+    const run = await ok(start())
+    const ws = run.workspaceId
+    await finished(run.id)
+
+    docker.holdPs()
+    const aborted = new AbortController()
+    const request = fetch(`${h.url}/api/workspaces/${ws}/reset`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${h.token}` },
+      signal: aborted.signal,
+    }).catch(() => undefined)
+    await until(docker.psHeld, Boolean)
+    aborted.abort()
+    await request
+    docker.holdPs(false)
+    await finished((await ok(start(ws))).id)
+
+    // root でも書けないよう、Host が一時ファイルを書く `tmp/` をファイルに替える
+    const tmp = join(h.home, 'tmp')
+    rmSync(tmp, { recursive: true, force: true })
+    writeFileSync(tmp, '')
+    expect(await failure(reset(ws))).not.toMatchObject({ _tag: 'WorkspaceBusy' })
+    rmSync(tmp)
+    expect(await ok(start(ws))).toMatchObject({ workspaceId: ws })
+  } finally {
+    await h.stop()
     docker.remove()
   }
 })

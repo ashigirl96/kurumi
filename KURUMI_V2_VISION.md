@@ -194,7 +194,7 @@ flowchart TD
     subgraph Host["Host Server / apps/host"]
         API["Host API のハンドラー"]
         App["Application Service: Kurumi"]
-        State["Run の状態（メモリ）"]
+        State["Workspace・Session・Run の記録（Kurumi Home）"]
         DB[("Connection の保管")]
         Core["Agent SDK・サンドボックス・Credential Gateway"]
 
@@ -226,7 +226,7 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 | runs | `GET /api/runs` 一覧、`GET /api/runs/:id` 詳細、`POST /api/runs` 開始（Workspaceの指定は省ける）、`POST /api/runs/:id/cancel` 中断（終わったRunはそのまま返す） | `RunRejected`（400）、`RunNotFound`（404）、`WorkspaceNotFound`（404）、`WorkspaceBusy`（409） |
 | workspaces | `GET /api/workspaces` 一覧、`GET /api/workspaces/:id` 詳細（WorkspaceとそのRunの一覧）、`POST /api/workspaces/:id/reset` Sessionのリセット（新しいSessionのWorkspace）、`DELETE /api/workspaces/:id` 削除（作業ファイル・会話記録・Runの記録） | `WorkspaceNotFound`（404）、`WorkspaceBusy`（409） |
 
-秘密は `POST /api/connections` の本文でだけ受け取り、どの応答にも入れない。Runの状態は `running`・`succeeded`（返事）・`failed`（理由）・`interrupted`（利用者が止めた `user` か、Hostが止まった `host` か）のタグ付きの共用体で表し、Credential Gatewayの出来事をRunに積む。RunはWorkspaceのIDとSessionのIDを持つ。Workspaceを指定しないRunは新しいWorkspaceで動き、Runが動いているWorkspaceへのRunの開始は `WorkspaceBusy` で断る。リセットは作業ファイルとRunの記録を残して新しいSessionに替え、古いSessionの会話記録を消す。Runが動いている間と、古いAgent Sandboxの停止を確かめられない間のリセット、リセットしている間のRunの開始は `WorkspaceBusy` で断る。
+秘密は `POST /api/connections` の本文でだけ受け取り、どの応答にも入れない。Runの状態は `running`・`succeeded`（返事）・`failed`（理由）・`interrupted`（利用者が止めた `user` か、Hostが止まった `host` か）のタグ付きの共用体で表し、Credential Gatewayの出来事をRunに積む。RunはWorkspaceのIDとSessionのIDを持つ。Workspaceを指定しないRunは新しいWorkspaceで動き、Runが動いているWorkspaceへのRunの開始は `WorkspaceBusy` で断る。リセットは作業ファイルとRunの記録を残して新しいSessionに替え、古いSessionの会話記録を消す。Runの開始・リセット・Workspaceの削除は、Runが動いている間、リセット中、削除中、古いAgent Sandboxの停止を確かめられない間は `WorkspaceBusy` で断り、そのどれかを理由（動いているRunはそのID）として返す。
 
 ハンドラーはドメインの処理を持たず、Application Serviceに委ねる。
 
@@ -339,7 +339,7 @@ flowchart TD
 - Runの詳細に、そのRunで使えたPluginを出す。
 - 実行状況は、Tool Callとして記録した `codemode exec` のコードと結果、Credential Gatewayの出来事（送った要求・断った要求）で見る。
 - Tool Callは、Claude Agent SDKがHostに渡すメッセージ（`tool_use` と `tool_result`）から、ツールを問わず同じ仕組みで記録する。Codemode専用の記録は作らない。
-- Tool CallはAgentが中身を左右できる観測で、監査の記録ではない。HTTPの要求の正本はCredential Gatewayの出来事である。件数と文字数に上限を置き、Runのプロキシのトークンを伏せ、Runと同じくメモリにだけ持つ。
+- Tool CallはAgentが中身を左右できる観測で、監査の記録ではない。HTTPの要求の正本はCredential Gatewayの出来事である。件数と文字数に上限を置き、Runのプロキシのトークンを伏せる。Runの間はHostのメモリに持ち、Runを終えたときにRunの記録に入れるので、Hostが落ちたRunのTool Callは失われうる。
 
 ### 5.4 Kurumi自身の内部機能
 
@@ -525,7 +525,8 @@ CLIとWebはHostのパッケージに依存しない（CLIの試験だけが、�
 
 - Hostの状態の変化をCLIとWebへ押し出すか（今は問い合わせを繰り返す）。
 - 6.5の先送りした論点（OAuthの更新、応答を考慮した認可、人間による承認、Policyの置き場所と保守、本文の上限）。
-- 実行結果や監査記録の永続化方式。DBの有無・スキーマ・マイグレーションは要求から決める。
+- 完全な監査の記録を持つか、その永続化方式。Runの記録はKurumi Homeのファイルに置くが、Hostが落ちたRunのTool CallとCredential Gatewayの出来事は失われうる。DBの有無・スキーマ・マイグレーションは要求から決める。
+- 記録の保存期限と定期的な削除（今は記録をWorkspaceを消すまで残す）。
 - Slackの受信・返信配信、Conversation、Turn、Bot、Schedulerなどを将来的にどのように実現するか。
 - 旧AssignmentやRuleのような概念を再導入する必要があるか。必要な認可の性質と、既存のデータモデルを再利用することは区別する。
 

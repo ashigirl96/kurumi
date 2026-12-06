@@ -76,6 +76,7 @@ CLI と Web は同じ操作を持つ。
 | Run の一覧・詳細 | `kurumi run list`・`kurumi run show <id>` | Runs |
 | Run を止める | `kurumi run cancel <id>` | Runs の Run の詳細の stop |
 | Workspace の一覧・詳細 | `kurumi workspace list`・`kurumi workspace show <id>` | Workspaces |
+| Session をリセットする | `kurumi workspace reset <id>` | Workspaces の詳細の reset |
 | Workspace を消す | `kurumi workspace remove <id>` | Workspaces の詳細の remove |
 
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin が出る。
@@ -86,7 +87,8 @@ CLI と Web は同じ操作を持つ。
 - `workspace show` は、有効な Session の ID、作業ファイルの置き場所（`files`）、動いている Run と、Session ごとにまとめた Run の一覧を出す。
 - 前の Run のコンテナが残っている Workspace は、Host がそのコンテナを消せたと Docker で確かめるまで、次の Run を `workspace <id> is busy: the old agent sandbox is not confirmed gone; ...` で断る。`workspace remove` も同じく断る。消えた後に同じ操作を送り直せば受け付けられる。`workspace show` の `stale sandbox` が、残っているか（Docker に問い合わせられないときも `yes`）を出す。
 - Workspace・Session・Run の記録は Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行しない。
-- `workspace remove` は、作業ファイル・会話記録・Run の記録を一緒に消す。Run が動いている間は断る。Agent が作業ファイルや会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Workspace は、全部残っているか、一覧に無いかのどちらかになる。
+- `workspace reset` は、作業ファイルと Run の記録を残したまま新しい Session に替え、`reset <Workspace>, session <新しい Session>` を出す。古い Session の会話記録は消え、次の Run の Agent は前の会話を覚えていない。Run が動いている間は断り、リセットしている間の Run の開始は `workspace <id> is busy: it is being reset` で断られる。
+- `workspace remove` は、作業ファイル・会話記録・Run の記録を一緒に消す。Run が動いている間は断り、消している間の Run の開始とリセットは `workspace <id> is busy: it is being removed` で断られる。Agent が作業ファイルや会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Workspace は、全部残っているか、一覧に無いかのどちらかになる。
 - 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。
 
 ```text

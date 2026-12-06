@@ -4,7 +4,13 @@ import { homedir } from 'node:os'
 
 import { BunRuntime, BunServices } from '@effect/platform-bun'
 import { templates } from '@kurumi/connections/model'
-import { HostApi, hostTokenPath, kurumiHome, type Run } from '@kurumi/host-api'
+import {
+  HostApi,
+  hostTokenPath,
+  kurumiHome,
+  type Run,
+  workspaceBusyMessage,
+} from '@kurumi/host-api'
 import { Config, Console, Context, Data, Effect, flow, Layer, Option, Schedule } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
@@ -281,14 +287,7 @@ Command.make('kurumi').pipe(
     RunRejected: (e) => fail(e.message),
     RunNotFound: (e) => fail(`no run ${e.id}`),
     WorkspaceNotFound: (e) => fail(`no workspace ${e.id}`),
-    WorkspaceBusy: (e) =>
-      fail(
-        e.reason._tag === 'running'
-          ? `workspace ${e.id} is busy: run ${e.reason.runId} is running`
-          : e.reason._tag === 'resetting'
-            ? `workspace ${e.id} is busy: it is being reset`
-            : `workspace ${e.id} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed`,
-      ),
+    WorkspaceBusy: (e) => fail(workspaceBusyMessage(e)),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
     HostTokenMissing: (e) =>
       fail(

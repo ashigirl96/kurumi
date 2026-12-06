@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { runAgent } from '@kurumi/agent/agent'
@@ -12,7 +12,7 @@ import { Effect } from 'effect'
 
 import { type PluginUse, writeCodemodeFiles } from './codemode.ts'
 import { recordToolCalls } from './tool-calls.ts'
-import { type Start, tmpDir } from './workspaces.ts'
+import { removeTree, type Start, tmpDir } from './workspaces.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
@@ -55,13 +55,18 @@ const runDirs = (home: string, id: string) =>
       writeFileSync(join(dirs.configDir, 'settings.json'), JSON.stringify(settings))
       return { dir, dirs }
     }),
-    ({ dir }) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
+    ({ dir }) => Effect.promise(() => removeTree(dir)),
   )
 
 /** 中断されても、作ったコンテナ・中継・ネットワーク・Credential Gateway・一時ディレクトリを消してから終わる */
 export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
-  const [ca, image] = yield* Effect.tryPromise(() =>
-    Promise.all([ensureCa(join(input.home, 'ca')), ensureImage()]),
+  const [ca, image] = yield* Effect.all(
+    [
+      // 中断しても作り終えるまで待ち、CA を作る一時ディレクトリを消させてから Host を止める
+      Effect.tryPromise(() => ensureCa(join(input.home, 'ca'))).pipe(Effect.uninterruptible),
+      Effect.tryPromise(() => ensureImage()),
+    ],
+    { concurrency: 'unbounded' },
   )
   // Plugin を持つ Connection を名指さない Run は、一覧を取りに行かない（取れなくても影響しない）
   const actions =

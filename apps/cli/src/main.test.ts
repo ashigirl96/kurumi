@@ -157,10 +157,15 @@ test('古い Agent Sandbox が残る Workspace は、詳細にそう出し、Run
     )
     expect(await kurumi(['workspace', 'remove', ws!], h)).toMatchObject(busy)
     docker.allowRemove()
-    expect(await kurumi(['workspace', 'remove', ws!], h)).toMatchObject({
-      code: 0,
-      out: `removed ${ws}\n`,
+    docker.holdPs()
+    const removing = kurumi(['workspace', 'remove', ws!], h)
+    while (!docker.psHeld()) await Bun.sleep(50)
+    expect(await kurumi(['run', 'start', '-w', ws!, '-c', 'anthropic', 'again'], h)).toMatchObject({
+      code: 1,
+      err: `kurumi: workspace ${ws} is busy: it is being removed\n`,
     })
+    docker.holdPs(false)
+    expect(await removing).toMatchObject({ code: 0, out: `removed ${ws}\n` })
     expect(await kurumi(['workspace', 'remove', ws!], h)).toMatchObject({
       code: 1,
       err: `kurumi: no workspace ${ws}\n`,

@@ -10,12 +10,10 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 
 import { Run } from '@kurumi/host-api'
 import { Option, Predicate, Schema } from 'effect'
@@ -113,47 +111,40 @@ export const writeRun = (home: string, run: RunRecord) =>
     encodeRun(run),
   )
 
-/** Agent が置いたリンクの先は消さない。Bun の再帰の削除はリンクそのものだけを消す（#352 の P12） */
-const removeInactiveSessions = (home: string, ws: StoredWorkspace) => {
+/** Bun の再帰の削除はリンクを辿らずリンクそのものを消すので、Agent が置いたリンクの先は消えない */
+export const removeTree = (path: string) => rm(path, { recursive: true, force: true })
+
+const removeInactiveSessions = async (home: string, ws: StoredWorkspace) => {
   const sessions = join(workspaceDir(home, ws.id), 'sessions')
   for (const sid of entries(sessions))
-    if (sid !== ws.sessionId) rmSync(join(sessions, sid), { recursive: true, force: true })
+    if (sid !== ws.sessionId) await removeTree(join(sessions, sid))
 }
 
-/**
- * 有効な Session は `workspace.json` だけで決まるので、名前を変えた時点で切り替わる。
- * その後に落ちても、古い Session のディレクトリは次の起動で消える
- */
-export const resetSession = (home: string, ws: StoredWorkspace): StoredWorkspace => {
+/** 有効な Session は `workspace.json` だけで決まるので、名前を変えた後に落ちても古い Session のディレクトリは次の起動で消える */
+export const resetSession = async (home: string, ws: StoredWorkspace): Promise<StoredWorkspace> => {
   const reset = { ...ws, sessionId: crypto.randomUUID() }
   writeAtomically(
     home,
     join(workspaceDir(home, ws.id), 'workspace.json'),
     JSON.stringify({ createdAt: ws.createdAt, sessionId: reset.sessionId }),
   )
-  removeInactiveSessions(home, reset)
+  await removeInactiveSessions(home, reset)
   return reset
 }
 
-/**
- * `tmp/` へ名前を変えた時点で一覧から消え、消し残しは起動のときに `tmp/` ごと消える。
- * 再帰の削除は Agent が置いたリンクの先を辿らず、リンクそのものを消す
- */
+/** `tmp/` へ名前を変えた時点で一覧から消え、消し残しは起動のときに `tmp/` ごと消える */
 export const removeWorkspace = async (home: string, id: string) => {
   const trash = join(tmpDir(home), `removed-${id}`)
   mkdirSync(tmpDir(home), { recursive: true, mode: 0o700 })
   renameSync(workspaceDir(home, id), trash)
-  await rm(trash, { recursive: true, force: true }).catch(() => undefined)
+  await removeTree(trash).catch(() => undefined)
 }
 
-/**
- * 起動のときに、落ちた Host が残したものを片付ける。Run は再実行しない。
- * 今までの v2 の `<Kurumi Home>/runs/` には触れない
- */
-export const recover = (home: string) => {
-  rmSync(tmpDir(home), { recursive: true, force: true })
+/** 今までの v2 の作業場所は `<Kurumi Home>/runs/` にあるので、起動のときの片付けは `tmp/` と Workspace の中だけを消す */
+export const recover = async (home: string) => {
+  await removeTree(tmpDir(home))
   for (const ws of listWorkspaces(home)) {
-    removeInactiveSessions(home, ws)
+    await removeInactiveSessions(home, ws)
     for (const run of readRuns(home, ws.id))
       if (run.status._tag === 'running')
         writeRun(home, { ...run, status: { _tag: 'interrupted', by: 'host' } })
@@ -166,10 +157,7 @@ const uuidOf = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ uuid: Schema.String })),
 )
 
-/**
- * Agent が書ける会話記録を、リンクを辿らずに開く。途中のディレクトリも会話記録もリンクなら開かない。
- * O_NONBLOCK は、Agent が置いた FIFO で Host が止まらないためにある
- */
+/** O_NONBLOCK は、Agent が置いた FIFO で Host が止まらないためにある */
 const openTranscript = (projects: string, sessionId: string): number | 'missing' | 'broken' => {
   try {
     for (const dir of [projects, join(projects, '-work')])
@@ -186,21 +174,37 @@ const openTranscript = (projects: string, sessionId: string): number | 'missing'
   }
 }
 
+/** 1 行は 1 つのメッセージで、Claude の API は 32 MB を超える要求を受けないので、それより長い行は壊れた会話記録である */
+const maxLineBytes = 32 * 1024 * 1024
+
 const containsUuid = async (fd: number, uuid: string) => {
   const input = createReadStream('', { fd })
+  const matches = (pieces: readonly Buffer[]) => {
+    const line = Buffer.concat(pieces).toString('utf8')
+    return line.includes(uuid) && Option.getOrUndefined(uuidOf(line))?.uuid === uuid
+  }
+  let pieces: Buffer[] = []
+  let length = 0
   try {
-    for await (const line of createInterface({ input, crlfDelay: Infinity }))
-      if (line.includes(uuid) && Option.getOrUndefined(uuidOf(line))?.uuid === uuid) return true
-    return false
+    for await (const chunk of input as AsyncIterable<Buffer>) {
+      let from = 0
+      for (let nl = chunk.indexOf(10); nl !== -1; nl = chunk.indexOf(10, from)) {
+        if (matches([...pieces, chunk.subarray(from, nl)])) return true
+        pieces = []
+        length = 0
+        from = nl + 1
+      }
+      pieces.push(chunk.subarray(from))
+      length += chunk.length - from
+      if (length > maxLineBytes) return false
+    }
+    return matches(pieces)
   } finally {
     input.destroy()
   }
 }
 
-/**
- * Session の次の Run の始め方を、前の Run の最後の `uuid` と会話記録から決める。
- * `undefined` は会話記録の消失で、Agent が前の会話を知らないまま黙って答えないよう、Run を始めない
- */
+/** `undefined` は会話記録の消失で、Agent が前の会話を知らないまま黙って答えないよう、Run を始めない */
 export const startOf = async (
   projects: string,
   sessionId: string,

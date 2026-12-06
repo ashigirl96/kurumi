@@ -155,12 +155,26 @@ export class WorkspaceBusy extends Schema.TaggedError<WorkspaceBusy>()(
     reason: Schema.Union([
       Schema.TaggedStruct('running', { runId: Schema.String }),
       Schema.TaggedStruct('resetting', {}),
+      Schema.TaggedStruct('removing', {}),
       /** 古い Agent Sandbox の停止を確かめられない */
       Schema.TaggedStruct('staleSandbox', {}),
     ]),
   },
   { httpApiStatus: 409 },
 ) {}
+
+/** CLI と Web が利用者に見せる、断った理由の文 */
+export const workspaceBusyMessage = ({ id, reason }: WorkspaceBusy) =>
+  `workspace ${id} is busy: ${
+    reason._tag === 'running'
+      ? `run ${reason.runId} is running`
+      : {
+          resetting: 'it is being reset',
+          removing: 'it is being removed',
+          staleSandbox:
+            'the old agent sandbox is not confirmed gone; try again once its container is removed',
+        }[reason._tag]
+  }`
 
 class HostGroup extends HttpApiGroup.make('host', { topLevel: true }).add(
   HttpApiEndpoint.get('status', '/status', { success: HostStatus }),

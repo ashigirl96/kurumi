@@ -98,7 +98,7 @@ export class Kurumi extends Context.Service<
         yield* Effect.tryPromise(() => removeLabeled(dockerLabel(home))).pipe(
           Effect.catch((e) => Effect.logWarning('could not remove leftover runs', e)),
         )
-        yield* Effect.sync(() => recover(home))
+        yield* Effect.promise(() => recover(home))
         const store = yield* Effect.acquireRelease(
           Effect.sync(() => openConnections(home)),
           (s) => Effect.sync(s.close),
@@ -133,24 +133,35 @@ export class Kurumi extends Context.Service<
         }
         const sandboxLabels = (id: string) => [dockerLabel(home), workspaceLabel(id)]
         const release = (id: string) => Effect.sync(() => busy.delete(id))
-        /**
-         * Workspace の排他を取る。前の Run の Agent のコンテナを消し直し、消えたと Docker で確かめられなければ断る。
-         * 確かめる間も、始めた操作の理由で排他を持つので、同時に来た操作は片方だけが通り、何が先に来たかを知る
-         */
-        const claim = (id: string, reason: WorkspaceBusy['reason']) =>
-          Effect.gen(function* () {
-            const held = busy.get(id)
-            if (held) return yield* new WorkspaceBusy({ id, reason: held })
-            busy.set(id, reason)
-            return yield* Effect.tryPromise(() => removeLabeledContainers(sandboxLabels(id))).pipe(
-              Effect.tapError((e) =>
-                Effect.logWarning(`could not confirm the old agent sandbox of ${id} is gone`, e),
-              ),
-              Effect.mapError(() => new WorkspaceBusy({ id, reason: { _tag: 'staleSandbox' } })),
-              Effect.onError(() => release(id)),
-              Effect.asVoid,
-            )
-          })
+        /** 失敗と中断では排他を外し、成功した `use` が排他を外す役目を引き継ぐ */
+        const claim = <A, E>(
+          id: string,
+          reason: WorkspaceBusy['reason'],
+          use: Effect.Effect<A, E>,
+        ) =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const held = busy.get(id)
+              if (held) return yield* new WorkspaceBusy({ id, reason: held })
+              busy.set(id, reason)
+              return yield* restore(
+                Effect.tryPromise(() => removeLabeledContainers(sandboxLabels(id))).pipe(
+                  Effect.tapError((e) =>
+                    Effect.logWarning(
+                      `could not confirm the old agent sandbox of ${id} is gone`,
+                      e,
+                    ),
+                  ),
+                  Effect.mapError(
+                    () => new WorkspaceBusy({ id, reason: { _tag: 'staleSandbox' } }),
+                  ),
+                ),
+              ).pipe(
+                Effect.andThen(use),
+                Effect.onError(() => release(id)),
+              )
+            }),
+          )
         const latestUuid = (w: StoredWorkspace) =>
           [...runs.values()].findLast(
             (r) => r.workspaceId === w.id && r.sessionId === w.sessionId && r.uuid !== undefined,
@@ -255,24 +266,27 @@ export class Kurumi extends Context.Service<
           resetWorkspace: (id) =>
             Effect.gen(function* () {
               const w = yield* findWorkspace(id)
-              yield* claim(w.id, { _tag: 'resetting' })
-              return yield* Effect.sync(() => resetSession(home, w)).pipe(
-                Effect.ensuring(release(w.id)),
+              return yield* claim(
+                w.id,
+                { _tag: 'resetting' },
+                Effect.promise(() => resetSession(home, w)).pipe(Effect.ensuring(release(w.id))),
               )
             }),
 
           removeWorkspace: (id) =>
             Effect.gen(function* () {
               yield* findWorkspace(id)
-              // 古い Agent Sandbox を確かめる間の理由のまま、一覧から消えるまで持つ
-              yield* claim(id, { _tag: 'staleSandbox' })
-              yield* Effect.promise(() => removeWorkspace(home, id)).pipe(
-                Effect.andThen(
-                  Effect.sync(() => {
-                    for (const r of runs.values()) if (r.workspaceId === id) runs.delete(r.id)
-                  }),
+              yield* claim(
+                id,
+                { _tag: 'removing' },
+                Effect.promise(() => removeWorkspace(home, id)).pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      for (const r of runs.values()) if (r.workspaceId === id) runs.delete(r.id)
+                    }),
+                  ),
+                  Effect.ensuring(release(id)),
                 ),
-                Effect.ensuring(release(id)),
               )
               yield* Effect.logInfo(`workspace ${id} removed`)
             }),
@@ -297,27 +311,6 @@ export class Kurumi extends Context.Service<
                   ? createWorkspace(home)
                   : yield* findWorkspace(workspaceId)
               const id = newId()
-              // 新しい Workspace には、前の Run のコンテナが無い
-              yield* workspaceId === undefined
-                ? Effect.sync(() => busy.set(workspace.id, { _tag: 'running', runId: id }))
-                : claim(workspace.id, { _tag: 'running', runId: id })
-              const run: RunRecord = {
-                id,
-                prompt,
-                connectionNames,
-                plugins: [...new Set(uses.map((u) => u.plugin.name))],
-                workspaceId: workspace.id,
-                sessionId: workspace.sessionId,
-                startedAt: Date.now(),
-                status: { _tag: 'running' },
-                events: [],
-                toolCalls: [],
-              }
-              // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
-              yield* Effect.sync(() => writeRun(home, run)).pipe(
-                Effect.onError(() => release(workspace.id)),
-              )
-              yield* Effect.logInfo(`run ${id} started`, { connectionNames })
               const finish = (status: RunStatus) =>
                 Effect.sync(() =>
                   update(id, (r) => ({
@@ -358,21 +351,45 @@ export class Kurumi extends Context.Service<
                   onUuid: (uuid) => update(id, (r) => ({ ...r, uuid })),
                 })
               })
-              runs.set(id, run)
-              fork(
-                id,
-                execute.pipe(
-                  Effect.onExit((exit) =>
-                    finish(
-                      Exit.isSuccess(exit)
-                        ? statusOf(exit.value)
-                        : Cause.hasInterruptsOnly(exit.cause)
-                          ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
-                          : { _tag: 'failed', reason: reasonOf(exit.cause) },
+              // 記録・排他・fiber を 1 つの同期の区間で揃え、API が記録の無い Run の ID を見せないようにする
+              const begin = Effect.sync(() => {
+                const run: RunRecord = {
+                  id,
+                  prompt,
+                  connectionNames,
+                  plugins: [...new Set(uses.map((u) => u.plugin.name))],
+                  workspaceId: workspace.id,
+                  sessionId: workspace.sessionId,
+                  startedAt: Date.now(),
+                  status: { _tag: 'running' },
+                  events: [],
+                  toolCalls: [],
+                }
+                // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
+                writeRun(home, run)
+                runs.set(id, run)
+                busy.set(workspace.id, { _tag: 'running', runId: id })
+                fork(
+                  id,
+                  execute.pipe(
+                    Effect.onExit((exit) =>
+                      finish(
+                        Exit.isSuccess(exit)
+                          ? statusOf(exit.value)
+                          : Cause.hasInterruptsOnly(exit.cause)
+                            ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
+                            : { _tag: 'failed', reason: reasonOf(exit.cause) },
+                      ),
                     ),
                   ),
-                ),
-              )
+                )
+                return run
+              })
+              // 新しい Workspace には前の Run のコンテナが無く、確かめる間はまだ Run が無いので古い Agent Sandbox を理由に断る
+              const run = yield* workspaceId === undefined
+                ? begin
+                : claim(workspace.id, { _tag: 'staleSandbox' }, begin)
+              yield* Effect.logInfo(`run ${id} started`, { connectionNames })
               return toRun(run)
             }),
         })

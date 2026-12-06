@@ -1,5 +1,5 @@
-import { HostApi, webTokenHeader } from '@kurumi/host-api'
-import { Effect, Predicate } from 'effect'
+import { HostApi, webTokenHeader, WorkspaceBusy, workspaceBusyMessage } from '@kurumi/host-api'
+import { Effect } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
 
@@ -24,12 +24,7 @@ const messageOf = (e: unknown) => {
   if (e._tag === 'ConnectionNotFound' && 'name' in e) return `no connection named ${String(e.name)}`
   if (e._tag === 'RunNotFound' && 'id' in e) return `no run ${String(e.id)}`
   if (e._tag === 'WorkspaceNotFound' && 'id' in e) return `no workspace ${String(e.id)}`
-  if (e._tag === 'WorkspaceBusy' && 'id' in e && 'reason' in e)
-    return Predicate.hasProperty(e.reason, 'runId')
-      ? `workspace ${String(e.id)} is busy: run ${String(e.reason.runId)} is running`
-      : Predicate.isTagged(e.reason, 'resetting')
-        ? `workspace ${String(e.id)} is busy: it is being reset`
-        : `workspace ${String(e.id)} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed`
+  if (e instanceof WorkspaceBusy) return workspaceBusyMessage(e)
   if (e._tag === 'HttpClientError')
     return 'message' in e && /\(401 /.test(String(e.message))
       ? 'open web.webloc in the Kurumi Home to sign in'
