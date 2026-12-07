@@ -206,7 +206,7 @@ export class Kurumi extends Context.Service<
         const checks = new Map<string, Deferred.Deferred<void, SessionBusy>>()
         // 次の Run の要求。永続化せず、Host を起こし直すと消える
         const nextRun = new Set<string>()
-        // Host を止める間は次の Run を始めない。始めても fiber を中断され、渡していない Message が返事なしになるだけである。fiber を中断する前に立てる
+        // Host を止める間は次の Run を始めない。fiber を中断する前に立てる
         let hostStopping = false
         yield* Effect.addFinalizer(() => Effect.sync(() => void (hostStopping = true)))
         const startedAt = Date.now()

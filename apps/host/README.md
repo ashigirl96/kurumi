@@ -73,7 +73,8 @@ CLI と Web は同じ操作を持つ。
 | Connection を有効・無効にする | `kurumi connection enable <名前>`・`kurumi connection disable <名前>` | Connections の行の Enable のスイッチ |
 | Connection を消す | `kurumi connection remove <名前>` | Connections の remove |
 | Action の一覧 | `kurumi action list` | Actions |
-| Message を送る | `kurumi send [--session <Session>] [--detach] '<テキスト>'` | Runs の Send a message（Session を選ぶ） |
+| Message を送る | `kurumi send [--session <Session>] [--detach] '<テキスト>'` | Runs の Send a message（Session を選ぶ）、Sessions の詳細の Send a message（その Session に送る） |
+| Message の状態と Reply | `kurumi message show <id>` | Sessions の詳細の Message と Reply |
 | Run の一覧・詳細 | `kurumi run list`・`kurumi run show <id>` | Runs |
 | Run を止める | `kurumi run cancel <id>` | Runs の Run の詳細の stop |
 | Session の一覧・詳細（Message と Reply） | `kurumi session list`・`kurumi session show <id>` | Sessions |
@@ -87,7 +88,7 @@ CLI と Web は同じ操作を持つ。
 - `--session` を付けると、その Session の続きとして Run が動き、Agent は前の Run の会話を覚えている。付けなければ新しい Session ができる。会話をやり直したいときは、新しい Session で始める。同じ Session の Run は重ならず、異なる Session の Run は同時に動ける。モデルの API の Connection が無いときと `denied-hosts` が読めないときは、Message を保存せずに断る。
 - どの Session の Run の Agent も、Kurumi Home に 1 つある作業ファイルの置き場（`work/`）を `/work` で読み書きする。Host は作業ファイルの競合を防がないので、同時に動く Run が同じファイルを書くと、片方が消えるか中身が混ざる。
 - `run cancel` は動いている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから、`interrupted`（`user`）になった Run を返す。終わった Run には何もしない。CLI が起動で `interrupt_cancel_queued_v1` を知らせていれば、まず `interrupt` で実行中のターンと CLI の列の Message を止め、応答の後に入力を終えて、CLI が終わるのを待つ。知らせていないときと、5 秒で終わらないときは、`close()` で止める（`close()` だけでは、CLI が終わるまでの数秒、Agent がツールを呼び続けうる）。止めた Run に渡した Message のうち Reply が付いていないものは、コンテナを消した後に会話記録で照合する。Agent が読んでいないと確かめられたものは待ちに戻り、会話記録に uuid があるものと、確かめられないもの（CLI を起こした後で会話記録が無い、リンクなど通常でないファイル、読めない行がある、1 行が上限を超える）は、Agent が読んだかもしれないので返事なしになり、次の Run に渡し直さない。CLI を起こす前に止まった Run の Message は、会話記録を見るまでもなく待ちに戻る。止めただけでは、Host は次の Run を始めず、止める前に立っていた次の Run の要求も消える。止めている最中に送られた Message は、止め終わった後の次の Run が、待ちに戻った Message と一緒に古い順に処理する。止めた後は、同じ Session で次の Message を送れ、Agent は止めた Run の会話の続きから、ツールの呼び出しが途中で終わったことを知って動く。
-- `session show` は、動いている Run と、その Session の Message（状態と文）と Run の一覧を出す。`run list`・`run show` の Run は、`prompt` の代わりに自分の Reply を持つ。
+- `message show <id>` は、Message の状態と、答えた Run の id と、Reply（成功か失敗の種類と文）を出す。`session show` は、動いている Run と、その Session の Message（状態と文。返事済みなら Reply の文も）と Run の一覧を出す。`run list`・`run show` の Run は、自分が出した Reply を持ち、Message の文は持たない。
 - 前の Run のコンテナが残っている Session は、Host がそのコンテナを消せたと Docker で確かめるまで、Message を保存せずに `session <id> is busy: the old agent sandbox is not confirmed gone; ...` で断る。`session remove` も同じく断る。別の Session の Run は断らない。消えた後に同じ操作を送り直せば受け付けられる。`session show` の `stale sandbox` が、残っているか（Docker に問い合わせられないときも `yes`）を出す。
 - `status` の `leftover sandboxes` は、動いている Run に当たらない Agent のコンテナの数を出す（Docker に問い合わせられないときは `unknown`）。残ったコンテナは共有の作業ファイルに書けるままなので、0 でなければ Docker で確かめる。
 - Session・Run の記録と作業ファイルは Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行せず、起動のあとに自分から Run を始めない。落ちたときに Run に渡していた Message は、残ったコンテナを消した後に、会話記録だけで照合する（CLI を起こしたかは分からない）。読んでいないと確かめられたものは待ちに戻り、それ以外は返事なしになる。渡していなかった待ちの Message は待ちのまま残って、次に Message を送ったときの Run が、待ちに戻った Message と一緒に処理する。
@@ -125,7 +126,7 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 ## 1 回の Run
 
 1. Host API の `POST /api/messages` を Kurumi のサービスが受け、有効な Connection の秘密と `denied-hosts` を読めるか確かめる。モデルの API の有効な Connection が無いか、読めなければ、Message を保存せずに断る。
-2. Message を `kurumi.db` に保存する。その Session で Run が動いていなければ、待ちの Message を古い順に全部入力に入れた Run を `running` で記録して、Message を応答する。動いていて入力を受け付けていれば、Message をその Run の入力に渡し、`runs.sent` への追加も同じトランザクションで行う。入力を締め切った後か止めている最中なら、Message は待ちのまま、その Run が終わったら次の Run を始める要求だけをメモリに立てる。裏の fiber で残りを進める。
+2. Message を `kurumi.db` に保存する。その Session で Run が動いていなければ、待ちの Message を古い順に全部入力に入れた Run を `running` で記録して、Message を応答する（保存した後に Run の記録に失敗したら、Message は断らず、待ちのまま応答する）。動いていて入力を受け付けていれば、Message をその Run の入力に渡し、`runs.sent` への追加も同じトランザクションで行う。入力を締め切った後か止めている最中なら、Message は待ちのまま、その Run が終わったら次の Run を始める要求だけをメモリに立てる。裏の fiber で残りを進める。
 3. Codemode の設定と Action の案内が、DB の変更に追い付いていなければ作り直す。Action の一覧は、有効な Connection に Plugin を持つものがあるときだけ読む。
 4. Credential Gateway を `127.0.0.1` の空いている port で起こす（`packages/credential-gateway`）。
 5. `--internal` のネットワークと、秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
