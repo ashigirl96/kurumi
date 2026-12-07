@@ -93,12 +93,16 @@ CLI と Web は同じ操作を持つ。
 
 ```text
 <Kurumi Home>/
-  work/                            # /work に mount する。全 Session が共有する
+  etc/claude-code/                 # Kurumi Instructions。起動のたびに repo の正本で置き換え、/etc/claude-code に読み取り専用で mount する
+    CLAUDE.md
+    .claude/rules/kurumi-actions.md  # Run ごとの Action の案内を重ねる受け口
+    .claude/skills/
+  work/                            # /work に mount する。全 Session が共有する。User Instructions（CLAUDE.md と .claude/）もここ
   sessions/<Session の ID>/
     projects/                      # /cfg/projects に mount する。Claude Code が会話記録を書く
     runs/<Run の ID>.json          # Run の記録。どこにも mount しない
   tmp/                             # Host の一時物。起動のたびに中を消す
-    runs/<Run の ID>/              # Run ごとの /cfg・/.codemode・HOME。Run が終わると消す
+    runs/<Run の ID>/              # Run ごとの /cfg・/.codemode・HOME・kurumi-actions.md。Run が終わると消す
 ```
 
 ## Codemode の Plugin
@@ -106,7 +110,7 @@ CLI と Web は同じ操作を持つ。
 Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の Action を 1 つのコードで組み合わせて呼べる。Codemode はイメージに入れた `@shiftlabs/codemode` で、`codemode` は bun で動かす（イメージの `node` 20 の `fetch` は `HTTPS_PROXY` を読まず、中継を通らないため）。Plugin は Agent Sandbox の中でだけ動き、安全性の境界は今までどおり Agent Sandbox と Credential Gateway が持つ。
 
 - Template が `plugin` を持つとき（今は `github` だけ）、Connection を足すときにその対応が Connection に写る。**既にある Connection は Plugin を持たない**（自動では書き込まない）。Codemode から使うには、Connection を消して足し直す。
-- Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/tmp/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/tmp/runs/<id>/cfg/rules/kurumi-actions.md` で、使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
+- Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/tmp/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/tmp/runs/<id>/kurumi-actions.md` で、`/etc/claude-code/.claude/rules/kurumi-actions.md` に読み取り専用で重ねる（Action の無い Run も同じ）。使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
 - `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、Plugin を持つ Connection を名指した Run だけが `the Action list is unavailable: <原因>` で失敗し、Plugin を持たない Run と、ほかの操作は影響を受けない。
 - Credential Gateway の出来事（`sent`・`failed`・`refused`・`tunneled`）は通信の観測で、どの Action が動いたかも、外部サービスでの副作用の成否も保証しない。
 
@@ -128,7 +132,7 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 - コンテナは `--read-only`、`--cap-drop ALL`、`no-new-privileges`、ホストの利用者の uid で動く。外の名前は引けず、外へ出る経路は中継と Credential Gateway だけである。
 - Credential Gateway は、プロキシの資格情報を持たない要求を `407` で断る。Run で名指した Connection の宛先には Credential を付けて送り、ほかの宛先へは Credential を付けずに繋ぐ。Denied Host と内部の番地は `403` で断る。詳しくは次の節。
 - 秘密は `connections.db` に AES-256-GCM で封をして置き、鍵は隣の `connections.key`（0600）に置く。
-- SDK の `settingSources: ['user']` は Run の設定のディレクトリ（`/cfg`）の `rules/` などを読む。エージェントがそこを書き換えても効くのはコンテナの中だけで、外への要求は Credential Gateway が判断する。`strictMcpConfig` で、MCP の設定は読ませない。
+- SDK の `settingSources: ['user', 'project']` で、Claude Code は `/etc/claude-code`（Kurumi Instructions。読み取り専用で、Agent は書き換えられない）と、`/work` の `CLAUDE.md` と `.claude/`（User Instructions。利用者と Agent が書き、すべての Session の以後の Run に効く）を標準の方法で読む。`local` は読まない。User Instructions を変えても、Run の Connection・Denied Host・mount・Credential は変わらず、外への要求は Credential Gateway が判断する。`strictMcpConfig` で、MCP の設定は読ませない。会話記録の自動削除は Claude Code の標準に任せる。
 
 ## 公開の宛先と Denied Host
 
