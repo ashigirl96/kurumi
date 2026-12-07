@@ -196,9 +196,26 @@ test('Edit swaps the row for an input with Save and Cancel, and Cancel brings th
   expect(screen.getByRole('button', { name: 'Edit a.example.test' })).toBeTruthy()
 })
 
+test('a failed Save shows its message in the row and keeps the draft; Escape closes the row', async () => {
+  render(<DeniedHostsPanel hosts={['a.example.test']} refresh={refresh} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Edit a.example.test' }))
+  await createAgent().act({
+    steps: [{ ref: 'New name for a.example.test', action: 'setValue', args: ['b.example.test'] }],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save a.example.test' }))
+  const alert = await screen.findByRole('alert')
+  expect(alert.closest('li')).not.toBeNull()
+  expect(screen.getByLabelText<HTMLInputElement>('New name for a.example.test').value).toBe(
+    'b.example.test',
+  )
+  fireEvent.keyDown(screen.getByLabelText('New name for a.example.test'), { key: 'Escape' })
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Edit a.example.test' })).toBeTruthy()
+})
+
 test('a failed Denied Hosts call shows its message in an alert and keeps the form', async () => {
   render(<DeniedHostsPanel hosts={[]} refresh={refresh} />)
-  expect(screen.getByText('No denied hosts yet. Add one below.')).toBeTruthy()
+  expect(screen.getByText('No denied hosts yet. Runs can reach any public host.')).toBeTruthy()
   await createAgent().act({
     steps: [{ ref: 'Host name or IP address', action: 'setValue', args: ['b.example.test'] }],
   })
@@ -321,7 +338,7 @@ test('Workspace の一覧から詳細を開き、有効な Session と、Session
     />,
   )
   expect(named(agent)).toContain('Show bbbbbbbbbbbb')
-  fireEvent.click(screen.getByText('Show bbbbbbbbbbbb'))
+  fireEvent.click(screen.getByRole('button', { name: 'Show bbbbbbbbbbbb' }))
   expect(opened).toEqual(['bbbbbbbbbbbb'])
   const active = screen.getByRole('region', { name: 'Session s-new (active)' })
   expect(within(active).getByText('run-1')).toBeTruthy()
@@ -347,7 +364,7 @@ test('Workspace の詳細でリセットを選べ、Agent は確かめずにリ�
     steps: [{ ref: 'Reset aaaaaaaaaaaa', action: 'press', args: ['Yes, reset aaaaaaaaaaaa'] }],
   })
   expect(reset.ok).toBe(false)
-  fireEvent.click(screen.getByText('Reset aaaaaaaaaaaa'))
+  fireEvent.click(screen.getByRole('button', { name: 'Reset aaaaaaaaaaaa' }))
   expect(screen.getByText('Reset the session of workspace aaaaaaaaaaaa?')).toBeTruthy()
   expect(screen.getByText(/files and past runs stay/)).toBeTruthy()
 })

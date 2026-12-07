@@ -98,6 +98,7 @@ export const App = () => {
           <TabsPanel value="denied-hosts">
             <DeniedHostsPanel
               hosts={deniedHosts.value}
+              file={status.value && `${status.value.home}/denied-hosts`}
               error={deniedHosts.error}
               refresh={deniedHosts.refresh}
             />
