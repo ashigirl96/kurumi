@@ -402,7 +402,7 @@ test.skipIf(token === undefined)(
       first.session,
       '--detach',
     )
-    expect(await statusOf(queued.message)).toEqual({ _tag: 'pending', scheduled: true })
+    expect(await statusOf(queued.message)).toEqual({ _tag: 'delivered', runId: long.run })
     const before = await runCount()
 
     const cancelled = await kurumi(['run', 'cancel', long.run])
@@ -424,6 +424,48 @@ test.skipIf(token === undefined)(
     expect((await statusOf(queued.message))._tag).toBe('answered')
     expect(readUuids(first.session).filter((u) => u === long.message)).toHaveLength(1)
     expect(readUuids(first.session).filter((u) => u === queued.message)).toHaveLength(1)
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  'Run の最中に kurumi send -s で足した Message に、同じ Run の中で Reply が返り、新しい Run は始まらない',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const first = await start(
+      'Run `sleep 10 && echo slept` with the Bash tool, then reply with the word first-done.',
+      '--detach',
+    )
+    expect(first.code).toBe(0)
+    for (let i = 0; (await api(`/runs/${first.run}`)).toolCalls.length === 0; i++) {
+      if (i > 1200) throw new Error('the agent did not call a tool')
+      await Bun.sleep(100)
+    }
+    const before = await runCount()
+
+    const added = await kurumi([
+      'send',
+      '-s',
+      first.session,
+      'Also reply with the word second-done.',
+    ])
+    expect(added.code).toBe(0)
+    expect(added.out).toContain('second-done')
+    const [, message = ''] = /message ([\w-]+), session/.exec(added.err) ?? []
+    expect(await runCount()).toBe(before)
+    for (const id of [first.message, message]) {
+      const m: Message = await apiJson(`/messages/${id}`)
+      expect(m.status).toMatchObject({ _tag: 'answered', runId: first.run })
+    }
+    for (let i = 0; (await api(`/runs/${first.run}`)).status._tag === 'running'; i++) {
+      if (i > 600) throw new Error('the run did not finish')
+      await Bun.sleep(100)
+    }
+    const run = await api(`/runs/${first.run}`)
+    expect(run.status).toEqual({ _tag: 'succeeded' })
+    expect(run.replies.flatMap((r) => r.messageIds)).toEqual(
+      expect.arrayContaining([first.message, message]),
+    )
   },
   600_000,
 )
