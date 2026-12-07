@@ -23,6 +23,7 @@ import {
 import { Cause, Context, Effect, Exit, FiberMap, Layer, Struct } from 'effect'
 
 import type { PluginUse } from './codemode.ts'
+import { readDeniedHosts } from './denied-hosts.ts'
 import { dockerLabel, executeRun, RunSetupError, workspaceLabel } from './run.ts'
 import {
   createWorkspace,
@@ -297,6 +298,10 @@ export class Kurumi extends Context.Service<
                 try: () => store.credentials(connectionNames),
                 catch: (e) => new RunRejected({ message: messageOf(e) }),
               })
+              const deniedHosts = yield* Effect.try({
+                try: () => readDeniedHosts(home),
+                catch: (e) => new RunRejected({ message: messageOf(e) }),
+              })
               if (!credentials.has(modelApi))
                 return yield* new RunRejected({
                   message: `name a connection for ${modelApi} (e.g. anthropic)`,
@@ -345,6 +350,7 @@ export class Kurumi extends Context.Service<
                   projectsDir: projects,
                   start,
                   credentials,
+                  deniedHosts,
                   plugins: uses,
                   onEvent: (e) => update(id, (r) => ({ ...r, events: [...r.events, e] })),
                   onToolCalls: (f) => update(id, (r) => ({ ...r, toolCalls: f(r.toolCalls) })),

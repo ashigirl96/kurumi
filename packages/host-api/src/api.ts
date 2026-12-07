@@ -37,10 +37,12 @@ const GatewayEvent = Schema.Union([
     status: Schema.Literals([400, 403, 407]),
     host: Schema.optional(Schema.String),
     port: Schema.optional(Schema.Number),
+    reason: Schema.optional(Schema.Literals(['denied-host', 'internal-address'])),
   }),
+  Schema.Struct({ kind: Schema.Literal('tunneled'), host: Schema.String, port: Schema.Number }),
   Schema.Struct({
     kind: Schema.Literals(['sent', 'failed']),
-    connection: Schema.String,
+    connection: Schema.optional(Schema.String),
     host: Schema.String,
     port: Schema.Number,
     method: Schema.String,

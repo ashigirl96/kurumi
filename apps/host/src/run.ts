@@ -28,6 +28,7 @@ export type RunInput = {
   readonly projectsDir: string
   readonly start: Start
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
+  readonly deniedHosts: ReadonlySet<string>
   readonly plugins: readonly PluginUse[]
   readonly onEvent: (event: GatewayEvent) => void
   readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
@@ -90,6 +91,7 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
         ca,
         proxyToken,
         credentials: input.credentials,
+        deniedHosts: input.deniedHosts,
         log: input.onEvent,
       }),
     ),
