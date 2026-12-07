@@ -278,16 +278,18 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     req: IncomingMessage,
     res: ServerResponse,
     event: Event,
-    open: () => Promise<ClientRequest>,
+    open: (signal: AbortSignal) => Promise<ClientRequest>,
   ) => {
     let upstream: ClientRequest | undefined
     let gone = false
+    const cancel = new AbortController()
     res.once('close', () => {
       gone = true
+      cancel.abort()
       upstream?.destroy()
     })
     try {
-      upstream = await open()
+      upstream = await open(cancel.signal)
     } catch {
       log({ kind: 'failed', ...event })
       if (!gone) res.writeHead(502, { connection: 'close' }).end()
@@ -334,7 +336,7 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     const headers = withoutHopHeaders(req)
     attach(headers, t.credential.attach, t.credential.secret)
     headers.host = t.port === 443 ? t.host : `${t.host}:${t.port}`
-    void relay(req, res, event, async () => {
+    void relay(req, res, event, async (signal) => {
       if (t.route.kind === 'override') return overridden(t.route.base, path, method, headers)
       // host も検査した番地にし、createConnection が無視されても名前を引き直させない
       const raw = await dial(t.route, t.port)
@@ -343,7 +345,13 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
         host: t.host,
         ...(isIP(t.host) ? {} : { servername: t.host }),
       })
-      await once(socket, 'secureConnect')
+      try {
+        await once(socket, 'secureConnect', { signal })
+      } catch (e) {
+        socket.destroy()
+        raw.destroy()
+        throw e
+      }
       return httpsRequest({
         host: raw.remoteAddress,
         port: t.port,
