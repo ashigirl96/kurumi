@@ -109,14 +109,26 @@ const messageNote = (status: MessageStatus) =>
     unanswered: () => 'The agent may have read it, so it is not sent again.',
   })
 
-const ReplyView = ({ reply }: { reply: Reply }) => (
+const excerpt = (text: string) => {
+  const line = text.replaceAll(/\s+/g, ' ')
+  return `“${line.length > 40 ? `${line.slice(0, 40)}…` : line}”`
+}
+
+const ReplyView = ({
+  reply,
+  answeredTexts,
+}: {
+  reply: Reply
+  answeredTexts?: readonly string[]
+}) => (
   <div className="stack">
     <p>
       <span className="badge" data-state={reply.ok ? 'succeeded' : 'failed'}>
         {reply.ok ? 'Reply' : `Reply failed: ${reply.error ?? 'unknown'}`}
       </span>{' '}
       <span className="muted">
-        answers {reply.messageIds.length} {reply.messageIds.length === 1 ? 'message' : 'messages'}{' '}
+        answers {reply.messageIds.length} {reply.messageIds.length === 1 ? 'message' : 'messages'}
+        {answeredTexts === undefined ? '' : `: ${answeredTexts.map(excerpt).join(', ')}`}{' '}
         <Time ms={reply.createdAt} />
       </span>
     </p>
@@ -131,10 +143,18 @@ const Conversation = ({
   messages: readonly Message[]
   replies: readonly Reply[]
 }) => {
+  // 時計は戻りうるので、API の受け付けた順に並べる
+  const position = new Map(messages.map((m, i) => [m.id, i]))
+  const textOf = new Map(messages.map((m) => [m.id, m.text]))
+  const lastAnswered = (r: Reply) =>
+    Math.max(-1, ...r.messageIds.map((id) => position.get(id) ?? -1))
   const entries = [
-    ...messages.map((message) => ({ at: message.receivedAt, message })),
-    ...replies.map((reply) => ({ at: reply.createdAt, reply })),
-  ].toSorted((a, b) => a.at - b.at)
+    ...messages.flatMap((message, i) => [
+      { message },
+      ...replies.filter((r) => lastAnswered(r) === i).map((reply) => ({ reply })),
+    ]),
+    ...replies.filter((r) => lastAnswered(r) === -1).map((reply) => ({ reply })),
+  ]
   return entries.length === 0 ? (
     <Empty>No messages in this session yet.</Empty>
   ) : (
@@ -157,7 +177,10 @@ const Conversation = ({
               ) : null}
             </div>
           ) : (
-            <ReplyView reply={e.reply} />
+            <ReplyView
+              reply={e.reply}
+              answeredTexts={e.reply.messageIds.flatMap((id) => textOf.get(id) ?? [])}
+            />
           )}
         </li>
       ))}
@@ -488,7 +511,7 @@ const ToolCalls = ({ run }: { run: Run }) =>
                   <span className="badge" data-state={state}>
                     {state}
                   </span>
-                  <span className="run-prompt mono muted">
+                  <span className="run-summary mono muted">
                     {Object.values(call.input)[0]?.replaceAll(/\s+/g, ' ')}
                   </span>
                   <span className="muted">
@@ -548,7 +571,7 @@ const RunItem = ({ run }: { run: Run }) => (
       <span className="run-head">
         <StatusBadge status={run.status._tag} />
         <span className="mono muted">{run.id}</span>
-        <span className="run-prompt">
+        <span className="run-summary">
           {run.replies.at(-1)?.text.replaceAll(/\s+/g, ' ') ??
             (run.status._tag === 'running' ? 'Waiting for a reply' : 'No reply')}
         </span>
@@ -630,17 +653,18 @@ const RunItem = ({ run }: { run: Run }) => (
 
 const newSession = 'new'
 
-export const RunsPanel = ({
-  runs,
-  sessions,
+const SendMessage = ({
+  sessions = [],
+  sessionId: fixed,
   refresh,
 }: {
-  runs?: readonly Run[] | undefined
-  sessions: readonly Session[]
+  sessions?: readonly Session[]
+  sessionId?: string
   refresh: () => Promise<unknown>
 }) => {
   const [text, setText] = useState('')
-  const [sessionId, setSessionId] = useState(newSession)
+  const [picked, setPicked] = useState(newSession)
+  const sessionId = fixed ?? picked
   const sessionItems = [
     { value: newSession, label: 'New session' },
     ...sessions.map((s) => ({
@@ -652,38 +676,35 @@ export const RunsPanel = ({
   const [sending, setSending] = useState(false)
 
   return (
-    <section aria-label="Runs" className="stack">
-      <PanelHead title="Runs">
-        A run hands the waiting messages of a session to the agent and records its replies.
-      </PanelHead>
-      <form
-        className="card form"
-        onSubmit={(e) => {
-          e.preventDefault()
-          setSending(true)
-          void host((h) =>
-            h.messages.send({
-              payload: { text, sessionId: sessionId === newSession ? undefined : sessionId },
-            }),
+    <form
+      className="card form"
+      onSubmit={(e) => {
+        e.preventDefault()
+        setSending(true)
+        void host((h) =>
+          h.messages.send({
+            payload: { text, sessionId: sessionId === newSession ? undefined : sessionId },
+          }),
+        )
+          .then(
+            () => (setMessage(undefined), setText(''), refresh()),
+            (err: Error) => setMessage(err.message),
           )
-            .then(
-              () => (setMessage(undefined), setText(''), refresh()),
-              (err: Error) => setMessage(err.message),
-            )
-            .finally(() => setSending(false))
-        }}
-      >
-        <h2>Send a message</h2>
-        <Field>
-          <FieldLabel>Message</FieldLabel>
-          <Textarea rows={3} value={text} onValueChange={setText} />
-        </Field>
+          .finally(() => setSending(false))
+      }}
+    >
+      <h2>Send a message</h2>
+      <Field>
+        <FieldLabel>Message</FieldLabel>
+        <Textarea rows={3} value={text} onValueChange={setText} />
+      </Field>
+      {fixed === undefined ? (
         <Field>
           <FieldLabel>Session</FieldLabel>
           <Select
             items={sessionItems}
             value={sessionId}
-            onValueChange={(v) => v !== null && setSessionId(v)}
+            onValueChange={(v) => v !== null && setPicked(v)}
           >
             <SelectTrigger>
               <SelectValue />
@@ -697,31 +718,50 @@ export const RunsPanel = ({
             </SelectContent>
           </Select>
         </Field>
-        <InlineError message={message} />
-        <div>
-          <Button type="submit" data-variant="solid" disabled={sending}>
-            Send message
-          </Button>
-        </div>
-      </form>
-      <h2>History</h2>
-      {runs === undefined ? (
-        <Empty>Loading runs…</Empty>
-      ) : runs.length === 0 ? (
-        <Empty>No runs yet. Send a message above.</Empty>
-      ) : (
-        runs.map((r) => <RunItem key={r.id} run={r} />)
-      )}
-    </section>
+      ) : null}
+      <InlineError message={message} />
+      <div>
+        <Button type="submit" data-variant="solid" disabled={sending}>
+          Send message
+        </Button>
+      </div>
+    </form>
   )
 }
+
+export const RunsPanel = ({
+  runs,
+  sessions,
+  refresh,
+}: {
+  runs?: readonly Run[] | undefined
+  sessions: readonly Session[]
+  refresh: () => Promise<unknown>
+}) => (
+  <section aria-label="Runs" className="stack">
+    <PanelHead title="Runs">
+      A run hands the waiting messages of a session to the agent and records its replies.
+    </PanelHead>
+    <SendMessage sessions={sessions} refresh={refresh} />
+    <h2>History</h2>
+    {runs === undefined ? (
+      <Empty>Loading runs…</Empty>
+    ) : runs.length === 0 ? (
+      <Empty>No runs yet. Send a message above.</Empty>
+    ) : (
+      runs.map((r) => <RunItem key={r.id} run={r} />)
+    )}
+  </section>
+)
 
 const SessionView = ({
   detail: { session: s, messages, replies, runs, staleSandbox },
   removed,
+  refresh,
 }: {
   detail: SessionDetail
   removed: () => void
+  refresh: () => Promise<unknown>
 }) => {
   const [message, setMessage] = useState<string>()
   const remove = () =>
@@ -782,6 +822,7 @@ const SessionView = ({
       <InlineError message={message} />
       <h3>Messages and replies</h3>
       <Conversation messages={messages} replies={replies} />
+      <SendMessage sessionId={s.id} refresh={refresh} />
       <h3>Runs</h3>
       {runs.length === 0 ? (
         <Empty>No runs in this session yet.</Empty>
@@ -847,6 +888,7 @@ export const SessionsPanel = ({
         key={detail.session.id}
         detail={detail}
         removed={() => (select(undefined), void refresh())}
+        refresh={refresh}
       />
     ) : null}
   </section>

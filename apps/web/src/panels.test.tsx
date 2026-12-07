@@ -399,14 +399,27 @@ test('Run は、その Run の Reply を成功か失敗かと一緒に出す', (
   expect(screen.queryByText('Result')).toBeNull()
 })
 
-test('Session の詳細は、Message と Reply を時刻の順に並べ、Message の状態と、処理中が Run に渡したことだけを指すことを出す', () => {
-  const message = (id: string, text: string, ago: number, status: Message['status']): Message => ({
-    id,
-    sessionId: 's-new',
-    text,
-    receivedAt: now - ago,
-    status,
-  })
+const message = (id: string, text: string, ago: number, status: Message['status']): Message => ({
+  id,
+  sessionId: 's-new',
+  text,
+  receivedAt: now - ago,
+  status,
+})
+
+const conversation = (messages: Message[], replies: Reply[]) => {
+  const { container } = render(
+    <SessionsPanel
+      sessions={sessions}
+      detail={{ session: sessions[0]!, messages, replies, runs: [], staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  return [...container.querySelectorAll('.conversation > li')]
+}
+
+test('Session の詳細は、Message と Reply を API の受け付けた順に並べ、時計が戻っても入れ替えず、Message の状態と、処理中が Run に渡したことだけを指すことを出す', () => {
   const messages: Message[] = [
     message('m-1', 'first', 5000, { _tag: 'answered', runId: 'run-2', replyId: '1' }),
     message('m-2', 'second', 3000, { _tag: 'unanswered', runId: 'run-2' }),
@@ -418,26 +431,18 @@ test('Session の詳細は、Message と Reply を時刻の順に並べ、Messag
     {
       id: '1',
       runId: 'run-2',
-      createdAt: now - 4000,
+      createdAt: now - 9000,
       ok: false,
       error: 'error_max_turns',
       text: 'turn limit',
       messageIds: ['m-1'],
     },
   ]
-  const { container } = render(
-    <SessionsPanel
-      sessions={sessions}
-      detail={{ session: sessions[0]!, messages, replies, runs: [], staleSandbox: false }}
-      select={() => {}}
-      refresh={refresh}
-    />,
-  )
-  const items = [...container.querySelectorAll('.conversation > li')].map((li) => li.textContent)
+  const items = conversation(messages, replies).map((li) => li.textContent)
   expect(items).toHaveLength(6)
   const expected = [
     ['Answered', 'first'],
-    ['Reply failed: error_max_turns', 'turn limit'],
+    ['Reply failed: error_max_turns', 'answers 1 message: “first”', 'turn limit'],
     ['No reply', 'second', 'may have read it, so it is not sent again'],
     ['Handed to run run-1', 'third', 'may not have read it yet'],
     ['Waiting', 'fourth', 'The next run handles it'],
@@ -446,4 +451,67 @@ test('Session の詳細は、Message と Reply を時刻の順に並べ、Messag
   expected.forEach((parts, i) => {
     for (const part of parts) expect(items[i]).toContain(part)
   })
+})
+
+const answered = (replyId: string): Message['status'] => ({
+  _tag: 'answered',
+  runId: 'run-2',
+  replyId,
+})
+const reply = (id: string, messageIds: string[], createdAt: number): Reply => ({
+  id,
+  runId: 'run-2',
+  createdAt,
+  ok: true,
+  text: `reply ${id}`,
+  messageIds,
+})
+
+test('Session の詳細は、1 つの Reply が答えた Message を挙げ、その Reply を答えた最後の Message の後に置く', () => {
+  const items = conversation(
+    [
+      message('m-1', 'A', 3000, answered('1')),
+      message('m-2', 'B\nwith a line break', 2000, answered('1')),
+      message('m-3', 'C', 1000, answered('2')),
+    ],
+    [reply('2', ['m-3'], now - 5000), reply('1', ['m-1', 'm-2'], now - 4000)],
+  )
+  expect(items.map((li) => li.querySelector('pre')?.textContent)).toEqual([
+    'A',
+    'B\nwith a line break',
+    'reply 1',
+    'C',
+    'reply 2',
+  ])
+  expect(items[2]?.textContent).toContain('answers 2 messages: “A”, “B with a line break”')
+  expect(items[4]?.textContent).toContain('answers 1 message: “C”')
+})
+
+test('Session の詳細から、その Session に Message を送れ、送り先の Session を選ぶ欄は出さない', async () => {
+  fetching.mockClear()
+  const agent = createAgent()
+  render(
+    <SessionsPanel
+      sessions={sessions}
+      detail={{ session: sessions[0]!, messages: [], replies: [], runs: [], staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  const labels = named(agent)
+  expect(labels).toContain('Message')
+  expect(labels).toContain('Send message')
+  expect(labels).not.toContain('Session')
+  const written = await agent.act({
+    steps: [{ ref: 'Message', action: 'setValue', args: ['keep going'] }],
+  })
+  expect(written.ok, written.error?.message).toBe(true)
+  fireEvent.submit(screen.getByRole('button', { name: 'Send message' }).closest('form')!)
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  const [input, init] = fetching.mock.calls[0]!
+  const request = input instanceof Request ? input : new Request(input, init)
+  expect(request.method).toBe('POST')
+  expect(new URL(request.url).pathname).toBe('/api/messages')
+  expect(await request.json()).toEqual({ text: 'keep going', sessionId: 's-new' })
+  await screen.findByRole('alert')
 })

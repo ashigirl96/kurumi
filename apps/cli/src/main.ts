@@ -62,10 +62,12 @@ const printRun = (run: Run) =>
     `${run.id}\t${run.status._tag}\t${new Date(run.startedAt).toISOString()}\t${run.replies.length} replies`,
   )
 
+const oneLine = (text: string) => text.replaceAll(/\s+/g, ' ')
+
 const statusText = (status: MessageStatus) =>
   Match.valueTags(status, {
     pending: (s) => (s.scheduled ? 'pending' : 'pending (no run is scheduled)'),
-    delivered: (s) => `delivered to run ${s.runId}`,
+    delivered: (s) => `handed to run ${s.runId} (the agent may not have read it yet)`,
     answered: (s) => `answered by reply ${s.replyId}`,
     unanswered: () => 'unanswered',
   })
@@ -234,6 +236,30 @@ const send = Command.make(
   }),
 ).pipe(Command.withDescription('Send a Message to a Session and wait for its Reply'))
 
+const message = Command.make('message').pipe(
+  Command.withDescription('Observe Messages'),
+  Command.withSubcommands([
+    Command.make(
+      'show',
+      { id: Argument.String('id').pipe(Argument.withDescription('Message id')) },
+      Effect.fn(function* ({ id }) {
+        const m = yield* (yield* Host).messages.get({ params: { id } })
+        yield* Console.log(`id\t${m.id}`)
+        yield* Console.log(`session\t${m.sessionId}`)
+        yield* Console.log(`status\t${statusText(m.status)}`)
+        if ('runId' in m.status) yield* Console.log(`run\t${m.status.runId}`)
+        if (m.reply) {
+          yield* Console.log(
+            `reply\t${m.reply.ok ? 'ok' : `failed: ${m.reply.error ?? 'unknown'}`}`,
+          )
+          yield* Console.log('')
+          yield* Console.log(m.reply.text)
+        }
+      }),
+    ).pipe(Command.withDescription('Show a Message with its status and, once answered, its Reply')),
+  ]),
+)
+
 const run = Command.make('run').pipe(
   Command.withDescription('Observe and stop Runs'),
   Command.withSubcommands([
@@ -299,7 +325,9 @@ const session = Command.make('session').pipe(
         yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
         yield* Console.log('')
         for (const m of messages)
-          yield* Console.log(`${m.id}\t${statusText(m.status)}\t${m.text.replaceAll(/\s+/g, ' ')}`)
+          yield* Console.log(
+            `${m.id}\t${statusText(m.status)}\t${oneLine(m.text)}${m.reply ? `\t${oneLine(m.reply.text)}` : ''}`,
+          )
         if (messages.length > 0) yield* Console.log('')
         for (const r of runs) yield* printRun(r)
       }),
@@ -321,7 +349,7 @@ const session = Command.make('session').pipe(
 
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, action, send, run, session]),
+  Command.withSubcommands([status, connection, action, send, message, run, session]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
