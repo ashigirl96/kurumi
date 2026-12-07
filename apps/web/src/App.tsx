@@ -96,7 +96,7 @@ export const App = () => {
               sessions={sessions.value}
               detail={detail.value}
               select={setSelected}
-              refresh={sessions.refresh}
+              refresh={() => Promise.all([sessions.refresh(), detail.refresh()])}
             />
           </TabsPanel>
         </Tabs>
