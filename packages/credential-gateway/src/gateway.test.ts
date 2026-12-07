@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
+import { connect as netConnect } from 'node:net'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
@@ -23,6 +25,13 @@ let echo: Server
 let echoUrl: string
 let gateway: CredentialGateway
 const events: GatewayEvent[] = []
+const answers: Record<string, { address: string; family: number }[]> = {
+  'mixed.test': [
+    { address: '8.8.8.8', family: 4 },
+    { address: '127.0.0.1', family: 4 },
+  ],
+}
+const lookups: string[] = []
 const streamClosed = Promise.withResolvers<void>()
 
 beforeAll(async () => {
@@ -32,6 +41,10 @@ beforeAll(async () => {
     if (req.url === '/truncate') {
       res.writeHead(200, { 'content-length': '1000' }).write('partial')
       setTimeout(() => req.socket.destroy(), 50)
+      return
+    }
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: 'http://127.0.0.1:1/followed' }).end()
       return
     }
     if (req.url === '/stream') {
@@ -60,6 +73,14 @@ beforeAll(async () => {
       },
     ],
     [
+      'denied.test:443',
+      {
+        connection: 'denied',
+        attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
+        secret,
+      },
+    ],
+    [
       'git.example.test:443',
       { connection: 'git', attach: { kind: 'basic', username: 'x-access-token' }, secret },
     ],
@@ -69,7 +90,21 @@ beforeAll(async () => {
     proxyToken: token,
     credentials,
     log: (e) => events.push(e),
-    upstreams: { 'api.example.test:443': echoUrl, 'git.example.test:443': echoUrl },
+    deniedHosts: new Set(['denied.test']),
+    lookup: async (host) => {
+      lookups.push(host)
+      if (!host.endsWith('.test')) return dnsLookup(host, { all: true })
+      const found = answers[host]
+      if (!found) throw new Error('ENOTFOUND')
+      return found
+    },
+    upstreams: {
+      'api.example.test:443': echoUrl,
+      'git.example.test:443': echoUrl,
+      'public.test:8080': echoUrl,
+      'public.test:80': echoUrl,
+      'denied.test:80': echoUrl,
+    },
   })
 })
 
@@ -130,10 +165,109 @@ test('Basic の付け方は、利用者名と秘密を authorization に入れ�
   )
 })
 
-test('Connection に無い宛先と平文の HTTP には繋がない', async () => {
-  expect((await curl('https://example.com/')).connect).toBe(403)
-  expect((await curl('https://api.example.test:8443/')).connect).toBe(403)
-  expect((await curl('http://api.example.test/')).code).toBe(403)
+const lastEvent = () => events.at(-1)
+
+test('Connection に無い公開の宛先へは、tunnel で任意の method と port の要求が届き、秘密も proxy-authorization も届かない', async () => {
+  const r = await curl('http://public.test:8080/x', { args: ['-p', '-X', 'PUT', '-d', 'hi'] })
+  expect(r.connect).toBe(200)
+  const seen = JSON.parse(r.body)
+  expect(seen.method).toBe('PUT')
+  expect(seen.body).toBe('hi')
+  expect(seen.headers.authorization).toBeUndefined()
+  expect(seen.headers['proxy-authorization']).toBeUndefined()
+  expect(events).toContainEqual({ kind: 'tunneled', host: 'public.test', port: 8080 })
+})
+
+test('Connection に無い公開の宛先への平文の HTTP は、プロキシのトークンを送らずに届き、connection 無しで記録する', async () => {
+  const r = await curl('http://public.test/p?q=1', {
+    args: ['-H', 'connection: x-hop', '-H', 'x-hop: 1'],
+  })
+  expect(r.code).toBe(201)
+  const seen = JSON.parse(r.body)
+  expect(seen.url).toBe('/p?q=1')
+  expect(seen.headers['proxy-authorization']).toBeUndefined()
+  expect(seen.headers['x-hop']).toBeUndefined()
+  const sent = events.findLast((e) => e.kind === 'sent' && e.host === 'public.test')
+  expect(sent).toEqual({
+    kind: 'sent',
+    host: 'public.test',
+    port: 80,
+    method: 'GET',
+    path: '/p',
+    status: 201,
+  })
+})
+
+const hostAddress = Object.values(networkInterfaces())
+  .flatMap((a) => a ?? [])
+  .find((a) => a.family === 'IPv4')?.address
+
+for (const host of [
+  '127.0.0.1',
+  '[::1]',
+  '[::ffff:127.0.0.1]',
+  '2130706433',
+  '169.254.169.254',
+  hostAddress ?? '127.0.0.1',
+]) {
+  test(`内部の番地 ${host} への CONNECT と平文の HTTP は、理由 internal-address で断る`, async () => {
+    const connectRefused = await curl(`http://${host}:9/`, { args: ['-p'] })
+    expect(connectRefused.connect).toBe(403)
+    expect(lastEvent()).toMatchObject({ kind: 'refused', status: 403, reason: 'internal-address' })
+    const plainRefused = await curl(`http://${host}:9/`)
+    expect(plainRefused.code).toBe(403)
+    expect(lastEvent()).toMatchObject({ kind: 'refused', status: 403, reason: 'internal-address' })
+  })
+}
+
+test('公開と内部の番地が混ざった答えは断り、名前は 1 要求で 1 回だけ引く', async () => {
+  lookups.length = 0
+  expect((await curl('http://mixed.test:9/', { args: ['-p'] })).connect).toBe(403)
+  expect(lastEvent()).toMatchObject({ reason: 'internal-address', host: 'mixed.test' })
+  expect(lookups).toEqual(['mixed.test'])
+  expect((await curl('http://mixed.test:9/')).code).toBe(403)
+  expect(lookups).toEqual(['mixed.test', 'mixed.test'])
+})
+
+test('名前を引けない宛先は、理由なしで断る', async () => {
+  expect((await curl('http://nxdomain.test:9/', { args: ['-p'] })).connect).toBe(403)
+  expect(lastEvent()).toEqual({ kind: 'refused', status: 403, host: 'nxdomain.test', port: 9 })
+})
+
+for (const name of ['denied.test', 'DENIED.test', 'denied.test.']) {
+  for (const port of [80, 443, 8443]) {
+    test(`Denied Host ${name}:${port} への CONNECT は、Connection の宛先でも理由 denied-host で断る`, async () => {
+      expect((await curl(`https://${name}:${port}/`)).connect).toBe(403)
+      expect(lastEvent()).toMatchObject({ kind: 'refused', status: 403, reason: 'denied-host' })
+    })
+  }
+  test(`Denied Host ${name} への平文の HTTP は、どの method でも理由 denied-host で断る`, async () => {
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      const r = await curl(`http://${name}/`, { args: ['-X', method] })
+      expect(r.code).toBe(403)
+      expect(lastEvent()).toMatchObject({ kind: 'refused', status: 403, reason: 'denied-host' })
+    }
+  })
+}
+
+test('公開の宛先からの 3xx は追わず、そのまま返す', async () => {
+  const r = await curl('http://public.test/redirect')
+  expect(r.code).toBe(302)
+})
+
+test('絶対形式でない要求は 403、http 以外の scheme は 400 で断る', async () => {
+  const auth = `Proxy-Authorization: Basic ${Buffer.from(`kurumi:${token}`).toString('base64')}`
+  const raw = (target: string) =>
+    new Promise<string>((resolve) => {
+      const s = netConnect(gateway.port, '127.0.0.1', () =>
+        s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\n${auth}\r\n\r\n`),
+      )
+      let out = ''
+      s.on('data', (c) => (out += c))
+      s.on('close', () => resolve(out.split('\r\n')[0]!))
+    })
+  expect(await raw('/')).toBe('HTTP/1.1 403 Forbidden')
+  expect(await raw('https://public.test/')).toBe('HTTP/1.1 400 Bad Request')
 })
 
 test('記録に秘密とクエリは出ない', async () => {
@@ -186,6 +320,7 @@ test('止めた後は、どの要求も通らない', async () => {
     ca,
     proxyToken: token,
     credentials: new Map(),
+    deniedHosts: new Set(),
   })
   other.stop()
   const proc = Bun.spawn(
