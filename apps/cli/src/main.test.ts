@@ -114,7 +114,7 @@ test('Host が断った操作は、理由を 1 行で出して 1 で終わる', 
 
 const ids = (err: string) => /message ([\w-]+), session ([\w-]+)/.exec(err)?.slice(1) ?? []
 
-test('Message を Session に送り、Session の一覧と、その Session の Message と Run を出す。動いている Session への Message は待ちになり、Run を止めた後も待ちのまま残る', async () => {
+test('Message を Session に送り、Session の一覧と、その Session の Message と Run を出す。動いている Session への Message は動いている Run に渡り、Run を止めると返事なしになる', async () => {
   const docker = fakeDocker()
   docker.hang()
   const h = await docker.start()
@@ -136,7 +136,7 @@ test('Message を Session に送り、Session の一覧と、その Session の 
     expect(shown.out).toContain(`running\t${runId}\n`)
     expect(shown.out).toContain('stale sandbox\tno\n')
     expect(shown.out).toContain(`\n\n${messageId}\tdelivered to run ${runId}\thi\n`)
-    expect(shown.out).toContain(`\tpending\tagain\n\n${runId}\trunning\t`)
+    expect(shown.out).toContain(`\tdelivered to run ${runId}\tagain\n\n${runId}\trunning\t`)
     const cancelled = await kurumi(['run', 'cancel', runId], h)
     expect(cancelled.code).toBe(0)
     expect(cancelled.out).toMatch(new RegExp(`^${runId}\tinterrupted\t\\S+\t0 replies\n$`))
@@ -150,7 +150,7 @@ test('Message を Session に送り、Session の一覧と、その Session の 
     })
     const after = await kurumi(['session', 'show', sid!], h)
     expect(after.out).toContain(`${messageId}\tunanswered\thi\n`)
-    expect(after.out).toContain('\tpending (no run is scheduled)\tagain\n')
+    expect(after.out).toContain('\tunanswered\tagain\n')
     expect((await kurumi(['status'], h)).out).toContain('running runs\t0\nleftover sandboxes\t0\n')
   } finally {
     await h.stop()
@@ -217,8 +217,8 @@ test('kurumi send は、自分の Message が待ちに戻り、動いている R
       expect(r.code).toBe(1)
       expect(r.out).toBe('')
     }
-    expect(first.err).toEndWith(`${waits} (run ${runId} was interrupted by the user)\n`)
-    expect(second.err).toEndWith(`${waits}\n`)
+    for (const r of [first, second])
+      expect(r.err).toEndWith(`${waits} (run ${runId} was interrupted by the user)\n`)
     const shown = (await kurumi(['session', 'show', sid!], h)).out
     expect(shown).toContain('\tpending (no run is scheduled)\tfirst\n')
     expect(shown).toContain('\tpending (no run is scheduled)\tsecond\n')
@@ -228,6 +228,60 @@ test('kurumi send は、自分の Message が待ちに戻り、動いている R
     docker.remove()
   }
 })
+
+const sessionOf = async (h: { url: string; home: string }) => {
+  let listed = ''
+  while ((listed = (await kurumi(['session', 'list'], h)).out) === '') await Bun.sleep(50)
+  return listed.split('\t')[0]!
+}
+
+test('kurumi send は、自分の Message が途中で渡された Message と一緒に 1 つの Reply で答えられると、どちらも同じ Reply の文を出して 0 で終わる', async () => {
+  const docker = fakeDocker()
+  docker.script({ steps: [{ merge: true, reply: 'both' }] })
+  const h = await docker.start()
+  try {
+    await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
+    const first = kurumi(['send', 'A'], h)
+    const sid = await sessionOf(h)
+    while (docker.received().length < 1) await Bun.sleep(50)
+    const second = kurumi(['send', '-s', sid, 'B'], h)
+    for (const r of await Promise.all([first, second]))
+      expect(r).toMatchObject({ code: 0, out: 'both\n' })
+    expect(docker.claudeArgs()).toHaveLength(1)
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+for (const timing of ['締め切った直後', 'CLI が終わった直後'] as const) {
+  test(`kurumi send は、${timing}に送った Message が次の Run で処理されると、その Reply の文を出して 0 で終わる`, async () => {
+    const docker = fakeDocker()
+    docker.script({
+      runs: [[{ reply: 'one', ...(timing === '締め切った直後' ? { after: 'go' } : {}) }]],
+    })
+    const h = await docker.start()
+    try {
+      await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
+      if (timing === 'CLI が終わった直後') docker.holdRemove()
+      const first = await kurumi(['send', 'A'], h)
+      expect(first).toMatchObject({ code: 0, out: 'one\n' })
+      const [, sid] = ids(first.err)
+      if (timing === '締め切った直後') while (!docker.reached('go')) await Bun.sleep(50)
+      else while (!docker.removeHeld()) await Bun.sleep(50)
+      const second = kurumi(['send', '-s', sid!, 'B'], h)
+      await Bun.sleep(300)
+      if (timing === '締め切った直後') docker.release('go')
+      else docker.holdRemove(false)
+      expect(await second).toMatchObject({ code: 0, out: 'reply to: B\n' })
+      expect(docker.claudeArgs()).toHaveLength(2)
+    } finally {
+      docker.holdRemove(false)
+      await h.stop()
+      docker.remove()
+    }
+  })
+}
 
 test('kurumi run start は無い', async () => {
   const r = await kurumi(['run', 'start', 'hello'])

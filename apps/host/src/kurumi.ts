@@ -301,7 +301,8 @@ export class Kurumi extends Context.Service<
               result.user_message_uuids ??
               (result.user_message_uuid === undefined ? [] : [result.user_message_uuid]),
           })
-          if (l.phase === 'accepting' && db.pendingAmong([...l.sent]).length === 0) {
+          // 渡した Message に返事が無ければ、それも Session の待ちの Message に数える
+          if (l.phase === 'accepting' && db.pendingMessages(l.sessionId).length === 0) {
             l.phase = 'closing'
             l.input.end()
           }
@@ -620,12 +621,25 @@ export class Kurumi extends Context.Service<
                     return Deferred.await(check).pipe(Effect.andThen(dispatch(sessionId)))
                   if (held._tag !== 'running')
                     return Effect.fail(new SessionBusy({ id: sessionId, reason: held }))
+                  // 保存と振り分けを 1 つの同期の区間で行うので、渡した Message が締め切りと行き違わない
+                  const l = live.get(held.runId)!
+                  const accepting = l.phase === 'accepting'
                   try {
-                    db.acceptMessage({ sessionId, newSession: false, id, text, now: Date.now() })
+                    db.acceptMessage({
+                      sessionId,
+                      newSession: false,
+                      id,
+                      text,
+                      now: Date.now(),
+                      runId: accepting ? held.runId : undefined,
+                    })
                   } catch (e) {
                     return Effect.fail(new MessageRejected({ message: messageOf(e) }))
                   }
-                  nextRun.add(sessionId)
+                  if (accepting) {
+                    l.sent.add(id)
+                    l.input.push(userMessage(id, text, 'next'))
+                  } else nextRun.add(sessionId)
                   return Effect.void
                 })
               if (requested === undefined) yield* begin(crypto.randomUUID(), true)

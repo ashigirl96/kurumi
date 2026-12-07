@@ -12,6 +12,9 @@ const Step = Schema.Struct({
   error: Schema.optional(Schema.String),
   apiError: Schema.optional(Schema.String),
   reply: Schema.optional(Schema.String),
+  /** この Message を読んだ後、次の Message が届く（か入力が終わる）まで待ち、届いた全部に 1 つの result で答える */
+  merge: Schema.optional(Schema.Boolean),
+  after: Schema.optional(Schema.String),
 })
 
 export const Script = Schema.Struct({
@@ -60,6 +63,12 @@ const main = async () => {
   let lastFailed = false
   let handled = 0
   let interrupted = false
+
+  // `close()` は入力を閉じた後に CLI を止めるので、入力を終えるだけで終わった CLI と、止められた CLI を分ける
+  process.on('SIGTERM', () => {
+    writeFileSync(join(dir, 'terminated'), '')
+    process.exit(143)
+  })
 
   // 閉じた後の標準出力への書き込みで落ちないようにする
   process.stdout.on('error', () => {})
@@ -127,7 +136,8 @@ const main = async () => {
     while (!done() && !wasInterrupted()) await sleep(10)
   }
 
-  const handle = async ({ uuid, text }: { uuid: string; text: string }) => {
+  const handle = async (first: { uuid: string; text: string }) => {
+    const batch = [first]
     const script = readScript()
     if (!started) {
       started = true
@@ -145,7 +155,14 @@ const main = async () => {
     }
     const steps = script.runs?.[run] ?? script.steps ?? []
     const step: typeof Step.Type = steps[Math.min(handled++, steps.length - 1)] ?? {}
-    if (!step.unrecorded) record({ type: 'user', uuid, message: { role: 'user', content: text } })
+    const recordUser = ({ uuid, text }: { uuid: string; text: string }) => {
+      if (!step.unrecorded) record({ type: 'user', uuid, message: { role: 'user', content: text } })
+    }
+    recordUser(first)
+    const answeredUuids = () => ({
+      user_message_uuid: batch.at(-1)!.uuid,
+      user_message_uuids: batch.map((m) => m.uuid),
+    })
     // 止めた後に何か書けば、Agent が動き続けている証拠になるので、interrupt の後は Reply も会話記録への書き込みも出さない
     const aborted = () => {
       if (!interrupted) return false
@@ -162,8 +179,7 @@ const main = async () => {
         permission_denials: [],
         stop_reason: null,
         errors: ['interrupted'],
-        user_message_uuid: uuid,
-        user_message_uuids: [uuid],
+        ...answeredUuids(),
         uuid: crypto.randomUUID(),
       })
       return true
@@ -173,14 +189,22 @@ const main = async () => {
       await waitUntil(() => existsSync(join(dir, `${step.wait}.go`)))
       if (aborted()) return
     }
-    if (step.corrupt) appendFileSync(transcript, `{"type":"user","uuid":"${uuid.slice(0, 8)}`)
+    if (step.merge) {
+      await waitUntil(() => queue.length > 0 || ended)
+      if (aborted()) return
+      for (const m of queue.splice(0)) {
+        recordUser(m)
+        batch.push(m)
+      }
+    }
+    if (step.corrupt) appendFileSync(transcript, `{"type":"user","uuid":"${first.uuid.slice(0, 8)}`)
     if (step.crash !== undefined) process.exit(step.crash)
     if (step.hang) {
       await waitUntil(() => false)
       if (aborted()) return
     }
     const failed = step.error !== undefined || step.apiError !== undefined
-    const reply = step.reply ?? `reply to: ${text}`
+    const reply = step.reply ?? `reply to: ${batch.map((m) => m.text).join(' + ')}`
     const assistantUuid = crypto.randomUUID()
     const content = [{ type: 'text', text: reply }]
     record({ type: 'assistant', uuid: assistantUuid, message: { role: 'assistant', content } })
@@ -203,10 +227,15 @@ const main = async () => {
       stop_reason: 'end_turn',
       ...(step.error === undefined ? { result: reply } : { errors: [reply] }),
       ...(step.apiError === undefined ? {} : { terminal_reason: step.apiError }),
-      user_message_uuid: uuid,
-      user_message_uuids: [uuid],
+      ...answeredUuids(),
       uuid: crypto.randomUUID(),
     })
+    if (step.after !== undefined) {
+      writeFileSync(join(dir, `${step.after}.reached`), '')
+      await waitUntil(() => existsSync(join(dir, `${step.after}.go`)))
+      // result の後の待ちは interrupt でも抜けるので、旗を戻して、次のターンを中断扱いにしない
+      interrupted = false
+    }
   }
 
   const decoder = new TextDecoder()
