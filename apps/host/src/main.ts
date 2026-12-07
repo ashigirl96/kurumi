@@ -1,6 +1,6 @@
 import { dlopen, FFIType } from 'bun:ffi'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -24,10 +24,12 @@ const lockHome = (home: string) => {
 
 const options = Effect.gen(function* () {
   const port = yield* Config.Port('KURUMI_HOST_PORT').pipe(Config.withDefault(7420))
-  const home = kurumiHome(process.env, homedir())
+  const configured = kurumiHome(process.env, homedir())
   const webOrigin = yield* Config.String('KURUMI_WEB_ORIGIN').pipe(Config.option)
   const token = randomBytes(32).toString('hex')
-  mkdirSync(home, { recursive: true, mode: 0o700 })
+  mkdirSync(configured, { recursive: true, mode: 0o700 })
+  // Docker の名札は Kurumi Home のパスの文字列で照合するので、同じディレクトリは同じ綴りにする
+  const home = realpathSync(configured)
   lockHome(home)
   const webOrigins = Option.match(webOrigin, {
     onNone: () => ['http://localhost:5173', 'http://127.0.0.1:5173'],
