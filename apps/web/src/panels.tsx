@@ -150,6 +150,142 @@ const ConnectionRow = ({
   </tr>
 )
 
+const DeniedHostRow = ({
+  name,
+  replace,
+  remove,
+}: {
+  name: string
+  replace: (host: string) => Promise<unknown>
+  remove: () => void
+}) => {
+  const [draft, setDraft] = useState<string>()
+  return (
+    <tr>
+      {draft === undefined ? (
+        <>
+          <td className="mono">{name}</td>
+          <td className="actions">
+            <Button type="button" onClick={() => setDraft(name)}>
+              Edit {name}
+            </Button>
+            <Button type="button" data-variant="destructive" onClick={remove}>
+              Remove {name}
+            </Button>
+          </td>
+        </>
+      ) : (
+        <>
+          <td>
+            <Input aria-label={`New name for ${name}`} value={draft} onValueChange={setDraft} />
+          </td>
+          <td className="actions">
+            <Button
+              type="button"
+              data-variant="solid"
+              onClick={() =>
+                void replace(draft).then(
+                  () => setDraft(undefined),
+                  () => undefined,
+                )
+              }
+            >
+              Save {name}
+            </Button>
+            <Button type="button" onClick={() => setDraft(undefined)}>
+              Cancel {name}
+            </Button>
+          </td>
+        </>
+      )}
+    </tr>
+  )
+}
+
+export const DeniedHostsPanel = ({
+  hosts,
+  error,
+  refresh,
+}: {
+  hosts?: readonly string[] | undefined
+  error?: string | undefined
+  refresh: () => Promise<unknown>
+}) => {
+  const [name, setName] = useState('')
+  const [message, setMessage] = useState<string>()
+  const act = (call: () => Promise<unknown>) =>
+    call().then(
+      () => (setMessage(undefined), refresh()),
+      (e: Error) => {
+        setMessage(e.message)
+        throw e
+      },
+    )
+  const quietly = (call: () => Promise<unknown>) => act(call).catch(() => undefined)
+
+  return (
+    <section aria-label="Denied Hosts" className="stack">
+      {error !== undefined ? (
+        <InlineError message={error} />
+      ) : hosts === undefined ? (
+        <Empty>Loading denied hosts…</Empty>
+      ) : hosts.length === 0 ? (
+        <Empty>No denied hosts yet. Add one below.</Empty>
+      ) : (
+        <ScrollTable label="Denied hosts list">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {hosts.map((h) => (
+              <DeniedHostRow
+                key={h}
+                name={h}
+                replace={(next) =>
+                  act(() =>
+                    host((c) =>
+                      c.deniedHosts.replace({ params: { host: h }, payload: { host: next } }),
+                    ),
+                  )
+                }
+                remove={() =>
+                  void quietly(() => host((c) => c.deniedHosts.remove({ params: { host: h } })))
+                }
+              />
+            ))}
+          </tbody>
+        </ScrollTable>
+      )}
+      <InlineError message={message} />
+      <form
+        className="card form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void quietly(() =>
+            host((c) => c.deniedHosts.add({ payload: { host: name } })).then(() => setName('')),
+          )
+        }}
+      >
+        <h2>Add a denied host</h2>
+        <Field>
+          <FieldLabel>Host name or IP address</FieldLabel>
+          <Input value={name} onValueChange={setName} placeholder="internal.example.com" />
+        </Field>
+        <div>
+          <Button type="submit" data-variant="solid">
+            Add denied host
+          </Button>
+        </div>
+      </form>
+    </section>
+  )
+}
+
 export const ConnectionsPanel = ({
   connections,
   templates,

@@ -21,7 +21,7 @@ document.elementsFromPoint = () => []
 
 const { cleanup, fireEvent, render, screen, within } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
-const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, WorkspacesPanel } =
+const { ActionsPanel, ConnectionsPanel, DeniedHostsPanel, HostPanel, RunsPanel, WorkspacesPanel } =
   await import('./panels.tsx')
 
 afterEach(cleanup)
@@ -157,6 +157,56 @@ test('an agent finds every Connections control by name and can fill the form', a
     steps: [{ ref: 'Remove github', action: 'press', args: ['Yes, delete github'] }],
   })
   expect(remove.ok).toBe(false)
+})
+
+test('an agent finds every Denied Hosts control by name and can fill the form', async () => {
+  const agent = createAgent()
+  render(<DeniedHostsPanel hosts={['a.example.test', '::1']} refresh={refresh} />)
+
+  const labels = named(agent)
+  for (const label of [
+    'Host name or IP address',
+    'Add denied host',
+    'Edit a.example.test',
+    'Remove a.example.test',
+    'Edit ::1',
+    'Remove ::1',
+  ]) {
+    expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  }
+
+  const result = await agent.act({
+    steps: [{ ref: 'Host name or IP address', action: 'setValue', args: ['b.example.test'] }],
+  })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(screen.getByLabelText<HTMLInputElement>('Host name or IP address').value).toBe(
+    'b.example.test',
+  )
+})
+
+test('Edit swaps the row for an input with Save and Cancel, and Cancel brings the name back', () => {
+  render(<DeniedHostsPanel hosts={['a.example.test']} refresh={refresh} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Edit a.example.test' }))
+  expect(screen.getByLabelText<HTMLInputElement>('New name for a.example.test').value).toBe(
+    'a.example.test',
+  )
+  expect(screen.getByRole('button', { name: 'Save a.example.test' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel a.example.test' }))
+  expect(screen.queryByLabelText('New name for a.example.test')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Edit a.example.test' })).toBeTruthy()
+})
+
+test('a failed Denied Hosts call shows its message in an alert and keeps the form', async () => {
+  render(<DeniedHostsPanel hosts={[]} refresh={refresh} />)
+  expect(screen.getByText('No denied hosts yet. Add one below.')).toBeTruthy()
+  await createAgent().act({
+    steps: [{ ref: 'Host name or IP address', action: 'setValue', args: ['b.example.test'] }],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Add denied host' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Host')
+  expect(screen.getByLabelText<HTMLInputElement>('Host name or IP address').value).toBe(
+    'b.example.test',
+  )
 })
 
 test('an agent finds every Runs control by name and can write a prompt', async () => {
@@ -342,4 +392,15 @@ test('Workspace の詳細に削除の操作を置き、Agent は確かめずに�
     ],
   })
   expect(remove.ok).toBe(false)
+})
+
+test('Denied Hosts を読めないときは、ファイルの場所と行番号の理由を alert で出す', () => {
+  render(
+    <DeniedHostsPanel
+      error="/home/denied-hosts:2: not a host name or IP address: not a host!"
+      refresh={refresh}
+    />,
+  )
+  expect(screen.getByRole('alert').textContent).toContain('denied-hosts:2')
+  expect(screen.queryByText(/Loading denied hosts/)).toBeNull()
 })
