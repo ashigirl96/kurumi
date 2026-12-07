@@ -251,3 +251,65 @@ test('Zsh の補完を CLI の定義から作る。Template は保管が知る�
     expect(r.out).toContain(line)
   expect((await kurumi(['connection', 'add', 'nope'])).code).not.toBe(0)
 })
+
+test('User Instructions を標準入力で書き、hash で衝突を断りながら読み、消せる。Kurumi Instructions を読める。Run の詳細に反映の結果が出る', async () => {
+  const docker = fakeDocker()
+  docker.agentScript('echo agent > "$cfg/CLAUDE.md"')
+  const h = await docker.start()
+  try {
+    const kurumiInstructions = await kurumi(['instructions', 'kurumi'], h)
+    expect(kurumiInstructions.code).toBe(0)
+    expect(kurumiInstructions.out).toContain('==> CLAUDE.md <==\n')
+    expect(kurumiInstructions.out).toContain('/etc/claude-code')
+
+    const wrote = await kurumi(['instructions', 'write', 'CLAUDE.md'], { ...h, stdin: 'one\n' })
+    expect(wrote.code).toBe(0)
+    const [, hash = ''] = /^wrote CLAUDE.md\t(\w{64})\n$/.exec(wrote.out) ?? []
+    expect(hash).not.toBe('')
+    expect((await kurumi(['instructions', 'list'], h)).out).toBe(`${hash}\t4\tCLAUDE.md\n`)
+    const shown = await kurumi(['instructions', 'show', 'CLAUDE.md'], h)
+    expect(shown).toMatchObject({ code: 0, out: 'one\n', err: `kurumi: hash ${hash}\n` })
+
+    const conflict = `kurumi: CLAUDE.md is not as expected (it changed since you read it, it already exists, or it is gone); read it again\n`
+    expect(
+      await kurumi(['instructions', 'write', 'CLAUDE.md'], { ...h, stdin: 'two' }),
+    ).toMatchObject({ code: 1, err: conflict })
+    expect(
+      await kurumi(['instructions', 'write', 'CLAUDE.md', '--expect', 'stale'], {
+        ...h,
+        stdin: 'two',
+      }),
+    ).toMatchObject({ code: 1, err: conflict })
+    expect(
+      await kurumi(['instructions', 'remove', 'CLAUDE.md', '--expect', 'stale'], h),
+    ).toMatchObject({ code: 1, err: conflict })
+    expect(await kurumi(['instructions', 'show', 'skills/none/SKILL.md'], h)).toMatchObject({
+      code: 1,
+      err: 'kurumi: no User Instructions file skills/none/SKILL.md\n',
+    })
+    expect((await kurumi(['instructions', 'write', '../outside'], { ...h, stdin: 'x' })).code).toBe(
+      1,
+    )
+
+    expect(
+      (await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })).code,
+    ).toBe(0)
+    const started = await kurumi(['run', 'start', '-c', 'anthropic', 'hi'], h)
+    const [, runId = ''] = /run (\w+),/.exec(started.err) ?? []
+    const run = JSON.parse((await kurumi(['run', 'show', runId], h)).out)
+    expect(run.userInstructions).toEqual({
+      _tag: 'reflected',
+      changes: [{ path: 'CLAUDE.md', kind: 'modified', result: 'applied' }],
+    })
+    const after = await kurumi(['instructions', 'show', 'CLAUDE.md'], h)
+    expect(after.out).toBe('agent\n')
+    const [, current = ''] = /hash (\w+)/.exec(after.err) ?? []
+    expect(
+      (await kurumi(['instructions', 'remove', 'CLAUDE.md', '--expect', current], h)).out,
+    ).toBe('removed CLAUDE.md\n')
+    expect((await kurumi(['instructions', 'list'], h)).out).toBe('')
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})

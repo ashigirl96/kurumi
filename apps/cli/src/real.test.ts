@@ -52,7 +52,10 @@ const transcriptOf = (workspace: string, session: string) =>
   )
 
 /** CLI の起動を待たずに Host API を呼ぶ */
-const api = async (path: string, method = 'GET'): Promise<Pick<Run, 'toolCalls' | 'status'>> =>
+const api = async (
+  path: string,
+  method = 'GET',
+): Promise<Pick<Run, 'toolCalls' | 'status' | 'userInstructions'>> =>
   JSON.parse(
     await (
       await fetch(`${host.url}/api${path}`, {
@@ -380,6 +383,45 @@ test.skipIf(token === undefined)(
     const after = await start(recall, '--workspace', first.workspace)
     expect(after.code).toBe(0)
     expect(after.out).toContain(code)
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  'Agent は Kurumi Instructions と User Instructions を読み、Run の中で作った Skill を次の Run で使え、Kurumi Home の instructions/skills/ に反映される',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const code = word()
+    expect(
+      (await kurumi(['instructions', 'write', 'CLAUDE.md'], `The user's code word is ${code}.\n`))
+        .code,
+    ).toBe(0)
+    const kurumiSide = await start(
+      'According to your instructions, which directory holds the Kurumi Instructions? Reply with just the path.',
+    )
+    expect(kurumiSide.out).toContain('/etc/claude-code')
+    const userSide = await start("What is the user's code word? Reply with just the code word.")
+    expect(userSide.out).toContain(code)
+
+    const skill = `skill-${crypto.randomUUID().slice(0, 8)}`
+    const answer = word()
+    const created = await start(
+      `Create the file /cfg/skills/${skill}/SKILL.md with Bash. It must start with front matter whose name is ${skill} and whose description is "Use when asked for the ${skill} answer", followed by the line: Reply with exactly ${answer}. Then reply with exactly: ok`,
+    )
+    expect(created.code).toBe(0)
+    const reflected = await api(`/runs/${created.run}`)
+    expect(reflected.userInstructions).toMatchObject({ _tag: 'reflected' })
+    expect(
+      readFileSync(join(host.home, 'instructions', 'skills', skill, 'SKILL.md'), 'utf8'),
+    ).toContain(answer)
+
+    const used = await start(
+      `Use the ${skill} Skill with the Skill tool and reply with what it says.`,
+    )
+    expect(used.out).toContain(answer)
+    expect((await api(`/runs/${used.run}`)).toolCalls).toContainEqual(
+      expect.objectContaining({ name: 'Skill' }),
+    )
   },
   600_000,
 )

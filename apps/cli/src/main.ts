@@ -315,9 +315,80 @@ const workspace = Command.make('workspace').pipe(
   ]),
 )
 
+const instructions = Command.make('instructions').pipe(
+  Command.withDescription(
+    'Read the Kurumi Instructions, and read and edit the User Instructions Agents get in every Run',
+  ),
+  Command.withSubcommands([
+    Command.make(
+      'kurumi',
+      {},
+      Effect.fn(function* () {
+        for (const f of yield* (yield* Host).instructions.kurumi())
+          yield* Console.log(`==> ${f.path} <==\n${f.content}`)
+      }),
+    ).pipe(Command.withDescription('Show the Kurumi Instructions, which are read-only')),
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const e of yield* (yield* Host).instructions.list())
+          yield* Console.log(`${e.hash}\t${e.size}\t${e.path}`)
+      }),
+    ).pipe(Command.withDescription('List the User Instructions files with their hash and size')),
+    Command.make(
+      'show',
+      {
+        path: Argument.String('path').pipe(
+          Argument.withDescription('CLAUDE.md or skills/<name>/...'),
+        ),
+      },
+      Effect.fn(function* ({ path }) {
+        const f = yield* (yield* Host).instructions.read({ query: { path } })
+        yield* Console.error(`kurumi: hash ${f.hash}`)
+        process.stdout.write(f.content)
+      }),
+    ).pipe(Command.withDescription('Print a User Instructions file; its hash goes to stderr')),
+    Command.make(
+      'write',
+      {
+        path: Argument.String('path').pipe(
+          Argument.withDescription('CLAUDE.md or skills/<name>/...'),
+        ),
+        expect: Flag.String('expect').pipe(
+          Flag.withDescription('Hash the file had when you read it (omit to create a new file)'),
+          Flag.optional,
+        ),
+      },
+      Effect.fn(function* ({ path, expect }) {
+        const content = yield* Effect.promise(() => Bun.stdin.text())
+        const e = yield* (yield* Host).instructions.write({
+          payload: { path, content, hash: Option.getOrUndefined(expect) },
+        })
+        yield* Console.log(`wrote ${e.path}\t${e.hash}`)
+      }),
+    ).pipe(Command.withDescription('Write a User Instructions file from stdin')),
+    Command.make(
+      'remove',
+      {
+        path: Argument.String('path').pipe(
+          Argument.withDescription('CLAUDE.md or skills/<name>/...'),
+        ),
+        expect: Flag.String('expect').pipe(
+          Flag.withDescription('Hash the file had when you read it'),
+        ),
+      },
+      Effect.fn(function* ({ path, expect }) {
+        yield* (yield* Host).instructions.remove({ query: { path, hash: expect } })
+        yield* Console.log(`removed ${path}`)
+      }),
+    ).pipe(Command.withDescription('Remove a User Instructions file')),
+  ]),
+)
+
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, deniedHost, action, run, workspace]),
+  Command.withSubcommands([status, connection, deniedHost, action, run, workspace, instructions]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
@@ -329,6 +400,12 @@ Command.make('kurumi').pipe(
     RunNotFound: (e) => fail(`no run ${e.id}`),
     WorkspaceNotFound: (e) => fail(`no workspace ${e.id}`),
     WorkspaceBusy: (e) => fail(workspaceBusyMessage(e)),
+    UserInstructionsConflict: (e) =>
+      fail(
+        `${e.path} is not as expected (it changed since you read it, it already exists, or it is gone); read it again`,
+      ),
+    UserInstructionsRejected: (e) => fail(e.message),
+    UserInstructionNotFound: (e) => fail(`no User Instructions file ${e.path}`),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
     HostTokenMissing: (e) =>
       fail(
