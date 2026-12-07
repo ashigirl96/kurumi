@@ -14,7 +14,6 @@ import {
   type Connection,
   ConnectionNotFound,
   ConnectionRejected,
-  DeniedHostRejected,
   type HostStatus,
   type Run,
   RunNotFound,
@@ -29,12 +28,7 @@ import {
 import { Cause, Context, Effect, Exit, FiberMap, Layer, Struct } from 'effect'
 
 import type { PluginUse } from './codemode.ts'
-import {
-  addDeniedHost,
-  readDeniedHosts,
-  removeDeniedHost,
-  replaceDeniedHost,
-} from './denied-hosts.ts'
+import { readDeniedHosts } from './denied-hosts.ts'
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
 import {
   createSession,
@@ -52,9 +46,6 @@ import {
 const modelApi = 'api.anthropic.com:443'
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
-
-const deniedHostsEffect = (run: () => readonly string[]) =>
-  Effect.try({ try: run, catch: (e) => new DeniedHostRejected({ message: messageOf(e) }) })
 
 const reasonOf = (cause: Cause.Cause<unknown>) => {
   const e = Cause.squash(cause)
@@ -90,15 +81,6 @@ export class Kurumi extends Context.Service<
       readonly secret: string
     }) => Effect.Effect<Connection, ConnectionRejected>
     readonly removeConnection: (name: string) => Effect.Effect<void, ConnectionNotFound>
-    readonly listDeniedHosts: Effect.Effect<readonly string[], DeniedHostRejected>
-    readonly addDeniedHost: (host: string) => Effect.Effect<readonly string[], DeniedHostRejected>
-    readonly replaceDeniedHost: (
-      old: string,
-      host: string,
-    ) => Effect.Effect<readonly string[], DeniedHostRejected>
-    readonly removeDeniedHost: (
-      host: string,
-    ) => Effect.Effect<readonly string[], DeniedHostRejected>
     readonly listRuns: Effect.Effect<readonly Run[]>
     readonly getRun: (id: string) => Effect.Effect<Run, RunNotFound>
     readonly startRun: (input: {
@@ -112,7 +94,7 @@ export class Kurumi extends Context.Service<
     readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
   }
 >()('kurumi/host/Kurumi') {
-  static readonly layer = (home: string) =>
+  static readonly layer = (home: string, deniedHostsFile: string) =>
     Layer.effect(
       Kurumi,
       Effect.gen(function* () {
@@ -252,12 +234,6 @@ export class Kurumi extends Context.Service<
               catch: () => new ConnectionNotFound({ name }),
             }),
 
-          listDeniedHosts: deniedHostsEffect(() => [...readDeniedHosts(home)]),
-          addDeniedHost: (host) => deniedHostsEffect(() => addDeniedHost(home, host)),
-          replaceDeniedHost: (old, host) =>
-            deniedHostsEffect(() => replaceDeniedHost(home, old, host)),
-          removeDeniedHost: (host) => deniedHostsEffect(() => removeDeniedHost(home, host)),
-
           listRuns: Effect.sync(() => [...runs.values()].toReversed().map(toRun)),
 
           getRun: (id) => {
@@ -327,7 +303,7 @@ export class Kurumi extends Context.Service<
                 catch: (e) => new RunRejected({ message: messageOf(e) }),
               })
               const deniedHosts = yield* Effect.try({
-                try: () => readDeniedHosts(home),
+                try: () => readDeniedHosts(deniedHostsFile),
                 catch: (e) => new RunRejected({ message: messageOf(e) }),
               })
               if (!credentials.has(modelApi))

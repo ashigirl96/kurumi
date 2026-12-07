@@ -734,7 +734,7 @@ test('denied-hosts に名前でない行があると、行番号付きの理由�
   const h = await docker.start()
   try {
     const { ok, failure } = await clientOf(h)
-    const path = join(h.home, 'denied-hosts')
+    const path = h.deniedHosts
     writeFileSync(path, '# 拒否する名前\n\nexample.test\nnot a host\n')
     const rejected = await failure(start())
     expect(rejected).toMatchObject({ _tag: 'RunRejected' })
@@ -747,96 +747,18 @@ test('denied-hosts に名前でない行があると、行番号付きの理由�
   }
 })
 
-test('denied-hosts が無くても Run は始まる', async () => {
+test('denied-hosts が無いと、そのパスを挙げて Run の開始を断り、空のファイルを置けば次の Run から通る', async () => {
   const docker = fakeDocker()
   docker.hang()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
-    expect((await ok(start())).id).toBeString()
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('Denied Host の API は、ほかの行を残したまま追加・置き換え・削除でき、同じ名前の追加は何もしない', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok } = await clientOf(h)
-    const path = join(h.home, 'denied-hosts')
-    expect(await ok((c) => c.deniedHosts.list())).toEqual([])
-
-    expect(await ok((c) => c.deniedHosts.add({ payload: { host: 'A.Example.test.' } }))).toEqual([
-      'a.example.test',
-    ])
-    writeFileSync(path, `# 手で書いた\n\n${readFileSync(path, 'utf8')}[::1]\n`)
-    expect(await ok((c) => c.deniedHosts.add({ payload: { host: 'a.example.test' } }))).toEqual([
-      'a.example.test',
-      '::1',
-    ])
-    expect(readFileSync(path, 'utf8')).toBe('# 手で書いた\n\na.example.test\n[::1]\n')
-
-    expect(
-      await ok((c) =>
-        c.deniedHosts.replace({
-          params: { host: 'A.EXAMPLE.test' },
-          payload: { host: 'b.example.test' },
-        }),
-      ),
-    ).toEqual(['b.example.test', '::1'])
-    expect(readFileSync(path, 'utf8')).toBe('# 手で書いた\n\nb.example.test\n[::1]\n')
-
-    expect(
-      await ok((c) =>
-        c.deniedHosts.replace({ params: { host: '::1' }, payload: { host: 'B.example.test' } }),
-      ),
-    ).toEqual(['b.example.test'])
-    expect(readFileSync(path, 'utf8')).toBe('# 手で書いた\n\nb.example.test\n')
-    writeFileSync(path, `${readFileSync(path, 'utf8')}[::1]\n`)
-
-    expect(await ok((c) => c.deniedHosts.remove({ params: { host: 'nothing.test' } }))).toEqual([
-      'b.example.test',
-      '::1',
-    ])
-    expect(await ok((c) => c.deniedHosts.remove({ params: { host: '::1' } }))).toEqual([
-      'b.example.test',
-    ])
-    expect(readFileSync(path, 'utf8')).toBe('# 手で書いた\n\nb.example.test\n')
-    expect(statSync(path).mode & 0o777).toBe(0o600)
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('Denied Host の API は、名前でない入力と、ファイルの名前でない行を、400 の DeniedHostRejected で断る', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
     const { ok, failure } = await clientOf(h)
-    const path = join(h.home, 'denied-hosts')
-    expect(
-      await failure((c) => c.deniedHosts.add({ payload: { host: 'not a host' } })),
-    ).toMatchObject({ _tag: 'DeniedHostRejected' })
-    expect(
-      await failure((c) =>
-        c.deniedHosts.replace({ params: { host: 'x.test' }, payload: { host: 'y.test' } }),
-      ),
-    ).toMatchObject({ _tag: 'DeniedHostRejected' })
-
-    writeFileSync(path, 'ok.test\nbad line\n')
-    for (const call of [
-      (c: Client) => c.deniedHosts.list(),
-      (c: Client) => c.deniedHosts.add({ payload: { host: 'x.test' } }),
-      (c: Client) => c.deniedHosts.remove({ params: { host: 'ok.test' } }),
-    ])
-      expect(JSON.stringify(await failure(call))).toContain(`${path}:2`)
-    expect(readFileSync(path, 'utf8')).toBe('ok.test\nbad line\n')
-
-    writeFileSync(path, 'ok.test\n')
-    expect(await ok((c) => c.deniedHosts.list())).toEqual(['ok.test'])
+    rmSync(h.deniedHosts)
+    const rejected = await failure(start())
+    expect(rejected).toMatchObject({ _tag: 'RunRejected' })
+    expect(JSON.stringify(rejected)).toContain(h.deniedHosts)
+    writeFileSync(h.deniedHosts, '')
+    expect((await ok(start())).id).toBeString()
   } finally {
     await h.stop()
     docker.remove()
