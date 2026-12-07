@@ -86,7 +86,6 @@ const importRuns = (db: Database, runs: readonly LegacyRun[]) => {
       r.uuid ?? null,
       JSON.stringify({ events: r.events, toolCalls: r.toolCalls } satisfies Detail),
     )
-    // 取り込んだ Message は待ちにしない。古いプロンプトを次の Run に流し直さないため
     const replySeq =
       r.status._tag === 'succeeded'
         ? addReply.get(r.id, r.finishedAt ?? r.startedAt, r.status.result)!.seq
@@ -170,7 +169,6 @@ const migrate = (db: Database, home: string) => {
 
 const synchronousNames = ['off', 'normal', 'full', 'extra']
 
-/** Host の 1 本の接続で、Session・Run・Message・Reply を置く。ここだけが PRAGMA を設定し、スキーマを当てる */
 export const openKurumiDb = (home: string) => {
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const path = join(home, 'kurumi.db')
@@ -284,7 +282,6 @@ export const openKurumiDb = (home: string) => {
     messageText: (id: string) =>
       db.query<{ text: string }, [string]>('select text from messages where id = ?').get(id)?.text,
 
-    /** 最後の assistant の uuid。会話の続きを検査する */
     latestUuid: (sessionId: string) =>
       db
         .query<{ last_uuid: string }, [string]>(

@@ -73,7 +73,6 @@ const finishedOn =
     )
   }
 
-/** Host を止めた後の `kurumi.db` で、Run の最後の発言の uuid と開始時刻を書き換える */
 const rewriteRun = (
   home: string,
   run: { readonly id: string },
@@ -128,7 +127,6 @@ test('Session を指定しない Run は新しい Session を作り、異なる 
     const other = await ok(start())
     expect(other.sessionId).not.toBe(first.sessionId)
     await until(docker.claudeArgs, (lines) => lines.length === 2)
-    // Run の記録は kurumi.db だけに書き、JSON のファイルは書かない
     expect(statSync(join(h.home, 'kurumi.db')).mode & 0o777).toBe(0o600)
     expect(existsSync(join(h.home, 'sessions', first.sessionId, 'runs'))).toBe(false)
     expect((await ok((c) => c.runs.list())).map((r) => [r.id, r.sessionId, r.status._tag])).toEqual(

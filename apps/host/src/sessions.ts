@@ -77,14 +77,10 @@ export const removeTree = (path: string) =>
     return rm(path, { recursive: true, force: true })
   })
 
-/**
- * 行を消した後に落ちても、ディレクトリは `sessions/` か `tmp/` に残るだけで、起動のときに消える。
- * 行を消す前に `tmp/` を用意するのは、用意できないときに Session を消しかけにしないため
- */
+/** 行を消す前に呼ぶ。用意できないときに Session を消しかけにしないため */
 export const prepareRemoval = (home: string) =>
   mkdirSync(tmpDir(home), { recursive: true, mode: 0o700 })
 
-/** Session の行を消した後に呼ぶ。Run が会話記録を作る前に失敗した Session は、ディレクトリが無い */
 export const removeSessionDir = async (home: string, id: string) => {
   const trash = join(tmpDir(home), `removed-${id}`)
   try {
@@ -98,7 +94,6 @@ export const removeSessionDir = async (home: string, id: string) => {
 
 export const recover = async (home: string, knownSessions: ReadonlySet<string>) => {
   await removeTree(tmpDir(home))
-  // 行の無い Session のディレクトリは、Session を消す途中で落ちた Host が残したもの
   await Promise.all(
     listSessionIds(home)
       .filter((sid) => !knownSessions.has(sid))

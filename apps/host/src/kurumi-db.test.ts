@@ -76,7 +76,6 @@ const call = {
 
 type Record = Run & { readonly seq?: number; readonly uuid?: string }
 
-/** 過去の Host が書いた形。`connectionNames` と `plugins` は今の Run が持たない欄で、取り込みは読んで捨てる */
 const legacy = (r: Record, extra: object = {}) => ({ ...r, ...extra })
 
 const run = (id: string, sessionId: string, startedAt: number, rest: Partial<Record>): Record => ({
@@ -90,7 +89,6 @@ const run = (id: string, sessionId: string, startedAt: number, rest: Partial<Rec
   ...rest,
 })
 
-/** 全部の状態を含み、`seq` の有る記録と無い記録が混ざり、時計が戻った Run を含む */
 const records: Record[] = [
   run('aaaaaaaaaaa1', sid.one, 10_000, {
     seq: 2,
@@ -135,7 +133,6 @@ const seed = (home: string, rs: readonly Record[]) => {
   }
 }
 
-/** Host API が見せる Run は、記録から `seq` と `uuid` を除き、動いていた Run を中断（host）にしたもの */
 const shown = (r: Record): Run => {
   const { seq: _seq, uuid: _uuid, ...rest } = r
   return rest.status._tag === 'running'
@@ -167,7 +164,6 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
     for (const r of expected)
       expect(await ok((c) => c.runs.get({ params: { id: r.id } }))).toEqual(r)
 
-    // Session の作成時刻は、最初の Run の開始時刻。時計が戻った Run は、後に始めた Run として並ぶ
     expect(await ok((c) => c.sessions.list())).toEqual([
       { id: sid.two, createdAt: 20_000 },
       { id: sid.one, createdAt: 10_000 },
@@ -183,7 +179,6 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
     await h.kill()
   }
 
-  // 取り込んだ後は JSON を読まない。起こし直しても 2 度取り込まず、増えた JSON も取り込まない
   const extra = run('ddddddddddd1', sid.one, 40_000, { seq: 9 })
   writeFileSync(recordPath(home, extra), JSON.stringify(extra))
   const again = await docker.start(home)
@@ -192,7 +187,6 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
     expect((await ok((c) => c.runs.list())).map((r) => r.id)).toEqual(oldestFirst.toReversed())
     expect(await ok((c) => c.sessions.list())).toHaveLength(3)
 
-    // 取り込んだ Message は待ちにならず、取り込みの後の Run が古いプロンプトを持ち出さない
     const db = new Database(join(home, 'kurumi.db'))
     try {
       expect(db.query('select count(*) as n from messages where outcome is null').get()).toEqual({
@@ -398,7 +392,6 @@ test('Session を消す途中で落ちて、行が消えた後にディレクト
         (r) => r.status._tag !== 'running',
       )
       await afterRow.kill()
-      // `tmp/` へ名前を変えた後に落ちた
       deleteRow(home, started.sessionId)
       mkdirSync(join(home, 'tmp'), { recursive: true })
       renameSync(

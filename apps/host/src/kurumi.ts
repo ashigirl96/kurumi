@@ -58,12 +58,10 @@ const statusOf = (result: SDKResultMessage): FinishedStatus =>
 
 const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionLabel(id)]
 
-/** 動いている Run の、終えるまで Host のメモリにだけある状態 */
 type Live = {
   events: Run['events']
   toolCalls: Run['toolCalls']
   uuid?: string
-  /** この Run に渡した Message の ID */
   readonly messageIds: readonly string[]
 }
 
@@ -113,7 +111,6 @@ export class Kurumi extends Context.Service<
           (d) => Effect.sync(d.close),
         )
         yield* Effect.promise(() => recover(home, db.sessionIds()))
-        // この Host の前の Run は、Host が落ちたときに終わっている
         yield* Effect.sync(db.interruptRunning)
         const store = yield* Effect.acquireRelease(
           Effect.sync(() => openConnections(home)),

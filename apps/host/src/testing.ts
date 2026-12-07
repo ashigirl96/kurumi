@@ -47,7 +47,6 @@ export const spawnHost = (
   return { proc, deniedHosts }
 }
 
-/** 起動の途中で止まる Host の終了コードと出力を返す。起きてしまった Host は止めて失敗させる */
 const startHostThatExits = async (
   env: Record<string, string>,
   home: string,
