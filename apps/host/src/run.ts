@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { runAgent } from '@kurumi/agent/agent'
-import { ensureImage, readActions } from '@kurumi/agent/image'
+import { ensureImage } from '@kurumi/agent/image'
 import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
@@ -10,8 +10,14 @@ import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-ga
 import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
-import { type PluginUse, writeCodemodeFiles } from './codemode.ts'
-import { instructionsDir, removeTree, type Start, tmpDir, workDir } from './sessions.ts'
+import {
+  codemodeDir,
+  instructionsDir,
+  removeTree,
+  type Start,
+  tmpDir,
+  workDir,
+} from './sessions.ts'
 import { recordToolCalls } from './tool-calls.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
@@ -30,7 +36,6 @@ export type RunInput = {
   readonly start: Start
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly deniedHosts: ReadonlySet<string>
-  readonly plugins: readonly PluginUse[]
   readonly onEvent: (event: GatewayEvent) => void
   readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
   readonly onUuid: (uuid: string) => void
@@ -46,12 +51,11 @@ const runDirs = (home: string, id: string) =>
       const dir = join(tmpDir(home), 'runs', id)
       const dirs = {
         configDir: join(dir, 'cfg'),
-        codemodeDir: join(dir, 'codemode'),
         homeDir: join(dir, 'home'),
       }
       for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 })
       mkdirSync(join(dirs.configDir, 'projects'), { mode: 0o700 })
-      return { dir, dirs: { ...dirs, actionsRule: join(dir, 'kurumi-actions.md') } }
+      return { dir, dirs }
     }),
     ({ dir }) => Effect.promise(() => removeTree(dir)),
   )
@@ -66,21 +70,9 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
     ],
     { concurrency: 'unbounded' },
   )
-  // Plugin を持つ Connection を名指さない Run は、一覧を取りに行かない（取れなくても影響しない）
-  const actions =
-    input.plugins.length === 0
-      ? []
-      : yield* Effect.tryPromise({
-          try: () => readActions(image),
-          catch: (e) =>
-            new RunSetupError(
-              `the Action list is unavailable: ${e instanceof Error ? e.message : String(e)}`,
-            ),
-        })
   const { dirs } = yield* runDirs(input.home, input.id)
   // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
   mkdirSync(input.projectsDir, { recursive: true, mode: 0o700 })
-  writeCodemodeFiles(dirs, input.plugins, actions)
   const proxyToken = crypto.randomUUID()
   const gateway = yield* Effect.acquireRelease(
     Effect.tryPromise(() =>
@@ -101,6 +93,7 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,
+    codemodeDir: codemodeDir(input.home),
     instructionsDir: instructionsDir(input.home),
     workDir: workDir(input.home),
     projectsDir: input.projectsDir,

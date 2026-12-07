@@ -19,9 +19,8 @@ import {
   AlertDialogTrigger,
 } from '@ui-sdk/react/alert-dialog'
 import { Button } from '@ui-sdk/react/button'
-import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
-import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '@ui-sdk/react/field'
+import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { Input } from '@ui-sdk/react/input'
 import {
   PasswordInput,
@@ -29,6 +28,7 @@ import {
   PasswordInputToggle,
 } from '@ui-sdk/react/password-input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/react/select'
+import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Textarea } from '@ui-sdk/react/textarea'
 import { type ReactNode, useState } from 'react'
 
@@ -128,12 +128,23 @@ export const HostPanel = ({
 
 const ConnectionRow = ({
   connection,
+  setEnabled,
   remove,
 }: {
   connection: Connection
+  setEnabled: (name: string, enabled: boolean) => void
   remove: (name: string) => void
 }) => (
   <tr>
+    <td>
+      <Switch
+        aria-label={`Enable ${connection.name}`}
+        checked={connection.enabled}
+        onCheckedChange={(next) => setEnabled(connection.name, next)}
+      >
+        <SwitchThumb />
+      </Switch>
+    </td>
     <td className="mono">{connection.name}</td>
     <td className="mono">{destinations(connection).join(' ')}</td>
     <td className="mono">{connection.plugin ?? '—'}</td>
@@ -149,7 +160,7 @@ const ConnectionRow = ({
           <div data-slot="stack">
             <AlertDialogTitle>Remove connection {connection.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its stored secret is deleted. Runs that name it will fail to start.
+              Its stored secret is deleted, and no Run can use it.
             </AlertDialogDescription>
           </div>
           <div data-slot="row">
@@ -194,8 +205,8 @@ export const ConnectionsPanel = ({
   return (
     <section aria-label="Connections" className="stack">
       <PanelHead title="Connections">
-        Secrets the Credential Gateway attaches to requests for their destinations. A run uses only
-        the connections you pick for it.
+        Secrets the Credential Gateway attaches to requests for their destinations. Every run uses
+        the enabled connections.
       </PanelHead>
       {connections === undefined ? (
         <Empty>Loading connections…</Empty>
@@ -205,6 +216,7 @@ export const ConnectionsPanel = ({
         <ScrollTable label="Connections list">
           <thead>
             <tr>
+              <th scope="col">Enabled</th>
               <th scope="col">Name</th>
               <th scope="col">Destinations</th>
               <th scope="col">Plugin</th>
@@ -218,6 +230,13 @@ export const ConnectionsPanel = ({
               <ConnectionRow
                 key={c.name}
                 connection={c}
+                setEnabled={(n, enabled) =>
+                  void act(() =>
+                    host((h) =>
+                      h.connections.setEnabled({ params: { name: n }, payload: { enabled } }),
+                    ),
+                  )
+                }
                 remove={(n) =>
                   void act(() => host((h) => h.connections.remove({ params: { name: n } })))
                 }
@@ -453,14 +472,6 @@ const RunItem = ({ run }: { run: Run }) => (
       <div className="stack">
         <dl className="facts">
           <div>
-            <dt>Connections</dt>
-            <dd className="mono">{run.connectionNames.join(', ') || '—'}</dd>
-          </div>
-          <div>
-            <dt>Plugins</dt>
-            <dd className="mono">{run.plugins.join(', ') || '—'}</dd>
-          </div>
-          <div>
             <dt>Session</dt>
             <dd className="mono">{run.sessionId}</dd>
           </div>
@@ -526,12 +537,10 @@ const newSession = 'new'
 
 export const RunsPanel = ({
   runs,
-  connections,
   sessions,
   refresh,
 }: {
   runs?: readonly Run[] | undefined
-  connections: readonly Connection[]
   sessions: readonly Session[]
   refresh: () => Promise<unknown>
 }) => {
@@ -544,10 +553,7 @@ export const RunsPanel = ({
       label: `${s.id}${s.runningRunId ? ` (run ${s.runningRunId} running)` : ''}`,
     })),
   ]
-  const [chosen, setChosen] = useState<readonly string[]>(['anthropic'])
   const [message, setMessage] = useState<string>()
-  const toggle = (name: string, on: boolean) =>
-    setChosen((now) => (on ? [...now, name] : now.filter((n) => n !== name)))
 
   return (
     <section aria-label="Runs" className="stack">
@@ -560,11 +566,7 @@ export const RunsPanel = ({
           e.preventDefault()
           void host((h) =>
             h.runs.start({
-              payload: {
-                prompt,
-                connectionNames: chosen.filter((n) => connections.some((c) => c.name === n)),
-                sessionId: sessionId === newSession ? undefined : sessionId,
-              },
+              payload: { prompt, sessionId: sessionId === newSession ? undefined : sessionId },
             }),
           ).then(
             () => (setMessage(undefined), setPrompt(''), refresh()),
@@ -596,26 +598,6 @@ export const RunsPanel = ({
             </SelectContent>
           </Select>
         </Field>
-        <FieldSet>
-          <FieldLegend>Connections for this run</FieldLegend>
-          {connections.length === 0 ? (
-            <Empty>No connections to choose from.</Empty>
-          ) : (
-            <FieldGroup className="choices">
-              {connections.map((c) => (
-                <Field key={c.name}>
-                  <Checkbox
-                    checked={chosen.includes(c.name)}
-                    onCheckedChange={(next) => toggle(c.name, next === true)}
-                  >
-                    <CheckboxIndicator aria-hidden="true" />
-                  </Checkbox>
-                  <FieldLabel>{c.name}</FieldLabel>
-                </Field>
-              ))}
-            </FieldGroup>
-          )}
-        </FieldSet>
         <InlineError message={message} />
         <div>
           <Button type="submit" data-variant="solid">

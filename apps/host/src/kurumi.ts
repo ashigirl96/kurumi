@@ -25,9 +25,9 @@ import {
   SessionNotFound,
   type Template,
 } from '@kurumi/host-api'
-import { Cause, Context, Effect, Exit, FiberMap, Layer, Struct } from 'effect'
+import { Cause, Context, Effect, Exit, FiberMap, Layer, Semaphore, Struct } from 'effect'
 
-import type { PluginUse } from './codemode.ts'
+import { writeCodemodeFiles } from './codemode.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
 import {
@@ -80,12 +80,15 @@ export class Kurumi extends Context.Service<
       readonly name?: string | undefined
       readonly secret: string
     }) => Effect.Effect<Connection, ConnectionRejected>
+    readonly setConnectionEnabled: (
+      name: string,
+      enabled: boolean,
+    ) => Effect.Effect<Connection, ConnectionNotFound>
     readonly removeConnection: (name: string) => Effect.Effect<void, ConnectionNotFound>
     readonly listRuns: Effect.Effect<readonly Run[]>
     readonly getRun: (id: string) => Effect.Effect<Run, RunNotFound>
     readonly startRun: (input: {
       readonly prompt: string
-      readonly connectionNames: readonly string[]
       readonly sessionId?: string | undefined
     }) => Effect.Effect<Run, RunRejected | SessionNotFound | SessionBusy>
     readonly cancelRun: (id: string) => Effect.Effect<Run, RunNotFound>
@@ -105,6 +108,44 @@ export class Kurumi extends Context.Service<
         const store = yield* Effect.acquireRelease(
           Effect.sync(() => openConnections(home)),
           (s) => Effect.sync(s.close),
+        )
+        // Action の案内と Codemode の設定は Kurumi Home に 1 組で、書き手はこの処理だけ。直列にして、並行の変更の古い読みが新しい読みを上書きしないようにする
+        const syncLock = yield* Semaphore.make(1)
+        // `changes` は DB の変更の回数、`written` はファイルに映した回数。起動のときは必ず書く
+        let changes = 1
+        let written = 0
+        const syncFiles = Effect.gen(function* () {
+          const seen = changes
+          if (written === seen) return
+          const enabled = store.list().filter((c) => c.enabled)
+          const actions = enabled.some((c) => c.plugin !== undefined)
+            ? yield* Effect.tryPromise({
+                try: async () => readActions(await ensureImage()),
+                catch: (e) => new RunSetupError(`the Action list is unavailable: ${messageOf(e)}`),
+              })
+            : []
+          yield* Effect.try({
+            try: () => writeCodemodeFiles(home, enabled, actions),
+            catch: (e) =>
+              new RunSetupError(
+                `could not write the Action rule and the Codemode config: ${messageOf(e)}`,
+              ),
+          })
+          written = seen
+        }).pipe(syncLock.withPermits(1))
+        /** 失敗しても DB が正本で、次の Run の開始で作り直す */
+        const changed = Effect.sync(() => changes++).pipe(
+          Effect.andThen(syncFiles),
+          Effect.catch((e) =>
+            Effect.logWarning('could not update the Action rule and the Codemode config', e),
+          ),
+        )
+        // Docker が上がっていなくても Host API は起きる
+        yield* syncFiles.pipe(
+          Effect.catch((e) =>
+            Effect.logWarning('could not write the Action rule and the Codemode config', e),
+          ),
+          Effect.forkScoped,
         )
         // Host が止まると、走っている Run の fiber を中断し、その片付けを待つ
         const fibers = yield* FiberMap.make<string>()
@@ -222,17 +263,27 @@ export class Kurumi extends Context.Service<
                 return withPluginName({
                   name: name ?? template,
                   destinations: t.destinations,
+                  enabled: true,
                   ...(t.plugin ? { plugin: t.plugin } : {}),
                 })
               },
               catch: (e) => new ConnectionRejected({ message: messageOf(e) }),
-            }),
+            }).pipe(Effect.tap(() => changed)),
+
+          setConnectionEnabled: (name, enabled) =>
+            Effect.try({
+              try: () => {
+                store.setEnabled(name, enabled)
+                return withPluginName(store.list().find((c) => c.name === name)!)
+              },
+              catch: () => new ConnectionNotFound({ name }),
+            }).pipe(Effect.tap(() => changed)),
 
           removeConnection: (name) =>
             Effect.try({
               try: () => store.remove(name),
               catch: () => new ConnectionNotFound({ name }),
-            }),
+            }).pipe(Effect.andThen(changed)),
 
           listRuns: Effect.sync(() => [...runs.values()].toReversed().map(toRun)),
 
@@ -296,10 +347,10 @@ export class Kurumi extends Context.Service<
               yield* Effect.logInfo(`session ${id} removed`)
             }),
 
-          startRun: ({ prompt, connectionNames, sessionId: requested }) =>
+          startRun: ({ prompt, sessionId: requested }) =>
             Effect.gen(function* () {
               const credentials = yield* Effect.try({
-                try: () => store.credentials(connectionNames),
+                try: () => store.credentials(),
                 catch: (e) => new RunRejected({ message: messageOf(e) }),
               })
               const deniedHosts = yield* Effect.try({
@@ -308,13 +359,8 @@ export class Kurumi extends Context.Service<
               })
               if (!credentials.has(modelApi))
                 return yield* new RunRejected({
-                  message: `name a connection for ${modelApi} (e.g. anthropic)`,
+                  message: `enable a connection for ${modelApi} (e.g. anthropic)`,
                 })
-              const connections = new Map(store.list().map((c) => [c.name, c]))
-              const uses: PluginUse[] = [...new Set(connectionNames)].flatMap((name) => {
-                const plugin = connections.get(name)?.plugin
-                return plugin === undefined ? [] : [{ connection: name, plugin }]
-              })
               const sessionId = requested ?? crypto.randomUUID()
               const id = newId()
               const finish = (status: RunStatus) =>
@@ -342,6 +388,7 @@ export class Kurumi extends Context.Service<
                       `the conversation transcript is lost, so the agent would not know the earlier conversation of session ${sessionId}`,
                     ),
                   )
+                yield* syncFiles
                 return yield* executeRun({
                   home,
                   id,
@@ -351,7 +398,6 @@ export class Kurumi extends Context.Service<
                   start,
                   credentials,
                   deniedHosts,
-                  plugins: uses,
                   onEvent: (e) => update(id, (r) => ({ ...r, events: [...r.events, e] })),
                   onToolCalls: (f) => update(id, (r) => ({ ...r, toolCalls: f(r.toolCalls) })),
                   onUuid: (uuid) => update(id, (r) => ({ ...r, uuid })),
@@ -362,8 +408,6 @@ export class Kurumi extends Context.Service<
                 const run: RunRecord = {
                   id,
                   prompt,
-                  connectionNames,
-                  plugins: [...new Set(uses.map((u) => u.plugin.name))],
                   sessionId,
                   startedAt: Date.now(),
                   seq: ++lastSeq,
@@ -396,7 +440,7 @@ export class Kurumi extends Context.Service<
               const run = yield* requested === undefined
                 ? begin
                 : claim(sessionId, { _tag: 'staleSandbox' }, begin)
-              yield* Effect.logInfo(`run ${id} started`, { connectionNames })
+              yield* Effect.logInfo(`run ${id} started`)
               return toRun(run)
             }),
         })

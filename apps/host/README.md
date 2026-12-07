@@ -70,15 +70,17 @@ CLI と Web は同じ操作を持つ。
 | Host の状態 | `kurumi status` | Host |
 | Connection の一覧・雛形 | `kurumi connection list`・`kurumi connection templates` | Connections |
 | Connection を足す | `printf %s "$TOKEN" \| kurumi connection add anthropic [--name <名前>]` | Connections の add |
+| Connection を有効・無効にする | `kurumi connection enable <名前>`・`kurumi connection disable <名前>` | Connections の行の Enable のスイッチ |
 | Connection を消す | `kurumi connection remove <名前>` | Connections の remove |
 | Action の一覧 | `kurumi action list` | Actions |
-| Run を始める | `kurumi run start -c anthropic [-c github] [--session <Session>] [--detach] '<プロンプト>'` | Runs の start（Session を選ぶ） |
+| Run を始める | `kurumi run start [--session <Session>] [--detach] '<プロンプト>'` | Runs の start（Session を選ぶ） |
 | Run の一覧・詳細 | `kurumi run list`・`kurumi run show <id>` | Runs |
 | Run を止める | `kurumi run cancel <id>` | Runs の Run の詳細の stop |
 | Session の一覧・詳細 | `kurumi session list`・`kurumi session show <id>` | Sessions |
 | Session を消す | `kurumi session remove <id>` | Sessions の詳細の remove |
 
-- `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin が出る。
+- `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が有効か（`connection list` は `enabled`・`disabled`）と、対応する Plugin が出る（無ければ `-`）。
+- Connection の有効・無効は `connections.db` に 1 つだけ持ち、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶ手段は無い。足した Connection は有効で、有効・無効の表を持たない古い `connections.db` の Connection は、すべて無効で読まれる。使うなら `connection enable` で有効にする。動いている Run の Credential Gateway は、始めたときの Connection のままで、変えた後に始める Run から効く。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
 - `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` と `tunneled` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
 - `--session` を付けると、その Session の続きとして Run が動き、Agent は前の Run の会話を覚えている。付けなければ新しい Session ができる。会話をやり直したいときは、新しい Session で始める。`run start` は標準エラーに Run と Session の ID を出す。同じ Session で Run が動いている間は、次の Run が `session <id> is busy: run <id> is running` で断られる。異なる Session の Run は同時に動ける。
@@ -95,14 +97,15 @@ CLI と Web は同じ操作を持つ。
 <Kurumi Home>/
   etc/claude-code/                 # Kurumi Instructions。起動のたびに repo の正本で置き換え、/etc/claude-code に読み取り専用で mount する
     CLAUDE.md
-    .claude/rules/kurumi-actions.md  # Run ごとの Action の案内を重ねる受け口
+    .claude/rules/kurumi-actions.md  # 有効な Connection から Host が作る Action の案内。Connection を変えたときと Host の起動のときに作り直す
     .claude/skills/
+  etc/codemode/config.json         # Codemode の設定（秘密は偽の値）。/.codemode に読み取り専用で mount する。案内と同じときに作り直す
   work/                            # /work に mount する。全 Session が共有する。User Instructions（CLAUDE.md と .claude/）もここ
   sessions/<Session の ID>/
     projects/                      # /cfg/projects に mount する。Claude Code が会話記録を書く
     runs/<Run の ID>.json          # Run の記録。どこにも mount しない
   tmp/                             # Host の一時物。起動のたびに中を消す
-    runs/<Run の ID>/              # Run ごとの /cfg・/.codemode・HOME・kurumi-actions.md。Run が終わると消す
+    runs/<Run の ID>/              # Run ごとの /cfg・HOME。Run が終わると消す
 ```
 
 ## Codemode の Plugin
@@ -110,15 +113,15 @@ CLI と Web は同じ操作を持つ。
 Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の Action を 1 つのコードで組み合わせて呼べる。Codemode はイメージに入れた `@shiftlabs/codemode` で、`codemode` は bun で動かす（イメージの `node` 20 の `fetch` は `HTTPS_PROXY` を読まず、中継を通らないため）。Plugin は Agent Sandbox の中でだけ動き、安全性の境界は今までどおり Agent Sandbox と Credential Gateway が持つ。
 
 - Template が `plugin` を持つとき（今は `github` だけ）、Connection を足すときにその対応が Connection に写る。**既にある Connection は Plugin を持たない**（自動では書き込まない）。Codemode から使うには、Connection を消して足し直す。
-- Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/tmp/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/tmp/runs/<id>/kurumi-actions.md` で、`/etc/claude-code/.claude/rules/kurumi-actions.md` に読み取り専用で重ねる（Action の無い Run も同じ）。使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
-- `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、Plugin を持つ Connection を名指した Run だけが `the Action list is unavailable: <原因>` で失敗し、Plugin を持たない Run と、ほかの操作は影響を受けない。
+- Host は、有効な Connection のうち Plugin を持つものから 2 つのファイルを、Kurumi Home に 1 組だけ作る。Connection の追加・削除・有効化・無効化と Host の起動のときに作り直し（DB の変更に追い付いていなければ、Run の開始でも作り直す）、書き手は Host の 1 つの処理だけである。Codemode の設定は `<Kurumi Home>/etc/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/etc/claude-code/.claude/rules/kurumi-actions.md` で、Kurumi Instructions の一部として `/etc/claude-code` ごと読み取り専用で mount する（Action の無いときも同じ）。使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。作り直しに失敗しても（Docker が使えないときなど）、Connection の操作は成功し、警告のログだけを残す。
+- `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、有効な Connection に Plugin を持つものがあるときの Run の開始だけが `the Action list is unavailable: <原因>` で失敗し、ほかの操作は影響を受けない。
 - Credential Gateway の出来事（`sent`・`failed`・`refused`・`tunneled`）は通信の観測で、どの Action が動いたかも、外部サービスでの副作用の成否も保証しない。
 
 ## 1 回の Run
 
-1. Host API の `POST /api/runs` を Kurumi のサービスが受け、名指した Connection の秘密を保管から読む。モデルの API の Connection が無ければ断る。
+1. Host API の `POST /api/runs` を Kurumi のサービスが受け、有効な Connection の秘密を保管から読む。モデルの API の有効な Connection が無ければ断る。
 2. Run を `running` で記録して応答し、裏の fiber で残りを進める。
-3. Codemode の設定と Action の案内を作る。Action の一覧は、Plugin を持つ Connection を名指したときだけ読む（名指さない Run は connections が空で、案内は Action が無いと書く）。
+3. Codemode の設定と Action の案内が、DB の変更に追い付いていなければ作り直す。Action の一覧は、有効な Connection に Plugin を持つものがあるときだけ読む。
 4. Credential Gateway を `127.0.0.1` の空いている port で起こす（`packages/credential-gateway`）。
 5. `--internal` のネットワークと、秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
 6. Claude Agent SDK の `query()` が、CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。Gateway の出来事は Run に積む。
@@ -130,15 +133,15 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 - Host は、自分の番地でない `Host` ヘッダー（DNS rebinding）と、許した Web の出自でない `Origin`（ほかのサイトのページ）の要求も 403 で断る。Web のサーバーはトークンを付けて中継するので、ほかのサイトのページはここで止める。Web のサーバーは、入場のトークンが無い要求と、自分の番地でない `Host` ヘッダーの要求を中継しない。コンテナからは Web のサーバーにも届き、ヘッダーも偽れるため。
 - コンテナには本物の秘密を渡さない。CLI と `gh` には偽の値を渡し、Credential Gateway がクライアントの認証ヘッダーを本物の値に置き換える。
 - コンテナは `--read-only`、`--cap-drop ALL`、`no-new-privileges`、ホストの利用者の uid で動く。外の名前は引けず、外へ出る経路は中継と Credential Gateway だけである。
-- Credential Gateway は、プロキシの資格情報を持たない要求を `407` で断る。Run で名指した Connection の宛先には Credential を付けて送り、ほかの宛先へは Credential を付けずに繋ぐ。Denied Host と内部の番地は `403` で断る。詳しくは次の節。
+- Credential Gateway は、プロキシの資格情報を持たない要求を `407` で断る。有効な Connection の宛先には Credential を付けて送り、ほかの宛先へは Credential を付けずに繋ぐ。Denied Host と内部の番地は `403` で断る。詳しくは次の節。
 - 秘密は `connections.db` に AES-256-GCM で封をして置き、鍵は隣の `connections.key`（0600）に置く。
-- SDK の `settingSources: ['user', 'project']` で、Claude Code は `/etc/claude-code`（Kurumi Instructions。読み取り専用で、Agent は書き換えられない）と、`/work` の `CLAUDE.md` と `.claude/`（User Instructions。利用者と Agent が書き、すべての Session の以後の Run に効く）を標準の方法で読む。`local` は読まない。User Instructions を変えても、Run の Connection・Denied Host・mount・Credential は変わらず、外への要求は Credential Gateway が判断する。`strictMcpConfig` で、MCP の設定は読ませない。会話記録の自動削除は Claude Code の標準に任せる。
+- SDK の `settingSources: ['user', 'project']` で、Claude Code は `/etc/claude-code`（Kurumi Instructions。読み取り専用で、Agent は書き換えられない）と、`/work` の `CLAUDE.md` と `.claude/`（User Instructions。利用者と Agent が書き、すべての Session の以後の Run に効く）を標準の方法で読む。`local` は読まない。User Instructions を変えても、有効な Connection・Denied Host・mount・Credential は変わらず、外への要求は Credential Gateway が判断する。`strictMcpConfig` で、MCP の設定は読ませない。会話記録の自動削除は Claude Code の標準に任せる。
 
 ## 公開の宛先と Denied Host
 
-Credential Gateway は、Run で名指した Connection の宛先への要求にだけ、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、method と port を絞らず繋ぐ。`CONNECT` は中身を見ずに両方向へ流し（出来事は `tunneled`）、絶対形式の `http://` の要求は `proxy-authorization` などを消して送る（出来事は `connection` の無い `sent` か `failed`）。リダイレクトは追わず、3xx はそのまま Agent に返る。Agent が次に送る要求は、新しい要求として判断される。
+Credential Gateway は、有効な Connection の宛先への要求にだけ、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、method と port を絞らず繋ぐ。`CONNECT` は中身を見ずに両方向へ流し（出来事は `tunneled`）、絶対形式の `http://` の要求は `proxy-authorization` などを消して送る（出来事は `connection` の無い `sent` か `failed`）。リダイレクトは追わず、3xx はそのまま Agent に返る。Agent が次に送る要求は、新しい要求として判断される。
 
-宛先の名前は 1 回の要求につき 1 回だけホストで引き、次の順に判断する。Run の Connection の宛先も同じ規則で検査する。
+宛先の名前は 1 回の要求につき 1 回だけホストで引き、次の順に判断する。有効な Connection の宛先も同じ規則で検査する。
 
 1. 名前が Denied Host なら `403`（理由 `denied-host`）。
 2. 引いた番地の 1 つでも Internal Address なら `403`（理由 `internal-address`）。名前を引けなければ理由なしの `403`。
@@ -169,7 +172,7 @@ Denied Host が断る範囲は次のとおり。照らすのは要求が名指�
 | その名前への `CONNECT`（どの port でも） | 断る |
 | その名前の `http://` の URL（どの port、どの method でも） | 断る |
 | 大文字小文字や末尾の点を変えた同じ名前 | 断る |
-| その名前が Run の Connection の宛先のとき | 断る |
+| その名前が有効な Connection の宛先のとき | 断る |
 | 同じサーバーの IP の literal への要求 | 断らない |
 | 同じサーバーに解決される別の名前（CNAME の別名など） | 断らない |
 | サブドメイン | 断らない |

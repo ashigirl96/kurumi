@@ -17,13 +17,25 @@ export class ConnectionError extends Error {}
 
 const nameRule = /^[a-z0-9][a-z0-9-]{0,62}$/
 
-type Row = { name: string; destinations: string; secret: Uint8Array; plugin: string | null }
+type Row = {
+  name: string
+  destinations: string
+  secret: Uint8Array
+  plugin: string | null
+  enabled: number
+}
 
 const toConnection = (row: Row): Connection => {
   const destinations: Destination[] = JSON.parse(row.destinations)
+  const enabled = row.enabled === 1
   return row.plugin === null
-    ? { name: row.name, destinations }
-    : { name: row.name, destinations, plugin: JSON.parse(row.plugin) satisfies PluginBinding }
+    ? { name: row.name, destinations, enabled }
+    : {
+        name: row.name,
+        destinations,
+        enabled,
+        plugin: JSON.parse(row.plugin) satisfies PluginBinding,
+      }
 }
 
 export const openConnections = (dir: string) => {
@@ -31,20 +43,22 @@ export const openConnections = (dir: string) => {
   const dbPath = join(dir, 'connections.db')
   const db = new Database(dbPath, { create: true, strict: true })
   chmodSync(dbPath, 0o600)
+  db.run('pragma foreign_keys = on')
   db.run(
-    'create table if not exists connections (name text primary key, destinations text not null, secret blob not null) strict',
+    'create table if not exists connections (name text primary key, destinations text not null, secret blob not null, plugin text) strict',
   )
-  // 列を足す前の保管は、既にある行を書き換えず、Plugin なしのまま読む
-  if (
-    !db
-      .query<{ name: string }, []>('pragma table_info(connections)')
-      .all()
-      .some((c) => c.name === 'plugin')
+  // 行が無ければ無効。この表を持たない古い保管の Connection は、権限を広げずに無効のまま読める
+  db.run(
+    'create table if not exists enabled_connections (name text primary key references connections(name) on delete cascade) strict',
   )
-    db.run('alter table connections add column plugin text')
   const keyPath = join(dir, 'connections.key')
   const key = readKey(keyPath) ?? createKey(keyPath)
-  const rows = () => db.query<Row, []>('select * from connections order by name').all()
+  const rows = () =>
+    db
+      .query<Row, []>(
+        'select c.*, e.name is not null as enabled from connections c left join enabled_connections e on e.name = c.name order by c.name',
+      )
+      .all()
 
   return {
     list: (): Connection[] => rows().map(toConnection),
@@ -67,15 +81,18 @@ export const openConnections = (dir: string) => {
           throw new ConnectionError(`${keyOf(d)} already belongs to connection ${owner}`)
       }
       try {
-        db.query(
-          'insert into connections (name, destinations, secret, plugin) values (?, ?, ?, ?)',
-        ).run(
-          name,
-          JSON.stringify(destinations),
-          // aad に名前を入れ、封を別の行へ写しても開けないようにする
-          seal(key, name, secret),
-          plugin === undefined ? null : JSON.stringify(plugin),
-        )
+        db.transaction(() => {
+          db.query(
+            'insert into connections (name, destinations, secret, plugin) values (?, ?, ?, ?)',
+          ).run(
+            name,
+            JSON.stringify(destinations),
+            // aad に名前を入れ、封を別の行へ写しても開けないようにする
+            seal(key, name, secret),
+            plugin === undefined ? null : JSON.stringify(plugin),
+          )
+          db.query('insert into enabled_connections (name) values (?)').run(name)
+        })()
       } catch (e) {
         if (String(e).includes('UNIQUE'))
           throw new ConnectionError(`connection ${name} already exists`)
@@ -88,16 +105,24 @@ export const openConnections = (dir: string) => {
         throw new ConnectionError(`no connection named ${name}`)
     },
 
-    credentials: (names: readonly string[]): ReadonlyMap<HostPortKey, Credential> => {
-      const byName = new Map(rows().map((r) => [r.name, r]))
+    setEnabled: (name: string, enabled: boolean) => {
+      if (!rows().some((r) => r.name === name))
+        throw new ConnectionError(`no connection named ${name}`)
+      db.query(
+        enabled
+          ? 'insert or ignore into enabled_connections (name) values (?)'
+          : 'delete from enabled_connections where name = ?',
+      ).run(name)
+    },
+
+    credentials: (): ReadonlyMap<HostPortKey, Credential> => {
       const out = new Map<HostPortKey, Credential>()
-      for (const name of new Set(names)) {
-        const row = byName.get(name)
-        if (row === undefined) throw new ConnectionError(`no connection named ${name}`)
-        const secret = unseal(key, name, Buffer.from(row.secret))
-        if (typeof secret !== 'string') throw new ConnectionError(`connection ${name} is malformed`)
+      for (const row of rows().filter((r) => r.enabled === 1)) {
+        const secret = unseal(key, row.name, Buffer.from(row.secret))
+        if (typeof secret !== 'string')
+          throw new ConnectionError(`connection ${row.name} is malformed`)
         for (const d of toConnection(row).destinations)
-          out.set(keyOf(d), { connection: name, attach: d.attach, secret })
+          out.set(keyOf(d), { connection: row.name, attach: d.attach, secret })
       }
       return out
     },

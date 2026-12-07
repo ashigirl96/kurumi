@@ -14,10 +14,7 @@ export type SandboxSpec = {
   readonly user: string
   readonly configDir: string
   readonly codemodeDir: string
-  /** Kurumi Instructions */
   readonly instructionsDir: string
-  /** Run ごとの Action の案内。読み取り専用の instructionsDir には runc が mount 先を作れないので、そこに置いた同じ名前のファイルに重ねる */
-  readonly actionsRule: string
   readonly workDir: string
   /** Session の会話記録の置き場。/cfg の残りは Run ごとに新しい */
   readonly projectsDir: string
@@ -111,8 +108,6 @@ export const dockerRunArgs = (
   `${spec.codemodeDir}:/.codemode:ro`,
   '-v',
   `${spec.instructionsDir}:/etc/claude-code:ro`,
-  '-v',
-  `${spec.actionsRule}:/etc/claude-code/.claude/rules/kurumi-actions.md:ro`,
   '-v',
   `${spec.workDir}:/work`,
   '-v',

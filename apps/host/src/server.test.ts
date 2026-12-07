@@ -9,13 +9,17 @@ import { flow } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
 
-import { startHost } from './testing.ts'
+import { fakeDocker, startHost } from './testing.ts'
 
+const docker = fakeDocker()
 let host: Awaited<ReturnType<typeof startHost>>
 beforeAll(async () => {
-  host = await startHost('http://localhost:5173')
+  host = await docker.start()
 })
-afterAll(() => host.stop())
+afterAll(async () => {
+  await host.stop()
+  docker.remove()
+})
 
 const call = <A, E>(f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>) =>
   Effect.runPromise(
@@ -58,15 +62,22 @@ test('Connection を足し、一覧に出し、消す。秘密はどの応答に
   )
   expect(added.name).toBe('gh')
   expect(added.plugin).toBe('github')
+  expect(added.enabled).toBe(true)
   const anthropic = await ok((c) =>
     c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-never-shown' } }),
   )
   expect(anthropic.plugin).toBeUndefined()
   const listed = await ok((c) => c.connections.list())
-  expect(listed.map((x) => [x.name, x.plugin])).toEqual([
-    ['anthropic', undefined],
-    ['gh', 'github'],
+  expect(listed.map((x) => [x.name, x.plugin, x.enabled])).toEqual([
+    ['anthropic', undefined, true],
+    ['gh', 'github', true],
   ])
+  const disabled = await ok((c) =>
+    c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
+  )
+  expect(disabled).toMatchObject({ name: 'gh', enabled: false })
+  expect((await ok((c) => c.connections.list())).map((x) => x.enabled)).toEqual([true, false])
+  await ok((c) => c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: true } }))
   expect(JSON.stringify([added, listed])).not.toContain(secret)
   expect(JSON.stringify([added, listed])).not.toContain('sk-ant-oat-never-shown')
   expect(JSON.stringify(listed)).not.toContain('secretField')
@@ -86,11 +97,13 @@ test('断るときは、型の付いたエラーを返す', async () => {
     name: 'nope',
   })
   expect(
-    await failure((c) => c.runs.start({ payload: { prompt: 'hi', connectionNames: ['nope'] } })),
-  ).toMatchObject({ _tag: 'RunRejected' })
-  expect(
-    await failure((c) => c.runs.start({ payload: { prompt: 'hi', connectionNames: [] } })),
-  ).toMatchObject({ _tag: 'RunRejected' })
+    await failure((c) =>
+      c.connections.setEnabled({ params: { name: 'nope' }, payload: { enabled: true } }),
+    ),
+  ).toMatchObject({ _tag: 'ConnectionNotFound', name: 'nope' })
+  expect(await failure((c) => c.runs.start({ payload: { prompt: 'hi' } }))).toMatchObject({
+    _tag: 'RunRejected',
+  })
   expect(await failure((c) => c.runs.get({ params: { id: 'nope' } }))).toMatchObject({
     _tag: 'RunNotFound',
   })
@@ -165,7 +178,7 @@ test('Docker が見つからない Host は、Action の一覧だけを断り、
   }
 })
 
-test('Action の一覧を読めない Host は、Plugin を持つ Connection を名指した Run だけを、理由を添えて失敗させる', async () => {
+test('Action の一覧を読めない Host は、Plugin を持つ有効な Connection がある Run だけを、理由を添えて失敗させる', async () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
   // image inspect だけが通り、イメージの中身を読む docker run は失敗する
   writeFileSync(
@@ -190,10 +203,8 @@ test('Action の一覧を読めない Host は、Plugin を持つ Connection を
     await client((c) =>
       c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
     )
-    const finished = async (connectionNames: string[]) => {
-      const started = await client((c) =>
-        c.runs.start({ payload: { prompt: 'hi', connectionNames } }),
-      )
+    const finished = async () => {
+      const started = await client((c) => c.runs.start({ payload: { prompt: 'hi' } }))
       for (let i = 0; i < 100; i++) {
         const run = await client((c) => c.runs.get({ params: { id: started.id } }))
         if (run.status._tag !== 'running') return run
@@ -201,15 +212,16 @@ test('Action の一覧を読めない Host は、Plugin を持つ Connection を
       }
       throw new Error('the Run did not finish')
     }
-    const withPlugin = await finished(['anthropic', 'github'])
-    expect(withPlugin.plugins).toEqual(['github'])
+    const withPlugin = await finished()
     expect(withPlugin.status).toMatchObject({ _tag: 'failed' })
     const reason = withPlugin.status._tag === 'failed' ? withPlugin.status.reason : ''
     expect(reason).toContain('the Action list is unavailable:')
     expect(reason).toContain('no actions here')
 
-    const withoutPlugin = await finished(['anthropic'])
-    expect(withoutPlugin.plugins).toEqual([])
+    await client((c) =>
+      c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
+    )
+    const withoutPlugin = await finished()
     expect(withoutPlugin.status).toMatchObject({ _tag: 'failed' })
     const other = withoutPlugin.status._tag === 'failed' ? withoutPlugin.status.reason : ''
     expect(other).not.toContain('Action list')

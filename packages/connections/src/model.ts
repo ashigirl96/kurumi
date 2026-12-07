@@ -23,6 +23,7 @@ export type PluginBinding = { readonly name: string; readonly secretField: strin
 export type Connection = {
   readonly name: string
   readonly destinations: readonly Destination[]
+  readonly enabled: boolean
   readonly plugin?: PluginBinding
 }
 

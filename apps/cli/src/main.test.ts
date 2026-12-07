@@ -6,11 +6,15 @@ import { dirname, join } from 'node:path'
 import { templates } from '@kurumi/connections/model'
 import { fakeDocker, startHost } from '@kurumi/host/testing'
 
+const sharedDocker = fakeDocker()
 let host: Awaited<ReturnType<typeof startHost>>
 beforeAll(async () => {
-  host = await startHost()
+  host = await sharedDocker.start()
 })
-afterAll(() => host.stop())
+afterAll(async () => {
+  await host.stop()
+  sharedDocker.remove()
+})
 
 const kurumi = async (args: string[], { stdin = '', url = host.url, home = host.home } = {}) => {
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), ...args], {
@@ -38,12 +42,20 @@ test('Connection を標準入力の秘密で足し、一覧に秘密を出さず
     0,
   )
   const listed = await kurumi(['connection', 'list'])
-  expect(listed.out).toBe('github\tgithub.com:443 api.github.com:443\tgithub\n')
+  expect(listed.out).toBe('github\tenabled\tgithub.com:443 api.github.com:443\tgithub\n')
   expect(listed.out).not.toContain('github_pat_abc')
   expect((await kurumi(['connection', 'add', 'anthropic'], { stdin: 'sk-ant-oat-abc' })).code).toBe(
     0,
   )
-  expect((await kurumi(['connection', 'list'])).out).toContain('api.anthropic.com:443\t-\n')
+  expect((await kurumi(['connection', 'list'])).out).toContain(
+    'anthropic\tenabled\tapi.anthropic.com:443\t-\n',
+  )
+  expect((await kurumi(['connection', 'disable', 'github'])).out).toBe('disabled github\n')
+  expect((await kurumi(['connection', 'list'])).out).toContain(
+    'github\tdisabled\tgithub.com:443 api.github.com:443\tgithub\n',
+  )
+  expect((await kurumi(['connection', 'enable', 'github'])).out).toBe('enabled github\n')
+  expect((await kurumi(['connection', 'list'])).out).toContain('github\tenabled\t')
   expect((await kurumi(['connection', 'templates'])).out).toBe(
     'anthropic\tapi.anthropic.com:443\t-\ngithub\tgithub.com:443 api.github.com:443\tgithub\n',
   )
@@ -91,9 +103,13 @@ test('Host が断った操作は、理由を 1 行で出して 1 で終わる', 
   })
   const noModel = await kurumi(['run', 'start', 'hello'])
   expect(noModel.code).toBe(1)
-  expect(noModel.err).toContain('name a connection for api.anthropic.com:443')
+  expect(noModel.err).toContain('enable a connection for api.anthropic.com:443')
   const missing = await kurumi(['connection', 'remove', 'nope'])
   expect(missing).toMatchObject({ code: 1, err: 'kurumi: no connection named nope\n' })
+  expect(await kurumi(['connection', 'disable', 'nope'])).toMatchObject({
+    code: 1,
+    err: 'kurumi: no connection named nope\n',
+  })
 })
 
 test('Run を Session で続け、Session の一覧と、その Run を出す。動いている Session への Run は断る', async () => {
@@ -104,7 +120,7 @@ test('Run を Session で続け、Session の一覧と、その Run を出す。
     expect(
       (await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })).code,
     ).toBe(0)
-    const started = await kurumi(['run', 'start', '--detach', '-c', 'anthropic', 'hi'], h)
+    const started = await kurumi(['run', 'start', '--detach', 'hi'], h)
     const [, runId, sid] = /run (\w+), session ([\w-]+)/.exec(started.err) ?? []
     expect(started.code).toBe(0)
     expect((await kurumi(['session', 'list'], h)).out).toMatch(
@@ -115,12 +131,10 @@ test('Run を Session で続け、Session の一覧と、その Run を出す。
     expect(shown.out).toContain(`running\t${runId}\n`)
     expect(shown.out).toContain('stale sandbox\tno\n')
     expect(shown.out).toContain(`\n\n${runId}\trunning\t`)
-    expect(await kurumi(['run', 'start', '-s', sid!, '-c', 'anthropic', 'again'], h)).toMatchObject(
-      {
-        code: 1,
-        err: `kurumi: session ${sid} is busy: run ${runId} is running\n`,
-      },
-    )
+    expect(await kurumi(['run', 'start', '-s', sid!, 'again'], h)).toMatchObject({
+      code: 1,
+      err: `kurumi: session ${sid} is busy: run ${runId} is running\n`,
+    })
     const cancelled = await kurumi(['run', 'cancel', runId!], h)
     expect(cancelled.code).toBe(0)
     expect(cancelled.out).toMatch(new RegExp(`^${runId}\tinterrupted\t\\S+\thi\n$`))
@@ -128,9 +142,7 @@ test('Run を Session で続け、Session の一覧と、その Run を出す。
       code: 1,
       err: 'kurumi: no run nope\n',
     })
-    expect(
-      (await kurumi(['run', 'start', '--detach', '-s', sid!, '-c', 'anthropic', 'again'], h)).code,
-    ).toBe(0)
+    expect((await kurumi(['run', 'start', '--detach', '-s', sid!, 'again'], h)).code).toBe(0)
     expect(await kurumi(['session', 'show', 'nope'], h)).toMatchObject({
       code: 1,
       err: 'kurumi: no session nope\n',
@@ -147,9 +159,7 @@ test('古い Agent Sandbox が残る Session は、詳細にそう出し、Run �
   const h = await docker.start()
   try {
     await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
-    const [, sid] =
-      /session ([\w-]+)/.exec((await kurumi(['run', 'start', '-c', 'anthropic', 'hi'], h)).err) ??
-      []
+    const [, sid] = /session ([\w-]+)/.exec((await kurumi(['run', 'start', 'hi'], h)).err) ?? []
     docker.leftover(sid!)
     expect((await kurumi(['session', 'show', sid!], h)).out).toContain('stale sandbox\tyes\n')
     expect((await kurumi(['status'], h)).out).toContain('leftover sandboxes\t1\n')
@@ -160,20 +170,16 @@ test('古い Agent Sandbox が残る Session は、詳細にそう出し、Run �
       code: 1,
       err: `kurumi: session ${sid} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed\n`,
     }
-    expect(await kurumi(['run', 'start', '-s', sid!, '-c', 'anthropic', 'again'], h)).toMatchObject(
-      busy,
-    )
+    expect(await kurumi(['run', 'start', '-s', sid!, 'again'], h)).toMatchObject(busy)
     expect(await kurumi(['session', 'remove', sid!], h)).toMatchObject(busy)
     docker.allowRemove()
     docker.holdPs()
     const removing = kurumi(['session', 'remove', sid!], h)
     while (!docker.psHeld()) await Bun.sleep(50)
-    expect(await kurumi(['run', 'start', '-s', sid!, '-c', 'anthropic', 'again'], h)).toMatchObject(
-      {
-        code: 1,
-        err: `kurumi: session ${sid} is busy: it is being removed\n`,
-      },
-    )
+    expect(await kurumi(['run', 'start', '-s', sid!, 'again'], h)).toMatchObject({
+      code: 1,
+      err: `kurumi: session ${sid} is busy: it is being removed\n`,
+    })
     docker.holdPs(false)
     expect(await removing).toMatchObject({ code: 0, out: `removed ${sid}\n` })
     expect(await kurumi(['session', 'remove', sid!], h)).toMatchObject({
@@ -216,8 +222,10 @@ test('Zsh の補完を CLI の定義から作る。Template は保管が知る�
     "'remove:Remove a Connection'",
     "'show:Show a Run with its tool calls and the HTTP requests the gateway observed'",
     `:Template to make the Connection from:(${Object.keys(templates).join(' ')})`,
-    "'*--connection[Connection the Run may use (repeatable)]:value:'",
+    "'enable:Enable a Connection for all Runs'",
+    "'disable:Disable a Connection for all Runs'",
   ])
     expect(r.out).toContain(line)
+  expect(r.out).not.toContain('--connection')
   expect((await kurumi(['connection', 'add', 'nope'])).code).not.toBe(0)
 })

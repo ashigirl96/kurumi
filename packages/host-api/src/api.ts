@@ -11,6 +11,8 @@ const Destination = Schema.Struct({ host: Schema.String, port: Schema.Number, at
 export const Connection = Schema.Struct({
   name: Schema.String,
   destinations: Schema.Array(Destination),
+  /** 有効な Connection だけを、すべての Run が使う */
+  enabled: Schema.Boolean,
   plugin: Schema.optional(Schema.String),
 })
 export type Connection = typeof Connection.Type
@@ -75,8 +77,6 @@ export const toolCallLimits = { callsPerRun: 200, charactersPerText: 4_000 } as 
 export const Run = Schema.Struct({
   id: Schema.String,
   prompt: Schema.String,
-  connectionNames: Schema.Array(Schema.String),
-  plugins: Schema.Array(Schema.String),
   sessionId: Schema.String,
   startedAt: Schema.Number,
   finishedAt: Schema.optional(Schema.Number),
@@ -191,6 +191,12 @@ class ConnectionsGroup extends HttpApiGroup.make('connections').add(
     success: Connection.pipe(HttpApiSchema.status(201)),
     error: ConnectionRejected,
   }),
+  HttpApiEndpoint.put('setEnabled', '/connections/:name/enabled', {
+    params: { name: Schema.String },
+    payload: Schema.Struct({ enabled: Schema.Boolean }),
+    success: Connection,
+    error: ConnectionNotFound,
+  }),
   HttpApiEndpoint.delete('remove', '/connections/:name', {
     params: { name: Schema.String },
     error: ConnectionNotFound,
@@ -215,7 +221,6 @@ class RunsGroup extends HttpApiGroup.make('runs').add(
   HttpApiEndpoint.post('start', '/runs', {
     payload: Schema.Struct({
       prompt: Schema.NonEmptyString,
-      connectionNames: Schema.Array(Schema.String),
       /** 省くと新しい Session で動く */
       sessionId: Schema.optional(Schema.String),
     }),

@@ -3,7 +3,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -81,7 +80,7 @@ export const startHost = async (
 
 /**
  * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
- * 起動の間だけ在る Run の `/cfg` の一覧と、コンテナの名前ごとに重ねた Action の案内を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければすぐ失敗する
+ * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければすぐ失敗する
  */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
@@ -92,11 +91,9 @@ dir='${bin}'
 case "$1 $2" in
 "run -i")
   echo "$*" >> "$dir/claude-args"
-  prev=''
-  for a in "$@"; do [ "$prev" = --name ] && name="$a"; prev="$a"; case "$a" in
+  for a in "$@"; do case "$a" in
     dev.kurumi.home=*) echo "label=$a" > "$dir/home-label";;
     *:/cfg) /bin/ls -A "\${a%:/cfg}" > "$dir/cfg-list";;
-    *:/etc/claude-code/.claude/rules/kurumi-actions.md:ro) /bin/cp "\${a%:/etc/claude-code/.claude/rules/kurumi-actions.md:ro}" "$dir/rule-$name";;
   esac; done
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
   exit 1;;
@@ -138,12 +135,6 @@ esac
     holdPs: (hold = true) =>
       hold ? writeFileSync(join(bin, 'ps-hold'), '') : rmSync(join(bin, 'ps-hold')),
     psHeld: () => existsSync(join(bin, 'ps-held')),
-    rules: () =>
-      Object.fromEntries(
-        readdirSync(bin)
-          .filter((f) => f.startsWith('rule-'))
-          .map((f) => [f.slice('rule-'.length), readFileSync(join(bin, f), 'utf8')]),
-      ),
     cfgList: () => readFileSync(join(bin, 'cfg-list'), 'utf8').trim(),
     claudeArgs: () =>
       existsSync(join(bin, 'claude-args'))

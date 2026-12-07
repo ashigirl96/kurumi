@@ -1,27 +1,33 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import type { ImageAction } from '@kurumi/agent/image'
-import type { PluginBinding } from '@kurumi/connections/model'
+import type { Connection, PluginBinding } from '@kurumi/connections/model'
 
-export type PluginUse = { readonly connection: string; readonly plugin: PluginBinding }
+import { codemodeDir, instructionsDir, writeAtomically } from './sessions.ts'
+
+const actionsRulePath = (home: string) =>
+  join(instructionsDir(home), '.claude', 'rules', 'kurumi-actions.md')
+
+const codemodeConfigPath = (home: string) => join(codemodeDir(home), 'config.json')
 
 /** Plugin は設定に秘密の欄が無いと読み込まれないので、欄を埋める偽の値を作る。本物は Credential Gateway が付ける */
 const dummySecret = (plugin: PluginBinding) => `kurumi-dummy-${plugin.name}-secret`
 
-const codemodeFiles = (uses: readonly PluginUse[], actions: readonly ImageAction[]) => {
+const codemodeFiles = (enabled: readonly Connection[], actions: readonly ImageAction[]) => {
+  const withPlugin = enabled.flatMap(({ name, plugin }) => (plugin ? [{ name, plugin }] : []))
   const config = {
-    connections: uses.map(({ connection, plugin }) => ({
-      name: connection,
+    connections: withPlugin.map(({ name, plugin }) => ({
+      name,
       plugin: plugin.name,
       config: { [plugin.secretField]: dummySecret(plugin) },
     })),
   }
-  const names = new Set(uses.map((u) => u.plugin.name))
+  const names = new Set(withPlugin.map((c) => c.plugin.name))
   const usable = actions.filter((a) => names.has(a.plugin))
   const rules =
     usable.length === 0
-      ? '# Actions\n\nNo Action is available in this Run.\n'
+      ? '# Actions\n\nNo Action is available.\n'
       : [
           '# Actions',
           '',
@@ -38,12 +44,16 @@ const codemodeFiles = (uses: readonly PluginUse[], actions: readonly ImageAction
 }
 
 export const writeCodemodeFiles = (
-  dirs: { readonly actionsRule: string; readonly codemodeDir: string },
-  uses: readonly PluginUse[],
+  home: string,
+  enabled: readonly Connection[],
   actions: readonly ImageAction[],
 ) => {
-  const files = codemodeFiles(uses, actions)
-  mkdirSync(dirs.codemodeDir, { recursive: true, mode: 0o700 })
-  writeFileSync(join(dirs.codemodeDir, 'config.json'), files.config)
-  writeFileSync(dirs.actionsRule, files.rules)
+  const files = codemodeFiles(enabled, actions)
+  for (const [path, data] of [
+    [codemodeConfigPath(home), files.config],
+    [actionsRulePath(home), files.rules],
+  ] as const) {
+    mkdirSync(dirname(path), { recursive: true })
+    writeAtomically(home, path, data)
+  }
 }

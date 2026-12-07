@@ -34,6 +34,7 @@ afterAll(async () => {
 const connections: Connection[] = [
   {
     name: 'anthropic',
+    enabled: true,
     destinations: [
       {
         host: 'api.anthropic.com',
@@ -45,6 +46,7 @@ const connections: Connection[] = [
   {
     name: 'github',
     plugin: 'github',
+    enabled: false,
     destinations: [
       {
         host: 'api.github.com',
@@ -60,8 +62,6 @@ const runs: Run[] = [
   {
     id: 'run-1',
     prompt: 'summarize the repo',
-    connectionNames: ['anthropic'],
-    plugins: [],
     sessionId: 's-new',
     startedAt: now - 5000,
     status: { _tag: 'running' },
@@ -71,8 +71,6 @@ const runs: Run[] = [
   {
     id: 'run-2',
     prompt: 'open a pull request',
-    connectionNames: ['anthropic', 'github'],
-    plugins: ['github'],
     sessionId: 's-old',
     startedAt: now - 90_000,
     finishedAt: now - 30_000,
@@ -93,8 +91,6 @@ const runs: Run[] = [
   {
     id: 'run-3',
     prompt: 'break things',
-    connectionNames: [],
-    plugins: [],
     sessionId: 's-b',
     startedAt: now - 3_600_000,
     finishedAt: now - 3_500_000,
@@ -129,6 +125,8 @@ test('an agent finds every Connections control by name and can fill the form', a
     'Connection name (optional)',
     'Secret',
     'Add connection',
+    'Enable anthropic',
+    'Enable github',
     'Remove anthropic',
     'Remove github',
   ]) {
@@ -150,14 +148,26 @@ test('an agent finds every Connections control by name and can fill the form', a
   expect(remove.ok).toBe(false)
 })
 
+test('each Connection has a switch named after it that shows whether it is enabled, and a failed change shows its message', async () => {
+  render(<ConnectionsPanel connections={connections} templates={templates} refresh={refresh} />)
+  const anthropic = screen.getByRole('switch', { name: 'Enable anthropic' })
+  const github = screen.getByRole('switch', { name: 'Enable github' })
+  expect(anthropic.getAttribute('aria-checked')).toBe('true')
+  expect(github.getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(github)
+  expect((await screen.findByRole('alert')).textContent).toContain('Host')
+  expect(github.getAttribute('aria-checked')).toBe('false')
+})
+
 test('an agent finds every Runs control by name and can write a prompt', async () => {
   const agent = createAgent()
-  render(<RunsPanel runs={runs} connections={connections} sessions={sessions} refresh={refresh} />)
+  render(<RunsPanel runs={runs} sessions={sessions} refresh={refresh} />)
 
   const labels = named(agent)
-  for (const label of ['Prompt', 'Session', 'anthropic', 'github', 'Start run']) {
+  for (const label of ['Prompt', 'Session', 'Start run']) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
+  expect(labels).not.toContain('anthropic')
   expect(labels.filter((l) => l?.includes('run-2'))).toHaveLength(1)
 
   const result = await agent.act({
@@ -207,9 +217,8 @@ test('the Actions panel lists each Action, and shows why the list is unavailable
   expect(screen.queryByRole('table')).toBeNull()
 })
 
-test('a Run shows its Plugins, and says the gateway events are HTTP observations', () => {
-  render(<RunsPanel runs={runs} connections={connections} sessions={[]} refresh={refresh} />)
-  expect(screen.getAllByText('Plugins').length).toBeGreaterThan(0)
+test('a Run says the gateway events are HTTP observations', () => {
+  render(<RunsPanel runs={runs} sessions={[]} refresh={refresh} />)
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
 
@@ -225,7 +234,7 @@ test('Credential Gateway の出来事に、公開の宛先への tunnel と、�
       { kind: 'refused', status: 403, host: '127.0.0.1', port: 80, reason: 'internal-address' },
     ],
   }
-  render(<RunsPanel runs={[run]} connections={connections} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
   expect(row('example.com:443')).toContain('tunneled')
   expect(row('denied.test:443')).toContain('403 denied-host')
   expect(row('127.0.0.1:80')).toContain('403 internal-address')
@@ -247,7 +256,7 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
       { id: 't2', name: 'Read', input: { file_path: '/work/a.ts' }, startedAt: now },
     ],
   }
-  render(<RunsPanel runs={[run]} connections={connections} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
   expect(screen.getAllByText('/work/a.ts').map((e) => e.tagName)).not.toContain('PRE')
   expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
     'running',
@@ -280,7 +289,7 @@ test('Session の一覧から詳細を開き、その Session の Run を見せ�
 })
 
 test('Run を始める欄は、新しい Session を既定にし、既存の Session を選べる', () => {
-  render(<RunsPanel runs={[]} connections={connections} sessions={sessions} refresh={refresh} />)
+  render(<RunsPanel runs={[]} sessions={sessions} refresh={refresh} />)
   expect(screen.getByRole('combobox').textContent).toContain('New session')
   fireEvent.click(screen.getByRole('combobox'))
   expect(screen.getByRole('option', { name: 's-new (run run-1 running)' })).toBeTruthy()
@@ -289,7 +298,7 @@ test('Run を始める欄は、新しい Session を既定にし、既存の Ses
 
 test('動いている Run の詳細にだけ、止める操作を名前付きで置く', () => {
   const agent = createAgent()
-  render(<RunsPanel runs={runs} connections={connections} sessions={sessions} refresh={refresh} />)
+  render(<RunsPanel runs={runs} sessions={sessions} refresh={refresh} />)
   const labels = named(agent)
   expect(labels).toContain('Stop run-1')
   expect(labels.filter((l) => l?.startsWith('Stop '))).toEqual(['Stop run-1'])
@@ -297,7 +306,7 @@ test('動いている Run の詳細にだけ、止める操作を名前付きで
 
 test('止まった Run は、失敗ではなく中断として、誰が止めたかを見せる', () => {
   const run: Run = { ...runs[2]!, id: 'run-host', status: { _tag: 'interrupted', by: 'host' } }
-  render(<RunsPanel runs={[run]} connections={connections} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
   expect(screen.getByText('interrupted')).toBeTruthy()
   fireEvent.click(screen.getByText('break things'))
   expect(screen.getAllByText(/Interrupted because the Host stopped/).length).toBeGreaterThan(0)
