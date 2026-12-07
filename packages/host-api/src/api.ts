@@ -72,6 +72,34 @@ export type ToolCall = typeof ToolCall.Type
 
 export const toolCallLimits = { callsPerRun: 200, charactersPerText: 4_000 } as const
 
+/** 正本は反映した後もこの上限を超えない */
+export const userInstructionsLimits = {
+  fileBytes: 256 * 1024,
+  files: 200,
+  totalBytes: 4 * 1024 * 1024,
+  /** パスの区切りの数。`skills/a/b/c/d/e/SKILL.md` が 6 */
+  depth: 6,
+} as const
+
+/** Run の間に Agent Sandbox で起きた変更の 1 件 */
+export const UserInstructionsChange = Schema.Struct({
+  path: Schema.String,
+  kind: Schema.Literals(['added', 'modified', 'removed']),
+  /** conflict は、Run の始めの後に正本がほかで変わっていたこと */
+  result: Schema.Literals(['applied', 'conflict', 'rejected']),
+  reason: Schema.optional(Schema.String),
+})
+export type UserInstructionsChange = typeof UserInstructionsChange.Type
+
+export const UserInstructionsReflection = Schema.Union([
+  Schema.TaggedStruct('reflected', { changes: Schema.Array(UserInstructionsChange) }),
+  /** 何も反映しなかった。sandboxNotRemoved は、Agent Sandbox の削除を確かめられなかったこと */
+  Schema.TaggedStruct('notReflected', {
+    reason: Schema.Literals(['sandboxNotRemoved', 'tooManyFiles', 'tooLarge']),
+  }),
+])
+export type UserInstructionsReflection = typeof UserInstructionsReflection.Type
+
 export const Run = Schema.Struct({
   id: Schema.String,
   prompt: Schema.String,
@@ -84,8 +112,29 @@ export const Run = Schema.Struct({
   status: RunStatus,
   events: Schema.Array(GatewayEvent),
   toolCalls: Schema.Array(ToolCall),
+  /** 走っている Run、Agent Sandbox を作る前に止まった Run、Host が落ちた Run には無い */
+  userInstructions: Schema.optional(UserInstructionsReflection),
 })
 export type Run = typeof Run.Type
+
+/** Kurumi Instructions のファイル。パスは `CLAUDE.md` か `skills/<名前>/...` */
+export const InstructionFile = Schema.Struct({ path: Schema.String, content: Schema.String })
+export type InstructionFile = typeof InstructionFile.Type
+
+export const UserInstructionsEntry = Schema.Struct({
+  path: Schema.String,
+  /** 書くと消すに渡す、中身の hash */
+  hash: Schema.String,
+  size: Schema.Number,
+})
+export type UserInstructionsEntry = typeof UserInstructionsEntry.Type
+
+export const UserInstructionsFile = Schema.Struct({
+  path: Schema.String,
+  content: Schema.String,
+  hash: Schema.String,
+})
+export type UserInstructionsFile = typeof UserInstructionsFile.Type
 
 export const Workspace = Schema.Struct({
   id: Schema.String,
@@ -169,6 +218,25 @@ export class WorkspaceBusy extends Schema.TaggedError<WorkspaceBusy>()(
     ]),
   },
   { httpApiStatus: 409 },
+) {}
+
+/** 読んだ後に正本が変わっていた。新しいファイルは、無いことを前提にする */
+export class UserInstructionsConflict extends Schema.TaggedError<UserInstructionsConflict>()(
+  'UserInstructionsConflict',
+  { path: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
+export class UserInstructionsRejected extends Schema.TaggedError<UserInstructionsRejected>()(
+  'UserInstructionsRejected',
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+
+export class UserInstructionNotFound extends Schema.TaggedError<UserInstructionNotFound>()(
+  'UserInstructionNotFound',
+  { path: Schema.String },
+  { httpApiStatus: 404 },
 ) {}
 
 /** CLI と Web が利用者に見せる、断った理由の文 */
