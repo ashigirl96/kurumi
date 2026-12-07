@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -14,13 +22,13 @@ export const freePort = () =>
   })
 
 /**
- * 本物の Host のプロセスを起こす。`home` を省くと一時の Kurumi Home を作る。
+ * 本物の Host のプロセスを起こす。`home` を省くと、Host が使うのと同じ実体のパスで一時の Kurumi Home を作る。
  * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`kill` は kill -9 で止めて Kurumi Home を残す
  */
 export const startHost = async (
   webOrigin = 'http://localhost:5173',
   env: Record<string, string> = {},
-  home = mkdtempSync(join(tmpdir(), 'kurumi-host-')),
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
 ) => {
   const port = await freePort()
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts')], {
@@ -77,7 +85,10 @@ dir='${bin}'
 case "$1 $2" in
 "run -i")
   echo "$*" >> "$dir/claude-args"
-  for a in "$@"; do case "$a" in *:/cfg) /bin/cp "\${a%:/cfg}/settings.json" "$dir/settings.json";; esac; done
+  for a in "$@"; do case "$a" in
+    dev.kurumi.home=*) echo "label=$a" > "$dir/home-label";;
+    *:/cfg) /bin/cp "\${a%:/cfg}/settings.json" "$dir/settings.json";;
+  esac; done
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
   exit 1;;
 "logs "*) echo listening;;
@@ -87,6 +98,10 @@ case "$1 $2" in
   [ -f "$dir/ps-fails" ] && exit 1
   [ -f "$dir/leftover" ] || exit 0
   ws=$(/bin/cat "$dir/leftover")
+  label=$(/bin/cat "$dir/home-label")
+  same=''
+  for a in "$@"; do [ "$a" = "$label" ] && same=1; done
+  [ -n "$same" ] || exit 0
   case "$*" in *dev.kurumi.workspace=*) case "$*" in *"dev.kurumi.workspace=$ws"*) ;; *) exit 0;; esac;; esac
   echo "leftover-$ws";;
 "rm -f")
@@ -101,7 +116,10 @@ esac
   return {
     bin,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
-    /** その Workspace の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない */
+    /**
+     * その Workspace の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
+     * 本物と同じく、Kurumi Home の名札は最後の Run に付けた文字列と完全に一致するときだけ合う
+     */
     leftover: (workspaceId: string) => writeFileSync(join(bin, 'leftover'), workspaceId),
     allowRemove: () => writeFileSync(join(bin, 'removable'), ''),
     failPs: (fail = true) =>

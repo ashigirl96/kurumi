@@ -383,6 +383,46 @@ test('古い Agent Sandbox が消えたと Docker で確かめられるまで、
   }
 })
 
+test('Kurumi Home を別の綴りで指して起こし直しても、古い Agent Sandbox が消えるまで、その Workspace の Run の開始と削除を断る', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  const home = h.home
+  const link = `${home}-link`
+  symlinkSync(home, link)
+  try {
+    const { ok } = await clientOf(h)
+    const first = await ok(start())
+    const ws = first.workspaceId
+    await until(
+      () => ok((c) => c.runs.get({ params: { id: first.id } })),
+      (r) => r.status._tag !== 'running',
+    )
+    docker.leftover(ws)
+    await h.kill()
+
+    const refused = { _tag: 'WorkspaceBusy', id: ws, reason: { _tag: 'staleSandbox' } }
+    for (const spelling of [`${home}/`, `${home}/./workspaces/..`, link]) {
+      const again = await docker.start(spelling)
+      try {
+        const after = await clientOf(again)
+        expect(await after.ok((c) => c.workspaces.get({ params: { id: ws } }))).toMatchObject({
+          staleSandbox: true,
+        })
+        expect(await after.failure(start(ws))).toMatchObject(refused)
+        expect(
+          await after.failure((c) => c.workspaces.remove({ params: { id: ws } })),
+        ).toMatchObject(refused)
+      } finally {
+        await again.kill()
+      }
+    }
+  } finally {
+    rmSync(link, { force: true })
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
 test('リセットは新しい Session の Workspace を返し、作業ファイルと Run の記録を残し、古い Session のディレクトリをリンクの先を辿らずに消す', async () => {
   const docker = fakeDocker()
   docker.hang()
