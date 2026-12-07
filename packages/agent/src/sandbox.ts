@@ -184,10 +184,14 @@ const dockerClientEnv = () =>
     }),
   )
 
-/** 途中まで作った状態からでも片付く */
+/** 途中まで作った状態からでも片付く。コンテナを消せたかを返す */
 export const removeSandbox = async (spec: SandboxSpec) => {
-  await docker('rm', '-f', spec.name, relayName(spec)).catch(() => {})
+  const removed = await docker('rm', '-f', spec.name, relayName(spec)).then(
+    () => true,
+    () => false,
+  )
   await docker('network', 'rm', spec.name).catch(() => {})
+  return removed
 }
 
 const labelFilters = (labels: readonly string[]) =>

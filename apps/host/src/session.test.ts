@@ -84,18 +84,8 @@ const finishedRun = (ok: Ok, id: string) =>
     (r) => r.status._tag !== 'running',
   )
 
-const settled = (ok: Ok, id: string) =>
-  until(
-    () => ok((c) => c.messages.get({ params: { id } })),
-    (m) => m.status._tag === 'answered' || m.status._tag === 'unanswered',
-  )
-
-const finishedOn = (ok: Ok) => async (sessionId?: string) => {
-  const { status } = await settled(ok, (await ok(send(sessionId))).id)
-  if (status._tag !== 'answered' && status._tag !== 'unanswered')
-    throw new Error(`not settled: ${status._tag}`)
-  return finishedRun(ok, status.runId)
-}
+const finishedOn = (ok: Ok) => async (sessionId?: string) =>
+  finishedRun(ok, deliveredRunId(await ok(send(sessionId))))
 
 const rewriteRun = (
   home: string,
@@ -175,10 +165,14 @@ test('Session を指定しない Message は新しい Session を作り、異な
     expect(detail.staleSandbox).toBe(false)
 
     await ok((c) => c.runs.cancel({ params: { id: firstRun } }))
-    const next = await until(
-      () => ok((c) => c.messages.get({ params: { id: queued.id } })),
-      (m) => m.status._tag === 'delivered',
-    )
+    expect((await ok((c) => c.messages.get({ params: { id: queued.id } }))).status).toEqual({
+      _tag: 'pending',
+      scheduled: false,
+    })
+    expect(await ok((c) => c.status())).toMatchObject({ runningRuns: 1, leftoverSandboxes: 0 })
+    const again = await ok(send(first.sessionId, 'again'))
+    const next = await ok((c) => c.messages.get({ params: { id: queued.id } }))
+    expect(deliveredRunId(next)).toBe(deliveredRunId(again))
     expect(deliveredRunId(next)).not.toBe(firstRun)
     expect(await ok((c) => c.status())).toMatchObject({ runningRuns: 2, leftoverSandboxes: 0 })
   } finally {
@@ -197,8 +191,10 @@ const treeOf = (dir: string) =>
       }),
   )
 
-const ruleOf = (home: string) =>
-  readFileSync(join(home, 'etc', 'claude-code', '.claude', 'rules', 'kurumi-actions.md'), 'utf8')
+const ruleOf = (home: string) => {
+  const path = join(home, 'etc', 'claude-code', '.claude', 'rules', 'kurumi-actions.md')
+  return existsSync(path) ? readFileSync(path, 'utf8') : undefined
+}
 
 const configOf = (home: string): { connections: { name: string; plugin: string }[] } =>
   JSON.parse(readFileSync(join(home, 'etc', 'codemode', 'config.json'), 'utf8'))
@@ -254,10 +250,9 @@ test('Action の案内と Codemode の設定は、Connection の追加・無効�
     const disabled = await docker.start(h.home)
     try {
       await until(
-        () => existsSync(join(h.home, 'etc', 'codemode', 'config.json')),
-        (exists) => exists,
+        () => ruleOf(h.home),
+        (r) => r === noAction,
       )
-      expect(ruleOf(h.home)).toBe(noAction)
       expect(configOf(h.home)).toEqual({ connections: [] })
       const again = await clientOf(disabled)
       await again.ok((c) =>
@@ -270,7 +265,7 @@ test('Action の案内と Codemode の設定は、Connection の追加・無効�
       try {
         await until(
           () => ruleOf(h.home),
-          (r) => r.includes('github.issue.get'),
+          (r) => r?.includes('github.issue.get') ?? false,
         )
         expect(configOf(h.home).connections.map((c) => c.name)).toEqual(['github'])
         await (

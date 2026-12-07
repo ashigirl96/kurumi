@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
-import { type Inbox, runAgent } from '@kurumi/agent/agent'
+import { type AgentHooks, type Inbox, runAgent } from '@kurumi/agent/agent'
 import { ensureImage } from '@kurumi/agent/image'
 import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
@@ -41,6 +41,9 @@ export type RunInput = {
   readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
   readonly onUuid: (uuid: string) => void
   readonly onResult: (result: SDKResultMessage) => void
+  readonly onSpawn: NonNullable<AgentHooks['onSpawn']>
+  readonly onSandboxGone: () => void
+  readonly onInterrupt: NonNullable<AgentHooks['onInterrupt']>
 }
 
 /** Run の準備で止まった理由。利用者に見せる文なので、そのまま Run の失敗の理由にする */
@@ -105,7 +108,10 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
   }
   const sandbox = yield* Effect.acquireRelease(
     Effect.tryPromise(() => openSandbox(spec)),
-    () => Effect.promise(() => removeSandbox(spec)),
+    () =>
+      Effect.promise(() => removeSandbox(spec)).pipe(
+        Effect.flatMap((removed) => (removed ? Effect.sync(input.onSandboxGone) : Effect.void)),
+      ),
   )
   yield* Effect.tryPromise((signal) =>
     runAgent(
@@ -118,7 +124,7 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
         input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken))
         if (m.type === 'result') input.onResult(m)
       },
-      signal,
+      { signal, onSpawn: input.onSpawn, onInterrupt: input.onInterrupt },
     ),
   )
 }, Effect.scoped)

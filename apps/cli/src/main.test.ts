@@ -114,7 +114,7 @@ test('Host が断った操作は、理由を 1 行で出して 1 で終わる', 
 
 const ids = (err: string) => /message ([\w-]+), session ([\w-]+)/.exec(err)?.slice(1) ?? []
 
-test('Message を Session に送り、Session の一覧と、その Session の Message と Run を出す。動いている Session への Message は待ちになり、Run を止めた後に処理される', async () => {
+test('Message を Session に送り、Session の一覧と、その Session の Message と Run を出す。動いている Session への Message は待ちになり、Run を止めた後も待ちのまま残る', async () => {
   const docker = fakeDocker()
   docker.hang()
   const h = await docker.start()
@@ -150,8 +150,8 @@ test('Message を Session に送り、Session の一覧と、その Session の 
     })
     const after = await kurumi(['session', 'show', sid!], h)
     expect(after.out).toContain(`${messageId}\tunanswered\thi\n`)
-    expect(after.out).toMatch(/again\n/)
-    expect((await kurumi(['status'], h)).out).toContain('running runs\t1\nleftover sandboxes\t0\n')
+    expect(after.out).toContain('\tpending (no run is scheduled)\tagain\n')
+    expect((await kurumi(['status'], h)).out).toContain('running runs\t0\nleftover sandboxes\t0\n')
   } finally {
     await h.stop()
     docker.remove()
@@ -195,29 +195,34 @@ test('kurumi send は、返事なしになったら、Reply が無いことと R
   }
 })
 
-test('kurumi send は、待ちのまま次の Run の見込みが無くなったら、次に送ったときの Run が処理することを出して 1 で終わる', async () => {
+test('kurumi send は、自分の Message が待ちに戻り、動いている Run も次の Run の要求も無くなったら、次に送ったときの Run が処理することを出して 1 で終わる', async () => {
   const docker = fakeDocker()
-  docker.hang()
+  docker.script({ runs: [[{ unrecorded: true, hang: true }]] })
   const h = await docker.start()
   try {
     await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
-    const [, sid] = ids((await kurumi(['send', '--detach', 'first'], h)).err)
-    const runId = (await kurumi(['run', 'list'], h)).out.split('\t')[0]!
-    const waiting = kurumi(['send', '-s', sid!, 'second'], h)
+    const own = kurumi(['send', 'first'], h)
+    let listed = ''
+    while ((listed = (await kurumi(['session', 'list'], h)).out) === '') await Bun.sleep(50)
+    const [sid, , runId] = listed.trim().split('\t')
+    while (docker.received().length < 1) await Bun.sleep(50)
+    const queued = kurumi(['send', '-s', sid!, 'second'], h)
     while (!(await kurumi(['session', 'show', sid!], h)).out.includes('\tsecond\n'))
       await Bun.sleep(50)
-    // 止めた Run の後、前の Agent Sandbox が消えたと確かめられず、次の Run を始められない
-    docker.leftover(sid!)
-    expect((await kurumi(['run', 'cancel', runId], h)).code).toBe(0)
-    const r = await waiting
-    expect(r.code).toBe(1)
-    expect(r.out).toBe('')
-    expect(r.err).toContain(
-      `kurumi: no run is scheduled; the message waits, and the next message sent to session ${sid} starts a run that handles it\n`,
-    )
-    expect((await kurumi(['session', 'show', sid!], h)).out).toContain(
-      'pending (no run is scheduled)',
-    )
+
+    expect((await kurumi(['run', 'cancel', runId!], h)).code).toBe(0)
+    const waits = `kurumi: no run is scheduled; the message waits, and the next message sent to session ${sid} starts a run that handles it`
+    const [first, second] = await Promise.all([own, queued])
+    for (const r of [first, second]) {
+      expect(r.code).toBe(1)
+      expect(r.out).toBe('')
+    }
+    expect(first.err).toEndWith(`${waits} (run ${runId} was interrupted by the user)\n`)
+    expect(second.err).toEndWith(`${waits}\n`)
+    const shown = (await kurumi(['session', 'show', sid!], h)).out
+    expect(shown).toContain('\tpending (no run is scheduled)\tfirst\n')
+    expect(shown).toContain('\tpending (no run is scheduled)\tsecond\n')
+    expect((await kurumi(['run', 'list'], h)).out.trim().split('\n')).toHaveLength(1)
   } finally {
     await h.stop()
     docker.remove()

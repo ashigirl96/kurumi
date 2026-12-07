@@ -151,6 +151,7 @@ case "$1 $2" in
   case "$*" in *dev.kurumi.session=*) case "$*" in *"dev.kurumi.session=$sid"*) ;; *) exit 0;; esac;; esac
   if [ "$2" = -aq ]; then echo "leftover-$sid"; else echo "$sid"; fi;;
 "rm -f")
+  [ -f "$dir/rm-fails" ] && exit 1
   case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
 "image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
 *) exit 1;;
@@ -168,6 +169,13 @@ esac
     script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
     reached: (name: string) => existsSync(join(bin, `${name}.reached`)),
     release: (name: string) => writeFileSync(join(bin, `${name}.go`), ''),
+    interrupts: (): { readonly cancelQueued: boolean }[] =>
+      existsSync(join(bin, 'interrupts.jsonl'))
+        ? readFileSync(join(bin, 'interrupts.jsonl'), 'utf8')
+            .trim()
+            .split('\n')
+            .map((line) => ({ cancelQueued: JSON.parse(line).cancel_queued === true }))
+        : [],
     received: (): { readonly uuid: string; readonly text: string }[] =>
       existsSync(join(bin, 'received.jsonl'))
         ? readFileSync(join(bin, 'received.jsonl'), 'utf8')
@@ -192,7 +200,14 @@ esac
     leftover: (sessionId: string) => writeFileSync(join(bin, 'leftover'), sessionId),
     allowRemove: () => writeFileSync(join(bin, 'removable'), ''),
     failPs: (fail = true) =>
-      fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),
+      fail
+        ? writeFileSync(join(bin, 'ps-fails'), '')
+        : rmSync(join(bin, 'ps-fails'), { force: true }),
+    /** `docker rm -f` が失敗する。Run のコンテナを消せたと確かめられない */
+    failRemove: (fail = true) =>
+      fail
+        ? writeFileSync(join(bin, 'rm-fails'), '')
+        : rmSync(join(bin, 'rm-fails'), { force: true }),
     /** `holdPs(false)` まで `docker ps` を返さない。`psHeld` は、止めた `docker ps` が来たか */
     holdPs: (hold = true) =>
       hold
