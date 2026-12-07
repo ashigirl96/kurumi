@@ -626,3 +626,35 @@ test('途中で切られた要求と、ファイルの操作で失敗したリ�
     docker.remove()
   }
 })
+
+test('denied-hosts に名前でない行があると、行番号付きの理由で Run の開始を断り、直せば次の Run から通る', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const path = join(h.home, 'denied-hosts')
+    writeFileSync(path, '# 拒否する名前\n\nexample.test\nnot a host\n')
+    const rejected = await failure(start())
+    expect(rejected).toMatchObject({ _tag: 'RunRejected' })
+    expect(JSON.stringify(rejected)).toContain(`${path}:4`)
+    writeFileSync(path, 'Example.TEST.\n[::1]\n')
+    await ok(start())
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('denied-hosts が無くても Run は始まる', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    expect((await ok(start())).id).toBeString()
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})

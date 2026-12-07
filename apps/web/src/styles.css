@@ -213,7 +213,8 @@ td.actions {
   }
   &[data-status='succeeded'],
   &[data-state='succeeded'],
-  &[data-event='sent'] {
+  &[data-event='sent'],
+  &[data-event='tunneled'] {
     color: var(--ok);
   }
   &[data-status='failed'],

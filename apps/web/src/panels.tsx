@@ -322,7 +322,13 @@ const EventsTable = ({ run }: { run: Run }) =>
             <td className="mono">{'connection' in e ? e.connection : ''}</td>
             <td className="mono">{e.host ? `${e.host}:${e.port}` : ''}</td>
             <td className="mono">{'method' in e ? `${e.method} ${e.path}` : ''}</td>
-            <td className="mono">{e.status ?? ''}</td>
+            <td className="mono">
+              {e.kind === 'refused'
+                ? [e.status, e.reason].filter(Boolean).join(' ')
+                : e.kind === 'tunneled'
+                  ? ''
+                  : (e.status ?? '')}
+            </td>
           </tr>
         ))}
       </tbody>

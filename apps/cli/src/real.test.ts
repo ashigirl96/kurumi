@@ -105,6 +105,26 @@ test.skipIf(token === undefined)(
   300_000,
 )
 
+test.skipIf(token === undefined)(
+  'anthropic の Connection だけの Run で、Agent が WebFetch で公開のページの題名を読む',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const r = await start(
+      'Use the WebFetch tool to fetch https://example.com and reply with exactly the title of the page.',
+    )
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Example Domain')
+    const run = await api(`/runs/${r.run}`)
+    expect(run.toolCalls).toContainEqual(
+      expect.objectContaining({
+        name: 'WebFetch',
+        result: expect.objectContaining({ isError: false }),
+      }),
+    )
+  },
+  300_000,
+)
+
 test.skipIf(token === undefined || githubPat === undefined)(
   'Agent が案内だけを頼りに codemode exec で kurumi-sandbox の issue を読み、目印の comment を書く',
   async () => {

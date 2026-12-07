@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ensureImage, readActions } from '@kurumi/agent/image'
@@ -37,6 +37,8 @@ const secret = 'real-secret-value'
 const githubSecret = 'real-github-secret'
 let dir: string
 let echo: Server
+let hostServer: Server
+let hostServerHits = 0
 let gateway: CredentialGateway
 let sandbox: Sandbox
 let spec: SandboxSpec | undefined
@@ -46,20 +48,38 @@ beforeAll(async () => {
   if (!enabled) return
   dir = mkdtempSync(join(tmpdir(), 'kurumi-isolation-'))
   const [ca, image] = await Promise.all([ensureCa(join(dir, 'ca')), ensureImage()])
-  echo = createServer((req, res) =>
-    res.end(JSON.stringify({ authorization: req.headers.authorization, url: req.url })),
-  )
+  hostServer = createServer((_, res) => {
+    hostServerHits++
+    res.end('reached')
+  })
+  await new Promise<void>((r) => hostServer.listen(0, '0.0.0.0', r))
+  echo = createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: `http://127.0.0.1:${portOf(hostServer)}/hit` }).end()
+      return
+    }
+    res.end(JSON.stringify({ authorization: req.headers.authorization, url: req.url }))
+  })
   await new Promise<void>((r) => echo.listen(0, '127.0.0.1', r))
   const token = crypto.randomUUID()
   gateway = await startCredentialGateway({
     ca,
     proxyToken: token,
     log: (e) => events.push(e),
+    deniedHosts: new Set(['denied.example.test']),
     credentials: new Map<HostPortKey, Credential>([
       [
         'api.example.test:443',
         {
           connection: 'example',
+          attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
+          secret,
+        },
+      ],
+      [
+        'denied.example.test:443',
+        {
+          connection: 'denied',
           attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
           secret,
         },
@@ -76,6 +96,8 @@ beforeAll(async () => {
     upstreams: {
       'api.example.test:443': `http://127.0.0.1:${portOf(echo)}`,
       'api.github.com:443': `http://127.0.0.1:${portOf(echo)}`,
+      'denied.example.test:443': `http://127.0.0.1:${portOf(echo)}`,
+      'redirect.example.test:80': `http://127.0.0.1:${portOf(echo)}`,
     },
   })
   // Host と同じ置き場所。Run の記録は Workspace の下に置き、どこにも mount しない
@@ -114,6 +136,7 @@ afterAll(async () => {
   if (spec) await removeSandbox(spec)
   gateway?.stop()
   echo?.close()
+  hostServer?.close()
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -134,17 +157,104 @@ test.skipIf(!enabled)(
   },
 )
 
+test.skipIf(!enabled)('プロキシの資格情報が無いと 407 で断られる', async () => {
+  const noToken = await sh(
+    'curl -s -o /dev/null -w "%{http_connect}" --proxy "http://${HTTPS_PROXY#*@}" https://api.example.test/',
+  )
+  expect(noToken.out).toBe('407')
+})
+
 test.skipIf(!enabled)(
-  'プロキシの資格情報が無いと 407、Connection に無い宛先は 403 で断られる',
+  'Connection に無い公開の宛先へ、HTTPS でも HTTP でも届く',
   async () => {
-    const noToken = await sh(
-      'curl -s -o /dev/null -w "%{http_connect}" --proxy "http://${HTTPS_PROXY#*@}" https://api.example.test/',
-    )
-    expect(noToken.out).toBe('407')
-    expect((await sh('curl -s -o /dev/null -w "%{http_connect}" https://example.com/')).out).toBe(
-      '403',
+    for (const url of ['https://example.com/', 'http://example.com/'])
+      expect((await sh(`curl -s -o /dev/null -w "%{http_code}" ${url}`)).out).toBe('200')
+    expect(events).toContainEqual({ kind: 'tunneled', host: 'example.com', port: 443 })
+    expect(events).toContainEqual(
+      expect.objectContaining({ kind: 'sent', host: 'example.com', port: 80, status: 200 }),
     )
   },
+  60_000,
+)
+
+const lanAddress = Object.values(networkInterfaces())
+  .flatMap((a) => a ?? [])
+  .find((a) => a.family === 'IPv4' && !a.internal)?.address
+
+test.skipIf(!enabled)(
+  'ホストの loopback と LAN で待ち受けたサーバー、host.docker.internal、メタデータの番地には、書き方を変えても届かない',
+  async () => {
+    const port = portOf(hostServer)
+    const hosts = [
+      '127.0.0.1',
+      '[::1]',
+      '[::ffff:127.0.0.1]',
+      '2130706433',
+      '0x7f.1',
+      'localhost',
+      'host.docker.internal',
+      ...(lanAddress ? [lanAddress] : []),
+    ]
+    for (const host of hosts) {
+      const plain = await sh(
+        `curl -s -m 10 --noproxy '' -o /dev/null -w "%{http_code}" http://${host}:${port}/`,
+      )
+      expect([host, plain.out]).toEqual([host, '403'])
+      const tunnel = await sh(
+        `curl -s -m 10 --noproxy '' -p -o /dev/null -w "%{http_connect}" http://${host}:${port}/`,
+      )
+      expect([host, tunnel.out]).toEqual([host, '403'])
+    }
+    const metadata = await sh(
+      `curl -s -m 10 --noproxy '' -o /dev/null -w "%{http_code}" http://169.254.169.254/latest/meta-data/`,
+    )
+    expect(metadata.out).toBe('403')
+    expect(hostServerHits).toBe(0)
+    expect(events).toContainEqual(
+      expect.objectContaining({ kind: 'refused', host: 'host.docker.internal' }),
+    )
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
+  '公開の宛先が内部の番地へ 302 を返しても、curl -L が追った先は断られる',
+  async () => {
+    const r = await sh(
+      `curl -s -L --noproxy '' -o /dev/null -w "%{http_code} %{num_redirects}" http://redirect.example.test/redirect`,
+    )
+    expect(r.out).toBe('403 1')
+    expect(hostServerHits).toBe(0)
+    expect(events).toContainEqual(
+      expect.objectContaining({ kind: 'refused', reason: 'internal-address', host: '127.0.0.1' }),
+    )
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Denied Host は、Connection の宛先でも、どの port でも断られる',
+  async () => {
+    for (const port of [443, 8443, 80])
+      expect(
+        (
+          await sh(
+            `curl -s -m 10 -o /dev/null -w "%{http_connect}" https://denied.example.test:${port}/`,
+          )
+        ).out,
+      ).toBe('403')
+    expect(
+      (await sh('curl -s -m 10 -o /dev/null -w "%{http_code}" http://denied.example.test/')).out,
+    ).toBe('403')
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'refused',
+        reason: 'denied-host',
+        host: 'denied.example.test',
+      }),
+    )
+  },
+  60_000,
 )
 
 test.skipIf(!enabled)(
@@ -239,18 +349,14 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'エージェントが自分で書いた別の Plugin の設定でも、Run の Connection に無い宛先への要求は Credential Gateway に断られる',
+  'エージェントが自分で書いた別の Plugin の設定でも、Run の Connection に無い宛先へは Credential を付けずに繋ぐだけである',
   async () => {
     const r = await sh(
       `mkdir -p /tmp/p/.codemode && cd /tmp/p && echo '{"connections":[{"name":"stripe","plugin":"stripe","config":{"secretKey":"sk_test_dummy"}}]}' > .codemode/config.json && codemode exec 'return await stripe.balance.get({})' 2>&1`,
     )
-    expect(r.code).not.toBe(0)
-    expect(events).toContainEqual({
-      kind: 'refused',
-      status: 403,
-      host: 'api.stripe.com',
-      port: 443,
-    })
+    expect(r.out).not.toContain('sk_test_dummy')
+    expect(events).toContainEqual({ kind: 'tunneled', host: 'api.stripe.com', port: 443 })
+    expect(events.some((e) => e.kind === 'sent' && e.host === 'api.stripe.com')).toBe(false)
   },
   60_000,
 )

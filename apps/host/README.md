@@ -81,7 +81,7 @@ CLI と Web は同じ操作を持つ。
 
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin が出る。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
-- `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
+- `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` と `tunneled` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
 - `--workspace` を付けると、その Workspace の有効な Session の続きとして Run が動き、Agent は前の Run の会話を覚えていて、前の Run のファイルを `/work` で読める。付けなければ新しい Workspace ができる。`run start` は標準エラーに Run・Workspace・Session の ID を出す。同じ Workspace で Run が動いている間は、次の Run が `workspace <id> is busy: run <id> is running` で断られる。
 - `run cancel` は動いている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから、`interrupted`（`user`）になった Run を返す。終わった Run には何もしない。止めた後は、同じ Workspace で次の Run を始められ、Agent は止めた Run の会話の続きから、ツールの呼び出しが途中で終わったことを知って動く。
 - `workspace show` は、有効な Session の ID、作業ファイルの置き場所（`files`）、動いている Run と、Session ごとにまとめた Run の一覧を出す。
@@ -110,7 +110,7 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 - Template が `plugin` を持つとき（今は `github` だけ）、Connection を足すときにその対応が Connection に写る。**既にある Connection は Plugin を持たない**（自動では書き込まない）。Codemode から使うには、Connection を消して足し直す。
 - Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/tmp/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/tmp/runs/<id>/cfg/rules/kurumi-actions.md` で、使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
 - `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、Plugin を持つ Connection を名指した Run だけが `the Action list is unavailable: <原因>` で失敗し、Plugin を持たない Run と、ほかの操作は影響を受けない。
-- Credential Gateway の出来事（`sent`・`failed`・`refused`）は HTTP 通信の観測で、どの Action が動いたかも、外部サービスでの副作用の成否も保証しない。
+- Credential Gateway の出来事（`sent`・`failed`・`refused`・`tunneled`）は通信の観測で、どの Action が動いたかも、外部サービスでの副作用の成否も保証しない。
 
 ## 1 回の Run
 
@@ -128,9 +128,57 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 - Host は、自分の番地でない `Host` ヘッダー（DNS rebinding）と、許した Web の出自でない `Origin`（ほかのサイトのページ）の要求も 403 で断る。Web のサーバーはトークンを付けて中継するので、ほかのサイトのページはここで止める。Web のサーバーは、入場のトークンが無い要求と、自分の番地でない `Host` ヘッダーの要求を中継しない。コンテナからは Web のサーバーにも届き、ヘッダーも偽れるため。
 - コンテナには本物の秘密を渡さない。CLI と `gh` には偽の値を渡し、Credential Gateway がクライアントの認証ヘッダーを本物の値に置き換える。
 - コンテナは `--read-only`、`--cap-drop ALL`、`no-new-privileges`、ホストの利用者の uid で動く。外の名前は引けず、外へ出る経路は中継と Credential Gateway だけである。
-- Credential Gateway は、プロキシの資格情報を持たない要求を `407`、名指した Connection の宛先でない `CONNECT` と平文の HTTP を `403` で断る。
+- Credential Gateway は、プロキシの資格情報を持たない要求を `407` で断る。Run で名指した Connection の宛先には Credential を付けて送り、ほかの宛先へは Credential を付けずに繋ぐ。Denied Host と内部の番地は `403` で断る。詳しくは次の節。
 - 秘密は `connections.db` に AES-256-GCM で封をして置き、鍵は隣の `connections.key`（0600）に置く。
 - SDK の `settingSources: ['user']` は Run の設定のディレクトリ（`/cfg`）の `rules/` などを読む。エージェントがそこを書き換えても効くのはコンテナの中だけで、外への要求は Credential Gateway が判断する。`strictMcpConfig` で、MCP の設定は読ませない。
+
+## 公開の宛先と Denied Host
+
+Credential Gateway は、Run で名指した Connection の宛先への要求にだけ、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、method と port を絞らず繋ぐ。`CONNECT` は中身を見ずに両方向へ流し（出来事は `tunneled`）、絶対形式の `http://` の要求は `proxy-authorization` などを消して送る（出来事は `connection` の無い `sent` か `failed`）。リダイレクトは追わず、3xx はそのまま Agent に返る。Agent が次に送る要求は、新しい要求として判断される。
+
+宛先の名前は 1 回の要求につき 1 回だけホストで引き、次の順に判断する。Run の Connection の宛先も同じ規則で検査する。
+
+1. 名前が Denied Host なら `403`（理由 `denied-host`）。
+2. 引いた番地の 1 つでも Internal Address なら `403`（理由 `internal-address`）。名前を引けなければ理由なしの `403`。
+3. 検査した番地を、引いた順に試して繋ぐ。名前を引き直さない（DNS rebinding を避ける）。
+
+Internal Address は、ホスト自身・LAN・loopback・link-local（メタデータの `169.254.169.254` を含む）・CGNAT（Tailscale を含む）・マルチキャスト・予約済みの番地と、IPv4 を運ぶ IPv6 の変換用の範囲、ホストのインターフェースが属する網である。`2130706433` や `[::ffff:127.0.0.1]` のような書き方の変種も、引いた番地で照らすので届かない。IPv6 の経路が無いホストでは、IPv6 の番地への接続が失敗して `502` になり、IPv4 も持つ宛先には IPv4 で届く。
+
+### denied-hosts
+
+Agent Sandbox から決して届いてほしくない宛先は、`<Kurumi Home>/denied-hosts` に 1 行に 1 つ書く。repo に書けない名前を、手元だけで断るためのファイルである。
+
+```text
+# 前後の空白は除き、空の行と # で始まる行は読み飛ばす
+internal.example.com
+Other.Example.org.
+[2001:db8::1]
+```
+
+- 名前はホスト名（英数字とハイフンを `.` で区切ったもの）か IP の literal。小文字にし、要求の名前の末尾の点を（いくつあっても）除いて照らすので、大文字小文字や末尾の点を変えた同じ名前も断る。
+- ファイルは Run を始めるたびに読む。変更は Host を起こし直さずに次の Run から効く。
+- ファイルが無ければ何も断らずに Run が始まる。読めないファイルや、名前でない行があるときは、ファイルの場所と行番号を付けて Run の開始を断る。拒否が効かないまま Agent を動かさないため。
+- CLI と Web には編集の操作が無い。手でファイルを書く。
+
+Denied Host が断る範囲は次のとおり。照らすのは要求が名指した名前だけである。
+
+| 要求 | 断るか |
+| --- | --- |
+| その名前への `CONNECT`（どの port でも） | 断る |
+| その名前の `http://` の URL（どの port、どの method でも） | 断る |
+| 大文字小文字や末尾の点を変えた同じ名前 | 断る |
+| その名前が Run の Connection の宛先のとき | 断る |
+| 同じサーバーの IP の literal への要求 | 断らない |
+| 同じサーバーに解決される別の名前（CNAME の別名など） | 断らない |
+| サブドメイン | 断らない |
+| 別の名前か番地への tunnel の中で、TLS の SNI か `Host` ヘッダーにその名前を書いた要求 | 断らない（中身を見ないため） |
+| 別の名前への `http://` の要求で、`Host` ヘッダーにその名前を書いた要求 | 断らない |
+
+名前を番地に引いて照らさないのは、CDN や共有のロードバランサーの番地を断ると、無関係な宛先まで断るためである。設定に従って決まった名前へ送る道具の通信は、名前で照らすだけで止まる。
+
+### 残る危険
+
+公開の宛先へ繋げるので、Agent は読めるデータ（Workspace のファイルと、Connection を通して取ったデータ）を公開の宛先へ送れる。取ってきたページの中の指示に Agent が従うと、この道が使われうる。Credential の値は Agent に渡らないので漏れない。この危険は受け入れている。ホストの公開 IP を経て、ルーターが折り返して LAN の機器に届く道も、Credential Gateway は自分の公開 IP を知らないので断れない。Claude Code の付随の通信（組織の管理された設定が配る送り先など）も、Denied Host に書かなければ届く。
 
 ## 作業場所を開くときの注意
 
