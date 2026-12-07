@@ -22,16 +22,13 @@ export const freePort = () =>
     })
   })
 
-/**
- * 本物の Host のプロセスを起こす。`home` を省くと、Host が使うのと同じ実体のパスで一時の Kurumi Home を作る。
- * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`kill` は kill -9 で止めて Kurumi Home を残す
- */
-export const startHost = async (
-  webOrigin = 'http://localhost:5173',
-  env: Record<string, string> = {},
-  home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
+export const spawnHost = (
+  webOrigin: string,
+  env: Record<string, string>,
+  home: string,
+  port: number,
+  io: 'ignore' | 'pipe',
 ) => {
-  const port = await freePort()
   const deniedHosts = join(home, 'config', 'kurumi', 'denied-hosts')
   mkdirSync(dirname(deniedHosts), { recursive: true })
   if (!existsSync(deniedHosts)) writeFileSync(deniedHosts, '')
@@ -44,9 +41,38 @@ export const startHost = async (
       KURUMI_HOST_PORT: String(port),
       KURUMI_WEB_ORIGIN: webOrigin,
     },
-    stdout: 'ignore',
-    stderr: 'ignore',
+    stdout: io,
+    stderr: io,
   })
+  return { proc, deniedHosts }
+}
+
+const startHostThatExits = async (
+  env: Record<string, string>,
+  home: string,
+): Promise<{ readonly code: number | null; readonly output: string }> => {
+  const { proc } = spawnHost('http://localhost:5173', env, home, await freePort(), 'pipe')
+  const timer = setTimeout(() => proc.kill('SIGKILL'), 30_000)
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  clearTimeout(timer)
+  return { code, output: stdout + stderr }
+}
+
+/**
+ * 本物の Host のプロセスを起こす。`home` を省くと、Host が使うのと同じ実体のパスで一時の Kurumi Home を作る。
+ * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`kill` は kill -9 で止めて Kurumi Home を残す
+ */
+export const startHost = async (
+  webOrigin = 'http://localhost:5173',
+  env: Record<string, string> = {},
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
+) => {
+  const port = await freePort()
+  const { proc, deniedHosts } = spawnHost(webOrigin, env, home, port, 'ignore')
   const url = `http://127.0.0.1:${port}`
   let token = ''
   for (let i = 0; ; i++) {
@@ -122,6 +148,7 @@ esac
   const env = { PATH: `${bin}:${dirname(process.execPath)}` }
   return {
     bin,
+    env,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
     /**
      * その Session の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
@@ -141,6 +168,7 @@ esac
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')
         : [],
     start: (home?: string) => startHost('http://localhost:5173', env, home),
+    startThatExits: (home: string) => startHostThatExits(env, home),
     remove: () => rmSync(bin, { recursive: true, force: true }),
   }
 }
