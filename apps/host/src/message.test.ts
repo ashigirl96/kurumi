@@ -8,7 +8,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
 
 import type { Script } from './fake-cli.ts'
-import { fakeDocker, startHost } from './testing.ts'
+import { completeLines, fakeDocker, startHost } from './testing.ts'
 
 type Client = HttpApiClient.ForApi<typeof HostApi>
 
@@ -91,9 +91,7 @@ const transcriptOf = (home: string, sessionId: string) =>
   join(home, 'sessions', sessionId, 'projects', '-work', `${sessionId}.jsonl`)
 
 const userRowUuids = (home: string, sessionId: string) =>
-  readFileSync(transcriptOf(home, sessionId), 'utf8')
-    .split('\n')
-    .filter((line) => line !== '')
+  completeLines(transcriptOf(home, sessionId))
     .map((line): { type: string; uuid: string } => JSON.parse(line))
     .filter((row) => row.type === 'user')
     .map((row) => row.uuid)

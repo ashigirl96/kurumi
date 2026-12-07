@@ -16,6 +16,16 @@ import { hostTokenPath } from '@kurumi/host-api'
 
 import type { Script } from './fake-cli.ts'
 
+/** 書いている最中のファイルを読んでも、書きかけの最後の行は、書き終わるまで待ってから読む */
+export const completeLines = (path: string): string[] => {
+  for (let i = 0; i < 100; i++) {
+    const text = readFileSync(path, 'utf8')
+    if (text === '' || text.endsWith('\n')) return text.split('\n').filter((line) => line !== '')
+    Bun.sleepSync(10)
+  }
+  throw new Error(`${path} ends in a partial line`)
+}
+
 export const freePort = () =>
   new Promise<number>((resolve) => {
     const server = createServer().listen(0, '127.0.0.1', () => {
@@ -171,27 +181,23 @@ esac
     release: (name: string) => writeFileSync(join(bin, `${name}.go`), ''),
     interrupts: (): { readonly cancelQueued: boolean }[] =>
       existsSync(join(bin, 'interrupts.jsonl'))
-        ? readFileSync(join(bin, 'interrupts.jsonl'), 'utf8')
-            .trim()
-            .split('\n')
-            .map((line) => ({ cancelQueued: JSON.parse(line).cancel_queued === true }))
+        ? completeLines(join(bin, 'interrupts.jsonl')).map((line) => ({
+            cancelQueued: JSON.parse(line).cancel_queued === true,
+          }))
         : [],
     received: (): { readonly uuid: string; readonly text: string }[] =>
       existsSync(join(bin, 'received.jsonl'))
-        ? readFileSync(join(bin, 'received.jsonl'), 'utf8')
-            .trim()
-            .split('\n')
-            .map((line) => {
-              const m = JSON.parse(line)
-              const { content } = m.message
-              return {
-                uuid: m.uuid,
-                text:
-                  typeof content === 'string'
-                    ? content
-                    : content.map((b: { text: string }) => b.text).join(''),
-              }
-            })
+        ? completeLines(join(bin, 'received.jsonl')).map((line) => {
+            const m = JSON.parse(line)
+            const { content } = m.message
+            return {
+              uuid: m.uuid,
+              text:
+                typeof content === 'string'
+                  ? content
+                  : content.map((b: { text: string }) => b.text).join(''),
+            }
+          })
         : [],
     /**
      * その Session の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
