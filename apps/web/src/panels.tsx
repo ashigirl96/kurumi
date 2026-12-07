@@ -53,6 +53,13 @@ const InlineError = ({ message }: { message?: string | undefined }) =>
     </p>
   ) : null
 
+const PanelHead = ({ title, children }: { title: string; children: ReactNode }) => (
+  <header className="panel-head">
+    <h2>{title}</h2>
+    <p className="muted">{children}</p>
+  </header>
+)
+
 const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>
 
 const ScrollTable = ({ label, children }: { label: string; children: ReactNode }) => (
@@ -80,6 +87,9 @@ export const HostPanel = ({
   error?: string
 }) => (
   <section aria-label="Host" className="stack">
+    <PanelHead title="Host">
+      The Kurumi process that runs agents and keeps your connections.
+    </PanelHead>
     <InlineError message={error} />
     {status ? (
       <dl className="facts">
@@ -125,7 +135,7 @@ const ConnectionRow = ({
           if (!open && details.returnValue === 'confirm') remove(connection.name)
         }}
       >
-        <AlertDialogTrigger>Remove {connection.name}</AlertDialogTrigger>
+        <AlertDialogTrigger aria-label={`Remove ${connection.name}`}>Remove</AlertDialogTrigger>
         <AlertDialogBackdrop />
         <AlertDialogContent>
           <div data-slot="stack">
@@ -149,6 +159,144 @@ const ConnectionRow = ({
     </td>
   </tr>
 )
+
+const DeniedHostRow = ({
+  name,
+  replace,
+  remove,
+}: {
+  name: string
+  replace: (host: string) => Promise<unknown>
+  remove: () => void
+}) => {
+  const [draft, setDraft] = useState<string>()
+  const [message, setMessage] = useState<string>()
+  const close = () => (setDraft(undefined), setMessage(undefined))
+  if (draft === undefined)
+    return (
+      <li>
+        <span className="mono">{name}</span>
+        <span className="row-actions">
+          <Button type="button" aria-label={`Edit ${name}`} onClick={() => setDraft(name)}>
+            Edit
+          </Button>
+          <Button
+            type="button"
+            data-variant="destructive"
+            aria-label={`Remove ${name}`}
+            onClick={remove}
+          >
+            Remove
+          </Button>
+        </span>
+      </li>
+    )
+  return (
+    <li>
+      <form
+        className="row-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void replace(draft).then(close, (err: Error) => setMessage(err.message))
+        }}
+        onKeyDown={(e) => e.key === 'Escape' && close()}
+      >
+        <Input
+          aria-label={`New name for ${name}`}
+          value={draft}
+          onValueChange={setDraft}
+          autoFocus
+        />
+        <span className="row-actions">
+          <Button type="submit" data-variant="solid" aria-label={`Save ${name}`}>
+            Save
+          </Button>
+          <Button type="button" aria-label={`Cancel ${name}`} onClick={close}>
+            Cancel
+          </Button>
+        </span>
+        <InlineError message={message} />
+      </form>
+    </li>
+  )
+}
+
+export const DeniedHostsPanel = ({
+  hosts,
+  file,
+  error,
+  refresh,
+}: {
+  hosts?: readonly string[] | undefined
+  file?: string | undefined
+  error?: string | undefined
+  refresh: () => Promise<unknown>
+}) => {
+  const [name, setName] = useState('')
+  const [message, setMessage] = useState<string>()
+  const act = (call: () => Promise<unknown>) =>
+    call().then(
+      () => (setMessage(undefined), refresh()),
+      (e: Error) => setMessage(e.message),
+    )
+
+  return (
+    <section aria-label="Denied Hosts" className="stack">
+      <PanelHead title="Denied Hosts">
+        Runs can&apos;t reach these hosts, not even through a connection. Changes apply from the
+        next run.
+      </PanelHead>
+      <form
+        className="add-row"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void act(() =>
+            host((c) => c.deniedHosts.add({ payload: { host: name } })).then(() => setName('')),
+          )
+        }}
+      >
+        <Field>
+          <FieldLabel>Host name or IP address</FieldLabel>
+          <Input value={name} onValueChange={setName} placeholder="internal.example.com" />
+        </Field>
+        <Button type="submit" data-variant="solid">
+          Add denied host
+        </Button>
+      </form>
+      <InlineError message={message} />
+      {error !== undefined ? (
+        <InlineError message={error} />
+      ) : hosts === undefined ? (
+        <Empty>Loading denied hosts…</Empty>
+      ) : hosts.length === 0 ? (
+        <Empty>No denied hosts yet. Runs can reach any public host.</Empty>
+      ) : (
+        <ul aria-label="Denied hosts list" className="rows">
+          {hosts.map((h) => (
+            <DeniedHostRow
+              key={h}
+              name={h}
+              replace={(next) =>
+                host((c) =>
+                  c.deniedHosts.replace({ params: { host: h }, payload: { host: next } }),
+                ).then(refresh)
+              }
+              remove={() =>
+                void act(() => host((c) => c.deniedHosts.remove({ params: { host: h } })))
+              }
+            />
+          ))}
+        </ul>
+      )}
+      {file ? (
+        <p className="muted">
+          Kept in <span className="mono">{file}</span>, one name per line. You can edit it by hand;
+          lines starting with # are comments.
+        </p>
+      ) : null}
+    </section>
+  )
+}
 
 export const ConnectionsPanel = ({
   connections,
@@ -175,6 +323,10 @@ export const ConnectionsPanel = ({
 
   return (
     <section aria-label="Connections" className="stack">
+      <PanelHead title="Connections">
+        Secrets the Credential Gateway attaches to requests for their destinations. A run uses only
+        the connections you pick for it.
+      </PanelHead>
       {connections === undefined ? (
         <Empty>Loading connections…</Empty>
       ) : connections.length === 0 ? (
@@ -267,6 +419,7 @@ export const ActionsPanel = ({
   error?: string | undefined
 }) => (
   <section aria-label="Actions" className="stack">
+    <PanelHead title="Actions">What each plugin lets an agent do.</PanelHead>
     <InlineError message={error} />
     {actions === undefined ? (
       error ? null : (
@@ -399,6 +552,7 @@ const StopRun = ({ id }: { id: string }) => {
   return (
     <div>
       <Button
+        aria-label={`Stop ${id}`}
         onClick={() =>
           void host((h) => h.runs.cancel({ params: { id } })).then(
             () => setMessage(undefined),
@@ -406,7 +560,7 @@ const StopRun = ({ id }: { id: string }) => {
           )
         }
       >
-        Stop {id}
+        Stop run
       </Button>
       <InlineError message={message} />
     </div>
@@ -531,6 +685,9 @@ export const RunsPanel = ({
 
   return (
     <section aria-label="Runs" className="stack">
+      <PanelHead title="Runs">
+        A run hands one prompt to the agent of a workspace and records what it did.
+      </PanelHead>
       <form
         className="card form"
         onSubmit={(e) => {
@@ -600,7 +757,7 @@ export const RunsPanel = ({
           </Button>
         </div>
       </form>
-      <h2>Runs</h2>
+      <h2>History</h2>
       {runs === undefined ? (
         <Empty>Loading runs…</Empty>
       ) : runs.length === 0 ? (
@@ -661,13 +818,13 @@ const WorkspaceView = ({
           </dd>
         </div>
       </dl>
-      <div>
+      <div className="buttons">
         <AlertDialog
           onOpenChange={(open, details) => {
             if (!open && details.returnValue === 'confirm') void reset()
           }}
         >
-          <AlertDialogTrigger>Reset {w.id}</AlertDialogTrigger>
+          <AlertDialogTrigger aria-label={`Reset ${w.id}`}>Reset session</AlertDialogTrigger>
           <AlertDialogBackdrop />
           <AlertDialogContent>
             <div data-slot="stack">
@@ -694,7 +851,9 @@ const WorkspaceView = ({
             if (!open && details.returnValue === 'confirm') remove()
           }}
         >
-          <AlertDialogTrigger>Remove workspace {w.id}</AlertDialogTrigger>
+          <AlertDialogTrigger aria-label={`Remove workspace ${w.id}`}>
+            Remove workspace
+          </AlertDialogTrigger>
           <AlertDialogBackdrop />
           <AlertDialogContent>
             <div data-slot="stack">
@@ -747,6 +906,9 @@ export const WorkspacesPanel = ({
   refresh: () => Promise<unknown>
 }) => (
   <section aria-label="Workspaces" className="stack">
+    <PanelHead title="Workspaces">
+      A workspace keeps an agent&apos;s files and conversation from one run to the next.
+    </PanelHead>
     {workspaces === undefined ? (
       <Empty>Loading workspaces…</Empty>
     ) : workspaces.length === 0 ? (
@@ -774,7 +936,9 @@ export const WorkspacesPanel = ({
               </td>
               <td className="mono">{w.runningRunId ?? '—'}</td>
               <td className="actions">
-                <Button onClick={() => select(w.id)}>Show {w.id}</Button>
+                <Button aria-label={`Show ${w.id}`} onClick={() => select(w.id)}>
+                  Show
+                </Button>
               </td>
             </tr>
           ))}

@@ -67,7 +67,7 @@ _Avoid_: proxy、vault
 _Avoid_: private IP、local address
 
 **Denied Host（拒否する宛先）**:
-Connection の有無、method、port にかかわらず、Credential Gateway が断る宛先の名前。利用者が Kurumi Home の file に 1 行に 1 つ書き、Run を始めるたびに読む。要求が名指した名前とだけ完全に一致で照らすので、同じサーバーへ番地や別の名前で届く要求と、サブドメインは断らない。
+Connection の有無、method、port にかかわらず、Credential Gateway が断る宛先の名前。利用者が Kurumi Home の file に 1 行に 1 つ書くか、CLI と Web から足し・直し・消し、Run を始めるたびに読む。要求が名指した名前とだけ完全に一致で照らすので、同じサーバーへ番地や別の名前で届く要求と、サブドメインは断らない。
 _Avoid_: blocklist、denylist
 
 **Policy（ポリシー）**:

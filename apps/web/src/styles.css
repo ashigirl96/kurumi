@@ -143,22 +143,22 @@ main {
 
 .facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  gap: 1rem;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.5rem 2rem;
   margin: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  background: var(--surface);
   & > div {
-    padding: 0.75rem 1rem;
-    border: 1px solid var(--ui-border);
-    border-radius: var(--ui-radius);
-    background: var(--surface);
-    min-width: 0;
+    display: contents;
   }
   & dt {
     color: var(--ui-muted-foreground);
-    font-size: 0.75rem;
   }
   & dd {
-    margin: 0.25rem 0 0;
+    margin: 0;
     font-weight: 500;
   }
 }
@@ -267,5 +267,87 @@ pre {
     display: flex;
     gap: 0.5rem;
     margin-block-start: 1rem;
+  }
+}
+
+[role='tablist'] {
+  overflow-x: auto;
+}
+[role='tab'] {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+[data-slot='tabs-panel'] {
+  padding-block-start: 1.5rem;
+}
+.panel-head {
+  display: grid;
+  gap: 0.25rem;
+  & h2 {
+    font-size: 1.25rem;
+  }
+  & p {
+    margin: 0;
+    max-width: 70ch;
+  }
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+td.actions > * + * {
+  margin-inline-start: 0.5rem;
+}
+
+.add-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  & [data-slot='field'] {
+    flex: 1 1 18rem;
+    max-width: 32rem;
+  }
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  & > li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.5rem 0.5rem 0.5rem 1rem;
+    border-bottom: 1px solid var(--ui-border);
+  }
+  & > li:last-child {
+    border-bottom: 0;
+  }
+}
+.row-form {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: -0.625rem;
+  & > :first-child {
+    flex: 1 1 14rem;
+  }
+  & > [role='alert'] {
+    flex-basis: 100%;
+    padding-inline-start: 0.625rem;
   }
 }
