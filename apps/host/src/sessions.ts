@@ -45,7 +45,7 @@ export const workDir = (home: string) => join(home, 'work')
 export const instructionsDir = (home: string) => join(home, 'etc', 'claude-code')
 export const codemodeDir = (home: string) => join(home, 'etc', 'codemode')
 const sessionsDir = (home: string) => join(home, 'sessions')
-const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
+export const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
 export const projectsDir = (home: string, id: string) => join(sessionDir(home, id), 'projects')
 const runPath = (dir: string, runId: string) => join(dir, 'runs', `${runId}.json`)
 
@@ -67,7 +67,7 @@ export const createSession = (home: string, run: RunRecord) => {
   renameSync(staging, sessionDir(home, run.sessionId))
 }
 
-const entries = (dir: string) => {
+export const entries = (dir: string) => {
   try {
     return readdirSync(dir)
   } catch {
