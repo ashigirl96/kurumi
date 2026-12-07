@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
 import { appendFileSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -240,6 +241,36 @@ test('存在しない Session と、削除中と古い Agent Sandbox の停止�
     docker.remove()
   }
 })
+
+for (const target of ['新しい Session', '動いていない既存の Session'] as const) {
+  test(`Message を保存した後で Run の記録に失敗しても、断らずに待ちとして受け付け、次に送る Message と一緒に処理される（${target}）`, async () => {
+    const docker = fakeDocker()
+    const h = await docker.start()
+    try {
+      const { ok } = await clientOf(h)
+      const sid = target === '新しい Session' ? undefined : await idleSession(ok)
+      const db = new Database(join(h.home, 'kurumi.db'))
+      db.run(
+        "create trigger runs_full before insert on runs begin select raise(abort, 'disk is full'); end",
+      )
+      const a = await ok(send('A', sid))
+      expect(a.status).toEqual({ _tag: 'pending', scheduled: false })
+      expect(await message(ok, a.id)).toEqual(a)
+      const stored = await ok((c) => c.sessions.get({ params: { id: a.sessionId } }))
+      expect(stored.session.runningRunId).toBeUndefined()
+      expect(stored.messages.map((m) => m.text)).toEqual([...(sid ? ['hi'] : []), 'A'])
+
+      db.run('drop trigger runs_full')
+      db.close()
+      const b = await ok(send('B', a.sessionId))
+      await Promise.all([settled(ok, a.id), settled(ok, b.id)])
+      expect(docker.received().map((m) => m.text)).toEqual([...(sid ? ['hi'] : []), 'A', 'B'])
+    } finally {
+      await h.stop()
+      docker.remove()
+    }
+  })
+}
 
 test('古い Agent Sandbox の確認の間に同じ Session へ送った Message は、確認が済むまで待ち、断られずに処理される', async () => {
   const docker = fakeDocker()

@@ -602,16 +602,31 @@ export class Kurumi extends Context.Service<
                 Effect.mapError((e) => new MessageRejected({ message: e.message })),
               )
               const id = crypto.randomUUID()
-              /** 保存と Run の始動は、1 つの同期の区間で行う。Message が 2 つの Run に渡ったり、どの Run にも渡らなかったりしない */
+              /** 保存と Run の始動は、1 つの同期の区間で行う。Message が 2 つの Run に渡らない */
               const begin = (sessionId: string, newSession: boolean) =>
                 Effect.try({
                   try: () => {
                     const now = Date.now()
                     db.acceptMessage({ sessionId, newSession, id, text, now })
-                    return startRun(sessionId, now)
+                    // 保存した Message を断ると、利用者が送り直して 2 つになる。待ちのまま受け付け、次の Message の Run に処理させる
+                    try {
+                      return startRun(sessionId, now)
+                    } catch (error) {
+                      busy.delete(sessionId)
+                      return { error }
+                    }
                   },
                   catch: (e) => new MessageRejected({ message: messageOf(e) }),
-                }).pipe(Effect.tap(started))
+                }).pipe(
+                  Effect.flatMap((begun) =>
+                    typeof begun === 'string'
+                      ? started(begun)
+                      : Effect.logWarning(
+                          `could not start a run for session ${sessionId}`,
+                          begun.error,
+                        ),
+                  ),
+                )
               const dispatch = (
                 sessionId: string,
               ): Effect.Effect<void, MessageRejected | SessionNotFound | SessionBusy> =>
