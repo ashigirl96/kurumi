@@ -82,6 +82,18 @@ const readUuids = (session: string) =>
     .filter((row) => row.type === 'user')
     .map((row) => row.uuid)
 
+/** 共有の /work に前の試験の Agent が書いたファイルを、この試験の Agent が読まないよう、自分の Kurumi Home の Host で流す */
+const withFreshHost = async (run: () => Promise<void>) => {
+  const shared = host
+  host = await startHost()
+  try {
+    await run()
+  } finally {
+    await host.stop()
+    host = shared
+  }
+}
+
 const word = () => `kurumi-${crypto.randomUUID().slice(0, 8)}`
 const remember = (w: string) => `Remember this code word: ${w}. Reply with exactly: ok`
 const recall = 'What code word did I ask you to remember? Reply with just the code word.'
@@ -264,23 +276,24 @@ test.skipIf(token === undefined)(
 
 test.skipIf(token === undefined)(
   '新しい Session の Run の Agent は、前の Session で伝えた言葉を答えられず、前の Session が /work に書いたファイルは読める',
-  async () => {
-    await kurumi(['connection', 'add', 'anthropic'], token)
-    const code = word()
-    const content = word()
-    const file = `${word()}.txt`
-    const first = await start(
-      `Remember this code word: ${code}. Also write the text ${content} into /work/${file} with the Bash tool. Reply with exactly: ok`,
-    )
-    expect(first.code).toBe(0)
-    const after = await start(
-      `What code word did I ask you to remember? Also read /work/${file} with the Bash tool. Reply with the code word (or none if you do not know it), a space, and the content of the file.`,
-    )
-    expect(after.code).toBe(0)
-    expect(after.session).not.toBe(first.session)
-    expect(after.out).not.toContain(code)
-    expect(after.out).toContain(content)
-  },
+  () =>
+    withFreshHost(async () => {
+      await kurumi(['connection', 'add', 'anthropic'], token)
+      const code = word()
+      const content = word()
+      const file = `${word()}.txt`
+      const first = await start(
+        `Remember this code word: ${code}. Do not write the code word into any file. Write the text ${content} into /work/${file} with the Bash tool. Reply with exactly: ok`,
+      )
+      expect(first.code).toBe(0)
+      const after = await start(
+        `What code word did I ask you to remember? Also read /work/${file} with the Bash tool. Reply with the code word (or none if you do not know it), a space, and the content of the file.`,
+      )
+      expect(after.code).toBe(0)
+      expect(after.session).not.toBe(first.session)
+      expect(after.out).not.toContain(code)
+      expect(after.out).toContain(content)
+    }),
   600_000,
 )
 
