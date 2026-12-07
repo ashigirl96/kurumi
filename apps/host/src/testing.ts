@@ -1,6 +1,7 @@
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -31,11 +32,15 @@ export const startHost = async (
   home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
 ) => {
   const port = await freePort()
+  const deniedHosts = join(home, 'config', 'kurumi', 'denied-hosts')
+  mkdirSync(dirname(deniedHosts), { recursive: true })
+  if (!existsSync(deniedHosts)) writeFileSync(deniedHosts, '')
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts')], {
     env: {
       ...process.env,
       ...env,
       KURUMI_HOME: home,
+      XDG_CONFIG_HOME: join(home, 'config'),
       KURUMI_HOST_PORT: String(port),
       KURUMI_WEB_ORIGIN: webOrigin,
     },
@@ -58,6 +63,7 @@ export const startHost = async (
   }
   return {
     home,
+    deniedHosts,
     url,
     token,
     stop: async () => {

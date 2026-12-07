@@ -63,7 +63,7 @@ _Avoid_: proxy、vault
 _Avoid_: private IP、local address
 
 **Denied Host（拒否する宛先）**:
-Connection の有無、method、port にかかわらず、Credential Gateway が断る宛先の名前。利用者が Kurumi Home の file に 1 行に 1 つ書くか、CLI と Web から足し・直し・消し、Run を始めるたびに読む。要求が名指した名前とだけ完全に一致で照らすので、同じサーバーへ番地や別の名前で届く要求と、サブドメインは断らない。
+Connection の有無、method、port にかかわらず、Credential Gateway が断る宛先の名前。利用者が `~/.config/kurumi/denied-hosts`（`XDG_CONFIG_HOME` があればその下）に 1 行に 1 つ手で書き、Run を始めるたびに読む。Kurumi Home に依らず、その機械のすべての Host が同じファイル を共有する。ファイルが無い・読めない・不正な行があるときは、Run の開始を断る。空のファイル は何も拒否しない。要求が名指した名前とだけ完全に一致で照らすので、同じサーバーへ番地や別の名前で届く要求と、サブドメインは断らない。
 _Avoid_: blocklist、denylist
 
 **Policy（ポリシー）**:
@@ -93,5 +93,5 @@ _Avoid_: memory、profile、persona、custom instructions
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、Kurumi Instructions の写し、Codemode の設定、すべての Session が `/work` で共有する作業ファイル（User Instructions を含む）、Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Kurumi Instructions の写し、Codemode の設定、すべての Session が `/work` で共有する作業ファイル（User Instructions を含む）、Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile

@@ -5,7 +5,7 @@ description: 利用者が手で機能を確かめる dev 環境（Host と Web�
 
 # dev
 
-今の checkout のコードで Host と Web を起こし、利用者の手動確認に渡す。Kurumi Home は checkout の `.kurumi`、port は空いているものを使うので、常駐の Host（launchd）やほかの checkout の dev と混ざらない。起こすのも止めるのも、この skill の 2 つの script だけで行う。
+今の checkout のコードで Host と Web を起こし、利用者の手動確認に渡す。Kurumi Home は checkout の `.kurumi`、port は空いているものを使うので、常駐の Host（launchd）やほかの checkout の dev と混ざらない。起こすのも止めるのも、この skill の 2 つの script だけで行う。dev の Host も本番と同じ `~/.config/kurumi/denied-hosts` を読むので、そのファイルが無い間は Run を断る（空のファイルでよい）。
 
 ## 起こす
 
