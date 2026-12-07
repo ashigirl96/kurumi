@@ -197,8 +197,11 @@ const treeOf = (dir: string) =>
       }),
   )
 
-const ruleOf = (home: string) =>
-  readFileSync(join(home, 'etc', 'claude-code', '.claude', 'rules', 'kurumi-actions.md'), 'utf8')
+/** Host は規則のファイルを起動の後に作るので、まだ無いうちは undefined を返し、`until` に待たせる */
+const ruleOf = (home: string) => {
+  const path = join(home, 'etc', 'claude-code', '.claude', 'rules', 'kurumi-actions.md')
+  return existsSync(path) ? readFileSync(path, 'utf8') : undefined
+}
 
 const configOf = (home: string): { connections: { name: string; plugin: string }[] } =>
   JSON.parse(readFileSync(join(home, 'etc', 'codemode', 'config.json'), 'utf8'))
@@ -254,10 +257,9 @@ test('Action の案内と Codemode の設定は、Connection の追加・無効�
     const disabled = await docker.start(h.home)
     try {
       await until(
-        () => existsSync(join(h.home, 'etc', 'codemode', 'config.json')),
-        (exists) => exists,
+        () => ruleOf(h.home),
+        (r) => r === noAction,
       )
-      expect(ruleOf(h.home)).toBe(noAction)
       expect(configOf(h.home)).toEqual({ connections: [] })
       const again = await clientOf(disabled)
       await again.ok((c) =>
@@ -270,7 +272,7 @@ test('Action の案内と Codemode の設定は、Connection の追加・無効�
       try {
         await until(
           () => ruleOf(h.home),
-          (r) => r.includes('github.issue.get'),
+          (r) => r?.includes('github.issue.get') ?? false,
         )
         expect(configOf(h.home).connections.map((c) => c.name)).toEqual(['github'])
         await (
