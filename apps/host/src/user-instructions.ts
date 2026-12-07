@@ -29,7 +29,7 @@ import { Effect, Predicate, Semaphore } from 'effect'
 
 import { tmpDir } from './workspaces.ts'
 
-export type Copied = ReadonlyMap<string, string>
+type Copied = ReadonlyMap<string, string>
 export type UserInstructions = {
   readonly list: Effect.Effect<readonly UserInstructionsEntry[], UserInstructionsRejected>
   readonly read: (
@@ -239,7 +239,7 @@ const put = (home: string, root: string, path: string, data: Buffer, creating: b
     dir = join(dir, part)
     ensureDir(dir)
   }
-  // 大文字・小文字を区別しないディスクでは、未登録の綴りでも既存ファイルを指しうる。
+  // 大文字・小文字を区別しないディスクでは、未登録の綴りでも既存ファイルを指しうる
   if (creating && lstatSync(join(root, path), { throwIfNoEntry: false }))
     throw new UserInstructionsConflict({ path })
   ensureDir(tmpDir(home))
@@ -274,7 +274,7 @@ const reflect = (
       ? [{ change, index, path: change.path, data: end.files.get(change.path) }]
       : [],
   )
-  // 削除と縮小を先に反映し、書き込み途中でも正本の上限を超えないようにする。
+  // 削除と縮小を先に反映し、書き込み途中でも正本の上限を超えないようにする
   const delta = ({ path, data }: Edit) =>
     data ? data.length - (now.files.get(path)?.length ?? 0) : -Infinity
   edits.sort((a, b) => delta(a) - delta(b))

@@ -11,11 +11,17 @@ import {
   ConnectionRejected,
   DeniedHostRejected,
   type HostStatus,
+  type InstructionFile,
   type Run,
   RunNotFound,
   RunRejected,
   type RunStatus,
   type Template,
+  UserInstructionNotFound,
+  UserInstructionsConflict,
+  UserInstructionsRejected,
+  type UserInstructionsEntry,
+  type UserInstructionsFile,
   type Workspace,
   WorkspaceBusy,
   type WorkspaceDetail,
@@ -30,7 +36,9 @@ import {
   removeDeniedHost,
   replaceDeniedHost,
 } from './denied-hosts.ts'
+import { readKurumiInstructions } from './kurumi-instructions.ts'
 import { dockerLabel, executeRun, RunSetupError, workspaceLabel } from './run.ts'
+import { makeUserInstructions } from './user-instructions.ts'
 import {
   createWorkspace,
   listWorkspaces,
@@ -108,6 +116,23 @@ export class Kurumi extends Context.Service<
       id: string,
     ) => Effect.Effect<Workspace, WorkspaceNotFound | WorkspaceBusy>
     readonly removeWorkspace: (id: string) => Effect.Effect<void, WorkspaceNotFound | WorkspaceBusy>
+    readonly kurumiInstructions: Effect.Effect<readonly InstructionFile[]>
+    readonly listUserInstructions: Effect.Effect<
+      readonly UserInstructionsEntry[],
+      UserInstructionsRejected
+    >
+    readonly readUserInstruction: (
+      path: string,
+    ) => Effect.Effect<UserInstructionsFile, UserInstructionNotFound | UserInstructionsRejected>
+    readonly writeUserInstruction: (input: {
+      readonly path: string
+      readonly content: string
+      readonly hash?: string | undefined
+    }) => Effect.Effect<UserInstructionsEntry, UserInstructionsConflict | UserInstructionsRejected>
+    readonly removeUserInstruction: (
+      path: string,
+      hash: string,
+    ) => Effect.Effect<void, UserInstructionsConflict | UserInstructionsRejected>
   }
 >()('kurumi/host/Kurumi') {
   static readonly layer = (home: string) =>
@@ -137,6 +162,8 @@ export class Kurumi extends Context.Service<
         )
         // Host が唯一の実行主体なので、Workspace の排他はメモリで足りる
         const busy = new Map<string, WorkspaceBusy['reason']>()
+        // 正本に触る操作の排他を 1 つにするため、Run と Host API で同じものを使う
+        const userInstructions = yield* makeUserInstructions(home)
         const startedAt = Date.now()
         const update = (id: string, change: (run: RunRecord) => RunRecord) => {
           const run = runs.get(id)
@@ -187,6 +214,12 @@ export class Kurumi extends Context.Service<
           )?.uuid
 
         return Kurumi.of({
+          kurumiInstructions: Effect.sync(readKurumiInstructions),
+          listUserInstructions: userInstructions.list,
+          readUserInstruction: userInstructions.read,
+          writeUserInstruction: userInstructions.write,
+          removeUserInstruction: userInstructions.remove,
+
           status: Effect.sync(() => ({
             startedAt,
             home,
@@ -379,6 +412,9 @@ export class Kurumi extends Context.Service<
                   onEvent: (e) => update(id, (r) => ({ ...r, events: [...r.events, e] })),
                   onToolCalls: (f) => update(id, (r) => ({ ...r, toolCalls: f(r.toolCalls) })),
                   onUuid: (uuid) => update(id, (r) => ({ ...r, uuid })),
+                  userInstructions,
+                  onUserInstructions: (reflection) =>
+                    update(id, (r) => ({ ...r, userInstructions: reflection })),
                 })
               })
               // 記録・排他・fiber を 1 つの同期の区間で揃え、API が記録の無い Run の ID を見せないようにする

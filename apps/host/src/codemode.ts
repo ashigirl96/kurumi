@@ -38,13 +38,13 @@ const codemodeFiles = (uses: readonly PluginUse[], actions: readonly ImageAction
 }
 
 export const writeCodemodeFiles = (
-  dirs: { readonly configDir: string; readonly codemodeDir: string },
+  dirs: { readonly managedDir: string; readonly codemodeDir: string },
   uses: readonly PluginUse[],
   actions: readonly ImageAction[],
 ) => {
   const files = codemodeFiles(uses, actions)
-  mkdirSync(join(dirs.configDir, 'rules'), { recursive: true, mode: 0o700 })
+  mkdirSync(join(dirs.managedDir, '.claude', 'rules'), { recursive: true, mode: 0o700 })
   mkdirSync(dirs.codemodeDir, { recursive: true, mode: 0o700 })
   writeFileSync(join(dirs.codemodeDir, 'config.json'), files.config)
-  writeFileSync(join(dirs.configDir, 'rules', 'kurumi-actions.md'), files.rules)
+  writeFileSync(join(dirs.managedDir, '.claude', 'rules', 'kurumi-actions.md'), files.rules)
 }

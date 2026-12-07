@@ -82,6 +82,21 @@ const WorkspacesHandlers = HttpApiBuilder.group(
   }),
 )
 
+const InstructionsHandlers = HttpApiBuilder.group(
+  HostApi,
+  'instructions',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      kurumi: () => kurumi.kurumiInstructions,
+      list: () => kurumi.listUserInstructions,
+      read: ({ query }) => kurumi.readUserInstruction(query.path),
+      write: ({ payload }) => kurumi.writeUserInstruction(payload),
+      remove: ({ query }) => kurumi.removeUserInstruction(query.path, query.hash),
+    })
+  }),
+)
+
 export type ServerOptions = {
   readonly home: string
   readonly port: number
@@ -121,6 +136,7 @@ export const serverLayer = (o: ServerOptions) =>
         ActionsHandlers,
         RunsHandlers,
         WorkspacesHandlers,
+        InstructionsHandlers,
       ]),
     ),
     { middleware: guard(o), disableLogger: true },

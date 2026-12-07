@@ -77,7 +77,8 @@ dir='${bin}'
 case "$1 $2" in
 "run -i")
   echo "$*" >> "$dir/claude-args"
-  for a in "$@"; do case "$a" in *:/cfg) /bin/cp "\${a%:/cfg}/settings.json" "$dir/settings.json";; esac; done
+  for a in "$@"; do case "$a" in *:/cfg) cfg="\${a%:/cfg}"; /bin/cp "$cfg/settings.json" "$dir/settings.json";; esac; done
+  [ -f "$dir/agent-script" ] && PATH=/bin:/usr/bin /bin/sh "$dir/agent-script" "$cfg" "$dir"
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
   exit 1;;
 "logs "*) echo listening;;
@@ -100,6 +101,17 @@ esac
   const env = { PATH: `${bin}:${dirname(process.execPath)}` }
   return {
     bin,
+    /** Agent が `/cfg` に書くことの再現 */
+    agentScript: (body: string) =>
+      writeFileSync(
+        join(bin, 'agent-script'),
+        `cfg=$1; dir=$2; id=$(basename $(dirname $cfg))
+hold() { : > "$dir/started-$id"; while [ ! -f "$dir/go-$id" ]; do /bin/sleep 0.05; done; }
+${body}
+`,
+      ),
+    scriptStarted: (runId: string) => existsSync(join(bin, `started-${runId}`)),
+    releaseScript: (runId: string) => writeFileSync(join(bin, `go-${runId}`), ''),
     hang: () => writeFileSync(join(bin, 'hang'), ''),
     /** その Workspace の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない */
     leftover: (workspaceId: string) => writeFileSync(join(bin, 'leftover'), workspaceId),

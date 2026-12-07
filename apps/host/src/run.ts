@@ -3,15 +3,22 @@ import { join } from 'node:path'
 
 import { runAgent } from '@kurumi/agent/agent'
 import { ensureImage, readActions } from '@kurumi/agent/image'
-import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
+import {
+  openSandbox,
+  removeLabeledContainers,
+  removeSandbox,
+  type SandboxSpec,
+} from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
-import type { ToolCall } from '@kurumi/host-api'
+import type { ToolCall, UserInstructionsReflection } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
 import { type PluginUse, writeCodemodeFiles } from './codemode.ts'
+import { writeKurumiInstructions } from './kurumi-instructions.ts'
 import { recordToolCalls } from './tool-calls.ts'
+import type { UserInstructions } from './user-instructions.ts'
 import { removeTree, type Start, tmpDir } from './workspaces.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
@@ -33,6 +40,8 @@ export type RunInput = {
   readonly onEvent: (event: GatewayEvent) => void
   readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
   readonly onUuid: (uuid: string) => void
+  readonly userInstructions: UserInstructions
+  readonly onUserInstructions: (reflection: UserInstructionsReflection) => void
 }
 
 /** Run の準備で止まった理由。利用者に見せる文なので、そのまま Run の失敗の理由にする */
@@ -41,13 +50,14 @@ export class RunSetupError extends Error {}
 /** Claude Code は、この日数より古い会話記録を起動のときに消すことがある */
 const settings = { cleanupPeriodDays: 36_500 }
 
-/** /cfg・/.codemode・HOME は Run ごとに作って消し、Agent が書いた設定を後の Run に残さない */
+/** Run ごとに作って消し、Agent が書いた設定を後の Run に残さない */
 const runDirs = (home: string, id: string) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const dir = join(tmpDir(home), 'runs', id)
       const dirs = {
         configDir: join(dir, 'cfg'),
+        managedDir: join(dir, 'managed'),
         codemodeDir: join(dir, 'codemode'),
         homeDir: join(dir, 'home'),
       }
@@ -83,7 +93,31 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
   const { dirs } = yield* runDirs(input.home, input.id)
   // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
   mkdirSync(input.projectsDir, { recursive: true, mode: 0o700 })
+  writeKurumiInstructions(dirs.managedDir)
   writeCodemodeFiles(dirs, input.plugins, actions)
+  const copied = yield* input.userInstructions
+    .copyInto(dirs.configDir)
+    .pipe(
+      Effect.mapError(
+        (e) => new RunSetupError(`the User Instructions cannot be used: ${e.message}`),
+      ),
+    )
+  // 後始末は逆順に走るので、Agent Sandbox の削除の後、Run のディレクトリを消す前に反映する
+  yield* Effect.addFinalizer(() =>
+    Effect.tryPromise(() =>
+      removeLabeledContainers([dockerLabel(input.home), workspaceLabel(input.workspaceId)]),
+    ).pipe(
+      Effect.matchEffect({
+        onFailure: () =>
+          Effect.succeed<UserInstructionsReflection>({
+            _tag: 'notReflected',
+            reason: 'sandboxNotRemoved',
+          }),
+        onSuccess: () => input.userInstructions.reflect(dirs.configDir, copied),
+      }),
+      Effect.map(input.onUserInstructions),
+    ),
+  )
   const proxyToken = crypto.randomUUID()
   const gateway = yield* Effect.acquireRelease(
     Effect.tryPromise(() =>

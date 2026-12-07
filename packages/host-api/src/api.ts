@@ -112,7 +112,7 @@ export const Run = Schema.Struct({
   status: RunStatus,
   events: Schema.Array(GatewayEvent),
   toolCalls: Schema.Array(ToolCall),
-  /** 走っている Run、Agent Sandbox を作る前に止まった Run、Host が落ちた Run には無い */
+  /** 走っている Run、User Instructions を写す前に止まった Run、Host が落ちた Run には無い */
   userInstructions: Schema.optional(UserInstructionsReflection),
 })
 export type Run = typeof Run.Type
@@ -349,6 +349,38 @@ class WorkspacesGroup extends HttpApiGroup.make('workspaces').add(
   }),
 ) {}
 
+const UserInstructionPath = { path: Schema.String }
+
+class InstructionsGroup extends HttpApiGroup.make('instructions').add(
+  /** Codemode の Action の案内は返さない。Action の一覧は actions の操作で見る */
+  HttpApiEndpoint.get('kurumi', '/kurumi-instructions', {
+    success: Schema.Array(InstructionFile),
+  }),
+  HttpApiEndpoint.get('list', '/user-instructions', {
+    success: Schema.Array(UserInstructionsEntry),
+    error: UserInstructionsRejected,
+  }),
+  HttpApiEndpoint.get('read', '/user-instructions/file', {
+    query: UserInstructionPath,
+    success: UserInstructionsFile,
+    error: [UserInstructionNotFound, UserInstructionsRejected],
+  }),
+  HttpApiEndpoint.put('write', '/user-instructions/file', {
+    payload: Schema.Struct({
+      path: Schema.String,
+      content: Schema.String,
+      /** 読んだときの hash。省くと、ファイルが無いことを前提にする */
+      hash: Schema.optional(Schema.String),
+    }),
+    success: UserInstructionsEntry,
+    error: [UserInstructionsConflict, UserInstructionsRejected],
+  }),
+  HttpApiEndpoint.delete('remove', '/user-instructions/file', {
+    query: { ...UserInstructionPath, hash: Schema.String },
+    error: [UserInstructionsConflict, UserInstructionsRejected],
+  }),
+) {}
+
 /** Host・CLI・Web の中継が共に使う Kurumi Home の場所 */
 export const kurumiHome = (env: Record<string, string | undefined>, userHome: string) => {
   const home = env['KURUMI_HOME'] ?? `${userHome}/.kurumi`
@@ -369,4 +401,5 @@ export class HostApi extends HttpApi.make('kurumi-host')
   .add(ActionsGroup)
   .add(RunsGroup)
   .add(WorkspacesGroup)
+  .add(InstructionsGroup)
   .prefix('/api') {}

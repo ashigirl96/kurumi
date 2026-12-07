@@ -21,6 +21,7 @@ import {
 } from '@kurumi/credential-gateway/gateway'
 
 import { writeCodemodeFiles } from './codemode.ts'
+import { writeKurumiInstructions } from './kurumi-instructions.ts'
 import { dockerLabel, workspaceLabel } from './run.ts'
 import { startHost } from './testing.ts'
 import { createWorkspace, projectsDir } from './workspaces.ts'
@@ -105,6 +106,7 @@ beforeAll(async () => {
   writeFileSync(join(dir, 'workspaces', workspace.id, 'runs', 'marker-run.json'), '{}')
   const dirs = {
     configDir: join(dir, 'cfg'),
+    managedDir: join(dir, 'managed'),
     codemodeDir: join(dir, 'codemode'),
     workspaceDir: workspace.files,
     projectsDir: projectsDir(dir, workspace.id, workspace.sessionId),
@@ -112,6 +114,7 @@ beforeAll(async () => {
   }
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
   // Run の開始と同じ準備。example の Connection は Plugin を持たない
+  writeKurumiInstructions(dirs.managedDir)
   writeCodemodeFiles(
     dirs,
     [{ connection: 'github', plugin: templates['github']!.plugin! }],
@@ -370,7 +373,27 @@ test.skipIf(!enabled)(
     expect(new Set(connected.map((a) => a.plugin))).toEqual(new Set(['github']))
     expect((await sh('ls -d /work/.codemode /work/rules /work/.claude 2>&1')).code).not.toBe(0)
     expect((await sh('find /work -name "kurumi-actions.md" -o -name config.json')).out).toBe('')
-    expect((await sh('cat /cfg/rules/kurumi-actions.md')).out).toContain('github.issue.get')
+    expect((await sh('cat /etc/claude-code/.claude/rules/kurumi-actions.md')).out).toContain(
+      'github.issue.get',
+    )
+    expect((await sh('ls /cfg/rules 2>&1')).code).not.toBe(0)
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Kurumi Instructions は /etc/claude-code に読み取り専用で置かれ、Agent Sandbox の中から書き換えも作り足しもできない',
+  async () => {
+    expect((await sh('cat /etc/claude-code/CLAUDE.md')).out).toContain('/cfg/CLAUDE.md')
+    for (const write of [
+      'echo x >> /etc/claude-code/CLAUDE.md',
+      'echo x > /etc/claude-code/.claude/rules/new.md',
+      'rm /etc/claude-code/CLAUDE.md',
+      'mkdir /etc/claude-code/.claude/skills/new',
+    ])
+      expect((await sh(write)).code).not.toBe(0)
+    expect(readFileSync(join(spec!.managedDir, 'CLAUDE.md'), 'utf8').endsWith('x\n')).toBe(false)
+    expect(lstatSync(join(spec!.managedDir, '.claude', 'skills')).isDirectory()).toBe(true)
   },
   60_000,
 )

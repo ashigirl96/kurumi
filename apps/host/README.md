@@ -78,6 +78,9 @@ CLI と Web は同じ操作を持つ。
 | Workspace の一覧・詳細 | `kurumi workspace list`・`kurumi workspace show <id>` | Workspaces |
 | Session をリセットする | `kurumi workspace reset <id>` | Workspaces の詳細の reset |
 | Workspace を消す | `kurumi workspace remove <id>` | Workspaces の詳細の remove |
+| Kurumi Instructions を読む | `kurumi instructions kurumi` | - |
+| User Instructions の一覧・本文 | `kurumi instructions list`・`kurumi instructions show <path>` | - |
+| User Instructions を書く・消す | `kurumi instructions write <path> [--expect <hash>] < file`・`kurumi instructions remove <path> --expect <hash>` | - |
 
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin が出る。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
@@ -99,7 +102,8 @@ CLI と Web は同じ操作を持つ。
     sessions/<Session の ID>/projects/  # /cfg/projects に mount する。Claude Code が会話記録を書く
     runs/<Run の ID>.json          # Run の記録。どこにも mount しない
   tmp/                             # Host の一時物。起動のたびに中を消す
-    runs/<Run の ID>/              # Run ごとの /cfg・/.codemode・HOME。Run が終わると消す
+    runs/<Run の ID>/              # Run ごとの /cfg・/etc/claude-code・/.codemode・HOME。Run が終わると消す
+  instructions/                    # User Instructions の正本。CLAUDE.md と skills/。どこにも mount しない
   runs/                            # 前の v2 の作業場所。Host は触れない
 ```
 
@@ -108,7 +112,7 @@ CLI と Web は同じ操作を持つ。
 Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の Action を 1 つのコードで組み合わせて呼べる。Codemode はイメージに入れた `@shiftlabs/codemode` で、`codemode` は bun で動かす（イメージの `node` 20 の `fetch` は `HTTPS_PROXY` を読まず、中継を通らないため）。Plugin は Agent Sandbox の中でだけ動き、安全性の境界は今までどおり Agent Sandbox と Credential Gateway が持つ。
 
 - Template が `plugin` を持つとき（今は `github` だけ）、Connection を足すときにその対応が Connection に写る。**既にある Connection は Plugin を持たない**（自動では書き込まない）。Codemode から使うには、Connection を消して足し直す。
-- Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/tmp/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/tmp/runs/<id>/cfg/rules/kurumi-actions.md` で、使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
+- Run の開始のたびに、Run で名指した Connection のうち Plugin を持つものから、Host が 2 つのファイルを作り直す。Codemode の設定は `<Kurumi Home>/tmp/runs/<id>/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/tmp/runs/<id>/managed/.claude/rules/kurumi-actions.md`（コンテナの `/etc/claude-code/.claude/rules/`、読み取り専用）で、使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。
 - `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、Plugin を持つ Connection を名指した Run だけが `the Action list is unavailable: <原因>` で失敗し、Plugin を持たない Run と、ほかの操作は影響を受けない。
 - Credential Gateway の出来事（`sent`・`failed`・`refused`・`tunneled`）は通信の観測で、どの Action が動いたかも、外部サービスでの副作用の成否も保証しない。
 
@@ -116,11 +120,11 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 
 1. Host API の `POST /api/runs` を Kurumi のサービスが受け、名指した Connection の秘密を保管から読む。モデルの API の Connection が無ければ断る。
 2. Run を `running` で記録して応答し、裏の fiber で残りを進める。
-3. Codemode の設定と Action の案内を作る。Action の一覧は、Plugin を持つ Connection を名指したときだけ読む（名指さない Run は connections が空で、案内は Action が無いと書く）。
+3. Kurumi Instructions と Codemode の設定・Action の案内を作り、User Instructions を `/cfg` に写す。Action の一覧は、Plugin を持つ Connection を名指したときだけ読む（名指さない Run は connections が空で、案内は Action が無いと書く）。
 4. Credential Gateway を `127.0.0.1` の空いている port で起こす（`packages/credential-gateway`）。
 5. `--internal` のネットワークと、秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
 6. Claude Agent SDK の `query()` が、CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。Gateway の出来事は Run に積む。
-7. 終わったら、結果を `succeeded` か `failed` で記録し、コンテナ・中継・ネットワーク・Credential Gateway を消す。
+7. 終わったら、コンテナ・中継・ネットワーク・Credential Gateway を消し、消せたと確かめてから User Instructions を反映し、結果を `succeeded` か `failed` で記録する。
 
 ## 守っていること
 
@@ -130,7 +134,25 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 - コンテナは `--read-only`、`--cap-drop ALL`、`no-new-privileges`、ホストの利用者の uid で動く。外の名前は引けず、外へ出る経路は中継と Credential Gateway だけである。
 - Credential Gateway は、プロキシの資格情報を持たない要求を `407` で断る。Run で名指した Connection の宛先には Credential を付けて送り、ほかの宛先へは Credential を付けずに繋ぐ。Denied Host と内部の番地は `403` で断る。詳しくは次の節。
 - 秘密は `connections.db` に AES-256-GCM で封をして置き、鍵は隣の `connections.key`（0600）に置く。
-- SDK の `settingSources: ['user']` は Run の設定のディレクトリ（`/cfg`）の `rules/` などを読む。エージェントがそこを書き換えても効くのはコンテナの中だけで、外への要求は Credential Gateway が判断する。`strictMcpConfig` で、MCP の設定は読ませない。
+- SDK の `settingSources: ['user']` は Run の設定のディレクトリ（`/cfg`）の `CLAUDE.md` や `skills/` などを読み、`/etc/claude-code` を管理者の範囲として読む。エージェントが `/cfg` を書き換えても効くのはコンテナの中だけで、外への要求は Credential Gateway が判断する。`strictMcpConfig` で、MCP の設定は読ませない。
+
+## Kurumi Instructions と User Instructions
+
+Agent が読む指示は、持ち主で 2 つに分かれる。
+
+| | 場所（Agent Sandbox の中） | 正本 | Agent は |
+| --- | --- | --- | --- |
+| Kurumi Instructions | `/etc/claude-code`（読み取り専用） | repo の `apps/host/kurumi-instructions/`（`CLAUDE.md` と `skills/`）。Run ごとに Host が `<Kurumi Home>/tmp/runs/<id>/managed/` に写す。Action の案内もここに置く | 読むだけ |
+| User Instructions | `/cfg/CLAUDE.md`・`/cfg/skills/` | `<Kurumi Home>/instructions/` | 読んで、書き換えられる |
+
+- User Instructions は全 Workspace の Run に効く。Run の始めに正本を `/cfg` に写し、Run が終わって Agent Sandbox を消したと Docker で確かめられた後に、`/cfg` の変更を正本に反映する。成功・失敗・中断のどれで終わった Run でも反映する。Host が落ちた Run は反映しない。
+- 反映は、ファイルごとに、正本が Run の始めと同じときだけ行う。Run の間に CLI・エディタ・ほかの Run で変わっていたファイルは、反映せずに `conflict` として Run の記録（`run show` の `userInstructions`）に残す。
+- 変更が効くのは次の Run から。同じ Session を続けた Run でも効く。同時に動いている別の Run の変更は、その Run が終わるまで見えない。
+- 上限は、1 ファイル 256 KiB、200 件（ファイルとディレクトリ）、合計 4 MiB、深さ 6。1 ファイルの大きさと深さを超えたものはそのファイルだけを `rejected` にし、件数か合計を超えた Run は何も反映しない（`notReflected`）。正本が上限を超えている間は、Run を始められない。
+- symlink・FIFO など通常のファイルでないものは扱わず、`rejected` にする。読むのは `CLAUDE.md` と `skills/<名前>/...`（名前は小文字・数字・ハイフンで 64 文字まで）だけで、`settings.json` や hook は読まない。
+- Agent Sandbox を消せたと確かめられなかった Run は、`/cfg` を読まずに `notReflected`（`sandboxNotRemoved`）にする。
+- `<Kurumi Home>/instructions/` はエディタで直接直してよい。次の Run から効く。Host の書き込みは 1 ファイルずつの atomic rename で、途中で落ちても巻き戻さない。
+- CLI は `kurumi instructions list` が `<hash>\t<size>\t<path>` を出し、`show <path>` が本文（hash は標準エラー）を出す。`write <path> --expect <hash>` は標準入力の本文で書き、`--expect` を省くと新しいファイルとして書く（既にあれば断る）。`remove <path> --expect <hash>` で消す。hash が古いと `read it again` と出して 1 で終わる。
 
 ## 公開の宛先と Denied Host
 

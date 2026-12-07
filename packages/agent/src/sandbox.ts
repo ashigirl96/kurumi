@@ -13,6 +13,7 @@ export type SandboxSpec = {
   /** `uid:gid` */
   readonly user: string
   readonly configDir: string
+  readonly managedDir: string
   readonly codemodeDir: string
   readonly workspaceDir: string
   /** Session の会話記録の置き場。/cfg の残りは Run ごとに新しい */
@@ -103,6 +104,8 @@ export const dockerRunArgs = (
   `${spec.configDir}:/cfg`,
   '-v',
   `${spec.projectsDir}:/cfg/projects`,
+  '-v',
+  `${spec.managedDir}:/etc/claude-code:ro`,
   '-v',
   `${spec.codemodeDir}:/.codemode:ro`,
   '-v',
