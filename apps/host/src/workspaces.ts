@@ -25,8 +25,15 @@ const isId = (id: string) => /^[0-9a-f]{12}$/.test(id)
 
 const WorkspaceFile = Schema.Struct({ createdAt: Schema.Number, sessionId: Schema.String })
 
-/** `uuid` は、その Run で最後に流れた assistant のメッセージのもので、Host の中だけで使う */
-export const RunRecord = Schema.Struct({ ...Run.fields, uuid: Schema.optional(Schema.String) })
+/**
+ * `uuid` は、その Run で最後に流れた assistant のメッセージのもので、Host の中だけで使う。
+ * `seq` は Kurumi Home で Run を始めた順の番号で、時計が戻っても実行した順に並べるためにある
+ */
+export const RunRecord = Schema.Struct({
+  ...Run.fields,
+  uuid: Schema.optional(Schema.String),
+  seq: Schema.optional(Schema.Number),
+})
 export type RunRecord = typeof RunRecord.Type
 
 const decodeWorkspace = Schema.decodeUnknownOption(Schema.fromJsonString(WorkspaceFile))

@@ -64,8 +64,11 @@ const statusOf = (result: SDKResultMessage): RunStatus =>
     ? { _tag: 'succeeded', result: result.result }
     : { _tag: 'failed', reason: result.subtype === 'success' ? result.result : result.subtype }
 
-/** 最後の発言の uuid は会話記録の検査にだけ使い、Host API の応答に出さない */
-const toRun = (r: RunRecord): Run => Struct.omit(r, ['uuid'])
+/** 最後の発言の uuid と始めた順の seq は、Host の中で会話記録の検査にだけ使い、Host API の応答に出さない */
+const toRun = (r: RunRecord): Run => Struct.omit(r, ['uuid', 'seq'])
+
+/** `seq` の無い記録は、どの番号の Run よりも前に始めている */
+const seqOf = (r: RunRecord) => r.seq ?? 0
 
 /** 応答には Plugin の名前だけを出す。秘密を入れる欄の名前は Host の中に留める */
 const withPluginName = <T extends { readonly plugin?: PluginBinding }>({ plugin, ...rest }: T) =>
@@ -132,9 +135,10 @@ export class Kurumi extends Context.Service<
         const runs = new Map<string, RunRecord>(
           listWorkspaces(home)
             .flatMap((w) => readRuns(home, w.id))
-            .toSorted((a, b) => a.startedAt - b.startedAt)
+            .toSorted((a, b) => seqOf(a) - seqOf(b) || a.startedAt - b.startedAt)
             .map((r) => [r.id, r]),
         )
+        let lastSeq = [...runs.values()].reduce((max, r) => Math.max(max, seqOf(r)), 0)
         // Host が唯一の実行主体なので、Workspace の排他はメモリで足りる
         const busy = new Map<string, WorkspaceBusy['reason']>()
         const startedAt = Date.now()
@@ -391,6 +395,7 @@ export class Kurumi extends Context.Service<
                   workspaceId: workspace.id,
                   sessionId: workspace.sessionId,
                   startedAt: Date.now(),
+                  seq: ++lastSeq,
                   status: { _tag: 'running' },
                   events: [],
                   toolCalls: [],
