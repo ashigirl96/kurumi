@@ -206,7 +206,6 @@ test('kurumi send は、自分の Message が待ちに戻り、動いている R
     while ((listed = (await kurumi(['session', 'list'], h)).out) === '') await Bun.sleep(50)
     const [sid, , runId] = listed.trim().split('\t')
     while (docker.received().length < 1) await Bun.sleep(50)
-    // 動いている Run に届いた Message は、Run を止める前の要求が消えるので、同じく待ちのまま残る
     const queued = kurumi(['send', '-s', sid!, 'second'], h)
     while (!(await kurumi(['session', 'show', sid!], h)).out.includes('\tsecond\n'))
       await Bun.sleep(50)
@@ -218,7 +217,6 @@ test('kurumi send は、自分の Message が待ちに戻り、動いている R
       expect(r.code).toBe(1)
       expect(r.out).toBe('')
     }
-    // 自分の Message を渡した Run の終わり方は添え、Run に渡さなかった Message には添えない
     expect(first.err).toEndWith(`${waits} (run ${runId} was interrupted by the user)\n`)
     expect(second.err).toEndWith(`${waits}\n`)
     const shown = (await kurumi(['session', 'show', sid!], h)).out

@@ -84,7 +84,6 @@ const finishedRun = (ok: Ok, id: string) =>
     (r) => r.status._tag !== 'running',
   )
 
-/** Message を受けた Run が終わるまで待つ。準備で止まった Run の Message は待ちに戻るので、Message の状態では終わりを待てない */
 const finishedOn = (ok: Ok) => async (sessionId?: string) =>
   finishedRun(ok, deliveredRunId(await ok(send(sessionId))))
 
@@ -192,7 +191,6 @@ const treeOf = (dir: string) =>
       }),
   )
 
-/** Host は規則のファイルを起動の後に作るので、まだ無いうちは undefined を返し、`until` に待たせる */
 const ruleOf = (home: string) => {
   const path = join(home, 'etc', 'claude-code', '.claude', 'rules', 'kurumi-actions.md')
   return existsSync(path) ? readFileSync(path, 'utf8') : undefined

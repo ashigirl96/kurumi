@@ -74,7 +74,6 @@ const runCount = async () => {
   return runs.length
 }
 
-/** 会話記録に user の行として残った uuid */
 const readUuids = (session: string) =>
   readFileSync(transcriptOf(session), 'utf8')
     .split('\n')
@@ -393,11 +392,12 @@ test.skipIf(token === undefined)(
     expect(await statusOf(queued.message)).toEqual({ _tag: 'pending', scheduled: true })
     const before = await runCount()
 
-    const stopped = Date.now()
     const cancelled = await kurumi(['run', 'cancel', long.run])
     expect(cancelled.out).toStartWith(`${long.run}\tinterrupted\t`)
-    // close() だけで止めると、CLI が終わるまでに約 3 秒かかり、その間もツールを呼び続けた
-    expect(Date.now() - stopped).toBeLessThan(10_000)
+    // close() だけで止めた CLI は、この印を会話記録に書かない
+    expect(readFileSync(transcriptOf(first.session), 'utf8')).toContain(
+      '[Request interrupted by user',
+    )
     expect(await statusOf(long.message)).toEqual({ _tag: 'unanswered', runId: long.run })
     expect(await statusOf(queued.message)).toEqual({ _tag: 'pending', scheduled: false })
     expect(readUuids(first.session)).toContain(long.message)

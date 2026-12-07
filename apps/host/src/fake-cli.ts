@@ -7,9 +7,7 @@ const Step = Schema.Struct({
   wait: Schema.optional(Schema.String),
   crash: Schema.optional(Schema.Number),
   hang: Schema.optional(Schema.Boolean),
-  /** Message を読んでも会話記録に user の行を書かない。本物の CLI が列に置いたまま、まだ読み始めていない状態になる */
   unrecorded: Schema.optional(Schema.Boolean),
-  /** 会話記録の最後に、書きかけの行を残す。`crash` と組むと、書いている途中で落ちた CLI になる */
   corrupt: Schema.optional(Schema.Boolean),
   error: Schema.optional(Schema.String),
   apiError: Schema.optional(Schema.String),
@@ -20,12 +18,8 @@ export const Script = Schema.Struct({
   steps: Schema.optional(Schema.Array(Step)),
   runs: Schema.optional(Schema.Array(Schema.Array(Step))),
   lingerMs: Schema.optional(Schema.Number),
-  /** `interrupt` の要求に答えない CLI */
   ignoreInterrupt: Schema.optional(Schema.Boolean),
-  /**
-   * 入力が閉じられると、実行中のターンを切り上げ、列に残った Message を読んで会話記録に書く CLI。
-   * `close()` は入力を閉じてから止めるので、本物の CLI は、コンテナが消えるまでの間に列の Message を処理した
-   */
+  /** `close()` は入力を閉じてから 2 秒待って止めるので、その間に列の Message を読んでしまう CLI を模す */
   readQueueOnClose: Schema.optional(Schema.Boolean),
   capabilities: Schema.optional(Schema.Array(Schema.String)),
 })
@@ -121,14 +115,13 @@ const main = async () => {
         typeof content === 'string'
           ? content
           : content.map((b: { text: string }) => b.text).join('')
-      // 本物の CLI は、列に置いた Message の uuid を、user の行を書くまで会話記録に残さない
+      // 本物の CLI は、Message を受けると、uuid を持たない queue-operation の行を先に書く
       record({ type: 'queue-operation', operation: 'enqueue', content: text })
       queue.push({ uuid: message.uuid ?? crypto.randomUUID(), text })
       wake?.()
     }
   }
 
-  /** `interrupt` の要求が届くと、待ちをやめる */
   const wasInterrupted = () => interrupted
   const waitUntil = async (done: () => boolean) => {
     while (!done() && !wasInterrupted()) await sleep(10)
@@ -153,7 +146,7 @@ const main = async () => {
     const steps = script.runs?.[run] ?? script.steps ?? []
     const step: typeof Step.Type = steps[Math.min(handled++, steps.length - 1)] ?? {}
     if (!step.unrecorded) record({ type: 'user', uuid, message: { role: 'user', content: text } })
-    // 本物の CLI は、`interrupt` で止めた後のターンに Reply も会話記録への書き込みも出さず、error_during_execution で終える
+    // 止めた後に何か書けば、Agent が動き続けている証拠になるので、interrupt の後は Reply も会話記録への書き込みも出さない
     const aborted = () => {
       if (!interrupted) return false
       interrupted = false

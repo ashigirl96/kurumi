@@ -196,7 +196,6 @@ const send = Command.make(
     })
     yield* Console.error(`kurumi: message ${sent.id}, session ${sent.sessionId}`)
     if (detach) return
-    // 待ちに戻る前に渡された Run。その Run の終わり方を、待ちのままの理由として添える
     let handedTo = sent.status._tag === 'delivered' ? sent.status.runId : undefined
     const { status: outcome, reply } = yield* host.messages.get({ params: { id: sent.id } }).pipe(
       Effect.tap((m) =>
