@@ -84,8 +84,18 @@ _Avoid_: tool、command、operation
 関連する Action をまとめ、Codemode に提供するもの。
 _Avoid_: connector、integration、extension
 
+## 指示
+
+**Kurumi Instructions（Kurumi の指示）**:
+Kurumi が提供し、Agent が Run の始めに読む指示と Skill。Codemode の Action の案内を含む。Agent からは書き換えられない。
+_Avoid_: system prompt、built-in rules、managed instructions
+
+**User Instructions（利用者の指示）**:
+利用者が持ち、Agent が Run の始めに読む指示と Skill。Kurumi Home に 1 つあり、すべての Workspace の Run に効く。利用者と Agent が書き換えられ、Run の間に Agent Sandbox で起きた変更は、その Run が終わったときに反映し、ほかで先に変わっていたものは反映しない。
+_Avoid_: memory、profile、persona、custom instructions
+
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、Workspace と Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、User Instructions、Workspace と Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile
