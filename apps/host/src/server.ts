@@ -31,6 +31,20 @@ const ConnectionsHandlers = HttpApiBuilder.group(
   }),
 )
 
+const DeniedHostsHandlers = HttpApiBuilder.group(
+  HostApi,
+  'deniedHosts',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: () => kurumi.listDeniedHosts,
+      add: ({ payload }) => kurumi.addDeniedHost(payload.host),
+      replace: ({ params, payload }) => kurumi.replaceDeniedHost(params.host, payload.host),
+      remove: ({ params }) => kurumi.removeDeniedHost(params.host),
+    })
+  }),
+)
+
 const ActionsHandlers = HttpApiBuilder.group(
   HostApi,
   'actions',
@@ -103,6 +117,7 @@ export const serverLayer = (o: ServerOptions) =>
       Layer.provide([
         HostHandlers,
         ConnectionsHandlers,
+        DeniedHostsHandlers,
         ActionsHandlers,
         RunsHandlers,
         WorkspacesHandlers,
