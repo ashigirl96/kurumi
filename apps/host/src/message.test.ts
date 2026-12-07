@@ -69,6 +69,22 @@ const runIdOf = (m: Message) => {
   return m.status.runId
 }
 
+const stillWaiting = (p: Promise<unknown>) =>
+  Promise.race([
+    p.then(
+      () => false,
+      () => false,
+    ),
+    Bun.sleep(500).then(() => true),
+  ])
+
+const idleSession = async (ok: Ok) => {
+  const first = await ok(send('hi'))
+  await settled(ok, first.id)
+  await finishedRun(ok, runIdOf(first))
+  return first.sessionId
+}
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 const pendingAfterKill = async (docker: ReturnType<typeof fakeDocker>) => {
@@ -181,6 +197,84 @@ test('存在しない Session と、削除中と古い Agent Sandbox の停止�
     expect(await ok((c) => c.sessions.list())).toEqual([])
     expect(docker.received().map((m) => m.text)).toEqual(['hi'])
   } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('古い Agent Sandbox の確認の間に同じ Session へ送った Message は、確認が済むまで待ち、断られずに処理される', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const sid = await idleSession(ok)
+    docker.holdPs()
+    const b = ok(send('B', sid))
+    await until(docker.psHeld, Boolean)
+    const c = ok(send('C', sid))
+    docker.holdPs(false)
+    const [acceptedB, acceptedC] = await Promise.all([b, c])
+    await Promise.all([settled(ok, acceptedB.id), settled(ok, acceptedC.id)])
+    expect(docker.received().map((m) => m.text)).toEqual(['hi', 'B', 'C'])
+  } finally {
+    docker.holdPs(false)
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Run が終わって次の Run のために古い Agent Sandbox を確かめている間に送った Message は、確認が済むまで待ち、断られずに処理される', async () => {
+  const docker = fakeDocker()
+  docker.script({ runs: [[{ wait: 'go', reply: 'one' }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await ok(send('A'))
+    await until(() => docker.reached('go'), Boolean)
+    const b = await ok(send('B', a.sessionId))
+    docker.holdPs()
+    docker.release('go')
+    await until(docker.psHeld, Boolean)
+    const c = ok(send('C', a.sessionId))
+    docker.holdPs(false)
+    const acceptedC = await c
+    await Promise.all([settled(ok, b.id), settled(ok, acceptedC.id)])
+    expect(docker.received().map((m) => m.text)).toEqual(['A', 'B', 'C'])
+  } finally {
+    docker.holdPs(false)
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('古い Agent Sandbox の確認が失敗すると、待っていた Message も、確認のきっかけの Message と同じく断られ、保存されない', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const sid = await idleSession(ok)
+    docker.failPs()
+    docker.holdPs()
+    const b = failure(send('B', sid))
+    await until(docker.psHeld, Boolean)
+    const c = failure(send('C', sid))
+    expect(await stillWaiting(c)).toBe(true)
+    docker.holdPs(false)
+    for (const refused of await Promise.all([b, c]))
+      expect(refused).toMatchObject({
+        _tag: 'SessionBusy',
+        id: sid,
+        reason: { _tag: 'staleSandbox' },
+      })
+
+    docker.failPs(false)
+    const detail = await ok((x) => x.sessions.get({ params: { id: sid } }))
+    expect(detail.messages.map((m) => m.text)).toEqual(['hi'])
+    const d = await ok(send('D', sid))
+    await settled(ok, d.id)
+    expect(docker.received().map((m) => m.text)).toEqual(['hi', 'D'])
+  } finally {
+    docker.holdPs(false)
     await h.stop()
     docker.remove()
   }

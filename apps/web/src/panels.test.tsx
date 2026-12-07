@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from 'bun:test'
+import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type { Connection, Message, Reply, Run, Session, Template } from '@kurumi/host-api'
@@ -8,7 +8,7 @@ declare global {
   var __UI_SDK_STRICT__: boolean | undefined
 }
 
-GlobalRegistrator.register()
+GlobalRegistrator.register({ url: 'http://kurumi.test/' })
 // oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
 globalThis.__UI_SDK_STRICT__ = true
 HTMLElement.prototype.showPopover = () => {}
@@ -19,14 +19,20 @@ Element.prototype.checkVisibility = () => true
 document.elementFromPoint = () => null
 document.elementsFromPoint = () => []
 
-const { cleanup, fireEvent, render, screen } = await import('@testing-library/react')
+const { cleanup, fireEvent, render, screen, waitFor } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
 const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, SessionsPanel } =
   await import('./panels.tsx')
 
+// Host に繋がらない状態を既定にして、Host に要求を出す試験が本物のネットワークへ出ないようにする
+const fetching = spyOn(globalThis, 'fetch').mockImplementation(
+  Object.assign(() => Promise.reject(new TypeError('network')), { preconnect: () => {} }),
+)
+
 afterEach(cleanup)
 afterAll(async () => {
   cleanup()
+  fetching.mockRestore()
   await new Promise((done) => setImmediate(done))
   await GlobalRegistrator.unregister()
 })
@@ -184,6 +190,26 @@ test('an agent finds every Runs control by name and can write a message', async 
   })
   expect(result.ok, result.error?.message).toBe(true)
   expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe('hello')
+})
+
+test('Send message is disabled while a message is being sent, and comes back when the Host answers', async () => {
+  fetching.mockClear()
+  const answer = Promise.withResolvers<Response>()
+  fetching.mockImplementationOnce(Object.assign(() => answer.promise, { preconnect: () => {} }))
+  render(<RunsPanel runs={runs} sessions={sessions} refresh={refresh} />)
+  const written = await createAgent().act({
+    steps: [{ ref: 'Message', action: 'setValue', args: ['hello'] }],
+  })
+  expect(written.ok, written.error?.message).toBe(true)
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Send message' })
+  expect(button.disabled).toBe(false)
+  fireEvent.submit(button.closest('form')!)
+  expect(button.disabled).toBe(true)
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  expect(button.disabled).toBe(true)
+  answer.reject(new TypeError('network'))
+  expect((await screen.findByRole('alert')).textContent).toContain('Host')
+  expect(button.disabled).toBe(false)
 })
 
 test('the Host panel says when the Host cannot be reached', () => {

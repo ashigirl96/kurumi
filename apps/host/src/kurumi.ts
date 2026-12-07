@@ -29,7 +29,7 @@ import {
   SessionNotFound,
   type Template,
 } from '@kurumi/host-api'
-import { Cause, Context, Effect, Exit, FiberMap, Layer, Semaphore } from 'effect'
+import { Cause, Context, Deferred, Effect, Exit, FiberMap, Layer, Semaphore } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
 import { openKurumiDb, type StoredMessage } from './db.ts'
@@ -167,6 +167,8 @@ export class Kurumi extends Context.Service<
         const live = new Map<string, Live>()
         // Host が唯一の実行主体なので、Session の排他はメモリで足りる
         const busy = new Map<string, SessionBusy['reason']>()
+        // Run を始める前の古い Agent Sandbox の確認の結果。確認の間に同じ Session へ送られた Message は、これを待ってから振り分け直す
+        const checks = new Map<string, Deferred.Deferred<void, SessionBusy>>()
         // 次の Run の要求。永続化せず、Host を起こし直すと消える
         const nextRun = new Set<string>()
         // Host を止める間は次の Run を始めない。始めても fiber を中断され、渡していない Message が返事なしになるだけである。fiber を中断する前に立てる
@@ -221,6 +223,8 @@ export class Kurumi extends Context.Service<
               const held = busy.get(id)
               if (held) return yield* new SessionBusy({ id, reason: held })
               busy.set(id, reason)
+              const check = Deferred.makeUnsafe<void, SessionBusy>()
+              if (reason._tag === 'staleSandbox') checks.set(id, check)
               return yield* restore(
                 Effect.tryPromise(() => removeLabeledContainers(sandboxLabels(home, id))).pipe(
                   Effect.tapError((e) =>
@@ -230,10 +234,17 @@ export class Kurumi extends Context.Service<
                     ),
                   ),
                   Effect.mapError(() => new SessionBusy({ id, reason: { _tag: 'staleSandbox' } })),
+                  Effect.tapError((e) => Deferred.fail(check, e)),
                 ),
               ).pipe(
                 Effect.andThen(use),
                 Effect.onError(() => release(id)),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    if (checks.get(id) === check) checks.delete(id)
+                    Deferred.doneUnsafe(check, Effect.void)
+                  }),
+                ),
               )
             }),
           )
@@ -521,27 +532,30 @@ export class Kurumi extends Context.Service<
                   },
                   catch: (e) => new MessageRejected({ message: messageOf(e) }),
                 }).pipe(Effect.tap(started))
-              const queue = (sessionId: string) =>
-                Effect.suspend(
-                  (): Effect.Effect<boolean, MessageRejected | SessionNotFound | SessionBusy> => {
-                    if (sessionOf(sessionId) === undefined)
-                      return Effect.fail(new SessionNotFound({ id: sessionId }))
-                    const held = busy.get(sessionId)
-                    if (held === undefined) return Effect.succeed(false)
-                    if (held._tag !== 'running')
-                      return Effect.fail(new SessionBusy({ id: sessionId, reason: held }))
-                    try {
-                      db.acceptMessage({ sessionId, newSession: false, id, text, now: Date.now() })
-                    } catch (e) {
-                      return Effect.fail(new MessageRejected({ message: messageOf(e) }))
-                    }
-                    nextRun.add(sessionId)
-                    return Effect.succeed(true)
-                  },
-                )
+              const dispatch = (
+                sessionId: string,
+              ): Effect.Effect<void, MessageRejected | SessionNotFound | SessionBusy> =>
+                Effect.suspend(() => {
+                  if (sessionOf(sessionId) === undefined)
+                    return Effect.fail(new SessionNotFound({ id: sessionId }))
+                  const held = busy.get(sessionId)
+                  if (held === undefined)
+                    return claim(sessionId, { _tag: 'staleSandbox' }, begin(sessionId, false))
+                  const check = checks.get(sessionId)
+                  if (check !== undefined)
+                    return Deferred.await(check).pipe(Effect.andThen(dispatch(sessionId)))
+                  if (held._tag !== 'running')
+                    return Effect.fail(new SessionBusy({ id: sessionId, reason: held }))
+                  try {
+                    db.acceptMessage({ sessionId, newSession: false, id, text, now: Date.now() })
+                  } catch (e) {
+                    return Effect.fail(new MessageRejected({ message: messageOf(e) }))
+                  }
+                  nextRun.add(sessionId)
+                  return Effect.void
+                })
               if (requested === undefined) yield* begin(crypto.randomUUID(), true)
-              else if (!(yield* queue(requested)))
-                yield* claim(requested, { _tag: 'staleSandbox' }, begin(requested, false))
+              else yield* dispatch(requested)
               return toMessage(db.message(id)!)
             }),
 

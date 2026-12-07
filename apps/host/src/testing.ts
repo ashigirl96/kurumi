@@ -195,7 +195,9 @@ esac
       fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),
     /** `holdPs(false)` まで `docker ps` を返さない。`psHeld` は、止めた `docker ps` が来たか */
     holdPs: (hold = true) =>
-      hold ? writeFileSync(join(bin, 'ps-hold'), '') : rmSync(join(bin, 'ps-hold')),
+      hold
+        ? writeFileSync(join(bin, 'ps-hold'), '')
+        : rmSync(join(bin, 'ps-hold'), { force: true }),
     psHeld: () => existsSync(join(bin, 'ps-held')),
     cfgList: () => readFileSync(join(bin, 'cfg-list'), 'utf8').trim(),
     claudeArgs: () =>

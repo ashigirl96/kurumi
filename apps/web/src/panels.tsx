@@ -649,6 +649,7 @@ export const RunsPanel = ({
     })),
   ]
   const [message, setMessage] = useState<string>()
+  const [sending, setSending] = useState(false)
 
   return (
     <section aria-label="Runs" className="stack">
@@ -659,14 +660,17 @@ export const RunsPanel = ({
         className="card form"
         onSubmit={(e) => {
           e.preventDefault()
+          setSending(true)
           void host((h) =>
             h.messages.send({
               payload: { text, sessionId: sessionId === newSession ? undefined : sessionId },
             }),
-          ).then(
-            () => (setMessage(undefined), setText(''), refresh()),
-            (err: Error) => setMessage(err.message),
           )
+            .then(
+              () => (setMessage(undefined), setText(''), refresh()),
+              (err: Error) => setMessage(err.message),
+            )
+            .finally(() => setSending(false))
         }}
       >
         <h2>Send a message</h2>
@@ -695,7 +699,7 @@ export const RunsPanel = ({
         </Field>
         <InlineError message={message} />
         <div>
-          <Button type="submit" data-variant="solid">
+          <Button type="submit" data-variant="solid" disabled={sending}>
             Send message
           </Button>
         </div>

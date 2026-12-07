@@ -775,7 +775,7 @@ test('Session を消している間に来た Run の開始は削除中という�
   }
 })
 
-test('Run を始める前に古い Agent Sandbox を確かめている間も、API が見せる Run の ID はどれも引け、断った開始は Run を作らない', async () => {
+test('Run を始める前に古い Agent Sandbox を確かめている間は、Run の ID を見せず、断った開始は Run を作らない', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
@@ -790,13 +790,8 @@ test('Run を始める前に古い Agent Sandbox を確かめている間も、A
     docker.holdPs()
     const starting = ok(send(sid))
     await until(docker.psHeld, Boolean)
-    const busy = await failure(send(sid))
-    expect(busy).toMatchObject({ _tag: 'SessionBusy', id: sid })
-    const shown = [
-      ...('reason' in busy && busy.reason._tag === 'running' ? [busy.reason.runId] : []),
-      ...(await ok((c) => c.sessions.list())).flatMap((x) => x.runningRunId ?? []),
-    ]
-    for (const id of shown) await ok((c) => c.runs.get({ params: { id } }))
+    expect((await ok((c) => c.sessions.list())).flatMap((x) => x.runningRunId ?? [])).toEqual([])
+    expect((await ok((c) => c.runs.list())).map((r) => r.id)).toEqual([first.id])
     docker.holdPs(false)
     const next = await starting
     expect(await ok((c) => c.runs.get({ params: { id: deliveredRunId(next) } }))).toMatchObject({
