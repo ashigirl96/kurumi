@@ -76,7 +76,7 @@ const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionL
 
 type Live = {
   readonly sessionId: string
-  phase: 'accepting' | 'closing' | 'stopping'
+  phase: 'accepting' | 'closing' | 'stopping' | 'failing'
   spawned: boolean
   sandboxGone: boolean
   interrupt: (() => Promise<boolean>) | undefined
@@ -307,6 +307,9 @@ export class Kurumi extends Context.Service<
             l.input.end()
           }
         }
+        const stopAccepting = (l: Live) => {
+          if (l.phase === 'accepting') l.phase = 'failing'
+        }
         const unreadOfRun = (l: Live) => {
           const ids = db.pendingAmong([...l.sent])
           if (!l.spawned) return Promise.resolve(new Set(ids))
@@ -315,6 +318,7 @@ export class Kurumi extends Context.Service<
         }
         const finish =
           (id: string, sessionId: string, l: Live) => (exit: Exit.Exit<unknown, unknown>) => {
+            stopAccepting(l)
             // 失敗の result の後に入力を終えると CLI は exit 1 で終わるので、成功は CLI の終わり方でなく、締め切ったかで決める
             const status: FinishedStatus =
               l.phase === 'stopping'
@@ -409,6 +413,7 @@ export class Kurumi extends Context.Service<
               onSpawn: () => {
                 l.spawned = true
               },
+              onAgentEnd: () => stopAccepting(l),
               onSandboxGone: () => {
                 l.sandboxGone = true
               },

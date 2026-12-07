@@ -72,6 +72,7 @@ const startAgent = (home: string, sessionId: string, start: Start) => {
       onUuid: () => {},
       onResult: (result) => results.push(result),
       onSpawn: () => {},
+      onAgentEnd: () => {},
       onSandboxGone: () => {},
       onInterrupt: (i) => {
         interrupt = i
