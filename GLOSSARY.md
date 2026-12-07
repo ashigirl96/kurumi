@@ -43,7 +43,7 @@ _Avoid_: container、agent container
 ## 境界
 
 **Connection（接続）**:
-1 つの外部サービスとの繋がり。Credential と、それを送ってよい宛先と付け方を持ち、多くて 1 つの Plugin に対応する。宛先は 1 つの Connection だけに属する。Kurumi Home ごとに保管する。
+1 つの外部サービスとの繋がり。Credential と、それを送ってよい宛先と付け方を持ち、多くて 1 つの Plugin に対応する。宛先は 1 つの Connection だけに属する。Kurumi Home ごとに保管し、有効か無効かも保管で持つ。足した Connection は有効で、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶことはしない。
 _Avoid_: integration、account、link
 
 **Credential（資格情報）**:
@@ -55,7 +55,7 @@ Connection を足すときに宛先と付け方、対応する Plugin を写す�
 _Avoid_: candidate、preset
 
 **Credential Gateway（資格情報ゲートウェイ）**:
-エージェントの外への通信をすべて受けるもの。Run で名指した Connection の宛先への要求には、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、中身を見ないまま繋ぐ。method と port では絞らない。Denied Host と、名前を引いた番地に Internal Address を含む宛先と、プロキシの資格情報を持たない要求は断る。Run ごとに 1 つ作る。
+エージェントの外への通信をすべて受けるもの。有効な Connection の宛先への要求には、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、中身を見ないまま繋ぐ。method と port では絞らない。Denied Host と、名前を引いた番地に Internal Address を含む宛先と、プロキシの資格情報を持たない要求は断る。Run ごとに 1 つ作る。
 _Avoid_: proxy、vault
 
 **Internal Address（内部の番地）**:
@@ -83,7 +83,7 @@ _Avoid_: connector、integration、extension
 ## 指示
 
 **Kurumi Instructions（Kurumi の指示）**:
-Kurumi が提供し、Agent が Run の始めに読む指示・rules・Skill。正本は Kurumi のソースにあり、Host が起動のたびに Kurumi Home の写しを置き換える。Run の Connection から Run ごとに作る、Codemode の Action の案内を含む。Agent からは書き換えられず、利用者が Kurumi Home の写しを直しても、Host の次の起動で戻る。
+Kurumi が提供し、Agent が Run の始めに読む指示・rules・Skill。正本は Kurumi のソースにあり、Host が起動のたびに Kurumi Home の写しを置き換える。有効な Connection から Host が作る、Codemode の Action の案内を含む。Agent からは書き換えられず、利用者が Kurumi Home の写しを直しても、Host の次の起動で戻る。
 _Avoid_: system prompt、built-in rules、managed instructions
 
 **User Instructions（利用者の指示）**:
@@ -93,5 +93,5 @@ _Avoid_: memory、profile、persona、custom instructions
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、Kurumi Instructions の写し、すべての Session が `/work` で共有する作業ファイル（User Instructions を含む）、Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、Kurumi Instructions の写し、Codemode の設定、すべての Session が `/work` で共有する作業ファイル（User Instructions を含む）、Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile

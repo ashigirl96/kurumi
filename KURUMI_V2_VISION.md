@@ -109,9 +109,9 @@ Codemodeが既に提供する外部サービスのプラグインや実行機構
 | --- | --- | --- |
 | Host | 起動状態、稼働状況 | 実装済み（Kurumi Home、PID、起動時刻、実行中のRunの数） |
 | Agent SDK | 実行状態、実行結果、ツールの呼び出し | 実装済み（Runの開始・一覧・詳細、実行中・成功・失敗、返事、RunごとのTool Call） |
-| Connection | 接続先、接続状態 | 接続先は実装済み。接続状態は未実装 |
+| Connection | 接続先、有効・無効、接続状態 | 接続先と有効・無効は実装済み。接続状態は未実装 |
 | Credential Gateway | 通信経路、認可結果、通信履歴 | Runごとの通信履歴（送った要求・断った要求）は実装済み |
-| Codemode | プラグイン、利用可能なAction、実行状況 | 未実装。Phase 2でPluginとActionの一覧、RunごとのPluginを足す。実行状況は、Tool Callの `codemode exec` とCredential Gatewayの出来事で見る（5.3） |
+| Codemode | プラグイン、利用可能なAction、実行状況 | 未実装。Phase 2でPluginとActionの一覧を足す。実行状況は、Tool Callの `codemode exec` とCredential Gatewayの出来事で見る（5.3） |
 | 認可・承認 | 適用された規則、承認待ちの操作 | 未実装 |
 
 資格情報などの機密情報はCLIやWebに露出させない。
@@ -126,7 +126,7 @@ Codemodeが既に提供する外部サービスのプラグインや実行機構
 | --- | --- |
 | Host | エージェントを起動し、実行環境の準備・停止・後片付けを行う。隔離環境の管理も担う。 |
 | Agent SDK | モデルとのやり取りやエージェントの実行を担う。原則としてClaude Agent SDKの既存機能を使用する。 |
-| Credential Gateway | 外部への通信を制御する。Runで名指したConnectionの宛先には資格情報を付けて送り、ほかの公開の宛先へは資格情報を付けずに繋ぐ。内部の番地とDenied Hostは断る。 |
+| Credential Gateway | 外部への通信を制御する。有効なConnectionの宛先には資格情報を付けて送り、ほかの公開の宛先へは資格情報を付けずに繋ぐ。内部の番地とDenied Hostは断る。 |
 | Connection | 外部サービスの接続先・認証方式・資格情報またはその参照などを管理する。Gatewayが必要な接続情報を取得できるようにする。 |
 
 ここでの四つは論理的な責務であり、四つの独立したプロセスやパッケージを作るという決定ではない。HostとGatewayを同一プロセス内に置くか、分離するかも未決定である。
@@ -222,8 +222,8 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 | グループ | 操作 | エラー |
 | --- | --- | --- |
 | host | `GET /api/status` Hostの状態 | なし |
-| connections | `GET /api/connections` 一覧、`GET /api/templates` 雛形、`POST /api/connections` 追加、`DELETE /api/connections/:name` 削除 | `ConnectionRejected`（400）、`ConnectionNotFound`（404） |
-| runs | `GET /api/runs` 一覧、`GET /api/runs/:id` 詳細、`POST /api/runs` 開始（Sessionの指定は省ける。知らない欄は断る）、`POST /api/runs/:id/cancel` 中断（終わったRunはそのまま返す） | `RunRejected`（400）、`RunNotFound`（404）、`SessionNotFound`（404）、`SessionBusy`（409） |
+| connections | `GET /api/connections` 一覧、`GET /api/templates` 雛形、`POST /api/connections` 追加、`PUT /api/connections/:name/enabled` 有効・無効、`DELETE /api/connections/:name` 削除 | `ConnectionRejected`（400）、`ConnectionNotFound`（404） |
+| runs | `GET /api/runs` 一覧、`GET /api/runs/:id` 詳細、`POST /api/runs` 開始（Sessionの指定は省ける。Connectionは選べず、知らない欄は断る）、`POST /api/runs/:id/cancel` 中断（終わったRunはそのまま返す） | `RunRejected`（400）、`RunNotFound`（404）、`SessionNotFound`（404）、`SessionBusy`（409） |
 | sessions | `GET /api/sessions` 一覧、`GET /api/sessions/:id` 詳細（SessionとそのRunの一覧、古いAgent Sandboxが残っているか）、`DELETE /api/sessions/:id` 削除（会話記録・Runの記録。作業ファイルは残す） | `SessionNotFound`（404）、`SessionBusy`（409） |
 
 秘密は `POST /api/connections` の本文でだけ受け取り、どの応答にも入れない。Runの状態は `running`・`succeeded`（返事）・`failed`（理由）・`interrupted`（利用者が止めた `user` か、Hostが止まった `host` か）のタグ付きの共用体で表し、Credential Gatewayの出来事をRunに積む。RunはSessionのIDを持つ。Sessionを指定しないRunは新しいSessionで動く。SessionのIDはHostが作る小文字のUUID（v4）の形だけを受け付ける。同じSessionのRunの開始とSessionの削除は、Runが動いている間、削除中、古いAgent Sandboxの停止を確かめられない間は `SessionBusy` で断り、そのどれかを理由（動いているRunはそのID）として返す。異なるSessionのRunは並行に動く。Hostの状態は、動いているRunに当たらないAgent Sandboxの数（Dockerに問い合わせられないときは分からない）を返す。
@@ -254,9 +254,9 @@ sequenceDiagram
     participant G as Credential Gateway
     participant S as Agent Sandbox
 
-    U->>A: POST /api/runs（プロンプト、Connection名、Session）
+    U->>A: POST /api/runs（プロンプト、Session）
     A->>K: startRun
-    K->>C: 名指したConnectionの秘密を読む
+    K->>C: 有効なConnectionの秘密を読む
     K-->>A: Run（running）
     A-->>U: 202 Run
     K->>R: fiberで実行
@@ -295,7 +295,7 @@ flowchart TD
         API["Host API<br/>GET /api/actions"] --> K["Kurumi（Application Service）"]
         K --> Store[("Connection の保管<br/>Connection ごとに多くて 1 つの Plugin")]
         LIST[("Action の一覧<br/>イメージを作るときに codemode actions --json で出す")] --> K
-        K -->|"Run の開始時に、許した Connection から作る"| GEN[("Run のディレクトリ<br/>kurumi-actions.md<br/>codemode の設定（偽の値）")]
+        K -->|"Connection の変更と Host の起動のときに、有効な Connection から作る"| GEN[("Kurumi Home<br/>kurumi-actions.md<br/>codemode の設定（偽の値）")]
         K -->|"Run ごとに 1 つ起こす"| GW
         subgraph GW["Credential Gateway"]
             CORE["宛先の判断・Credential の付与・出来事"]
@@ -307,7 +307,7 @@ flowchart TD
         CC["Claude Code CLI<br/>settingSources: user・project で指示と rules を読む"] -->|"Bash"| EX["codemode exec<br/>モデルのコードと同梱の Plugin"]
         CC -->|"Bash"| ANY["git・gh・curl など"]
     end
-    GEN -.->|"案内は /etc/claude-code の受け口に、設定は /.codemode に読み取り専用で mount"| AS
+    GEN -.->|"案内は /etc/claude-code の中に、設定は /.codemode に読み取り専用で mount"| AS
     EX -->|"HTTPS_PROXY"| Relay["中継"]
     ANY -->|"HTTPS_PROXY"| Relay
     CC -->|"HTTPS_PROXY"| Relay
@@ -321,23 +321,23 @@ flowchart TD
 - Codemode（`@shiftlabs/codemode` 0.48.0）をAgent Sandboxのイメージに入れる。AgentはBashから `codemode exec` でコードを動かし、1つのコードで複数のActionを組み合わせられる。
 - Codemodeに同梱のPluginをそのまま使う。Kurumiは外部サービスのAPIの包みを書かない。
 - ConnectionはTemplateから写した、対応するPlugin（名前と、秘密を入れる設定の欄の名前）を多くて1つ持つ。Pluginを持たないConnectionは、BashやCLIから直接使う。
-- Runの開始時、HostはRunで名指したConnectionからCodemodeの設定を作り、Agent Sandboxの `/.codemode/config.json` に読み取り専用で置く。設定の秘密は偽の値で、本物のCredentialはCredential Gatewayが付ける。
+- Connectionは有効・無効を持ち、有効なConnectionだけを、すべてのSessionのRunが使う。有効・無効は `connections.db` に1か所で持ち、Runごとには選ばない。足したConnectionは有効で、有効・無効の表を持たない古い保管のConnectionは無効で読む。
+- Hostは、有効なConnectionからCodemodeの設定を作り、`<Kurumi Home>/etc/codemode/config.json` に置いて、Agent Sandboxの `/.codemode/config.json` に読み取り専用で mount する。Connectionの追加・削除・有効化・無効化とHostの起動のときに作り直す。設定の秘密は偽の値で、本物のCredentialはCredential Gatewayが付ける。
 - 新しい外部サービスは、Templateに宛先・付け方・対応するPluginを足せば使える。HostやCredential Gatewayに、サービスごとのActionを登録しない。
 
 ### 5.2 Agentに使えるActionを知らせる
 
 - Actionの定義の正本は、イメージに入れたPluginのコードである。イメージを作るときに `codemode actions --json` で同梱の全Pluginの一覧を出し、Hostはイメージのタグごとに1度取り出して、ConnectionのPluginで絞る。HostはCodemodeに依存せず、Pluginのコードを読まない。
-- Runの開始時、HostはRunで実際に許したConnectionから、`<Kurumi Home>/tmp/runs/<Run>/kurumi-actions.md` を作り、Action の無いRunも含めて毎Run、Agent Sandboxの `/etc/claude-code/.claude/rules/kurumi-actions.md` に読み取り専用で重ねる。中身は、Actionの名前・読み書きの別・1行の説明と、`codemode exec` と `actions.describe` の使い方である。入力の詳しい形は、Agentが `actions.describe` で調べる。
+- Hostは、有効なConnectionから `<Kurumi Home>/etc/claude-code/.claude/rules/kurumi-actions.md` を作り（Actionが無いときも作る）、Kurumi Instructionsの一部としてAgent Sandboxの `/etc/claude-code` ごと読み取り専用で mount する。中身は、Actionの名前・読み書きの別・1行の説明と、`codemode exec` と `actions.describe` の使い方である。入力の詳しい形は、Agentが `actions.describe` で調べる。
 - Claude Codeは `/etc/claude-code` を管理者向けの範囲として読み、このファイルをrulesとして読む。`settingSources` は `['user', 'project']` で、`local` は入れない。Sessionを再開したときも読み直す（#348の試作で確認した）。
-- 生成するファイルは正本ではない。Connectionを変えたときに同期する仕組みは作らず、Runの開始のたびに作り直す。人間が管理する指示（`CLAUDE.md`）とは別のファイルにする。
+- 生成するファイルは正本ではない。正本はConnectionの保管で、Hostの1つの処理が、変更のたびとHostの起動のときに作り直す。作り直しに失敗しても、保管の状態は変わっており、次のRunの開始で作り直す。人間が管理する指示（`CLAUDE.md`）とは別のファイルにする。動いているRunには、mount越しに新しいファイルが見えるが、Credential GatewayはRunの開始時のConnectionのままである。
 - 指示は持ち主で2つに分ける。Kurumi Instructionsは、repoの `packages/agent/images/agent-sandbox/etc/claude-code/` を正本とし、Hostが起動のたびに `<Kurumi Home>/etc/claude-code/` を置き換え、Agent Sandboxの `/etc/claude-code` に読み取り専用で mount する（`CLAUDE.md`・`.claude/rules/`・`.claude/skills/`）。User Instructionsは `/work/CLAUDE.md` と `/work/.claude/` で、Claude Codeが project の範囲として読み、利用者とAgentが直接書く。Kurumiは写さず、記録せず、専用の操作も持たない。会話記録の自動削除（`cleanupPeriodDays`）はKurumiが渡さず、Claude Codeの標準に任せる。
 - 生成するファイルとCodemodeの設定は `/work` の外に置き、Agentが `/work` をcommitしても混ざらないようにする。
-- 案内は認可ではない。Agentが生成されたファイルや設定を書き換えても、外への要求はRunのConnectionとCredential Gatewayで決まり、権限は増えない。
+- 案内は認可ではない。Agentが生成されたファイルや設定を書き換えても、外への要求は有効なConnectionとCredential Gatewayで決まり、権限は増えない。
 
 ### 5.3 CLI・Webから操作・観測する
 
 - `GET /api/actions` で、PluginとActionの一覧を返す。
-- Runの詳細に、そのRunで使えたPluginを出す。
 - 実行状況は、Tool Callとして記録した `codemode exec` のコードと結果、Credential Gatewayの出来事（送った要求・断った要求）で見る。
 - Tool Callは、Claude Agent SDKがHostに渡すメッセージ（`tool_use` と `tool_result`）から、ツールを問わず同じ仕組みで記録する。Codemode専用の記録は作らない。
 - Tool CallはAgentが中身を左右できる観測で、監査の記録ではない。HTTPの要求の正本はCredential Gatewayの出来事である。件数と文字数に上限を置き、Runのプロキシのトークンを伏せる。Runの間はHostのメモリに持ち、Runを終えたときにRunの記録に入れるので、Hostが落ちたRunのTool Callは失われうる。
@@ -354,7 +354,7 @@ Kurumi自身の内部機能（会話の検索、予定など）は、外部のCr
 
 | 段 | 何で決まるか | 例 |
 | --- | --- | --- |
-| 1. Runに許したConnection | HostがRunの開始時に名指す | Slackを使わないRunにはSlackのConnectionを渡さない。Credential Gatewayは宛先ごと断る |
+| 1. 有効なConnection | 利用者がConnectionを有効にする。有効なConnectionをすべてのRunが使う | SlackのConnectionを無効にしておけば、どのRunにもSlackの資格情報を渡さない。Credential Gatewayは宛先ごと断る |
 | 2. Credential自体の権限 | 外部サービスに登録した権限の範囲 | どのRunにもDMを読ませないなら、Slackのbotのtokenに `im:history` を付けない |
 | 3. Policy | Runの文脈 | 公開チャンネルから起こしたRunは、そのチャンネルだけを読み書きできる |
 
@@ -429,7 +429,7 @@ flowchart TD
     V0 --> V1 --> V15 --> V2 --> V3 --> V4
 ```
 
-これは暫定的な順序であり、実装の詳細や全機能の復活を約束するロードマップではない。Phase 2で実サービスへアクセスさせるのは、Runで名指したConnectionの宛先だけであり、認可はCredential Gatewayが行う（6章）。
+これは暫定的な順序であり、実装の詳細や全機能の復活を約束するロードマップではない。Phase 2で実サービスへアクセスさせるのは、有効なConnectionの宛先だけであり、認可はCredential Gatewayが行う（6章）。
 
 ### Phase 0：既存の設計から自由になる
 
