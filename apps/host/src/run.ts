@@ -1,7 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { runAgent } from '@kurumi/agent/agent'
+import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import { makeInbox, runAgent, userMessage } from '@kurumi/agent/agent'
 import { ensureImage } from '@kurumi/agent/image'
 import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
@@ -105,17 +106,26 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
     Effect.tryPromise(() => openSandbox(spec)),
     () => Effect.promise(() => removeSandbox(spec)),
   )
-  return yield* Effect.tryPromise((signal) =>
+  const inbox = makeInbox()
+  inbox.push(userMessage(crypto.randomUUID(), input.prompt))
+  let result: SDKResultMessage | undefined
+  yield* Effect.tryPromise((signal) =>
     runAgent(
       sandbox,
-      input.prompt,
+      inbox,
       input.start,
       (m) => {
         // サブエージェントの発言は別の会話記録に書かれる
         if (m.type === 'assistant' && m.parent_tool_use_id === null) input.onUuid(m.uuid)
         input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken))
+        if (m.type === 'result') {
+          result = m
+          inbox.end()
+        }
       },
       signal,
     ),
   )
+  if (result === undefined) return yield* Effect.fail(new Error('the agent ended without a result'))
+  return result
 }, Effect.scoped)

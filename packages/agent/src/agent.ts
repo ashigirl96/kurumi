@@ -1,16 +1,60 @@
-import { query, type SDKMessage, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { UUID } from 'node:crypto'
+
+import { query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 
 import type { Sandbox } from './sandbox.ts'
 
+/** Streaming Input の入力。`end` で入力を終えると、CLI は列に残った Message を処理しきってから終わる */
+export type Inbox = AsyncIterable<SDKUserMessage> & {
+  readonly push: (message: SDKUserMessage) => void
+  readonly end: () => void
+}
+
+export const makeInbox = (): Inbox => {
+  const queue: SDKUserMessage[] = []
+  let ended = false
+  let wake: (() => void) | undefined
+  const notify = () => wake?.()
+  return {
+    push: (message) => {
+      if (ended) return
+      queue.push(message)
+      notify()
+    },
+    end: () => {
+      ended = true
+      notify()
+    },
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        const next = queue.shift()
+        if (next !== undefined) yield next
+        else if (ended) return
+        else await new Promise<void>((resolve) => (wake = resolve))
+      }
+    },
+  }
+}
+
+/** `id` は SDK の `uuid` にそのまま使い、result の `user_message_uuids` と会話記録から、どの Message か分かる */
+export const userMessage = (id: string, text: string): SDKUserMessage => ({
+  type: 'user',
+  message: { role: 'user', content: text },
+  parent_tool_use_id: null,
+  uuid: id as UUID,
+  session_id: '',
+})
+
+/** 入力が終わり、CLI が終わるまで、すべての message を `onMessage` に流す。`signal` が中断されたときだけ CLI を止める */
 export const runAgent = async (
   sandbox: Sandbox,
-  prompt: string,
+  input: AsyncIterable<SDKUserMessage>,
   start: { readonly resume: string } | { readonly sessionId: string },
   onMessage: (message: SDKMessage) => void,
   signal?: AbortSignal,
-): Promise<SDKResultMessage> => {
+): Promise<void> => {
   const q = query({
-    prompt,
+    prompt: input,
     options: {
       ...start,
       cwd: '/work',
@@ -32,12 +76,8 @@ export const runAgent = async (
   })
   signal?.addEventListener('abort', () => q.close(), { once: true })
   try {
-    for await (const message of q) {
-      onMessage(message)
-      if (message.type === 'result') return message
-    }
+    for await (const message of q) onMessage(message)
   } finally {
     q.close()
   }
-  throw new Error('the agent ended without a result')
 }
