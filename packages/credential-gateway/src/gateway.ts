@@ -105,6 +105,7 @@ for (const [net, prefix] of [
   ['100.64.0.0', 10],
   ['127.0.0.0', 8],
   ['169.254.0.0', 16],
+  ['192.0.0.0', 24],
   ['172.16.0.0', 12],
   ['192.168.0.0', 16],
   ['198.18.0.0', 15],
@@ -121,6 +122,11 @@ internal6.addSubnet('fe80::', 10, 'ipv6')
 internal6.addSubnet('::ffff:0:0', 96, 'ipv6')
 internal6.addSubnet('::', 96, 'ipv6')
 internal6.addSubnet('64:ff9b::', 96, 'ipv6')
+internal6.addSubnet('64:ff9b:1::', 48, 'ipv6')
+internal6.addSubnet('::ffff:0:0:0', 96, 'ipv6')
+internal6.addSubnet('2001::', 32, 'ipv6')
+internal6.addSubnet('fec0::', 10, 'ipv6')
+internal6.addSubnet('100::', 64, 'ipv6')
 internal6.addSubnet('2002::', 16, 'ipv6')
 internal6.addSubnet('ff00::', 8, 'ipv6')
 

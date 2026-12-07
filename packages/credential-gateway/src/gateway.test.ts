@@ -229,6 +229,23 @@ test('公開と内部の番地が混ざった答えは断り、名前は 1 要�
   expect(lookups).toEqual(['mixed.test', 'mixed.test'])
 })
 
+for (const [name, address, family] of [
+  ['nat64-local', '64:ff9b:1::7f00:1', 6],
+  ['siit', '::ffff:0:7f00:1', 6],
+  ['teredo', '2001:0:4136:e378:8000:63bf:80ff:fffe', 6],
+  ['site-local', 'fec0::1', 6],
+  ['discard', '100::1', 6],
+  ['ietf-assignments', '192.0.0.8', 4],
+] as const) {
+  test(`番地の範囲 ${name} の答えは、理由 internal-address で断る`, async () => {
+    answers[`${name}.test`] = [{ address, family }]
+    expect((await curl(`http://${name}.test:9/`, { args: ['-p'] })).connect).toBe(403)
+    expect(lastEvent()).toMatchObject({ kind: 'refused', reason: 'internal-address' })
+    expect((await curl(`http://${name}.test:9/`)).code).toBe(403)
+    expect(lastEvent()).toMatchObject({ kind: 'refused', reason: 'internal-address' })
+  })
+}
+
 test('名前を引けない宛先は、理由なしで断る', async () => {
   expect((await curl('http://nxdomain.test:9/', { args: ['-p'] })).connect).toBe(403)
   expect(lastEvent()).toEqual({ kind: 'refused', status: 403, host: 'nxdomain.test', port: 9 })
