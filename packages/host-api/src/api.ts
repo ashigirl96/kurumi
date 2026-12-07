@@ -125,12 +125,6 @@ export class ConnectionNotFound extends Schema.TaggedError<ConnectionNotFound>()
   { httpApiStatus: 404 },
 ) {}
 
-export class DeniedHostRejected extends Schema.TaggedError<DeniedHostRejected>()(
-  'DeniedHostRejected',
-  { message: Schema.String },
-  { httpApiStatus: 400 },
-) {}
-
 export class RunRejected extends Schema.TaggedError<RunRejected>()(
   'RunRejected',
   { message: Schema.String },
@@ -203,29 +197,6 @@ class ConnectionsGroup extends HttpApiGroup.make('connections').add(
   }),
 ) {}
 
-const DeniedHosts = Schema.Array(Schema.String)
-const DeniedHostPayload = Schema.Struct({ host: Schema.String })
-
-class DeniedHostsGroup extends HttpApiGroup.make('deniedHosts').add(
-  HttpApiEndpoint.get('list', '/denied-hosts', { success: DeniedHosts, error: DeniedHostRejected }),
-  HttpApiEndpoint.post('add', '/denied-hosts', {
-    payload: DeniedHostPayload,
-    success: DeniedHosts,
-    error: DeniedHostRejected,
-  }),
-  HttpApiEndpoint.put('replace', '/denied-hosts/:host', {
-    params: { host: Schema.String },
-    payload: DeniedHostPayload,
-    success: DeniedHosts,
-    error: DeniedHostRejected,
-  }),
-  HttpApiEndpoint.delete('remove', '/denied-hosts/:host', {
-    params: { host: Schema.String },
-    success: DeniedHosts,
-    error: DeniedHostRejected,
-  }),
-) {}
-
 class ActionsGroup extends HttpApiGroup.make('actions').add(
   HttpApiEndpoint.get('list', '/actions', {
     success: Schema.Array(Action),
@@ -289,7 +260,6 @@ export const hostTokenPath = (home: string) => `${home}/host-token`
 export class HostApi extends HttpApi.make('kurumi-host')
   .add(HostGroup)
   .add(ConnectionsGroup)
-  .add(DeniedHostsGroup)
   .add(ActionsGroup)
   .add(RunsGroup)
   .add(SessionsGroup)

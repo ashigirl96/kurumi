@@ -8,6 +8,7 @@ import { BunRuntime } from '@effect/platform-bun'
 import { hostTokenPath, kurumiHome } from '@kurumi/host-api'
 import { Config, Effect, Layer, Option } from 'effect'
 
+import { deniedHostsPath } from './denied-hosts.ts'
 import { serverLayer } from './server.ts'
 
 /** OS がプロセスの終わりに外す錠なので、落ちた Host の錠は残らず、同時に起こした Host もどちらか 1 つしか取れない */
@@ -35,7 +36,7 @@ const options = Effect.gen(function* () {
     onNone: () => ['http://localhost:5173', 'http://127.0.0.1:5173'],
     onSome: (origin) => [origin],
   })
-  return { port, home, webOrigins, token }
+  return { port, home, deniedHostsFile: deniedHostsPath(process.env, homedir()), webOrigins, token }
 })
 
 /** port を取れずに落ちた 2 つ目の Host が、動いている Host のトークンを上書きしないよう、bind の後に書く */

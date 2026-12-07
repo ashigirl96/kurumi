@@ -52,21 +52,6 @@ test('Connection を標準入力の秘密で足し、一覧に秘密を出さず
   expect((await kurumi(['connection', 'list'])).out).toBe('')
 })
 
-test('Denied Host を足し、置き換え、消し、名前でない入力は 1 で終わる', async () => {
-  expect((await kurumi(['denied-host', 'add', 'A.example.test'])).code).toBe(0)
-  expect((await kurumi(['denied-host', 'add', 'b.example.test'])).code).toBe(0)
-  expect((await kurumi(['denied-host', 'replace', 'a.example.test', 'c.example.test'])).code).toBe(
-    0,
-  )
-  expect((await kurumi(['denied-host', 'list'])).out).toBe('c.example.test\nb.example.test\n')
-  expect((await kurumi(['denied-host', 'remove', 'c.example.test'])).code).toBe(0)
-  expect((await kurumi(['denied-host', 'list'])).out).toBe('b.example.test\n')
-  const bad = await kurumi(['denied-host', 'add', 'not a host'])
-  expect(bad.code).toBe(1)
-  expect(bad.err).toContain('not a host name or IP address')
-  expect((await kurumi(['denied-host', 'remove', 'b.example.test'])).code).toBe(0)
-})
-
 test('Action の一覧を、Template が名指した Plugin の分だけ、タブ区切りで 1 行に 1 つ出す。読めなければ 1 行で出して 1 で終わる', async () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
   const actions = [
