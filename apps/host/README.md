@@ -158,7 +158,16 @@ Other.Example.org.
 - 名前はホスト名（英数字とハイフンを `.` で区切ったもの）か IP の literal。小文字にし、要求の名前の末尾の点を（いくつあっても）除いて照らすので、大文字小文字や末尾の点を変えた同じ名前も断る。
 - ファイルは Run を始めるたびに読む。変更は Host を起こし直さずに次の Run から効く。
 - ファイルが無ければ何も断らずに Run が始まる。読めないファイルや、名前でない行があるときは、ファイルの場所と行番号を付けて Run の開始を断る。拒否が効かないまま Agent を動かさないため。
-- CLI と Web には編集の操作が無い。手でファイルを書く。
+- 手でファイルを書いてもよいし、CLI と Web から編集してもよい。どちらもこのファイルが唯一の置き場で、CLI と Web の編集は、コメントと空行を含むほかの行をそのまま残す。ファイルに名前でない行があると、CLI と Web の操作もその行番号付きで断る。
+
+```sh
+kurumi denied-host list
+kurumi denied-host add internal.example.com
+kurumi denied-host replace internal.example.com other.example.org
+kurumi denied-host remove other.example.org
+```
+
+  `add` は同じ名前（大文字小文字や末尾の点を除いて同じもの）が既にあれば何もしない。`replace` は一致した行をその場で書き換え、一致する行が無ければ断る。`remove` は一致する行を全部消し、無ければ何もしない。Web は Denied Hosts タブで同じ操作ができる。
 
 Denied Host が断る範囲は次のとおり。照らすのは要求が名指した名前だけである。
 
