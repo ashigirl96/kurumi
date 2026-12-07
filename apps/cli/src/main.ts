@@ -66,10 +66,14 @@ const connection = Command.make('connection').pipe(
       Effect.fn(function* () {
         for (const c of yield* (yield* Host).connections.list())
           yield* Console.log(
-            `${c.name}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${c.plugin ?? '-'}`,
+            `${c.name}\t${c.enabled ? 'enabled' : 'disabled'}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${c.plugin ?? '-'}`,
           )
       }),
-    ).pipe(Command.withDescription('List Connections with their destinations and Plugin')),
+    ).pipe(
+      Command.withDescription(
+        'List Connections with whether they are enabled, destinations and Plugin',
+      ),
+    ),
     Command.make(
       'templates',
       {},
@@ -100,6 +104,26 @@ const connection = Command.make('connection').pipe(
         yield* Console.log(`added ${added.name}`)
       }),
     ).pipe(Command.withDescription('Add a Connection, reading the secret from stdin')),
+    ...[true, false].map((enabled) =>
+      Command.make(
+        enabled ? 'enable' : 'disable',
+        {
+          name: Argument.String('name').pipe(
+            Argument.withDescription(
+              enabled ? 'Connection every Run will use' : 'Connection no Run will use',
+            ),
+          ),
+        },
+        Effect.fn(function* ({ name }) {
+          yield* (yield* Host).connections.setEnabled({ params: { name }, payload: { enabled } })
+          yield* Console.log(`${enabled ? 'enabled' : 'disabled'} ${name}`)
+        }),
+      ).pipe(
+        Command.withDescription(
+          enabled ? 'Enable a Connection for all Runs' : 'Disable a Connection for all Runs',
+        ),
+      ),
+    ),
     Command.make(
       'remove',
       { name: Argument.String('name').pipe(Argument.withDescription('Connection to remove')) },
@@ -172,11 +196,6 @@ const run = Command.make('run').pipe(
       'start',
       {
         prompt: Argument.String('prompt').pipe(Argument.withDescription('Prompt for the agent')),
-        connections: Flag.String('connection').pipe(
-          Flag.withAlias('c'),
-          Flag.withDescription('Connection the Run may use (repeatable)'),
-          Flag.atLeast(0),
-        ),
         session: Flag.String('session').pipe(
           Flag.withAlias('s'),
           Flag.withDescription('Session the Run continues (default: a new Session)'),
@@ -187,14 +206,10 @@ const run = Command.make('run').pipe(
           Flag.withDefault(false),
         ),
       },
-      Effect.fn(function* ({ prompt, connections, session, detach }) {
+      Effect.fn(function* ({ prompt, session, detach }) {
         const host = yield* Host
         const started = yield* host.runs.start({
-          payload: {
-            prompt,
-            connectionNames: connections,
-            sessionId: Option.getOrUndefined(session),
-          },
+          payload: { prompt, sessionId: Option.getOrUndefined(session) },
         })
         yield* Console.error(`kurumi: run ${started.id}, session ${started.sessionId}`)
         if (detach) return

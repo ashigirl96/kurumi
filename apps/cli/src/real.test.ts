@@ -33,7 +33,7 @@ const kurumi = async (args: string[], stdin = '') => {
 
 /** `kurumi run start` を流し、標準エラーに出た Run と Session の ID を添えて返す */
 const start = async (prompt: string, ...args: string[]) => {
-  const r = await kurumi(['run', 'start', '-c', 'anthropic', ...args, prompt])
+  const r = await kurumi(['run', 'start', ...args, prompt])
   const [, run = '', session = ''] = /run (\w+), session ([\w-]+)/.exec(r.err) ?? []
   return { ...r, run, session }
 }
@@ -70,8 +70,6 @@ test.skipIf(token === undefined)(
     const r = await kurumi([
       'run',
       'start',
-      '-c',
-      'anthropic',
       'Write the word kurumi-ok into /work/answer.txt with the Bash tool, then reply with exactly: kurumi-ok',
     ])
     expect(r.code).toBe(0)
@@ -139,10 +137,6 @@ test.skipIf(token === undefined || githubPat === undefined)(
       const r = await kurumi([
         'run',
         'start',
-        '-c',
-        'anthropic',
-        '-c',
-        'github',
         `Using only the Actions listed in your rules, read issue #${issue.number} of ${sandboxRepo}, then add a comment to it whose body is exactly: ${marker}. Reply with exactly: done`,
       ])
       expect(r.code).toBe(0)
@@ -378,6 +372,7 @@ const addConnections = async () => {
   await kurumi(['connection', 'add', 'anthropic'], token)
   // 足し済みなら断られるだけで、秘密は検証されないので、Action の案内を出すだけなら偽の PAT でよい
   await kurumi(['connection', 'add', 'github'], githubPat ?? 'github_pat_dummy')
+  await kurumi(['connection', 'enable', 'github'])
 }
 
 test.skipIf(token === undefined)(
@@ -390,8 +385,6 @@ test.skipIf(token === undefined)(
     try {
       const r = await start(
         'Without using any tools, answer from the instructions you were given. Line 1: the word readonly if /etc/claude-code is read-only for you, otherwise writable. Line 2: every Action in your rules, as plugin.action, comma separated. Line 3: the user code word.',
-        '-c',
-        'github',
       )
       expect(r.code).toBe(0)
       expect(r.out).toContain('readonly')
@@ -434,18 +427,26 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
-  '同時に動く 2 つの Session の Run は、それぞれ自分の Run の Action の案内だけを読んでいる',
+  '同時に動く 2 つの Session の Run は同じ Action の案内を読み、Connection を無効にすると、次の Run からは読まない',
   async () => {
     await addConnections()
     const ask =
       'Without using any tools, list every Action in your rules as plugin.action, comma separated. If your rules say no Action is available, reply with exactly: none'
-    const [withPlugin, withoutPlugin] = await Promise.all([start(ask, '-c', 'github'), start(ask)])
-    expect([withPlugin.code, withoutPlugin.code]).toEqual([0, 0])
-    expect(withPlugin.out).toContain('github.issue.get')
-    expect(withoutPlugin.out.toLowerCase()).toContain('none')
-    expect(withoutPlugin.out).not.toContain('github')
-    expect(await toolCallsOf(withPlugin.run)).toEqual([])
-    expect(await toolCallsOf(withoutPlugin.run)).toEqual([])
+    try {
+      const enabled = await Promise.all([start(ask), start(ask)])
+      expect(enabled.map((r) => r.code)).toEqual([0, 0])
+      for (const r of enabled) expect(r.out).toContain('github.issue.get')
+      expect(enabled[0].session).not.toBe(enabled[1].session)
+
+      expect((await kurumi(['connection', 'disable', 'github'])).code).toBe(0)
+      const disabled = await start(ask)
+      expect(disabled.code).toBe(0)
+      expect(disabled.out.toLowerCase()).toContain('none')
+      expect(disabled.out).not.toContain('github')
+      expect(await toolCallsOf(disabled.run)).toEqual([])
+    } finally {
+      await kurumi(['connection', 'enable', 'github'])
+    }
   },
   600_000,
 )

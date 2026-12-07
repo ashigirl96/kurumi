@@ -43,13 +43,14 @@ const encodeRun = Schema.encodeSync(Schema.fromJsonString(RunRecord))
 export const tmpDir = (home: string) => join(home, 'tmp')
 export const workDir = (home: string) => join(home, 'work')
 export const instructionsDir = (home: string) => join(home, 'etc', 'claude-code')
+export const codemodeDir = (home: string) => join(home, 'etc', 'codemode')
 const sessionsDir = (home: string) => join(home, 'sessions')
 const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
 export const projectsDir = (home: string, id: string) => join(sessionDir(home, id), 'projects')
 const runPath = (dir: string, runId: string) => join(dir, 'runs', `${runId}.json`)
 
 /** Host のプロセスがどこで落ちても、古い中身か新しい中身のどちらかになる。一時ファイルは起動のときに消える */
-const writeAtomically = (home: string, path: string, data: string) => {
+export const writeAtomically = (home: string, path: string, data: string) => {
   const tmp = join(tmpDir(home), `${newId()}.json`)
   mkdirSync(tmpDir(home), { recursive: true, mode: 0o700 })
   writeFileSync(tmp, data, { mode: 0o600 })

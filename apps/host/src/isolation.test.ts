@@ -31,7 +31,7 @@ import {
 
 import { writeCodemodeFiles } from './codemode.ts'
 import { dockerLabel, sessionLabel, sessionLabelKey } from './run.ts'
-import { instructionsDir, projectsDir, workDir } from './sessions.ts'
+import { codemodeDir, instructionsDir, projectsDir, workDir } from './sessions.ts'
 import { startHost } from './testing.ts'
 
 const portOf = (server: Server) => {
@@ -122,19 +122,18 @@ beforeAll(async () => {
   )
   const dirs = {
     configDir: join(dir, 'cfg'),
-    codemodeDir: join(dir, 'codemode'),
+    codemodeDir: codemodeDir(dir),
     instructionsDir: instructionsDir(dir),
-    actionsRule: join(dir, 'kurumi-actions.md'),
     workDir: workDir(dir),
     projectsDir: projectsDir(dir, sessionId),
     homeDir: join(dir, 'home'),
   }
-  for (const d of Object.values(dirs)) if (d !== dirs.actionsRule) mkdirSync(d, { recursive: true })
+  for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
   cpSync(kurumiInstructionsDir, dirs.instructionsDir, { recursive: true })
-  // Run の開始と同じ準備。example の Connection は Plugin を持たない
+  // Host が有効な Connection から作るのと同じ準備。example の Connection は Plugin を持たない
   writeCodemodeFiles(
-    dirs,
-    [{ connection: 'github', plugin: templates['github']!.plugin! }],
+    dir,
+    [{ name: 'github', ...templates['github']!, enabled: true }],
     await readActions(image),
   )
   spec = {
@@ -409,12 +408,13 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'Kurumi Instructions と重ねた Action の案内には書けず、案内の中身は読める',
+  'Kurumi Instructions と Host が作った Action の案内には書けず、案内の中身は読める',
   async () => {
     expect((await sh('echo x >> /etc/claude-code/CLAUDE.md')).code).not.toBe(0)
     expect((await sh('echo x >> /etc/claude-code/.claude/rules/kurumi-actions.md')).code).not.toBe(
       0,
     )
+    expect((await sh('echo x >> /.codemode/config.json')).code).not.toBe(0)
     expect((await sh('touch /etc/claude-code/.claude/rules/other.md')).code).not.toBe(0)
     expect((await sh('cat /etc/claude-code/.claude/rules/kurumi-actions.md')).out).toContain(
       'github.issue.get',

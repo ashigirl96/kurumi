@@ -131,15 +131,6 @@ main {
   gap: 1rem;
   max-width: 32rem;
 }
-.choices {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1.5rem;
-}
-.choices [data-slot='field'] {
-  flex-direction: row;
-  align-items: center;
-}
 
 .facts {
   display: grid;

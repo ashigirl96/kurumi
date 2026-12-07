@@ -107,12 +107,7 @@ export const App = () => {
             <ActionsPanel actions={actions.value} error={actions.error} />
           </TabsPanel>
           <TabsPanel value="runs">
-            <RunsPanel
-              runs={runs.value}
-              connections={connections.value ?? []}
-              sessions={sessions.value ?? []}
-              refresh={runs.refresh}
-            />
+            <RunsPanel runs={runs.value} sessions={sessions.value ?? []} refresh={runs.refresh} />
           </TabsPanel>
           <TabsPanel value="sessions">
             <SessionsPanel
