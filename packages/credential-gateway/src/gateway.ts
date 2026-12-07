@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { once } from 'node:events'
 import {
   type ClientRequest,
   createServer,
@@ -12,7 +13,7 @@ import { request as httpsRequest } from 'node:https'
 import { BlockList, connect as netConnect, isIP, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { pipeline } from 'node:stream'
-import { TLSSocket } from 'node:tls'
+import { connect as tlsConnect, TLSSocket } from 'node:tls'
 
 import type { Attachment, Credential, HostPortKey } from '@kurumi/connections/model'
 
@@ -46,9 +47,8 @@ export type GatewayOptions = {
   readonly log?: (event: GatewayEvent) => void
   /** 試験だけが渡す。値は宛先の代わりに送る上流の基底 URL */
   readonly upstreams?: Readonly<Record<HostPortKey, string>>
-  /** 正規化済みの名前（小文字、末尾の点と IPv6 の括弧なし）。名前が一致する要求を断る */
   readonly deniedHosts: ReadonlySet<string>
-  /** 試験だけが渡す。名前を引く処理の差し替え */
+  /** 試験だけが渡す */
   readonly lookup?: (host: string) => Promise<readonly Address[]>
 }
 
@@ -130,7 +130,7 @@ internal6.addSubnet('100::', 64, 'ipv6')
 internal6.addSubnet('2002::', 16, 'ipv6')
 internal6.addSubnet('ff00::', 8, 'ipv6')
 
-// ホストが居る網の全体を拒む（同じ網の別の機器に届かせない）。インターフェースは増減するので、繋ぐたびに読む。
+// インターフェースは増減するので、繋ぐたびに読む。
 const isOnHostNetwork = (address: string, type: 'ipv4' | 'ipv6') => {
   const own = new BlockList()
   for (const addrs of Object.values(networkInterfaces()))
@@ -143,7 +143,6 @@ const isOnHostNetwork = (address: string, type: 'ipv4' | 'ipv6') => {
   return own.check(address, type)
 }
 
-// 自分の公開の番地は知らないので、ルーターが折り返す環境では、公開 IP を経て port 転送した LAN の機器に届きうる。
 const isInternalAddress = (address: string, family: number) => {
   const type = family === 6 ? 'ipv6' : 'ipv4'
   return (
@@ -166,13 +165,14 @@ const listen = (server: ReturnType<typeof createServer>) =>
     })
   })
 
+const bodyFraming = new Set(['content-length', 'transfer-encoding'])
+
 const withoutHopHeaders = (req: IncomingMessage) => {
   const headers: IncomingHttpHeaders = { ...req.headers }
-  // 本文の区切りは、Connection で名指されても消さない
   const listed = (req.headers.connection ?? '')
     .split(',')
     .map((h) => h.trim().toLowerCase())
-    .filter((h) => h !== 'content-length' && h !== 'transfer-encoding')
+    .filter((h) => !bodyFraming.has(h))
   for (const h of [...dropped, ...listed]) delete headers[h]
   return headers
 }
@@ -193,6 +193,7 @@ type Admission =
 
 export const startCredentialGateway = async (o: GatewayOptions): Promise<CredentialGateway> => {
   const log = o.log ?? (() => {})
+  const deniedHosts = new Set([...o.deniedHosts].map(normalizeHost))
   const resolve = o.lookup ?? ((host: string) => dnsLookup(host, { all: true }))
   const sockets = new Set<Socket>()
   const upstreams = new Set<ClientRequest>()
@@ -219,9 +220,9 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     return leaf
   }
 
-  // 宛先の名前を 1 回だけ引いて検査する。繋ぐ番地はこの結果から選び、引き直さない（DNS rebinding を避ける）。
+  // 繋ぐ番地はこの結果から選び、引き直さない（DNS rebinding を避ける）。
   const admit = async (t: Target): Promise<Admission> => {
-    if (o.deniedHosts.has(t.host)) return { ok: false, reason: 'denied-host' }
+    if (deniedHosts.has(t.host)) return { ok: false, reason: 'denied-host' }
     const override = o.upstreams?.[`${t.host}:${t.port}`]
     if (override !== undefined)
       return { ok: true, route: { kind: 'override', base: new URL(override) } }
@@ -237,7 +238,6 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     return { ok: true, route: { kind: 'checked', addresses } }
   }
 
-  // 検査した番地を resolver の順に試し、最初に繋がったものを使う。IPv6 の経路が無いホストでも IPv4 で届く。
   const dial = async (route: Route, port: number): Promise<Socket> => {
     const [addresses, to] =
       route.kind === 'override'
@@ -266,16 +266,6 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     throw last
   }
 
-  // Bun の http.request は createConnection の socket を使わず host へ自分で繋ぐので、繋がった番地を 1 つに絞り、
-  // その IP の literal を host に渡す（名前を引き直させない）。
-  const reach = async (route: Route, port: number): Promise<Route & { kind: 'checked' }> => {
-    const probe = await dial(route, port)
-    const address = probe.remoteAddress ?? ''
-    const family = probe.remoteFamily === 'IPv6' ? 6 : 4
-    probe.destroy()
-    return { kind: 'checked', addresses: [{ address, family }] }
-  }
-
   type Event = {
     readonly connection?: string
     readonly host: string
@@ -292,7 +282,6 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
   ) => {
     let upstream: ClientRequest | undefined
     let gone = false
-    // 利用側が切れたら、上流への要求も止める
     res.once('close', () => {
       gone = true
       upstream?.destroy()
@@ -316,7 +305,6 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
       const out = { ...r.headers }
       for (const h of ['connection', 'keep-alive', 'transfer-encoding']) delete out[h]
       res.writeHead(r.statusCode ?? 502, out)
-      // 上流が途中で切れたら、利用側の接続も切って待たせない
       pipeline(r, res, () => {})
     })
     request.on('error', () => {
@@ -348,14 +336,21 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     headers.host = t.port === 443 ? t.host : `${t.host}:${t.port}`
     void relay(req, res, event, async () => {
       if (t.route.kind === 'override') return overridden(t.route.base, path, method, headers)
+      // host も検査した番地にし、createConnection が無視されても名前を引き直させない
+      const raw = await dial(t.route, t.port)
+      const socket = tlsConnect({
+        socket: raw,
+        host: t.host,
+        ...(isIP(t.host) ? {} : { servername: t.host }),
+      })
+      await once(socket, 'secureConnect')
       return httpsRequest({
-        host: t.route.addresses[0]!.address,
+        host: raw.remoteAddress,
         port: t.port,
         path,
         method,
         headers,
-        agent: false,
-        ...(isIP(t.host) ? {} : { servername: t.host }),
+        createConnection: () => socket,
       })
     })
   }
@@ -397,14 +392,15 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     const { route } = admission
     void relay(req, res, { ...target, method, path: url.pathname }, async () => {
       if (route.kind === 'override') return overridden(route.base, path, method, headers)
-      const [pinned] = (await reach(route, target.port)).addresses
+      // host も検査した番地にし、createConnection が無視されても名前を引き直させない
+      const socket = await dial(route, target.port)
       return httpRequest({
-        host: pinned!.address,
+        host: socket.remoteAddress,
         port: target.port,
         path,
         method,
         headers,
-        agent: false,
+        createConnection: () => socket,
       })
     })
   })
@@ -457,10 +453,9 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
       upstream.once('close', () => client.destroy())
       return
     }
-    let route = admission.route
+    const { route } = admission
     let leaf: Awaited<ReturnType<typeof issueLeaf>>
     try {
-      if (route.kind === 'checked') route = await reach(route, target.port)
       leaf = await leafFor(target.host)
     } catch {
       client.end(closeWith('502 Bad Gateway'))

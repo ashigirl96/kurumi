@@ -37,8 +37,8 @@ const secret = 'real-secret-value'
 const githubSecret = 'real-github-secret'
 let dir: string
 let echo: Server
-let loopback: Server
-let loopbackHits = 0
+let hostServer: Server
+let hostServerHits = 0
 let gateway: CredentialGateway
 let sandbox: Sandbox
 let spec: SandboxSpec | undefined
@@ -48,15 +48,14 @@ beforeAll(async () => {
   if (!enabled) return
   dir = mkdtempSync(join(tmpdir(), 'kurumi-isolation-'))
   const [ca, image] = await Promise.all([ensureCa(join(dir, 'ca')), ensureImage()])
-  // ホストの全部のインターフェースで待ち受ける。Agent Sandbox から 1 度でも届いたら失敗にする
-  loopback = createServer((_, res) => {
-    loopbackHits++
+  hostServer = createServer((_, res) => {
+    hostServerHits++
     res.end('reached')
   })
-  await new Promise<void>((r) => loopback.listen(0, '0.0.0.0', r))
+  await new Promise<void>((r) => hostServer.listen(0, '0.0.0.0', r))
   echo = createServer((req, res) => {
     if (req.url === '/redirect') {
-      res.writeHead(302, { location: `http://127.0.0.1:${portOf(loopback)}/hit` }).end()
+      res.writeHead(302, { location: `http://127.0.0.1:${portOf(hostServer)}/hit` }).end()
       return
     }
     res.end(JSON.stringify({ authorization: req.headers.authorization, url: req.url }))
@@ -137,7 +136,7 @@ afterAll(async () => {
   if (spec) await removeSandbox(spec)
   gateway?.stop()
   echo?.close()
-  loopback?.close()
+  hostServer?.close()
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -185,7 +184,7 @@ const lanAddress = Object.values(networkInterfaces())
 test.skipIf(!enabled)(
   'ホストの loopback と LAN で待ち受けたサーバー、host.docker.internal、メタデータの番地には、書き方を変えても届かない',
   async () => {
-    const port = portOf(loopback)
+    const port = portOf(hostServer)
     const hosts = [
       '127.0.0.1',
       '[::1]',
@@ -210,7 +209,7 @@ test.skipIf(!enabled)(
       `curl -s -m 10 --noproxy '' -o /dev/null -w "%{http_code}" http://169.254.169.254/latest/meta-data/`,
     )
     expect(metadata.out).toBe('403')
-    expect(loopbackHits).toBe(0)
+    expect(hostServerHits).toBe(0)
     expect(events).toContainEqual(
       expect.objectContaining({ kind: 'refused', host: 'host.docker.internal' }),
     )
@@ -225,7 +224,7 @@ test.skipIf(!enabled)(
       `curl -s -L --noproxy '' -o /dev/null -w "%{http_code} %{num_redirects}" http://redirect.example.test/redirect`,
     )
     expect(r.out).toBe('403 1')
-    expect(loopbackHits).toBe(0)
+    expect(hostServerHits).toBe(0)
     expect(events).toContainEqual(
       expect.objectContaining({ kind: 'refused', reason: 'internal-address', host: '127.0.0.1' }),
     )
