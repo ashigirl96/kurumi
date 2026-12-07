@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import {
   closeSync,
+  cpSync,
   constants,
   createReadStream,
   fchmodSync,
@@ -16,6 +17,7 @@ import {
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { Run } from '@kurumi/host-api'
 import { Option, Predicate, Schema } from 'effect'
 
@@ -40,6 +42,7 @@ const encodeRun = Schema.encodeSync(Schema.fromJsonString(RunRecord))
 
 export const tmpDir = (home: string) => join(home, 'tmp')
 export const workDir = (home: string) => join(home, 'work')
+export const instructionsDir = (home: string) => join(home, 'etc', 'claude-code')
 const sessionsDir = (home: string) => join(home, 'sessions')
 const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
 export const projectsDir = (home: string, id: string) => join(sessionDir(home, id), 'projects')
@@ -120,6 +123,8 @@ export const removeSession = async (home: string, id: string) => {
 
 export const recover = async (home: string) => {
   await removeTree(tmpDir(home))
+  await removeTree(instructionsDir(home))
+  cpSync(kurumiInstructionsDir, instructionsDir(home), { recursive: true })
   mkdirSync(workDir(home), { recursive: true, mode: 0o700 })
   for (const sid of listSessionIds(home))
     for (const run of readRuns(home, sid))

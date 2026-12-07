@@ -4,6 +4,8 @@ import { join } from 'node:path'
 
 export const agentImageDir = join(import.meta.dir, '..', 'images', 'agent-sandbox')
 
+export const kurumiInstructionsDir = join(agentImageDir, 'etc', 'claude-code')
+
 const filesOf = (contextDir: string, prefix = ''): string[] =>
   readdirSync(join(contextDir, prefix))
     .toSorted()

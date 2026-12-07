@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { runAgent } from '@kurumi/agent/agent'
@@ -11,7 +11,7 @@ import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
 import { type PluginUse, writeCodemodeFiles } from './codemode.ts'
-import { removeTree, type Start, tmpDir, workDir } from './sessions.ts'
+import { instructionsDir, removeTree, type Start, tmpDir, workDir } from './sessions.ts'
 import { recordToolCalls } from './tool-calls.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
@@ -39,10 +39,7 @@ export type RunInput = {
 /** Run の準備で止まった理由。利用者に見せる文なので、そのまま Run の失敗の理由にする */
 export class RunSetupError extends Error {}
 
-/** Claude Code は、この日数より古い会話記録を起動のときに消すことがある */
-const settings = { cleanupPeriodDays: 36_500 }
-
-/** /cfg・/.codemode・HOME は Run ごとに作って消し、Agent が書いた設定を後の Run に残さない */
+/** Agent が書いた設定を後の Run に残さないよう、Run ごとに作って消す */
 const runDirs = (home: string, id: string) =>
   Effect.acquireRelease(
     Effect.sync(() => {
@@ -54,8 +51,7 @@ const runDirs = (home: string, id: string) =>
       }
       for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 })
       mkdirSync(join(dirs.configDir, 'projects'), { mode: 0o700 })
-      writeFileSync(join(dirs.configDir, 'settings.json'), JSON.stringify(settings))
-      return { dir, dirs }
+      return { dir, dirs: { ...dirs, actionsRule: join(dir, 'kurumi-actions.md') } }
     }),
     ({ dir }) => Effect.promise(() => removeTree(dir)),
   )
@@ -105,6 +101,7 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,
+    instructionsDir: instructionsDir(input.home),
     workDir: workDir(input.home),
     projectsDir: input.projectsDir,
     caBundlePath: ca.bundlePath,

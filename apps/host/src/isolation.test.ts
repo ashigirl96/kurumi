@@ -1,10 +1,18 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { ensureImage, readActions } from '@kurumi/agent/image'
+import { ensureImage, kurumiInstructionsDir, readActions } from '@kurumi/agent/image'
 import {
   labeledContainers,
   labelValues,
@@ -23,7 +31,7 @@ import {
 
 import { writeCodemodeFiles } from './codemode.ts'
 import { dockerLabel, sessionLabel, sessionLabelKey } from './run.ts'
-import { projectsDir, workDir } from './sessions.ts'
+import { instructionsDir, projectsDir, workDir } from './sessions.ts'
 import { startHost } from './testing.ts'
 
 const portOf = (server: Server) => {
@@ -115,11 +123,14 @@ beforeAll(async () => {
   const dirs = {
     configDir: join(dir, 'cfg'),
     codemodeDir: join(dir, 'codemode'),
+    instructionsDir: instructionsDir(dir),
+    actionsRule: join(dir, 'kurumi-actions.md'),
     workDir: workDir(dir),
     projectsDir: projectsDir(dir, sessionId),
     homeDir: join(dir, 'home'),
   }
-  for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
+  for (const d of Object.values(dirs)) if (d !== dirs.actionsRule) mkdirSync(d, { recursive: true })
+  cpSync(kurumiInstructionsDir, dirs.instructionsDir, { recursive: true })
   // Run の開始と同じ準備。example の Connection は Plugin を持たない
   writeCodemodeFiles(
     dirs,
@@ -393,7 +404,22 @@ test.skipIf(!enabled)(
     expect(new Set(connected.map((a) => a.plugin))).toEqual(new Set(['github']))
     expect((await sh('ls -d /work/.codemode /work/rules /work/.claude 2>&1')).code).not.toBe(0)
     expect((await sh('find /work -name "kurumi-actions.md" -o -name config.json')).out).toBe('')
-    expect((await sh('cat /cfg/rules/kurumi-actions.md')).out).toContain('github.issue.get')
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Kurumi Instructions と重ねた Action の案内には書けず、案内の中身は読める',
+  async () => {
+    expect((await sh('echo x >> /etc/claude-code/CLAUDE.md')).code).not.toBe(0)
+    expect((await sh('echo x >> /etc/claude-code/.claude/rules/kurumi-actions.md')).code).not.toBe(
+      0,
+    )
+    expect((await sh('touch /etc/claude-code/.claude/rules/other.md')).code).not.toBe(0)
+    expect((await sh('cat /etc/claude-code/.claude/rules/kurumi-actions.md')).out).toContain(
+      'github.issue.get',
+    )
+    expect((await sh('ls /cfg/rules /cfg/settings.json 2>&1')).code).not.toBe(0)
   },
   60_000,
 )

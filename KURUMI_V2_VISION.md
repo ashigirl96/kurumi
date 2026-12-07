@@ -295,7 +295,7 @@ flowchart TD
         API["Host API<br/>GET /api/actions"] --> K["Kurumi（Application Service）"]
         K --> Store[("Connection の保管<br/>Connection ごとに多くて 1 つの Plugin")]
         LIST[("Action の一覧<br/>イメージを作るときに codemode actions --json で出す")] --> K
-        K -->|"Run の開始時に、許した Connection から作る"| GEN[("Run のディレクトリ<br/>cfg/rules/kurumi-actions.md<br/>codemode の設定（偽の値）")]
+        K -->|"Run の開始時に、許した Connection から作る"| GEN[("Run のディレクトリ<br/>kurumi-actions.md<br/>codemode の設定（偽の値）")]
         K -->|"Run ごとに 1 つ起こす"| GW
         subgraph GW["Credential Gateway"]
             CORE["宛先の判断・Credential の付与・出来事"]
@@ -304,10 +304,10 @@ flowchart TD
         end
     end
     subgraph AS["Agent Sandbox（--internal のネットワーク）"]
-        CC["Claude Code CLI<br/>settingSources: user で rules を読む"] -->|"Bash"| EX["codemode exec<br/>モデルのコードと同梱の Plugin"]
+        CC["Claude Code CLI<br/>settingSources: user・project で指示と rules を読む"] -->|"Bash"| EX["codemode exec<br/>モデルのコードと同梱の Plugin"]
         CC -->|"Bash"| ANY["git・gh・curl など"]
     end
-    GEN -.->|"rules は /cfg に、設定は /.codemode に読み取り専用で mount"| AS
+    GEN -.->|"案内は /etc/claude-code の受け口に、設定は /.codemode に読み取り専用で mount"| AS
     EX -->|"HTTPS_PROXY"| Relay["中継"]
     ANY -->|"HTTPS_PROXY"| Relay
     CC -->|"HTTPS_PROXY"| Relay
@@ -327,9 +327,10 @@ flowchart TD
 ### 5.2 Agentに使えるActionを知らせる
 
 - Actionの定義の正本は、イメージに入れたPluginのコードである。イメージを作るときに `codemode actions --json` で同梱の全Pluginの一覧を出し、Hostはイメージのタグごとに1度取り出して、ConnectionのPluginで絞る。HostはCodemodeに依存せず、Pluginのコードを読まない。
-- Runの開始時、HostはRunで実際に許したConnectionから、`$CLAUDE_CONFIG_DIR/rules/kurumi-actions.md` を作る。中身は、Actionの名前・読み書きの別・1行の説明と、`codemode exec` と `actions.describe` の使い方である。入力の詳しい形は、Agentが `actions.describe` で調べる。
-- Claude Codeは `settingSources: ['user']` でこのファイルを読む。Sessionを再開したときも読み直す（#348の試作で確認した）。
+- Runの開始時、HostはRunで実際に許したConnectionから、`<Kurumi Home>/tmp/runs/<Run>/kurumi-actions.md` を作り、Action の無いRunも含めて毎Run、Agent Sandboxの `/etc/claude-code/.claude/rules/kurumi-actions.md` に読み取り専用で重ねる。中身は、Actionの名前・読み書きの別・1行の説明と、`codemode exec` と `actions.describe` の使い方である。入力の詳しい形は、Agentが `actions.describe` で調べる。
+- Claude Codeは `/etc/claude-code` を管理者向けの範囲として読み、このファイルをrulesとして読む。`settingSources` は `['user', 'project']` で、`local` は入れない。Sessionを再開したときも読み直す（#348の試作で確認した）。
 - 生成するファイルは正本ではない。Connectionを変えたときに同期する仕組みは作らず、Runの開始のたびに作り直す。人間が管理する指示（`CLAUDE.md`）とは別のファイルにする。
+- 指示は持ち主で2つに分ける。Kurumi Instructionsは、repoの `packages/agent/images/agent-sandbox/etc/claude-code/` を正本とし、Hostが起動のたびに `<Kurumi Home>/etc/claude-code/` を置き換え、Agent Sandboxの `/etc/claude-code` に読み取り専用で mount する（`CLAUDE.md`・`.claude/rules/`・`.claude/skills/`）。User Instructionsは `/work/CLAUDE.md` と `/work/.claude/` で、Claude Codeが project の範囲として読み、利用者とAgentが直接書く。Kurumiは写さず、記録せず、専用の操作も持たない。会話記録の自動削除（`cleanupPeriodDays`）はKurumiが渡さず、Claude Codeの標準に任せる。
 - 生成するファイルとCodemodeの設定は `/work` の外に置き、Agentが `/work` をcommitしても混ざらないようにする。
 - 案内は認可ではない。Agentが生成されたファイルや設定を書き換えても、外への要求はRunのConnectionとCredential Gatewayで決まり、権限は増えない。
 

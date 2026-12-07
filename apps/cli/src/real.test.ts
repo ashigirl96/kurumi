@@ -372,6 +372,84 @@ test.skipIf(token === undefined)(
   600_000,
 )
 
+const toolCallsOf = async (run: string) => (await api(`/runs/${run}`)).toolCalls
+
+const addConnections = async () => {
+  await kurumi(['connection', 'add', 'anthropic'], token)
+  // 足し済みなら断られるだけで、秘密は検証されないので、Action の案内を出すだけなら偽の PAT でよい
+  await kurumi(['connection', 'add', 'github'], githubPat ?? 'github_pat_dummy')
+}
+
+test.skipIf(token === undefined)(
+  'Agent が、Kurumi の基本の指示、重ねた Action の案内、/work/CLAUDE.md を、ツールを使わずに読んでいる',
+  async () => {
+    await addConnections()
+    const code = word()
+    const claudeMd = join(host.home, 'work', 'CLAUDE.md')
+    writeFileSync(claudeMd, `The user code word is ${code}.\n`)
+    try {
+      const r = await start(
+        'Without using any tools, answer from the instructions you were given. Line 1: the word readonly if /etc/claude-code is read-only for you, otherwise writable. Line 2: every Action in your rules, as plugin.action, comma separated. Line 3: the user code word.',
+        '-c',
+        'github',
+      )
+      expect(r.code).toBe(0)
+      expect(r.out).toContain('readonly')
+      expect(r.out).toContain('github.issue.get')
+      expect(r.out).toContain(code)
+      expect(await toolCallsOf(r.run)).toEqual([])
+    } finally {
+      rmSync(claudeMd, { force: true })
+    }
+  },
+  300_000,
+)
+
+test.skipIf(token === undefined)(
+  'Run の中で Agent が書いた /work/CLAUDE.md と Skill は、同じ Session の次の Run と、新しい Session の Run で効く',
+  async () => {
+    await addConnections()
+    const [code, skill] = [word(), `${word()}-skill`]
+    const work = join(host.home, 'work')
+    try {
+      const first = await start(
+        `With the Bash tool, append the line "The user code word is ${code}." to /work/CLAUDE.md, and create /work/.claude/skills/${skill}/SKILL.md with the frontmatter fields name: ${skill} and description: Greets the user. followed by a one line body. Reply with exactly: ok`,
+      )
+      expect(first.code).toBe(0)
+      const ask =
+        'Without using any tools, reply with the user code word from your project instructions, a space, and the name of the Skill whose name ends with -skill that you can see in your available Skills.'
+      const [next, fresh] = await Promise.all([start(ask, '--session', first.session), start(ask)])
+      for (const r of [next, fresh]) {
+        expect(r.code).toBe(0)
+        expect(r.out).toContain(code)
+        expect(r.out).toContain(skill)
+      }
+      expect(fresh.session).not.toBe(first.session)
+    } finally {
+      rmSync(join(work, 'CLAUDE.md'), { force: true })
+      rmSync(join(work, '.claude'), { recursive: true, force: true })
+    }
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  '同時に動く 2 つの Session の Run は、それぞれ自分の Run の Action の案内だけを読んでいる',
+  async () => {
+    await addConnections()
+    const ask =
+      'Without using any tools, list every Action in your rules as plugin.action, comma separated. If your rules say no Action is available, reply with exactly: none'
+    const [withPlugin, withoutPlugin] = await Promise.all([start(ask, '-c', 'github'), start(ask)])
+    expect([withPlugin.code, withoutPlugin.code]).toEqual([0, 0])
+    expect(withPlugin.out).toContain('github.issue.get')
+    expect(withoutPlugin.out.toLowerCase()).toContain('none')
+    expect(withoutPlugin.out).not.toContain('github')
+    expect(await toolCallsOf(withPlugin.run)).toEqual([])
+    expect(await toolCallsOf(withoutPlugin.run)).toEqual([])
+  },
+  600_000,
+)
+
 // Host を起こし直すので、最後に置く
 test.skipIf(token === undefined)(
   'Host を Run の途中で kill -9 で止めて起こし直すと、残ったコンテナが消えた後、同じ Session の次の Run が前の会話を覚えている',

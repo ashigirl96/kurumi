@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import {
   chmodSync,
   mkdirSync,
+  mkdtempSync,
+  realpathSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -9,8 +11,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
 
+import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { HostApi, SessionBusy } from '@kurumi/host-api'
 import { Effect, flow } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
@@ -149,6 +153,77 @@ test('Session を指定しない Run は新しい Session を作り、異なる 
   }
 })
 
+const treeOf = (dir: string) =>
+  Object.fromEntries(
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => {
+        const path = join(e.parentPath, e.name)
+        return [relative(dir, path), readFileSync(path, 'utf8')]
+      }),
+  )
+
+test('Agent Sandbox は Kurumi Instructions と Action の案内を読み取り専用で重ね、/cfg に rules も settings.json も作らない', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    await finishedOn((await clientOf(h)).ok)()
+    const args = docker.claudeArgs()[0]!.split(' ')
+    const mounts = args.filter((_, i) => args[i - 1] === '-v')
+    expect(mounts).toContain(`${join(h.home, 'etc', 'claude-code')}:/etc/claude-code:ro`)
+    expect(
+      mounts.filter((m) => m.endsWith(':/etc/claude-code/.claude/rules/kurumi-actions.md:ro')),
+    ).toHaveLength(1)
+    expect(docker.cfgList()).toBe('projects')
+    expect(Object.values(docker.rules())).toEqual([
+      readFileSync(join(kurumiInstructionsDir, '.claude', 'rules', 'kurumi-actions.md'), 'utf8'),
+    ])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('異なる Session で同時に動く Run は、それぞれ自分の Connection から作った Action の案内を重ねる', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
+    const startWith = (connectionNames: string[]) =>
+      ok((c) => c.runs.start({ payload: { prompt: 'hi', connectionNames } }))
+    const withPlugin = await startWith(['anthropic', 'github'])
+    const withoutPlugin = await startWith(['anthropic'])
+    expect(withPlugin.sessionId).not.toBe(withoutPlugin.sessionId)
+    const rules = await until(docker.rules, (r) => Object.keys(r).length === 2)
+    expect(rules[`kurumi-${withPlugin.id}`]).toContain('github.issue.get')
+    expect(rules[`kurumi-${withoutPlugin.id}`]).toBe(
+      '# Actions\n\nNo Action is available in this Run.\n',
+    )
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Host を起こすと、Kurumi Home の etc/claude-code は正本と同じになり、利用者が足したものは消える', async () => {
+  const docker = fakeDocker()
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
+  mkdirSync(join(home, 'etc', 'claude-code', '.claude', 'rules'), { recursive: true })
+  writeFileSync(join(home, 'etc', 'claude-code', 'CLAUDE.md'), 'edited by hand')
+  writeFileSync(join(home, 'etc', 'claude-code', '.claude', 'rules', 'mine.md'), 'mine')
+  const h = await docker.start(home)
+  try {
+    const installed = treeOf(join(home, 'etc', 'claude-code'))
+    expect(installed).toEqual(treeOf(kurumiInstructionsDir))
+    expect(Object.keys(installed)).toContain('CLAUDE.md')
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
 test('Host が作る形でない Session の ID と、知らない欄を持つ Run の開始の要求を断り、パスに使わない', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
@@ -198,8 +273,6 @@ test('Session の始め方は会話記録で決まり、リンクに替えられ
     const projects = projectsOf(h.home, sid)
     expect(first.status._tag).toBe('failed')
     expect(docker.claudeArgs()[0]).toContain(`--session-id=${sid}`)
-    const settings = JSON.parse(readFileSync(join(docker.bin, 'settings.json'), 'utf8'))
-    expect(settings.cleanupPeriodDays).toBeGreaterThanOrEqual(36500)
     expect(readdirSync(join(h.home, 'tmp', 'runs'))).toEqual([])
 
     // 最初の Run が会話記録を書く前に失敗したので、次の Run も新しい会話として始まる
