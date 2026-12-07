@@ -124,11 +124,11 @@ test('Session を指定しない Run は新しい Session を作り、異なる 
         [first.id, first.sessionId, 'running'],
       ],
     )
-    const [a, b] = docker.claudeArgs()
-    expect(a).toContain(`-v ${join(h.home, 'work')}:/work`)
-    expect(b).toContain(`-v ${join(h.home, 'work')}:/work`)
-    expect(a).toContain(`-v ${projectsOf(h.home, first.sessionId)}:/cfg/projects`)
-    expect(b).toContain(`-v ${projectsOf(h.home, other.sessionId)}:/cfg/projects`)
+    for (const run of [first, other]) {
+      const args = docker.claudeArgs().find((l) => l.includes(`--session-id=${run.sessionId}`))
+      expect(args).toContain(`-v ${join(h.home, 'work')}:/work`)
+      expect(args).toContain(`-v ${projectsOf(h.home, run.sessionId)}:/cfg/projects`)
+    }
 
     expect(await ok((c) => c.sessions.list())).toEqual([
       { id: other.sessionId, createdAt: other.startedAt, runningRunId: other.id },
