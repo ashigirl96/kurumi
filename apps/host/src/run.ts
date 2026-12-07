@@ -32,7 +32,6 @@ export type RunInput = {
   readonly home: string
   readonly id: string
   readonly sessionId: string
-  /** Run に渡す Message。Host が result を受けて締め切るまで、入力を開いたままにする */
   readonly inbox: Inbox
   readonly projectsDir: string
   readonly start: Start

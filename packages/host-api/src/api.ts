@@ -74,17 +74,14 @@ export type ToolCall = typeof ToolCall.Type
 
 export const toolCallLimits = { callsPerRun: 200, charactersPerText: 4_000 } as const
 
-/** Agent が 1 つ以上の Message に答えた 1 つの応答。成功した Run の中にも失敗の Reply がある */
+/** 成功した Run の中にも失敗の Reply がある */
 export const Reply = Schema.Struct({
-  /** Kurumi Home で作った順に増える番号の文字列 */
   id: Schema.String,
   runId: Schema.String,
   createdAt: Schema.Number,
   ok: Schema.Boolean,
-  /** 失敗の種類。SDK の result の subtype か、`is_error` のときの API のエラーの種類 */
   error: Schema.optional(Schema.String),
   text: Schema.String,
-  /** この Reply が答えた Message */
   messageIds: Schema.Array(Schema.String),
 })
 export type Reply = typeof Reply.Type
@@ -103,12 +100,12 @@ export const Run = Schema.Struct({
 export type Run = typeof Run.Type
 
 export const MessageStatus = Schema.Union([
-  /** どの Run にも渡していない。`scheduled` は、その Session に動いている Run があるか、その Run が終わったら次の Run を始める要求が立っているか */
+  /** `scheduled` は、その Session に動いている Run があるか、その Run が終わったら次の Run を始める要求が立っているか */
   Schema.TaggedStruct('pending', { scheduled: Schema.Boolean }),
-  /** 動いている Run に渡した。Agent が読んだとは限らない */
+  /** Agent が読んだとは限らない */
   Schema.TaggedStruct('delivered', { runId: Schema.String }),
   Schema.TaggedStruct('answered', { runId: Schema.String, replyId: Schema.String }),
-  /** 渡した Run が Reply を出さずに終わった。Agent が読んだかもしれないので、渡し直さない */
+  /** Agent が読んだかもしれないので、渡し直さない */
   Schema.TaggedStruct('unanswered', { runId: Schema.String }),
 ])
 export type MessageStatus = typeof MessageStatus.Type
@@ -119,14 +116,12 @@ export const Message = Schema.Struct({
   text: Schema.String,
   receivedAt: Schema.Number,
   status: MessageStatus,
-  /** 返事済みのときの、答えた Reply */
   reply: Schema.optional(Reply),
 })
 export type Message = typeof Message.Type
 
 export const Session = Schema.Struct({
   id: Schema.String,
-  /** 最初の Message を受け付けた時刻 */
   createdAt: Schema.Number,
   runningRunId: Schema.optional(Schema.String),
 })
@@ -167,7 +162,6 @@ export class ConnectionNotFound extends Schema.TaggedError<ConnectionNotFound>()
   { httpApiStatus: 404 },
 ) {}
 
-/** 設定の誤りで、Message を保存せずに断った */
 export class MessageRejected extends Schema.TaggedError<MessageRejected>()(
   'MessageRejected',
   { message: Schema.String },

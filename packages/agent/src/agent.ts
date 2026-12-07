@@ -51,7 +51,6 @@ export const userMessage = (id: string, text: string): SDKUserMessage => {
   }
 }
 
-/** 入力が終わり、CLI が終わるまで、すべての message を `onMessage` に流す。`signal` が中断されたときだけ CLI を止める */
 export const runAgent = async (
   sandbox: Sandbox,
   input: AsyncIterable<SDKUserMessage>,

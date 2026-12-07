@@ -59,11 +59,8 @@ const started = (id: string) => Effect.logInfo(`run ${id} started`)
 
 const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionLabel(id)]
 
-/** 動いている Run ごとに 1 つ、Host のメモリにだけある */
 type Live = {
-  /** 締め切ったら `closing`、利用者か Host が止めたら `stopping` */
   phase: 'accepting' | 'closing' | 'stopping'
-  /** この Run に渡した Message の id。処理中の Message はここから導く */
   readonly sent: Set<string>
   readonly input: Inbox
   events: Run['events']
@@ -170,9 +167,9 @@ export class Kurumi extends Context.Service<
         const live = new Map<string, Live>()
         // Host が唯一の実行主体なので、Session の排他はメモリで足りる
         const busy = new Map<string, SessionBusy['reason']>()
-        // その Run が終わったら次の Run を始める要求。Host を起こし直すと消え、Host は自分から Run を始めない
+        // 次の Run の要求。永続化せず、Host を起こし直すと消える
         const nextRun = new Set<string>()
-        // Host を止めるとき、止めた Run の後に次の Run を始めて、渡していない Message を返事なしにしない。fiber を中断する前に立てる
+        // Host を止める間は次の Run を始めない。始めても fiber を中断され、渡していない Message が返事なしになるだけである。fiber を中断する前に立てる
         let hostStopping = false
         yield* Effect.addFinalizer(() => Effect.sync(() => void (hostStopping = true)))
         const startedAt = Date.now()
@@ -254,16 +251,18 @@ export class Kurumi extends Context.Service<
                 ? (result.terminal_reason ?? 'error')
                 : result.subtype,
             text: result.subtype === 'success' ? result.result : result.errors.join('\n'),
-            answered: result.user_message_uuids ?? [],
+            answered:
+              result.user_message_uuids ??
+              (result.user_message_uuid === undefined ? [] : [result.user_message_uuid]),
           })
           if (l.phase === 'accepting' && db.allAnswered([...l.sent])) {
             l.phase = 'closing'
             l.input.end()
           }
         }
-        /** Run の記録を閉じ、排他を外し、次の Run の要求があればその Run を始める。成功は、入力を締め切った後に CLI が終わったこと */
         const finish =
           (id: string, sessionId: string, l: Live) => (exit: Exit.Exit<unknown, unknown>) => {
+            // 失敗の result の後に入力を終えると CLI は exit 1 で終わるので、成功は CLI の終わり方でなく、締め切ったかで決める
             const status: FinishedStatus =
               Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
                 ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
@@ -359,7 +358,6 @@ export class Kurumi extends Context.Service<
             ),
             Effect.onExit(finish(id, sessionId, l)),
           )
-        /** Session の待ちの Message を古い順に全部、新しい Run の入力に入れて、Run を始める。排他は呼び出し側が取っていて、同期で呼ぶ */
         const startRun = (sessionId: string, now = Date.now()) => {
           const pending = db.pendingMessages(sessionId)
           if (pending.length === 0)
@@ -543,7 +541,6 @@ export class Kurumi extends Context.Service<
                 )
               if (requested === undefined) yield* begin(crypto.randomUUID(), true)
               else if (!(yield* queue(requested)))
-                // 前の Run のコンテナが消えたと確かめた後に、保存して始める。確かめられなければ保存せずに断る
                 yield* claim(requested, { _tag: 'staleSandbox' }, begin(requested, false))
               return toMessage(db.message(id)!)
             }),

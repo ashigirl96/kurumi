@@ -8,7 +8,6 @@ import { entries, listSessionIds, sessionDir } from './sessions.ts'
 
 class ImportError extends Error {}
 
-/** JSON の Run の記録は、`prompt` と、成功した Run の `result` を持っていた */
 const LegacyStatus = Schema.Union([
   Schema.TaggedStruct('running', {}),
   Schema.TaggedStruct('succeeded', { result: Schema.String }),

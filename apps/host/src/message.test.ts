@@ -52,7 +52,6 @@ const send = (text: string, sessionId?: string) => (c: Client) =>
 
 const message = (ok: Ok, id: string) => ok((c) => c.messages.get({ params: { id } }))
 
-/** 返事済みか返事なしになるまで待つ */
 const settled = (ok: Ok, id: string) =>
   until(
     () => message(ok, id),
@@ -72,13 +71,11 @@ const runIdOf = (m: Message) => {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
-/** 動いている Run に渡した Message を、Host が落ちたときに返事なしにする。渡していない待ちの Message は残る */
 const pendingAfterKill = async (docker: ReturnType<typeof fakeDocker>) => {
   docker.script({ runs: [[{ hang: true }]] })
   const h = await docker.start()
   const { ok } = await clientOf(h)
   const a = await ok(send('A'))
-  // A を読んだ Run が動いている間に、B を待ちにする
   await until(
     () => docker.received().length,
     (n) => n === 1,
@@ -269,7 +266,6 @@ for (const ending of ['succeeded', 'failed', 'stopped'] as const) {
       expect(runIdOf(afterB)).toBe(runIdOf(afterC))
       expect(afterB.reply?.messageIds).toEqual([b.id])
       expect(afterC.reply?.messageIds).toEqual([c.id])
-      // 同じ Message は 2 度 Agent に渡らない
       expect(docker.received().map((m) => m.text)).toEqual(['A', 'B', 'C'])
       expect<string>((await finishedRun(ok, first)).status._tag).toBe(
         { succeeded: 'succeeded', failed: 'failed', stopped: 'interrupted' }[ending],
@@ -287,7 +283,7 @@ for (const ending of ['succeeded', 'failed', 'stopped'] as const) {
 
 test('入力を締め切った後、CLI が終わるまでの間に受け付けた Message は、次の Run が処理する', async () => {
   const docker = fakeDocker()
-  docker.script({ linger: 1500, steps: [{ reply: 'one' }] })
+  docker.script({ lingerMs: 1500, steps: [{ reply: 'one' }] })
   const h = await docker.start()
   try {
     const { ok } = await clientOf(h)
@@ -373,7 +369,6 @@ test('Reply の直後に Host を kill -9 で止めても、Reply があるの�
     const { ok } = await clientOf(again)
     docker.script({ runs: [[], [{ reply: 'one' }, { wait: 'second', reply: 'two' }]] })
     const c = await ok(send('C', a.sessionId))
-    // B の Reply を記録した後、C を読んで返事を待つ間に止める
     await settled(ok, b.id)
     await until(() => docker.reached('second'), Boolean)
     await again.kill()

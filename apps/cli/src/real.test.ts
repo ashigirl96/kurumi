@@ -31,7 +31,6 @@ const kurumi = async (args: string[], stdin = '') => {
   return { out, err, code }
 }
 
-/** `kurumi send` を流し、標準エラーに出た Message と Session の ID と、Message を渡した Run の ID を添えて返す。`--detach` でなければ、その Run が終わるまで待つ */
 const start = async (text: string, ...args: string[]) => {
   const r = await kurumi(['send', ...args, text])
   const [, message = '', session = ''] = /message ([\w-]+), session ([\w-]+)/.exec(r.err) ?? []
@@ -60,7 +59,6 @@ const apiJson = async (path: string, method = 'GET') =>
 
 const api = (path: string, method = 'GET'): Promise<Run> => apiJson(path, method)
 
-/** Message を渡した Run の ID。渡していなければ空 */
 const runOf = async (message: string) => {
   const { status }: Message = await apiJson(`/messages/${message}`)
   return status._tag === 'pending' ? '' : status.runId

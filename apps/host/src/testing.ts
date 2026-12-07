@@ -66,7 +66,7 @@ const startHostThatExits = async (
 
 /**
  * 本物の Host のプロセスを起こす。`home` を省くと、Host が使うのと同じ実体のパスで一時の Kurumi Home を作る。
- * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`terminate` は SIGINT、`kill` は kill -9 で止めて Kurumi Home を残す
+ * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`kill` は kill -9 で止めて Kurumi Home を残す
  */
 export const startHost = async (
   webOrigin = 'http://localhost:5173',
@@ -99,7 +99,6 @@ export const startHost = async (
       await proc.exited
       rmSync(home, { recursive: true, force: true })
     },
-    /** SIGINT で止めて Kurumi Home を残す */
     terminate: async () => {
       proc.kill('SIGINT')
       await proc.exited
@@ -164,15 +163,11 @@ esac
     bin,
     env,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
-    /** コンテナが起動できず、CLI が何も書かずに exit 1 で終わる */
     failToStart: (fail = true) =>
       fail ? writeFileSync(join(bin, 'fail'), '') : rmSync(join(bin, 'fail')),
-    /** 偽の CLI の台本。次に処理する Message から効く */
     script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
-    /** `wait` の手順が着いたか。`release` まで偽の CLI はそこで待つ */
     reached: (name: string) => existsSync(join(bin, `${name}.reached`)),
     release: (name: string) => writeFileSync(join(bin, `${name}.go`), ''),
-    /** 偽の CLI が受け取った Message の uuid と文。Run をまたいで、受け取った順 */
     received: (): { readonly uuid: string; readonly text: string }[] =>
       existsSync(join(bin, 'received.jsonl'))
         ? readFileSync(join(bin, 'received.jsonl'), 'utf8')

@@ -73,8 +73,7 @@ const call = {
   result: { isError: false, output: 'a.txt', finishedAt: 1_600 },
 }
 
-/** 古い Host が JSON に書いた Run の記録。`prompt` と、成功した Run の `result` を持っていた */
-type Record = Omit<Run, 'status' | 'replies'> & {
+type LegacyRecord = Omit<Run, 'status' | 'replies'> & {
   readonly prompt: string
   readonly status:
     | { readonly _tag: 'running' }
@@ -85,9 +84,14 @@ type Record = Omit<Run, 'status' | 'replies'> & {
   readonly uuid?: string
 }
 
-const legacy = (r: Record, extra: object = {}) => ({ ...r, ...extra })
+const legacy = (r: LegacyRecord, extra: object = {}) => ({ ...r, ...extra })
 
-const run = (id: string, sessionId: string, startedAt: number, rest: Partial<Record>): Record => ({
+const run = (
+  id: string,
+  sessionId: string,
+  startedAt: number,
+  rest: Partial<LegacyRecord>,
+): LegacyRecord => ({
   id,
   prompt: `prompt of ${id}`,
   sessionId,
@@ -98,7 +102,7 @@ const run = (id: string, sessionId: string, startedAt: number, rest: Partial<Rec
   ...rest,
 })
 
-const records: Record[] = [
+const records: LegacyRecord[] = [
   run('aaaaaaaaaaa1', sid.one, 10_000, {
     seq: 2,
     uuid: '00000000-0000-4000-8000-000000000001',
@@ -131,7 +135,7 @@ const records: Record[] = [
 const recordPath = (home: string, r: { id: string; sessionId: string }) =>
   join(home, 'sessions', r.sessionId, 'runs', `${r.id}.json`)
 
-const seed = (home: string, rs: readonly Record[]) => {
+const seed = (home: string, rs: readonly LegacyRecord[]) => {
   for (const r of rs) {
     mkdirSync(join(home, 'sessions', r.sessionId, 'runs'), { recursive: true })
     mkdirSync(join(home, 'sessions', r.sessionId, 'projects'), { recursive: true })
@@ -142,8 +146,7 @@ const seed = (home: string, rs: readonly Record[]) => {
   }
 }
 
-/** 取り込んだ Run は、成功なら Message に答えた Reply を 1 つ持ち、`prompt` と `result` は Run に残らない */
-const shown = (r: Record): Run => {
+const shown = (r: LegacyRecord): Run => {
   const { seq: _seq, uuid: _uuid, prompt: _prompt, status, ...rest } = r
   const replies: Run['replies'] =
     status._tag === 'succeeded'
@@ -236,7 +239,6 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
     await ok((c) =>
       c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
     )
-    // 取り込んだ古いプロンプトは、次の Run に流れ直さない
     const accepted = await ok((c) =>
       c.messages.send({ payload: { text: 'new', sessionId: sid.three } }),
     )

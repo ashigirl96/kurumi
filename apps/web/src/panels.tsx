@@ -98,7 +98,6 @@ const messageLabel = (status: MessageStatus) =>
     unanswered: () => 'No reply',
   })
 
-/** 処理中は Run に渡したことで、Agent が読んだことではない。返事なしは、読んだかもしれないので渡し直さない */
 const messageNote = (status: MessageStatus) =>
   Match.valueTags(status, {
     pending: (s) =>

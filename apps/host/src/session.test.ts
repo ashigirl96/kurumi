@@ -73,7 +73,6 @@ const deliveredRunId = (m: Message) => {
   return m.status.runId
 }
 
-/** Run が動いていない Session に Message を送り、始まった Run を返す */
 const begun = async (ok: Ok, sessionId?: string) => {
   const sent = await ok(send(sessionId))
   return ok((c) => c.runs.get({ params: { id: deliveredRunId(sent) } }))
@@ -85,14 +84,12 @@ const finishedRun = (ok: Ok, id: string) =>
     (r) => r.status._tag !== 'running',
   )
 
-/** Message が返事済みか返事なしになるまで待つ */
 const settled = (ok: Ok, id: string) =>
   until(
     () => ok((c) => c.messages.get({ params: { id } })),
     (m) => m.status._tag === 'answered' || m.status._tag === 'unanswered',
   )
 
-/** Message を送り、それを処理した Run が終わるまで待つ */
 const finishedOn = (ok: Ok) => async (sessionId?: string) => {
   const { status } = await settled(ok, (await ok(send(sessionId))).id)
   if (status._tag !== 'answered' && status._tag !== 'unanswered')
@@ -177,7 +174,6 @@ test('Session を指定しない Message は新しい Session を作り、異な
     ])
     expect(detail.staleSandbox).toBe(false)
 
-    // 止めた Run の後も、待っていた Message を次の Run が処理する
     await ok((c) => c.runs.cancel({ params: { id: firstRun } }))
     const next = await until(
       () => ok((c) => c.messages.get({ params: { id: queued.id } })),

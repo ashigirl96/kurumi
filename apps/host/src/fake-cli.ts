@@ -3,31 +3,19 @@ import { join } from 'node:path'
 
 import { Schema } from 'effect'
 
-/** Message ごとの手順。`wait` の後に、`crash`・`hang`・`error`・`apiError`・`reply` の順で最初に当たるものを行う */
 const Step = Schema.Struct({
-  /** `<名前>.reached` を書き、`<名前>.go` ができるまで待つ */
   wait: Schema.optional(Schema.String),
-  /** result を返さず、この exit code で終わる */
   crash: Schema.optional(Schema.Number),
-  /** result を返さず、止められるまで待つ */
   hang: Schema.optional(Schema.Boolean),
-  /** 失敗の result の subtype */
   error: Schema.optional(Schema.String),
-  /** `is_error` の result の `terminal_reason` */
   apiError: Schema.optional(Schema.String),
   reply: Schema.optional(Schema.String),
 })
 
-/**
- * `steps[n]` が、CLI が n 番目に処理する Message の手順で、足りない分は最後の手順を繰り返す。
- * `runs[r]` があれば、r 番目に起こした CLI（Run）だけ `steps` の代わりにそれを使う
- */
 export const Script = Schema.Struct({
   steps: Schema.optional(Schema.Array(Step)),
   runs: Schema.optional(Schema.Array(Schema.Array(Step))),
-  /** 入力が終わってから exit するまで待つ ms。本物の CLI が締め切りの後に終わるまでの間を作る */
-  linger: Schema.optional(Schema.Number),
-  /** init の能力の一覧 */
+  lingerMs: Schema.optional(Schema.Number),
   capabilities: Schema.optional(Schema.Array(Schema.String)),
 })
 export type Script = typeof Script.Type
@@ -182,7 +170,7 @@ const main = async () => {
     else await new Promise<void>((resolve) => (wake = resolve))
   }
   await reading
-  await sleep(readScript().linger ?? 0)
+  await sleep(readScript().lingerMs ?? 0)
   // 本物の CLI は、最後の result が失敗のまま入力が終わると exit 1 で終わる
   process.exit(lastFailed ? 1 : 0)
 }

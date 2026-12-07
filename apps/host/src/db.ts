@@ -374,7 +374,6 @@ export const openKurumiDb = (home: string) => {
     run: (id: string) =>
       withReplies(runRows('where r.id = ?', id), replies('where r.run_id = ?', id))[0],
 
-    /** 受け付けた順 */
     messagesOfSession: (sessionId: string) => {
       const all = replies('where r.run_id in (select id from runs where session_id = ?)', sessionId)
       const bySeq = new Map(all.map((r) => [r.id, r]))
@@ -390,17 +389,14 @@ export const openKurumiDb = (home: string) => {
         m.reply_seq === null ? undefined : replies('where r.seq = ?', String(m.reply_seq))[0],
       )
     },
-    /** 作った順 */
     repliesOfSession: (sessionId: string) =>
       replies('where r.run_id in (select id from runs where session_id = ?)', sessionId),
-    /** 受け付けた順 */
     pendingMessages: (sessionId: string) =>
       db
         .query<{ id: string; text: string }, [string]>(
           'select id, text from messages where session_id = ? and outcome is null order by seq',
         )
         .all(sessionId),
-    /** `ids` のすべてに Reply が付いたか */
     allAnswered: (ids: readonly string[]) =>
       db
         .query<{ n: number }, [string]>(
