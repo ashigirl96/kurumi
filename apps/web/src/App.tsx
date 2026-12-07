@@ -8,7 +8,7 @@ import {
   DeniedHostsPanel,
   HostPanel,
   RunsPanel,
-  WorkspacesPanel,
+  SessionsPanel,
 } from './panels.tsx'
 
 /** Host の状態を `ms` ごとに読み直す。Web は状態を持たず、表示するだけ */
@@ -37,7 +37,7 @@ const loadTemplates = () => host((c) => c.connections.templates())
 const loadDeniedHosts = () => host((c) => c.deniedHosts.list())
 const loadActions = () => host((c) => c.actions.list())
 const loadRuns = () => host((c) => c.runs.list())
-const loadWorkspaces = () => host((c) => c.workspaces.list())
+const loadSessions = () => host((c) => c.sessions.list())
 
 const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
   const state = reachable === undefined ? 'checking' : reachable ? 'up' : 'down'
@@ -57,13 +57,13 @@ export const App = () => {
   const templates = usePoll(loadTemplates, 60_000)
   const actions = usePoll(loadActions, 60_000)
   const runs = usePoll(loadRuns, 1000)
-  const workspaces = usePoll(loadWorkspaces, 2000)
+  const sessions = usePoll(loadSessions, 2000)
   const [selected, setSelected] = useState<string>()
   const loadDetail = useCallback(
     () =>
       selected === undefined
         ? Promise.resolve(undefined)
-        : host((c) => c.workspaces.get({ params: { id: selected } })),
+        : host((c) => c.sessions.get({ params: { id: selected } })),
     [selected],
   )
   const detail = usePoll(loadDetail, 1000)
@@ -83,7 +83,7 @@ export const App = () => {
             <TabsTab value="denied-hosts">Denied Hosts</TabsTab>
             <TabsTab value="actions">Actions</TabsTab>
             <TabsTab value="runs">Runs</TabsTab>
-            <TabsTab value="workspaces">Workspaces</TabsTab>
+            <TabsTab value="sessions">Sessions</TabsTab>
           </TabsList>
           <TabsPanel value="host">
             <HostPanel status={status.value} error={status.error} />
@@ -110,16 +110,16 @@ export const App = () => {
             <RunsPanel
               runs={runs.value}
               connections={connections.value ?? []}
-              workspaces={workspaces.value ?? []}
+              sessions={sessions.value ?? []}
               refresh={runs.refresh}
             />
           </TabsPanel>
-          <TabsPanel value="workspaces">
-            <WorkspacesPanel
-              workspaces={workspaces.value}
+          <TabsPanel value="sessions">
+            <SessionsPanel
+              sessions={sessions.value}
               detail={detail.value}
               select={setSelected}
-              refresh={workspaces.refresh}
+              refresh={sessions.refresh}
             />
           </TabsPanel>
         </Tabs>

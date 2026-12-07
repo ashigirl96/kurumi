@@ -72,35 +72,33 @@ CLI と Web は同じ操作を持つ。
 | Connection を足す | `printf %s "$TOKEN" \| kurumi connection add anthropic [--name <名前>]` | Connections の add |
 | Connection を消す | `kurumi connection remove <名前>` | Connections の remove |
 | Action の一覧 | `kurumi action list` | Actions |
-| Run を始める | `kurumi run start -c anthropic [-c github] [--workspace <Workspace>] [--detach] '<プロンプト>'` | Runs の start（Workspace を選ぶ） |
+| Run を始める | `kurumi run start -c anthropic [-c github] [--session <Session>] [--detach] '<プロンプト>'` | Runs の start（Session を選ぶ） |
 | Run の一覧・詳細 | `kurumi run list`・`kurumi run show <id>` | Runs |
 | Run を止める | `kurumi run cancel <id>` | Runs の Run の詳細の stop |
-| Workspace の一覧・詳細 | `kurumi workspace list`・`kurumi workspace show <id>` | Workspaces |
-| Session をリセットする | `kurumi workspace reset <id>` | Workspaces の詳細の reset |
-| Workspace を消す | `kurumi workspace remove <id>` | Workspaces の詳細の remove |
+| Session の一覧・詳細 | `kurumi session list`・`kurumi session show <id>` | Sessions |
+| Session を消す | `kurumi session remove <id>` | Sessions の詳細の remove |
 
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin が出る。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
 - `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` と `tunneled` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
-- `--workspace` を付けると、その Workspace の有効な Session の続きとして Run が動き、Agent は前の Run の会話を覚えていて、前の Run のファイルを `/work` で読める。付けなければ新しい Workspace ができる。`run start` は標準エラーに Run・Workspace・Session の ID を出す。同じ Workspace で Run が動いている間は、次の Run が `workspace <id> is busy: run <id> is running` で断られる。
-- `run cancel` は動いている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから、`interrupted`（`user`）になった Run を返す。終わった Run には何もしない。止めた後は、同じ Workspace で次の Run を始められ、Agent は止めた Run の会話の続きから、ツールの呼び出しが途中で終わったことを知って動く。
-- `workspace show` は、有効な Session の ID、作業ファイルの置き場所（`files`）、動いている Run と、Session ごとにまとめた Run の一覧を出す。
-- 前の Run のコンテナが残っている Workspace は、Host がそのコンテナを消せたと Docker で確かめるまで、次の Run を `workspace <id> is busy: the old agent sandbox is not confirmed gone; ...` で断る。`workspace remove` も同じく断る。消えた後に同じ操作を送り直せば受け付けられる。`workspace show` の `stale sandbox` が、残っているか（Docker に問い合わせられないときも `yes`）を出す。
-- Workspace・Session・Run の記録は Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行しない。
-- `workspace reset` は、作業ファイルと Run の記録を残したまま新しい Session に替え、`reset <Workspace>, session <新しい Session>` を出す。古い Session の会話記録は消え、次の Run の Agent は前の会話を覚えていない。Run が動いている間は断り、リセットしている間の Run の開始は `workspace <id> is busy: it is being reset` で断られる。
-- `workspace remove` は、作業ファイル・会話記録・Run の記録を一緒に消す。Run が動いている間は断り、消している間の Run の開始とリセットは `workspace <id> is busy: it is being removed` で断られる。Agent が作業ファイルや会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Workspace は、全部残っているか、一覧に無いかのどちらかになる。
-- 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。
+- `--session` を付けると、その Session の続きとして Run が動き、Agent は前の Run の会話を覚えている。付けなければ新しい Session ができる。会話をやり直したいときは、新しい Session で始める。`run start` は標準エラーに Run と Session の ID を出す。同じ Session で Run が動いている間は、次の Run が `session <id> is busy: run <id> is running` で断られる。異なる Session の Run は同時に動ける。
+- どの Session の Run の Agent も、Kurumi Home に 1 つある作業ファイルの置き場（`work/`）を `/work` で読み書きする。Host は作業ファイルの競合を防がないので、同時に動く Run が同じファイルを書くと、片方が消えるか中身が混ざる。
+- `run cancel` は動いている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから、`interrupted`（`user`）になった Run を返す。終わった Run には何もしない。止めた後は、同じ Session で次の Run を始められ、Agent は止めた Run の会話の続きから、ツールの呼び出しが途中で終わったことを知って動く。
+- `session show` は、動いている Run と、その Session の Run の一覧を出す。
+- 前の Run のコンテナが残っている Session は、Host がそのコンテナを消せたと Docker で確かめるまで、次の Run を `session <id> is busy: the old agent sandbox is not confirmed gone; ...` で断る。`session remove` も同じく断る。別の Session の Run は断らない。消えた後に同じ操作を送り直せば受け付けられる。`session show` の `stale sandbox` が、残っているか（Docker に問い合わせられないときも `yes`）を出す。
+- `status` の `leftover sandboxes` は、動いている Run に当たらない Agent のコンテナの数を出す（Docker に問い合わせられないときは `unknown`）。残ったコンテナは共有の作業ファイルに書けるままなので、0 でなければ Docker で確かめる。
+- Session・Run の記録と作業ファイルは Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行しない。
+- `session remove` は、その Session の会話記録と Run の記録を一緒に消す。作業ファイルは残る。Run が動いている間は断り、消している間の Run の開始は `session <id> is busy: it is being removed` で断られる。Agent が会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Session は、全部残っているか、一覧に無いかのどちらかになる。
+- 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。新しい Session で始めれば続けられる。
 
 ```text
 <Kurumi Home>/
-  workspaces/<Workspace の ID>/
-    workspace.json                 # 有効な Session の ID
-    files/                         # /work に mount する
-    sessions/<Session の ID>/projects/  # /cfg/projects に mount する。Claude Code が会話記録を書く
+  work/                            # /work に mount する。全 Session が共有する
+  sessions/<Session の ID>/
+    projects/                      # /cfg/projects に mount する。Claude Code が会話記録を書く
     runs/<Run の ID>.json          # Run の記録。どこにも mount しない
   tmp/                             # Host の一時物。起動のたびに中を消す
     runs/<Run の ID>/              # Run ごとの /cfg・/.codemode・HOME。Run が終わると消す
-  runs/                            # 前の v2 の作業場所。Host は触れない
 ```
 
 ## Codemode の Plugin
@@ -187,7 +185,7 @@ Denied Host が断る範囲は次のとおり。照らすのは要求が名指�
 
 ### 残る危険
 
-公開の宛先へ繋げるので、Agent は読めるデータ（Workspace のファイルと、Connection を通して取ったデータ）を公開の宛先へ送れる。取ってきたページの中の指示に Agent が従うと、この道が使われうる。Credential の値は Agent に渡らないので漏れない。この危険は受け入れている。ホストの公開 IP を経て、ルーターが折り返して LAN の機器に届く道も、Credential Gateway は自分の公開 IP を知らないので断れない。Claude Code の付随の通信（組織の管理された設定が配る送り先など）も、Denied Host に書かなければ届く。
+公開の宛先へ繋げるので、Agent は読めるデータ（作業ファイルと、Connection を通して取ったデータ）を公開の宛先へ送れる。取ってきたページの中の指示に Agent が従うと、この道が使われうる。Credential の値は Agent に渡らないので漏れない。この危険は受け入れている。ホストの公開 IP を経て、ルーターが折り返して LAN の機器に届く道も、Credential Gateway は自分の公開 IP を知らないので断れない。Claude Code の付随の通信（組織の管理された設定が配る送り先など）も、Denied Host に書かなければ届く。
 
 ## 作業場所を開くときの注意
 

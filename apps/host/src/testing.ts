@@ -92,18 +92,18 @@ case "$1 $2" in
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
   exit 1;;
 "logs "*) echo listening;;
-"ps -aq")
+"ps -aq"|"ps -a")
   [ -f "$dir/ps-hold" ] && : > "$dir/ps-held"
   while [ -f "$dir/ps-hold" ]; do /bin/sleep 0.05; done
   [ -f "$dir/ps-fails" ] && exit 1
   [ -f "$dir/leftover" ] || exit 0
-  ws=$(/bin/cat "$dir/leftover")
+  sid=$(/bin/cat "$dir/leftover")
   label=$(/bin/cat "$dir/home-label")
   same=''
   for a in "$@"; do [ "$a" = "$label" ] && same=1; done
   [ -n "$same" ] || exit 0
-  case "$*" in *dev.kurumi.workspace=*) case "$*" in *"dev.kurumi.workspace=$ws"*) ;; *) exit 0;; esac;; esac
-  echo "leftover-$ws";;
+  case "$*" in *dev.kurumi.session=*) case "$*" in *"dev.kurumi.session=$sid"*) ;; *) exit 0;; esac;; esac
+  if [ "$2" = -aq ]; then echo "leftover-$sid"; else echo "$sid"; fi;;
 "rm -f")
   case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
 "image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
@@ -117,10 +117,10 @@ esac
     bin,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
     /**
-     * その Workspace の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
+     * その Session の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
      * 本物と同じく、Kurumi Home の名札は最後の Run に付けた文字列と完全に一致するときだけ合う
      */
-    leftover: (workspaceId: string) => writeFileSync(join(bin, 'leftover'), workspaceId),
+    leftover: (sessionId: string) => writeFileSync(join(bin, 'leftover'), sessionId),
     allowRemove: () => writeFileSync(join(bin, 'removable'), ''),
     failPs: (fail = true) =>
       fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),

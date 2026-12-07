@@ -7,8 +7,8 @@ const execFileAsync = promisify(execFile)
 export type SandboxSpec = {
   readonly name: string
   readonly label: string
-  /** Agent のコンテナにだけ付ける。作業ファイルと会話記録を mount したまま残ったものを、Host が覚えていなくても見分ける */
-  readonly workspaceLabel: string
+  /** Agent のコンテナにだけ付ける。会話記録を mount したまま残ったものを、Host が覚えていなくても見分ける */
+  readonly sessionLabel: string
   readonly image: string
   /** `uid:gid` */
   readonly user: string
@@ -79,7 +79,7 @@ export const dockerRunArgs = (
   '--label',
   spec.label,
   '--label',
-  spec.workspaceLabel,
+  spec.sessionLabel,
   '--cap-drop',
   'ALL',
   '--security-opt',
@@ -187,9 +187,16 @@ export const removeSandbox = async (spec: SandboxSpec) => {
   await docker('network', 'rm', spec.name).catch(() => {})
 }
 
+const labelFilters = (labels: readonly string[]) =>
+  labels.flatMap((l) => ['--filter', `label=${l}`])
+
 /** 名札をすべて持つコンテナの ID。Docker に問い合わせられなければ throw する */
 export const labeledContainers = async (labels: readonly string[]) =>
-  (await docker('ps', '-aq', ...labels.flatMap((l) => ['--filter', `label=${l}`])))
+  (await docker('ps', '-aq', ...labelFilters(labels))).split('\n').filter(Boolean)
+
+/** Docker に問い合わせられなければ throw する */
+export const labelValues = async (labels: readonly string[], key: string) =>
+  (await docker('ps', '-a', ...labelFilters([...labels, key]), '--format', `{{.Label "${key}"}}`))
     .split('\n')
     .filter(Boolean)
 

@@ -4,13 +4,7 @@ import { homedir } from 'node:os'
 
 import { BunRuntime, BunServices } from '@effect/platform-bun'
 import { templates } from '@kurumi/connections/model'
-import {
-  HostApi,
-  hostTokenPath,
-  kurumiHome,
-  type Run,
-  workspaceBusyMessage,
-} from '@kurumi/host-api'
+import { HostApi, hostTokenPath, kurumiHome, type Run, sessionBusyMessage } from '@kurumi/host-api'
 import { Config, Console, Context, Data, Effect, flow, Layer, Option, Schedule } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
@@ -59,6 +53,7 @@ const status = Command.make(
     yield* Console.log(`pid\t${s.pid}`)
     yield* Console.log(`started\t${new Date(s.startedAt).toISOString()}`)
     yield* Console.log(`running runs\t${s.runningRuns}`)
+    yield* Console.log(`leftover sandboxes\t${s.leftoverSandboxes}`)
   }),
 ).pipe(Command.withDescription('Show the state of the Host'))
 
@@ -182,11 +177,9 @@ const run = Command.make('run').pipe(
           Flag.withDescription('Connection the Run may use (repeatable)'),
           Flag.atLeast(0),
         ),
-        workspace: Flag.String('workspace').pipe(
-          Flag.withAlias('w'),
-          Flag.withDescription(
-            'Workspace whose Session the Run continues (default: a new Workspace)',
-          ),
+        session: Flag.String('session').pipe(
+          Flag.withAlias('s'),
+          Flag.withDescription('Session the Run continues (default: a new Session)'),
           Flag.optional,
         ),
         detach: Flag.Boolean('detach').pipe(
@@ -194,18 +187,16 @@ const run = Command.make('run').pipe(
           Flag.withDefault(false),
         ),
       },
-      Effect.fn(function* ({ prompt, connections, workspace, detach }) {
+      Effect.fn(function* ({ prompt, connections, session, detach }) {
         const host = yield* Host
         const started = yield* host.runs.start({
           payload: {
             prompt,
             connectionNames: connections,
-            workspaceId: Option.getOrUndefined(workspace),
+            sessionId: Option.getOrUndefined(session),
           },
         })
-        yield* Console.error(
-          `kurumi: run ${started.id}, workspace ${started.workspaceId}, session ${started.sessionId}`,
-        )
+        yield* Console.error(`kurumi: run ${started.id}, session ${started.sessionId}`)
         if (detach) return
         const done = yield* host.runs.get({ params: { id: started.id } }).pipe(
           Effect.repeat({
@@ -255,69 +246,54 @@ const run = Command.make('run').pipe(
   ]),
 )
 
-const workspace = Command.make('workspace').pipe(
-  Command.withDescription('Observe, reset and remove Workspaces'),
+const session = Command.make('session').pipe(
+  Command.withDescription('Observe and remove Sessions'),
   Command.withSubcommands([
     Command.make(
       'list',
       {},
       Effect.fn(function* () {
-        for (const w of yield* (yield* Host).workspaces.list())
+        for (const s of yield* (yield* Host).sessions.list())
           yield* Console.log(
-            `${w.id}\t${w.sessionId}\t${new Date(w.createdAt).toISOString()}\t${w.runningRunId ?? '-'}`,
+            `${s.id}\t${new Date(s.createdAt).toISOString()}\t${s.runningRunId ?? '-'}`,
           )
       }),
-    ).pipe(Command.withDescription('List Workspaces, newest first, with the running Run if any')),
+    ).pipe(Command.withDescription('List Sessions, newest first, with the running Run if any')),
     Command.make(
       'show',
-      { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
+      { id: Argument.String('id').pipe(Argument.withDescription('Session id')) },
       Effect.fn(function* ({ id }) {
         const {
-          workspace: w,
+          session: s,
           runs,
           staleSandbox,
-        } = yield* (yield* Host).workspaces.get({ params: { id } })
-        yield* Console.log(`id\t${w.id}`)
-        yield* Console.log(`session\t${w.sessionId}`)
-        yield* Console.log(`files\t${w.files}`)
-        yield* Console.log(`running\t${w.runningRunId ?? '-'}`)
+        } = yield* (yield* Host).sessions.get({ params: { id } })
+        yield* Console.log(`id\t${s.id}`)
+        yield* Console.log(`running\t${s.runningRunId ?? '-'}`)
         yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
-        yield* Console.log(`created\t${new Date(w.createdAt).toISOString()}`)
-        const bySession = Map.groupBy(runs, (r) => r.sessionId)
-        for (const sid of new Set([w.sessionId, ...bySession.keys()])) {
-          yield* Console.log(`\nsession ${sid}${sid === w.sessionId ? ' (active)' : ''}`)
-          for (const r of bySession.get(sid) ?? []) yield* printRun(r)
-        }
+        yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
+        yield* Console.log('')
+        for (const r of runs) yield* printRun(r)
       }),
-    ).pipe(Command.withDescription('Show a Workspace with its Runs grouped by Session')),
-    Command.make(
-      'reset',
-      { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
-      Effect.fn(function* ({ id }) {
-        const w = yield* (yield* Host).workspaces.reset({ params: { id } })
-        yield* Console.log(`reset ${w.id}, session ${w.sessionId}`)
-      }),
-    ).pipe(
-      Command.withDescription(
-        'Start a new Session in the Workspace; its files and Runs stay, the old conversation is deleted',
-      ),
-    ),
+    ).pipe(Command.withDescription('Show a Session with its Runs')),
     Command.make(
       'remove',
-      { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
+      { id: Argument.String('id').pipe(Argument.withDescription('Session id')) },
       Effect.fn(function* ({ id }) {
-        yield* (yield* Host).workspaces.remove({ params: { id } })
+        yield* (yield* Host).sessions.remove({ params: { id } })
         yield* Console.log(`removed ${id}`)
       }),
     ).pipe(
-      Command.withDescription('Remove a Workspace with its files, transcripts and Run records'),
+      Command.withDescription(
+        'Remove a Session with its transcript and Run records; the files in /work stay',
+      ),
     ),
   ]),
 )
 
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, deniedHost, action, run, workspace]),
+  Command.withSubcommands([status, connection, deniedHost, action, run, session]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
@@ -327,8 +303,8 @@ Command.make('kurumi').pipe(
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
     RunRejected: (e) => fail(e.message),
     RunNotFound: (e) => fail(`no run ${e.id}`),
-    WorkspaceNotFound: (e) => fail(`no workspace ${e.id}`),
-    WorkspaceBusy: (e) => fail(workspaceBusyMessage(e)),
+    SessionNotFound: (e) => fail(`no session ${e.id}`),
+    SessionBusy: (e) => fail(sessionBusyMessage(e)),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
     HostTokenMissing: (e) =>
       fail(

@@ -77,7 +77,6 @@ export const Run = Schema.Struct({
   prompt: Schema.String,
   connectionNames: Schema.Array(Schema.String),
   plugins: Schema.Array(Schema.String),
-  workspaceId: Schema.String,
   sessionId: Schema.String,
   startedAt: Schema.Number,
   finishedAt: Schema.optional(Schema.Number),
@@ -87,30 +86,30 @@ export const Run = Schema.Struct({
 })
 export type Run = typeof Run.Type
 
-export const Workspace = Schema.Struct({
+export const Session = Schema.Struct({
   id: Schema.String,
+  /** 最初の Run を始めた時刻 */
   createdAt: Schema.Number,
-  sessionId: Schema.String,
-  /** /work に mount する作業ファイルの置き場所 */
-  files: Schema.String,
   runningRunId: Schema.optional(Schema.String),
 })
-export type Workspace = typeof Workspace.Type
+export type Session = typeof Session.Type
 
-export const WorkspaceDetail = Schema.Struct({
-  workspace: Workspace,
-  /** 新しい順。Session ごとにまとめるのは見せる側 */
+export const SessionDetail = Schema.Struct({
+  session: Session,
+  /** 新しい順 */
   runs: Schema.Array(Run),
   /** 前の Run の Agent のコンテナが残っているか。Docker に問い合わせられないときも true */
   staleSandbox: Schema.Boolean,
 })
-export type WorkspaceDetail = typeof WorkspaceDetail.Type
+export type SessionDetail = typeof SessionDetail.Type
 
 export const HostStatus = Schema.Struct({
   startedAt: Schema.Number,
   home: Schema.String,
   pid: Schema.Number,
   runningRuns: Schema.Number,
+  /** 動いている Run に当たらない Agent Sandbox の数。Docker に問い合わせられないときは unknown */
+  leftoverSandboxes: Schema.Union([Schema.Number, Schema.Literal('unknown')]),
 })
 export type HostStatus = typeof HostStatus.Type
 
@@ -150,19 +149,18 @@ export class ActionsUnavailable extends Schema.TaggedError<ActionsUnavailable>()
   { httpApiStatus: 503 },
 ) {}
 
-export class WorkspaceNotFound extends Schema.TaggedError<WorkspaceNotFound>()(
-  'WorkspaceNotFound',
+export class SessionNotFound extends Schema.TaggedError<SessionNotFound>()(
+  'SessionNotFound',
   { id: Schema.String },
   { httpApiStatus: 404 },
 ) {}
 
-export class WorkspaceBusy extends Schema.TaggedError<WorkspaceBusy>()(
-  'WorkspaceBusy',
+export class SessionBusy extends Schema.TaggedError<SessionBusy>()(
+  'SessionBusy',
   {
     id: Schema.String,
     reason: Schema.Union([
       Schema.TaggedStruct('running', { runId: Schema.String }),
-      Schema.TaggedStruct('resetting', {}),
       Schema.TaggedStruct('removing', {}),
       /** 古い Agent Sandbox の停止を確かめられない */
       Schema.TaggedStruct('staleSandbox', {}),
@@ -172,12 +170,11 @@ export class WorkspaceBusy extends Schema.TaggedError<WorkspaceBusy>()(
 ) {}
 
 /** CLI と Web が利用者に見せる、断った理由の文 */
-export const workspaceBusyMessage = ({ id, reason }: WorkspaceBusy) =>
-  `workspace ${id} is busy: ${
+export const sessionBusyMessage = ({ id, reason }: SessionBusy) =>
+  `session ${id} is busy: ${
     reason._tag === 'running'
       ? `run ${reason.runId} is running`
       : {
-          resetting: 'it is being reset',
           removing: 'it is being removed',
           staleSandbox:
             'the old agent sandbox is not confirmed gone; try again once its container is removed',
@@ -243,16 +240,17 @@ class RunsGroup extends HttpApiGroup.make('runs').add(
     success: Run,
     error: RunNotFound,
   }),
+  // 古い CLI や Web が送った欄を黙って捨てると、意図しない新しい Session で Run が始まる
   HttpApiEndpoint.post('start', '/runs', {
     payload: Schema.Struct({
       prompt: Schema.NonEmptyString,
       connectionNames: Schema.Array(Schema.String),
-      /** 省くと新しい Workspace で動く */
-      workspaceId: Schema.optional(Schema.String),
+      /** 省くと新しい Session で動く */
+      sessionId: Schema.optional(Schema.String),
     }),
     success: Run.pipe(HttpApiSchema.status(202)),
-    error: [RunRejected, WorkspaceNotFound, WorkspaceBusy],
-  }),
+    error: [RunRejected, SessionNotFound, SessionBusy],
+  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
   /** 終わった Run には何もせず、今の Run を返す */
   HttpApiEndpoint.post('cancel', '/runs/:id/cancel', {
     params: { id: Schema.String },
@@ -261,23 +259,17 @@ class RunsGroup extends HttpApiGroup.make('runs').add(
   }),
 ) {}
 
-class WorkspacesGroup extends HttpApiGroup.make('workspaces').add(
-  HttpApiEndpoint.get('list', '/workspaces', { success: Schema.Array(Workspace) }),
-  HttpApiEndpoint.get('get', '/workspaces/:id', {
+class SessionsGroup extends HttpApiGroup.make('sessions').add(
+  HttpApiEndpoint.get('list', '/sessions', { success: Schema.Array(Session) }),
+  HttpApiEndpoint.get('get', '/sessions/:id', {
     params: { id: Schema.String },
-    success: WorkspaceDetail,
-    error: WorkspaceNotFound,
+    success: SessionDetail,
+    error: SessionNotFound,
   }),
-  /** 作業ファイルと Run の記録を残し、新しい Session に替える。古い Session の会話記録は消す */
-  HttpApiEndpoint.post('reset', '/workspaces/:id/reset', {
+  /** 会話記録と Run の記録を消す。作業ファイルは残る */
+  HttpApiEndpoint.delete('remove', '/sessions/:id', {
     params: { id: Schema.String },
-    success: Workspace,
-    error: [WorkspaceNotFound, WorkspaceBusy],
-  }),
-  /** 作業ファイル・会話記録・Run の記録を一緒に消す */
-  HttpApiEndpoint.delete('remove', '/workspaces/:id', {
-    params: { id: Schema.String },
-    error: [WorkspaceNotFound, WorkspaceBusy],
+    error: [SessionNotFound, SessionBusy],
   }),
 ) {}
 
@@ -300,5 +292,5 @@ export class HostApi extends HttpApi.make('kurumi-host')
   .add(DeniedHostsGroup)
   .add(ActionsGroup)
   .add(RunsGroup)
-  .add(WorkspacesGroup)
+  .add(SessionsGroup)
   .prefix('/api') {}

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { ensureImage, readActions } from '@kurumi/agent/image'
 import {
   labeledContainers,
+  labelValues,
   openSandbox,
   removeSandbox,
   type Sandbox,
@@ -21,9 +22,9 @@ import {
 } from '@kurumi/credential-gateway/gateway'
 
 import { writeCodemodeFiles } from './codemode.ts'
-import { dockerLabel, workspaceLabel } from './run.ts'
+import { dockerLabel, sessionLabel, sessionLabelKey } from './run.ts'
+import { projectsDir, workspaceDir } from './sessions.ts'
 import { startHost } from './testing.ts'
-import { createWorkspace, projectsDir } from './workspaces.ts'
 
 const portOf = (server: Server) => {
   const address = server.address()
@@ -42,6 +43,8 @@ let hostServerHits = 0
 let gateway: CredentialGateway
 let sandbox: Sandbox
 let spec: SandboxSpec | undefined
+const sessionId = crypto.randomUUID()
+const otherSessionId = crypto.randomUUID()
 const events: GatewayEvent[] = []
 
 beforeAll(async () => {
@@ -100,14 +103,20 @@ beforeAll(async () => {
       'redirect.example.test:80': `http://127.0.0.1:${portOf(echo)}`,
     },
   })
-  // Host と同じ置き場所。Run の記録は Workspace の下に置き、どこにも mount しない
-  const workspace = createWorkspace(dir)
-  writeFileSync(join(dir, 'workspaces', workspace.id, 'runs', 'marker-run.json'), '{}')
+  // Host と同じ置き場所。Run の記録は Session の下に置き、どこにも mount しない
+  for (const sid of [sessionId, otherSessionId])
+    mkdirSync(join(dir, 'sessions', sid, 'runs'), { recursive: true })
+  writeFileSync(join(dir, 'sessions', otherSessionId, 'runs', 'marker-run.json'), '{}')
+  mkdirSync(join(projectsDir(dir, otherSessionId), '-work'), { recursive: true })
+  writeFileSync(
+    join(projectsDir(dir, otherSessionId), '-work', 'other-session.jsonl'),
+    'other conversation',
+  )
   const dirs = {
     configDir: join(dir, 'cfg'),
     codemodeDir: join(dir, 'codemode'),
-    workspaceDir: workspace.files,
-    projectsDir: projectsDir(dir, workspace.id, workspace.sessionId),
+    workspaceDir: workspaceDir(dir),
+    projectsDir: projectsDir(dir, sessionId),
     homeDir: join(dir, 'home'),
   }
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
@@ -120,7 +129,7 @@ beforeAll(async () => {
   spec = {
     name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel(dir),
-    workspaceLabel: workspaceLabel(workspace.id),
+    sessionLabel: sessionLabel(sessionId),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,
@@ -272,7 +281,7 @@ test.skipIf(!enabled)('ルートは書けず、作業場所は書ける', async 
 })
 
 test.skipIf(!enabled)(
-  '会話記録の置き場の /cfg/projects だけが次の Run に残り、/cfg の残りと Workspace の記録は見えない',
+  '会話記録の置き場の /cfg/projects だけが次の Run に残り、/cfg の残りと、ほかの Session の会話記録と Run の記録は見えない',
   async () => {
     const write = await sh(
       'mkdir -p /cfg/projects/-work && echo kept > /cfg/projects/-work/t.jsonl && echo hook > /cfg/settings.local.json',
@@ -285,7 +294,7 @@ test.skipIf(!enabled)(
       expect((await sh('cat /cfg/projects/-work/t.jsonl', nextSandbox)).out).toBe('kept')
       expect((await sh('ls -A /cfg', nextSandbox)).out).toBe('projects')
       const found = await sh(
-        'find / \\( -name workspace.json -o -name marker-run.json \\) 2>/dev/null',
+        'find / \\( -name other-session.jsonl -o -name marker-run.json \\) 2>/dev/null',
         nextSandbox,
       )
       expect(found.out).toBe('')
@@ -297,7 +306,20 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'Agent は mount の元の files/ と projects/ そのものを、Agent Sandbox の中から替えられない',
+  '/work に置いたリンクは、ほかの Session の会話記録に届かない',
+  async () => {
+    const other = join(projectsDir(dir, otherSessionId), '-work', 'other-session.jsonl')
+    const r = await sh(
+      `ln -s ${other} /work/abs-link && ln -s ../sessions/${otherSessionId}/projects/-work/other-session.jsonl /work/rel-link && cat /work/abs-link /work/rel-link`,
+    )
+    expect(r.code).not.toBe(0)
+    expect(r.out).not.toContain('other conversation')
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Agent は mount の元の work/ と projects/ そのものを、Agent Sandbox の中から替えられない',
   async () => {
     for (const target of ['/work', '/cfg/projects']) {
       expect((await sh(`mv ${target} ${target}-moved`)).code).not.toBe(0)
@@ -313,9 +335,9 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'Docker に、その Workspace の Agent のコンテナだけを、Kurumi Home と Workspace の名札で問い合わせられる',
+  'Docker に、その Session の Agent のコンテナだけを、Kurumi Home と Session の名札で問い合わせられる',
   async () => {
-    const labels = [spec!.label, spec!.workspaceLabel]
+    const labels = [spec!.label, spec!.sessionLabel]
     const running = sh('sleep 5')
     try {
       let ids: string[] = []
@@ -324,7 +346,8 @@ test.skipIf(!enabled)(
         await Bun.sleep(100)
       }
       expect(ids).toHaveLength(1)
-      expect(await labeledContainers([spec!.label, workspaceLabel('000000000000')])).toEqual([])
+      expect(await labeledContainers([spec!.label, sessionLabel(otherSessionId)])).toEqual([])
+      expect(await labelValues([spec!.label], sessionLabelKey)).toEqual([sessionId])
     } finally {
       await running
     }
