@@ -36,6 +36,11 @@ const main = async () => {
       ? Schema.decodeUnknownSync(Script)(JSON.parse(readFileSync(scriptPath, 'utf8')))
       : {}
 
+  // Host が kill -9 で落ちると、本物のコンテナは起動のときに消されるが、偽の CLI は残って CPU を使い続ける
+  setInterval(() => {
+    if (process.ppid === 1) process.exit(1)
+  }, 200)
+
   const out = (message: Record<string, unknown>) =>
     process.stdout.write(`${JSON.stringify({ ...message, session_id: sessionId })}\n`)
   const record = (row: Record<string, unknown>) => {
