@@ -116,6 +116,46 @@ const connection = Command.make('connection').pipe(
   ]),
 )
 
+const deniedHost = Command.make('denied-host').pipe(
+  Command.withDescription('Manage Denied Hosts, the destinations an Agent can never reach'),
+  Command.withSubcommands([
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const h of yield* (yield* Host).deniedHosts.list()) yield* Console.log(h)
+      }),
+    ).pipe(Command.withDescription('List Denied Hosts')),
+    Command.make(
+      'add',
+      { host: Argument.String('host').pipe(Argument.withDescription('Host name or IP to deny')) },
+      Effect.fn(function* ({ host }) {
+        yield* (yield* Host).deniedHosts.add({ payload: { host } })
+        yield* Console.log(`added ${host}`)
+      }),
+    ).pipe(Command.withDescription('Add a Denied Host')),
+    Command.make(
+      'replace',
+      {
+        old: Argument.String('old').pipe(Argument.withDescription('Denied Host to rewrite')),
+        host: Argument.String('new').pipe(Argument.withDescription('Name to put in its place')),
+      },
+      Effect.fn(function* ({ old, host }) {
+        yield* (yield* Host).deniedHosts.replace({ params: { host: old }, payload: { host } })
+        yield* Console.log(`replaced ${old} with ${host}`)
+      }),
+    ).pipe(Command.withDescription('Rewrite a Denied Host in place')),
+    Command.make(
+      'remove',
+      { host: Argument.String('host').pipe(Argument.withDescription('Denied Host to remove')) },
+      Effect.fn(function* ({ host }) {
+        yield* (yield* Host).deniedHosts.remove({ params: { host } })
+        yield* Console.log(`removed ${host}`)
+      }),
+    ).pipe(Command.withDescription('Remove a Denied Host')),
+  ]),
+)
+
 const action = Command.make('action').pipe(
   Command.withDescription('Observe the Actions Agents can call'),
   Command.withSubcommands([
@@ -277,11 +317,12 @@ const workspace = Command.make('workspace').pipe(
 
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, action, run, workspace]),
+  Command.withSubcommands([status, connection, deniedHost, action, run, workspace]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
     ConnectionRejected: (e) => fail(e.message),
+    DeniedHostRejected: (e) => fail(e.message),
     ActionsUnavailable: (e) => fail(`the Action list is unavailable: ${e.message}`),
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
     RunRejected: (e) => fail(e.message),
