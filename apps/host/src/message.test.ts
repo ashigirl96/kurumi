@@ -520,35 +520,75 @@ test('CLI が終わった直後で Run がまだ片付いていない間に受�
   }
 })
 
-test('締め切る前に CLI が落ちた直後に受け付けた Message は、Agent に渡らないまま待ちに残り、次の Message と一緒に 1 度だけ処理される', async () => {
-  const docker = fakeDocker()
+const crashedRunBeingRemoved = async (docker: ReturnType<typeof fakeDocker>, ok: Ok) => {
   docker.script({ runs: [[{ crash: 1 }]] })
+  docker.holdRemove()
+  const a = await ok(send('A'))
+  await until(docker.removeHeld, Boolean)
+  return a
+}
+
+test('締め切る前に CLI が落ちた後、Run が片付く前に受け付けた Message は、Agent に渡らずに待ちになり、その Run が終わった後に自動で始まる次の Run が 1 度だけ渡して答える', async () => {
+  const docker = fakeDocker()
   const h = await docker.start()
   try {
     const { ok } = await clientOf(h)
-    docker.holdRemove()
-    const a = await ok(send('A'))
-    await until(docker.removeHeld, Boolean)
+    const a = await crashedRunBeingRemoved(docker, ok)
     const b = await ok(send('B', a.sessionId))
+    expect(b.status).toEqual({ _tag: 'pending', scheduled: true })
     docker.holdRemove(false)
 
+    const afterB = await settled(ok, b.id)
+    expect(afterB.status._tag).toBe('answered')
+    expect(runIdOf(afterB)).not.toBe(runIdOf(a))
     expect((await finishedRun(ok, runIdOf(a))).status._tag).toBe('failed')
     expect((await message(ok, a.id)).status).toEqual({ _tag: 'unanswered', runId: runIdOf(a) })
-    expect((await message(ok, b.id)).status).toEqual({ _tag: 'pending', scheduled: false })
-    await Bun.sleep(1000)
-    expect(docker.claudeArgs()).toHaveLength(1)
-
-    docker.script({})
-    const c = await ok(send('C', a.sessionId))
-    const [afterB, afterC] = await Promise.all([settled(ok, b.id), settled(ok, c.id)])
-    expect(runIdOf(afterB)).toBe(runIdOf(afterC))
-    answeredOnce(docker, a.id, b.id, c.id)
+    expect(docker.claudeArgs()).toHaveLength(2)
+    answeredOnce(docker, a.id, b.id)
   } finally {
     docker.holdRemove(false)
     await h.stop()
     docker.remove()
   }
 })
+
+const slowToReconcile = (home: string, sessionId: string) =>
+  appendFileSync(
+    transcriptOf(home, sessionId),
+    Array.from(
+      { length: 100_000 },
+      (_, i) =>
+        `${JSON.stringify({ type: 'assistant', uuid: crypto.randomUUID(), message: { role: 'assistant', content: [{ type: 'text', text: `filler ${i}` }] } })}\n`,
+    ).join(''),
+  )
+
+test('落ちた Run が会話記録を照合している間に受け付けた Message も、返事なしにならず、その Run が終わった後の次の Run が 1 度だけ渡して答える', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await crashedRunBeingRemoved(docker, ok)
+    slowToReconcile(h.home, a.sessionId)
+    docker.holdRemove(false)
+    const crashed = () => ok((x) => x.runs.get({ params: { id: runIdOf(a) } }))
+    const sent: Message[] = []
+    while ((await crashed()).status._tag === 'running')
+      sent.push(await ok(send(`B${sent.length}`, a.sessionId)))
+    const afterCrash = await Promise.all(sent.map((m) => message(ok, m.id)))
+    expect(afterCrash.map((m) => m.status._tag)).not.toContain('unanswered')
+
+    for (const m of await Promise.all(sent.map(({ id }) => settled(ok, id)))) {
+      expect(m.status._tag).toBe('answered')
+      expect(runIdOf(m)).not.toBe(runIdOf(a))
+    }
+    expect((await crashed()).status._tag).toBe('failed')
+    answeredOnce(docker, a.id, ...sent.map((m) => m.id))
+  } finally {
+    docker.holdRemove(false)
+    await h.stop()
+    docker.remove()
+  }
+}, 30_000)
 
 test('通常の終わり方では、Host は close() を呼ばずに入力を終え、CLI は自分で終わる', async () => {
   const docker = fakeDocker()
