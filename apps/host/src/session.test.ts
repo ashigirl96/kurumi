@@ -829,6 +829,27 @@ test('denied-hosts に名前でない行があると、行番号付きの理由�
   }
 })
 
+test('偽の Claude Code CLI は、台本どおりの返事と uuid 付きの会話記録を返し、受け取った入力を残す', async () => {
+  const docker = fakeDocker()
+  docker.script({ steps: [{ reply: 'pong' }] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const run = await ok(start())
+    const finished = await finishedRun(ok, run.id)
+    expect(finished.status).toEqual({ _tag: 'succeeded', result: 'pong' })
+    expect(docker.received().map((m) => m.text)).toEqual(['hi'])
+    const transcript = readFileSync(
+      join(projectsOf(h.home, run.sessionId), '-work', `${run.sessionId}.jsonl`),
+      'utf8',
+    )
+    expect(transcript).toContain('"type":"user"')
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
 test('denied-hosts が無いと、そのパスを挙げて Run の開始を断り、空のファイルを置けば次の Run から通る', async () => {
   const docker = fakeDocker()
   docker.hang()
