@@ -83,15 +83,15 @@ _Avoid_: connector、integration、extension
 ## 指示
 
 **Kurumi Instructions（Kurumi の指示）**:
-Kurumi が提供し、Agent が Run の始めに読む指示と Skill。Codemode の Action の案内を含む。Agent からは書き換えられない。
+Kurumi が提供し、Agent が Run の始めに読む指示・rules・Skill。正本は Kurumi のソースにあり、Host が起動のたびに Kurumi Home の写しを置き換える。Run の Connection から Run ごとに作る、Codemode の Action の案内を含む。Agent からは書き換えられず、利用者が Kurumi Home の写しを直しても、Host の次の起動で戻る。
 _Avoid_: system prompt、built-in rules、managed instructions
 
 **User Instructions（利用者の指示）**:
-利用者が持ち、Agent が Run の始めに読む指示と Skill。Kurumi Home に 1 つあり、すべての Session の Run に効く。利用者と Agent が書き換えられ、Run の間に Agent Sandbox で起きた変更は、その Run が終わったときに反映し、ほかで先に変わっていたものは反映しない。
+`/work` の `CLAUDE.md` と `.claude/`（指示・rules・Skill・サブエージェント・設定）。利用者と Agent が書き、Agent が Run の始めに読み、すべての Session の Run に効く。Kurumi は中身を扱わず、変更を記録しない。`/work` の下の repo が持つ指示は、その repo のものであり、User Instructions に含めない。
 _Avoid_: memory、profile、persona、custom instructions
 
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、User Instructions、すべての Session が `/work` で共有する作業ファイル、Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、Kurumi Instructions の写し、すべての Session が `/work` で共有する作業ファイル（User Instructions を含む）、Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile
