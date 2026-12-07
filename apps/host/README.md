@@ -83,7 +83,7 @@ CLI と Web は同じ操作を持つ。
 - Connection の有効・無効は `connections.db` に 1 つだけ持ち、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶ手段は無い。足した Connection は有効で、有効・無効の表を持たない古い `connections.db` の Connection は、すべて無効で読まれる。使うなら `connection enable` で有効にする。動いている Run の Credential Gateway は、始めたときの Connection のままで、変えた後に始める Run から効く。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
 - `send` は、Host が Message を保存してから受け付けたと返すと、標準エラーに Message と Session の ID を出し、その Message に答えた Reply が出るまで待つ。`--detach` は受け付けられたらすぐ戻る。待っている間の終わり方は 3 つで、返事済みなら Reply の文を標準出力に出して 0 で終わる（失敗の Reply は、失敗の種類を標準エラーに出して 1 で終わる）。返事なしなら、Reply が無いことと、Message を渡した Run の終わり方を標準エラーに出して 1 で終わる。待ちのまま、動いている Run も次の Run の要求も無くなったら（自分の Message が、止められた Run から待ちに戻ったときなど）、次に送った Message の Run が処理することを標準エラーに出して 1 で終わる（自分の Message を渡した Run が止められたり失敗したりしていたら、その終わり方も添える）。
-- Message の状態は、待ち（`pending`）・処理中（`delivered`）・返事済み（`answered`）・返事なし（`unanswered`）で、`GET /api/messages/:id` と `session show` が返す。処理中は、Agent が読んだことではなく、動いている Run に渡したことである。待ちは、Run が動いていない Session に送るとすぐ新しい Run に渡り、動いている Session に送ると、その Run が終わったあとの次の Run が古い順に全部まとめて処理する。Run は、渡した Message のすべてに Reply が付くと入力を閉じて成功で終わり、失敗の Reply があっても成功で終わる。
+- Message の状態は、待ち（`pending`）・処理中（`delivered`）・返事済み（`answered`）・返事なし（`unanswered`）で、`GET /api/messages/:id` と `session show` が返す。処理中は、Agent が読んだことではなく、動いている Run に渡したことである。Run が動いていない Session に送った Message は、すぐ新しい Run に渡る。動いていて入力を受け付けている Session に送った Message は、待ちにならずにその Run に `uuid` と `priority: 'next'` を付けて渡り（処理中）、Agent は実行中のツールが終わった区切りで読んで、同じ Run の中で答える。1 つの Reply が、途中で渡した Message を含む複数の Message に答えることがある。待ちになるのは、入力を締め切った後と、止めている最中に送った Message で、その Run が終わったあとの次の Run が古い順に全部まとめて処理する。Run は、渡した Message のすべてに Reply が付き、その Session に待ちの Message が無くなると入力を閉じて成功で終わり、失敗の Reply があっても成功で終わる。
 - `--session` を付けると、その Session の続きとして Run が動き、Agent は前の Run の会話を覚えている。付けなければ新しい Session ができる。会話をやり直したいときは、新しい Session で始める。同じ Session の Run は重ならず、異なる Session の Run は同時に動ける。モデルの API の Connection が無いときと `denied-hosts` が読めないときは、Message を保存せずに断る。
 - どの Session の Run の Agent も、Kurumi Home に 1 つある作業ファイルの置き場（`work/`）を `/work` で読み書きする。Host は作業ファイルの競合を防がないので、同時に動く Run が同じファイルを書くと、片方が消えるか中身が混ざる。
 - `run cancel` は動いている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから、`interrupted`（`user`）になった Run を返す。終わった Run には何もしない。CLI が起動で `interrupt_cancel_queued_v1` を知らせていれば、まず `interrupt` で実行中のターンと CLI の列の Message を止め、応答の後に入力を終えて、CLI が終わるのを待つ。知らせていないときと、5 秒で終わらないときは、`close()` で止める（`close()` だけでは、CLI が終わるまでの数秒、Agent がツールを呼び続けうる）。止めた Run に渡した Message のうち Reply が付いていないものは、コンテナを消した後に会話記録で照合する。Agent が読んでいないと確かめられたものは待ちに戻り、会話記録に uuid があるものと、確かめられないもの（CLI を起こした後で会話記録が無い、リンクなど通常でないファイル、読めない行がある、1 行が上限を超える）は、Agent が読んだかもしれないので返事なしになり、次の Run に渡し直さない。CLI を起こす前に止まった Run の Message は、会話記録を見るまでもなく待ちに戻る。止めただけでは、Host は次の Run を始めず、止める前に立っていた次の Run の要求も消える。止めている最中に送られた Message は、止め終わった後の次の Run が、待ちに戻った Message と一緒に古い順に処理する。止めた後は、同じ Session で次の Message を送れ、Agent は止めた Run の会話の続きから、ツールの呼び出しが途中で終わったことを知って動く。
@@ -125,13 +125,13 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 ## 1 回の Run
 
 1. Host API の `POST /api/messages` を Kurumi のサービスが受け、有効な Connection の秘密と `denied-hosts` を読めるか確かめる。モデルの API の有効な Connection が無いか、読めなければ、Message を保存せずに断る。
-2. Message を `kurumi.db` に保存する。その Session で Run が動いていなければ、待ちの Message を古い順に全部入力に入れた Run を `running` で記録して、Message を応答する。動いていれば、Message は待ちのまま、その Run が終わったら次の Run を始める要求だけをメモリに立てる。裏の fiber で残りを進める。
+2. Message を `kurumi.db` に保存する。その Session で Run が動いていなければ、待ちの Message を古い順に全部入力に入れた Run を `running` で記録して、Message を応答する。動いていて入力を受け付けていれば、Message をその Run の入力に渡し、`runs.sent` への追加も同じトランザクションで行う。入力を締め切った後か止めている最中なら、Message は待ちのまま、その Run が終わったら次の Run を始める要求だけをメモリに立てる。裏の fiber で残りを進める。
 3. Codemode の設定と Action の案内が、DB の変更に追い付いていなければ作り直す。Action の一覧は、有効な Connection に Plugin を持つものがあるときだけ読む。
 4. Credential Gateway を `127.0.0.1` の空いている port で起こす（`packages/credential-gateway`）。
 5. `--internal` のネットワークと、秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
 6. Claude Agent SDK の `query()` が、Streaming Input の入力で CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。Gateway の出来事は Run に積む。
-7. result を受けるたびに、`user_message_uuids` に載った Message を返事済みにする更新と Reply の記録を 1 つのトランザクションで行い、渡した Message のすべてに Reply が付いたら入力を終える。CLI は入力の列を処理しきってから終わる。
-8. 入力を終えた後に CLI が終わったら `succeeded`、利用者か Host が止めたら `interrupted`、それ以外（準備の失敗、締め切る前に CLI が終わった・落ちた）は `failed` で記録する。コンテナ・中継・ネットワーク・Credential Gateway を消した後に、Reply が付かなかった Message を会話記録で照合し、読まれていないと確かめられたものは待ちに戻し、ほかは返事なしにする。Run が動いている間に送られた Message が立てた次の Run の要求は、Run が成功か失敗で終わると効き、利用者が止めると消える（止めている最中に送られた Message の要求だけが残る）。照合で待ちに戻った Message は、要求を立てない。
+7. result を受けるたびに、`user_message_uuids` に載った Message を返事済みにする更新と Reply の記録を 1 つのトランザクションで行い、渡した Message のすべてに Reply が付き、Session に待ちの Message が無ければ、受け付けを止めて同じ同期の区間で入力を終える（通常の経路では `close()` を呼ばない）。CLI は入力の列を処理しきってから終わる。
+8. 入力を終えた後に CLI が終わったら `succeeded`、利用者か Host が止めたら `interrupted`、それ以外（準備の失敗、締め切る前に CLI が終わった・落ちた）は `failed` で記録する。コンテナ・中継・ネットワーク・Credential Gateway を消した後に、Reply が付かなかった Message を会話記録で照合し、読まれていないと確かめられたものは待ちに戻し、ほかは返事なしにする。入力を締め切った後に送られた Message が立てた次の Run の要求は、Run が終わると効き、利用者が止めると消える（止めている最中に送られた Message の要求だけが残る）。照合で待ちに戻った Message は、要求を立てない。
 
 ## 守っていること
 

@@ -45,7 +45,11 @@ const isUuid = (id: string): id is UUID =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
 
 /** `id` は SDK の `uuid` にそのまま使い、result の `user_message_uuids` と会話記録から、どの Message か分かる */
-export const userMessage = (id: string, text: string): SDKUserMessage => {
+export const userMessage = (
+  id: string,
+  text: string,
+  priority?: SDKUserMessage['priority'],
+): SDKUserMessage => {
   if (!isUuid(id)) throw new Error(`a message id must be a UUID: ${id}`)
   return {
     type: 'user',
@@ -53,6 +57,7 @@ export const userMessage = (id: string, text: string): SDKUserMessage => {
     parent_tool_use_id: null,
     uuid: id,
     session_id: '',
+    ...(priority === undefined ? {} : { priority }),
   }
 }
 

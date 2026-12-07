@@ -82,6 +82,18 @@ const readUuids = (session: string) =>
     .filter((row) => row.type === 'user')
     .map((row) => row.uuid)
 
+/** 共有の /work に前の試験の Agent が書いたファイルを、この試験の Agent が読まないよう、自分の Kurumi Home の Host で流す */
+const withFreshHost = async (run: () => Promise<void>) => {
+  const shared = host
+  host = await startHost()
+  try {
+    await run()
+  } finally {
+    await host.stop()
+    host = shared
+  }
+}
+
 const word = () => `kurumi-${crypto.randomUUID().slice(0, 8)}`
 const remember = (w: string) => `Remember this code word: ${w}. Reply with exactly: ok`
 const recall = 'What code word did I ask you to remember? Reply with just the code word.'
@@ -264,23 +276,24 @@ test.skipIf(token === undefined)(
 
 test.skipIf(token === undefined)(
   '新しい Session の Run の Agent は、前の Session で伝えた言葉を答えられず、前の Session が /work に書いたファイルは読める',
-  async () => {
-    await kurumi(['connection', 'add', 'anthropic'], token)
-    const code = word()
-    const content = word()
-    const file = `${word()}.txt`
-    const first = await start(
-      `Remember this code word: ${code}. Also write the text ${content} into /work/${file} with the Bash tool. Reply with exactly: ok`,
-    )
-    expect(first.code).toBe(0)
-    const after = await start(
-      `What code word did I ask you to remember? Also read /work/${file} with the Bash tool. Reply with the code word (or none if you do not know it), a space, and the content of the file.`,
-    )
-    expect(after.code).toBe(0)
-    expect(after.session).not.toBe(first.session)
-    expect(after.out).not.toContain(code)
-    expect(after.out).toContain(content)
-  },
+  () =>
+    withFreshHost(async () => {
+      await kurumi(['connection', 'add', 'anthropic'], token)
+      const code = word()
+      const content = word()
+      const file = `${word()}.txt`
+      const first = await start(
+        `Remember this code word: ${code}. Do not write the code word into any file. Write the text ${content} into /work/${file} with the Bash tool. Reply with exactly: ok`,
+      )
+      expect(first.code).toBe(0)
+      const after = await start(
+        `What code word did I ask you to remember? Also read /work/${file} with the Bash tool. Reply with the code word (or none if you do not know it), a space, and the content of the file.`,
+      )
+      expect(after.code).toBe(0)
+      expect(after.session).not.toBe(first.session)
+      expect(after.out).not.toContain(code)
+      expect(after.out).toContain(content)
+    }),
   600_000,
 )
 
@@ -389,7 +402,7 @@ test.skipIf(token === undefined)(
       first.session,
       '--detach',
     )
-    expect(await statusOf(queued.message)).toEqual({ _tag: 'pending', scheduled: true })
+    expect(await statusOf(queued.message)).toEqual({ _tag: 'delivered', runId: long.run })
     const before = await runCount()
 
     const cancelled = await kurumi(['run', 'cancel', long.run])
@@ -411,6 +424,48 @@ test.skipIf(token === undefined)(
     expect((await statusOf(queued.message))._tag).toBe('answered')
     expect(readUuids(first.session).filter((u) => u === long.message)).toHaveLength(1)
     expect(readUuids(first.session).filter((u) => u === queued.message)).toHaveLength(1)
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  'Run の最中に kurumi send -s で足した Message に、同じ Run の中で Reply が返り、新しい Run は始まらない',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const first = await start(
+      'Run `sleep 10 && echo slept` with the Bash tool, then reply with the word first-done.',
+      '--detach',
+    )
+    expect(first.code).toBe(0)
+    for (let i = 0; (await api(`/runs/${first.run}`)).toolCalls.length === 0; i++) {
+      if (i > 1200) throw new Error('the agent did not call a tool')
+      await Bun.sleep(100)
+    }
+    const before = await runCount()
+
+    const added = await kurumi([
+      'send',
+      '-s',
+      first.session,
+      'Also reply with the word second-done.',
+    ])
+    expect(added.code).toBe(0)
+    expect(added.out).toContain('second-done')
+    const [, message = ''] = /message ([\w-]+), session/.exec(added.err) ?? []
+    expect(await runCount()).toBe(before)
+    for (const id of [first.message, message]) {
+      const m: Message = await apiJson(`/messages/${id}`)
+      expect(m.status).toMatchObject({ _tag: 'answered', runId: first.run })
+    }
+    for (let i = 0; (await api(`/runs/${first.run}`)).status._tag === 'running'; i++) {
+      if (i > 600) throw new Error('the run did not finish')
+      await Bun.sleep(100)
+    }
+    const run = await api(`/runs/${first.run}`)
+    expect(run.status).toEqual({ _tag: 'succeeded' })
+    expect(run.replies.flatMap((r) => r.messageIds)).toEqual(
+      expect.arrayContaining([first.message, message]),
+    )
   },
   600_000,
 )

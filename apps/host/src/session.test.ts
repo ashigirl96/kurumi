@@ -114,7 +114,7 @@ const remove = (id: string) => (c: Client) => c.sessions.remove({ params: { id }
 
 const projectsOf = (home: string, sid: string) => join(home, 'sessions', sid, 'projects')
 
-test('Session を指定しない Message は新しい Session を作り、異なる Session の Run は同時に動き、同じ Session に送った Message は待ちになる', async () => {
+test('Session を指定しない Message は新しい Session を作り、異なる Session の Run は同時に動き、同じ Session に送った Message は動いている Run に渡る', async () => {
   const docker = fakeDocker()
   docker.hang()
   const h = await docker.start()
@@ -131,7 +131,7 @@ test('Session を指定しない Message は新しい Session を作り、異な
       reason: { _tag: 'running', runId: firstRun },
     })
     const queued = await ok(send(first.sessionId, 'later'))
-    expect(queued.status).toEqual({ _tag: 'pending', scheduled: true })
+    expect(queued.status).toEqual({ _tag: 'delivered', runId: firstRun })
 
     const other = await ok(send())
     expect(other.sessionId).not.toBe(first.sessionId)
@@ -160,20 +160,19 @@ test('Session を指定しない Message は新しい Session を作り、異な
     expect(detail.runs.map((r) => r.id)).toEqual([firstRun])
     expect(detail.messages.map((m) => [m.text, m.status._tag])).toEqual([
       ['hi', 'delivered'],
-      ['later', 'pending'],
+      ['later', 'delivered'],
     ])
     expect(detail.staleSandbox).toBe(false)
 
     await ok((c) => c.runs.cancel({ params: { id: firstRun } }))
+    // 会話記録が無いので、渡した Message は読まれたかどうか確かめられず、返事なしになる
     expect((await ok((c) => c.messages.get({ params: { id: queued.id } }))).status).toEqual({
-      _tag: 'pending',
-      scheduled: false,
+      _tag: 'unanswered',
+      runId: firstRun,
     })
     expect(await ok((c) => c.status())).toMatchObject({ runningRuns: 1, leftoverSandboxes: 0 })
     const again = await ok(send(first.sessionId, 'again'))
-    const next = await ok((c) => c.messages.get({ params: { id: queued.id } }))
-    expect(deliveredRunId(next)).toBe(deliveredRunId(again))
-    expect(deliveredRunId(next)).not.toBe(firstRun)
+    expect(deliveredRunId(again)).not.toBe(firstRun)
     expect(await ok((c) => c.status())).toMatchObject({ runningRuns: 2, leftoverSandboxes: 0 })
   } finally {
     await h.stop()

@@ -16,6 +16,15 @@ import { hostTokenPath } from '@kurumi/host-api'
 
 import type { Script } from './fake-cli.ts'
 
+export const completeLines = (path: string): string[] => {
+  for (let i = 0; i < 100; i++) {
+    const text = readFileSync(path, 'utf8')
+    if (text === '' || text.endsWith('\n')) return text.split('\n').filter((line) => line !== '')
+    Bun.sleepSync(10)
+  }
+  throw new Error(`${path} ends in a partial line`)
+}
+
 export const freePort = () =>
   new Promise<number>((resolve) => {
     const server = createServer().listen(0, '127.0.0.1', () => {
@@ -151,6 +160,8 @@ case "$1 $2" in
   case "$*" in *dev.kurumi.session=*) case "$*" in *"dev.kurumi.session=$sid"*) ;; *) exit 0;; esac;; esac
   if [ "$2" = -aq ]; then echo "leftover-$sid"; else echo "$sid"; fi;;
 "rm -f")
+  [ -f "$dir/rm-hold" ] && : > "$dir/rm-held"
+  while [ -f "$dir/rm-hold" ]; do /bin/sleep 0.05; done
   [ -f "$dir/rm-fails" ] && exit 1
   case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
 "image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
@@ -167,31 +178,33 @@ esac
     failToStart: (fail = true) =>
       fail ? writeFileSync(join(bin, 'fail'), '') : rmSync(join(bin, 'fail')),
     script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
+    terminated: () => existsSync(join(bin, 'terminated')),
     reached: (name: string) => existsSync(join(bin, `${name}.reached`)),
     release: (name: string) => writeFileSync(join(bin, `${name}.go`), ''),
     interrupts: (): { readonly cancelQueued: boolean }[] =>
       existsSync(join(bin, 'interrupts.jsonl'))
-        ? readFileSync(join(bin, 'interrupts.jsonl'), 'utf8')
-            .trim()
-            .split('\n')
-            .map((line) => ({ cancelQueued: JSON.parse(line).cancel_queued === true }))
+        ? completeLines(join(bin, 'interrupts.jsonl')).map((line) => ({
+            cancelQueued: JSON.parse(line).cancel_queued === true,
+          }))
         : [],
-    received: (): { readonly uuid: string; readonly text: string }[] =>
+    received: (): {
+      readonly uuid: string
+      readonly text: string
+      readonly priority: string | undefined
+    }[] =>
       existsSync(join(bin, 'received.jsonl'))
-        ? readFileSync(join(bin, 'received.jsonl'), 'utf8')
-            .trim()
-            .split('\n')
-            .map((line) => {
-              const m = JSON.parse(line)
-              const { content } = m.message
-              return {
-                uuid: m.uuid,
-                text:
-                  typeof content === 'string'
-                    ? content
-                    : content.map((b: { text: string }) => b.text).join(''),
-              }
-            })
+        ? completeLines(join(bin, 'received.jsonl')).map((line) => {
+            const m = JSON.parse(line)
+            const { content } = m.message
+            return {
+              uuid: m.uuid,
+              priority: m.priority,
+              text:
+                typeof content === 'string'
+                  ? content
+                  : content.map((b: { text: string }) => b.text).join(''),
+            }
+          })
         : [],
     /**
      * その Session の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
@@ -208,6 +221,13 @@ esac
       fail
         ? writeFileSync(join(bin, 'rm-fails'), '')
         : rmSync(join(bin, 'rm-fails'), { force: true }),
+    /** `holdRemove(false)` まで `docker rm -f` を返さない。`removeHeld` は、止めた `docker rm -f` が来たか */
+    holdRemove: (hold = true) => {
+      rmSync(join(bin, 'rm-held'), { force: true })
+      if (hold) writeFileSync(join(bin, 'rm-hold'), '')
+      else rmSync(join(bin, 'rm-hold'), { force: true })
+    },
+    removeHeld: () => existsSync(join(bin, 'rm-held')),
     /** `holdPs(false)` まで `docker ps` を返さない。`psHeld` は、止めた `docker ps` が来たか */
     holdPs: (hold = true) =>
       hold

@@ -271,6 +271,7 @@ export const openKurumiDb = (home: string) => {
       readonly id: string
       readonly text: string
       readonly now: number
+      readonly runId?: string | undefined
     }) => {
       if (m.newSession)
         db.query('insert into sessions (id, created_at) values (?, ?)').run(m.sessionId, m.now)
@@ -280,6 +281,14 @@ export const openKurumiDb = (home: string) => {
         m.text,
         m.now,
       )
+      if (m.runId === undefined) return
+      // 渡したのに `sent` に無い Message は、落ちた後の照合の対象から外れて、読まれたのに待ちのまま残る
+      const { changes } = db
+        .query(
+          "update runs set sent = json_insert(sent, '$[#]', ?) where id = ? and status = 'running'",
+        )
+        .run(m.id, m.runId)
+      if (changes !== 1) throw new Error(`run ${m.runId} is not running`)
     },
   )
 

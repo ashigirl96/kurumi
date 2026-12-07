@@ -76,7 +76,7 @@ const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionL
 
 type Live = {
   readonly sessionId: string
-  phase: 'accepting' | 'closing' | 'stopping'
+  phase: 'accepting' | 'closing' | 'stopping' | 'failing'
   spawned: boolean
   sandboxGone: boolean
   interrupt: (() => Promise<boolean>) | undefined
@@ -301,10 +301,14 @@ export class Kurumi extends Context.Service<
               result.user_message_uuids ??
               (result.user_message_uuid === undefined ? [] : [result.user_message_uuid]),
           })
-          if (l.phase === 'accepting' && db.pendingAmong([...l.sent]).length === 0) {
+          // 渡した Message に返事が無ければ、それも Session の待ちの Message に数える
+          if (l.phase === 'accepting' && db.pendingMessages(l.sessionId).length === 0) {
             l.phase = 'closing'
             l.input.end()
           }
+        }
+        const stopAccepting = (l: Live) => {
+          if (l.phase === 'accepting') l.phase = 'failing'
         }
         const unreadOfRun = (l: Live) => {
           const ids = db.pendingAmong([...l.sent])
@@ -314,6 +318,7 @@ export class Kurumi extends Context.Service<
         }
         const finish =
           (id: string, sessionId: string, l: Live) => (exit: Exit.Exit<unknown, unknown>) => {
+            stopAccepting(l)
             // 失敗の result の後に入力を終えると CLI は exit 1 で終わるので、成功は CLI の終わり方でなく、締め切ったかで決める
             const status: FinishedStatus =
               l.phase === 'stopping'
@@ -408,6 +413,7 @@ export class Kurumi extends Context.Service<
               onSpawn: () => {
                 l.spawned = true
               },
+              onAgentEnd: () => stopAccepting(l),
               onSandboxGone: () => {
                 l.sandboxGone = true
               },
@@ -620,12 +626,25 @@ export class Kurumi extends Context.Service<
                     return Deferred.await(check).pipe(Effect.andThen(dispatch(sessionId)))
                   if (held._tag !== 'running')
                     return Effect.fail(new SessionBusy({ id: sessionId, reason: held }))
+                  // 保存と振り分けを 1 つの同期の区間で行うので、渡した Message が締め切りと行き違わない
+                  const l = live.get(held.runId)!
+                  const accepting = l.phase === 'accepting'
                   try {
-                    db.acceptMessage({ sessionId, newSession: false, id, text, now: Date.now() })
+                    db.acceptMessage({
+                      sessionId,
+                      newSession: false,
+                      id,
+                      text,
+                      now: Date.now(),
+                      runId: accepting ? held.runId : undefined,
+                    })
                   } catch (e) {
                     return Effect.fail(new MessageRejected({ message: messageOf(e) }))
                   }
-                  nextRun.add(sessionId)
+                  if (accepting) {
+                    l.sent.add(id)
+                    l.input.push(userMessage(id, text, 'next'))
+                  } else nextRun.add(sessionId)
                   return Effect.void
                 })
               if (requested === undefined) yield* begin(crypto.randomUUID(), true)
