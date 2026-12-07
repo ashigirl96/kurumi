@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  chmodSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -56,6 +57,14 @@ const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => 
 
 const start = (workspaceId?: string) => (c: Client) =>
   c.runs.start({ payload: { prompt: 'hi', connectionNames: ['anthropic'], workspaceId } })
+
+/** Go のモジュールのキャッシュのように、Agent が書き込みを許さずに残すディレクトリ */
+const readOnlyTree = (dir: string) => {
+  const leaf = join(dir, 'go', 'pkg', 'mod', 'example.com', 'dep@v1.0.0')
+  mkdirSync(leaf, { recursive: true })
+  writeFileSync(join(leaf, 'go.mod'), 'module example.com/dep')
+  chmodSync(leaf, 0o555)
+}
 
 const reset = (id: string) => (c: Client) => c.workspaces.reset({ params: { id } })
 
@@ -237,6 +246,7 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、記録�
     // Workspace を作る途中で落ちた Host が残すもの
     mkdirSync(join(home, 'tmp', 'half-made', 'files'), { recursive: true })
     writeFileSync(join(home, 'tmp', 'half-made', 'workspace.json'), '{}')
+    readOnlyTree(join(home, 'tmp', 'runs', run.id, 'home'))
     await h.kill()
 
     const again = await docker.start(home)
@@ -273,6 +283,7 @@ test('動いている Run を止めると、片付けを終えてから interrup
     const { ok } = await clientOf(h)
     const run = await ok(start())
     await until(docker.claudeArgs, (lines) => lines.length === 1)
+    readOnlyTree(join(h.home, 'tmp', 'runs', run.id, 'home'))
 
     const cancelled = await ok((c) => c.runs.cancel({ params: { id: run.id } }))
     expect(cancelled).toMatchObject({
@@ -461,11 +472,13 @@ test('Workspace を消すと、作業ファイル・会話記録・Run の記録
     const outside = join(docker.bin, 'outside')
     mkdirSync(outside)
     writeFileSync(join(outside, 'keep.txt'), 'host')
+    chmodSync(outside, 0o500)
     const projects = join(dir, 'sessions', run.sessionId, 'projects')
     mkdirSync(projects, { recursive: true })
     symlinkSync(outside, join(dir, 'files', 'dir-link'))
     symlinkSync(join(outside, 'keep.txt'), join(dir, 'files', 'file-link'))
     symlinkSync(outside, join(projects, '-work'))
+    readOnlyTree(projects)
 
     await ok((c) => c.workspaces.remove({ params: { id: ws } }))
     expect((await ok((c) => c.workspaces.list())).map((w) => w.id)).not.toContain(ws)
@@ -481,6 +494,8 @@ test('Workspace を消すと、作業ファイル・会話記録・Run の記録
     expect(readdirSync(join(h.home, 'tmp')).filter((n) => n.includes(ws))).toEqual([])
     expect(readdirSync(outside)).toEqual(['keep.txt'])
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('host')
+    expect(statSync(outside).mode & 0o777).toBe(0o500)
+    chmodSync(outside, 0o700)
 
     for (const id of [ws, '../workspaces'])
       expect(await failure((c) => c.workspaces.remove({ params: { id } }))).toMatchObject({

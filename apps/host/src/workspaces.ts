@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   createReadStream,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -111,8 +112,32 @@ export const writeRun = (home: string, run: RunRecord) =>
     encodeRun(run),
   )
 
-/** Bun の再帰の削除はリンクを辿らずリンクそのものを消すので、Agent が置いたリンクの先は消えない */
-export const removeTree = (path: string) => rm(path, { recursive: true, force: true })
+/** リンクを開かない `O_NOFOLLOW` で開いたディレクトリだけを変えるので、Agent が置いたリンクの先の権限は変わらない */
+const allowRemoving = (dir: string) => {
+  let fd: number
+  try {
+    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  } catch {
+    return
+  }
+  try {
+    fchmodSync(fd, (fstatSync(fd).mode & 0o7777) | 0o700)
+  } finally {
+    closeSync(fd)
+  }
+  for (const e of readdirSync(dir, { withFileTypes: true }))
+    if (e.isDirectory()) allowRemoving(join(dir, e.name))
+}
+
+/**
+ * Bun の再帰の削除はリンクを辿らずリンクそのものを消すので、Agent が置いたリンクの先は消えない。
+ * Agent は Host の uid で動くので、書き込みを許さずに残したディレクトリも Host が許し直して消せる
+ */
+export const removeTree = (path: string) =>
+  rm(path, { recursive: true, force: true }).catch(() => {
+    allowRemoving(path)
+    return rm(path, { recursive: true, force: true })
+  })
 
 const removeInactiveSessions = async (home: string, ws: StoredWorkspace) => {
   const sessions = join(workspaceDir(home, ws.id), 'sessions')
