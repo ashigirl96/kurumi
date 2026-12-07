@@ -148,7 +148,7 @@ Internal Address は、ホスト自身・LAN・loopback・link-local（メタデ
 
 ### denied-hosts
 
-Agent Sandbox から決して届いてほしくない宛先は、`<Kurumi Home>/denied-hosts` に 1 行に 1 つ書く。repo に書けない名前を、手元だけで断るためのファイルである。
+Agent Sandbox から決して届いてほしくない宛先は、`${XDG_CONFIG_HOME:-~/.config}/kurumi/denied-hosts` に 1 行に 1 つ、手で書く。repo に書けない名前を、手元だけで断るためのファイルである。Kurumi Home に依らないので、本番の Host も開発の Host も、どの worktree も同じファイルを読む。
 
 ```text
 # 前後の空白は除き、空の行と # で始まる行は読み飛ばす
@@ -159,17 +159,8 @@ Other.Example.org.
 
 - 名前はホスト名（英数字とハイフンを `.` で区切ったもの）か IP の literal。小文字にし、要求の名前の末尾の点を（いくつあっても）除いて照らすので、大文字小文字や末尾の点を変えた同じ名前も断る。
 - ファイルは Run を始めるたびに読む。変更は Host を起こし直さずに次の Run から効く。
-- ファイルが無ければ何も断らずに Run が始まる。読めないファイルや、名前でない行があるときは、ファイルの場所と行番号を付けて Run の開始を断る。拒否が効かないまま Agent を動かさないため。
-- 手でファイルを書いてもよいし、CLI と Web から編集してもよい。どちらもこのファイルが唯一の置き場で、CLI と Web の編集は、コメントと空行を含むほかの行をそのまま残す。ファイルに名前でない行があると、CLI と Web の操作もその行番号付きで断る。
-
-```sh
-kurumi denied-host list
-kurumi denied-host add internal.example.com
-kurumi denied-host replace internal.example.com other.example.org
-kurumi denied-host remove other.example.org
-```
-
-  `add` は同じ名前（大文字小文字や末尾の点を除いて同じもの）が既にあれば何もしない。`replace` は一致した行をその場で書き換え、一致する行が無ければ断る。`remove` は一致する行を全部消し、無ければ何もしない。Web は Denied Hosts タブで同じ操作ができる。
+- 空のファイルは何も拒否しない。ファイルが無い・読めない・名前でない行があるときは、ファイルの場所（名前でない行なら行番号も）を付けて Run の開始を断る。拒否が効かないまま Agent を動かさないため。
+- Kurumi からは編集できない（CLI・Web・Host API には編集の手段が無い）。手元のエディターで書く。
 
 Denied Host が断る範囲は次のとおり。照らすのは要求が名指した名前だけである。
 
