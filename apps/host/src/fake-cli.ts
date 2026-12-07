@@ -7,6 +7,10 @@ const Step = Schema.Struct({
   wait: Schema.optional(Schema.String),
   crash: Schema.optional(Schema.Number),
   hang: Schema.optional(Schema.Boolean),
+  /** Message を読んでも会話記録に user の行を書かない。本物の CLI が列に置いたまま、まだ読み始めていない状態になる */
+  unrecorded: Schema.optional(Schema.Boolean),
+  /** 会話記録の最後に、書きかけの行を残す。`crash` と組むと、書いている途中で落ちた CLI になる */
+  corrupt: Schema.optional(Schema.Boolean),
   error: Schema.optional(Schema.String),
   apiError: Schema.optional(Schema.String),
   reply: Schema.optional(Schema.String),
@@ -16,6 +20,13 @@ export const Script = Schema.Struct({
   steps: Schema.optional(Schema.Array(Step)),
   runs: Schema.optional(Schema.Array(Schema.Array(Step))),
   lingerMs: Schema.optional(Schema.Number),
+  /** `interrupt` の要求に答えない CLI */
+  ignoreInterrupt: Schema.optional(Schema.Boolean),
+  /**
+   * 入力が閉じられると、実行中のターンを切り上げ、列に残った Message を読んで会話記録に書く CLI。
+   * `close()` は入力を閉じてから止めるので、本物の CLI は、コンテナが消えるまでの間に列の Message を処理した
+   */
+  readQueueOnClose: Schema.optional(Schema.Boolean),
   capabilities: Schema.optional(Schema.Array(Schema.String)),
 })
 export type Script = typeof Script.Type
@@ -54,6 +65,10 @@ const main = async () => {
   let started = false
   let lastFailed = false
   let handled = 0
+  let interrupted = false
+
+  // 閉じた後の標準出力への書き込みで落ちないようにする
+  process.stdout.on('error', () => {})
 
   const respond = (requestId: string, response: Record<string, unknown>) =>
     out({
@@ -67,37 +82,56 @@ const main = async () => {
       },
     })
 
+  const interrupt = (request: { cancel_queued?: boolean }, requestId: string) => {
+    appendFileSync(join(dir, 'interrupts.jsonl'), `${JSON.stringify(request)}\n`)
+    if (readScript().ignoreInterrupt) return
+    const cancelled = request.cancel_queued === true ? queue.splice(0).map((m) => m.uuid) : []
+    interrupted = true
+    respond(requestId, {
+      still_queued: queue.map((m) => m.uuid),
+      ...(request.cancel_queued === true ? { cancelled } : {}),
+    })
+  }
+
   const onLine = (line: string) => {
     const message = JSON.parse(line)
     if (message.type === 'control_request')
-      respond(
-        message.request_id,
-        message.request.subtype === 'initialize'
-          ? {
-              commands: [],
-              agents: [],
-              output_style: 'default',
-              available_output_styles: ['default'],
-              models: [],
-              account: {},
-              pid: process.pid,
-              claude_code_version: '2.1.332',
-              capabilities: [],
-            }
-          : {},
-      )
+      if (message.request.subtype === 'interrupt') interrupt(message.request, message.request_id)
+      else
+        respond(
+          message.request_id,
+          message.request.subtype === 'initialize'
+            ? {
+                commands: [],
+                agents: [],
+                output_style: 'default',
+                available_output_styles: ['default'],
+                models: [],
+                account: {},
+                pid: process.pid,
+                claude_code_version: '2.1.332',
+                capabilities: [],
+              }
+            : {},
+        )
     else if (message.type === 'user') {
       appendFileSync(join(dir, 'received.jsonl'), `${line}\n`)
       const { content } = message.message
-      queue.push({
-        uuid: message.uuid ?? crypto.randomUUID(),
-        text:
-          typeof content === 'string'
-            ? content
-            : content.map((b: { text: string }) => b.text).join(''),
-      })
+      const text =
+        typeof content === 'string'
+          ? content
+          : content.map((b: { text: string }) => b.text).join('')
+      // 本物の CLI は、列に置いた Message の uuid を、user の行を書くまで会話記録に残さない
+      record({ type: 'queue-operation', operation: 'enqueue', content: text })
+      queue.push({ uuid: message.uuid ?? crypto.randomUUID(), text })
       wake?.()
     }
+  }
+
+  /** `interrupt` の要求が届くと、待ちをやめる */
+  const wasInterrupted = () => interrupted
+  const waitUntil = async (done: () => boolean) => {
+    while (!done() && !wasInterrupted()) await sleep(10)
   }
 
   const handle = async ({ uuid, text }: { uuid: string; text: string }) => {
@@ -118,13 +152,40 @@ const main = async () => {
     }
     const steps = script.runs?.[run] ?? script.steps ?? []
     const step: typeof Step.Type = steps[Math.min(handled++, steps.length - 1)] ?? {}
-    record({ type: 'user', uuid, message: { role: 'user', content: text } })
+    if (!step.unrecorded) record({ type: 'user', uuid, message: { role: 'user', content: text } })
+    // 本物の CLI は、`interrupt` で止めた後のターンに Reply も会話記録への書き込みも出さず、error_during_execution で終える
+    const aborted = () => {
+      if (!interrupted) return false
+      interrupted = false
+      lastFailed = true
+      out({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        num_turns: 1,
+        duration_ms: 0,
+        duration_api_ms: 0,
+        total_cost_usd: 0,
+        permission_denials: [],
+        stop_reason: null,
+        errors: ['interrupted'],
+        user_message_uuid: uuid,
+        user_message_uuids: [uuid],
+        uuid: crypto.randomUUID(),
+      })
+      return true
+    }
     if (step.wait !== undefined) {
       writeFileSync(join(dir, `${step.wait}.reached`), '')
-      while (!existsSync(join(dir, `${step.wait}.go`))) await sleep(10)
+      await waitUntil(() => existsSync(join(dir, `${step.wait}.go`)))
+      if (aborted()) return
     }
+    if (step.corrupt) appendFileSync(transcript, `{"type":"user","uuid":"${uuid.slice(0, 8)}`)
     if (step.crash !== undefined) process.exit(step.crash)
-    if (step.hang) await new Promise<never>(() => {})
+    if (step.hang) {
+      await waitUntil(() => false)
+      if (aborted()) return
+    }
     const failed = step.error !== undefined || step.apiError !== undefined
     const reply = step.reply ?? `reply to: ${text}`
     const assistantUuid = crypto.randomUUID()
@@ -165,6 +226,11 @@ const main = async () => {
       for (const line of lines) if (line.trim() !== '') onLine(line)
     }
     ended = true
+    if (readScript().readQueueOnClose) {
+      for (const m of queue.splice(0))
+        record({ type: 'user', uuid: m.uuid, message: { role: 'user', content: m.text } })
+      interrupted = true
+    }
     wake?.()
   })()
 

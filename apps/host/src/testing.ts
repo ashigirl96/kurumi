@@ -114,7 +114,7 @@ export const startHost = async (
  * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
  * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければ stream-json を話す偽の Claude Code CLI
  * （`fake-cli.ts`）になる。`fail` のファイルがあれば、CLI を起こさずすぐ exit 1 で終わる。偽の CLI は `script.json` の手順（無ければすべての Message に返事をする）で
- * Message に答え、受け取った user の入力を `received.jsonl` に 1 行ずつ残す
+ * Message に答え、受け取った user の入力を `received.jsonl` に、`interrupt` の要求を `interrupts.jsonl` に 1 行ずつ残す
  */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
@@ -168,6 +168,14 @@ esac
     script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
     reached: (name: string) => existsSync(join(bin, `${name}.reached`)),
     release: (name: string) => writeFileSync(join(bin, `${name}.go`), ''),
+    /** 偽の CLI が受けた `interrupt` の要求ごとに、`cancel_queued` が付いていたか */
+    interrupts: (): boolean[] =>
+      existsSync(join(bin, 'interrupts.jsonl'))
+        ? readFileSync(join(bin, 'interrupts.jsonl'), 'utf8')
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line).cancel_queued === true)
+        : [],
     received: (): { readonly uuid: string; readonly text: string }[] =>
       existsSync(join(bin, 'received.jsonl'))
         ? readFileSync(join(bin, 'received.jsonl'), 'utf8')
