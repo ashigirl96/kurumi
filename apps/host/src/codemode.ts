@@ -43,7 +43,6 @@ const codemodeFiles = (enabled: readonly Connection[], actions: readonly ImageAc
   return { config: `${JSON.stringify(config, null, 2)}\n`, rules }
 }
 
-/** 書きかけを Run が読まないよう、1 つずつ名前を変えて置く */
 export const writeCodemodeFiles = (
   home: string,
   enabled: readonly Connection[],

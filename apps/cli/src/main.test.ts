@@ -6,7 +6,6 @@ import { dirname, join } from 'node:path'
 import { templates } from '@kurumi/connections/model'
 import { fakeDocker, startHost } from '@kurumi/host/testing'
 
-// Plugin を持つ Connection を足すと Host がイメージから Action の一覧を読むので、偽の docker で答えさせる
 const sharedDocker = fakeDocker()
 let host: Awaited<ReturnType<typeof startHost>>
 beforeAll(async () => {

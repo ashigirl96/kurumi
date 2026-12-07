@@ -216,7 +216,6 @@ test('Action の案内と Codemode の設定は、Connection の追加・無効�
     expect(ruleOf(h.home)).toBe(noAction)
     expect(configOf(h.home)).toEqual({ connections: [] })
 
-    // Host を止めている間に消えても、起動のときに DB の状態から作り直す
     await h.kill()
     rmSync(join(h.home, 'etc'), { recursive: true })
     const disabled = await docker.start(h.home)

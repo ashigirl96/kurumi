@@ -117,7 +117,6 @@ test('同じ名前・同じ宛先の 2 つ目と、悪い名前と空の秘密�
   store.remove('github')
   expect(store.list()).toEqual([])
   expect(() => store.remove('github')).toThrow('no connection named github')
-  // 消した Connection の有効の行は残らず、足し直した Connection は有効の状態を引き継がない
   store.add('github', github, 'pat')
   store.setEnabled('github', false)
   store.remove('github')

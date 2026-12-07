@@ -81,7 +81,6 @@ export const openConnections = (dir: string) => {
           throw new ConnectionError(`${keyOf(d)} already belongs to connection ${owner}`)
       }
       try {
-        // 足した Connection は、使うために足すので有効にする
         db.transaction(() => {
           db.query(
             'insert into connections (name, destinations, secret, plugin) values (?, ?, ?, ?)',

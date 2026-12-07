@@ -11,7 +11,6 @@ import { HttpApiClient } from 'effect/http-api'
 
 import { fakeDocker, startHost } from './testing.ts'
 
-// Plugin を持つ Connection を足すと Host がイメージから Action の一覧を読むので、偽の docker で答えさせる
 const docker = fakeDocker()
 let host: Awaited<ReturnType<typeof startHost>>
 beforeAll(async () => {

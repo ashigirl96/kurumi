@@ -130,7 +130,6 @@ beforeAll(async () => {
   }
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
   cpSync(kurumiInstructionsDir, dirs.instructionsDir, { recursive: true })
-  // Host が有効な Connection から作るのと同じ準備。example の Connection は Plugin を持たない
   writeCodemodeFiles(
     dir,
     [{ name: 'github', ...templates['github']!, enabled: true }],

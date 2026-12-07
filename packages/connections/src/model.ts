@@ -23,7 +23,6 @@ export type PluginBinding = { readonly name: string; readonly secretField: strin
 export type Connection = {
   readonly name: string
   readonly destinations: readonly Destination[]
-  /** 有効な Connection だけを、すべての Run が使う */
   readonly enabled: boolean
   readonly plugin?: PluginBinding
 }

@@ -13,9 +13,7 @@ export type SandboxSpec = {
   /** `uid:gid` */
   readonly user: string
   readonly configDir: string
-  /** Kurumi Home に 1 つだけ置く Codemode の設定。有効な Connection から Host が作る */
   readonly codemodeDir: string
-  /** Kurumi Instructions。Action の案内も、有効な Connection から Host がここに作る */
   readonly instructionsDir: string
   readonly workDir: string
   /** Session の会話記録の置き場。/cfg の残りは Run ごとに新しい */
