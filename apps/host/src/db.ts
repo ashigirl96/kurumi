@@ -326,13 +326,12 @@ export const openKurumiDb = (home: string) => {
       readonly finishedAt: number
       readonly lastUuid: string | null
       readonly detail: Detail
-      /** Agent が読んでいないと確かめられた Message。待ちに戻す */
       readonly unread: ReadonlySet<string>
     }) => {
       db.query(
         'update runs set status = ?, reason = ?, interrupted_by = ?, finished_at = ?, last_uuid = ?, detail = ? where id = ?',
       ).run(...statusColumns(f.status), f.finishedAt, f.lastUuid, JSON.stringify(f.detail), f.runId)
-      // 渡したのに Reply が付かなかった Message は、読んでいないと確かめられない限り、Agent が読んだかもしれないので、渡し直さない
+      // 渡したのに Reply が付かなかった Message は、Agent が読んだかもしれないので、渡し直さない
       db.query(
         `update messages set outcome = 'read', run_id = ?1
          where outcome is null
@@ -402,15 +401,13 @@ export const openKurumiDb = (home: string) => {
           'select id, text from messages where session_id = ? and outcome is null order by seq',
         )
         .all(sessionId),
-    /** `ids` のうち、まだ返事済みでも返事なしでもないもの */
-    unanswered: (ids: readonly string[]) =>
+    pendingAmong: (ids: readonly string[]) =>
       db
         .query<{ id: string }, [string]>(
           'select id from messages where outcome is null and id in (select value from json_each(?)) order by seq',
         )
         .all(JSON.stringify(ids))
         .map((m) => m.id),
-    /** Host が落ちて残った、running の Run が渡した Message */
     runningRuns: () =>
       db
         .query<{ id: string; session_id: string; sent: string }, []>(

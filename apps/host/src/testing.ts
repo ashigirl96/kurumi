@@ -114,7 +114,7 @@ export const startHost = async (
  * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
  * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければ stream-json を話す偽の Claude Code CLI
  * （`fake-cli.ts`）になる。`fail` のファイルがあれば、CLI を起こさずすぐ exit 1 で終わる。偽の CLI は `script.json` の手順（無ければすべての Message に返事をする）で
- * Message に答え、受け取った user の入力を `received.jsonl` に、`interrupt` の要求を `interrupts.jsonl` に 1 行ずつ残す
+ * Message に答え、受け取った user の入力を `received.jsonl` に 1 行ずつ残す
  */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
@@ -151,6 +151,7 @@ case "$1 $2" in
   case "$*" in *dev.kurumi.session=*) case "$*" in *"dev.kurumi.session=$sid"*) ;; *) exit 0;; esac;; esac
   if [ "$2" = -aq ]; then echo "leftover-$sid"; else echo "$sid"; fi;;
 "rm -f")
+  [ -f "$dir/rm-fails" ] && exit 1
   case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
 "image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
 *) exit 1;;
@@ -168,13 +169,12 @@ esac
     script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
     reached: (name: string) => existsSync(join(bin, `${name}.reached`)),
     release: (name: string) => writeFileSync(join(bin, `${name}.go`), ''),
-    /** 偽の CLI が受けた `interrupt` の要求ごとに、`cancel_queued` が付いていたか */
-    interrupts: (): boolean[] =>
+    interrupts: (): { readonly cancelQueued: boolean }[] =>
       existsSync(join(bin, 'interrupts.jsonl'))
         ? readFileSync(join(bin, 'interrupts.jsonl'), 'utf8')
             .trim()
             .split('\n')
-            .map((line) => JSON.parse(line).cancel_queued === true)
+            .map((line) => ({ cancelQueued: JSON.parse(line).cancel_queued === true }))
         : [],
     received: (): { readonly uuid: string; readonly text: string }[] =>
       existsSync(join(bin, 'received.jsonl'))
@@ -200,7 +200,14 @@ esac
     leftover: (sessionId: string) => writeFileSync(join(bin, 'leftover'), sessionId),
     allowRemove: () => writeFileSync(join(bin, 'removable'), ''),
     failPs: (fail = true) =>
-      fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),
+      fail
+        ? writeFileSync(join(bin, 'ps-fails'), '')
+        : rmSync(join(bin, 'ps-fails'), { force: true }),
+    /** `docker rm -f` が失敗する。Run のコンテナを消せたと確かめられない */
+    failRemove: (fail = true) =>
+      fail
+        ? writeFileSync(join(bin, 'rm-fails'), '')
+        : rmSync(join(bin, 'rm-fails'), { force: true }),
     /** `holdPs(false)` まで `docker ps` を返さない。`psHeld` は、止めた `docker ps` が来たか */
     holdPs: (hold = true) =>
       hold

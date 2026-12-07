@@ -42,6 +42,7 @@ export type RunInput = {
   readonly onUuid: (uuid: string) => void
   readonly onResult: (result: SDKResultMessage) => void
   readonly onSpawn: NonNullable<AgentHooks['onSpawn']>
+  readonly onSandboxGone: () => void
   readonly onInterrupt: NonNullable<AgentHooks['onInterrupt']>
 }
 
@@ -107,7 +108,10 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
   }
   const sandbox = yield* Effect.acquireRelease(
     Effect.tryPromise(() => openSandbox(spec)),
-    () => Effect.promise(() => removeSandbox(spec)),
+    () =>
+      Effect.promise(() => removeSandbox(spec)).pipe(
+        Effect.flatMap((removed) => (removed ? Effect.sync(input.onSandboxGone) : Effect.void)),
+      ),
   )
   yield* Effect.tryPromise((signal) =>
     runAgent(
