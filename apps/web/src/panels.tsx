@@ -511,7 +511,7 @@ const ToolCalls = ({ run }: { run: Run }) =>
                   <span className="badge" data-state={state}>
                     {state}
                   </span>
-                  <span className="run-prompt mono muted">
+                  <span className="run-summary mono muted">
                     {Object.values(call.input)[0]?.replaceAll(/\s+/g, ' ')}
                   </span>
                   <span className="muted">
@@ -571,7 +571,7 @@ const RunItem = ({ run }: { run: Run }) => (
       <span className="run-head">
         <StatusBadge status={run.status._tag} />
         <span className="mono muted">{run.id}</span>
-        <span className="run-prompt">
+        <span className="run-summary">
           {run.replies.at(-1)?.text.replaceAll(/\s+/g, ' ') ??
             (run.status._tag === 'running' ? 'Waiting for a reply' : 'No reply')}
         </span>
