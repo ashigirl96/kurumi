@@ -484,6 +484,40 @@ test('Host を止めるとき、待ちの Message のために次の Run を始�
   }
 })
 
+test('Run の途中で Host を SIGINT で止めると、Run は Host が中断したことになり、読まれた Message は返事なしに、読まれていない Message は待ちに残り、起こし直しても Run は始まらない', async () => {
+  const docker = fakeDocker()
+  const first = await docker.start()
+  let second: Awaited<ReturnType<typeof docker.start>> | undefined
+  try {
+    const { a, b, c, run } = await secondRunOfBAndC(docker, (await clientOf(first)).ok, [
+      { wait: 'two' },
+      {},
+    ])
+    const runs = docker.claudeArgs().length
+    await first.terminate()
+
+    second = await docker.start(first.home)
+    const { ok } = await clientOf(second)
+    expect((await ok((x) => x.runs.get({ params: { id: run } }))).status).toEqual({
+      _tag: 'interrupted',
+      by: 'host',
+    })
+    expect((await message(ok, b.id)).status).toEqual({ _tag: 'unanswered', runId: run })
+    expect((await message(ok, c.id)).status).toEqual({ _tag: 'pending', scheduled: false })
+    await Bun.sleep(1000)
+    expect(docker.claudeArgs()).toHaveLength(runs)
+
+    docker.script({})
+    const d = await ok(send('D', a.sessionId))
+    await Promise.all([settled(ok, c.id), settled(ok, d.id)])
+    expect(userRowUuids(first.home, a.sessionId)).toEqual([a.id, b.id, c.id, d.id])
+  } finally {
+    await second?.stop()
+    rmSync(first.home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
 test('Reply の直後に Host を kill -9 で止めても、Reply があるのに待ちの Message も、Reply の無い返事済みの Message も残らない', async () => {
   const docker = fakeDocker()
   const { home, a, b } = await pendingAfterKill(docker)
