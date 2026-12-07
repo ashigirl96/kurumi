@@ -11,7 +11,7 @@ const spec: SandboxSpec = {
   user: '501:20',
   configDir: '/h/runs/abc/cfg',
   codemodeDir: '/h/runs/abc/codemode',
-  workspaceDir: '/h/work',
+  workDir: '/h/work',
   projectsDir: '/h/sessions/s/projects',
   homeDir: '/h/runs/abc/home',
   caBundlePath: '/h/ca/bundle.crt',

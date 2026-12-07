@@ -177,7 +177,7 @@ test('Host が作る形でない Session の ID と、知らない欄を持つ R
       body: JSON.stringify({
         prompt: 'hi',
         connectionNames: ['anthropic'],
-        workspaceId: '000000000000',
+        unknown: 'x',
       }),
     })
     expect(response.status).toBe(400)

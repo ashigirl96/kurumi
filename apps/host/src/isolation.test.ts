@@ -23,7 +23,7 @@ import {
 
 import { writeCodemodeFiles } from './codemode.ts'
 import { dockerLabel, sessionLabel, sessionLabelKey } from './run.ts'
-import { projectsDir, workspaceDir } from './sessions.ts'
+import { projectsDir, workDir } from './sessions.ts'
 import { startHost } from './testing.ts'
 
 const portOf = (server: Server) => {
@@ -115,7 +115,7 @@ beforeAll(async () => {
   const dirs = {
     configDir: join(dir, 'cfg'),
     codemodeDir: join(dir, 'codemode'),
-    workspaceDir: workspaceDir(dir),
+    workDir: workDir(dir),
     projectsDir: projectsDir(dir, sessionId),
     homeDir: join(dir, 'home'),
   }
@@ -275,7 +275,7 @@ test.skipIf(!enabled)(
   },
 )
 
-test.skipIf(!enabled)('ルートは書けず、作業場所は書ける', async () => {
+test.skipIf(!enabled)('ルートは書けず、/work は書ける', async () => {
   expect((await sh('touch /opt/x')).code).not.toBe(0)
   expect((await sh('touch /work/x /tmp/x')).code).toBe(0)
 })
@@ -326,7 +326,7 @@ test.skipIf(!enabled)(
       expect((await sh(`rmdir ${target}`)).code).not.toBe(0)
       expect((await sh(`echo still > ${target}/mounted`)).code).toBe(0)
     }
-    for (const source of [spec!.workspaceDir, spec!.projectsDir]) {
+    for (const source of [spec!.workDir, spec!.projectsDir]) {
       expect(lstatSync(source).isDirectory()).toBe(true)
       expect(readFileSync(join(source, 'mounted'), 'utf8')).toBe('still\n')
     }

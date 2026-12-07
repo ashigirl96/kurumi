@@ -39,7 +39,7 @@ const decodeRun = Schema.decodeUnknownOption(Schema.fromJsonString(RunRecord))
 const encodeRun = Schema.encodeSync(Schema.fromJsonString(RunRecord))
 
 export const tmpDir = (home: string) => join(home, 'tmp')
-export const workspaceDir = (home: string) => join(home, 'work')
+export const workDir = (home: string) => join(home, 'work')
 const sessionsDir = (home: string) => join(home, 'sessions')
 const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
 export const projectsDir = (home: string, id: string) => join(sessionDir(home, id), 'projects')
@@ -120,7 +120,7 @@ export const removeSession = async (home: string, id: string) => {
 
 export const recover = async (home: string) => {
   await removeTree(tmpDir(home))
-  mkdirSync(workspaceDir(home), { recursive: true, mode: 0o700 })
+  mkdirSync(workDir(home), { recursive: true, mode: 0o700 })
   for (const sid of listSessionIds(home))
     for (const run of readRuns(home, sid))
       if (run.status._tag === 'running')

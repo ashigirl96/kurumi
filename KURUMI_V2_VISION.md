@@ -330,7 +330,7 @@ flowchart TD
 - Runの開始時、HostはRunで実際に許したConnectionから、`$CLAUDE_CONFIG_DIR/rules/kurumi-actions.md` を作る。中身は、Actionの名前・読み書きの別・1行の説明と、`codemode exec` と `actions.describe` の使い方である。入力の詳しい形は、Agentが `actions.describe` で調べる。
 - Claude Codeは `settingSources: ['user']` でこのファイルを読む。Sessionを再開したときも読み直す（#348の試作で確認した）。
 - 生成するファイルは正本ではない。Connectionを変えたときに同期する仕組みは作らず、Runの開始のたびに作り直す。人間が管理する指示（`CLAUDE.md`）とは別のファイルにする。
-- 生成するファイルとCodemodeの設定は作業場所の外に置き、Agentが作業場所をcommitしても混ざらないようにする。
+- 生成するファイルとCodemodeの設定は `/work` の外に置き、Agentが `/work` をcommitしても混ざらないようにする。
 - 案内は認可ではない。Agentが生成されたファイルや設定を書き換えても、外への要求はRunのConnectionとCredential Gatewayで決まり、権限は増えない。
 
 ### 5.3 CLI・Webから操作・観測する

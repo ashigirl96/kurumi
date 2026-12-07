@@ -11,7 +11,7 @@ import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
 import { type PluginUse, writeCodemodeFiles } from './codemode.ts'
-import { removeTree, type Start, tmpDir, workspaceDir } from './sessions.ts'
+import { removeTree, type Start, tmpDir, workDir } from './sessions.ts'
 import { recordToolCalls } from './tool-calls.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
@@ -105,7 +105,7 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,
-    workspaceDir: workspaceDir(input.home),
+    workDir: workDir(input.home),
     projectsDir: input.projectsDir,
     caBundlePath: ca.bundlePath,
     gatewayPort: gateway.port,
