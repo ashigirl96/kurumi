@@ -11,6 +11,8 @@ const spec: SandboxSpec = {
   user: '501:20',
   configDir: '/h/runs/abc/cfg',
   codemodeDir: '/h/runs/abc/codemode',
+  instructionsDir: '/h/etc/claude-code',
+  actionsRule: '/h/runs/abc/kurumi-actions.md',
   workDir: '/h/work',
   projectsDir: '/h/sessions/s/projects',
   homeDir: '/h/runs/abc/home',
@@ -34,6 +36,8 @@ test('エージェントのコンテナは、実行のネットワークだけ�
     '--label kurumi.session=s',
     '-v /h/ca/bundle.crt:/etc/kurumi/ca.pem:ro',
     '-v /h/runs/abc/codemode:/.codemode:ro',
+    '-v /h/etc/claude-code:/etc/claude-code:ro',
+    '-v /h/runs/abc/kurumi-actions.md:/etc/claude-code/.claude/rules/kurumi-actions.md:ro',
     '-v /h/work:/work',
     '-v /h/sessions/s/projects:/cfg/projects',
   ])

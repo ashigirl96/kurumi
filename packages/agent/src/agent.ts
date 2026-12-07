@@ -15,8 +15,8 @@ export const runAgent = async (
       ...start,
       cwd: '/work',
       systemPrompt: { type: 'preset', preset: 'claude_code' },
-      // エージェントが設定のディレクトリを書き換えても、効くのはコンテナの中だけで、外への要求は Credential Gateway が判断する
-      settingSources: ['user'],
+      // 'local' を外すと、settings.local.json に加えて CLAUDE.local.md も読まれない
+      settingSources: ['user', 'project'],
       strictMcpConfig: true,
       // 隔離はコンテナと Credential Gateway に任せ、組織の設定で止められうる bypassPermissions の代わりに全部許す
       canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
