@@ -2,6 +2,9 @@ import {
   type Action,
   type Connection,
   type HostStatus,
+  type Message,
+  type MessageStatus,
+  type Reply,
   type Run,
   type Session,
   type SessionDetail,
@@ -30,6 +33,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/react/select'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Textarea } from '@ui-sdk/react/textarea'
+import { Match } from 'effect'
 import { type ReactNode, useState } from 'react'
 
 import { absoluteTime, relativeTime } from './format.ts'
@@ -78,6 +82,88 @@ const StatusBadge = ({ status }: { status: Run['status']['_tag'] }) => (
     <span aria-hidden="true">{statusMark[status]}</span> {status}
   </span>
 )
+
+const messageState = {
+  pending: 'running',
+  delivered: 'running',
+  answered: 'succeeded',
+  unanswered: 'failed',
+} as const
+
+const messageLabel = (status: MessageStatus) =>
+  Match.valueTags(status, {
+    pending: (s) => (s.scheduled ? 'Waiting' : 'Waiting, no run is scheduled'),
+    delivered: (s) => `Handed to run ${s.runId}`,
+    answered: () => 'Answered',
+    unanswered: () => 'No reply',
+  })
+
+const messageNote = (status: MessageStatus) =>
+  Match.valueTags(status, {
+    pending: (s) =>
+      s.scheduled
+        ? 'The next run handles it, oldest first.'
+        : 'The next message you send to this session starts a run that handles it.',
+    delivered: () => 'The agent may not have read it yet.',
+    answered: () => '',
+    unanswered: () => 'The agent may have read it, so it is not sent again.',
+  })
+
+const ReplyView = ({ reply }: { reply: Reply }) => (
+  <div className="stack">
+    <p>
+      <span className="badge" data-state={reply.ok ? 'succeeded' : 'failed'}>
+        {reply.ok ? 'Reply' : `Reply failed: ${reply.error ?? 'unknown'}`}
+      </span>{' '}
+      <span className="muted">
+        answers {reply.messageIds.length} {reply.messageIds.length === 1 ? 'message' : 'messages'}{' '}
+        <Time ms={reply.createdAt} />
+      </span>
+    </p>
+    <pre className={reply.ok ? undefined : 'error'}>{reply.text}</pre>
+  </div>
+)
+
+const Conversation = ({
+  messages,
+  replies,
+}: {
+  messages: readonly Message[]
+  replies: readonly Reply[]
+}) => {
+  const entries = [
+    ...messages.map((message) => ({ at: message.receivedAt, message })),
+    ...replies.map((reply) => ({ at: reply.createdAt, reply })),
+  ].toSorted((a, b) => a.at - b.at)
+  return entries.length === 0 ? (
+    <Empty>No messages in this session yet.</Empty>
+  ) : (
+    <ol className="stack conversation">
+      {entries.map((e) => (
+        <li key={'message' in e ? `message-${e.message.id}` : `reply-${e.reply.id}`}>
+          {'message' in e ? (
+            <div className="card stack">
+              <p>
+                <span className="badge" data-state={messageState[e.message.status._tag]}>
+                  {messageLabel(e.message.status)}
+                </span>{' '}
+                <span className="muted">
+                  Message <Time ms={e.message.receivedAt} />
+                </span>
+              </p>
+              <pre>{e.message.text}</pre>
+              {messageNote(e.message.status) ? (
+                <p className="muted">{messageNote(e.message.status)}</p>
+              ) : null}
+            </div>
+          ) : (
+            <ReplyView reply={e.reply} />
+          )}
+        </li>
+      ))}
+    </ol>
+  )
+}
 
 export const HostPanel = ({
   status,
@@ -462,7 +548,10 @@ const RunItem = ({ run }: { run: Run }) => (
       <span className="run-head">
         <StatusBadge status={run.status._tag} />
         <span className="mono muted">{run.id}</span>
-        <span className="run-prompt">{run.prompt}</span>
+        <span className="run-prompt">
+          {run.replies.at(-1)?.text.replaceAll(/\s+/g, ' ') ??
+            (run.status._tag === 'running' ? 'Waiting for a reply' : 'No reply')}
+        </span>
         <span className="muted">
           <Time ms={run.startedAt} />
         </span>
@@ -491,12 +580,18 @@ const RunItem = ({ run }: { run: Run }) => (
           ) : null}
         </dl>
         {run.status._tag === 'running' ? <StopRun id={run.id} /> : null}
-        {run.status._tag === 'succeeded' ? (
-          <div>
-            <h3>Result</h3>
-            <pre>{run.status.result}</pre>
-          </div>
-        ) : null}
+        <div>
+          <h3>Replies</h3>
+          {run.replies.length === 0 ? (
+            <Empty>No replies yet.</Empty>
+          ) : (
+            <div className="stack">
+              {run.replies.map((r) => (
+                <ReplyView key={r.id} reply={r} />
+              ))}
+            </div>
+          )}
+        </div>
         {run.status._tag === 'failed' ? (
           <div>
             <h3>Failure reason</h3>
@@ -544,7 +639,7 @@ export const RunsPanel = ({
   sessions: readonly Session[]
   refresh: () => Promise<unknown>
 }) => {
-  const [prompt, setPrompt] = useState('')
+  const [text, setText] = useState('')
   const [sessionId, setSessionId] = useState(newSession)
   const sessionItems = [
     { value: newSession, label: 'New session' },
@@ -554,30 +649,34 @@ export const RunsPanel = ({
     })),
   ]
   const [message, setMessage] = useState<string>()
+  const [sending, setSending] = useState(false)
 
   return (
     <section aria-label="Runs" className="stack">
       <PanelHead title="Runs">
-        A run hands one prompt to the agent in a session and records what it did.
+        A run hands the waiting messages of a session to the agent and records its replies.
       </PanelHead>
       <form
         className="card form"
         onSubmit={(e) => {
           e.preventDefault()
+          setSending(true)
           void host((h) =>
-            h.runs.start({
-              payload: { prompt, sessionId: sessionId === newSession ? undefined : sessionId },
+            h.messages.send({
+              payload: { text, sessionId: sessionId === newSession ? undefined : sessionId },
             }),
-          ).then(
-            () => (setMessage(undefined), setPrompt(''), refresh()),
-            (err: Error) => setMessage(err.message),
           )
+            .then(
+              () => (setMessage(undefined), setText(''), refresh()),
+              (err: Error) => setMessage(err.message),
+            )
+            .finally(() => setSending(false))
         }}
       >
-        <h2>Start a run</h2>
+        <h2>Send a message</h2>
         <Field>
-          <FieldLabel>Prompt</FieldLabel>
-          <Textarea rows={3} value={prompt} onValueChange={setPrompt} />
+          <FieldLabel>Message</FieldLabel>
+          <Textarea rows={3} value={text} onValueChange={setText} />
         </Field>
         <Field>
           <FieldLabel>Session</FieldLabel>
@@ -600,8 +699,8 @@ export const RunsPanel = ({
         </Field>
         <InlineError message={message} />
         <div>
-          <Button type="submit" data-variant="solid">
-            Start run
+          <Button type="submit" data-variant="solid" disabled={sending}>
+            Send message
           </Button>
         </div>
       </form>
@@ -609,7 +708,7 @@ export const RunsPanel = ({
       {runs === undefined ? (
         <Empty>Loading runs…</Empty>
       ) : runs.length === 0 ? (
-        <Empty>No runs yet. Start one above.</Empty>
+        <Empty>No runs yet. Send a message above.</Empty>
       ) : (
         runs.map((r) => <RunItem key={r.id} run={r} />)
       )}
@@ -618,7 +717,7 @@ export const RunsPanel = ({
 }
 
 const SessionView = ({
-  detail: { session: s, runs, staleSandbox },
+  detail: { session: s, messages, replies, runs, staleSandbox },
   removed,
 }: {
   detail: SessionDetail
@@ -681,6 +780,9 @@ const SessionView = ({
         </AlertDialog>
       </div>
       <InlineError message={message} />
+      <h3>Messages and replies</h3>
+      <Conversation messages={messages} replies={replies} />
+      <h3>Runs</h3>
       {runs.length === 0 ? (
         <Empty>No runs in this session yet.</Empty>
       ) : (
@@ -709,7 +811,7 @@ export const SessionsPanel = ({
     {sessions === undefined ? (
       <Empty>Loading sessions…</Empty>
     ) : sessions.length === 0 ? (
-      <Empty>No sessions yet. Start a run to make one.</Empty>
+      <Empty>No sessions yet. Send a message to make one.</Empty>
     ) : (
       <ScrollTable label="Sessions list">
         <thead>

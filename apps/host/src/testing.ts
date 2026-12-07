@@ -14,6 +14,8 @@ import { dirname, join } from 'node:path'
 
 import { hostTokenPath } from '@kurumi/host-api'
 
+import type { Script } from './fake-cli.ts'
+
 export const freePort = () =>
   new Promise<number>((resolve) => {
     const server = createServer().listen(0, '127.0.0.1', () => {
@@ -97,6 +99,10 @@ export const startHost = async (
       await proc.exited
       rmSync(home, { recursive: true, force: true })
     },
+    terminate: async () => {
+      proc.kill('SIGINT')
+      await proc.exited
+    },
     kill: async () => {
       proc.kill('SIGKILL')
       await proc.exited
@@ -106,10 +112,13 @@ export const startHost = async (
 
 /**
  * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
- * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければすぐ失敗する
+ * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければ stream-json を話す偽の Claude Code CLI
+ * （`fake-cli.ts`）になる。`fail` のファイルがあれば、CLI を起こさずすぐ exit 1 で終わる。偽の CLI は `script.json` の手順（無ければすべての Message に返事をする）で
+ * Message に答え、受け取った user の入力を `received.jsonl` に 1 行ずつ残す
  */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
+  const fakeCli = join(import.meta.dir, 'fake-cli.ts')
   writeFileSync(
     join(bin, 'docker'),
     `#!/bin/sh
@@ -117,12 +126,16 @@ dir='${bin}'
 case "$1 $2" in
 "run -i")
   echo "$*" >> "$dir/claude-args"
+  projects=''
   for a in "$@"; do case "$a" in
     dev.kurumi.home=*) echo "label=$a" > "$dir/home-label";;
     *:/cfg) /bin/ls -A "\${a%:/cfg}" > "$dir/cfg-list";;
+    *:/cfg/projects) projects="\${a%:/cfg/projects}";;
   esac; done
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
-  exit 1;;
+  [ -f "$dir/fail" ] && exit 1
+  export FAKE_CLI_DIR="$dir" FAKE_CLI_PROJECTS="$projects" FAKE_CLI_ARGS="$*"
+  exec bun '${fakeCli}';;
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"}]';;
 "logs "*) echo listening;;
 "ps -aq"|"ps -a")
@@ -150,6 +163,28 @@ esac
     bin,
     env,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
+    failToStart: (fail = true) =>
+      fail ? writeFileSync(join(bin, 'fail'), '') : rmSync(join(bin, 'fail')),
+    script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
+    reached: (name: string) => existsSync(join(bin, `${name}.reached`)),
+    release: (name: string) => writeFileSync(join(bin, `${name}.go`), ''),
+    received: (): { readonly uuid: string; readonly text: string }[] =>
+      existsSync(join(bin, 'received.jsonl'))
+        ? readFileSync(join(bin, 'received.jsonl'), 'utf8')
+            .trim()
+            .split('\n')
+            .map((line) => {
+              const m = JSON.parse(line)
+              const { content } = m.message
+              return {
+                uuid: m.uuid,
+                text:
+                  typeof content === 'string'
+                    ? content
+                    : content.map((b: { text: string }) => b.text).join(''),
+              }
+            })
+        : [],
     /**
      * その Session の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
      * 本物と同じく、Kurumi Home の名札は最後の Run に付けた文字列と完全に一致するときだけ合う
@@ -160,7 +195,9 @@ esac
       fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),
     /** `holdPs(false)` まで `docker ps` を返さない。`psHeld` は、止めた `docker ps` が来たか */
     holdPs: (hold = true) =>
-      hold ? writeFileSync(join(bin, 'ps-hold'), '') : rmSync(join(bin, 'ps-hold')),
+      hold
+        ? writeFileSync(join(bin, 'ps-hold'), '')
+        : rmSync(join(bin, 'ps-hold'), { force: true }),
     psHeld: () => existsSync(join(bin, 'ps-held')),
     cfgList: () => readFileSync(join(bin, 'cfg-list'), 'utf8').trim(),
     claudeArgs: () =>

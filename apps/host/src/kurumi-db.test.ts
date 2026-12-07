@@ -14,8 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { HostApi } from '@kurumi/host-api'
-import type { Run } from '@kurumi/host-api'
+import { HostApi, type Message, type Run } from '@kurumi/host-api'
 import { Effect, flow } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
@@ -74,11 +73,25 @@ const call = {
   result: { isError: false, output: 'a.txt', finishedAt: 1_600 },
 }
 
-type Record = Run & { readonly seq?: number; readonly uuid?: string }
+type LegacyRecord = Omit<Run, 'status' | 'replies'> & {
+  readonly prompt: string
+  readonly status:
+    | { readonly _tag: 'running' }
+    | { readonly _tag: 'succeeded'; readonly result: string }
+    | { readonly _tag: 'failed'; readonly reason: string }
+    | { readonly _tag: 'interrupted'; readonly by: 'user' | 'host' }
+  readonly seq?: number
+  readonly uuid?: string
+}
 
-const legacy = (r: Record, extra: object = {}) => ({ ...r, ...extra })
+const legacy = (r: LegacyRecord, extra: object = {}) => ({ ...r, ...extra })
 
-const run = (id: string, sessionId: string, startedAt: number, rest: Partial<Record>): Record => ({
+const run = (
+  id: string,
+  sessionId: string,
+  startedAt: number,
+  rest: Partial<LegacyRecord>,
+): LegacyRecord => ({
   id,
   prompt: `prompt of ${id}`,
   sessionId,
@@ -89,7 +102,7 @@ const run = (id: string, sessionId: string, startedAt: number, rest: Partial<Rec
   ...rest,
 })
 
-const records: Record[] = [
+const records: LegacyRecord[] = [
   run('aaaaaaaaaaa1', sid.one, 10_000, {
     seq: 2,
     uuid: '00000000-0000-4000-8000-000000000001',
@@ -122,7 +135,7 @@ const records: Record[] = [
 const recordPath = (home: string, r: { id: string; sessionId: string }) =>
   join(home, 'sessions', r.sessionId, 'runs', `${r.id}.json`)
 
-const seed = (home: string, rs: readonly Record[]) => {
+const seed = (home: string, rs: readonly LegacyRecord[]) => {
   for (const r of rs) {
     mkdirSync(join(home, 'sessions', r.sessionId, 'runs'), { recursive: true })
     mkdirSync(join(home, 'sessions', r.sessionId, 'projects'), { recursive: true })
@@ -133,11 +146,31 @@ const seed = (home: string, rs: readonly Record[]) => {
   }
 }
 
-const shown = (r: Record): Run => {
-  const { seq: _seq, uuid: _uuid, ...rest } = r
-  return rest.status._tag === 'running'
-    ? { ...rest, status: { _tag: 'interrupted', by: 'host' } }
-    : rest
+const shown = (r: LegacyRecord): Run => {
+  const { seq: _seq, uuid: _uuid, prompt: _prompt, status, ...rest } = r
+  const replies: Run['replies'] =
+    status._tag === 'succeeded'
+      ? [
+          {
+            id: expect.any(String),
+            runId: r.id,
+            createdAt: r.finishedAt ?? r.startedAt,
+            ok: true,
+            text: status.result,
+            messageIds: [expect.any(String)],
+          },
+        ]
+      : []
+  return {
+    ...rest,
+    replies,
+    status:
+      status._tag === 'running'
+        ? { _tag: 'interrupted', by: 'host' }
+        : status._tag === 'succeeded'
+          ? { _tag: 'succeeded' }
+          : status,
+  }
 }
 
 /** `seq` の無い記録はどれより前で開始時刻の順、残りは `seq` の順 */
@@ -206,13 +239,15 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
     await ok((c) =>
       c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
     )
-    const next = await ok((c) => c.runs.start({ payload: { prompt: 'new', sessionId: sid.one } }))
-    expect(next.prompt).toBe('new')
-    const finished = await until(
-      () => ok((c) => c.runs.get({ params: { id: next.id } })),
-      (r) => r.status._tag !== 'running',
+    const accepted = await ok((c) =>
+      c.messages.send({ payload: { text: 'new', sessionId: sid.three } }),
     )
-    expect(finished.prompt).toBe('new')
+    expect(accepted.status._tag).toBe('delivered')
+    await until(
+      () => ok((c) => c.messages.get({ params: { id: accepted.id } })),
+      (m) => m.status._tag === 'answered',
+    )
+    expect(docker.received().map((m) => m.text)).toEqual(['new'])
   } finally {
     await again.stop()
     docker.remove()
@@ -285,7 +320,7 @@ test('読めない JSON と形の合わない JSON と記録の無い Session �
       expect((await apiOf(h)((c) => c.runs.list())).map((r) => r.id)).toEqual(
         oldestFirst.toReversed(),
       )
-      expect(databaseOf(home).version).toBe(1)
+      expect(databaseOf(home).version).toBe(2)
     } finally {
       await h.kill()
     }
@@ -318,7 +353,7 @@ test('取り込みの途中で Host が kill -9 で落ちても、kurumi.db に�
     proc.kill('SIGKILL')
     await proc.exited
     const { version, tables } = databaseOf(home)
-    expect([0, 1]).toContain(version)
+    expect([0, 2]).toContain(version)
     if (version === 0) expect(tables).toBe(0)
     else {
       const db = new Database(join(home, 'kurumi.db'))
@@ -355,16 +390,22 @@ test('kurumi.db のスキーマの版が Host の知る版より新しいと、H
   }
 })
 
+const sendAndFinish = (ok: ReturnType<typeof apiOf>) => async () => {
+  const message: Message = await ok((c) => c.messages.send({ payload: { text: 'hi' } }))
+  if (message.status._tag !== 'delivered') throw new Error('the message was not handed to a run')
+  const { runId } = message.status
+  await until(
+    () => ok((c) => c.runs.get({ params: { id: runId } })),
+    (r) => r.status._tag !== 'running',
+  )
+  return { sessionId: message.sessionId, runId }
+}
+
 const sessionsFinished = async (docker: ReturnType<typeof fakeDocker>) => {
   const h = await docker.start()
   const ok = apiOf(h)
   await ok((c) => c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }))
-  const started = await ok((c) => c.runs.start({ payload: { prompt: 'hi' } }))
-  await until(
-    () => ok((c) => c.runs.get({ params: { id: started.id } })),
-    (r) => r.status._tag !== 'running',
-  )
-  return { h, ok, sessionId: started.sessionId, runId: started.id }
+  return { h, ok, ...(await sendAndFinish(ok)()) }
 }
 
 const deleteRow = (home: string, sessionId: string) => {
@@ -386,11 +427,7 @@ test('Session を消す途中で落ちて、行が消えた後にディレクト
     try {
       expect(readdirSync(join(home, 'sessions'))).toEqual([])
       expect(await apiOf(afterRow)((c) => c.sessions.list())).toEqual([])
-      const started = await apiOf(afterRow)((c) => c.runs.start({ payload: { prompt: 'hi' } }))
-      await until(
-        () => apiOf(afterRow)((c) => c.runs.get({ params: { id: started.id } })),
-        (r) => r.status._tag !== 'running',
-      )
+      const started = await sendAndFinish(apiOf(afterRow))()
       await afterRow.kill()
       deleteRow(home, started.sessionId)
       mkdirSync(join(home, 'tmp'), { recursive: true })

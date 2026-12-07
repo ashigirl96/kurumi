@@ -1,16 +1,65 @@
-import { query, type SDKMessage, type SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { UUID } from 'node:crypto'
+
+import { query, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 
 import type { Sandbox } from './sandbox.ts'
 
+/** Streaming Input の入力。`end` で入力を終えると、CLI は列に残った Message を処理しきってから終わる */
+export type Inbox = AsyncIterable<SDKUserMessage> & {
+  readonly push: (message: SDKUserMessage) => void
+  readonly end: () => void
+}
+
+export const makeInbox = (): Inbox => {
+  const queue: SDKUserMessage[] = []
+  let ended = false
+  let wake: (() => void) | undefined
+  const notify = () => wake?.()
+  return {
+    push: (message) => {
+      if (ended) return
+      queue.push(message)
+      notify()
+    },
+    end: () => {
+      ended = true
+      notify()
+    },
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        const next = queue.shift()
+        if (next !== undefined) yield next
+        else if (ended) return
+        else await new Promise<void>((resolve) => (wake = resolve))
+      }
+    },
+  }
+}
+
+const isUuid = (id: string): id is UUID =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+
+/** `id` は SDK の `uuid` にそのまま使い、result の `user_message_uuids` と会話記録から、どの Message か分かる */
+export const userMessage = (id: string, text: string): SDKUserMessage => {
+  if (!isUuid(id)) throw new Error(`a message id must be a UUID: ${id}`)
+  return {
+    type: 'user',
+    message: { role: 'user', content: text },
+    parent_tool_use_id: null,
+    uuid: id,
+    session_id: '',
+  }
+}
+
 export const runAgent = async (
   sandbox: Sandbox,
-  prompt: string,
+  input: AsyncIterable<SDKUserMessage>,
   start: { readonly resume: string } | { readonly sessionId: string },
   onMessage: (message: SDKMessage) => void,
   signal?: AbortSignal,
-): Promise<SDKResultMessage> => {
+): Promise<void> => {
   const q = query({
-    prompt,
+    prompt: input,
     options: {
       ...start,
       cwd: '/work',
@@ -19,7 +68,7 @@ export const runAgent = async (
       settingSources: ['user', 'project'],
       strictMcpConfig: true,
       // 隔離はコンテナと Credential Gateway に任せ、組織の設定で止められうる bypassPermissions の代わりに全部許す
-      canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
+      canUseTool: async (_tool, toolInput) => ({ behavior: 'allow', updatedInput: toolInput }),
       spawnClaudeCodeProcess: (options) => {
         const entrypoint = options.env['CLAUDE_CODE_ENTRYPOINT']
         return sandbox.spawn(['claude', ...options.args], {
@@ -32,12 +81,8 @@ export const runAgent = async (
   })
   signal?.addEventListener('abort', () => q.close(), { once: true })
   try {
-    for await (const message of q) {
-      onMessage(message)
-      if (message.type === 'result') return message
-    }
+    for await (const message of q) onMessage(message)
   } finally {
     q.close()
   }
-  throw new Error('the agent ended without a result')
 }

@@ -1,14 +1,14 @@
-import { afterAll, afterEach, expect, test } from 'bun:test'
+import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import type { Connection, Run, Session, Template } from '@kurumi/host-api'
+import type { Connection, Message, Reply, Run, Session, Template } from '@kurumi/host-api'
 
 declare global {
   // oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
   var __UI_SDK_STRICT__: boolean | undefined
 }
 
-GlobalRegistrator.register()
+GlobalRegistrator.register({ url: 'http://kurumi.test/' })
 // oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
 globalThis.__UI_SDK_STRICT__ = true
 HTMLElement.prototype.showPopover = () => {}
@@ -19,14 +19,20 @@ Element.prototype.checkVisibility = () => true
 document.elementFromPoint = () => null
 document.elementsFromPoint = () => []
 
-const { cleanup, fireEvent, render, screen } = await import('@testing-library/react')
+const { cleanup, fireEvent, render, screen, waitFor } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
 const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, SessionsPanel } =
   await import('./panels.tsx')
 
+// Host に繋がらない状態を既定にして、Host に要求を出す試験が本物のネットワークへ出ないようにする
+const fetching = spyOn(globalThis, 'fetch').mockImplementation(
+  Object.assign(() => Promise.reject(new TypeError('network')), { preconnect: () => {} }),
+)
+
 afterEach(cleanup)
 afterAll(async () => {
   cleanup()
+  fetching.mockRestore()
   await new Promise((done) => setImmediate(done))
   await GlobalRegistrator.unregister()
 })
@@ -61,20 +67,29 @@ const now = Date.now()
 const runs: Run[] = [
   {
     id: 'run-1',
-    prompt: 'summarize the repo',
     sessionId: 's-new',
     startedAt: now - 5000,
     status: { _tag: 'running' },
+    replies: [],
     events: [],
     toolCalls: [],
   },
   {
     id: 'run-2',
-    prompt: 'open a pull request',
     sessionId: 's-old',
     startedAt: now - 90_000,
     finishedAt: now - 30_000,
-    status: { _tag: 'succeeded', result: 'done' },
+    status: { _tag: 'succeeded' },
+    replies: [
+      {
+        id: '1',
+        runId: 'run-2',
+        createdAt: now - 30_000,
+        ok: true,
+        text: 'opened pull request 7',
+        messageIds: ['m-1'],
+      },
+    ],
     events: [
       {
         kind: 'sent',
@@ -90,11 +105,11 @@ const runs: Run[] = [
   },
   {
     id: 'run-3',
-    prompt: 'break things',
     sessionId: 's-b',
     startedAt: now - 3_600_000,
     finishedAt: now - 3_500_000,
     status: { _tag: 'failed', reason: 'boom' },
+    replies: [],
     events: [{ kind: 'refused', status: 403, host: 'evil.test', port: 443 }],
     toolCalls: [],
   },
@@ -159,22 +174,42 @@ test('each Connection has a switch named after it that shows whether it is enabl
   expect(github.getAttribute('aria-checked')).toBe('false')
 })
 
-test('an agent finds every Runs control by name and can write a prompt', async () => {
+test('an agent finds every Runs control by name and can write a message', async () => {
   const agent = createAgent()
   render(<RunsPanel runs={runs} sessions={sessions} refresh={refresh} />)
 
   const labels = named(agent)
-  for (const label of ['Prompt', 'Session', 'Start run']) {
+  for (const label of ['Message', 'Session', 'Send message']) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
   expect(labels).not.toContain('anthropic')
   expect(labels.filter((l) => l?.includes('run-2'))).toHaveLength(1)
 
   const result = await agent.act({
-    steps: [{ ref: 'Prompt', action: 'setValue', args: ['hello'] }],
+    steps: [{ ref: 'Message', action: 'setValue', args: ['hello'] }],
   })
   expect(result.ok, result.error?.message).toBe(true)
-  expect(screen.getByLabelText<HTMLTextAreaElement>('Prompt').value).toBe('hello')
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe('hello')
+})
+
+test('Send message is disabled while a message is being sent, and comes back when the Host answers', async () => {
+  fetching.mockClear()
+  const answer = Promise.withResolvers<Response>()
+  fetching.mockImplementationOnce(Object.assign(() => answer.promise, { preconnect: () => {} }))
+  render(<RunsPanel runs={runs} sessions={sessions} refresh={refresh} />)
+  const written = await createAgent().act({
+    steps: [{ ref: 'Message', action: 'setValue', args: ['hello'] }],
+  })
+  expect(written.ok, written.error?.message).toBe(true)
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Send message' })
+  expect(button.disabled).toBe(false)
+  fireEvent.submit(button.closest('form')!)
+  expect(button.disabled).toBe(true)
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  expect(button.disabled).toBe(true)
+  answer.reject(new TypeError('network'))
+  expect((await screen.findByRole('alert')).textContent).toContain('Host')
+  expect(button.disabled).toBe(false)
 })
 
 test('the Host panel says when the Host cannot be reached', () => {
@@ -274,7 +309,13 @@ test('Session の一覧から詳細を開き、その Session の Run を見せ�
   render(
     <SessionsPanel
       sessions={sessions}
-      detail={{ session: sessions[0]!, runs: runs.slice(0, 2), staleSandbox: true }}
+      detail={{
+        session: sessions[0]!,
+        messages: [],
+        replies: [],
+        runs: runs.slice(0, 2),
+        staleSandbox: true,
+      }}
       select={(id) => opened.push(id)}
       refresh={refresh}
     />,
@@ -288,7 +329,7 @@ test('Session の一覧から詳細を開き、その Session の Run を見せ�
   expect(screen.getByText('Old agent sandbox').nextSibling?.textContent).toBe('Not confirmed gone')
 })
 
-test('Run を始める欄は、新しい Session を既定にし、既存の Session を選べる', () => {
+test('Message を送る欄は、新しい Session を既定にし、既存の Session を選べる', () => {
   render(<RunsPanel runs={[]} sessions={sessions} refresh={refresh} />)
   expect(screen.getByRole('combobox').textContent).toContain('New session')
   fireEvent.click(screen.getByRole('combobox'))
@@ -308,7 +349,7 @@ test('止まった Run は、失敗ではなく中断として、誰が止めた
   const run: Run = { ...runs[2]!, id: 'run-host', status: { _tag: 'interrupted', by: 'host' } }
   render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
   expect(screen.getByText('interrupted')).toBeTruthy()
-  fireEvent.click(screen.getByText('break things'))
+  fireEvent.click(screen.getByText('run-host'))
   expect(screen.getAllByText(/Interrupted because the Host stopped/).length).toBeGreaterThan(0)
   expect(screen.queryByText('Failure reason')).toBeNull()
 })
@@ -318,7 +359,13 @@ test('Session の詳細に削除の操作を置き、Agent は確かめずに消
   render(
     <SessionsPanel
       sessions={sessions}
-      detail={{ session: sessions[1]!, runs: [], staleSandbox: false }}
+      detail={{
+        session: sessions[1]!,
+        messages: [],
+        replies: [],
+        runs: [],
+        staleSandbox: false,
+      }}
       select={() => {}}
       refresh={refresh}
     />,
@@ -330,4 +377,73 @@ test('Session の詳細に削除の操作を置き、Agent は確かめずに消
   expect(remove.ok).toBe(false)
   fireEvent.click(screen.getByRole('button', { name: 'Remove session s-b' }))
   expect(screen.getByText(/The files in \/work stay/)).toBeTruthy()
+})
+
+test('Run は、その Run の Reply を成功か失敗かと一緒に出す', () => {
+  const failed: Reply = {
+    id: '2',
+    runId: 'run-2',
+    createdAt: now,
+    ok: false,
+    error: 'error_max_turns',
+    text: 'turn limit',
+    messageIds: ['m-1', 'm-2'],
+  }
+  const run: Run = { ...runs[1]!, replies: [...runs[1]!.replies, failed] }
+  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  expect(screen.getByText('turn limit').closest('.run-head')).not.toBeNull()
+  fireEvent.click(screen.getByText('run-2'))
+  expect(screen.getByText('opened pull request 7').tagName).toBe('PRE')
+  expect(screen.getByText('Reply failed: error_max_turns')).toBeTruthy()
+  expect(screen.getByText(/answers 2 messages/)).toBeTruthy()
+  expect(screen.queryByText('Result')).toBeNull()
+})
+
+test('Session の詳細は、Message と Reply を時刻の順に並べ、Message の状態と、処理中が Run に渡したことだけを指すことを出す', () => {
+  const message = (id: string, text: string, ago: number, status: Message['status']): Message => ({
+    id,
+    sessionId: 's-new',
+    text,
+    receivedAt: now - ago,
+    status,
+  })
+  const messages: Message[] = [
+    message('m-1', 'first', 5000, { _tag: 'answered', runId: 'run-2', replyId: '1' }),
+    message('m-2', 'second', 3000, { _tag: 'unanswered', runId: 'run-2' }),
+    message('m-3', 'third', 2000, { _tag: 'delivered', runId: 'run-1' }),
+    message('m-4', 'fourth', 1000, { _tag: 'pending', scheduled: true }),
+    message('m-5', 'fifth', 500, { _tag: 'pending', scheduled: false }),
+  ]
+  const replies: Reply[] = [
+    {
+      id: '1',
+      runId: 'run-2',
+      createdAt: now - 4000,
+      ok: false,
+      error: 'error_max_turns',
+      text: 'turn limit',
+      messageIds: ['m-1'],
+    },
+  ]
+  const { container } = render(
+    <SessionsPanel
+      sessions={sessions}
+      detail={{ session: sessions[0]!, messages, replies, runs: [], staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  const items = [...container.querySelectorAll('.conversation > li')].map((li) => li.textContent)
+  expect(items).toHaveLength(6)
+  const expected = [
+    ['Answered', 'first'],
+    ['Reply failed: error_max_turns', 'turn limit'],
+    ['No reply', 'second', 'may have read it, so it is not sent again'],
+    ['Handed to run run-1', 'third', 'may not have read it yet'],
+    ['Waiting', 'fourth', 'The next run handles it'],
+    ['Waiting, no run is scheduled', 'fifth', 'The next message you send to this session'],
+  ]
+  expected.forEach((parts, i) => {
+    for (const part of parts) expect(items[i]).toContain(part)
+  })
 })

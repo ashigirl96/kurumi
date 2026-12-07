@@ -1,0 +1,559 @@
+import { expect, test } from 'bun:test'
+import { rmSync } from 'node:fs'
+
+import { HostApi, Message } from '@kurumi/host-api'
+import { Effect, flow, Schema } from 'effect'
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
+import { HttpApiClient } from 'effect/http-api'
+
+import { fakeDocker } from './testing.ts'
+
+type Client = HttpApiClient.ForApi<typeof HostApi>
+
+/** 同じ Kurumi Home で起こし直した Host では、Connection は残っていて、足し直しは断られるだけでよい */
+const clientOf = async (h: { readonly url: string; readonly token: string }) => {
+  const call = <A, E>(f: (c: Client) => Effect.Effect<A, E>) =>
+    Effect.runPromise(
+      HttpApiClient.make(HostApi, {
+        baseUrl: h.url,
+        transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(h.token))),
+      }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
+    )
+  await call((c) =>
+    c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
+  )
+  return {
+    ok: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
+      const r = await call(f)
+      if (r._tag === 'Failure') throw new Error(`unexpected failure: ${JSON.stringify(r.failure)}`)
+      return r.success
+    },
+    failure: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
+      const r = await call(f)
+      if (r._tag === 'Success') throw new Error('expected a failure')
+      return r.failure
+    },
+  }
+}
+
+type Ok = Awaited<ReturnType<typeof clientOf>>['ok']
+
+const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => {
+  for (let i = 0; i < 100; i++) {
+    const a = await read()
+    if (done(a)) return a
+    await Bun.sleep(100)
+  }
+  throw new Error('timed out')
+}
+
+const send = (text: string, sessionId?: string) => (c: Client) =>
+  c.messages.send({ payload: { text, sessionId } })
+
+const message = (ok: Ok, id: string) => ok((c) => c.messages.get({ params: { id } }))
+
+const settled = (ok: Ok, id: string) =>
+  until(
+    () => message(ok, id),
+    (m) => m.status._tag === 'answered' || m.status._tag === 'unanswered',
+  )
+
+const finishedRun = (ok: Ok, id: string) =>
+  until(
+    () => ok((c) => c.runs.get({ params: { id } })),
+    (r) => r.status._tag !== 'running',
+  )
+
+const runIdOf = (m: Message) => {
+  if (m.status._tag === 'pending') throw new Error('the message was not handed to a run')
+  return m.status.runId
+}
+
+const stillWaiting = (p: Promise<unknown>) =>
+  Promise.race([
+    p.then(
+      () => false,
+      () => false,
+    ),
+    Bun.sleep(500).then(() => true),
+  ])
+
+const idleSession = async (ok: Ok) => {
+  const first = await ok(send('hi'))
+  await settled(ok, first.id)
+  await finishedRun(ok, runIdOf(first))
+  return first.sessionId
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+const pendingAfterKill = async (docker: ReturnType<typeof fakeDocker>) => {
+  docker.script({ runs: [[{ hang: true }]] })
+  const h = await docker.start()
+  const { ok } = await clientOf(h)
+  const a = await ok(send('A'))
+  await until(
+    () => docker.received().length,
+    (n) => n === 1,
+  )
+  const b = await ok(send('B', a.sessionId))
+  await h.kill()
+  return { home: h.home, a, b }
+}
+
+test('Message は保存してから 202 で返り、Session の ID を省くと新しい Session ができる', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const response = await fetch(`${h.url}/api/messages`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${h.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'hello' }),
+    })
+    expect(response.status).toBe(202)
+    const accepted = Schema.decodeUnknownSync(Message)(await response.json())
+    expect(accepted).toMatchObject({ text: 'hello', status: { _tag: 'delivered' } })
+    expect(accepted.sessionId).toMatch(uuid)
+    expect(await ok((c) => c.sessions.list())).toEqual([
+      expect.objectContaining({ id: accepted.sessionId, createdAt: accepted.receivedAt }),
+    ])
+    expect(await message(ok, accepted.id)).toEqual(accepted)
+
+    const second = await ok(send('another one'))
+    expect(second.sessionId).not.toBe(accepted.sessionId)
+    expect(await ok((c) => c.sessions.list())).toHaveLength(2)
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Host を kill -9 で止めて起こし直しても、受け付けた Message は残る', async () => {
+  const docker = fakeDocker()
+  docker.script({ runs: [[{ hang: true }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await ok(send('A'))
+    const b = await ok(send('B', a.sessionId))
+    await h.kill()
+
+    const again = await docker.start(h.home)
+    try {
+      const after = await clientOf(again)
+      const detail = await after.ok((c) => c.sessions.get({ params: { id: a.sessionId } }))
+      expect(detail.messages.map((m) => [m.id, m.text])).toEqual([
+        [a.id, 'A'],
+        [b.id, 'B'],
+      ])
+      expect(await message(after.ok, b.id)).toMatchObject({ text: 'B', sessionId: a.sessionId })
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(h.home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
+test('存在しない Session と、削除中と古い Agent Sandbox の停止を確かめられない Session への Message は断られ、保存されない', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const first = await ok(send('hi'))
+    const sid = first.sessionId
+    await settled(ok, first.id)
+    await finishedRun(ok, runIdOf(first))
+
+    const missing = crypto.randomUUID()
+    expect(await failure(send('lost', missing))).toMatchObject({
+      _tag: 'SessionNotFound',
+      id: missing,
+    })
+
+    docker.leftover(sid)
+    expect(await failure(send('stale', sid))).toMatchObject({
+      _tag: 'SessionBusy',
+      id: sid,
+      reason: { _tag: 'staleSandbox' },
+    })
+    const detail = await ok((c) => c.sessions.get({ params: { id: sid } }))
+    expect(detail.messages.map((m) => m.text)).toEqual(['hi'])
+
+    docker.allowRemove()
+    docker.holdPs()
+    const removing = ok((c) => c.sessions.remove({ params: { id: sid } }))
+    await until(docker.psHeld, Boolean)
+    expect(await failure(send('removing', sid))).toMatchObject({
+      _tag: 'SessionBusy',
+      id: sid,
+      reason: { _tag: 'removing' },
+    })
+    docker.holdPs(false)
+    await removing
+    expect(await ok((c) => c.sessions.list())).toEqual([])
+    expect(docker.received().map((m) => m.text)).toEqual(['hi'])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('古い Agent Sandbox の確認の間に同じ Session へ送った Message は、確認が済むまで待ち、断られずに処理される', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const sid = await idleSession(ok)
+    docker.holdPs()
+    const b = ok(send('B', sid))
+    await until(docker.psHeld, Boolean)
+    const c = ok(send('C', sid))
+    docker.holdPs(false)
+    const [acceptedB, acceptedC] = await Promise.all([b, c])
+    await Promise.all([settled(ok, acceptedB.id), settled(ok, acceptedC.id)])
+    expect(docker.received().map((m) => m.text)).toEqual(['hi', 'B', 'C'])
+  } finally {
+    docker.holdPs(false)
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Run が終わって次の Run のために古い Agent Sandbox を確かめている間に送った Message は、確認が済むまで待ち、断られずに処理される', async () => {
+  const docker = fakeDocker()
+  docker.script({ runs: [[{ wait: 'go', reply: 'one' }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await ok(send('A'))
+    await until(() => docker.reached('go'), Boolean)
+    const b = await ok(send('B', a.sessionId))
+    docker.holdPs()
+    docker.release('go')
+    await until(docker.psHeld, Boolean)
+    const c = ok(send('C', a.sessionId))
+    docker.holdPs(false)
+    const acceptedC = await c
+    await Promise.all([settled(ok, b.id), settled(ok, acceptedC.id)])
+    expect(docker.received().map((m) => m.text)).toEqual(['A', 'B', 'C'])
+  } finally {
+    docker.holdPs(false)
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('古い Agent Sandbox の確認が失敗すると、待っていた Message も、確認のきっかけの Message と同じく断られ、保存されない', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await clientOf(h)
+    const sid = await idleSession(ok)
+    docker.failPs()
+    docker.holdPs()
+    const b = failure(send('B', sid))
+    await until(docker.psHeld, Boolean)
+    const c = failure(send('C', sid))
+    expect(await stillWaiting(c)).toBe(true)
+    docker.holdPs(false)
+    for (const refused of await Promise.all([b, c]))
+      expect(refused).toMatchObject({
+        _tag: 'SessionBusy',
+        id: sid,
+        reason: { _tag: 'staleSandbox' },
+      })
+
+    docker.failPs(false)
+    const detail = await ok((x) => x.sessions.get({ params: { id: sid } }))
+    expect(detail.messages.map((m) => m.text)).toEqual(['hi'])
+    const d = await ok(send('D', sid))
+    await settled(ok, d.id)
+    expect(docker.received().map((m) => m.text)).toEqual(['hi', 'D'])
+  } finally {
+    docker.holdPs(false)
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Reply は答えた Message と一緒に返り、Session の詳細は Message と Reply を受け付けた順で返し、Run は prompt を持たず自分の Reply を返す', async () => {
+  const docker = fakeDocker()
+  docker.script({ steps: [{ reply: 'pong' }] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const sent = await ok(send('ping'))
+    const answered = await settled(ok, sent.id)
+    expect(answered.status).toEqual({
+      _tag: 'answered',
+      runId: runIdOf(sent),
+      replyId: expect.any(String),
+    })
+    const reply = answered.reply!
+    expect(reply).toEqual({
+      id: answered.status._tag === 'answered' ? answered.status.replyId : '',
+      runId: runIdOf(sent),
+      createdAt: expect.any(Number),
+      ok: true,
+      text: 'pong',
+      messageIds: [sent.id],
+    })
+
+    const run = await finishedRun(ok, runIdOf(sent))
+    expect(run.status).toEqual({ _tag: 'succeeded' })
+    expect(run.replies).toEqual([reply])
+    const body = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+      await (
+        await fetch(`${h.url}/api/runs/${run.id}`, {
+          headers: { authorization: `Bearer ${h.token}` },
+        })
+      ).json(),
+    )
+    expect(body).not.toHaveProperty('prompt')
+    expect(body.status).toEqual({ _tag: 'succeeded' })
+
+    const next = await ok(send('again', sent.sessionId))
+    await settled(ok, next.id)
+    const detail = await ok((c) => c.sessions.get({ params: { id: sent.sessionId } }))
+    expect(detail.messages.map((m) => [m.text, m.status._tag, m.reply?.text])).toEqual([
+      ['ping', 'answered', 'pong'],
+      ['again', 'answered', 'pong'],
+    ])
+    expect(detail.replies.map((r) => r.messageIds)).toEqual([[sent.id], [next.id]])
+    expect(detail.runs.map((r) => r.replies.length)).toEqual([1, 1])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+for (const ending of ['succeeded', 'failed', 'stopped'] as const) {
+  test(`Run が動いている Session に送った Message は待ちになり、その Run が ${ending} で終わると、次の Run が古い順に処理する`, async () => {
+    const docker = fakeDocker()
+    docker.script({
+      runs: [[{ wait: 'go', ...(ending === 'failed' ? { crash: 1 } : { reply: 'one' }) }]],
+    })
+    const h = await docker.start()
+    try {
+      const { ok } = await clientOf(h)
+      const a = await ok(send('A'))
+      const first = runIdOf(a)
+      await until(() => docker.reached('go'), Boolean)
+      const b = await ok(send('B', a.sessionId))
+      const c = await ok(send('C', a.sessionId))
+      for (const queued of [b, c])
+        expect(queued.status).toEqual({ _tag: 'pending', scheduled: true })
+      expect(await ok((x) => x.runs.list())).toHaveLength(1)
+
+      if (ending === 'stopped') await ok((x) => x.runs.cancel({ params: { id: first } }))
+      else docker.release('go')
+
+      const [afterB, afterC] = await Promise.all([settled(ok, b.id), settled(ok, c.id)])
+      for (const m of [afterB, afterC]) {
+        expect(m.status._tag).toBe('answered')
+        expect(runIdOf(m)).not.toBe(first)
+      }
+      expect(runIdOf(afterB)).toBe(runIdOf(afterC))
+      expect(afterB.reply?.messageIds).toEqual([b.id])
+      expect(afterC.reply?.messageIds).toEqual([c.id])
+      expect(docker.received().map((m) => m.text)).toEqual(['A', 'B', 'C'])
+      expect<string>((await finishedRun(ok, first)).status._tag).toBe(
+        { succeeded: 'succeeded', failed: 'failed', stopped: 'interrupted' }[ending],
+      )
+      expect((await message(ok, a.id)).status._tag).toBe(
+        ending === 'succeeded' ? 'answered' : 'unanswered',
+      )
+      expect((await finishedRun(ok, runIdOf(afterB))).status).toEqual({ _tag: 'succeeded' })
+    } finally {
+      await h.stop()
+      docker.remove()
+    }
+  })
+}
+
+test('入力を締め切った後、CLI が終わるまでの間に受け付けた Message は、次の Run が処理する', async () => {
+  const docker = fakeDocker()
+  docker.script({ lingerMs: 1500, steps: [{ reply: 'one' }] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await ok(send('A'))
+    await settled(ok, a.id)
+    const b = await ok(send('B', a.sessionId))
+    expect(b.status).toEqual({ _tag: 'pending', scheduled: true })
+    const answered = await settled(ok, b.id)
+    expect(runIdOf(answered)).not.toBe(runIdOf(a))
+    expect(docker.received().map((m) => m.text)).toEqual(['A', 'B'])
+    expect((await finishedRun(ok, runIdOf(a))).status).toEqual({ _tag: 'succeeded' })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('Host を起こし直したとき、待ちの Message が残っていても Run は始まらず、次に Message を送ると残りも古い順に処理される', async () => {
+  const docker = fakeDocker()
+  const { home, a, b } = await pendingAfterKill(docker)
+  const again = await docker.start(home)
+  try {
+    const { ok } = await clientOf(again)
+    await Bun.sleep(1500)
+    expect(docker.claudeArgs()).toHaveLength(1)
+    expect((await message(ok, a.id)).status).toEqual({ _tag: 'unanswered', runId: runIdOf(a) })
+    expect((await message(ok, b.id)).status).toEqual({ _tag: 'pending', scheduled: false })
+
+    docker.script({})
+    const c = await ok(send('C', a.sessionId))
+    expect(c.status._tag).toBe('delivered')
+    const [afterB, afterC] = await Promise.all([settled(ok, b.id), settled(ok, c.id)])
+    expect(runIdOf(afterB)).toBe(runIdOf(c))
+    expect(runIdOf(afterC)).toBe(runIdOf(c))
+    expect(docker.received().map((m) => m.text)).toEqual(['A', 'B', 'C'])
+    const run = await finishedRun(ok, runIdOf(c))
+    expect(run.status).toEqual({ _tag: 'succeeded' })
+    expect(run.replies.map((r) => r.messageIds)).toEqual([[b.id], [c.id]])
+  } finally {
+    await again.stop()
+    docker.remove()
+  }
+})
+
+test('Host を止めるとき、待ちの Message のために次の Run を始めず、起こし直した後も待ちのまま残る', async () => {
+  const docker = fakeDocker()
+  docker.script({ runs: [[{ hang: true }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await ok(send('A'))
+    await until(
+      () => docker.received().length,
+      (n) => n === 1,
+    )
+    const b = await ok(send('B', a.sessionId))
+    await h.terminate()
+    expect(docker.claudeArgs()).toHaveLength(1)
+
+    const again = await docker.start(h.home)
+    try {
+      const after = await clientOf(again)
+      expect((await message(after.ok, a.id)).status).toEqual({
+        _tag: 'unanswered',
+        runId: runIdOf(a),
+      })
+      expect((await message(after.ok, b.id)).status).toEqual({ _tag: 'pending', scheduled: false })
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(h.home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
+test('Reply の直後に Host を kill -9 で止めても、Reply があるのに待ちの Message も、Reply の無い返事済みの Message も残らない', async () => {
+  const docker = fakeDocker()
+  const { home, a, b } = await pendingAfterKill(docker)
+  const again = await docker.start(home)
+  let killed = false
+  try {
+    const { ok } = await clientOf(again)
+    docker.script({ runs: [[], [{ reply: 'one' }, { wait: 'second', reply: 'two' }]] })
+    const c = await ok(send('C', a.sessionId))
+    await settled(ok, b.id)
+    await until(() => docker.reached('second'), Boolean)
+    await again.kill()
+    killed = true
+
+    const last = await docker.start(home)
+    try {
+      const after = await clientOf(last)
+      const detail = await after.ok((x) => x.sessions.get({ params: { id: a.sessionId } }))
+      const answered = detail.messages.filter((m) => m.status._tag === 'answered')
+      expect(answered.map((m) => m.id)).toEqual([b.id])
+      expect(detail.replies).toEqual([expect.objectContaining({ text: 'one', messageIds: [b.id] })])
+      for (const m of answered) expect(m.reply).toEqual(detail.replies[0])
+      expect(detail.messages.filter((m) => m.status._tag === 'pending')).toEqual([])
+      expect((await message(after.ok, c.id)).status._tag).toBe('unanswered')
+      expect((await message(after.ok, a.id)).status._tag).toBe('unanswered')
+    } finally {
+      await last.stop()
+    }
+  } finally {
+    if (!killed) await again.stop()
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
+test('error の Reply があっても、Run は渡した Message のすべてに Reply が付くと入力を閉じて成功で終わる', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    docker.script({ steps: [{ error: 'error_max_turns', reply: 'turn limit' }] })
+    const limited = await settled(ok, (await ok(send('one'))).id)
+    expect(limited.reply).toMatchObject({ ok: false, error: 'error_max_turns', text: 'turn limit' })
+    expect((await finishedRun(ok, runIdOf(limited))).status).toEqual({ _tag: 'succeeded' })
+
+    docker.script({ steps: [{ apiError: 'model_error', reply: 'API Error: 500' }] })
+    const failed = await settled(ok, (await ok(send('two'))).id)
+    expect(failed.reply).toMatchObject({ ok: false, error: 'model_error', text: 'API Error: 500' })
+    expect((await finishedRun(ok, runIdOf(failed))).status).toEqual({ _tag: 'succeeded' })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('止められた Run と落ちた Run の、Reply の無い Message は返事なしになり、次の Run に渡らない', async () => {
+  const docker = fakeDocker()
+  docker.script({ runs: [[{ hang: true }], [{ crash: 1 }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const stopped = await ok(send('stopped'))
+    await until(
+      () => docker.received().length,
+      (n) => n === 1,
+    )
+    await ok((c) => c.runs.cancel({ params: { id: runIdOf(stopped) } }))
+    expect((await message(ok, stopped.id)).status).toEqual({
+      _tag: 'unanswered',
+      runId: runIdOf(stopped),
+    })
+
+    const crashed = await ok(send('crashed', stopped.sessionId))
+    expect((await settled(ok, crashed.id)).status).toEqual({
+      _tag: 'unanswered',
+      runId: runIdOf(crashed),
+    })
+    expect((await finishedRun(ok, runIdOf(crashed))).status._tag).toBe('failed')
+
+    const next = await ok(send('next', stopped.sessionId))
+    expect((await settled(ok, next.id)).status._tag).toBe('answered')
+    expect(docker.received().map((m) => m.text)).toEqual(['stopped', 'crashed', 'next'])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('POST /runs は無い', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const response = await fetch(`${h.url}/api/runs`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${h.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt: 'hi' }),
+    })
+    expect(response.status).toBe(404)
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})

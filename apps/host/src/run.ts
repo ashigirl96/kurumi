@@ -1,7 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { runAgent } from '@kurumi/agent/agent'
+import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import { type Inbox, runAgent } from '@kurumi/agent/agent'
 import { ensureImage } from '@kurumi/agent/image'
 import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
@@ -31,7 +32,7 @@ export type RunInput = {
   readonly home: string
   readonly id: string
   readonly sessionId: string
-  readonly prompt: string
+  readonly inbox: Inbox
   readonly projectsDir: string
   readonly start: Start
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
@@ -39,6 +40,7 @@ export type RunInput = {
   readonly onEvent: (event: GatewayEvent) => void
   readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
   readonly onUuid: (uuid: string) => void
+  readonly onResult: (result: SDKResultMessage) => void
 }
 
 /** Run の準備で止まった理由。利用者に見せる文なので、そのまま Run の失敗の理由にする */
@@ -105,15 +107,16 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
     Effect.tryPromise(() => openSandbox(spec)),
     () => Effect.promise(() => removeSandbox(spec)),
   )
-  return yield* Effect.tryPromise((signal) =>
+  yield* Effect.tryPromise((signal) =>
     runAgent(
       sandbox,
-      input.prompt,
+      input.inbox,
       input.start,
       (m) => {
         // サブエージェントの発言は別の会話記録に書かれる
         if (m.type === 'assistant' && m.parent_tool_use_id === null) input.onUuid(m.uuid)
         input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken))
+        if (m.type === 'result') input.onResult(m)
       },
       signal,
     ),

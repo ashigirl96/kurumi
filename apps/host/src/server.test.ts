@@ -101,8 +101,11 @@ test('断るときは、型の付いたエラーを返す', async () => {
       c.connections.setEnabled({ params: { name: 'nope' }, payload: { enabled: true } }),
     ),
   ).toMatchObject({ _tag: 'ConnectionNotFound', name: 'nope' })
-  expect(await failure((c) => c.runs.start({ payload: { prompt: 'hi' } }))).toMatchObject({
-    _tag: 'RunRejected',
+  expect(await failure((c) => c.messages.send({ payload: { text: 'hi' } }))).toMatchObject({
+    _tag: 'MessageRejected',
+  })
+  expect(await failure((c) => c.messages.get({ params: { id: 'nope' } }))).toMatchObject({
+    _tag: 'MessageNotFound',
   })
   expect(await failure((c) => c.runs.get({ params: { id: 'nope' } }))).toMatchObject({
     _tag: 'RunNotFound',
@@ -204,10 +207,13 @@ test('Action の一覧を読めない Host は、Plugin を持つ有効な Conne
       c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
     )
     const finished = async () => {
-      const started = await client((c) => c.runs.start({ payload: { prompt: 'hi' } }))
+      const sent = await client((c) => c.messages.send({ payload: { text: 'hi' } }))
       for (let i = 0; i < 100; i++) {
-        const run = await client((c) => c.runs.get({ params: { id: started.id } }))
-        if (run.status._tag !== 'running') return run
+        const { status } = await client((c) => c.messages.get({ params: { id: sent.id } }))
+        if (status._tag === 'unanswered') {
+          const { runId } = status
+          return client((c) => c.runs.get({ params: { id: runId } }))
+        }
         await Bun.sleep(100)
       }
       throw new Error('the Run did not finish')

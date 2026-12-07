@@ -73,28 +73,29 @@ CLI と Web は同じ操作を持つ。
 | Connection を有効・無効にする | `kurumi connection enable <名前>`・`kurumi connection disable <名前>` | Connections の行の Enable のスイッチ |
 | Connection を消す | `kurumi connection remove <名前>` | Connections の remove |
 | Action の一覧 | `kurumi action list` | Actions |
-| Run を始める | `kurumi run start [--session <Session>] [--detach] '<プロンプト>'` | Runs の start（Session を選ぶ） |
+| Message を送る | `kurumi send [--session <Session>] [--detach] '<テキスト>'` | Runs の Send a message（Session を選ぶ） |
 | Run の一覧・詳細 | `kurumi run list`・`kurumi run show <id>` | Runs |
 | Run を止める | `kurumi run cancel <id>` | Runs の Run の詳細の stop |
-| Session の一覧・詳細 | `kurumi session list`・`kurumi session show <id>` | Sessions |
+| Session の一覧・詳細（Message と Reply） | `kurumi session list`・`kurumi session show <id>` | Sessions |
 | Session を消す | `kurumi session remove <id>` | Sessions の詳細の remove |
 
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が有効か（`connection list` は `enabled`・`disabled`）と、対応する Plugin が出る（無ければ `-`）。
 - Connection の有効・無効は `connections.db` に 1 つだけ持ち、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶ手段は無い。足した Connection は有効で、有効・無効の表を持たない古い `connections.db` の Connection は、すべて無効で読まれる。使うなら `connection enable` で有効にする。動いている Run の Credential Gateway は、始めたときの Connection のままで、変えた後に始める Run から効く。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
-- `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` と `tunneled` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
-- `--session` を付けると、その Session の続きとして Run が動き、Agent は前の Run の会話を覚えている。付けなければ新しい Session ができる。会話をやり直したいときは、新しい Session で始める。`run start` は標準エラーに Run と Session の ID を出す。同じ Session で Run が動いている間は、次の Run が `session <id> is busy: run <id> is running` で断られる。異なる Session の Run は同時に動ける。
+- `send` は、Host が Message を保存してから受け付けたと返すと、標準エラーに Message と Session の ID を出し、その Message に答えた Reply が出るまで待つ。`--detach` は受け付けられたらすぐ戻る。待っている間の終わり方は 3 つで、返事済みなら Reply の文を標準出力に出して 0 で終わる（失敗の Reply は、失敗の種類を標準エラーに出して 1 で終わる）。返事なしなら、Reply が無いことと、Message を渡した Run の終わり方を標準エラーに出して 1 で終わる。待ちのまま、動いている Run も次の Run の要求も無くなったら（Run を止めた後で次の Run を始められないときなど）、次に送った Message の Run が処理することを標準エラーに出して 1 で終わる。
+- Message の状態は、待ち（`pending`）・処理中（`delivered`）・返事済み（`answered`）・返事なし（`unanswered`）で、`GET /api/messages/:id` と `session show` が返す。処理中は、Agent が読んだことではなく、動いている Run に渡したことである。待ちは、Run が動いていない Session に送るとすぐ新しい Run に渡り、動いている Session に送ると、その Run が終わったあとの次の Run が古い順に全部まとめて処理する。Run は、渡した Message のすべてに Reply が付くと入力を閉じて成功で終わり、失敗の Reply があっても成功で終わる。
+- `--session` を付けると、その Session の続きとして Run が動き、Agent は前の Run の会話を覚えている。付けなければ新しい Session ができる。会話をやり直したいときは、新しい Session で始める。同じ Session の Run は重ならず、異なる Session の Run は同時に動ける。モデルの API の Connection が無いときと `denied-hosts` が読めないときは、Message を保存せずに断る。
 - どの Session の Run の Agent も、Kurumi Home に 1 つある作業ファイルの置き場（`work/`）を `/work` で読み書きする。Host は作業ファイルの競合を防がないので、同時に動く Run が同じファイルを書くと、片方が消えるか中身が混ざる。
-- `run cancel` は動いている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから、`interrupted`（`user`）になった Run を返す。終わった Run には何もしない。止めた後は、同じ Session で次の Run を始められ、Agent は止めた Run の会話の続きから、ツールの呼び出しが途中で終わったことを知って動く。
-- `session show` は、動いている Run と、その Session の Run の一覧を出す。
-- 前の Run のコンテナが残っている Session は、Host がそのコンテナを消せたと Docker で確かめるまで、次の Run を `session <id> is busy: the old agent sandbox is not confirmed gone; ...` で断る。`session remove` も同じく断る。別の Session の Run は断らない。消えた後に同じ操作を送り直せば受け付けられる。`session show` の `stale sandbox` が、残っているか（Docker に問い合わせられないときも `yes`）を出す。
+- `run cancel` は動いている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから、`interrupted`（`user`）になった Run を返す。終わった Run には何もしない。止めた Run に渡した Message のうち Reply が付いていないものは、Agent が読んだかもしれないので返事なしになり、次の Run に渡し直さない。止めた Run が動いている間に送られて待っていた Message は、止め終わった後の次の Run が処理する。止めただけでは、Host は次の Run を始めない。止めた後は、同じ Session で次の Message を送れ、Agent は止めた Run の会話の続きから、ツールの呼び出しが途中で終わったことを知って動く。
+- `session show` は、動いている Run と、その Session の Message（状態と文）と Run の一覧を出す。`run list`・`run show` の Run は、`prompt` の代わりに自分の Reply を持つ。
+- 前の Run のコンテナが残っている Session は、Host がそのコンテナを消せたと Docker で確かめるまで、Message を保存せずに `session <id> is busy: the old agent sandbox is not confirmed gone; ...` で断る。`session remove` も同じく断る。別の Session の Run は断らない。消えた後に同じ操作を送り直せば受け付けられる。`session show` の `stale sandbox` が、残っているか（Docker に問い合わせられないときも `yes`）を出す。
 - `status` の `leftover sandboxes` は、動いている Run に当たらない Agent のコンテナの数を出す（Docker に問い合わせられないときは `unknown`）。残ったコンテナは共有の作業ファイルに書けるままなので、0 でなければ Docker で確かめる。
-- Session・Run の記録と作業ファイルは Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行しない。
-- `session remove` は、その Session の会話記録と Run の記録を一緒に消す。作業ファイルは残る。Run が動いている間は断り、消している間の Run の開始は `session <id> is busy: it is being removed` で断られる。Agent が会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Session は、全部残っているか、一覧に無いかのどちらかになる。
+- Session・Run の記録と作業ファイルは Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行せず、起動のあとに自分から Run を始めない。落ちたときに Run に渡していた Message は返事なしになり、渡していなかった待ちの Message は待ちのまま残って、次に Message を送ったときの Run が一緒に処理する。
+- `session remove` は、その Session の会話記録と Run の記録を一緒に消す。作業ファイルは残る。Run が動いている間は断り、消している間の Message は `session <id> is busy: it is being removed` で断られる。Agent が会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Session は、全部残っているか、一覧に無いかのどちらかになる。
 - Session・Run・Message・Reply の記録は、Kurumi Home の直下の `kurumi.db` に置く。Host の 1 本の接続が書き、`journal_mode` は WAL、`synchronous` は FULL、外部キーは ON である。スキーマの版は `user_version` に持ち、起動のときに足りない手順を 1 つのトランザクションで当てる。`kurumi.db` の版が Host の知る版より新しいと、Host は起動を止める（新しい版の Host が書いた `kurumi.db` を、古い Host に使わせない）。`sqlite3 <Kurumi Home>/kurumi.db` で中を読める。
 - 古い版の Host が `sessions/<Session の ID>/runs/*.json` に書いた Run の記録は、`kurumi.db` が無い（`user_version` が 0 の）Kurumi Home で Host を起こしたときに、1 度だけ取り込む。取り込みとその記録は 1 つのトランザクションで、途中で落ちれば次の起動が最初からやり直す。1 件でも読めない・形の合わない記録があるか、Run の記録が 1 件も無い Session のディレクトリがあれば、何も入れずに起動を止め、そのファイルかディレクトリの path と理由を出す。直してから起こし直す。取り込んだ後も JSON のファイルは消さない。`running` の記録は `interrupted`（`host`）になり、取り込んだ Message は待ちにならない。本番の Kurumi Home の Host を取り込む版に替える前に、`sessions/` と `connections.db` を別の場所に写しておく（`cp -R <Kurumi Home>/sessions <Kurumi Home>/connections.db <退避先>/`。Host を止めてから写す）。戻すときは、新しい Host を止め、`kurumi.db` と `kurumi.db-wal`・`kurumi.db-shm` を消して、写しを戻す。
 - 起動のときは、残ったコンテナを消し、`kurumi.db` を開いて（必要なら取り込んで）、`tmp/` と、`kurumi.db` に行の無い Session のディレクトリを消してから、動いていた Run を `interrupted`（`host`）にする。
-- 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。新しい Session で始めれば続けられる。
+- 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗し、渡した Message は返事なしになる。新しい Session で始めれば続けられる。
 
 ```text
 <Kurumi Home>/
@@ -118,18 +119,19 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 
 - Template が `plugin` を持つとき（今は `github` だけ）、Connection を足すときにその対応が Connection に写る。**既にある Connection は Plugin を持たない**（自動では書き込まない）。Codemode から使うには、Connection を消して足し直す。
 - Host は、有効な Connection のうち Plugin を持つものから 2 つのファイルを、Kurumi Home に 1 組だけ作る。Connection の追加・削除・有効化・無効化と Host の起動のときに作り直し（DB の変更に追い付いていなければ、Run の開始でも作り直す）、書き手は Host の 1 つの処理だけである。Codemode の設定は `<Kurumi Home>/etc/codemode/config.json` で、コンテナの `/.codemode` に読み取り専用で mount する（`/work` には何も置かない）。設定の秘密は偽の値で、本物は Credential Gateway が付ける。Agent への案内は `<Kurumi Home>/etc/claude-code/.claude/rules/kurumi-actions.md` で、Kurumi Instructions の一部として `/etc/claude-code` ごと読み取り専用で mount する（Action の無いときも同じ）。使える Action の名前・read か write か・説明と、`codemode exec` の使い方を書く。作り直しに失敗しても（Docker が使えないときなど）、Connection の操作は成功し、警告のログだけを残す。
-- `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、有効な Connection に Plugin を持つものがあるときの Run の開始だけが `the Action list is unavailable: <原因>` で失敗し、ほかの操作は影響を受けない。
+- `kurumi action list`（Web は Actions）は、Template が名指した Plugin の Action を出す。一覧はイメージの中の Plugin のコードから作り、Host が最初に必要になったときに 1 度だけ読んで覚える。Docker が使えないときは、一覧の操作と、有効な Connection に Plugin を持つものがあるときの Run（Message の処理）だけが `the Action list is unavailable: <原因>` で失敗し、ほかの操作は影響を受けない。
 - Credential Gateway の出来事（`sent`・`failed`・`refused`・`tunneled`）は通信の観測で、どの Action が動いたかも、外部サービスでの副作用の成否も保証しない。
 
 ## 1 回の Run
 
-1. Host API の `POST /api/runs` を Kurumi のサービスが受け、有効な Connection の秘密を保管から読む。モデルの API の有効な Connection が無ければ断る。
-2. Run を `running` で記録して応答し、裏の fiber で残りを進める。
+1. Host API の `POST /api/messages` を Kurumi のサービスが受け、有効な Connection の秘密と `denied-hosts` を読めるか確かめる。モデルの API の有効な Connection が無いか、読めなければ、Message を保存せずに断る。
+2. Message を `kurumi.db` に保存する。その Session で Run が動いていなければ、待ちの Message を古い順に全部入力に入れた Run を `running` で記録して、Message を応答する。動いていれば、Message は待ちのまま、その Run が終わったら次の Run を始める要求だけをメモリに立てる。裏の fiber で残りを進める。
 3. Codemode の設定と Action の案内が、DB の変更に追い付いていなければ作り直す。Action の一覧は、有効な Connection に Plugin を持つものがあるときだけ読む。
 4. Credential Gateway を `127.0.0.1` の空いている port で起こす（`packages/credential-gateway`）。
 5. `--internal` のネットワークと、秘密を持たない中継を作る（`packages/agent/src/sandbox.ts`）。
-6. Claude Agent SDK の `query()` が、CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。Gateway の出来事は Run に積む。
-7. 終わったら、結果を `succeeded` か `failed` で記録し、コンテナ・中継・ネットワーク・Credential Gateway を消す。
+6. Claude Agent SDK の `query()` が、Streaming Input の入力で CLI をそのネットワークのコンテナで動かす（`packages/agent/src/agent.ts`）。Gateway の出来事は Run に積む。
+7. result を受けるたびに、`user_message_uuids` に載った Message を返事済みにする更新と Reply の記録を 1 つのトランザクションで行い、渡した Message のすべてに Reply が付いたら入力を終える。CLI は入力の列を処理しきってから終わる。
+8. 入力を終えた後に CLI が終わったら `succeeded`、利用者か Host が止めたら `interrupted`、それ以外（準備の失敗、締め切る前に CLI が終わった・落ちた）は `failed` で記録し、Reply が付かなかった Message を返事なしにして、コンテナ・中継・ネットワーク・Credential Gateway を消す。待っていた Message があれば、次の Run を始める。
 
 ## 守っていること
 
@@ -196,7 +198,7 @@ Denied Host が断る範囲は次のとおり。照らすのは要求が名指�
 ## 試験
 
 ```sh
-sh scripts/check-test.sh                                          # docker の要らない試験（Host API と CLI は本物の Host を起こす）
+sh scripts/check-test.sh                                          # docker の要らない試験（Host API と CLI は、偽の docker の中の偽の Claude Code CLI（`apps/host/src/fake-cli.ts`）につないだ本物の Host を起こす）
 KURUMI_DOCKER_CHECKS=1 bun test apps/host/src/isolation.test.ts   # 本物の Docker での隔離
-CLAUDE_REAL_TOKEN=<sk-ant-oat…> bun test apps/cli/src/real.test.ts # CLI から Host を通した、本物の Claude Code での 1 回の Run（GITHUB_REAL_PAT も付けると、github の Plugin で kurumi-sandbox の issue に comment を書く試験も流れる）
+CLAUDE_REAL_TOKEN=<sk-ant-oat…> bun test apps/cli/src/real.test.ts # CLI から Host を通した、本物の Claude Code での Message と Reply（GITHUB_REAL_PAT も付けると、github の Plugin で kurumi-sandbox の issue に comment を書く試験も流れる）
 ```
