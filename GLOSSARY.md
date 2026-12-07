@@ -59,8 +59,16 @@ Connection を足すときに宛先と付け方、対応する Plugin を写す�
 _Avoid_: candidate、preset
 
 **Credential Gateway（資格情報ゲートウェイ）**:
-エージェントの外への通信をすべて受けるもの。Run で名指した Connection の宛先への要求だけを通し、Credential を付けて送る。それ以外の宛先と、プロキシの資格情報を持たない要求は断る。Run ごとに 1 つ作る。
+エージェントの外への通信をすべて受けるもの。Run で名指した Connection の宛先への要求には、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、中身を見ないまま繋ぐ。method と port では絞らない。Denied Host と、名前を引いた番地に Internal Address を含む宛先と、プロキシの資格情報を持たない要求は断る。Run ごとに 1 つ作る。
 _Avoid_: proxy、vault
+
+**Internal Address（内部の番地）**:
+公開されていない番地。ホスト自身、LAN、loopback、link-local、CGNAT（Tailscale を含む）、マルチキャスト、予約済みの番地と、ホストのインターフェースが属する網の番地を指す。Credential Gateway は宛先の名前をホストで引き、引いた番地の 1 つでもこれに当たれば断る。当たらなければ、検査した番地に繋ぎ、名前を引き直さない。
+_Avoid_: private IP、local address
+
+**Denied Host（拒否する宛先）**:
+Connection の有無、method、port にかかわらず、Credential Gateway が断る宛先の名前。利用者が Kurumi Home の file に 1 行に 1 つ書き、Run を始めるたびに読む。要求が名指した名前とだけ完全に一致で照らすので、同じサーバーへ番地や別の名前で届く要求と、サブドメインは断らない。
+_Avoid_: blocklist、denylist
 
 **Policy（ポリシー）**:
 Run の文脈に応じて、ある Connection への要求を Credential Gateway が追加で断る規則。Connection と Credential の権限で足りないときだけ置く。
@@ -79,5 +87,5 @@ _Avoid_: connector、integration、extension
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Workspace と Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、Workspace と Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile
