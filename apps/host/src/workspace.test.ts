@@ -58,6 +58,24 @@ const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => 
 const start = (workspaceId?: string) => (c: Client) =>
   c.runs.start({ payload: { prompt: 'hi', connectionNames: ['anthropic'], workspaceId } })
 
+const finishedOn =
+  (ok: Awaited<ReturnType<typeof clientOf>>['ok']) => async (workspaceId?: string) => {
+    const run = await ok(start(workspaceId))
+    return until(
+      () => ok((c) => c.runs.get({ params: { id: run.id } })),
+      (r) => r.status._tag !== 'running',
+    )
+  }
+
+const rewriteRunRecord = (
+  home: string,
+  run: { readonly id: string; readonly workspaceId: string },
+  change: object,
+) => {
+  const record = join(home, 'workspaces', run.workspaceId, 'runs', `${run.id}.json`)
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), ...change }))
+}
+
 /** Go のモジュールのキャッシュのように、Agent が書き込みを許さずに残すディレクトリ */
 const readOnlyTree = (dir: string) => {
   const leaf = join(dir, 'go', 'pkg', 'mod', 'example.com', 'dep@v1.0.0')
@@ -134,14 +152,7 @@ test('Session の始め方は会話記録で決まり、リンクに替えられ
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
-    const finished = async (workspaceId?: string) => {
-      const run = await ok(start(workspaceId))
-      return until(
-        () => ok((c) => c.runs.get({ params: { id: run.id } })),
-        (r) => r.status._tag !== 'running',
-      )
-    }
+    const finished = finishedOn((await clientOf(h)).ok)
     const first = await finished()
     const { workspaceId: ws, sessionId: sid } = first
     const projects = join(h.home, 'workspaces', ws, 'sessions', sid, 'projects')
@@ -199,8 +210,7 @@ test('改行の無い長すぎる行を含む会話記録は、メモリに載�
     await until(docker.claudeArgs, (lines) => lines.length === 1)
     await h.kill()
     const uuid = crypto.randomUUID()
-    const record = join(home, 'workspaces', ws, 'runs', `${first.id}.json`)
-    writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), uuid }))
+    rewriteRunRecord(home, first, { uuid })
     const transcript = join(home, 'workspaces', ws, 'sessions', sid, 'projects', '-work')
     mkdirSync(transcript, { recursive: true })
     writeFileSync(
@@ -210,17 +220,51 @@ test('改行の無い長すぎる行を含む会話記録は、メモリに載�
 
     const again = await docker.start(home)
     try {
-      const { ok } = await clientOf(again)
-      const run = await ok(start(ws))
-      expect(
-        await until(
-          () => ok((c) => c.runs.get({ params: { id: run.id } })),
-          (r) => r.status._tag !== 'running',
-        ),
-      ).toMatchObject({
-        status: { _tag: 'failed', reason: expect.stringContaining('transcript is lost') },
+      expect((await finishedOn((await clientOf(again)).ok)(ws)).status).toMatchObject({
+        _tag: 'failed',
+        reason: expect.stringContaining('transcript is lost'),
       })
       expect(docker.claudeArgs()).toHaveLength(1)
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
+test('時計が戻った後に始めた Run の会話記録が消えると、Host を起こし直しても会話記録の消失として Run を失敗させる', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  const home = h.home
+  try {
+    const finished = finishedOn((await clientOf(h)).ok)
+    const first = await finished()
+    const { workspaceId: ws, sessionId: sid } = first
+    const second = await finished(ws)
+    await h.kill()
+
+    const firstUuid = crypto.randomUUID()
+    rewriteRunRecord(home, first, { uuid: firstUuid })
+    rewriteRunRecord(home, second, {
+      uuid: crypto.randomUUID(),
+      startedAt: first.startedAt - 60_000,
+    })
+    const transcript = join(home, 'workspaces', ws, 'sessions', sid, 'projects', '-work')
+    mkdirSync(transcript, { recursive: true })
+    writeFileSync(
+      join(transcript, `${sid}.jsonl`),
+      `${JSON.stringify({ type: 'assistant', uuid: firstUuid })}\n`,
+    )
+
+    const again = await docker.start(home)
+    try {
+      expect((await finishedOn((await clientOf(again)).ok)(ws)).status).toMatchObject({
+        _tag: 'failed',
+        reason: expect.stringContaining('transcript is lost'),
+      })
+      expect(docker.claudeArgs()).toHaveLength(2)
     } finally {
       await again.stop()
     }
