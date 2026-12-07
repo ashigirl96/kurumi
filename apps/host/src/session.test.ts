@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
 import {
   chmodSync,
@@ -72,13 +73,20 @@ const finishedOn =
     )
   }
 
-const rewriteRunRecord = (
+/** Host を止めた後の `kurumi.db` で、Run の最後の発言の uuid と開始時刻を書き換える */
+const rewriteRun = (
   home: string,
-  run: { readonly id: string; readonly sessionId: string },
-  change: object,
+  run: { readonly id: string },
+  change: { readonly uuid: string; readonly startedAt?: number },
 ) => {
-  const record = join(home, 'sessions', run.sessionId, 'runs', `${run.id}.json`)
-  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), ...change }))
+  const db = new Database(join(home, 'kurumi.db'))
+  try {
+    db.query(
+      'update runs set last_uuid = ?, started_at = coalesce(?, started_at) where id = ?',
+    ).run(change.uuid, change.startedAt ?? null, run.id)
+  } finally {
+    db.close()
+  }
 }
 
 /** Go のモジュールのキャッシュのように、Agent が書き込みを許さずに残すディレクトリ */
@@ -109,9 +117,6 @@ test('Session を指定しない Run は新しい Session を作り、異なる 
     expect(first.sessionId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     )
-    expect(readdirSync(join(h.home, 'sessions', first.sessionId, 'runs'))).toEqual([
-      `${first.id}.json`,
-    ])
     const running = {
       _tag: 'SessionBusy',
       id: first.sessionId,
@@ -123,6 +128,9 @@ test('Session を指定しない Run は新しい Session を作り、異なる 
     const other = await ok(start())
     expect(other.sessionId).not.toBe(first.sessionId)
     await until(docker.claudeArgs, (lines) => lines.length === 2)
+    // Run の記録は kurumi.db だけに書き、JSON のファイルは書かない
+    expect(statSync(join(h.home, 'kurumi.db')).mode & 0o777).toBe(0o600)
+    expect(existsSync(join(h.home, 'sessions', first.sessionId, 'runs'))).toBe(false)
     expect((await ok((c) => c.runs.list())).map((r) => [r.id, r.sessionId, r.status._tag])).toEqual(
       [
         [other.id, other.sessionId, 'running'],
@@ -402,7 +410,7 @@ test('改行の無い長すぎる行を含む会話記録は、メモリに載�
     await until(docker.claudeArgs, (lines) => lines.length === 1)
     await h.kill()
     const uuid = crypto.randomUUID()
-    rewriteRunRecord(home, first, { uuid })
+    rewriteRun(home, first, { uuid })
     const transcript = join(projectsOf(home, sid), '-work')
     mkdirSync(transcript, { recursive: true })
     writeFileSync(
@@ -438,8 +446,8 @@ test('時計が戻った後に始めた Run の会話記録が消えると、Hos
     await h.kill()
 
     const firstUuid = crypto.randomUUID()
-    rewriteRunRecord(home, first, { uuid: firstUuid })
-    rewriteRunRecord(home, second, {
+    rewriteRun(home, first, { uuid: firstUuid })
+    rewriteRun(home, second, {
       uuid: crypto.randomUUID(),
       startedAt: first.startedAt - 60_000,
     })

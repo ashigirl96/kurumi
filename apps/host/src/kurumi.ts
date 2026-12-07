@@ -25,22 +25,19 @@ import {
   SessionNotFound,
   type Template,
 } from '@kurumi/host-api'
-import { Cause, Context, Effect, Exit, FiberMap, Layer, Semaphore, Struct } from 'effect'
+import { Cause, Context, Effect, Exit, FiberMap, Layer, Semaphore } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
+import { openKurumiDb } from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
 import {
-  createSession,
-  listSessionIds,
   newId,
+  prepareRemoval,
   projectsDir,
-  readRuns,
   recover,
-  removeSession,
-  type RunRecord,
+  removeSessionDir,
   startOf,
-  writeRun,
 } from './sessions.ts'
 
 const modelApi = 'api.anthropic.com:443'
@@ -52,16 +49,23 @@ const reasonOf = (cause: Cause.Cause<unknown>) => {
   return e instanceof RunSetupError ? e.message : Cause.pretty(cause)
 }
 
-const statusOf = (result: SDKResultMessage): RunStatus =>
+type FinishedStatus = Exclude<RunStatus, { readonly _tag: 'running' }>
+
+const statusOf = (result: SDKResultMessage): FinishedStatus =>
   result.subtype === 'success' && !result.is_error
     ? { _tag: 'succeeded', result: result.result }
     : { _tag: 'failed', reason: result.subtype === 'success' ? result.result : result.subtype }
 
-/** 最後の発言の uuid と始めた順の seq は、Host の中で会話記録の検査にだけ使い、Host API の応答に出さない */
-const toRun = (r: RunRecord): Run => Struct.omit(r, ['uuid', 'seq'])
+const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionLabel(id)]
 
-/** `seq` の無い記録は、どの番号の Run よりも前に始めている */
-const seqOf = (r: RunRecord) => r.seq ?? 0
+/** 動いている Run の、終えるまで Host のメモリにだけある状態 */
+type Live = {
+  events: Run['events']
+  toolCalls: Run['toolCalls']
+  uuid?: string
+  /** この Run に渡した Message の ID */
+  readonly messageIds: readonly string[]
+}
 
 /** 応答には Plugin の名前だけを出す。秘密を入れる欄の名前は Host の中に留める */
 const withPluginName = <T extends { readonly plugin?: PluginBinding }>({ plugin, ...rest }: T) =>
@@ -104,7 +108,13 @@ export class Kurumi extends Context.Service<
         yield* Effect.tryPromise(() => removeLabeled(dockerLabel(home))).pipe(
           Effect.catch((e) => Effect.logWarning('could not remove leftover runs', e)),
         )
-        yield* Effect.promise(() => recover(home))
+        const db = yield* Effect.acquireRelease(
+          Effect.sync(() => openKurumiDb(home)),
+          (d) => Effect.sync(d.close),
+        )
+        yield* Effect.promise(() => recover(home, db.sessionIds()))
+        // この Host の前の Run は、Host が落ちたときに終わっている
+        yield* Effect.sync(db.interruptRunning)
         const store = yield* Effect.acquireRelease(
           Effect.sync(() => openConnections(home)),
           (s) => Effect.sync(s.close),
@@ -153,29 +163,27 @@ export class Kurumi extends Context.Service<
         const fork = yield* FiberMap.runtime(fibers)()
         // 利用者が止めた Run。中断を interrupted（user）と interrupted（host）に分ける
         const cancelled = new Set<string>()
-        // 古い順。走っている Run の Tool Call と出来事は、終えるまでここにだけある
-        const runs = new Map<string, RunRecord>(
-          listSessionIds(home)
-            .flatMap((sid) => readRuns(home, sid))
-            .toSorted((a, b) => seqOf(a) - seqOf(b) || a.startedAt - b.startedAt)
-            .map((r) => [r.id, r]),
-        )
-        let lastSeq = [...runs.values()].reduce((max, r) => Math.max(max, seqOf(r)), 0)
+        const live = new Map<string, Live>()
         // Host が唯一の実行主体なので、Session の排他はメモリで足りる
         const busy = new Map<string, SessionBusy['reason']>()
         const startedAt = Date.now()
-        const update = (id: string, change: (run: RunRecord) => RunRecord) => {
-          const run = runs.get(id)
-          if (run) runs.set(id, change(run))
+        const toRun = (r: Run): Run => {
+          const l = live.get(r.id)
+          return l === undefined
+            ? r
+            : {
+                ...r,
+                prompt: db.messageText(l.messageIds[0]!) ?? '',
+                events: l.events,
+                toolCalls: l.toolCalls,
+              }
         }
-        // macOS は大文字と小文字を区別せずにパスを開くので、記録の ID と完全に一致するかで探す
         const sessionOf = (id: string): Session | undefined => {
-          const first = [...runs.values()].find((r) => r.sessionId === id)
-          if (first === undefined) return undefined
+          const stored = db.session(id)
+          if (stored === undefined) return undefined
           const reason = busy.get(id)
           return {
-            id,
-            createdAt: first.startedAt,
+            ...stored,
             ...(reason?._tag === 'running' ? { runningRunId: reason.runId } : {}),
           }
         }
@@ -183,7 +191,6 @@ export class Kurumi extends Context.Service<
           const session = sessionOf(id)
           return session ? Effect.succeed(session) : Effect.fail(new SessionNotFound({ id }))
         }
-        const sandboxLabels = (id: string) => [dockerLabel(home), sessionLabel(id)]
         const release = (id: string) => Effect.sync(() => busy.delete(id))
         /** 失敗と中断では排他を外し、成功した `use` が排他を外す役目を引き継ぐ */
         const claim = <A, E>(id: string, reason: SessionBusy['reason'], use: Effect.Effect<A, E>) =>
@@ -195,7 +202,7 @@ export class Kurumi extends Context.Service<
               if (held) return yield* new SessionBusy({ id, reason: held })
               busy.set(id, reason)
               return yield* restore(
-                Effect.tryPromise(() => removeLabeledContainers(sandboxLabels(id))).pipe(
+                Effect.tryPromise(() => removeLabeledContainers(sandboxLabels(home, id))).pipe(
                   Effect.tapError((e) =>
                     Effect.logWarning(
                       `could not confirm the old agent sandbox of ${id} is gone`,
@@ -210,10 +217,6 @@ export class Kurumi extends Context.Service<
               )
             }),
           )
-        const latestUuid = (sessionId: string) =>
-          [...runs.values()].findLast((r) => r.sessionId === sessionId && r.uuid !== undefined)
-            ?.uuid
-
         return Kurumi.of({
           status: Effect.gen(function* () {
             // 動いている Run の Session のコンテナは、その Run のもの
@@ -227,7 +230,7 @@ export class Kurumi extends Context.Service<
               startedAt,
               home,
               pid: process.pid,
-              runningRuns: [...runs.values()].filter((r) => r.status._tag === 'running').length,
+              runningRuns: live.size,
               leftoverSandboxes,
             }
           }),
@@ -285,29 +288,25 @@ export class Kurumi extends Context.Service<
               catch: () => new ConnectionNotFound({ name }),
             }).pipe(Effect.andThen(changed)),
 
-          listRuns: Effect.sync(() => [...runs.values()].toReversed().map(toRun)),
+          listRuns: Effect.sync(() => db.runs().map(toRun)),
 
           getRun: (id) => {
-            const run = runs.get(id)
+            const run = db.run(id)
             return run ? Effect.succeed(toRun(run)) : Effect.fail(new RunNotFound({ id }))
           },
 
           // fiber は Agent Sandbox と Credential Gateway を消し、記録を書き終えてから終わるので、返す Run は片付けの後のもの
           cancelRun: (id) =>
             Effect.gen(function* () {
-              if (runs.get(id)?.status._tag === 'running') {
+              if (live.has(id)) {
                 cancelled.add(id)
                 yield* FiberMap.remove(fibers, id)
               }
-              const run = runs.get(id)
+              const run = db.run(id)
               return run ? toRun(run) : yield* new RunNotFound({ id })
             }),
 
-          listSessions: Effect.sync(() =>
-            [...new Set([...runs.values()].map((r) => r.sessionId))]
-              .flatMap((id) => sessionOf(id) ?? [])
-              .toSorted((a, b) => b.createdAt - a.createdAt),
-          ),
+          listSessions: Effect.sync(() => db.sessions().flatMap((s) => sessionOf(s.id) ?? [])),
 
           getSession: (id) =>
             Effect.gen(function* () {
@@ -316,16 +315,13 @@ export class Kurumi extends Context.Service<
               const staleSandbox =
                 session.runningRunId !== undefined
                   ? false
-                  : yield* Effect.tryPromise(() => labeledContainers(sandboxLabels(id))).pipe(
+                  : yield* Effect.tryPromise(() => labeledContainers(sandboxLabels(home, id))).pipe(
                       Effect.map((ids) => ids.length > 0),
                       Effect.orElseSucceed(() => true),
                     )
               return {
                 session,
-                runs: [...runs.values()]
-                  .filter((r) => r.sessionId === id)
-                  .toReversed()
-                  .map(toRun),
+                runs: db.runsOfSession(id).map(toRun),
                 staleSandbox,
               }
             }),
@@ -335,12 +331,11 @@ export class Kurumi extends Context.Service<
               yield* claim(
                 id,
                 { _tag: 'removing' },
-                Effect.promise(() => removeSession(home, id)).pipe(
-                  Effect.andThen(
-                    Effect.sync(() => {
-                      for (const r of runs.values()) if (r.sessionId === id) runs.delete(r.id)
-                    }),
-                  ),
+                Effect.sync(() => {
+                  prepareRemoval(home)
+                  db.deleteSession(id)
+                }).pipe(
+                  Effect.andThen(Effect.promise(() => removeSessionDir(home, id))),
                   Effect.ensuring(release(id)),
                 ),
               )
@@ -363,24 +358,32 @@ export class Kurumi extends Context.Service<
                 })
               const sessionId = requested ?? crypto.randomUUID()
               const id = newId()
-              const finish = (status: RunStatus) =>
-                Effect.sync(() =>
-                  update(id, (r) => ({
-                    // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
-                    ...(status._tag === 'interrupted' ? Struct.omit(r, ['uuid']) : r),
+              const finish = (status: FinishedStatus) =>
+                Effect.try(() => {
+                  const l = live.get(id)!
+                  db.finishRun({
+                    runId: id,
                     status,
                     finishedAt: Date.now(),
-                  })),
-                ).pipe(
-                  Effect.andThen(Effect.try(() => writeRun(home, runs.get(id)!))),
+                    // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
+                    lastUuid: status._tag === 'interrupted' ? null : (l.uuid ?? null),
+                    detail: { events: l.events, toolCalls: l.toolCalls },
+                    messageIds: l.messageIds,
+                  })
+                }).pipe(
                   Effect.catch((e) => Effect.logWarning(`could not record run ${id}`, e)),
-                  Effect.ensuring(release(sessionId)),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      live.delete(id)
+                      busy.delete(sessionId)
+                    }),
+                  ),
                   Effect.andThen(Effect.logInfo(`run ${id} ${status._tag}`)),
                 )
               const projects = projectsDir(home, sessionId)
               const execute = Effect.gen(function* () {
                 const start = yield* Effect.promise(() =>
-                  startOf(projects, sessionId, latestUuid(sessionId)),
+                  startOf(projects, sessionId, db.latestUuid(sessionId)),
                 )
                 if (start === undefined)
                   return yield* Effect.fail(
@@ -398,50 +401,68 @@ export class Kurumi extends Context.Service<
                   start,
                   credentials,
                   deniedHosts,
-                  onEvent: (e) => update(id, (r) => ({ ...r, events: [...r.events, e] })),
-                  onToolCalls: (f) => update(id, (r) => ({ ...r, toolCalls: f(r.toolCalls) })),
-                  onUuid: (uuid) => update(id, (r) => ({ ...r, uuid })),
+                  onEvent: (e) => {
+                    const l = live.get(id)
+                    if (l) l.events = [...l.events, e]
+                  },
+                  onToolCalls: (f) => {
+                    const l = live.get(id)
+                    if (l) l.toolCalls = f(l.toolCalls)
+                  },
+                  onUuid: (uuid) => {
+                    const l = live.get(id)
+                    if (l) l.uuid = uuid
+                  },
                 })
               })
               // 記録・排他・fiber を 1 つの同期の区間で揃え、API が記録の無い Run の ID を見せないようにする
-              const begin = Effect.sync(() => {
-                const run: RunRecord = {
-                  id,
-                  prompt,
-                  sessionId,
-                  startedAt: Date.now(),
-                  seq: ++lastSeq,
-                  status: { _tag: 'running' },
-                  events: [],
-                  toolCalls: [],
-                }
-                // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
-                if (requested === undefined) createSession(home, run)
-                else writeRun(home, run)
-                runs.set(id, run)
-                busy.set(sessionId, { _tag: 'running', runId: id })
-                fork(
-                  id,
-                  execute.pipe(
-                    Effect.onExit((exit) =>
-                      finish(
-                        Exit.isSuccess(exit)
-                          ? statusOf(exit.value)
-                          : Cause.hasInterruptsOnly(exit.cause)
-                            ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
-                            : { _tag: 'failed', reason: reasonOf(exit.cause) },
+              const begin = Effect.try({
+                try: (): Run => {
+                  const messageId = crypto.randomUUID()
+                  const run: Run = {
+                    id,
+                    prompt,
+                    sessionId,
+                    startedAt: Date.now(),
+                    status: { _tag: 'running' },
+                    events: [],
+                    toolCalls: [],
+                  }
+                  // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
+                  db.beginRun({
+                    sessionId,
+                    newSession: requested === undefined,
+                    runId: id,
+                    messageId,
+                    prompt,
+                    now: run.startedAt,
+                  })
+                  live.set(id, { events: [], toolCalls: [], messageIds: [messageId] })
+                  busy.set(sessionId, { _tag: 'running', runId: id })
+                  fork(
+                    id,
+                    execute.pipe(
+                      Effect.onExit((exit) =>
+                        finish(
+                          Exit.isSuccess(exit)
+                            ? statusOf(exit.value)
+                            : Cause.hasInterruptsOnly(exit.cause)
+                              ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
+                              : { _tag: 'failed', reason: reasonOf(exit.cause) },
+                        ),
                       ),
                     ),
-                  ),
-                )
-                return run
+                  )
+                  return run
+                },
+                catch: (e) => new RunRejected({ message: messageOf(e) }),
               })
               // 新しい Session には前の Run のコンテナが無く、確かめる間はまだ Run が無いので古い Agent Sandbox を理由に断る
               const run = yield* requested === undefined
                 ? begin
                 : claim(sessionId, { _tag: 'staleSandbox' }, begin)
               yield* Effect.logInfo(`run ${id} started`)
-              return toRun(run)
+              return run
             }),
         })
       }),

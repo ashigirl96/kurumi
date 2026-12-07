@@ -10,7 +10,6 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
   renameSync,
   writeFileSync,
 } from 'node:fs'
@@ -18,27 +17,12 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { kurumiInstructionsDir } from '@kurumi/agent/image'
-import { Run } from '@kurumi/host-api'
 import { Option, Predicate, Schema } from 'effect'
 
 export const newId = () => randomBytes(6).toString('hex')
 
 const isSessionId = (id: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
-
-/**
- * `uuid` は、その Run で最後に流れた assistant のメッセージのもので、Host の中だけで使う。
- * `seq` は Kurumi Home で Run を始めた順の番号で、時計が戻っても実行した順に並べるためにある
- */
-export const RunRecord = Schema.Struct({
-  ...Run.fields,
-  uuid: Schema.optional(Schema.String),
-  seq: Schema.optional(Schema.Number),
-})
-export type RunRecord = typeof RunRecord.Type
-
-const decodeRun = Schema.decodeUnknownOption(Schema.fromJsonString(RunRecord))
-const encodeRun = Schema.encodeSync(Schema.fromJsonString(RunRecord))
 
 export const tmpDir = (home: string) => join(home, 'tmp')
 export const workDir = (home: string) => join(home, 'work')
@@ -47,7 +31,6 @@ export const codemodeDir = (home: string) => join(home, 'etc', 'codemode')
 const sessionsDir = (home: string) => join(home, 'sessions')
 export const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
 export const projectsDir = (home: string, id: string) => join(sessionDir(home, id), 'projects')
-const runPath = (dir: string, runId: string) => join(dir, 'runs', `${runId}.json`)
 
 /** Host のプロセスがどこで落ちても、古い中身か新しい中身のどちらかになる。一時ファイルは起動のときに消える */
 export const writeAtomically = (home: string, path: string, data: string) => {
@@ -55,16 +38,6 @@ export const writeAtomically = (home: string, path: string, data: string) => {
   mkdirSync(tmpDir(home), { recursive: true, mode: 0o700 })
   writeFileSync(tmp, data, { mode: 0o600 })
   renameSync(tmp, path)
-}
-
-/** 揃えてから名前を変えて置くので、一覧に出た Session は必ず最初の Run の記録を持つ */
-export const createSession = (home: string, run: RunRecord) => {
-  const staging = join(tmpDir(home), `session-${run.sessionId}`)
-  mkdirSync(join(staging, 'projects'), { recursive: true, mode: 0o700 })
-  mkdirSync(join(staging, 'runs'), { mode: 0o700 })
-  writeFileSync(runPath(staging, run.id), encodeRun(run), { mode: 0o600 })
-  mkdirSync(sessionsDir(home), { recursive: true, mode: 0o700 })
-  renameSync(staging, sessionDir(home, run.sessionId))
 }
 
 export const entries = (dir: string) => {
@@ -76,16 +49,6 @@ export const entries = (dir: string) => {
 }
 
 export const listSessionIds = (home: string) => entries(sessionsDir(home)).filter(isSessionId)
-
-export const readRuns = (home: string, sessionId: string) => {
-  const dir = join(sessionDir(home, sessionId), 'runs')
-  return entries(dir).flatMap((name) =>
-    Option.toArray(decodeRun(readFileSync(join(dir, name), 'utf8'))),
-  )
-}
-
-export const writeRun = (home: string, run: RunRecord) =>
-  writeAtomically(home, runPath(sessionDir(home, run.sessionId), run.id), encodeRun(run))
 
 /** リンクを開かない `O_NOFOLLOW` で開いたディレクトリだけを変えるので、Agent が置いたリンクの先の権限は変わらない */
 const allowRemoving = (dir: string) => {
@@ -114,23 +77,36 @@ export const removeTree = (path: string) =>
     return rm(path, { recursive: true, force: true })
   })
 
-/** `tmp/` へ名前を変えた時点で一覧から消え、消し残しは起動のときに `tmp/` ごと消える */
-export const removeSession = async (home: string, id: string) => {
-  const trash = join(tmpDir(home), `removed-${id}`)
+/**
+ * 行を消した後に落ちても、ディレクトリは `sessions/` か `tmp/` に残るだけで、起動のときに消える。
+ * 行を消す前に `tmp/` を用意するのは、用意できないときに Session を消しかけにしないため
+ */
+export const prepareRemoval = (home: string) =>
   mkdirSync(tmpDir(home), { recursive: true, mode: 0o700 })
-  renameSync(sessionDir(home, id), trash)
+
+/** Session の行を消した後に呼ぶ。Run が会話記録を作る前に失敗した Session は、ディレクトリが無い */
+export const removeSessionDir = async (home: string, id: string) => {
+  const trash = join(tmpDir(home), `removed-${id}`)
+  try {
+    renameSync(sessionDir(home, id), trash)
+  } catch (e) {
+    if (Predicate.hasProperty(e, 'code') && e.code === 'ENOENT') return
+    throw e
+  }
   await removeTree(trash).catch(() => undefined)
 }
 
-export const recover = async (home: string) => {
+export const recover = async (home: string, knownSessions: ReadonlySet<string>) => {
   await removeTree(tmpDir(home))
+  // 行の無い Session のディレクトリは、Session を消す途中で落ちた Host が残したもの
+  await Promise.all(
+    listSessionIds(home)
+      .filter((sid) => !knownSessions.has(sid))
+      .map((sid) => removeTree(sessionDir(home, sid))),
+  )
   await removeTree(instructionsDir(home))
   cpSync(kurumiInstructionsDir, instructionsDir(home), { recursive: true })
   mkdirSync(workDir(home), { recursive: true, mode: 0o700 })
-  for (const sid of listSessionIds(home))
-    for (const run of readRuns(home, sid))
-      if (run.status._tag === 'running')
-        writeRun(home, { ...run, status: { _tag: 'interrupted', by: 'host' } })
 }
 
 export type Start = { readonly resume: string } | { readonly sessionId: string }
