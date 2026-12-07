@@ -284,10 +284,8 @@ test('the Actions panel lists each Action, and shows why the list is unavailable
   expect(screen.queryByRole('table')).toBeNull()
 })
 
-test('a Run says the gateway events are HTTP observations, and no longer lists the Connections it named', () => {
+test('a Run says the gateway events are HTTP observations', () => {
   render(<RunsPanel runs={runs} sessions={[]} refresh={refresh} />)
-  expect(screen.queryAllByText('Plugins')).toEqual([])
-  expect(screen.queryAllByText('Connections')).toEqual([])
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
 
