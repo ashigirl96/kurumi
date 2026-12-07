@@ -213,6 +213,24 @@ test('a Run shows its Plugins, and says the gateway events are HTTP observations
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
 
+const row = (host: string) => screen.getByText(host).closest('tr')!.textContent
+
+test('Credential Gateway の出来事に、公開の宛先への tunnel と、断った理由を出す', () => {
+  const run: Run = {
+    ...runs[0]!,
+    id: 'run-events',
+    events: [
+      { kind: 'tunneled', host: 'example.com', port: 443 },
+      { kind: 'refused', status: 403, host: 'denied.test', port: 443, reason: 'denied-host' },
+      { kind: 'refused', status: 403, host: '127.0.0.1', port: 80, reason: 'internal-address' },
+    ],
+  }
+  render(<RunsPanel runs={[run]} connections={connections} workspaces={[]} refresh={refresh} />)
+  expect(row('example.com:443')).toContain('tunneled')
+  expect(row('denied.test:443')).toContain('403 denied-host')
+  expect(row('127.0.0.1:80')).toContain('403 internal-address')
+})
+
 test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見出しから開ける', () => {
   const command = "codemode exec '\nawait github.issue.get({ number: 1 })\n'"
   const run: Run = {

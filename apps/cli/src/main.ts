@@ -174,7 +174,7 @@ const run = Command.make('run').pipe(
           }),
         )
         for (const e of done.events)
-          if (e.kind !== 'sent')
+          if (e.kind !== 'sent' && e.kind !== 'tunneled')
             yield* Console.error(`kurumi: gateway observed ${JSON.stringify(e)}`)
         if (done.status._tag === 'succeeded') yield* Console.log(done.status.result)
         if (done.status._tag === 'failed') yield* fail(`the run failed: ${done.status.reason}`)
