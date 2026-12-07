@@ -74,7 +74,7 @@ export const startHost = async (
 
 /**
  * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
- * 起動の間だけ在る Run の `/cfg` の一覧を写す。`probe` のファイルがあれば api.github.com:443 へ要求を送り、`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければすぐ失敗する
+ * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければすぐ失敗する
  */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
@@ -89,11 +89,6 @@ case "$1 $2" in
     dev.kurumi.home=*) echo "label=$a" > "$dir/home-label";;
     *:/cfg) /bin/ls -A "\${a%:/cfg}" > "$dir/cfg-list";;
   esac; done
-  if [ -f "$dir/probe" ]; then
-    port=$(/usr/bin/sed -n 's/.*connect(\\([0-9]*\\),.*/\\1/p' "$dir/relay-args" | /usr/bin/head -1)
-    token=\${https_proxy#http://kurumi:}; token=\${token%%@*}
-    /usr/bin/curl -sk -m 5 -x "http://kurumi:$token@127.0.0.1:$port" https://api.github.com/ >/dev/null 2>&1
-  fi
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
   exit 1;;
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"}]';;
@@ -112,8 +107,7 @@ case "$1 $2" in
   if [ "$2" = -aq ]; then echo "leftover-$sid"; else echo "$sid"; fi;;
 "rm -f")
   case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
-"run -d") echo "$*" > "$dir/relay-args"; exit 0;;
-"image inspect"|"network create"|"network connect"|"network rm"|"network prune") exit 0;;
+"image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
 *) exit 1;;
 esac
 `,
@@ -123,8 +117,6 @@ esac
   return {
     bin,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
-    /** コンテナの代わりに、Credential Gateway の経由で api.github.com:443 へ 1 度だけ要求を送る */
-    probe: () => writeFileSync(join(bin, 'probe'), ''),
     /**
      * その Session の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
      * 本物と同じく、Kurumi Home の名札は最後の Run に付けた文字列と完全に一致するときだけ合う

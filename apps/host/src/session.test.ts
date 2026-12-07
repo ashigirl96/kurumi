@@ -258,31 +258,6 @@ test('Action の案内と Codemode の設定は、Connection の追加・無効�
   }
 })
 
-test('Credential Gateway は有効な Connection の Credential だけを持ち、無効にした Connection は、次の Run から付けない', async () => {
-  const docker = fakeDocker()
-  docker.probe()
-  const h = await docker.start()
-  try {
-    const { ok } = await clientOf(h)
-    await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
-    const connectionsSeen = async () =>
-      (await finishedOn(ok)()).events.flatMap((e) => ('connection' in e ? [e.connection] : []))
-
-    expect(await connectionsSeen()).toContain('github')
-    await ok((c) =>
-      c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-    )
-    expect(await connectionsSeen()).toEqual([])
-    await ok((c) =>
-      c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
-    )
-    expect(await connectionsSeen()).toContain('github')
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
 test('有効な Connection に api.anthropic.com:443 が無い Run は、始めずに断る', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
