@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { hostTokenPath } from '@kurumi/host-api'
 
@@ -13,12 +13,15 @@ export const freePort = () =>
     })
   })
 
-/** 一時の Kurumi Home で、本物の Host のプロセスを起こす。`stop` は起こしたプロセスだけを止める */
+/**
+ * 本物の Host のプロセスを起こす。`home` を省くと一時の Kurumi Home を作る。
+ * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`kill` は kill -9 で止めて Kurumi Home を残す
+ */
 export const startHost = async (
   webOrigin = 'http://localhost:5173',
   env: Record<string, string> = {},
+  home = mkdtempSync(join(tmpdir(), 'kurumi-host-')),
 ) => {
-  const home = mkdtempSync(join(tmpdir(), 'kurumi-host-'))
   const port = await freePort()
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts')], {
     env: {
@@ -54,5 +57,64 @@ export const startHost = async (
       await proc.exited
       rmSync(home, { recursive: true, force: true })
     },
+    kill: async () => {
+      proc.kill('SIGKILL')
+      await proc.exited
+    },
+  }
+}
+
+/**
+ * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
+ * Run の `/cfg/settings.json` を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければすぐ失敗する
+ */
+export const fakeDocker = () => {
+  const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
+  writeFileSync(
+    join(bin, 'docker'),
+    `#!/bin/sh
+dir='${bin}'
+case "$1 $2" in
+"run -i")
+  echo "$*" >> "$dir/claude-args"
+  for a in "$@"; do case "$a" in *:/cfg) /bin/cp "\${a%:/cfg}/settings.json" "$dir/settings.json";; esac; done
+  [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
+  exit 1;;
+"logs "*) echo listening;;
+"ps -aq")
+  [ -f "$dir/ps-hold" ] && : > "$dir/ps-held"
+  while [ -f "$dir/ps-hold" ]; do /bin/sleep 0.05; done
+  [ -f "$dir/ps-fails" ] && exit 1
+  [ -f "$dir/leftover" ] || exit 0
+  ws=$(/bin/cat "$dir/leftover")
+  case "$*" in *dev.kurumi.workspace=*) case "$*" in *"dev.kurumi.workspace=$ws"*) ;; *) exit 0;; esac;; esac
+  echo "leftover-$ws";;
+"rm -f")
+  case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
+"image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
+*) exit 1;;
+esac
+`,
+  )
+  chmodSync(join(bin, 'docker'), 0o755)
+  const env = { PATH: `${bin}:${dirname(process.execPath)}` }
+  return {
+    bin,
+    hang: () => writeFileSync(join(bin, 'hang'), ''),
+    /** その Workspace の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない */
+    leftover: (workspaceId: string) => writeFileSync(join(bin, 'leftover'), workspaceId),
+    allowRemove: () => writeFileSync(join(bin, 'removable'), ''),
+    failPs: (fail = true) =>
+      fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),
+    /** `holdPs(false)` まで `docker ps` を返さない。`psHeld` は、止めた `docker ps` が来たか */
+    holdPs: (hold = true) =>
+      hold ? writeFileSync(join(bin, 'ps-hold'), '') : rmSync(join(bin, 'ps-hold')),
+    psHeld: () => existsSync(join(bin, 'ps-held')),
+    claudeArgs: () =>
+      existsSync(join(bin, 'claude-args'))
+        ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')
+        : [],
+    start: (home?: string) => startHost('http://localhost:5173', env, home),
+    remove: () => rmSync(bin, { recursive: true, force: true }),
   }
 }

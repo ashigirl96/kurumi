@@ -1,11 +1,17 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ensureImage, readActions } from '@kurumi/agent/image'
-import { openSandbox, removeSandbox, type Sandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
+import {
+  labeledContainers,
+  openSandbox,
+  removeSandbox,
+  type Sandbox,
+  type SandboxSpec,
+} from '@kurumi/agent/sandbox'
 import { type Credential, type HostPortKey, templates } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import {
@@ -15,8 +21,9 @@ import {
 } from '@kurumi/credential-gateway/gateway'
 
 import { writeCodemodeFiles } from './codemode.ts'
-import { dockerLabel } from './run.ts'
+import { dockerLabel, workspaceLabel } from './run.ts'
 import { startHost } from './testing.ts'
+import { createWorkspace, projectsDir } from './workspaces.ts'
 
 const portOf = (server: Server) => {
   const address = server.address()
@@ -71,13 +78,17 @@ beforeAll(async () => {
       'api.github.com:443': `http://127.0.0.1:${portOf(echo)}`,
     },
   })
+  // Host と同じ置き場所。Run の記録は Workspace の下に置き、どこにも mount しない
+  const workspace = createWorkspace(dir)
+  writeFileSync(join(dir, 'workspaces', workspace.id, 'runs', 'marker-run.json'), '{}')
   const dirs = {
     configDir: join(dir, 'cfg'),
     codemodeDir: join(dir, 'codemode'),
-    workspaceDir: join(dir, 'work'),
+    workspaceDir: workspace.files,
+    projectsDir: projectsDir(dir, workspace.id, workspace.sessionId),
     homeDir: join(dir, 'home'),
   }
-  for (const d of Object.values(dirs)) mkdirSync(d)
+  for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
   // Run の開始と同じ準備。example の Connection は Plugin を持たない
   writeCodemodeFiles(
     dirs,
@@ -87,6 +98,7 @@ beforeAll(async () => {
   spec = {
     name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel(dir),
+    workspaceLabel: workspaceLabel(workspace.id),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,
@@ -105,8 +117,8 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const sh = async (script: string) => {
-  const child = sandbox.spawn(['sh', '-c', script])
+const sh = async (script: string, box = sandbox) => {
+  const child = box.spawn(['sh', '-c', script])
   child.stdin.end()
   let out = ''
   child.stdout.on('data', (c: Buffer) => (out += c))
@@ -148,6 +160,67 @@ test.skipIf(!enabled)('ルートは書けず、作業場所は書ける', async 
   expect((await sh('touch /opt/x')).code).not.toBe(0)
   expect((await sh('touch /work/x /tmp/x')).code).toBe(0)
 })
+
+test.skipIf(!enabled)(
+  '会話記録の置き場の /cfg/projects だけが次の Run に残り、/cfg の残りと Workspace の記録は見えない',
+  async () => {
+    const write = await sh(
+      'mkdir -p /cfg/projects/-work && echo kept > /cfg/projects/-work/t.jsonl && echo hook > /cfg/settings.local.json',
+    )
+    expect(write.code).toBe(0)
+    const next = { ...spec!, name: `${spec!.name}-next`, configDir: join(dir, 'cfg-next') }
+    mkdirSync(next.configDir)
+    const nextSandbox = await openSandbox(next)
+    try {
+      expect((await sh('cat /cfg/projects/-work/t.jsonl', nextSandbox)).out).toBe('kept')
+      expect((await sh('ls -A /cfg', nextSandbox)).out).toBe('projects')
+      const found = await sh(
+        'find / \\( -name workspace.json -o -name marker-run.json \\) 2>/dev/null',
+        nextSandbox,
+      )
+      expect(found.out).toBe('')
+    } finally {
+      await removeSandbox(next)
+    }
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Agent は mount の元の files/ と projects/ そのものを、Agent Sandbox の中から替えられない',
+  async () => {
+    for (const target of ['/work', '/cfg/projects']) {
+      expect((await sh(`mv ${target} ${target}-moved`)).code).not.toBe(0)
+      expect((await sh(`rmdir ${target}`)).code).not.toBe(0)
+      expect((await sh(`echo still > ${target}/mounted`)).code).toBe(0)
+    }
+    for (const source of [spec!.workspaceDir, spec!.projectsDir]) {
+      expect(lstatSync(source).isDirectory()).toBe(true)
+      expect(readFileSync(join(source, 'mounted'), 'utf8')).toBe('still\n')
+    }
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'Docker に、その Workspace の Agent のコンテナだけを、Kurumi Home と Workspace の名札で問い合わせられる',
+  async () => {
+    const labels = [spec!.label, spec!.workspaceLabel]
+    const running = sh('sleep 5')
+    try {
+      let ids: string[] = []
+      for (let i = 0; i < 50 && ids.length === 0; i++) {
+        ids = await labeledContainers(labels)
+        await Bun.sleep(100)
+      }
+      expect(ids).toHaveLength(1)
+      expect(await labeledContainers([spec!.label, workspaceLabel('000000000000')])).toEqual([])
+    } finally {
+      await running
+    }
+  },
+  60_000,
+)
 
 test.skipIf(!enabled)(
   'Plugin の Action は偽の上流に届き、上流には偽の値ではなく本物の秘密が届く',

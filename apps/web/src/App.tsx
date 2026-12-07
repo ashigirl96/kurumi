@@ -2,7 +2,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { useCallback, useEffect, useState } from 'react'
 
 import { host } from './host.ts'
-import { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel } from './panels.tsx'
+import { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, WorkspacesPanel } from './panels.tsx'
 
 /** Host の状態を `ms` ごとに読み直す。Web は状態を持たず、表示するだけ */
 const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
@@ -29,6 +29,7 @@ const loadConnections = () => host((c) => c.connections.list())
 const loadTemplates = () => host((c) => c.connections.templates())
 const loadActions = () => host((c) => c.actions.list())
 const loadRuns = () => host((c) => c.runs.list())
+const loadWorkspaces = () => host((c) => c.workspaces.list())
 
 const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
   const state = reachable === undefined ? 'checking' : reachable ? 'up' : 'down'
@@ -47,6 +48,16 @@ export const App = () => {
   const templates = usePoll(loadTemplates, 60_000)
   const actions = usePoll(loadActions, 60_000)
   const runs = usePoll(loadRuns, 1000)
+  const workspaces = usePoll(loadWorkspaces, 2000)
+  const [selected, setSelected] = useState<string>()
+  const loadDetail = useCallback(
+    () =>
+      selected === undefined
+        ? Promise.resolve(undefined)
+        : host((c) => c.workspaces.get({ params: { id: selected } })),
+    [selected],
+  )
+  const detail = usePoll(loadDetail, 1000)
   const reachable = status.error ? false : status.value ? true : undefined
 
   return (
@@ -62,6 +73,7 @@ export const App = () => {
             <TabsTab value="connections">Connections</TabsTab>
             <TabsTab value="actions">Actions</TabsTab>
             <TabsTab value="runs">Runs</TabsTab>
+            <TabsTab value="workspaces">Workspaces</TabsTab>
           </TabsList>
           <TabsPanel value="host">
             <HostPanel status={status.value} error={status.error} />
@@ -80,7 +92,16 @@ export const App = () => {
             <RunsPanel
               runs={runs.value}
               connections={connections.value ?? []}
+              workspaces={workspaces.value ?? []}
               refresh={runs.refresh}
+            />
+          </TabsPanel>
+          <TabsPanel value="workspaces">
+            <WorkspacesPanel
+              workspaces={workspaces.value}
+              detail={detail.value}
+              select={setSelected}
+              refresh={workspaces.refresh}
             />
           </TabsPanel>
         </Tabs>

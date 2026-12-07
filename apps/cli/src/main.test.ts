@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { templates } from '@kurumi/connections/model'
-import { startHost } from '@kurumi/host/testing'
+import { fakeDocker, startHost } from '@kurumi/host/testing'
 
 let host: Awaited<ReturnType<typeof startHost>>
 beforeAll(async () => {
@@ -96,6 +96,86 @@ test('Host が断った操作は、理由を 1 行で出して 1 で終わる', 
   expect(missing).toMatchObject({ code: 1, err: 'kurumi: no connection named nope\n' })
 })
 
+test('Run を Workspace で続け、Workspace の一覧と、Session ごとにまとめた Run を出す。動いている Workspace への Run は断る', async () => {
+  const docker = fakeDocker()
+  docker.hang()
+  const h = await docker.start()
+  try {
+    expect(
+      (await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })).code,
+    ).toBe(0)
+    const started = await kurumi(['run', 'start', '--detach', '-c', 'anthropic', 'hi'], h)
+    const [, runId, ws, sid] =
+      /run (\w+), workspace (\w+), session ([\w-]+)/.exec(started.err) ?? []
+    expect(started.code).toBe(0)
+    expect((await kurumi(['workspace', 'list'], h)).out).toMatch(
+      new RegExp(`^${ws}\t${sid}\t\\S+\t${runId}\n$`),
+    )
+    const shown = await kurumi(['workspace', 'show', ws!], h)
+    expect(shown.out).toContain(`session\t${sid}\n`)
+    expect(shown.out).toContain('stale sandbox\tno\n')
+    expect(shown.out).toContain(`\nsession ${sid} (active)\n${runId}\trunning\t`)
+    expect(await kurumi(['run', 'start', '-w', ws!, '-c', 'anthropic', 'again'], h)).toMatchObject({
+      code: 1,
+      err: `kurumi: workspace ${ws} is busy: run ${runId} is running\n`,
+    })
+    const cancelled = await kurumi(['run', 'cancel', runId!], h)
+    expect(cancelled.code).toBe(0)
+    expect(cancelled.out).toMatch(new RegExp(`^${runId}\tinterrupted\t\\S+\thi\n$`))
+    expect(await kurumi(['run', 'cancel', 'nope'], h)).toMatchObject({
+      code: 1,
+      err: 'kurumi: no run nope\n',
+    })
+    expect(
+      (await kurumi(['run', 'start', '--detach', '-w', ws!, '-c', 'anthropic', 'again'], h)).code,
+    ).toBe(0)
+    expect(await kurumi(['workspace', 'show', 'nope'], h)).toMatchObject({
+      code: 1,
+      err: 'kurumi: no workspace nope\n',
+    })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('古い Agent Sandbox が残る Workspace は、詳細にそう出し、Run と削除を断る。消えた後は消せる', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
+    const [, ws] =
+      /workspace (\w+)/.exec((await kurumi(['run', 'start', '-c', 'anthropic', 'hi'], h)).err) ?? []
+    docker.leftover(ws!)
+    expect((await kurumi(['workspace', 'show', ws!], h)).out).toContain('stale sandbox\tyes\n')
+    const busy = {
+      code: 1,
+      err: `kurumi: workspace ${ws} is busy: the old agent sandbox is not confirmed gone; try again once its container is removed\n`,
+    }
+    expect(await kurumi(['run', 'start', '-w', ws!, '-c', 'anthropic', 'again'], h)).toMatchObject(
+      busy,
+    )
+    expect(await kurumi(['workspace', 'remove', ws!], h)).toMatchObject(busy)
+    docker.allowRemove()
+    docker.holdPs()
+    const removing = kurumi(['workspace', 'remove', ws!], h)
+    while (!docker.psHeld()) await Bun.sleep(50)
+    expect(await kurumi(['run', 'start', '-w', ws!, '-c', 'anthropic', 'again'], h)).toMatchObject({
+      code: 1,
+      err: `kurumi: workspace ${ws} is busy: it is being removed\n`,
+    })
+    docker.holdPs(false)
+    expect(await removing).toMatchObject({ code: 0, out: `removed ${ws}\n` })
+    expect(await kurumi(['workspace', 'remove', ws!], h)).toMatchObject({
+      code: 1,
+      err: `kurumi: no workspace ${ws}\n`,
+    })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
 test('Host のトークンが無ければ、Host を起こすよう出して 1 で終わる。--help は Host 無しでも出る', async () => {
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), 'status'], {
     env: { ...process.env, KURUMI_HOST_URL: host.url, KURUMI_HOME: '/nonexistent-kurumi-home' },
@@ -115,6 +195,31 @@ test('Host に繋がらなければ、そう出して 1 で終わる', async () 
   const r = await kurumi(['status'], { url: 'http://127.0.0.1:9' })
   expect(r.code).toBe(1)
   expect(r.err).toContain('kurumi: cannot reach the Host')
+})
+
+test('Workspace をリセットすると新しい Session を出し、前の Run は古い Session の下に出す', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
+    const started = await kurumi(['run', 'start', '-c', 'anthropic', 'hi'], h)
+    const [, runId, ws, sid] =
+      /run (\w+), workspace (\w+), session ([\w-]+)/.exec(started.err) ?? []
+    const reset = await kurumi(['workspace', 'reset', ws!], h)
+    expect(reset.code).toBe(0)
+    const [, next] = new RegExp(`^reset ${ws}, session ([\\w-]+)\n$`).exec(reset.out) ?? []
+    expect(next).toMatch(/^[0-9a-f-]{36}$/)
+    expect(next).not.toBe(sid)
+    const shown = (await kurumi(['workspace', 'show', ws!], h)).out
+    expect(shown).toContain(`\nsession ${next} (active)\n\nsession ${sid}\n${runId}\tfailed\t`)
+    expect(await kurumi(['workspace', 'reset', 'nope'], h)).toMatchObject({
+      code: 1,
+      err: 'kurumi: no workspace nope\n',
+    })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
 })
 
 test('Zsh の補完を CLI の定義から作る。Template は保管が知る名前を候補に出す', async () => {

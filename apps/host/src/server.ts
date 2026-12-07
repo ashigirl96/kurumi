@@ -49,6 +49,21 @@ const RunsHandlers = HttpApiBuilder.group(
       list: () => kurumi.listRuns,
       get: ({ params }) => kurumi.getRun(params.id),
       start: ({ payload }) => kurumi.startRun(payload),
+      cancel: ({ params }) => kurumi.cancelRun(params.id),
+    })
+  }),
+)
+
+const WorkspacesHandlers = HttpApiBuilder.group(
+  HostApi,
+  'workspaces',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: () => kurumi.listWorkspaces,
+      get: ({ params }) => kurumi.getWorkspace(params.id),
+      reset: ({ params }) => kurumi.resetWorkspace(params.id),
+      remove: ({ params }) => kurumi.removeWorkspace(params.id),
     })
   }),
 )
@@ -85,7 +100,13 @@ const guard =
 export const serverLayer = (o: ServerOptions) =>
   HttpRouter.serve(
     HttpApiBuilder.layer(HostApi).pipe(
-      Layer.provide([HostHandlers, ConnectionsHandlers, ActionsHandlers, RunsHandlers]),
+      Layer.provide([
+        HostHandlers,
+        ConnectionsHandlers,
+        ActionsHandlers,
+        RunsHandlers,
+        WorkspacesHandlers,
+      ]),
     ),
     { middleware: guard(o), disableLogger: true },
   ).pipe(

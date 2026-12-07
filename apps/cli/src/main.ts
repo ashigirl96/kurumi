@@ -4,7 +4,13 @@ import { homedir } from 'node:os'
 
 import { BunRuntime, BunServices } from '@effect/platform-bun'
 import { templates } from '@kurumi/connections/model'
-import { HostApi, hostTokenPath, kurumiHome, type Run } from '@kurumi/host-api'
+import {
+  HostApi,
+  hostTokenPath,
+  kurumiHome,
+  type Run,
+  workspaceBusyMessage,
+} from '@kurumi/host-api'
 import { Config, Console, Context, Data, Effect, flow, Layer, Option, Schedule } from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
@@ -136,17 +142,30 @@ const run = Command.make('run').pipe(
           Flag.withDescription('Connection the Run may use (repeatable)'),
           Flag.atLeast(0),
         ),
+        workspace: Flag.String('workspace').pipe(
+          Flag.withAlias('w'),
+          Flag.withDescription(
+            'Workspace whose Session the Run continues (default: a new Workspace)',
+          ),
+          Flag.optional,
+        ),
         detach: Flag.Boolean('detach').pipe(
           Flag.withDescription('Return once the Run has started'),
           Flag.withDefault(false),
         ),
       },
-      Effect.fn(function* ({ prompt, connections, detach }) {
+      Effect.fn(function* ({ prompt, connections, workspace, detach }) {
         const host = yield* Host
         const started = yield* host.runs.start({
-          payload: { prompt, connectionNames: connections },
+          payload: {
+            prompt,
+            connectionNames: connections,
+            workspaceId: Option.getOrUndefined(workspace),
+          },
         })
-        yield* Console.error(`kurumi: run ${started.id}, workspace ${started.workspace}`)
+        yield* Console.error(
+          `kurumi: run ${started.id}, workspace ${started.workspaceId}, session ${started.sessionId}`,
+        )
         if (detach) return
         const done = yield* host.runs.get({ params: { id: started.id } }).pipe(
           Effect.repeat({
@@ -159,6 +178,8 @@ const run = Command.make('run').pipe(
             yield* Console.error(`kurumi: gateway observed ${JSON.stringify(e)}`)
         if (done.status._tag === 'succeeded') yield* Console.log(done.status.result)
         if (done.status._tag === 'failed') yield* fail(`the run failed: ${done.status.reason}`)
+        if (done.status._tag === 'interrupted')
+          yield* fail(`the run was interrupted by the ${done.status.by}`)
       }),
     ).pipe(Command.withDescription('Start a Run and wait for its reply')),
     Command.make(
@@ -180,12 +201,83 @@ const run = Command.make('run').pipe(
         'Show a Run with its tool calls and the HTTP requests the gateway observed',
       ),
     ),
+    Command.make(
+      'cancel',
+      { id: Argument.String('id').pipe(Argument.withDescription('Run id')) },
+      Effect.fn(function* ({ id }) {
+        yield* printRun(yield* (yield* Host).runs.cancel({ params: { id } }))
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Stop a running Run once its sandbox is removed; a finished Run is left as it is',
+      ),
+    ),
+  ]),
+)
+
+const workspace = Command.make('workspace').pipe(
+  Command.withDescription('Observe, reset and remove Workspaces'),
+  Command.withSubcommands([
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const w of yield* (yield* Host).workspaces.list())
+          yield* Console.log(
+            `${w.id}\t${w.sessionId}\t${new Date(w.createdAt).toISOString()}\t${w.runningRunId ?? '-'}`,
+          )
+      }),
+    ).pipe(Command.withDescription('List Workspaces, newest first, with the running Run if any')),
+    Command.make(
+      'show',
+      { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
+      Effect.fn(function* ({ id }) {
+        const {
+          workspace: w,
+          runs,
+          staleSandbox,
+        } = yield* (yield* Host).workspaces.get({ params: { id } })
+        yield* Console.log(`id\t${w.id}`)
+        yield* Console.log(`session\t${w.sessionId}`)
+        yield* Console.log(`files\t${w.files}`)
+        yield* Console.log(`running\t${w.runningRunId ?? '-'}`)
+        yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
+        yield* Console.log(`created\t${new Date(w.createdAt).toISOString()}`)
+        const bySession = Map.groupBy(runs, (r) => r.sessionId)
+        for (const sid of new Set([w.sessionId, ...bySession.keys()])) {
+          yield* Console.log(`\nsession ${sid}${sid === w.sessionId ? ' (active)' : ''}`)
+          for (const r of bySession.get(sid) ?? []) yield* printRun(r)
+        }
+      }),
+    ).pipe(Command.withDescription('Show a Workspace with its Runs grouped by Session')),
+    Command.make(
+      'reset',
+      { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
+      Effect.fn(function* ({ id }) {
+        const w = yield* (yield* Host).workspaces.reset({ params: { id } })
+        yield* Console.log(`reset ${w.id}, session ${w.sessionId}`)
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Start a new Session in the Workspace; its files and Runs stay, the old conversation is deleted',
+      ),
+    ),
+    Command.make(
+      'remove',
+      { id: Argument.String('id').pipe(Argument.withDescription('Workspace id')) },
+      Effect.fn(function* ({ id }) {
+        yield* (yield* Host).workspaces.remove({ params: { id } })
+        yield* Console.log(`removed ${id}`)
+      }),
+    ).pipe(
+      Command.withDescription('Remove a Workspace with its files, transcripts and Run records'),
+    ),
   ]),
 )
 
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, action, run]),
+  Command.withSubcommands([status, connection, action, run, workspace]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
@@ -194,6 +286,8 @@ Command.make('kurumi').pipe(
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
     RunRejected: (e) => fail(e.message),
     RunNotFound: (e) => fail(`no run ${e.id}`),
+    WorkspaceNotFound: (e) => fail(`no workspace ${e.id}`),
+    WorkspaceBusy: (e) => fail(workspaceBusyMessage(e)),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
     HostTokenMissing: (e) =>
       fail(

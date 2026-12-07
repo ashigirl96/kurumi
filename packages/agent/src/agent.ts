@@ -5,12 +5,14 @@ import type { Sandbox } from './sandbox.ts'
 export const runAgent = async (
   sandbox: Sandbox,
   prompt: string,
+  start: { readonly resume: string } | { readonly sessionId: string },
   onMessage: (message: SDKMessage) => void,
   signal?: AbortSignal,
 ): Promise<SDKResultMessage> => {
   const q = query({
     prompt,
     options: {
+      ...start,
       cwd: '/work',
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       // エージェントが設定のディレクトリを書き換えても、効くのはコンテナの中だけで、外への要求は Credential Gateway が判断する

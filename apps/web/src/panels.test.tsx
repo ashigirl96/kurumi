@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, test } from 'bun:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import type { Connection, Run, Template } from '@kurumi/host-api'
+import type { Connection, Run, Template, Workspace } from '@kurumi/host-api'
 
 declare global {
   // oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
@@ -19,9 +19,10 @@ Element.prototype.checkVisibility = () => true
 document.elementFromPoint = () => null
 document.elementsFromPoint = () => []
 
-const { cleanup, fireEvent, render, screen } = await import('@testing-library/react')
+const { cleanup, fireEvent, render, screen, within } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
-const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel } = await import('./panels.tsx')
+const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, WorkspacesPanel } =
+  await import('./panels.tsx')
 
 afterEach(cleanup)
 afterAll(async () => {
@@ -61,7 +62,8 @@ const runs: Run[] = [
     prompt: 'summarize the repo',
     connectionNames: ['anthropic'],
     plugins: [],
-    workspace: '/tmp/ws/1',
+    workspaceId: 'aaaaaaaaaaaa',
+    sessionId: 's-new',
     startedAt: now - 5000,
     status: { _tag: 'running' },
     events: [],
@@ -72,7 +74,8 @@ const runs: Run[] = [
     prompt: 'open a pull request',
     connectionNames: ['anthropic', 'github'],
     plugins: ['github'],
-    workspace: '/tmp/ws/2',
+    workspaceId: 'aaaaaaaaaaaa',
+    sessionId: 's-old',
     startedAt: now - 90_000,
     finishedAt: now - 30_000,
     status: { _tag: 'succeeded', result: 'done' },
@@ -94,13 +97,24 @@ const runs: Run[] = [
     prompt: 'break things',
     connectionNames: [],
     plugins: [],
-    workspace: '/tmp/ws/3',
+    workspaceId: 'bbbbbbbbbbbb',
+    sessionId: 's-b',
     startedAt: now - 3_600_000,
     finishedAt: now - 3_500_000,
     status: { _tag: 'failed', reason: 'boom' },
     events: [{ kind: 'refused', status: 403, host: 'evil.test', port: 443 }],
     toolCalls: [],
   },
+]
+const workspaces: Workspace[] = [
+  {
+    id: 'aaaaaaaaaaaa',
+    createdAt: now - 100_000,
+    sessionId: 's-new',
+    files: '/h/workspaces/aaaaaaaaaaaa/files',
+    runningRunId: 'run-1',
+  },
+  { id: 'bbbbbbbbbbbb', createdAt: now - 4_000_000, sessionId: 's-b', files: '/h/b/files' },
 ]
 const refresh = () => Promise.resolve()
 
@@ -147,10 +161,12 @@ test('an agent finds every Connections control by name and can fill the form', a
 
 test('an agent finds every Runs control by name and can write a prompt', async () => {
   const agent = createAgent()
-  render(<RunsPanel runs={runs} connections={connections} refresh={refresh} />)
+  render(
+    <RunsPanel runs={runs} connections={connections} workspaces={workspaces} refresh={refresh} />,
+  )
 
   const labels = named(agent)
-  for (const label of ['Prompt', 'anthropic', 'github', 'Start run']) {
+  for (const label of ['Prompt', 'Workspace', 'anthropic', 'github', 'Start run']) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
   expect(labels.filter((l) => l?.includes('run-2'))).toHaveLength(1)
@@ -192,7 +208,7 @@ test('the Actions panel lists each Action, and shows why the list is unavailable
 })
 
 test('a Run shows its Plugins, and says the gateway events are HTTP observations', () => {
-  render(<RunsPanel runs={runs} connections={connections} refresh={refresh} />)
+  render(<RunsPanel runs={runs} connections={connections} workspaces={[]} refresh={refresh} />)
   expect(screen.getAllByText('Plugins').length).toBeGreaterThan(0)
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
@@ -213,7 +229,7 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
       { id: 't2', name: 'Read', input: { file_path: '/work/a.ts' }, startedAt: now },
     ],
   }
-  render(<RunsPanel runs={[run]} connections={connections} refresh={refresh} />)
+  render(<RunsPanel runs={[run]} connections={connections} workspaces={[]} refresh={refresh} />)
   expect(screen.getAllByText('/work/a.ts').map((e) => e.tagName)).not.toContain('PRE')
   expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
     'running',
@@ -223,4 +239,89 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
   expect(screen.getByText(command, { normalizer: (x) => x }).tagName).toBe('PRE')
   expect(screen.getByText('issue body')).toBeTruthy()
   expect(screen.getByText('succeeded')).toBeTruthy()
+})
+
+test('Workspace の一覧から詳細を開き、有効な Session と、Session ごとにまとめた Run を見せる', () => {
+  const opened: (string | undefined)[] = []
+  const agent = createAgent()
+  render(
+    <WorkspacesPanel
+      workspaces={workspaces}
+      detail={{ workspace: workspaces[0]!, runs: runs.slice(0, 2), staleSandbox: true }}
+      select={(id) => opened.push(id)}
+      refresh={refresh}
+    />,
+  )
+  expect(named(agent)).toContain('Show bbbbbbbbbbbb')
+  fireEvent.click(screen.getByText('Show bbbbbbbbbbbb'))
+  expect(opened).toEqual(['bbbbbbbbbbbb'])
+  const active = screen.getByRole('region', { name: 'Session s-new (active)' })
+  expect(within(active).getByText('run-1')).toBeTruthy()
+  expect(within(active).queryByText('run-2')).toBeNull()
+  const old = screen.getByRole('region', { name: 'Session s-old' })
+  expect(within(old).getByText('run-2')).toBeTruthy()
+  expect(screen.getByText('/h/workspaces/aaaaaaaaaaaa/files')).toBeTruthy()
+  expect(screen.getByText('Old agent sandbox').nextSibling?.textContent).toBe('Not confirmed gone')
+})
+
+test('Workspace の詳細でリセットを選べ、Agent は確かめずにリセットできない', async () => {
+  const agent = createAgent({ allow: (step) => !step.confirm })
+  render(
+    <WorkspacesPanel
+      workspaces={workspaces}
+      detail={{ workspace: workspaces[0]!, runs: runs.slice(0, 2), staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  expect(named(agent)).toContain('Reset aaaaaaaaaaaa')
+  const reset = await agent.act({
+    steps: [{ ref: 'Reset aaaaaaaaaaaa', action: 'press', args: ['Yes, reset aaaaaaaaaaaa'] }],
+  })
+  expect(reset.ok).toBe(false)
+  fireEvent.click(screen.getByText('Reset aaaaaaaaaaaa'))
+  expect(screen.getByText('Reset the session of workspace aaaaaaaaaaaa?')).toBeTruthy()
+  expect(screen.getByText(/files and past runs stay/)).toBeTruthy()
+})
+
+test('動いている Run の詳細にだけ、止める操作を名前付きで置く', () => {
+  const agent = createAgent()
+  render(
+    <RunsPanel runs={runs} connections={connections} workspaces={workspaces} refresh={refresh} />,
+  )
+  const labels = named(agent)
+  expect(labels).toContain('Stop run-1')
+  expect(labels.filter((l) => l?.startsWith('Stop '))).toEqual(['Stop run-1'])
+})
+
+test('止まった Run は、失敗ではなく中断として、誰が止めたかを見せる', () => {
+  const run: Run = { ...runs[2]!, id: 'run-host', status: { _tag: 'interrupted', by: 'host' } }
+  render(<RunsPanel runs={[run]} connections={connections} workspaces={[]} refresh={refresh} />)
+  expect(screen.getByText('interrupted')).toBeTruthy()
+  fireEvent.click(screen.getByText('break things'))
+  expect(screen.getAllByText(/Interrupted because the Host stopped/).length).toBeGreaterThan(0)
+  expect(screen.queryByText('Failure reason')).toBeNull()
+})
+
+test('Workspace の詳細に削除の操作を置き、Agent は確かめずに消せない', async () => {
+  const agent = createAgent({ allow: (step) => !step.confirm })
+  render(
+    <WorkspacesPanel
+      workspaces={workspaces}
+      detail={{ workspace: workspaces[1]!, runs: [], staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  expect(named(agent)).toContain('Remove workspace bbbbbbbbbbbb')
+  const remove = await agent.act({
+    steps: [
+      {
+        ref: 'Remove workspace bbbbbbbbbbbb',
+        action: 'press',
+        args: ['Yes, delete workspace bbbbbbbbbbbb'],
+      },
+    ],
+  })
+  expect(remove.ok).toBe(false)
 })
