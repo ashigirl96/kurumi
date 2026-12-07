@@ -23,6 +23,7 @@ const { cleanup, fireEvent, render, screen, within } = await import('@testing-li
 const { createAgent } = await import('@ui-sdk/react/agent')
 const { ActionsPanel, ConnectionsPanel, DeniedHostsPanel, HostPanel, RunsPanel, WorkspacesPanel } =
   await import('./panels.tsx')
+const { KurumiInstructionsPanel, UserInstructionsPanel } = await import('./instructions.tsx')
 
 afterEach(cleanup)
 afterAll(async () => {
@@ -420,4 +421,149 @@ test('Denied Hosts を読めないときは、ファイルの場所と行番号�
   )
   expect(screen.getByRole('alert').textContent).toContain('denied-hosts:2')
   expect(screen.queryByText(/Loading denied hosts/)).toBeNull()
+})
+
+test('Kurumi Instructions shows each file read-only', () => {
+  render(<KurumiInstructionsPanel files={[{ path: 'CLAUDE.md', content: 'be kind' }]} />)
+  expect(screen.getByText('CLAUDE.md')).toBeTruthy()
+  expect(screen.getByText('be kind')).toBeTruthy()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+const entries = [{ path: 'CLAUDE.md', hash: 'h1', size: 7 }]
+
+test('opening a file, editing and saving sends the hash read when it was opened', async () => {
+  const writes: unknown[][] = []
+  const io = {
+    read: async () => ({ content: 'old', hash: 'h1' }),
+    write: async (...args: unknown[]) => (writes.push(args), { hash: 'h2' }),
+    remove: async () => {},
+  }
+  render(<UserInstructionsPanel entries={entries} refresh={refresh} io={io} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Open CLAUDE.md' }))
+  const box = await screen.findByLabelText<HTMLTextAreaElement>('Content of CLAUDE.md')
+  expect(box.value).toBe('old')
+  await createAgent().act({
+    steps: [{ ref: 'Content of CLAUDE.md', action: 'setValue', args: ['new'] }],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save CLAUDE.md' }))
+  await screen.findByRole('button', { name: 'Reload CLAUDE.md' })
+  expect(writes).toEqual([['CLAUDE.md', 'new', 'h1']])
+})
+
+test('a conflicting save shows the message, keeps the draft, and Reload brings the latest', async () => {
+  let content = 'theirs'
+  const io = {
+    read: async () => ({ content, hash: 'h1' }),
+    write: async () => {
+      throw new Error('CLAUDE.md changed since you opened it')
+    },
+    remove: async () => {},
+  }
+  render(<UserInstructionsPanel entries={entries} refresh={refresh} io={io} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Open CLAUDE.md' }))
+  await screen.findByLabelText('Content of CLAUDE.md')
+  await createAgent().act({
+    steps: [{ ref: 'Content of CLAUDE.md', action: 'setValue', args: ['mine'] }],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save CLAUDE.md' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('changed since you opened it')
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Content of CLAUDE.md').value).toBe('mine')
+  content = 'latest'
+  fireEvent.click(screen.getByRole('button', { name: 'Reload CLAUDE.md' }))
+  await screen.findByDisplayValue('latest')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('a new file is written without a hash', async () => {
+  const writes: unknown[][] = []
+  const io = {
+    read: async () => ({ content: '', hash: '' }),
+    write: async (...args: unknown[]) => (writes.push(args), { hash: 'h9' }),
+    remove: async () => {},
+  }
+  render(<UserInstructionsPanel entries={[]} refresh={refresh} io={io} />)
+  await createAgent().act({
+    steps: [{ ref: 'New file path', action: 'setValue', args: ['skills/a/SKILL.md'] }],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Create file' }))
+  await createAgent().act({
+    steps: [{ ref: 'Content of skills/a/SKILL.md', action: 'setValue', args: ['hi'] }],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save skills/a/SKILL.md' }))
+  await screen.findByRole('button', { name: 'Reload skills/a/SKILL.md' })
+  expect(writes).toEqual([['skills/a/SKILL.md', 'hi', undefined]])
+})
+
+test('Delete asks first and sends the hash; a rejection is shown', async () => {
+  const removed: unknown[][] = []
+  const io = {
+    read: async () => ({ content: 'x', hash: 'h1' }),
+    write: async () => ({ hash: 'h1' }),
+    remove: async (...args: unknown[]) => (
+      removed.push(args),
+      Promise.reject(new Error('too many files'))
+    ),
+  }
+  render(<UserInstructionsPanel entries={entries} refresh={refresh} io={io} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Open CLAUDE.md' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete CLAUDE.md' }))
+  expect(removed).toEqual([])
+  fireEvent.click(await screen.findByRole('button', { name: 'Yes, delete CLAUDE.md' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('too many files')
+  expect(removed).toEqual([['CLAUDE.md', 'h1']])
+})
+
+const withReflection = (userInstructions: Run['userInstructions']): Run => ({
+  id: 'run-ui',
+  prompt: 'edit my instructions',
+  connectionNames: [],
+  plugins: [],
+  workspaceId: 'aaaaaaaaaaaa',
+  sessionId: 's-ui',
+  startedAt: now,
+  status: { _tag: 'running' },
+  events: [],
+  toolCalls: [],
+  userInstructions,
+})
+
+test('a Run lists reflected changes and explains why nothing was reflected', () => {
+  const first = render(
+    <RunsPanel
+      runs={[
+        withReflection({
+          _tag: 'reflected',
+          changes: [
+            { path: 'CLAUDE.md', kind: 'modified', result: 'applied' },
+            {
+              path: 'skills/a/SKILL.md',
+              kind: 'added',
+              result: 'conflict',
+              reason: 'changed elsewhere',
+            },
+          ],
+        }),
+      ]}
+      connections={connections}
+      workspaces={[]}
+      refresh={refresh}
+    />,
+  )
+  const table = screen.getByRole('region', { name: 'User Instructions changes' })
+  for (const text of ['CLAUDE.md', 'modified', 'applied', 'conflict', 'changed elsewhere'])
+    expect(within(table).getAllByText(text).length).toBeGreaterThan(0)
+  expect(first.container.textContent).not.toContain('agent made')
+  cleanup()
+  render(
+    <RunsPanel
+      runs={[withReflection({ _tag: 'notReflected', reason: 'sandboxNotRemoved' })]}
+      connections={connections}
+      workspaces={[]}
+      refresh={refresh}
+    />,
+  )
+  expect(
+    screen.getByText(/agent sandbox was not confirmed removed, so nothing was applied/),
+  ).toBeTruthy()
 })

@@ -24,6 +24,9 @@ const messageOf = (e: unknown) => {
   if (e._tag === 'ConnectionNotFound' && 'name' in e) return `no connection named ${String(e.name)}`
   if (e._tag === 'RunNotFound' && 'id' in e) return `no run ${String(e.id)}`
   if (e._tag === 'WorkspaceNotFound' && 'id' in e) return `no workspace ${String(e.id)}`
+  if (e._tag === 'UserInstructionNotFound' && 'path' in e) return `no file ${String(e.path)}`
+  if (e._tag === 'UserInstructionsConflict' && 'path' in e)
+    return `${String(e.path)} changed since you opened it, or already exists. Nothing was written.`
   if (e instanceof WorkspaceBusy) return workspaceBusyMessage(e)
   if (e._tag === 'HttpClientError')
     return 'message' in e && /\(401 /.test(String(e.message))

@@ -30,46 +30,15 @@ import {
 } from '@ui-sdk/react/password-input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui-sdk/react/select'
 import { Textarea } from '@ui-sdk/react/textarea'
-import { type ReactNode, useState } from 'react'
+import { useState } from 'react'
 
-import { absoluteTime, relativeTime } from './format.ts'
 import { host } from './host.ts'
+import { UserInstructionsChanges } from './instructions.tsx'
+import { Empty, InlineError, PanelHead, ScrollTable, Time } from './ui.tsx'
 
 type Destinations = Pick<Connection, 'destinations'>
 
 const destinations = (c: Destinations) => c.destinations.map((d) => `${d.host}:${d.port}`)
-
-const Time = ({ ms }: { ms: number }) => (
-  <time dateTime={new Date(ms).toISOString()} title={absoluteTime(ms)}>
-    {relativeTime(ms, Date.now())}
-  </time>
-)
-
-const InlineError = ({ message }: { message?: string | undefined }) =>
-  message ? (
-    <p role="alert" className="error">
-      <span aria-hidden="true">⚠ </span>
-      {message}
-    </p>
-  ) : null
-
-const PanelHead = ({ title, children }: { title: string; children: ReactNode }) => (
-  <header className="panel-head">
-    <h2>{title}</h2>
-    <p className="muted">{children}</p>
-  </header>
-)
-
-const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>
-
-const ScrollTable = ({ label, children }: { label: string; children: ReactNode }) => (
-  <div role="region" aria-label={label} tabIndex={0} className="scroll">
-    <table>
-      <caption className="sr-only">{label}</caption>
-      {children}
-    </table>
-  </div>
-)
 
 const statusMark = { running: '●', succeeded: '✓', failed: '✕', interrupted: '■' } as const
 
@@ -633,6 +602,7 @@ const RunItem = ({ run }: { run: Run }) => (
               : 'Interrupted by the user.'}
           </p>
         ) : null}
+        <UserInstructionsChanges reflection={run.userInstructions} />
         <div>
           <h3>Tool calls</h3>
           <p className="muted">

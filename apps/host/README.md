@@ -78,11 +78,11 @@ CLI と Web は同じ操作を持つ。
 | Workspace の一覧・詳細 | `kurumi workspace list`・`kurumi workspace show <id>` | Workspaces |
 | Session をリセットする | `kurumi workspace reset <id>` | Workspaces の詳細の reset |
 | Workspace を消す | `kurumi workspace remove <id>` | Workspaces の詳細の remove |
-| Kurumi Instructions を読む | `kurumi instructions kurumi` | - |
-| User Instructions の一覧・本文 | `kurumi instructions list`・`kurumi instructions show <path>` | - |
-| User Instructions を書く・消す | `kurumi instructions write <path> [--expect <hash>] < file`・`kurumi instructions remove <path> --expect <hash>` | - |
+| Kurumi Instructions を読む | `kurumi instructions kurumi` | Kurumi Instructions |
+| User Instructions の一覧・本文 | `kurumi instructions list`・`kurumi instructions show <path>` | User Instructions の Open |
+| User Instructions を書く・消す | `kurumi instructions write <path> [--expect <hash>] < file`・`kurumi instructions remove <path> --expect <hash>` | User Instructions の Save・Create file・Delete |
 
-- `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin が出る。
+- `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が対応する Plugin が出る（無ければ `-`）。Run の詳細（`run show`、Web の Runs）には、その Run で使えた Plugin と、User Instructions の変更が出る。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
 - `run start` は Run が終わるまで待ち、返事を標準出力に、Credential Gateway が観測した `sent` と `tunneled` 以外の出来事（`failed`・`refused`）を標準エラーに出す。`--detach` は始めたらすぐ戻る。
 - `--workspace` を付けると、その Workspace の有効な Session の続きとして Run が動き、Agent は前の Run の会話を覚えていて、前の Run のファイルを `/work` で読める。付けなければ新しい Workspace ができる。`run start` は標準エラーに Run・Workspace・Session の ID を出す。同じ Workspace で Run が動いている間は、次の Run が `workspace <id> is busy: run <id> is running` で断られる。
@@ -149,7 +149,7 @@ Agent が読む指示は、持ち主で 2 つに分かれる。
 - 反映は、ファイルごとに、正本が Run の始めと同じときだけ行う。Run の間に CLI・エディタ・ほかの Run で変わっていたファイルは、反映せずに `conflict` として Run の記録（`run show` の `userInstructions`）に残す。
 - 変更が効くのは次の Run から。同じ Session を続けた Run でも効く。同時に動いている別の Run の変更は、その Run が終わるまで見えない。
 - 上限は、1 ファイル 256 KiB、200 件（ファイルとディレクトリ）、合計 4 MiB、深さ 6。1 ファイルの大きさと深さを超えたものはそのファイルだけを `rejected` にし、件数か合計を超えた Run は何も反映しない（`notReflected`）。正本が上限を超えている間は、Run を始められない。
-- symlink・FIFO など通常のファイルでないものは扱わず、`rejected` にする。読むのは `CLAUDE.md` と `skills/<名前>/...`（名前は小文字・数字・ハイフンで 64 文字まで）だけで、`settings.json` や hook は読まない。
+- symlink・FIFO など通常のファイルでないものは扱わず、`rejected` にする。`instructions/` そのものが symlink のときも扱わず、Run は User Instructions を写さずに始まる。読むのは `CLAUDE.md` と `skills/<名前>/...`（名前は小文字・数字・ハイフンで 64 文字まで）だけで、`settings.json` や hook は読まない。
 - Agent Sandbox を消せたと確かめられなかった Run は、`/cfg` を読まずに `notReflected`（`sandboxNotRemoved`）にする。
 - `<Kurumi Home>/instructions/` はエディタで直接直してよい。次の Run から効く。Host の書き込みは 1 ファイルずつの atomic rename で、途中で落ちても巻き戻さない。
 - CLI は `kurumi instructions list` が `<hash>\t<size>\t<path>` を出し、`show <path>` が本文（hash は標準エラー）を出す。`write <path> --expect <hash>` は標準入力の本文で書き、`--expect` を省くと新しいファイルとして書く（既にあれば断る）。`remove <path> --expect <hash>` で消す。hash が古いと `read it again` と出して 1 で終わる。
