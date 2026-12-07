@@ -132,7 +132,6 @@ const maxLineBytes = 32 * 1024 * 1024
 
 const utf8 = (pieces: readonly Buffer[]) => Buffer.concat(pieces).toString('utf8')
 
-/** `visit` が `'stop'` を返すと、そこで読むのをやめる。最後まで読めたか、止めたか、1 行が上限を超えたかを返す */
 const eachLine = async (
   fd: number,
   visit: (line: string) => 'stop' | undefined,
@@ -168,28 +167,30 @@ const transcriptLine = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 )
 
+const strings = (value: unknown): readonly string[] =>
+  Array.isArray(value) ? value.filter(Predicate.isString) : Predicate.isString(value) ? [value] : []
+
 /**
- * Agent が読んだ Message の uuid が会話記録に残る 3 か所だけを見る。部分一致では、`parentUuid` のように
+ * CLI は、読んだ Message の uuid を、行の `uuid` のほか、1 つの turn にまとめた送信の `mergedSendUuids`、途中で取り込んだ
+ * `queued_command` の `source_uuid` に残す。圧縮の後に積み直した user の行は `sentAsUuid` に、スラッシュコマンドの
+ * system の行は `submitUuid` に、停止した turn の印は `droppedPromptUuids` に残す。部分一致では、`parentUuid` のように
  * ほかの欄に載った uuid まで読んだことにしてしまう
  */
 const receivedUuids = (line: Record<string, unknown>): readonly string[] => {
-  const { type, uuid, mergedSendUuids, attachment } = line
+  const { type, uuid, mergedSendUuids, sentAsUuid, droppedPromptUuids, submitUuid, attachment } =
+    line
   return [
-    ...(type === 'user' && Predicate.isString(uuid) ? [uuid] : []),
-    ...(Array.isArray(mergedSendUuids) ? mergedSendUuids.filter(Predicate.isString) : []),
-    ...(Predicate.isObject(attachment) &&
-    attachment['type'] === 'queued_command' &&
-    Predicate.isString(attachment['source_uuid'])
-      ? [attachment['source_uuid']]
+    ...(type === 'user'
+      ? [...strings(uuid), ...strings(sentAsUuid), ...strings(droppedPromptUuids)]
+      : []),
+    ...(type === 'system' ? strings(submitUuid) : []),
+    ...strings(mergedSendUuids),
+    ...(Predicate.isObject(attachment) && attachment['type'] === 'queued_command'
+      ? strings(attachment['source_uuid'])
       : []),
   ]
 }
 
-/**
- * `ids` のうち、Agent が読んでいないと会話記録から確かめられたもの。会話記録が無い・通常のファイルでない・
- * 読めない行がある・1 行が上限を超える、のどれかなら確かめられないので、空を返す。
- * CLI が確実に終わった後に呼ぶ。書きかけの行や、落ちる前に書けなかった行を、読んでいないことの証拠にしないため
- */
 export const unreadOf = async (
   projects: string,
   sessionId: string,

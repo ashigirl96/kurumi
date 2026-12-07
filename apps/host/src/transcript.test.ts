@@ -47,11 +47,21 @@ test('user の行の uuid・mergedSendUuids・queued_command の source_uuid に
   expect(await unread(a, b, c, crypto.randomUUID())).toHaveLength(1)
 })
 
+test('圧縮の後に積み直した user の行の sentAsUuid、停止した turn の印の droppedPromptUuids、スラッシュコマンドの system の行の submitUuid にある Message は、読まれている', async () => {
+  const [d, e, f] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  write(
+    { type: 'user', uuid: crypto.randomUUID(), sentAsUuid: d },
+    { type: 'user', uuid: crypto.randomUUID(), droppedPromptUuids: [e] },
+    { type: 'system', subtype: 'local_command', uuid: crypto.randomUUID(), submitUuid: f },
+  )
+  expect(await unread(d, e, f)).toEqual([])
+})
+
 test('uuid が parentUuid・queue-operation の commandUuid・ほかの種類の行に載っていても、読まれたことにならない', async () => {
   write(
     { type: 'attachment', parentUuid: a, uuid: crypto.randomUUID(), attachment: { type: 'x' } },
     { type: 'queue-operation', operation: 'remove', reason: 'cleared_on_cancel', commandUuid: b },
-    { type: 'assistant', uuid: c },
+    { type: 'assistant', uuid: c, sentAsUuid: c, submitUuid: c },
     { type: 'attachment', attachment: { type: 'environment', source_uuid: a } },
   )
   expect(await unread(a, b, c)).toEqual([a, b, c].toSorted())
