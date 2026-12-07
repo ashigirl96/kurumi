@@ -251,7 +251,7 @@ test('名前を引けない宛先は、理由なしで断る', async () => {
   expect(lastEvent()).toEqual({ kind: 'refused', status: 403, host: 'nxdomain.test', port: 9 })
 })
 
-for (const name of ['denied.test', 'DENIED.test', 'denied.test.']) {
+for (const name of ['denied.test', 'DENIED.test', 'denied.test.', 'DENIED.test..']) {
   for (const port of [80, 443, 8443]) {
     test(`Denied Host ${name}:${port} への CONNECT は、Connection の宛先でも理由 denied-host で断る`, async () => {
       expect((await curl(`https://${name}:${port}/`)).connect).toBe(403)

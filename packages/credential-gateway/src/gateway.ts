@@ -88,7 +88,7 @@ const normalizeHost = (host: string) =>
   host
     .toLowerCase()
     .replace(/^\[(.*)\]$/, '$1')
-    .replace(/\.$/, '')
+    .replace(/\.+$/, '')
 
 const parseTarget = (target: string): Target | undefined => {
   const i = target.lastIndexOf(':')
