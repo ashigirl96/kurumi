@@ -12,8 +12,11 @@ const normalize = (line: string) =>
 
 const isHostOrIp = (name: string) => hostname.test(name) || isIP(name) !== 0
 
-export const deniedHostsPath = (env: Record<string, string | undefined>, userHome: string) =>
-  `${env.XDG_CONFIG_HOME ?? `${userHome}/.config`}/kurumi/denied-hosts`
+/** XDG Base Directory の仕様どおり、空や相対の `XDG_CONFIG_HOME` は無いものとして扱う */
+export const deniedHostsPath = (env: Record<string, string | undefined>, userHome: string) => {
+  const xdg = env['XDG_CONFIG_HOME']
+  return `${xdg?.startsWith('/') ? xdg : `${userHome}/.config`}/kurumi/denied-hosts`
+}
 
 const readLines = (path: string): string[] => {
   let text: string
