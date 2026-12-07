@@ -21,15 +21,23 @@ Host API を呼ぶ、開発者が Host の状態を見て操作する画面。CL
 _Avoid_: dashboard、frontend、UI
 
 **Session（セッション）**:
-エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぎ、ほかの Session の会話は見えない。Session を指定せずに Run を始めると新しい Session ができ、利用者が消すまで残る。消すと、その会話と Run の記録が消える。文脈は Claude Agent SDK の Session が持ち、Kurumi は独自の会話の履歴を持たない。
+エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぎ、ほかの Session の会話は見えない。Session を指定せずに Message を送ると新しい Session ができ、利用者が消すまで残る。消すと、その会話と、Run・Message・Reply の記録が消える。Agent に渡す会話の文脈は Claude Agent SDK の Session の会話記録だけで、Kurumi は文脈を独自に組み立てない。Message と Reply の記録は、表示とキューのためにある。
 _Avoid_: conversation、thread、chat、turn
 
 **Run（実行）**:
-1 つの Session の中で、1 つのプロンプトを、1 つの Agent Sandbox の中のエージェントが最後まで処理する 1 回。状態は実行中・成功・失敗・中断のいずれかで、中断は利用者が止めたか Host が止まったときである。同じ Session で同時に動く Run は 1 つまでで、異なる Session の Run は並行に動く。中断・失敗した Run を自動で再実行しない。
+1 つの Session の中で、1 つの Agent Sandbox の寿命の間に、エージェントが Session の Message を 1 つ以上処理する 1 回。動いている間に Session に届いた Message も、その Run が処理する。状態は実行中・成功・失敗・中断のいずれかで、Run の終わり方を表す。成功は、その Run が引き受けた Message のすべてに Reply が付いて終わったときで、次の Run に持ち越す Message は数えない。失敗は、準備で止まったか Agent が途中で落ちたとき、中断は利用者が止めたか Host が止まったときである。止めるのは Run であり、まだ処理していない Message は取り消さず、次の Run が処理する。同じ Session で同時に動く Run は 1 つまでで、異なる Session の Run は並行に動く。中断・失敗した Run を自動で再実行せず、Run を始めるきっかけは Message の受け付けだけで、止めている最中に受け付けた Message は止め終わってから次の Run で処理する。止まった後と Host の起動の後に、受け付け無しで Run を始めない。
 _Avoid_: turn、job
 
+**Message（メッセージ）**:
+利用者が Web・CLI などから Session に送る 1 つの指示。Host が保存してから受け付けたと返し、届いた順に処理する。動いている Run があればその Run が、無ければ新しい Run が処理する。状態は、まだどの Run にも渡していない待ち、動いている Run に渡したがまだ Reply が無い処理中、Reply が付いた返事済み、渡した Run が Reply を出さずに終わり Agent が読んだかもしれない返事なしのいずれかである。処理中は Agent が読んだことではなく、Run に渡したことを指す。Reply を出さずに終わった Run に渡した Message は、Agent が読んでいないと分かれば待ちに戻り、そうでなければ返事なしになって、次の Run に渡し直さない。
+_Avoid_: prompt、input、turn
+
+**Reply（返事）**:
+Agent が 1 つ以上の Message に答えて出す 1 つの応答。動いている Run に途中で届いた Message は、処理中の Message と同じ Reply で答えられることがある。1 つの Message に答える Reply は多くて 1 つである。Reply は成功か失敗かを自分で持ち、成功した Run の中にも失敗の Reply がありうる。
+_Avoid_: result、response、answer
+
 **Agent（エージェント）**:
-Run の中で、Agent Sandbox の Claude Code CLI として動き、プロンプトを処理する主体。Claude Agent SDK はホストに残り、CLI だけがコンテナで動く。
+Run の中で、Agent Sandbox の Claude Code CLI として動き、Message を処理する主体。Claude Agent SDK はホストに残り、CLI だけがコンテナで動く。
 _Avoid_: bot
 
 **Tool Call（ツール呼び出し）**:
