@@ -21,15 +21,15 @@ Host API を呼ぶ、開発者が Host の状態を見て操作する画面。CL
 _Avoid_: dashboard、frontend、UI
 
 **Workspace（作業場所）**:
-エージェントが読み書きするファイルを残す場所。有効な Session を 1 つ持ち、Session をリセットしても残る。コンテナの `/work` に当たる。
+エージェントが読み書きするファイルを残す場所。Kurumi Home に 1 つあり、すべての Session の Run が同時に読み書きする。Session を消しても残る。コンテナの `/work` に当たる。
 _Avoid_: workdir、sandbox、project
 
 **Session（セッション）**:
-1 つの Workspace の中で続く、エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぐ。利用者がリセットすると、Workspace は新しい Session に替わり、古い Session の会話は消える。それまでの Run の記録は残る。文脈は Claude Agent SDK の Session が持ち、Kurumi は独自の会話の履歴を持たない。
+エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぎ、ほかの Session の会話は見えない。Session を指定せずに Run を始めると新しい Session ができ、利用者が消すまで残る。消すと、その会話と Run の記録が消える。文脈は Claude Agent SDK の Session が持ち、Kurumi は独自の会話の履歴を持たない。
 _Avoid_: conversation、thread、chat、turn
 
 **Run（実行）**:
-1 つの Session の中で、1 つのプロンプトを、1 つの Agent Sandbox の中のエージェントが最後まで処理する 1 回。状態は実行中・成功・失敗・中断のいずれかで、中断は利用者が止めたか Host が止まったときである。同じ Session で同時に動く Run は 1 つまでで、中断・失敗した Run を自動で再実行しない。
+1 つの Session の中で、1 つのプロンプトを、1 つの Agent Sandbox の中のエージェントが最後まで処理する 1 回。状態は実行中・成功・失敗・中断のいずれかで、中断は利用者が止めたか Host が止まったときである。同じ Session で同時に動く Run は 1 つまでで、異なる Session の Run は並行に動く。中断・失敗した Run を自動で再実行しない。
 _Avoid_: turn、job
 
 **Agent（エージェント）**:
@@ -91,7 +91,7 @@ Kurumi が提供し、Agent が Run の始めに読む指示と Skill。Codemode
 _Avoid_: system prompt、built-in rules、managed instructions
 
 **User Instructions（利用者の指示）**:
-利用者が持ち、Agent が Run の始めに読む指示と Skill。Kurumi Home に 1 つあり、すべての Workspace の Run に効く。利用者と Agent が書き換えられ、Run の間に Agent Sandbox で起きた変更は、その Run が終わったときに反映し、ほかで先に変わっていたものは反映しない。
+利用者が持ち、Agent が Run の始めに読む指示と Skill。Kurumi Home に 1 つあり、すべての Session の Run に効く。利用者と Agent が書き換えられ、Run の間に Agent Sandbox で起きた変更は、その Run が終わったときに反映し、ほかで先に変わっていたものは反映しない。
 _Avoid_: memory、profile、persona、custom instructions
 
 ## 運用
