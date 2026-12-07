@@ -11,20 +11,21 @@ import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
 import { type PluginUse, writeCodemodeFiles } from './codemode.ts'
+import { removeTree, type Start, tmpDir, workDir } from './sessions.ts'
 import { recordToolCalls } from './tool-calls.ts'
-import { removeTree, type Start, tmpDir } from './workspaces.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
 
-export const workspaceLabel = (workspaceId: string) => `dev.kurumi.workspace=${workspaceId}`
+export const sessionLabelKey = 'dev.kurumi.session'
+
+export const sessionLabel = (sessionId: string) => `${sessionLabelKey}=${sessionId}`
 
 export type RunInput = {
   readonly home: string
   readonly id: string
-  readonly workspaceId: string
+  readonly sessionId: string
   readonly prompt: string
-  readonly workspaceDir: string
   readonly projectsDir: string
   readonly start: Start
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
@@ -100,11 +101,11 @@ export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
   const spec: SandboxSpec = {
     name: `kurumi-${input.id}`,
     label: dockerLabel(input.home),
-    workspaceLabel: workspaceLabel(input.workspaceId),
+    sessionLabel: sessionLabel(input.sessionId),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,
-    workspaceDir: input.workspaceDir,
+    workDir: workDir(input.home),
     projectsDir: input.projectsDir,
     caBundlePath: ca.bundlePath,
     gatewayPort: gateway.port,

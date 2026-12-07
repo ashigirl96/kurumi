@@ -19,11 +19,10 @@ import { join } from 'node:path'
 import { Run } from '@kurumi/host-api'
 import { Option, Predicate, Schema } from 'effect'
 
-/** Workspace と Run の ID の形。API から来た ID は、この形を確かめてからパスに使う */
 export const newId = () => randomBytes(6).toString('hex')
-const isId = (id: string) => /^[0-9a-f]{12}$/.test(id)
 
-const WorkspaceFile = Schema.Struct({ createdAt: Schema.Number, sessionId: Schema.String })
+const isSessionId = (id: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
 
 /**
  * `uuid` は、その Run で最後に流れた assistant のメッセージのもので、Host の中だけで使う。
@@ -36,16 +35,15 @@ export const RunRecord = Schema.Struct({
 })
 export type RunRecord = typeof RunRecord.Type
 
-const decodeWorkspace = Schema.decodeUnknownOption(Schema.fromJsonString(WorkspaceFile))
 const decodeRun = Schema.decodeUnknownOption(Schema.fromJsonString(RunRecord))
 const encodeRun = Schema.encodeSync(Schema.fromJsonString(RunRecord))
 
 export const tmpDir = (home: string) => join(home, 'tmp')
-const workspacesDir = (home: string) => join(home, 'workspaces')
-const workspaceDir = (home: string, id: string) => join(workspacesDir(home), id)
-const filesDir = (home: string, id: string) => join(workspaceDir(home, id), 'files')
-export const projectsDir = (home: string, id: string, sessionId: string) =>
-  join(workspaceDir(home, id), 'sessions', sessionId, 'projects')
+export const workDir = (home: string) => join(home, 'work')
+const sessionsDir = (home: string) => join(home, 'sessions')
+const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
+export const projectsDir = (home: string, id: string) => join(sessionDir(home, id), 'projects')
+const runPath = (dir: string, runId: string) => join(dir, 'runs', `${runId}.json`)
 
 /** Host のプロセスがどこで落ちても、古い中身か新しい中身のどちらかになる。一時ファイルは起動のときに消える */
 const writeAtomically = (home: string, path: string, data: string) => {
@@ -55,43 +53,14 @@ const writeAtomically = (home: string, path: string, data: string) => {
   renameSync(tmp, path)
 }
 
-export type StoredWorkspace = {
-  readonly id: string
-  readonly createdAt: number
-  readonly sessionId: string
-  readonly files: string
-}
-
-/** 揃えてから名前を変えて置くので、作る途中で落ちても半端な Workspace は一覧に出ない */
-export const createWorkspace = (home: string): StoredWorkspace => {
-  const id = newId()
-  const staging = join(tmpDir(home), `workspace-${id}`)
-  for (const d of ['files', 'sessions', 'runs'])
-    mkdirSync(join(staging, d), { recursive: true, mode: 0o700 })
-  const file = { createdAt: Date.now(), sessionId: crypto.randomUUID() }
-  writeFileSync(join(staging, 'workspace.json'), JSON.stringify(file), { mode: 0o600 })
-  mkdirSync(workspacesDir(home), { recursive: true, mode: 0o700 })
-  renameSync(staging, workspaceDir(home, id))
-  return { id, ...file, files: filesDir(home, id) }
-}
-
-const readText = (path: string) => {
-  try {
-    return readFileSync(path, 'utf8')
-  } catch {
-    return undefined
-  }
-}
-
-export const readWorkspace = (home: string, id: string): StoredWorkspace | undefined => {
-  if (!isId(id)) return undefined
-  return Option.getOrUndefined(
-    Option.map(decodeWorkspace(readText(join(workspaceDir(home, id), 'workspace.json'))), (f) => ({
-      id,
-      ...f,
-      files: filesDir(home, id),
-    })),
-  )
+/** 揃えてから名前を変えて置くので、一覧に出た Session は必ず最初の Run の記録を持つ */
+export const createSession = (home: string, run: RunRecord) => {
+  const staging = join(tmpDir(home), `session-${run.sessionId}`)
+  mkdirSync(join(staging, 'projects'), { recursive: true, mode: 0o700 })
+  mkdirSync(join(staging, 'runs'), { mode: 0o700 })
+  writeFileSync(runPath(staging, run.id), encodeRun(run), { mode: 0o600 })
+  mkdirSync(sessionsDir(home), { recursive: true, mode: 0o700 })
+  renameSync(staging, sessionDir(home, run.sessionId))
 }
 
 const entries = (dir: string) => {
@@ -102,22 +71,17 @@ const entries = (dir: string) => {
   }
 }
 
-export const listWorkspaces = (home: string) =>
-  entries(workspacesDir(home)).flatMap((id) => readWorkspace(home, id) ?? [])
+export const listSessionIds = (home: string) => entries(sessionsDir(home)).filter(isSessionId)
 
-export const readRuns = (home: string, workspaceId: string) => {
-  const dir = join(workspaceDir(home, workspaceId), 'runs')
+export const readRuns = (home: string, sessionId: string) => {
+  const dir = join(sessionDir(home, sessionId), 'runs')
   return entries(dir).flatMap((name) =>
     Option.toArray(decodeRun(readFileSync(join(dir, name), 'utf8'))),
   )
 }
 
 export const writeRun = (home: string, run: RunRecord) =>
-  writeAtomically(
-    home,
-    join(workspaceDir(home, run.workspaceId), 'runs', `${run.id}.json`),
-    encodeRun(run),
-  )
+  writeAtomically(home, runPath(sessionDir(home, run.sessionId), run.id), encodeRun(run))
 
 /** リンクを開かない `O_NOFOLLOW` で開いたディレクトリだけを変えるので、Agent が置いたリンクの先の権限は変わらない */
 const allowRemoving = (dir: string) => {
@@ -146,41 +110,21 @@ export const removeTree = (path: string) =>
     return rm(path, { recursive: true, force: true })
   })
 
-const removeInactiveSessions = async (home: string, ws: StoredWorkspace) => {
-  const sessions = join(workspaceDir(home, ws.id), 'sessions')
-  for (const sid of entries(sessions))
-    if (sid !== ws.sessionId) await removeTree(join(sessions, sid))
-}
-
-/** 有効な Session は `workspace.json` だけで決まるので、名前を変えた後に落ちても古い Session のディレクトリは次の起動で消える */
-export const resetSession = async (home: string, ws: StoredWorkspace): Promise<StoredWorkspace> => {
-  const reset = { ...ws, sessionId: crypto.randomUUID() }
-  writeAtomically(
-    home,
-    join(workspaceDir(home, ws.id), 'workspace.json'),
-    JSON.stringify({ createdAt: ws.createdAt, sessionId: reset.sessionId }),
-  )
-  await removeInactiveSessions(home, reset)
-  return reset
-}
-
 /** `tmp/` へ名前を変えた時点で一覧から消え、消し残しは起動のときに `tmp/` ごと消える */
-export const removeWorkspace = async (home: string, id: string) => {
+export const removeSession = async (home: string, id: string) => {
   const trash = join(tmpDir(home), `removed-${id}`)
   mkdirSync(tmpDir(home), { recursive: true, mode: 0o700 })
-  renameSync(workspaceDir(home, id), trash)
+  renameSync(sessionDir(home, id), trash)
   await removeTree(trash).catch(() => undefined)
 }
 
-/** 今までの v2 の作業場所は `<Kurumi Home>/runs/` にあるので、起動のときの片付けは `tmp/` と Workspace の中だけを消す */
 export const recover = async (home: string) => {
   await removeTree(tmpDir(home))
-  for (const ws of listWorkspaces(home)) {
-    await removeInactiveSessions(home, ws)
-    for (const run of readRuns(home, ws.id))
+  mkdirSync(workDir(home), { recursive: true, mode: 0o700 })
+  for (const sid of listSessionIds(home))
+    for (const run of readRuns(home, sid))
       if (run.status._tag === 'running')
         writeRun(home, { ...run, status: { _tag: 'interrupted', by: 'host' } })
-  }
 }
 
 export type Start = { readonly resume: string } | { readonly sessionId: string }

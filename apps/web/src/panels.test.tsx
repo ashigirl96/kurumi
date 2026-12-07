@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, test } from 'bun:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import type { Connection, Run, Template, Workspace } from '@kurumi/host-api'
+import type { Connection, Run, Session, Template } from '@kurumi/host-api'
 
 declare global {
   // oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
@@ -19,9 +19,9 @@ Element.prototype.checkVisibility = () => true
 document.elementFromPoint = () => null
 document.elementsFromPoint = () => []
 
-const { cleanup, fireEvent, render, screen, within } = await import('@testing-library/react')
+const { cleanup, fireEvent, render, screen } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
-const { ActionsPanel, ConnectionsPanel, DeniedHostsPanel, HostPanel, RunsPanel, WorkspacesPanel } =
+const { ActionsPanel, ConnectionsPanel, DeniedHostsPanel, HostPanel, RunsPanel, SessionsPanel } =
   await import('./panels.tsx')
 
 afterEach(cleanup)
@@ -62,7 +62,6 @@ const runs: Run[] = [
     prompt: 'summarize the repo',
     connectionNames: ['anthropic'],
     plugins: [],
-    workspaceId: 'aaaaaaaaaaaa',
     sessionId: 's-new',
     startedAt: now - 5000,
     status: { _tag: 'running' },
@@ -74,7 +73,6 @@ const runs: Run[] = [
     prompt: 'open a pull request',
     connectionNames: ['anthropic', 'github'],
     plugins: ['github'],
-    workspaceId: 'aaaaaaaaaaaa',
     sessionId: 's-old',
     startedAt: now - 90_000,
     finishedAt: now - 30_000,
@@ -97,7 +95,6 @@ const runs: Run[] = [
     prompt: 'break things',
     connectionNames: [],
     plugins: [],
-    workspaceId: 'bbbbbbbbbbbb',
     sessionId: 's-b',
     startedAt: now - 3_600_000,
     finishedAt: now - 3_500_000,
@@ -106,15 +103,9 @@ const runs: Run[] = [
     toolCalls: [],
   },
 ]
-const workspaces: Workspace[] = [
-  {
-    id: 'aaaaaaaaaaaa',
-    createdAt: now - 100_000,
-    sessionId: 's-new',
-    files: '/h/workspaces/aaaaaaaaaaaa/files',
-    runningRunId: 'run-1',
-  },
-  { id: 'bbbbbbbbbbbb', createdAt: now - 4_000_000, sessionId: 's-b', files: '/h/b/files' },
+const sessions: Session[] = [
+  { id: 's-new', createdAt: now - 100_000, runningRunId: 'run-1' },
+  { id: 's-b', createdAt: now - 4_000_000 },
 ]
 const refresh = () => Promise.resolve()
 
@@ -228,12 +219,10 @@ test('a failed Denied Hosts call shows its message in an alert and keeps the for
 
 test('an agent finds every Runs control by name and can write a prompt', async () => {
   const agent = createAgent()
-  render(
-    <RunsPanel runs={runs} connections={connections} workspaces={workspaces} refresh={refresh} />,
-  )
+  render(<RunsPanel runs={runs} connections={connections} sessions={sessions} refresh={refresh} />)
 
   const labels = named(agent)
-  for (const label of ['Prompt', 'Workspace', 'anthropic', 'github', 'Start run']) {
+  for (const label of ['Prompt', 'Session', 'anthropic', 'github', 'Start run']) {
     expect(labels, `${label} is missing from the snapshot`).toContain(label)
   }
   expect(labels.filter((l) => l?.includes('run-2'))).toHaveLength(1)
@@ -248,6 +237,17 @@ test('an agent finds every Runs control by name and can write a prompt', async (
 test('the Host panel says when the Host cannot be reached', () => {
   render(<HostPanel error="cannot reach the Host" />)
   expect(screen.getByRole('alert').textContent).toContain('cannot reach the Host')
+})
+
+test('the Host panel shows the leftover agent sandboxes, and says when Docker cannot be asked', () => {
+  const status = { startedAt: now, home: '/h', pid: 1, runningRuns: 0, leftoverSandboxes: 2 }
+  const { unmount } = render(<HostPanel status={status} />)
+  expect(screen.getByText('Leftover agent sandboxes').nextSibling?.textContent).toBe('2')
+  unmount()
+  render(<HostPanel status={{ ...status, leftoverSandboxes: 'unknown' }} />)
+  expect(screen.getByText('Leftover agent sandboxes').nextSibling?.textContent).toBe(
+    'Unknown (Docker unreachable)',
+  )
 })
 
 test('the Actions panel lists each Action, and shows why the list is unavailable', () => {
@@ -275,7 +275,7 @@ test('the Actions panel lists each Action, and shows why the list is unavailable
 })
 
 test('a Run shows its Plugins, and says the gateway events are HTTP observations', () => {
-  render(<RunsPanel runs={runs} connections={connections} workspaces={[]} refresh={refresh} />)
+  render(<RunsPanel runs={runs} connections={connections} sessions={[]} refresh={refresh} />)
   expect(screen.getAllByText('Plugins').length).toBeGreaterThan(0)
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
@@ -292,7 +292,7 @@ test('Credential Gateway の出来事に、公開の宛先への tunnel と、�
       { kind: 'refused', status: 403, host: '127.0.0.1', port: 80, reason: 'internal-address' },
     ],
   }
-  render(<RunsPanel runs={[run]} connections={connections} workspaces={[]} refresh={refresh} />)
+  render(<RunsPanel runs={[run]} connections={connections} sessions={[]} refresh={refresh} />)
   expect(row('example.com:443')).toContain('tunneled')
   expect(row('denied.test:443')).toContain('403 denied-host')
   expect(row('127.0.0.1:80')).toContain('403 internal-address')
@@ -314,7 +314,7 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
       { id: 't2', name: 'Read', input: { file_path: '/work/a.ts' }, startedAt: now },
     ],
   }
-  render(<RunsPanel runs={[run]} connections={connections} workspaces={[]} refresh={refresh} />)
+  render(<RunsPanel runs={[run]} connections={connections} sessions={[]} refresh={refresh} />)
   expect(screen.getAllByText('/work/a.ts').map((e) => e.tagName)).not.toContain('PRE')
   expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
     'running',
@@ -326,54 +326,37 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
   expect(screen.getByText('succeeded')).toBeTruthy()
 })
 
-test('Workspace の一覧から詳細を開き、有効な Session と、Session ごとにまとめた Run を見せる', () => {
+test('Session の一覧から詳細を開き、その Session の Run を見せる', () => {
   const opened: (string | undefined)[] = []
   const agent = createAgent()
   render(
-    <WorkspacesPanel
-      workspaces={workspaces}
-      detail={{ workspace: workspaces[0]!, runs: runs.slice(0, 2), staleSandbox: true }}
+    <SessionsPanel
+      sessions={sessions}
+      detail={{ session: sessions[0]!, runs: runs.slice(0, 2), staleSandbox: true }}
       select={(id) => opened.push(id)}
       refresh={refresh}
     />,
   )
-  expect(named(agent)).toContain('Show bbbbbbbbbbbb')
-  fireEvent.click(screen.getByRole('button', { name: 'Show bbbbbbbbbbbb' }))
-  expect(opened).toEqual(['bbbbbbbbbbbb'])
-  const active = screen.getByRole('region', { name: 'Session s-new (active)' })
-  expect(within(active).getByText('run-1')).toBeTruthy()
-  expect(within(active).queryByText('run-2')).toBeNull()
-  const old = screen.getByRole('region', { name: 'Session s-old' })
-  expect(within(old).getByText('run-2')).toBeTruthy()
-  expect(screen.getByText('/h/workspaces/aaaaaaaaaaaa/files')).toBeTruthy()
+  expect(named(agent)).toContain('Show s-b')
+  fireEvent.click(screen.getByRole('button', { name: 'Show s-b' }))
+  expect(opened).toEqual(['s-b'])
+  expect(screen.getAllByText('run-1').length).toBeGreaterThan(0)
+  expect(screen.getAllByText('run-2').length).toBeGreaterThan(0)
+  expect(screen.queryByRole('button', { name: /Reset/ })).toBeNull()
   expect(screen.getByText('Old agent sandbox').nextSibling?.textContent).toBe('Not confirmed gone')
 })
 
-test('Workspace の詳細でリセットを選べ、Agent は確かめずにリセットできない', async () => {
-  const agent = createAgent({ allow: (step) => !step.confirm })
-  render(
-    <WorkspacesPanel
-      workspaces={workspaces}
-      detail={{ workspace: workspaces[0]!, runs: runs.slice(0, 2), staleSandbox: false }}
-      select={() => {}}
-      refresh={refresh}
-    />,
-  )
-  expect(named(agent)).toContain('Reset aaaaaaaaaaaa')
-  const reset = await agent.act({
-    steps: [{ ref: 'Reset aaaaaaaaaaaa', action: 'press', args: ['Yes, reset aaaaaaaaaaaa'] }],
-  })
-  expect(reset.ok).toBe(false)
-  fireEvent.click(screen.getByRole('button', { name: 'Reset aaaaaaaaaaaa' }))
-  expect(screen.getByText('Reset the session of workspace aaaaaaaaaaaa?')).toBeTruthy()
-  expect(screen.getByText(/files and past runs stay/)).toBeTruthy()
+test('Run を始める欄は、新しい Session を既定にし、既存の Session を選べる', () => {
+  render(<RunsPanel runs={[]} connections={connections} sessions={sessions} refresh={refresh} />)
+  expect(screen.getByRole('combobox').textContent).toContain('New session')
+  fireEvent.click(screen.getByRole('combobox'))
+  expect(screen.getByRole('option', { name: 's-new (run run-1 running)' })).toBeTruthy()
+  expect(screen.getByRole('option', { name: 's-b' })).toBeTruthy()
 })
 
 test('動いている Run の詳細にだけ、止める操作を名前付きで置く', () => {
   const agent = createAgent()
-  render(
-    <RunsPanel runs={runs} connections={connections} workspaces={workspaces} refresh={refresh} />,
-  )
+  render(<RunsPanel runs={runs} connections={connections} sessions={sessions} refresh={refresh} />)
   const labels = named(agent)
   expect(labels).toContain('Stop run-1')
   expect(labels.filter((l) => l?.startsWith('Stop '))).toEqual(['Stop run-1'])
@@ -381,34 +364,30 @@ test('動いている Run の詳細にだけ、止める操作を名前付きで
 
 test('止まった Run は、失敗ではなく中断として、誰が止めたかを見せる', () => {
   const run: Run = { ...runs[2]!, id: 'run-host', status: { _tag: 'interrupted', by: 'host' } }
-  render(<RunsPanel runs={[run]} connections={connections} workspaces={[]} refresh={refresh} />)
+  render(<RunsPanel runs={[run]} connections={connections} sessions={[]} refresh={refresh} />)
   expect(screen.getByText('interrupted')).toBeTruthy()
   fireEvent.click(screen.getByText('break things'))
   expect(screen.getAllByText(/Interrupted because the Host stopped/).length).toBeGreaterThan(0)
   expect(screen.queryByText('Failure reason')).toBeNull()
 })
 
-test('Workspace の詳細に削除の操作を置き、Agent は確かめずに消せない', async () => {
+test('Session の詳細に削除の操作を置き、Agent は確かめずに消せない', async () => {
   const agent = createAgent({ allow: (step) => !step.confirm })
   render(
-    <WorkspacesPanel
-      workspaces={workspaces}
-      detail={{ workspace: workspaces[1]!, runs: [], staleSandbox: false }}
+    <SessionsPanel
+      sessions={sessions}
+      detail={{ session: sessions[1]!, runs: [], staleSandbox: false }}
       select={() => {}}
       refresh={refresh}
     />,
   )
-  expect(named(agent)).toContain('Remove workspace bbbbbbbbbbbb')
+  expect(named(agent)).toContain('Remove session s-b')
   const remove = await agent.act({
-    steps: [
-      {
-        ref: 'Remove workspace bbbbbbbbbbbb',
-        action: 'press',
-        args: ['Yes, delete workspace bbbbbbbbbbbb'],
-      },
-    ],
+    steps: [{ ref: 'Remove session s-b', action: 'press', args: ['Yes, delete session s-b'] }],
   })
   expect(remove.ok).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Remove session s-b' }))
+  expect(screen.getByText(/The files in \/work stay/)).toBeTruthy()
 })
 
 test('Denied Hosts を読めないときは、ファイルの場所と行番号の理由を alert で出す', () => {

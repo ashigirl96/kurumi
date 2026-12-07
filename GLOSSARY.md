@@ -20,10 +20,6 @@ _Avoid_: client、tool
 Host API を呼ぶ、開発者が Host の状態を見て操作する画面。CLI でできる操作と確認はここでもできる。ドメインの処理も状態も持たない。
 _Avoid_: dashboard、frontend、UI
 
-**Workspace（作業場所）**:
-エージェントが読み書きするファイルを残す場所。Kurumi Home に 1 つあり、すべての Session の Run が同時に読み書きする。Session を消しても残る。コンテナの `/work` に当たる。
-_Avoid_: workdir、sandbox、project
-
 **Session（セッション）**:
 エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぎ、ほかの Session の会話は見えない。Session を指定せずに Run を始めると新しい Session ができ、利用者が消すまで残る。消すと、その会話と Run の記録が消える。文脈は Claude Agent SDK の Session が持ち、Kurumi は独自の会話の履歴を持たない。
 _Avoid_: conversation、thread、chat、turn
@@ -97,5 +93,5 @@ _Avoid_: memory、profile、persona、custom instructions
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、User Instructions、Workspace と Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Denied Host の一覧、User Instructions、すべての Session が `/work` で共有する作業ファイル、Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile

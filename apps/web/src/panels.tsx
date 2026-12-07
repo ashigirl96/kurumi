@@ -3,11 +3,11 @@ import {
   type Connection,
   type HostStatus,
   type Run,
+  type Session,
+  type SessionDetail,
   type Template,
   type ToolCall,
   toolCallLimits,
-  type Workspace,
-  type WorkspaceDetail,
 } from '@kurumi/host-api'
 import {
   AlertDialog,
@@ -110,6 +110,14 @@ export const HostPanel = ({
         <div>
           <dt>Running runs</dt>
           <dd className="mono">{status.runningRuns}</dd>
+        </div>
+        <div>
+          <dt>Leftover agent sandboxes</dt>
+          <dd className="mono">
+            {status.leftoverSandboxes === 'unknown'
+              ? 'Unknown (Docker unreachable)'
+              : status.leftoverSandboxes}
+          </dd>
         </div>
       </dl>
     ) : error ? null : (
@@ -591,10 +599,6 @@ const RunItem = ({ run }: { run: Run }) => (
             <dd className="mono">{run.plugins.join(', ') || '—'}</dd>
           </div>
           <div>
-            <dt>Workspace</dt>
-            <dd className="mono">{run.workspaceId}</dd>
-          </div>
-          <div>
             <dt>Session</dt>
             <dd className="mono">{run.sessionId}</dd>
           </div>
@@ -656,26 +660,26 @@ const RunItem = ({ run }: { run: Run }) => (
   </Collapsible>
 )
 
-const newWorkspace = 'new'
+const newSession = 'new'
 
 export const RunsPanel = ({
   runs,
   connections,
-  workspaces,
+  sessions,
   refresh,
 }: {
   runs?: readonly Run[] | undefined
   connections: readonly Connection[]
-  workspaces: readonly Workspace[]
+  sessions: readonly Session[]
   refresh: () => Promise<unknown>
 }) => {
   const [prompt, setPrompt] = useState('')
-  const [workspaceId, setWorkspaceId] = useState(newWorkspace)
-  const workspaceItems = [
-    { value: newWorkspace, label: 'New workspace' },
-    ...workspaces.map((w) => ({
-      value: w.id,
-      label: `${w.id}${w.runningRunId ? ` (run ${w.runningRunId} running)` : ''}`,
+  const [sessionId, setSessionId] = useState(newSession)
+  const sessionItems = [
+    { value: newSession, label: 'New session' },
+    ...sessions.map((s) => ({
+      value: s.id,
+      label: `${s.id}${s.runningRunId ? ` (run ${s.runningRunId} running)` : ''}`,
     })),
   ]
   const [chosen, setChosen] = useState<readonly string[]>(['anthropic'])
@@ -686,7 +690,7 @@ export const RunsPanel = ({
   return (
     <section aria-label="Runs" className="stack">
       <PanelHead title="Runs">
-        A run hands one prompt to the agent of a workspace and records what it did.
+        A run hands one prompt to the agent in a session and records what it did.
       </PanelHead>
       <form
         className="card form"
@@ -697,7 +701,7 @@ export const RunsPanel = ({
               payload: {
                 prompt,
                 connectionNames: chosen.filter((n) => connections.some((c) => c.name === n)),
-                workspaceId: workspaceId === newWorkspace ? undefined : workspaceId,
+                sessionId: sessionId === newSession ? undefined : sessionId,
               },
             }),
           ).then(
@@ -712,17 +716,17 @@ export const RunsPanel = ({
           <Textarea rows={3} value={prompt} onValueChange={setPrompt} />
         </Field>
         <Field>
-          <FieldLabel>Workspace</FieldLabel>
+          <FieldLabel>Session</FieldLabel>
           <Select
-            items={workspaceItems}
-            value={workspaceId}
-            onValueChange={(v) => v !== null && setWorkspaceId(v)}
+            items={sessionItems}
+            value={sessionId}
+            onValueChange={(v) => v !== null && setSessionId(v)}
           >
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {workspaceItems.map((i) => (
+              {sessionItems.map((i) => (
                 <SelectItem key={i.value} value={i.value}>
                   {i.label}
                 </SelectItem>
@@ -769,43 +773,27 @@ export const RunsPanel = ({
   )
 }
 
-const WorkspaceView = ({
-  detail: { workspace: w, runs, staleSandbox },
-  refresh,
+const SessionView = ({
+  detail: { session: s, runs, staleSandbox },
   removed,
 }: {
-  detail: WorkspaceDetail
-  refresh: () => Promise<unknown>
+  detail: SessionDetail
   removed: () => void
 }) => {
   const [message, setMessage] = useState<string>()
   const remove = () =>
-    void host((h) => h.workspaces.remove({ params: { id: w.id } })).then(removed, (e: Error) =>
+    void host((h) => h.sessions.remove({ params: { id: s.id } })).then(removed, (e: Error) =>
       setMessage(e.message),
     )
-  const reset = () =>
-    host((h) => h.workspaces.reset({ params: { id: w.id } })).then(
-      () => (setMessage(undefined), refresh()),
-      (e: Error) => setMessage(e.message),
-    )
-  const bySession = Map.groupBy(runs, (r) => r.sessionId)
   return (
     <div className="stack">
       <h2>
-        Workspace <span className="mono">{w.id}</span>
+        Session <span className="mono">{s.id}</span>
       </h2>
       <dl className="facts">
         <div>
-          <dt>Active session</dt>
-          <dd className="mono">{w.sessionId}</dd>
-        </div>
-        <div>
-          <dt>Files</dt>
-          <dd className="mono">{w.files}</dd>
-        </div>
-        <div>
           <dt>Running run</dt>
-          <dd className="mono">{w.runningRunId ?? '—'}</dd>
+          <dd className="mono">{s.runningRunId ?? '—'}</dd>
         </div>
         <div>
           <dt>Old agent sandbox</dt>
@@ -814,111 +802,75 @@ const WorkspaceView = ({
         <div>
           <dt>Created</dt>
           <dd>
-            <Time ms={w.createdAt} />
+            <Time ms={s.createdAt} />
           </dd>
         </div>
       </dl>
       <div className="buttons">
         <AlertDialog
           onOpenChange={(open, details) => {
-            if (!open && details.returnValue === 'confirm') void reset()
-          }}
-        >
-          <AlertDialogTrigger aria-label={`Reset ${w.id}`}>Reset session</AlertDialogTrigger>
-          <AlertDialogBackdrop />
-          <AlertDialogContent>
-            <div data-slot="stack">
-              <AlertDialogTitle>Reset the session of workspace {w.id}?</AlertDialogTitle>
-              <AlertDialogDescription>
-                The next run starts a new conversation. The files and past runs stay; the old
-                conversation is deleted and cannot be resumed.
-              </AlertDialogDescription>
-            </div>
-            <div data-slot="row">
-              <AlertDialogClose>Keep the session</AlertDialogClose>
-              <AlertDialogClose
-                data-variant="destructive"
-                value="confirm"
-                data-agent-confirm={`Deletes the conversation of workspace ${w.id}`}
-              >
-                Yes, reset {w.id}
-              </AlertDialogClose>
-            </div>
-          </AlertDialogContent>
-        </AlertDialog>
-        <AlertDialog
-          onOpenChange={(open, details) => {
             if (!open && details.returnValue === 'confirm') remove()
           }}
         >
-          <AlertDialogTrigger aria-label={`Remove workspace ${w.id}`}>
-            Remove workspace
+          <AlertDialogTrigger aria-label={`Remove session ${s.id}`}>
+            Remove session
           </AlertDialogTrigger>
           <AlertDialogBackdrop />
           <AlertDialogContent>
             <div data-slot="stack">
-              <AlertDialogTitle>Remove workspace {w.id}?</AlertDialogTitle>
+              <AlertDialogTitle>Remove session {s.id}?</AlertDialogTitle>
               <AlertDialogDescription>
-                Its files, conversation transcripts and run records are deleted.
+                Its conversation transcript and run records are deleted. The files in /work stay.
               </AlertDialogDescription>
             </div>
             <div data-slot="row">
-              <AlertDialogClose>Keep workspace {w.id}</AlertDialogClose>
+              <AlertDialogClose>Keep session {s.id}</AlertDialogClose>
               <AlertDialogClose
                 data-variant="destructive"
                 value="confirm"
-                data-agent-confirm={`Deletes workspace ${w.id} with its files, transcripts and run records`}
+                data-agent-confirm={`Deletes session ${s.id} with its transcript and run records`}
               >
-                Yes, delete workspace {w.id}
+                Yes, delete session {s.id}
               </AlertDialogClose>
             </div>
           </AlertDialogContent>
         </AlertDialog>
       </div>
       <InlineError message={message} />
-      {[...new Set([w.sessionId, ...bySession.keys()])].map((sid) => {
-        const name = `Session ${sid}${sid === w.sessionId ? ' (active)' : ''}`
-        const sessionRuns = bySession.get(sid) ?? []
-        return (
-          <section key={sid} aria-label={name} className="stack">
-            <h3>{name}</h3>
-            {sessionRuns.length === 0 ? (
-              <Empty>No runs in this session yet.</Empty>
-            ) : (
-              sessionRuns.map((r) => <RunItem key={r.id} run={r} />)
-            )}
-          </section>
-        )
-      })}
+      {runs.length === 0 ? (
+        <Empty>No runs in this session yet.</Empty>
+      ) : (
+        runs.map((r) => <RunItem key={r.id} run={r} />)
+      )}
     </div>
   )
 }
 
-export const WorkspacesPanel = ({
-  workspaces,
+export const SessionsPanel = ({
+  sessions,
   detail,
   select,
   refresh,
 }: {
-  workspaces?: readonly Workspace[] | undefined
-  detail?: WorkspaceDetail | undefined
+  sessions?: readonly Session[] | undefined
+  detail?: SessionDetail | undefined
   select: (id: string | undefined) => void
   refresh: () => Promise<unknown>
 }) => (
-  <section aria-label="Workspaces" className="stack">
-    <PanelHead title="Workspaces">
-      A workspace keeps an agent&apos;s files and conversation from one run to the next.
+  <section aria-label="Sessions" className="stack">
+    <PanelHead title="Sessions">
+      A session is one conversation with the agent. Every session reads and writes the same files in
+      /work.
     </PanelHead>
-    {workspaces === undefined ? (
-      <Empty>Loading workspaces…</Empty>
-    ) : workspaces.length === 0 ? (
-      <Empty>No workspaces yet. Start a run to make one.</Empty>
+    {sessions === undefined ? (
+      <Empty>Loading sessions…</Empty>
+    ) : sessions.length === 0 ? (
+      <Empty>No sessions yet. Start a run to make one.</Empty>
     ) : (
-      <ScrollTable label="Workspaces list">
+      <ScrollTable label="Sessions list">
         <thead>
           <tr>
             <th scope="col">ID</th>
-            <th scope="col">Active session</th>
             <th scope="col">Created</th>
             <th scope="col">Running run</th>
             <th scope="col">
@@ -927,16 +879,15 @@ export const WorkspacesPanel = ({
           </tr>
         </thead>
         <tbody>
-          {workspaces.map((w) => (
-            <tr key={w.id}>
-              <td className="mono">{w.id}</td>
-              <td className="mono">{w.sessionId}</td>
+          {sessions.map((s) => (
+            <tr key={s.id}>
+              <td className="mono">{s.id}</td>
               <td>
-                <Time ms={w.createdAt} />
+                <Time ms={s.createdAt} />
               </td>
-              <td className="mono">{w.runningRunId ?? '—'}</td>
+              <td className="mono">{s.runningRunId ?? '—'}</td>
               <td className="actions">
-                <Button aria-label={`Show ${w.id}`} onClick={() => select(w.id)}>
+                <Button aria-label={`Show ${s.id}`} onClick={() => select(s.id)}>
                   Show
                 </Button>
               </td>
@@ -946,10 +897,9 @@ export const WorkspacesPanel = ({
       </ScrollTable>
     )}
     {detail ? (
-      <WorkspaceView
-        key={detail.workspace.id}
+      <SessionView
+        key={detail.session.id}
         detail={detail}
-        refresh={refresh}
         removed={() => (select(undefined), void refresh())}
       />
     ) : null}
