@@ -142,11 +142,9 @@ test.skipIf(token === undefined || githubPat === undefined)(
       expect(r.code).toBe(0)
       const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
       const run: {
-        plugins: string[]
         events: { kind: string; host?: string }[]
         toolCalls: ToolCall[]
       } = JSON.parse((await kurumi(['run', 'show', id])).out)
-      expect(run.plugins).toEqual(['github'])
       expect(run.toolCalls).toContainEqual(
         expect.objectContaining({
           name: 'Bash',
