@@ -199,18 +199,14 @@ export const unreadOf = async (
   if (unread.size === 0) return unread
   const fd = openTranscript(projects, sessionId)
   if (fd === 'missing' || fd === 'broken') return new Set()
-  let readable = true
   const read = await eachLine(fd, (line) => {
     if (line === '') return undefined
     const parsed = transcriptLine(line)
-    if (Option.isNone(parsed)) {
-      readable = false
-      return 'stop'
-    }
+    if (Option.isNone(parsed)) return 'stop'
     for (const uuid of receivedUuids(parsed.value)) unread.delete(uuid)
     return undefined
   }).catch(() => 'unreadable' as const)
-  return read === 'done' && readable ? unread : new Set()
+  return read === 'done' ? unread : new Set()
 }
 
 /** `undefined` は会話記録の消失で、Agent が前の会話を知らないまま黙って答えないよう、Run を始めない */
