@@ -135,14 +135,22 @@ test('Message を Session に送り、Session の一覧と、その Session の 
     expect(shown.out).toContain(`id\t${sid}\n`)
     expect(shown.out).toContain(`running\t${runId}\n`)
     expect(shown.out).toContain('stale sandbox\tno\n')
-    expect(shown.out).toContain(`\n\n${messageId}\tdelivered to run ${runId}\thi\n`)
-    expect(shown.out).toContain(`\tdelivered to run ${runId}\tagain\n\n${runId}\trunning\t`)
+    const handed = `handed to run ${runId} (the agent may not have read it yet)`
+    expect(shown.out).toContain(`\n\n${messageId}\t${handed}\thi\n`)
+    expect(shown.out).toContain(`\t${handed}\tagain\n\n${runId}\trunning\t`)
+    expect((await kurumi(['message', 'show', messageId!], h)).out).toBe(
+      `id\t${messageId}\nsession\t${sid}\nstatus\t${handed}\nrun\t${runId}\n`,
+    )
     const cancelled = await kurumi(['run', 'cancel', runId], h)
     expect(cancelled.code).toBe(0)
     expect(cancelled.out).toMatch(new RegExp(`^${runId}\tinterrupted\t\\S+\t0 replies\n$`))
     expect(await kurumi(['run', 'cancel', 'nope'], h)).toMatchObject({
       code: 1,
       err: 'kurumi: no run nope\n',
+    })
+    expect(await kurumi(['message', 'show', 'nope'], h)).toMatchObject({
+      code: 1,
+      err: 'kurumi: no message nope\n',
     })
     expect(await kurumi(['session', 'show', 'nope'], h)).toMatchObject({
       code: 1,
@@ -151,6 +159,9 @@ test('Message を Session に送り、Session の一覧と、その Session の 
     const after = await kurumi(['session', 'show', sid!], h)
     expect(after.out).toContain(`${messageId}\tunanswered\thi\n`)
     expect(after.out).toContain('\tunanswered\tagain\n')
+    expect((await kurumi(['message', 'show', messageId!], h)).out).toBe(
+      `id\t${messageId}\nsession\t${sid}\nstatus\tunanswered\nrun\t${runId}\n`,
+    )
     expect((await kurumi(['status'], h)).out).toContain('running runs\t0\nleftover sandboxes\t0\n')
   } finally {
     await h.stop()
@@ -165,14 +176,28 @@ test('kurumi send は、返事済みなら Reply の文を標準出力に出し�
     await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
     const answered = await kurumi(['send', 'hello'], h)
     expect(answered).toMatchObject({ code: 0, out: 'reply to: hello\n' })
-    const [, sid] = ids(answered.err)
+    const [answeredId, sid] = ids(answered.err)
     expect(answered.err).toMatch(/^kurumi: message [\w-]+, session [\w-]+\n$/)
+    expect((await kurumi(['message', 'show', answeredId!], h)).out).toMatch(
+      new RegExp(
+        `^id\t${answeredId}\nsession\t${sid}\nstatus\tanswered by reply [\\w-]+\nrun\t[\\w-]+\nreply\tok\n\nreply to: hello\n$`,
+      ),
+    )
 
     docker.script({ steps: [{ error: 'error_max_turns', reply: 'turn limit' }] })
     const failed = await kurumi(['send', '-s', sid!, 'again'], h)
     expect(failed.code).toBe(1)
     expect(failed.out).toBe('turn limit\n')
     expect(failed.err).toEndWith('kurumi: the reply failed: error_max_turns\n')
+    const [failedId] = ids(failed.err)
+    expect((await kurumi(['message', 'show', failedId!], h)).out).toEndWith(
+      '\nreply\tfailed: error_max_turns\n\nturn limit\n',
+    )
+    const shown = (await kurumi(['session', 'show', sid!], h)).out
+    expect(shown).toMatch(
+      new RegExp(`${answeredId}\tanswered by reply [\\w-]+\thello\treply to: hello\n`),
+    )
+    expect(shown).toMatch(new RegExp(`${failedId}\tanswered by reply [\\w-]+\tagain\tturn limit\n`))
   } finally {
     await h.stop()
     docker.remove()
