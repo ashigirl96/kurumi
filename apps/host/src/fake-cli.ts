@@ -18,9 +18,15 @@ const Step = Schema.Struct({
   reply: Schema.optional(Schema.String),
 })
 
-/** `steps[n]` が、CLI が n 番目に処理する Message の手順で、足りない分は最後の手順を繰り返す */
+/**
+ * `steps[n]` が、CLI が n 番目に処理する Message の手順で、足りない分は最後の手順を繰り返す。
+ * `runs[r]` があれば、r 番目に起こした CLI（Run）だけ `steps` の代わりにそれを使う
+ */
 export const Script = Schema.Struct({
   steps: Schema.optional(Schema.Array(Step)),
+  runs: Schema.optional(Schema.Array(Schema.Array(Step))),
+  /** 入力が終わってから exit するまで待つ ms。本物の CLI が締め切りの後に終わるまでの間を作る */
+  linger: Schema.optional(Schema.Number),
   /** init の能力の一覧 */
   capabilities: Schema.optional(Schema.Array(Schema.String)),
 })
@@ -35,6 +41,7 @@ const main = async () => {
     /--(?:session-id|resume)=(\S+)/.exec(process.env['FAKE_CLI_ARGS'] ?? '')?.[1] ??
     crypto.randomUUID()
   const transcript = join(projects, '-work', `${sessionId}.jsonl`)
+  const run = readFileSync(join(dir, 'claude-args'), 'utf8').trim().split('\n').length - 1
   const scriptPath = join(dir, 'script.json')
   const readScript = () =>
     existsSync(scriptPath)
@@ -116,7 +123,7 @@ const main = async () => {
         capabilities: script.capabilities ?? ['interrupt_cancel_queued_v1'],
       })
     }
-    const steps = script.steps ?? []
+    const steps = script.runs?.[run] ?? script.steps ?? []
     const step: typeof Step.Type = steps[Math.min(handled++, steps.length - 1)] ?? {}
     record({ type: 'user', uuid, message: { role: 'user', content: text } })
     if (step.wait !== undefined) {
@@ -175,6 +182,7 @@ const main = async () => {
     else await new Promise<void>((resolve) => (wake = resolve))
   }
   await reading
+  await sleep(readScript().linger ?? 0)
   // 本物の CLI は、最後の result が失敗のまま入力が終わると exit 1 で終わる
   process.exit(lastFailed ? 1 : 0)
 }

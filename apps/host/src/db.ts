@@ -2,13 +2,18 @@ import { Database } from 'bun:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { Run, RunStatus, Session } from '@kurumi/host-api'
+import type { Message, MessageStatus, Reply, Run, RunStatus, Session } from '@kurumi/host-api'
 
 import { type LegacyRun, readLegacyRuns } from './import-json.ts'
 
 type StoredSession = Omit<Session, 'runningRunId'>
 
 type Detail = Pick<Run, 'events' | 'toolCalls'>
+
+/** 処理中と待ちは Host のメモリから導くので、記録に残る返事済みと返事なしだけを持つ */
+export type StoredMessage = Omit<Message, 'status'> & {
+  readonly outcome?: Extract<MessageStatus, { readonly _tag: 'answered' | 'unanswered' }>
+}
 
 type RunRow = {
   id: string
@@ -19,34 +24,80 @@ type RunRow = {
   reason: string | null
   interrupted_by: 'user' | 'host' | null
   detail: string
-  prompt: string | null
-  result: string | null
+}
+
+type ReplyRow = {
+  seq: number
+  run_id: string
+  created_at: number
+  ok: number
+  error: string | null
+  text: string
+  message_ids: string
+}
+
+type MessageRow = {
+  id: string
+  session_id: string
+  text: string
+  received_at: number
+  outcome: 'answered' | 'read' | null
+  run_id: string | null
+  reply_seq: number | null
 }
 
 const emptyDetail: Detail = { events: [], toolCalls: [] }
 
 const statusOf = (r: RunRow): RunStatus =>
   r.status === 'succeeded'
-    ? { _tag: 'succeeded', result: r.result ?? '' }
+    ? { _tag: 'succeeded' }
     : r.status === 'failed'
       ? { _tag: 'failed', reason: r.reason ?? '' }
       : r.status === 'interrupted'
         ? { _tag: 'interrupted', by: r.interrupted_by ?? 'host' }
         : { _tag: 'running' }
 
-/** 動いている Run の `prompt`・`events`・`toolCalls` は終えるまで DB に無いので、空で返し、Host のメモリが埋める */
-const toRun = (r: RunRow): Run => {
+/** 動いている Run の `events`・`toolCalls` は終えるまで DB に無いので、空で返し、Host のメモリが埋める */
+const toRun = (r: RunRow, replies: readonly Reply[]): Run => {
   const detail: Detail = JSON.parse(r.detail)
   return {
     id: r.id,
-    prompt: r.prompt ?? '',
     sessionId: r.session_id,
     startedAt: r.started_at,
     ...(r.finished_at === null ? {} : { finishedAt: r.finished_at }),
     status: statusOf(r),
+    replies,
     ...detail,
   }
 }
+
+const withReplies = (rows: readonly RunRow[], all: readonly Reply[]) => {
+  const byRun = Map.groupBy(all, (r) => r.runId)
+  return rows.map((r) => toRun(r, byRun.get(r.id) ?? []))
+}
+
+const toReply = (r: ReplyRow): Reply => ({
+  id: String(r.seq),
+  runId: r.run_id,
+  createdAt: r.created_at,
+  ok: r.ok === 1,
+  ...(r.error === null ? {} : { error: r.error }),
+  text: r.text,
+  messageIds: JSON.parse(r.message_ids),
+})
+
+const toMessage = (m: MessageRow, reply: Reply | undefined): StoredMessage => ({
+  id: m.id,
+  sessionId: m.session_id,
+  text: m.text,
+  receivedAt: m.received_at,
+  ...(reply === undefined ? {} : { reply }),
+  ...(m.outcome === 'answered'
+    ? { outcome: { _tag: 'answered', runId: m.run_id!, replyId: String(m.reply_seq) } }
+    : m.outcome === 'read'
+      ? { outcome: { _tag: 'unanswered', runId: m.run_id! } }
+      : {}),
+})
 
 const statusColumns = (status: RunStatus) =>
   [
@@ -56,10 +107,17 @@ const statusColumns = (status: RunStatus) =>
   ] as const
 
 const runSelect = `
-  select r.id, r.session_id, r.started_at, r.finished_at, r.status, r.reason, r.interrupted_by, r.detail,
-    (select text from messages where run_id = r.id order by seq limit 1) as prompt,
-    (select text from replies where run_id = r.id order by seq desc limit 1) as result
+  select r.id, r.session_id, r.started_at, r.finished_at, r.status, r.reason, r.interrupted_by, r.detail
   from runs r`
+
+const replySelect = `
+  select r.seq, r.run_id, r.created_at, r.ok, r.error, r.text,
+    (select json_group_array(id) from (select id from messages where reply_seq = r.seq order by seq)) as message_ids
+  from replies r`
+
+const messageSelect = `
+  select m.id, m.session_id, m.text, m.received_at, m.outcome, m.run_id, m.reply_seq
+  from messages m`
 
 const importRuns = (db: Database, runs: readonly LegacyRun[]) => {
   const addSession = db.query('insert or ignore into sessions (id, created_at) values (?, ?)')
@@ -149,6 +207,8 @@ const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] =
     db.run(schema)
     importRuns(db, legacy)
   },
+  // Run が引き受けた Message の id（JSON の配列）。Host が落ちたとき、引き受けていない待ちの Message を返事なしにしないため
+  (db) => db.run("alter table runs add column sent text not null default '[]'"),
 ]
 
 const migrate = (db: Database, home: string) => {
@@ -184,11 +244,17 @@ export const openKurumiDb = (home: string) => {
     throw e
   }
 
-  const runs = (where: string, ...params: string[]) =>
+  const replies = (where: string, ...params: string[]) =>
     db
-      .query<RunRow, string[]>(`${runSelect} ${where} order by r.seq desc`)
+      .query<ReplyRow, string[]>(`${replySelect} ${where} order by r.seq`)
       .all(...params)
-      .map(toRun)
+      .map(toReply)
+
+  const runRows = (where: string, ...params: string[]) =>
+    db.query<RunRow, string[]>(`${runSelect} ${where} order by r.seq desc`).all(...params)
+
+  const messageRows = (where: string, ...params: string[]) =>
+    db.query<MessageRow, string[]>(`${messageSelect} ${where} order by m.seq`).all(...params)
 
   const sessions = (clause: string, ...params: string[]) =>
     db
@@ -198,26 +264,58 @@ export const openKurumiDb = (home: string) => {
       .all(...params)
       .map((s): StoredSession => ({ id: s.id, createdAt: s.created_at }))
 
-  const beginRun = db.transaction(
-    (b: {
+  const acceptMessage = db.transaction(
+    (m: {
       readonly sessionId: string
       readonly newSession: boolean
-      readonly runId: string
-      readonly messageId: string
-      readonly prompt: string
+      readonly id: string
+      readonly text: string
       readonly now: number
     }) => {
-      if (b.newSession)
-        db.query('insert into sessions (id, created_at) values (?, ?)').run(b.sessionId, b.now)
+      if (m.newSession)
+        db.query('insert into sessions (id, created_at) values (?, ?)').run(m.sessionId, m.now)
       db.query('insert into messages (id, session_id, text, received_at) values (?, ?, ?, ?)').run(
-        b.messageId,
-        b.sessionId,
-        b.prompt,
-        b.now,
+        m.id,
+        m.sessionId,
+        m.text,
+        m.now,
       )
+    },
+  )
+
+  const beginRun = db.transaction(
+    (b: {
+      readonly runId: string
+      readonly sessionId: string
+      readonly sent: readonly string[]
+      readonly now: number
+    }) => {
       db.query(
-        "insert into runs (id, session_id, started_at, status, detail) values (?, ?, ?, 'running', ?)",
-      ).run(b.runId, b.sessionId, b.now, JSON.stringify(emptyDetail))
+        "insert into runs (id, session_id, started_at, status, detail, sent) values (?, ?, ?, 'running', ?, ?)",
+      ).run(b.runId, b.sessionId, b.now, JSON.stringify(emptyDetail), JSON.stringify(b.sent))
+    },
+  )
+
+  const recordReply = db.transaction(
+    (r: {
+      readonly runId: string
+      readonly createdAt: number
+      readonly ok: boolean
+      readonly error: string | undefined
+      readonly text: string
+      readonly answered: readonly string[]
+    }) => {
+      const { seq } = db
+        .query<{ seq: number }, [string, number, number, string | null, string]>(
+          'insert into replies (run_id, created_at, ok, error, text) values (?, ?, ?, ?, ?) returning seq',
+        )
+        .get(r.runId, r.createdAt, r.ok ? 1 : 0, r.error ?? null, r.text)!
+      db.query(
+        `update messages set outcome = 'answered', run_id = ?1, reply_seq = ?2
+         where outcome is null
+           and session_id = (select session_id from runs where id = ?1)
+           and id in (select value from json_each(?3))`,
+      ).run(r.runId, seq, JSON.stringify(r.answered))
     },
   )
 
@@ -228,33 +326,24 @@ export const openKurumiDb = (home: string) => {
       readonly finishedAt: number
       readonly lastUuid: string | null
       readonly detail: Detail
-      readonly messageIds: readonly string[]
     }) => {
       db.query(
         'update runs set status = ?, reason = ?, interrupted_by = ?, finished_at = ?, last_uuid = ?, detail = ? where id = ?',
       ).run(...statusColumns(f.status), f.finishedAt, f.lastUuid, JSON.stringify(f.detail), f.runId)
-      const ids = JSON.stringify(f.messageIds)
-      if (f.status._tag === 'succeeded') {
-        const reply = db
-          .query<{ seq: number }, [string, number, string]>(
-            'insert into replies (run_id, created_at, ok, text) values (?, ?, 1, ?) returning seq',
-          )
-          .get(f.runId, f.finishedAt, f.status.result)!
-        db.query(
-          "update messages set outcome = 'answered', run_id = ?, reply_seq = ? where id in (select value from json_each(?))",
-        ).run(f.runId, reply.seq, ids)
-      } else
-        db.query(
-          "update messages set outcome = 'read', run_id = ? where id in (select value from json_each(?))",
-        ).run(f.runId, ids)
+      // 渡したのに Reply が付かなかった Message は、Agent が読んだかもしれないので、渡し直さない
+      db.query(
+        `update messages set outcome = 'read', run_id = ?1
+         where outcome is null and id in (select value from json_each((select sent from runs where id = ?1)))`,
+      ).run(f.runId)
     },
   )
 
   const interruptRunning = db.transaction(() => {
     db.run(
       `update messages set outcome = 'read',
-         run_id = (select r.id from runs r where r.session_id = messages.session_id and r.status = 'running')
-       where outcome is null and session_id in (select session_id from runs where status = 'running')`,
+         run_id = (select r.id from runs r, json_each(r.sent) j where r.status = 'running' and j.value = messages.id)
+       where outcome is null
+         and exists (select 1 from runs r, json_each(r.sent) j where r.status = 'running' and j.value = messages.id)`,
     )
     db.run(
       "update runs set status = 'interrupted', interrupted_by = 'host' where status = 'running'",
@@ -276,11 +365,48 @@ export const openKurumiDb = (home: string) => {
     }),
 
     /** 新しい順 */
-    runs: () => runs(''),
-    runsOfSession: (sessionId: string) => runs('where r.session_id = ?', sessionId),
-    run: (id: string) => runs('where r.id = ?', id)[0],
-    messageText: (id: string) =>
-      db.query<{ text: string }, [string]>('select text from messages where id = ?').get(id)?.text,
+    runs: () => withReplies(runRows(''), replies('')),
+    runsOfSession: (sessionId: string) =>
+      withReplies(
+        runRows('where r.session_id = ?', sessionId),
+        replies('where r.run_id in (select id from runs where session_id = ?)', sessionId),
+      ),
+    run: (id: string) =>
+      withReplies(runRows('where r.id = ?', id), replies('where r.run_id = ?', id))[0],
+
+    /** 受け付けた順 */
+    messagesOfSession: (sessionId: string) => {
+      const all = replies('where r.run_id in (select id from runs where session_id = ?)', sessionId)
+      const bySeq = new Map(all.map((r) => [r.id, r]))
+      return messageRows('where m.session_id = ?', sessionId).map((m) =>
+        toMessage(m, m.reply_seq === null ? undefined : bySeq.get(String(m.reply_seq))),
+      )
+    },
+    message: (id: string) => {
+      const m = messageRows('where m.id = ?', id)[0]
+      if (m === undefined) return undefined
+      return toMessage(
+        m,
+        m.reply_seq === null ? undefined : replies('where r.seq = ?', String(m.reply_seq))[0],
+      )
+    },
+    /** 作った順 */
+    repliesOfSession: (sessionId: string) =>
+      replies('where r.run_id in (select id from runs where session_id = ?)', sessionId),
+    /** 受け付けた順 */
+    pendingMessages: (sessionId: string) =>
+      db
+        .query<{ id: string; text: string }, [string]>(
+          'select id, text from messages where session_id = ? and outcome is null order by seq',
+        )
+        .all(sessionId),
+    /** `ids` のすべてに Reply が付いたか */
+    allAnswered: (ids: readonly string[]) =>
+      db
+        .query<{ n: number }, [string]>(
+          'select count(*) as n from messages where outcome is null and id in (select value from json_each(?))',
+        )
+        .get(JSON.stringify(ids))!.n === 0,
 
     latestUuid: (sessionId: string) =>
       db
@@ -299,7 +425,9 @@ export const openKurumiDb = (home: string) => {
           .map((s) => s.id),
       ),
 
+    acceptMessage,
     beginRun,
+    recordReply,
     finishRun,
     interruptRunning,
     deleteSession: (id: string) => db.query('delete from sessions where id = ?').run(id),

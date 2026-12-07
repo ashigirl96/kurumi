@@ -66,7 +66,7 @@ const startHostThatExits = async (
 
 /**
  * 本物の Host のプロセスを起こす。`home` を省くと、Host が使うのと同じ実体のパスで一時の Kurumi Home を作る。
- * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`kill` は kill -9 で止めて Kurumi Home を残す
+ * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`terminate` は SIGINT、`kill` は kill -9 で止めて Kurumi Home を残す
  */
 export const startHost = async (
   webOrigin = 'http://localhost:5173',
@@ -99,6 +99,11 @@ export const startHost = async (
       await proc.exited
       rmSync(home, { recursive: true, force: true })
     },
+    /** SIGINT で止めて Kurumi Home を残す */
+    terminate: async () => {
+      proc.kill('SIGINT')
+      await proc.exited
+    },
     kill: async () => {
       proc.kill('SIGKILL')
       await proc.exited
@@ -109,7 +114,8 @@ export const startHost = async (
 /**
  * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
  * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければ stream-json を話す偽の Claude Code CLI
- * （`fake-cli.ts`）になる。偽の CLI は `script.json` の手順で Message に答え、受け取った user の入力を `received.jsonl` に 1 行ずつ残す
+ * （`fake-cli.ts`）になる。`fail` のファイルがあれば、CLI を起こさずすぐ exit 1 で終わる。偽の CLI は `script.json` の手順（無ければすべての Message に返事をする）で
+ * Message に答え、受け取った user の入力を `received.jsonl` に 1 行ずつ残す
  */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
@@ -128,7 +134,7 @@ case "$1 $2" in
     *:/cfg/projects) projects="\${a%:/cfg/projects}";;
   esac; done
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
-  [ -f "$dir/script.json" ] || exit 1
+  [ -f "$dir/fail" ] && exit 1
   export FAKE_CLI_DIR="$dir" FAKE_CLI_PROJECTS="$projects" FAKE_CLI_ARGS="$*"
   exec bun '${fakeCli}';;
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"}]';;
@@ -158,6 +164,9 @@ esac
     bin,
     env,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
+    /** コンテナが起動できず、CLI が何も書かずに exit 1 で終わる */
+    failToStart: (fail = true) =>
+      fail ? writeFileSync(join(bin, 'fail'), '') : rmSync(join(bin, 'fail')),
     /** 偽の CLI の台本。次に処理する Message から効く */
     script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
     /** `wait` の手順が着いたか。`release` まで偽の CLI はそこで待つ */

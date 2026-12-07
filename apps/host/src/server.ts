@@ -50,8 +50,19 @@ const RunsHandlers = HttpApiBuilder.group(
     return handlers.handleAll({
       list: () => kurumi.listRuns,
       get: ({ params }) => kurumi.getRun(params.id),
-      start: ({ payload }) => kurumi.startRun(payload),
       cancel: ({ params }) => kurumi.cancelRun(params.id),
+    })
+  }),
+)
+
+const MessagesHandlers = HttpApiBuilder.group(
+  HostApi,
+  'messages',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      send: ({ payload }) => kurumi.sendMessage(payload),
+      get: ({ params }) => kurumi.getMessage(params.id),
     })
   }),
 )
@@ -82,7 +93,7 @@ const sameSecret = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
 /**
- * Host API は Connection を足し Run を始められる。Docker Desktop ではどのコンテナからも 127.0.0.1 に届き Host ヘッダーも偽れるので、
+ * Host API は Connection を足し Message を送れる。Docker Desktop ではどのコンテナからも 127.0.0.1 に届き Host ヘッダーも偽れるので、
  * Kurumi Home のトークンを求める。Web の中継はトークンを付けて流すので、ほかのサイトのページの Origin と、自分の番地でない Host ヘッダーも断る。
  */
 const guard =
@@ -107,6 +118,7 @@ export const serverLayer = (o: ServerOptions) =>
         ConnectionsHandlers,
         ActionsHandlers,
         RunsHandlers,
+        MessagesHandlers,
         SessionsHandlers,
       ]),
     ),

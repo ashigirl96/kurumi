@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { Run, ToolCall } from '@kurumi/host-api'
+import type { Message, Run, ToolCall } from '@kurumi/host-api'
 import { dockerLabel } from '@kurumi/host/run'
 import { startHost } from '@kurumi/host/testing'
 
@@ -31,10 +31,16 @@ const kurumi = async (args: string[], stdin = '') => {
   return { out, err, code }
 }
 
-/** `kurumi run start` を流し、標準エラーに出た Run と Session の ID を添えて返す */
-const start = async (prompt: string, ...args: string[]) => {
-  const r = await kurumi(['run', 'start', ...args, prompt])
-  const [, run = '', session = ''] = /run (\w+), session ([\w-]+)/.exec(r.err) ?? []
+/** `kurumi send` を流し、標準エラーに出た Message と Session の ID と、Message を渡した Run の ID を添えて返す。`--detach` でなければ、その Run が終わるまで待つ */
+const start = async (text: string, ...args: string[]) => {
+  const r = await kurumi(['send', ...args, text])
+  const [, message = '', session = ''] = /message ([\w-]+), session ([\w-]+)/.exec(r.err) ?? []
+  const run = await runOf(message)
+  if (run !== '' && !args.includes('--detach'))
+    for (let i = 0; (await api(`/runs/${run}`)).status._tag === 'running'; i++) {
+      if (i > 600) throw new Error('the run did not finish')
+      await Bun.sleep(100)
+    }
   return { ...r, run, session }
 }
 
@@ -42,7 +48,7 @@ const transcriptOf = (session: string) =>
   join(host.home, 'sessions', session, 'projects', '-work', `${session}.jsonl`)
 
 /** CLI の起動を待たずに Host API を呼ぶ */
-const api = async (path: string, method = 'GET'): Promise<Run> =>
+const apiJson = async (path: string, method = 'GET') =>
   JSON.parse(
     await (
       await fetch(`${host.url}/api${path}`, {
@@ -51,6 +57,14 @@ const api = async (path: string, method = 'GET'): Promise<Run> =>
       })
     ).text(),
   )
+
+const api = (path: string, method = 'GET'): Promise<Run> => apiJson(path, method)
+
+/** Message を渡した Run の ID。渡していなければ空 */
+const runOf = async (message: string) => {
+  const { status }: Message = await apiJson(`/messages/${message}`)
+  return status._tag === 'pending' ? '' : status.runId
+}
 
 const word = () => `kurumi-${crypto.randomUUID().slice(0, 8)}`
 const remember = (w: string) => `Remember this code word: ${w}. Reply with exactly: ok`
@@ -67,15 +81,12 @@ test.skipIf(token === undefined)(
   'CLI から始めた Run を Host が本物の Claude Code で最後まで動かし、コンテナとネットワークを残さない',
   async () => {
     expect((await kurumi(['connection', 'add', 'anthropic'], token)).code).toBe(0)
-    const r = await kurumi([
-      'run',
-      'start',
+    const r = await start(
       'Write the word kurumi-ok into /work/answer.txt with the Bash tool, then reply with exactly: kurumi-ok',
-    ])
+    )
     expect(r.code).toBe(0)
     expect(r.out).toContain('kurumi-ok')
-    const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
-    const run: { toolCalls: ToolCall[] } = JSON.parse((await kurumi(['run', 'show', id])).out)
+    const run: { toolCalls: ToolCall[] } = JSON.parse((await kurumi(['run', 'show', r.run])).out)
     expect(await Bun.file(join(host.home, 'work', 'answer.txt')).text()).toContain('kurumi-ok')
     expect(run.toolCalls).toContainEqual(
       expect.objectContaining({
@@ -134,17 +145,14 @@ test.skipIf(token === undefined || githubPat === undefined)(
       ).text(),
     )
     try {
-      const r = await kurumi([
-        'run',
-        'start',
+      const r = await start(
         `Using only the Actions listed in your rules, read issue #${issue.number} of ${sandboxRepo}, then add a comment to it whose body is exactly: ${marker}. Reply with exactly: done`,
-      ])
+      )
       expect(r.code).toBe(0)
-      const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
       const run: {
         events: { kind: string; host?: string }[]
         toolCalls: ToolCall[]
-      } = JSON.parse((await kurumi(['run', 'show', id])).out)
+      } = JSON.parse((await kurumi(['run', 'show', r.run])).out)
       expect(run.toolCalls).toContainEqual(
         expect.objectContaining({
           name: 'Bash',

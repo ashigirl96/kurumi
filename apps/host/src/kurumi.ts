@@ -1,4 +1,5 @@
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import { type Inbox, makeInbox, userMessage } from '@kurumi/agent/agent'
 import { ensureImage, readActions } from '@kurumi/agent/image'
 import {
   labeledContainers,
@@ -15,9 +16,12 @@ import {
   ConnectionNotFound,
   ConnectionRejected,
   type HostStatus,
+  type Message,
+  MessageNotFound,
+  MessageRejected,
+  type MessageStatus,
   type Run,
   RunNotFound,
-  RunRejected,
   type RunStatus,
   type Session,
   SessionBusy,
@@ -28,7 +32,7 @@ import {
 import { Cause, Context, Effect, Exit, FiberMap, Layer, Semaphore } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
-import { openKurumiDb } from './db.ts'
+import { openKurumiDb, type StoredMessage } from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
 import {
@@ -51,18 +55,20 @@ const reasonOf = (cause: Cause.Cause<unknown>) => {
 
 type FinishedStatus = Exclude<RunStatus, { readonly _tag: 'running' }>
 
-const statusOf = (result: SDKResultMessage): FinishedStatus =>
-  result.subtype === 'success' && !result.is_error
-    ? { _tag: 'succeeded', result: result.result }
-    : { _tag: 'failed', reason: result.subtype === 'success' ? result.result : result.subtype }
+const started = (id: string) => Effect.logInfo(`run ${id} started`)
 
 const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionLabel(id)]
 
+/** 動いている Run ごとに 1 つ、Host のメモリにだけある */
 type Live = {
+  /** 締め切ったら `closing`、利用者か Host が止めたら `stopping` */
+  phase: 'accepting' | 'closing' | 'stopping'
+  /** この Run に渡した Message の id。処理中の Message はここから導く */
+  readonly sent: Set<string>
+  readonly input: Inbox
   events: Run['events']
   toolCalls: Run['toolCalls']
   uuid?: string
-  readonly messageIds: readonly string[]
 }
 
 /** 応答には Plugin の名前だけを出す。秘密を入れる欄の名前は Host の中に留める */
@@ -89,11 +95,12 @@ export class Kurumi extends Context.Service<
     readonly removeConnection: (name: string) => Effect.Effect<void, ConnectionNotFound>
     readonly listRuns: Effect.Effect<readonly Run[]>
     readonly getRun: (id: string) => Effect.Effect<Run, RunNotFound>
-    readonly startRun: (input: {
-      readonly prompt: string
-      readonly sessionId?: string | undefined
-    }) => Effect.Effect<Run, RunRejected | SessionNotFound | SessionBusy>
     readonly cancelRun: (id: string) => Effect.Effect<Run, RunNotFound>
+    readonly sendMessage: (input: {
+      readonly text: string
+      readonly sessionId?: string | undefined
+    }) => Effect.Effect<Message, MessageRejected | SessionNotFound | SessionBusy>
+    readonly getMessage: (id: string) => Effect.Effect<Message, MessageNotFound>
     readonly listSessions: Effect.Effect<readonly Session[]>
     readonly getSession: (id: string) => Effect.Effect<SessionDetail, SessionNotFound>
     readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
@@ -163,18 +170,37 @@ export class Kurumi extends Context.Service<
         const live = new Map<string, Live>()
         // Host が唯一の実行主体なので、Session の排他はメモリで足りる
         const busy = new Map<string, SessionBusy['reason']>()
+        // その Run が終わったら次の Run を始める要求。Host を起こし直すと消え、Host は自分から Run を始めない
+        const nextRun = new Set<string>()
+        // Host を止めるとき、止めた Run の後に次の Run を始めて、渡していない Message を返事なしにしない。fiber を中断する前に立てる
+        let hostStopping = false
+        yield* Effect.addFinalizer(() => Effect.sync(() => void (hostStopping = true)))
         const startedAt = Date.now()
         const toRun = (r: Run): Run => {
           const l = live.get(r.id)
-          return l === undefined
-            ? r
-            : {
-                ...r,
-                prompt: db.messageText(l.messageIds[0]!) ?? '',
-                events: l.events,
-                toolCalls: l.toolCalls,
-              }
+          return l === undefined ? r : { ...r, events: l.events, toolCalls: l.toolCalls }
         }
+        const waiting = (m: Pick<Message, 'id' | 'sessionId'>): MessageStatus => {
+          const held = busy.get(m.sessionId)
+          return held?._tag === 'running' && live.get(held.runId)?.sent.has(m.id)
+            ? { _tag: 'delivered', runId: held.runId }
+            : { _tag: 'pending', scheduled: held !== undefined || nextRun.has(m.sessionId) }
+        }
+        const toMessage = ({ outcome, ...m }: StoredMessage): Message => ({
+          ...m,
+          status: outcome ?? waiting(m),
+        })
+        // 準備で必ず失敗する Message を受け付けないよう、保存の前にも同じ確認をする
+        const settings = Effect.try({
+          try: () => {
+            const credentials = store.credentials()
+            const deniedHosts = readDeniedHosts(deniedHostsFile)
+            if (!credentials.has(modelApi))
+              throw new RunSetupError(`enable a connection for ${modelApi} (e.g. anthropic)`)
+            return { credentials, deniedHosts }
+          },
+          catch: (e) => new RunSetupError(messageOf(e)),
+        })
         const sessionOf = (id: string): Session | undefined => {
           const stored = db.session(id)
           if (stored === undefined) return undefined
@@ -214,6 +240,146 @@ export class Kurumi extends Context.Service<
               )
             }),
           )
+        const answer = (l: Live, runId: string, result: SDKResultMessage) => {
+          // 停止で中断された result は、Agent の答えではない
+          if (l.phase === 'stopping' && result.subtype === 'error_during_execution') return
+          const ok = result.subtype === 'success' && !result.is_error
+          db.recordReply({
+            runId,
+            createdAt: Date.now(),
+            ok,
+            error: ok
+              ? undefined
+              : result.subtype === 'success'
+                ? (result.terminal_reason ?? 'error')
+                : result.subtype,
+            text: result.subtype === 'success' ? result.result : result.errors.join('\n'),
+            answered: result.user_message_uuids ?? [],
+          })
+          if (l.phase === 'accepting' && db.allAnswered([...l.sent])) {
+            l.phase = 'closing'
+            l.input.end()
+          }
+        }
+        /** Run の記録を閉じ、排他を外し、次の Run の要求があればその Run を始める。成功は、入力を締め切った後に CLI が終わったこと */
+        const finish =
+          (id: string, sessionId: string, l: Live) => (exit: Exit.Exit<unknown, unknown>) => {
+            const status: FinishedStatus =
+              Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+                ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
+                : l.phase === 'closing'
+                  ? { _tag: 'succeeded' }
+                  : {
+                      _tag: 'failed',
+                      reason: Exit.isSuccess(exit)
+                        ? 'the agent ended before it answered every message'
+                        : reasonOf(exit.cause),
+                    }
+            return Effect.try(() =>
+              db.finishRun({
+                runId: id,
+                status,
+                finishedAt: Date.now(),
+                // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
+                lastUuid: status._tag === 'interrupted' ? null : (l.uuid ?? null),
+                detail: { events: l.events, toolCalls: l.toolCalls },
+              }),
+            ).pipe(
+              Effect.catch((e) => Effect.logWarning(`could not record run ${id}`, e)),
+              Effect.andThen(
+                Effect.sync(() => {
+                  l.input.end()
+                  live.delete(id)
+                  busy.delete(sessionId)
+                  return nextRun.delete(sessionId) && !hostStopping
+                }),
+              ),
+              Effect.tap(() => Effect.logInfo(`run ${id} ${status._tag}`)),
+              Effect.flatMap((again) =>
+                again
+                  ? claim(
+                      sessionId,
+                      { _tag: 'staleSandbox' },
+                      Effect.try(() => startRun(sessionId)).pipe(Effect.tap(started)),
+                    ).pipe(
+                      Effect.catch((e) =>
+                        Effect.logWarning(
+                          `could not start the next run of session ${sessionId}`,
+                          e,
+                        ),
+                      ),
+                    )
+                  : Effect.void,
+              ),
+            )
+          }
+        const runFiber = (id: string, sessionId: string, l: Live) =>
+          Effect.gen(function* () {
+            const { credentials, deniedHosts } = yield* settings
+            const projects = projectsDir(home, sessionId)
+            const start = yield* Effect.promise(() =>
+              startOf(projects, sessionId, db.latestUuid(sessionId)),
+            ).pipe(
+              Effect.flatMap((s) =>
+                s === undefined
+                  ? Effect.fail(
+                      new RunSetupError(
+                        `the conversation transcript is lost, so the agent would not know the earlier conversation of session ${sessionId}`,
+                      ),
+                    )
+                  : Effect.succeed(s),
+              ),
+            )
+            yield* syncFiles
+            yield* executeRun({
+              home,
+              id,
+              sessionId,
+              inbox: l.input,
+              projectsDir: projects,
+              start,
+              credentials,
+              deniedHosts,
+              onEvent: (e) => {
+                l.events = [...l.events, e]
+              },
+              onToolCalls: (f) => {
+                l.toolCalls = f(l.toolCalls)
+              },
+              onUuid: (uuid) => {
+                l.uuid = uuid
+              },
+              onResult: (result) => answer(l, id, result),
+            })
+          }).pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                l.phase = 'stopping'
+              }),
+            ),
+            Effect.onExit(finish(id, sessionId, l)),
+          )
+        /** Session の待ちの Message を古い順に全部、新しい Run の入力に入れて、Run を始める。排他は呼び出し側が取っていて、同期で呼ぶ */
+        const startRun = (sessionId: string, now = Date.now()) => {
+          const pending = db.pendingMessages(sessionId)
+          if (pending.length === 0)
+            throw new Error(`session ${sessionId} has no message to start a run for`)
+          const id = newId()
+          const l: Live = {
+            phase: 'accepting',
+            sent: new Set(pending.map((m) => m.id)),
+            input: makeInbox(),
+            events: [],
+            toolCalls: [],
+          }
+          // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
+          db.beginRun({ runId: id, sessionId, sent: [...l.sent], now })
+          for (const m of pending) l.input.push(userMessage(m.id, m.text))
+          live.set(id, l)
+          busy.set(sessionId, { _tag: 'running', runId: id })
+          fork(id, runFiber(id, sessionId, l))
+          return id
+        }
         return Kurumi.of({
           status: Effect.gen(function* () {
             // 動いている Run の Session のコンテナは、その Run のもの
@@ -318,6 +484,8 @@ export class Kurumi extends Context.Service<
                     )
               return {
                 session,
+                messages: db.messagesOfSession(id).map(toMessage),
+                replies: db.repliesOfSession(id),
                 runs: db.runsOfSession(id).map(toRun),
                 staleSandbox,
               }
@@ -339,127 +507,53 @@ export class Kurumi extends Context.Service<
               yield* Effect.logInfo(`session ${id} removed`)
             }),
 
-          startRun: ({ prompt, sessionId: requested }) =>
+          sendMessage: ({ text, sessionId: requested }) =>
             Effect.gen(function* () {
-              const credentials = yield* Effect.try({
-                try: () => store.credentials(),
-                catch: (e) => new RunRejected({ message: messageOf(e) }),
-              })
-              const deniedHosts = yield* Effect.try({
-                try: () => readDeniedHosts(deniedHostsFile),
-                catch: (e) => new RunRejected({ message: messageOf(e) }),
-              })
-              if (!credentials.has(modelApi))
-                return yield* new RunRejected({
-                  message: `enable a connection for ${modelApi} (e.g. anthropic)`,
-                })
-              const sessionId = requested ?? crypto.randomUUID()
-              const id = newId()
-              const finish = (status: FinishedStatus) =>
-                Effect.try(() => {
-                  const l = live.get(id)!
-                  db.finishRun({
-                    runId: id,
-                    status,
-                    finishedAt: Date.now(),
-                    // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
-                    lastUuid: status._tag === 'interrupted' ? null : (l.uuid ?? null),
-                    detail: { events: l.events, toolCalls: l.toolCalls },
-                    messageIds: l.messageIds,
-                  })
-                }).pipe(
-                  Effect.catch((e) => Effect.logWarning(`could not record run ${id}`, e)),
-                  Effect.ensuring(
-                    Effect.sync(() => {
-                      live.delete(id)
-                      busy.delete(sessionId)
-                    }),
-                  ),
-                  Effect.andThen(Effect.logInfo(`run ${id} ${status._tag}`)),
+              yield* settings.pipe(
+                Effect.mapError((e) => new MessageRejected({ message: e.message })),
+              )
+              const id = crypto.randomUUID()
+              /** 保存と Run の始動は、1 つの同期の区間で行う。Message が 2 つの Run に渡ったり、どの Run にも渡らなかったりしない */
+              const begin = (sessionId: string, newSession: boolean) =>
+                Effect.try({
+                  try: () => {
+                    const now = Date.now()
+                    db.acceptMessage({ sessionId, newSession, id, text, now })
+                    return startRun(sessionId, now)
+                  },
+                  catch: (e) => new MessageRejected({ message: messageOf(e) }),
+                }).pipe(Effect.tap(started))
+              const queue = (sessionId: string) =>
+                Effect.suspend(
+                  (): Effect.Effect<boolean, MessageRejected | SessionNotFound | SessionBusy> => {
+                    if (sessionOf(sessionId) === undefined)
+                      return Effect.fail(new SessionNotFound({ id: sessionId }))
+                    const held = busy.get(sessionId)
+                    if (held === undefined) return Effect.succeed(false)
+                    if (held._tag !== 'running')
+                      return Effect.fail(new SessionBusy({ id: sessionId, reason: held }))
+                    try {
+                      db.acceptMessage({ sessionId, newSession: false, id, text, now: Date.now() })
+                    } catch (e) {
+                      return Effect.fail(new MessageRejected({ message: messageOf(e) }))
+                    }
+                    nextRun.add(sessionId)
+                    return Effect.succeed(true)
+                  },
                 )
-              const projects = projectsDir(home, sessionId)
-              const execute = Effect.gen(function* () {
-                const start = yield* Effect.promise(() =>
-                  startOf(projects, sessionId, db.latestUuid(sessionId)),
-                )
-                if (start === undefined)
-                  return yield* Effect.fail(
-                    new RunSetupError(
-                      `the conversation transcript is lost, so the agent would not know the earlier conversation of session ${sessionId}`,
-                    ),
-                  )
-                yield* syncFiles
-                return yield* executeRun({
-                  home,
-                  id,
-                  sessionId,
-                  prompt,
-                  projectsDir: projects,
-                  start,
-                  credentials,
-                  deniedHosts,
-                  onEvent: (e) => {
-                    const l = live.get(id)
-                    if (l) l.events = [...l.events, e]
-                  },
-                  onToolCalls: (f) => {
-                    const l = live.get(id)
-                    if (l) l.toolCalls = f(l.toolCalls)
-                  },
-                  onUuid: (uuid) => {
-                    const l = live.get(id)
-                    if (l) l.uuid = uuid
-                  },
-                })
-              })
-              // 記録・排他・fiber を 1 つの同期の区間で揃え、API が記録の無い Run の ID を見せないようにする
-              const begin = Effect.try({
-                try: (): Run => {
-                  const messageId = crypto.randomUUID()
-                  const run: Run = {
-                    id,
-                    prompt,
-                    sessionId,
-                    startedAt: Date.now(),
-                    status: { _tag: 'running' },
-                    events: [],
-                    toolCalls: [],
-                  }
-                  // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
-                  db.beginRun({
-                    sessionId,
-                    newSession: requested === undefined,
-                    runId: id,
-                    messageId,
-                    prompt,
-                    now: run.startedAt,
-                  })
-                  live.set(id, { events: [], toolCalls: [], messageIds: [messageId] })
-                  busy.set(sessionId, { _tag: 'running', runId: id })
-                  fork(
-                    id,
-                    execute.pipe(
-                      Effect.onExit((exit) =>
-                        finish(
-                          Exit.isSuccess(exit)
-                            ? statusOf(exit.value)
-                            : Cause.hasInterruptsOnly(exit.cause)
-                              ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
-                              : { _tag: 'failed', reason: reasonOf(exit.cause) },
-                        ),
-                      ),
-                    ),
-                  )
-                  return run
-                },
-                catch: (e) => new RunRejected({ message: messageOf(e) }),
-              })
-              // 新しい Session には前の Run のコンテナが無く、確かめる間はまだ Run が無いので古い Agent Sandbox を理由に断る
-              const run = yield* requested === undefined
-                ? begin
-                : claim(sessionId, { _tag: 'staleSandbox' }, begin)
-              yield* Effect.logInfo(`run ${id} started`)
-              return run
+              if (requested === undefined) yield* begin(crypto.randomUUID(), true)
+              else if (!(yield* queue(requested)))
+                // 前の Run のコンテナが消えたと確かめた後に、保存して始める。確かめられなければ保存せずに断る
+                yield* claim(requested, { _tag: 'staleSandbox' }, begin(requested, false))
+              return toMessage(db.message(id)!)
+            }),
+
+          getMessage: (id) =>
+            Effect.suspend(() => {
+              const message = db.message(id)
+              return message
+                ? Effect.succeed(toMessage(message))
+                : Effect.fail(new MessageNotFound({ id }))
             }),
         })
       }),

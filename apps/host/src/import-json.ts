@@ -1,20 +1,28 @@
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { Run, RunStatus } from '@kurumi/host-api'
+import { Run } from '@kurumi/host-api'
 import { Schema } from 'effect'
 
 import { entries, listSessionIds, sessionDir } from './sessions.ts'
 
 class ImportError extends Error {}
 
+/** JSON の Run の記録は、`prompt` と、成功した Run の `result` を持っていた */
+const LegacyStatus = Schema.Union([
+  Schema.TaggedStruct('running', {}),
+  Schema.TaggedStruct('succeeded', { result: Schema.String }),
+  Schema.TaggedStruct('failed', { reason: Schema.String }),
+  Schema.TaggedStruct('interrupted', { by: Schema.Literals(['user', 'host']) }),
+])
+
 const LegacyRun = Schema.Struct({
   id: Run.fields.id,
-  prompt: Run.fields.prompt,
+  prompt: Schema.String,
   sessionId: Run.fields.sessionId,
   startedAt: Run.fields.startedAt,
   finishedAt: Run.fields.finishedAt,
-  status: RunStatus,
+  status: LegacyStatus,
   events: Run.fields.events,
   toolCalls: Run.fields.toolCalls,
   uuid: Schema.optional(Schema.String),
