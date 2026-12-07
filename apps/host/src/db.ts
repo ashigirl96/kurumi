@@ -326,25 +326,30 @@ export const openKurumiDb = (home: string) => {
       readonly finishedAt: number
       readonly lastUuid: string | null
       readonly detail: Detail
+      /** Agent が読んでいないと確かめられた Message。待ちに戻す */
+      readonly unread: ReadonlySet<string>
     }) => {
       db.query(
         'update runs set status = ?, reason = ?, interrupted_by = ?, finished_at = ?, last_uuid = ?, detail = ? where id = ?',
       ).run(...statusColumns(f.status), f.finishedAt, f.lastUuid, JSON.stringify(f.detail), f.runId)
-      // 渡したのに Reply が付かなかった Message は、Agent が読んだかもしれないので、渡し直さない
+      // 渡したのに Reply が付かなかった Message は、読んでいないと確かめられない限り、Agent が読んだかもしれないので、渡し直さない
       db.query(
         `update messages set outcome = 'read', run_id = ?1
-         where outcome is null and id in (select value from json_each((select sent from runs where id = ?1)))`,
-      ).run(f.runId)
+         where outcome is null
+           and id in (select value from json_each((select sent from runs where id = ?1)))
+           and id not in (select value from json_each(?2))`,
+      ).run(f.runId, JSON.stringify([...f.unread]))
     },
   )
 
-  const interruptRunning = db.transaction(() => {
-    db.run(
+  const interruptRunning = db.transaction((unread: ReadonlySet<string>) => {
+    db.query(
       `update messages set outcome = 'read',
          run_id = (select r.id from runs r, json_each(r.sent) j where r.status = 'running' and j.value = messages.id)
        where outcome is null
-         and exists (select 1 from runs r, json_each(r.sent) j where r.status = 'running' and j.value = messages.id)`,
-    )
+         and exists (select 1 from runs r, json_each(r.sent) j where r.status = 'running' and j.value = messages.id)
+         and id not in (select value from json_each(?))`,
+    ).run(JSON.stringify([...unread]))
     db.run(
       "update runs set status = 'interrupted', interrupted_by = 'host' where status = 'running'",
     )
@@ -397,12 +402,26 @@ export const openKurumiDb = (home: string) => {
           'select id, text from messages where session_id = ? and outcome is null order by seq',
         )
         .all(sessionId),
-    allAnswered: (ids: readonly string[]) =>
+    /** `ids` のうち、まだ返事済みでも返事なしでもないもの */
+    unanswered: (ids: readonly string[]) =>
       db
-        .query<{ n: number }, [string]>(
-          'select count(*) as n from messages where outcome is null and id in (select value from json_each(?))',
+        .query<{ id: string }, [string]>(
+          'select id from messages where outcome is null and id in (select value from json_each(?)) order by seq',
         )
-        .get(JSON.stringify(ids))!.n === 0,
+        .all(JSON.stringify(ids))
+        .map((m) => m.id),
+    /** Host が落ちて残った、running の Run が渡した Message */
+    runningRuns: () =>
+      db
+        .query<{ id: string; session_id: string; sent: string }, []>(
+          "select id, session_id, sent from runs where status = 'running'",
+        )
+        .all()
+        .map((r): { id: string; sessionId: string; sent: string[] } => ({
+          id: r.id,
+          sessionId: r.session_id,
+          sent: JSON.parse(r.sent),
+        })),
 
     latestUuid: (sessionId: string) =>
       db

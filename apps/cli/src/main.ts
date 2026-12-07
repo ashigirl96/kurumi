@@ -196,7 +196,14 @@ const send = Command.make(
     })
     yield* Console.error(`kurumi: message ${sent.id}, session ${sent.sessionId}`)
     if (detach) return
+    // 待ちに戻る前に渡された Run。その Run の終わり方を、待ちのままの理由として添える
+    let handedTo = sent.status._tag === 'delivered' ? sent.status.runId : undefined
     const { status: outcome, reply } = yield* host.messages.get({ params: { id: sent.id } }).pipe(
+      Effect.tap((m) =>
+        Effect.sync(() => {
+          if (m.status._tag === 'delivered') handedTo = m.status.runId
+        }),
+      ),
       Effect.repeat({
         schedule: Schedule.spaced('200 millis'),
         until: (m) =>
@@ -205,25 +212,25 @@ const send = Command.make(
           (m.status._tag === 'pending' && !m.status.scheduled),
       }),
     )
+    const endOf = Effect.fn(function* (runId: string) {
+      const { status: ended } = yield* host.runs.get({ params: { id: runId } })
+      return ended._tag === 'failed'
+        ? `run ${runId} failed: ${ended.reason.split('\n')[0]}`
+        : ended._tag === 'interrupted'
+          ? `run ${runId} was interrupted by the ${ended.by}`
+          : `run ${runId} ended without a reply`
+    })
     if (outcome._tag === 'answered' && reply) {
       yield* Console.log(reply.text)
       if (!reply.ok) yield* fail(`the reply failed: ${reply.error ?? 'unknown'}`)
     }
-    if (outcome._tag === 'unanswered') {
-      const { status: ended } = yield* host.runs.get({ params: { id: outcome.runId } })
-      const why =
-        ended._tag === 'failed'
-          ? `run ${outcome.runId} failed: ${ended.reason.split('\n')[0]}`
-          : ended._tag === 'interrupted'
-            ? `run ${outcome.runId} was interrupted by the ${ended.by}`
-            : `run ${outcome.runId} ended without a reply`
+    if (outcome._tag === 'unanswered')
       yield* fail(
-        `no reply, and the message is not sent again because the agent may have read it (${why})`,
+        `no reply, and the message is not sent again because the agent may have read it (${yield* endOf(outcome.runId)})`,
       )
-    }
     if (outcome._tag === 'pending')
       yield* fail(
-        `no run is scheduled; the message waits, and the next message sent to session ${sent.sessionId} starts a run that handles it`,
+        `no run is scheduled; the message waits, and the next message sent to session ${sent.sessionId} starts a run that handles it${handedTo === undefined ? '' : ` (${yield* endOf(handedTo)})`}`,
       )
   }),
 ).pipe(Command.withDescription('Send a Message to a Session and wait for its Reply'))

@@ -84,18 +84,9 @@ const finishedRun = (ok: Ok, id: string) =>
     (r) => r.status._tag !== 'running',
   )
 
-const settled = (ok: Ok, id: string) =>
-  until(
-    () => ok((c) => c.messages.get({ params: { id } })),
-    (m) => m.status._tag === 'answered' || m.status._tag === 'unanswered',
-  )
-
-const finishedOn = (ok: Ok) => async (sessionId?: string) => {
-  const { status } = await settled(ok, (await ok(send(sessionId))).id)
-  if (status._tag !== 'answered' && status._tag !== 'unanswered')
-    throw new Error(`not settled: ${status._tag}`)
-  return finishedRun(ok, status.runId)
-}
+/** Message を受けた Run が終わるまで待つ。準備で止まった Run の Message は待ちに戻るので、Message の状態では終わりを待てない */
+const finishedOn = (ok: Ok) => async (sessionId?: string) =>
+  finishedRun(ok, deliveredRunId(await ok(send(sessionId))))
 
 const rewriteRun = (
   home: string,
@@ -175,10 +166,14 @@ test('Session を指定しない Message は新しい Session を作り、異な
     expect(detail.staleSandbox).toBe(false)
 
     await ok((c) => c.runs.cancel({ params: { id: firstRun } }))
-    const next = await until(
-      () => ok((c) => c.messages.get({ params: { id: queued.id } })),
-      (m) => m.status._tag === 'delivered',
-    )
+    expect((await ok((c) => c.messages.get({ params: { id: queued.id } }))).status).toEqual({
+      _tag: 'pending',
+      scheduled: false,
+    })
+    expect(await ok((c) => c.status())).toMatchObject({ runningRuns: 1, leftoverSandboxes: 0 })
+    const again = await ok(send(first.sessionId, 'again'))
+    const next = await ok((c) => c.messages.get({ params: { id: queued.id } }))
+    expect(deliveredRunId(next)).toBe(deliveredRunId(again))
     expect(deliveredRunId(next)).not.toBe(firstRun)
     expect(await ok((c) => c.status())).toMatchObject({ runningRuns: 2, leftoverSandboxes: 0 })
   } finally {

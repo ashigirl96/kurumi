@@ -1,0 +1,97 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { unreadOf } from './sessions.ts'
+
+const sessionId = crypto.randomUUID()
+const [a, b, c] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+
+let projects: string
+const transcript = () => join(projects, '-work', `${sessionId}.jsonl`)
+
+beforeEach(() => {
+  projects = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-transcript-')))
+  mkdirSync(join(projects, '-work'))
+})
+afterEach(() => rmSync(projects, { recursive: true, force: true }))
+
+const write = (...rows: readonly (Record<string, unknown> | string)[]) =>
+  writeFileSync(
+    transcript(),
+    rows.map((r) => `${typeof r === 'string' ? r : JSON.stringify(r)}\n`).join(''),
+  )
+
+const unread = async (...ids: string[]) =>
+  [...(await unreadOf(projects, sessionId, ids))].toSorted()
+
+const user = (uuid: string) => ({ type: 'user', uuid, message: { role: 'user', content: 'x' } })
+
+test('会話記録に uuid が無い Message は、読まれていないと確かめられる', async () => {
+  write(user(crypto.randomUUID()), { type: 'queue-operation', operation: 'enqueue', content: 'x' })
+  expect(await unread(a, b)).toEqual([a, b].toSorted())
+})
+
+test('user の行の uuid・mergedSendUuids・queued_command の source_uuid にある Message は、読まれている', async () => {
+  write(
+    user(a),
+    { type: 'user', uuid: crypto.randomUUID(), mergedSendUuids: [b] },
+    {
+      type: 'attachment',
+      uuid: crypto.randomUUID(),
+      attachment: { type: 'queued_command', source_uuid: c },
+    },
+  )
+  expect(await unread(a, b, c)).toEqual([])
+  expect(await unread(a, b, c, crypto.randomUUID())).toHaveLength(1)
+})
+
+test('uuid が parentUuid・queue-operation の commandUuid・ほかの種類の行に載っていても、読まれたことにならない', async () => {
+  write(
+    { type: 'attachment', parentUuid: a, uuid: crypto.randomUUID(), attachment: { type: 'x' } },
+    { type: 'queue-operation', operation: 'remove', reason: 'cleared_on_cancel', commandUuid: b },
+    { type: 'assistant', uuid: c },
+    { type: 'attachment', attachment: { type: 'environment', source_uuid: a } },
+  )
+  expect(await unread(a, b, c)).toEqual([a, b, c].toSorted())
+})
+
+test('空の行は読み飛ばすが、読めない行がどこにあっても、確かめられないので空を返す', async () => {
+  writeFileSync(transcript(), `\n${JSON.stringify(user(crypto.randomUUID()))}\n\n`)
+  expect(await unread(a)).toEqual([a])
+
+  const bad = ['not json', '[1]', 'null', '"text"', '{"type":"user","uuid":"abc']
+  for (const line of bad) {
+    write(user(b), line, user(crypto.randomUUID()))
+    expect(await unread(a)).toEqual([])
+    writeFileSync(transcript(), `${JSON.stringify(user(b))}\n${line}`)
+    expect(await unread(a)).toEqual([])
+  }
+})
+
+test('会話記録が無い・通常のファイルでない・1 行が上限を超えるときは、確かめられないので空を返す', async () => {
+  expect(await unread(a)).toEqual([])
+
+  const real = join(projects, 'real.jsonl')
+  writeFileSync(real, `${JSON.stringify(user(b))}\n`)
+  symlinkSync(real, transcript())
+  expect(await unread(a)).toEqual([])
+  rmSync(transcript())
+
+  expect(Bun.spawnSync(['mkfifo', transcript()]).exitCode).toBe(0)
+  expect(await unread(a)).toEqual([])
+  rmSync(transcript())
+
+  writeFileSync(transcript(), `{"a":"${'x'.repeat(33 * 1024 * 1024)}"}\n`)
+  expect(await unread(a)).toEqual([])
+
+  rmSync(join(projects, '-work'), { recursive: true })
+  expect(await unread(a)).toEqual([])
+  writeFileSync(join(projects, '-work'), '')
+  expect(await unread(a)).toEqual([])
+})
+
+test('照合する Message が無ければ、会話記録を読まずに空を返す', async () => {
+  expect(await unread()).toEqual([])
+})

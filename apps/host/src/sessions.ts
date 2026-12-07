@@ -130,31 +130,87 @@ const openTranscript = (projects: string, sessionId: string): number | 'missing'
 /** 1 行は 1 つのメッセージで、Claude の API は 32 MB を超える要求を受けないので、それより長い行は壊れた会話記録である */
 const maxLineBytes = 32 * 1024 * 1024
 
-const containsUuid = async (fd: number, uuid: string) => {
+const utf8 = (pieces: readonly Buffer[]) => Buffer.concat(pieces).toString('utf8')
+
+/** `visit` が `'stop'` を返すと、そこで読むのをやめる。最後まで読めたか、止めたか、1 行が上限を超えたかを返す */
+const eachLine = async (
+  fd: number,
+  visit: (line: string) => 'stop' | undefined,
+): Promise<'done' | 'stopped' | 'oversized'> => {
   const input = createReadStream('', { fd })
-  const matches = (pieces: readonly Buffer[]) => {
-    const line = Buffer.concat(pieces).toString('utf8')
-    return line.includes(uuid) && Option.getOrUndefined(uuidOf(line))?.uuid === uuid
-  }
   let pieces: Buffer[] = []
   let length = 0
   try {
     for await (const chunk of input as AsyncIterable<Buffer>) {
       let from = 0
       for (let nl = chunk.indexOf(10); nl !== -1; nl = chunk.indexOf(10, from)) {
-        if (matches([...pieces, chunk.subarray(from, nl)])) return true
+        if (visit(utf8([...pieces, chunk.subarray(from, nl)])) === 'stop') return 'stopped'
         pieces = []
         length = 0
         from = nl + 1
       }
       pieces.push(chunk.subarray(from))
       length += chunk.length - from
-      if (length > maxLineBytes) return false
+      if (length > maxLineBytes) return 'oversized'
     }
-    return matches(pieces)
+    return visit(utf8(pieces)) === 'stop' ? 'stopped' : 'done'
   } finally {
     input.destroy()
   }
+}
+
+const containsUuid = async (fd: number, uuid: string) =>
+  (await eachLine(fd, (line) =>
+    line.includes(uuid) && Option.getOrUndefined(uuidOf(line))?.uuid === uuid ? 'stop' : undefined,
+  )) === 'stopped'
+
+const transcriptLine = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+)
+
+/**
+ * Agent が読んだ Message の uuid が会話記録に残る 3 か所だけを見る。部分一致では、`parentUuid` のように
+ * ほかの欄に載った uuid まで読んだことにしてしまう
+ */
+const receivedUuids = (line: Record<string, unknown>): readonly string[] => {
+  const { type, uuid, mergedSendUuids, attachment } = line
+  return [
+    ...(type === 'user' && Predicate.isString(uuid) ? [uuid] : []),
+    ...(Array.isArray(mergedSendUuids) ? mergedSendUuids.filter(Predicate.isString) : []),
+    ...(Predicate.isObject(attachment) &&
+    attachment['type'] === 'queued_command' &&
+    Predicate.isString(attachment['source_uuid'])
+      ? [attachment['source_uuid']]
+      : []),
+  ]
+}
+
+/**
+ * `ids` のうち、Agent が読んでいないと会話記録から確かめられたもの。会話記録が無い・通常のファイルでない・
+ * 読めない行がある・1 行が上限を超える、のどれかなら確かめられないので、空を返す。
+ * CLI が確実に終わった後に呼ぶ。書きかけの行や、落ちる前に書けなかった行を、読んでいないことの証拠にしないため
+ */
+export const unreadOf = async (
+  projects: string,
+  sessionId: string,
+  ids: readonly string[],
+): Promise<ReadonlySet<string>> => {
+  const unread = new Set(ids)
+  if (unread.size === 0) return unread
+  const fd = openTranscript(projects, sessionId)
+  if (fd === 'missing' || fd === 'broken') return new Set()
+  let readable = true
+  const read = await eachLine(fd, (line) => {
+    if (line === '') return undefined
+    const parsed = transcriptLine(line)
+    if (Option.isNone(parsed)) {
+      readable = false
+      return 'stop'
+    }
+    for (const uuid of receivedUuids(parsed.value)) unread.delete(uuid)
+    return undefined
+  }).catch(() => 'unreadable' as const)
+  return read === 'done' && readable ? unread : new Set()
 }
 
 /** `undefined` は会話記録の消失で、Agent が前の会話を知らないまま黙って答えないよう、Run を始めない */

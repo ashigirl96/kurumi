@@ -29,7 +29,19 @@ import {
   SessionNotFound,
   type Template,
 } from '@kurumi/host-api'
-import { Cause, Context, Deferred, Effect, Exit, FiberMap, Layer, Semaphore } from 'effect'
+import {
+  Cause,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FiberMap,
+  Layer,
+  Option,
+  Semaphore,
+} from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
 import { openKurumiDb, type StoredMessage } from './db.ts'
@@ -42,9 +54,13 @@ import {
   recover,
   removeSessionDir,
   startOf,
+  unreadOf,
 } from './sessions.ts'
 
 const modelApi = 'api.anthropic.com:443'
+
+/** 利用者の停止で、`interrupt` の後に CLI が終わるのを待つ時間。過ぎたら `close()` で止める */
+const stopTimeout = Duration.seconds(5)
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -60,7 +76,12 @@ const started = (id: string) => Effect.logInfo(`run ${id} started`)
 const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionLabel(id)]
 
 type Live = {
+  readonly sessionId: string
   phase: 'accepting' | 'closing' | 'stopping'
+  /** Agent Sandbox の CLI を起こす直前に立てる。立っていなければ、渡した Message は 1 つも読まれていない */
+  spawned: boolean
+  /** CLI が `interrupt_cancel_queued_v1` を知らせていれば要求を送って true、知らせていなければ何も送らず false で解ける */
+  interrupt: (() => Promise<boolean>) | undefined
   readonly sent: Set<string>
   readonly input: Inbox
   events: Run['events']
@@ -115,7 +136,19 @@ export class Kurumi extends Context.Service<
           (d) => Effect.sync(d.close),
         )
         yield* Effect.promise(() => recover(home, db.sessionIds()))
-        yield* Effect.sync(db.interruptRunning)
+        // 落ちた Host の Run が CLI を起こしたかは分からないので、渡した Message は会話記録だけで照合し、残ったコンテナを消した後に読む
+        const unreadByRun = yield* Effect.promise(() =>
+          Promise.all(
+            db
+              .runningRuns()
+              .map((r) =>
+                unreadOf(projectsDir(home, r.sessionId), r.sessionId, db.unanswered(r.sent)),
+              ),
+          ),
+        )
+        yield* Effect.sync(() =>
+          db.interruptRunning(new Set(unreadByRun.flatMap((ids) => [...ids]))),
+        )
         const store = yield* Effect.acquireRelease(
           Effect.sync(() => openConnections(home)),
           (s) => Effect.sync(s.close),
@@ -266,16 +299,23 @@ export class Kurumi extends Context.Service<
               result.user_message_uuids ??
               (result.user_message_uuid === undefined ? [] : [result.user_message_uuid]),
           })
-          if (l.phase === 'accepting' && db.allAnswered([...l.sent])) {
+          if (l.phase === 'accepting' && db.unanswered([...l.sent]).length === 0) {
             l.phase = 'closing'
             l.input.end()
           }
+        }
+        /** Agent Sandbox を消した後に呼ぶ。Reply の無い Message のうち、読まれていないと確かめられたものだけが待ちに戻る */
+        const unreadOfRun = (l: Live) => {
+          const ids = db.unanswered([...l.sent])
+          return l.spawned
+            ? unreadOf(projectsDir(home, l.sessionId), l.sessionId, ids)
+            : Promise.resolve(new Set(ids))
         }
         const finish =
           (id: string, sessionId: string, l: Live) => (exit: Exit.Exit<unknown, unknown>) => {
             // 失敗の result の後に入力を終えると CLI は exit 1 で終わるので、成功は CLI の終わり方でなく、締め切ったかで決める
             const status: FinishedStatus =
-              Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+              l.phase === 'stopping'
                 ? { _tag: 'interrupted', by: cancelled.delete(id) ? 'user' : 'host' }
                 : l.phase === 'closing'
                   ? { _tag: 'succeeded' }
@@ -285,16 +325,20 @@ export class Kurumi extends Context.Service<
                         ? 'the agent ended before it answered every message'
                         : reasonOf(exit.cause),
                     }
-            return Effect.try(() =>
-              db.finishRun({
-                runId: id,
-                status,
-                finishedAt: Date.now(),
-                // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
-                lastUuid: status._tag === 'interrupted' ? null : (l.uuid ?? null),
-                detail: { events: l.events, toolCalls: l.toolCalls },
-              }),
-            ).pipe(
+            return Effect.tryPromise(() => unreadOfRun(l)).pipe(
+              Effect.flatMap((unread) =>
+                Effect.try(() =>
+                  db.finishRun({
+                    runId: id,
+                    status,
+                    finishedAt: Date.now(),
+                    // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
+                    lastUuid: status._tag === 'interrupted' ? null : (l.uuid ?? null),
+                    detail: { events: l.events, toolCalls: l.toolCalls },
+                    unread,
+                  }),
+                ),
+              ),
               Effect.catch((e) => Effect.logWarning(`could not record run ${id}`, e)),
               Effect.andThen(
                 Effect.sync(() => {
@@ -360,6 +404,12 @@ export class Kurumi extends Context.Service<
                 l.uuid = uuid
               },
               onResult: (result) => answer(l, id, result),
+              onSpawn: () => {
+                l.spawned = true
+              },
+              onInterrupt: (interrupt) => {
+                l.interrupt = interrupt
+              },
             })
           }).pipe(
             Effect.onInterrupt(() =>
@@ -369,13 +419,35 @@ export class Kurumi extends Context.Service<
             ),
             Effect.onExit(finish(id, sessionId, l)),
           )
+        /**
+         * 止めた後に Run を始めないよう次の Run の要求を消し、CLI の列の Message ごと実行中のターンを止めて、CLI が終わるのを待つ。
+         * CLI が `interrupt_cancel_queued_v1` を知らせていないか、決めた時間で終わらなければ、fiber を中断して `close()` で止める
+         */
+        const stop = Effect.fnUntraced(function* (id: string, l: Live) {
+          l.phase = 'stopping'
+          nextRun.delete(l.sessionId)
+          const ended = yield* Effect.gen(function* () {
+            const interrupted = yield* Effect.tryPromise(
+              () => l.interrupt?.() ?? Promise.resolve(false),
+            ).pipe(Effect.orElseSucceed(() => false))
+            if (!interrupted) return false
+            l.input.end()
+            const fiber = FiberMap.getUnsafe(fibers, id)
+            if (Option.isSome(fiber)) yield* Fiber.await(fiber.value)
+            return true
+          }).pipe(Effect.timeoutOption(stopTimeout), Effect.map(Option.getOrElse(() => false)))
+          if (!ended) yield* FiberMap.remove(fibers, id)
+        })
         const startRun = (sessionId: string, now = Date.now()) => {
           const pending = db.pendingMessages(sessionId)
           if (pending.length === 0)
             throw new Error(`session ${sessionId} has no message to start a run for`)
           const id = newId()
           const l: Live = {
+            sessionId,
             phase: 'accepting',
+            spawned: false,
+            interrupt: undefined,
             sent: new Set(pending.map((m) => m.id)),
             input: makeInbox(),
             events: [],
@@ -470,9 +542,10 @@ export class Kurumi extends Context.Service<
           // fiber は Agent Sandbox と Credential Gateway を消し、記録を書き終えてから終わるので、返す Run は片付けの後のもの
           cancelRun: (id) =>
             Effect.gen(function* () {
-              if (live.has(id)) {
+              const l = live.get(id)
+              if (l !== undefined) {
                 cancelled.add(id)
-                yield* FiberMap.remove(fibers, id)
+                yield* stop(id, l)
               }
               const run = db.run(id)
               return run ? toRun(run) : yield* new RunNotFound({ id })

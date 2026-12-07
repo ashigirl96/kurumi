@@ -1,12 +1,13 @@
 import { expect, test } from 'bun:test'
-import { rmSync } from 'node:fs'
+import { appendFileSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { HostApi, Message } from '@kurumi/host-api'
 import { Effect, flow, Schema } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
 
-import { fakeDocker } from './testing.ts'
+import { fakeDocker, startHost } from './testing.ts'
 
 type Client = HttpApiClient.ForApi<typeof HostApi>
 
@@ -84,6 +85,34 @@ const idleSession = async (ok: Ok) => {
   await finishedRun(ok, runIdOf(first))
   return first.sessionId
 }
+
+const transcriptOf = (home: string, sessionId: string) =>
+  join(home, 'sessions', sessionId, 'projects', '-work', `${sessionId}.jsonl`)
+
+/** 会話記録に user の行として残った uuid。Agent が読んだ Message が、読んだ順に並ぶ */
+const readUuids = (home: string, sessionId: string) =>
+  readFileSync(transcriptOf(home, sessionId), 'utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line): { type: string; uuid: string } => JSON.parse(line))
+    .filter((row) => row.type === 'user')
+    .map((row) => row.uuid)
+
+/**
+ * A の Run が終わると、その間に送った B と C を 2 つ目の Run が引き受ける。偽の CLI は B を読んで `two` で止まり、C は列に残る。
+ * 台本の 2 つ目の Run は `{ wait: 'two' }` で始める
+ */
+const secondRunOfBAndC = async (docker: ReturnType<typeof fakeDocker>, ok: Ok) => {
+  const a = await ok(send('A'))
+  await until(() => docker.reached('one'), Boolean)
+  const b = await ok(send('B', a.sessionId))
+  const c = await ok(send('C', a.sessionId))
+  docker.release('one')
+  await until(() => docker.reached('two'), Boolean)
+  return { a, b, c, run: runIdOf(await message(ok, b.id)) }
+}
+
+const cancel = (id: string) => (c: Client) => c.runs.cancel({ params: { id } })
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -331,7 +360,7 @@ test('Reply は答えた Message と一緒に返り、Session の詳細は Messa
   }
 })
 
-for (const ending of ['succeeded', 'failed', 'stopped'] as const) {
+for (const ending of ['succeeded', 'failed'] as const) {
   test(`Run が動いている Session に送った Message は待ちになり、その Run が ${ending} で終わると、次の Run が古い順に処理する`, async () => {
     const docker = fakeDocker()
     docker.script({
@@ -349,8 +378,7 @@ for (const ending of ['succeeded', 'failed', 'stopped'] as const) {
         expect(queued.status).toEqual({ _tag: 'pending', scheduled: true })
       expect(await ok((x) => x.runs.list())).toHaveLength(1)
 
-      if (ending === 'stopped') await ok((x) => x.runs.cancel({ params: { id: first } }))
-      else docker.release('go')
+      docker.release('go')
 
       const [afterB, afterC] = await Promise.all([settled(ok, b.id), settled(ok, c.id)])
       for (const m of [afterB, afterC]) {
@@ -362,7 +390,7 @@ for (const ending of ['succeeded', 'failed', 'stopped'] as const) {
       expect(afterC.reply?.messageIds).toEqual([c.id])
       expect(docker.received().map((m) => m.text)).toEqual(['A', 'B', 'C'])
       expect<string>((await finishedRun(ok, first)).status._tag).toBe(
-        { succeeded: 'succeeded', failed: 'failed', stopped: 'interrupted' }[ending],
+        { succeeded: 'succeeded', failed: 'failed' }[ending],
       )
       expect((await message(ok, a.id)).status._tag).toBe(
         ending === 'succeeded' ? 'answered' : 'unanswered',
@@ -552,6 +580,286 @@ test('POST /runs は無い', async () => {
       body: JSON.stringify({ prompt: 'hi' }),
     })
     expect(response.status).toBe(404)
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('動いている Run を止めると、読まれていない Message は待ちに戻り、読まれた Message は返事なしになる。止めた後に Run は始まらず、取り消しの後に会話記録は変わらず、次に Message を送ると待ちの Message も古い順に処理される', async () => {
+  const docker = fakeDocker()
+  docker.script({ runs: [[{ wait: 'one', reply: 'one' }], [{ wait: 'two' }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const { a, b, c, run } = await secondRunOfBAndC(docker, ok)
+    const before = readFileSync(transcriptOf(h.home, a.sessionId), 'utf8')
+
+    const stopped = await ok(cancel(run))
+    expect(stopped.status).toEqual({ _tag: 'interrupted', by: 'user' })
+    expect(stopped.replies).toEqual([])
+    expect(docker.interrupts()).toEqual([true])
+    expect((await message(ok, b.id)).status).toEqual({ _tag: 'unanswered', runId: run })
+    expect((await message(ok, c.id)).status).toEqual({ _tag: 'pending', scheduled: false })
+    expect(readFileSync(transcriptOf(h.home, a.sessionId), 'utf8')).toBe(before)
+
+    await Bun.sleep(1000)
+    expect(docker.claudeArgs()).toHaveLength(2)
+    expect(await ok((x) => x.runs.list())).toHaveLength(2)
+
+    const d = await ok(send('D', a.sessionId))
+    const [afterC, afterD] = await Promise.all([settled(ok, c.id), settled(ok, d.id)])
+    expect(runIdOf(afterC)).toBe(runIdOf(afterD))
+    expect(runIdOf(afterC)).not.toBe(run)
+    expect(afterC.reply?.messageIds).toEqual([c.id])
+    expect(afterD.reply?.messageIds).toEqual([d.id])
+    expect(docker.received().map((m) => m.text)).toEqual(['A', 'B', 'C', 'C', 'D'])
+    expect(readUuids(h.home, a.sessionId)).toEqual([a.id, b.id, c.id, d.id])
+    expect((await message(ok, b.id)).status).toEqual({ _tag: 'unanswered', runId: run })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+for (const cli of [
+  { name: '入力が閉じても列を読まない CLI', readQueueOnClose: false, c: 'pending' },
+  { name: '入力が閉じると列を読む CLI', readQueueOnClose: true, c: 'unanswered' },
+] as const) {
+  test(`init の能力に interrupt_cancel_queued_v1 が無い CLI は、interrupt を送らず close() で止め、会話記録の照合で、読まれていない Message を待ちに、読まれた Message を返事なしに分ける（${cli.name}）`, async () => {
+    const docker = fakeDocker()
+    docker.script({
+      capabilities: [],
+      readQueueOnClose: cli.readQueueOnClose,
+      runs: [[{ wait: 'one', reply: 'one' }], [{ wait: 'two' }, {}]],
+    })
+    const h = await docker.start()
+    try {
+      const { ok } = await clientOf(h)
+      const { a, b, c, run } = await secondRunOfBAndC(docker, ok)
+
+      expect((await ok(cancel(run))).status).toEqual({ _tag: 'interrupted', by: 'user' })
+      expect(docker.interrupts()).toEqual([])
+      expect((await message(ok, b.id)).status).toEqual({ _tag: 'unanswered', runId: run })
+      expect((await message(ok, c.id)).status._tag).toBe(cli.c)
+      expect(readUuids(h.home, a.sessionId)).toEqual(
+        cli.readQueueOnClose ? [a.id, b.id, c.id] : [a.id, b.id],
+      )
+
+      await Bun.sleep(1000)
+      expect(docker.claudeArgs()).toHaveLength(2)
+      const d = await ok(send('D', a.sessionId))
+      await settled(ok, d.id)
+      const texts = docker.received().map((m) => m.text)
+      expect(texts.filter((t) => t === 'B')).toHaveLength(1)
+      expect(texts.filter((t) => t === 'C')).toHaveLength(cli.readQueueOnClose ? 1 : 2)
+    } finally {
+      await h.stop()
+      docker.remove()
+    }
+  })
+}
+
+test('Message を読んでも会話記録に書かずに止まった Run を止めると、その Message は待ちに戻り、次の Message と一緒に処理される', async () => {
+  const docker = fakeDocker()
+  docker.script({ runs: [[{ unrecorded: true, hang: true }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await ok(send('A'))
+    await until(
+      () => docker.received().length,
+      (n) => n === 1,
+    )
+    await ok(cancel(runIdOf(a)))
+    expect(docker.interrupts()).toEqual([true])
+    expect((await message(ok, a.id)).status).toEqual({ _tag: 'pending', scheduled: false })
+    await Bun.sleep(1000)
+    expect(docker.claudeArgs()).toHaveLength(1)
+
+    const b = await ok(send('B', a.sessionId))
+    const [afterA, afterB] = await Promise.all([settled(ok, a.id), settled(ok, b.id)])
+    expect(runIdOf(afterA)).toBe(runIdOf(afterB))
+    expect(runIdOf(afterA)).not.toBe(runIdOf(a))
+    expect(docker.received().map((m) => m.text)).toEqual(['A', 'A', 'B'])
+    expect(readUuids(h.home, a.sessionId)).toEqual([a.id, b.id])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+test('CLI が interrupt に答えないと、決めた時間の後に close() で止め、止めている最中に受け付けた Message は、止め終わった後の次の Run が処理する', async () => {
+  const docker = fakeDocker()
+  docker.script({ ignoreInterrupt: true, runs: [[{ wait: 'one' }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await ok(send('A'))
+    await until(() => docker.reached('one'), Boolean)
+    const b = await ok(send('B', a.sessionId))
+    expect(b.status).toEqual({ _tag: 'pending', scheduled: true })
+
+    const stopping = ok(cancel(runIdOf(a)))
+    await until(
+      () => docker.interrupts().length,
+      (n) => n === 1,
+    )
+    const c = await ok(send('C', a.sessionId))
+    expect(c.status).toEqual({ _tag: 'pending', scheduled: true })
+    expect(await stillWaiting(stopping)).toBe(true)
+    expect(docker.claudeArgs()).toHaveLength(1)
+
+    expect((await stopping).status).toEqual({ _tag: 'interrupted', by: 'user' })
+    const [afterB, afterC] = await Promise.all([settled(ok, b.id), settled(ok, c.id)])
+    expect(runIdOf(afterB)).toBe(runIdOf(afterC))
+    expect(runIdOf(afterB)).not.toBe(runIdOf(a))
+    expect((await message(ok, a.id)).status).toEqual({ _tag: 'unanswered', runId: runIdOf(a) })
+    expect(docker.received().map((m) => m.text)).toEqual(['A', 'B', 'C'])
+    expect(readUuids(h.home, a.sessionId)).toEqual([a.id, b.id, c.id])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+}, 30_000)
+
+test('Agent が途中で落ちた Run は失敗になり、読まれていない Message は待ちに、読まれた Message は返事なしになる。Run は自動で始まらず、次の Run が待ちの Message を処理する', async () => {
+  const docker = fakeDocker()
+  docker.script({ runs: [[{ wait: 'one', reply: 'one' }], [{ wait: 'two', crash: 1 }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const { a, b, c, run } = await secondRunOfBAndC(docker, ok)
+    docker.release('two')
+
+    expect((await finishedRun(ok, run)).status._tag).toBe('failed')
+    expect((await message(ok, b.id)).status).toEqual({ _tag: 'unanswered', runId: run })
+    expect((await message(ok, c.id)).status).toEqual({ _tag: 'pending', scheduled: false })
+    await Bun.sleep(1000)
+    expect(docker.claudeArgs()).toHaveLength(2)
+
+    const d = await ok(send('D', a.sessionId))
+    const [afterC, afterD] = await Promise.all([settled(ok, c.id), settled(ok, d.id)])
+    expect(runIdOf(afterC)).toBe(runIdOf(afterD))
+    expect(readUuids(h.home, a.sessionId)).toEqual([a.id, b.id, c.id, d.id])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+for (const corrupt of [false, true]) {
+  test(`書いている途中で落ちた CLI の Message は、会話記録の最後の行が${corrupt ? '書きかけなら、読まれたかどうか確かめられず返事なしになり、渡し直されない' : '無事なら、読まれていないと確かめられて待ちに戻り、次の Message と一緒に処理される'}`, async () => {
+    const docker = fakeDocker()
+    docker.script({
+      runs: [[{ unrecorded: true, ...(corrupt ? { corrupt: true } : {}), crash: 1 }]],
+    })
+    const h = await docker.start()
+    try {
+      const { ok } = await clientOf(h)
+      const a = await ok(send('A'))
+      expect((await finishedRun(ok, runIdOf(a))).status._tag).toBe('failed')
+      expect((await message(ok, a.id)).status).toEqual(
+        corrupt ? { _tag: 'unanswered', runId: runIdOf(a) } : { _tag: 'pending', scheduled: false },
+      )
+
+      const b = await ok(send('B', a.sessionId))
+      await settled(ok, b.id)
+      expect(docker.received().map((m) => m.text)).toEqual(corrupt ? ['A', 'B'] : ['A', 'A', 'B'])
+    } finally {
+      await h.stop()
+      docker.remove()
+    }
+  })
+}
+
+test('準備で止まって CLI を起こしていない Run の Message は、会話記録を見るまでもなく待ちに戻る', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const sid = await idleSession(ok)
+    rmSync(transcriptOf(h.home, sid))
+    const b = await ok(send('B', sid))
+    const failed = await finishedRun(ok, runIdOf(b))
+    expect(failed.status).toMatchObject({ _tag: 'failed' })
+    expect(JSON.stringify(failed.status)).toContain('transcript is lost')
+    expect((await message(ok, b.id)).status).toEqual({ _tag: 'pending', scheduled: false })
+    expect(docker.claudeArgs()).toHaveLength(1)
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
+for (const lateWrite of [false, true]) {
+  test(`Host を Run の途中で kill -9 で止めて起こし直すと、読まれていない Message は待ちに、読まれた Message は返事なしになり、Run は始まらない${lateWrite ? '。残ったコンテナを消すまで待ってから照合する' : ''}`, async () => {
+    const docker = fakeDocker()
+    docker.script({ runs: [[{ hang: true }], [{ hang: true }]] })
+    const first = await docker.start()
+    let last: Awaited<ReturnType<typeof docker.start>> | undefined
+    try {
+      const a = await (await clientOf(first)).ok(send('A'))
+      await until(
+        () => docker.received().length,
+        (n) => n === 1,
+      )
+      const b = await (await clientOf(first)).ok(send('B', a.sessionId))
+      await first.kill()
+
+      const second = await docker.start(first.home)
+      const c = await (await clientOf(second)).ok(send('C', a.sessionId))
+      await until(
+        () => readUuids(first.home, a.sessionId),
+        (uuids) => uuids.includes(b.id),
+      )
+      await second.kill()
+      expect(docker.claudeArgs()).toHaveLength(2)
+
+      if (lateWrite) {
+        // 残った CLI がコンテナの消える前に列を処理しきった、本物の Host の落ち方
+        docker.holdPs()
+        const starting = docker.start(first.home)
+        await until(docker.psHeld, Boolean)
+        appendFileSync(
+          transcriptOf(first.home, a.sessionId),
+          `${JSON.stringify({ type: 'user', uuid: c.id })}\n`,
+        )
+        docker.holdPs(false)
+        last = await starting
+      } else last = await docker.start(first.home)
+      const { ok } = await clientOf(last)
+      await Bun.sleep(1000)
+      expect(docker.claudeArgs()).toHaveLength(2)
+      expect((await message(ok, a.id)).status._tag).toBe('unanswered')
+      expect((await message(ok, b.id)).status._tag).toBe('unanswered')
+      expect((await message(ok, c.id)).status._tag).toBe(lateWrite ? 'unanswered' : 'pending')
+
+      docker.script({})
+      const d = await ok(send('D', a.sessionId))
+      await settled(ok, d.id)
+      expect((await message(ok, c.id)).status._tag).toBe(lateWrite ? 'unanswered' : 'answered')
+    } finally {
+      docker.holdPs(false)
+      await last?.stop()
+      rmSync(first.home, { recursive: true, force: true })
+      docker.remove()
+    }
+  })
+}
+
+test('Host の環境に CLAUDE_CODE_RESUME_INTERRUPTED_TURN があっても、Agent Sandbox には渡さない', async () => {
+  const docker = fakeDocker()
+  const h = await startHost('http://localhost:5173', {
+    ...docker.env,
+    CLAUDE_CODE_RESUME_INTERRUPTED_TURN: '1',
+  })
+  try {
+    const { ok } = await clientOf(h)
+    await settled(ok, (await ok(send('hi'))).id)
+    const args = docker.claudeArgs()[0]!
+    expect(args).toContain('-e CLAUDE_CODE_ENTRYPOINT')
+    expect(args).not.toContain('CLAUDE_CODE_RESUME_INTERRUPTED_TURN')
   } finally {
     await h.stop()
     docker.remove()

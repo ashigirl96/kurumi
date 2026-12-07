@@ -207,13 +207,12 @@ test('Action の一覧を読めない Host は、Plugin を持つ有効な Conne
       c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
     )
     const finished = async () => {
-      const sent = await client((c) => c.messages.send({ payload: { text: 'hi' } }))
+      const { status } = await client((c) => c.messages.send({ payload: { text: 'hi' } }))
+      if (status._tag !== 'delivered') throw new Error('the Message was not handed to a Run')
+      const { runId } = status
       for (let i = 0; i < 100; i++) {
-        const { status } = await client((c) => c.messages.get({ params: { id: sent.id } }))
-        if (status._tag === 'unanswered') {
-          const { runId } = status
-          return client((c) => c.runs.get({ params: { id: runId } }))
-        }
+        const run = await client((c) => c.runs.get({ params: { id: runId } }))
+        if (run.status._tag !== 'running') return run
         await Bun.sleep(100)
       }
       throw new Error('the Run did not finish')
