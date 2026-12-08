@@ -1,6 +1,6 @@
 import { formatInZone, type ScheduleRule } from '@kurumi/host-api'
 
-import { latestDue } from './schedule-rule.ts'
+import { latestDue } from './rule.ts'
 
 export type Decision =
   | { readonly _tag: 'idle' }
@@ -48,15 +48,3 @@ export const occurrenceInput = (
   hostZone: string,
 ) =>
   `This request comes from the schedule "${s.name}" (id ${s.id}), scheduled for ${formatInZone(scheduledAt, zoneOf(s.rule, hostZone))}.\n\n${s.prompt}`
-
-export const makeFailureLog = () => {
-  const reported = new Map<string, string>()
-  return {
-    shouldReport: (scheduleId: string, message: string) => {
-      if (reported.get(scheduleId) === message) return false
-      reported.set(scheduleId, message)
-      return true
-    },
-    succeeded: (scheduleId: string) => void reported.delete(scheduleId),
-  }
-}

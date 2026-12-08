@@ -3,12 +3,8 @@ import { expect, test } from 'bun:test'
 import { ScheduleNotFound } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
-import {
-  makeRunTags,
-  runTagHeader,
-  type ScheduleOperations,
-  serveInternalApi,
-} from './internal-api.ts'
+import { makeRunTags, runTagHeader, serveInternalApi } from './internal-api.ts'
+import type { ScheduleOperations } from './schedules/schedules.ts'
 
 const missing = (id: string) => Effect.fail(new ScheduleNotFound({ id }))
 
