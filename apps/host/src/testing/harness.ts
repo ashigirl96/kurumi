@@ -8,10 +8,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { createServer } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+import { gatewaySocket } from '@kurumi/agent/sandbox'
 import { hostTokenPath } from '@kurumi/host-api'
 
 import type { Script } from './fake-cli.ts'
@@ -150,7 +151,7 @@ dir='${bin}'
 case "$1 $2" in
 "run -i")
   echo "$*" >> "$dir/claude-args"
-  projects=''; name=''; ca=''; prev=''
+  projects=''; name=''; ca=''; gw=''; prev=''
   for a in "$@"; do
     [ "$prev" = --name ] && name="$a"
     prev="$a"
@@ -159,14 +160,15 @@ case "$1 $2" in
     *:/cfg) /bin/ls -A "\${a%:/cfg}" > "$dir/cfg-list";;
     *:/cfg/projects) projects="\${a%:/cfg/projects}";;
     *:/etc/kurumi/ca.pem:ro) ca="\${a%:/etc/kurumi/ca.pem:ro}";;
+    *:/run/kurumi:ro) gw="\${a%:/run/kurumi:ro}";;
   esac; done
-  printf '%s\n%s\n' "$HTTPS_PROXY" "$ca" > "$dir/agent-$name"
+  printf '%s\n%s\n%s\n' "$HTTPS_PROXY" "$ca" "$gw" > "$dir/agent-$name"
+  [ -f "$dir/unreachable" ] && { echo 'kurumi-entry: cannot reach the Credential Gateway at /run/kurumi/gateway.sock: ENOENT' >&2; exit 69; }
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
   [ -f "$dir/fail" ] && exit 1
   export FAKE_CLI_DIR="$dir" FAKE_CLI_PROJECTS="$projects" FAKE_CLI_ARGS="$*"
   exec bun '${fakeCli}';;
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"}]';;
-"logs "*) echo listening;;
 "ps -aq"|"ps -a")
   [ -f "$dir/ps-hold" ] && : > "$dir/ps-held"
   while [ -f "$dir/ps-hold" ]; do /bin/sleep 0.05; done
@@ -187,15 +189,6 @@ case "$1 $2" in
 "image inspect")
   [ -f "$dir/image-hold" ] && : > "$dir/image-held"
   while [ -f "$dir/image-hold" ]; do /bin/sleep 0.05; done;;
-"run -d")
-  name=''; prev=''; port=''
-  for a in "$@"; do
-    [ "$prev" = --name ] && name="$a"
-    prev="$a"
-    case "$a" in *"connect("*) port="\${a#*connect(}"; port="\${port%%,*}";; esac
-  done
-  echo "$port" > "$dir/gateway-port-\${name%-relay}";;
-"network create"|"network connect"|"network rm"|"network prune") exit 0;;
 *) exit 1;;
 esac
 `,
@@ -206,6 +199,8 @@ esac
     bin,
     env,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
+    failToReachGateway: (fail = true) =>
+      fail ? writeFileSync(join(bin, 'unreachable'), '') : rmSync(join(bin, 'unreachable')),
     failToStart: (fail = true) =>
       fail ? writeFileSync(join(bin, 'fail'), '') : rmSync(join(bin, 'fail')),
     script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
@@ -271,12 +266,27 @@ esac
         ? writeFileSync(join(bin, 'ps-hold'), '')
         : rmSync(join(bin, 'ps-hold'), { force: true }),
     psHeld: () => existsSync(join(bin, 'ps-held')),
-    agentProxy: (runId: string) => {
-      const [proxy = '', ca = ''] = readFileSync(join(bin, `agent-kurumi-${runId}`), 'utf8').split(
-        '\n',
-      )
-      const port = readFileSync(join(bin, `gateway-port-kurumi-${runId}`), 'utf8').trim()
-      return { proxy: proxy.replace(/@[^@]*$/, `@127.0.0.1:${port}`), ca }
+    // curl の `--unix-socket` はプロキシへの接続に使えない
+    agentProxy: async (runId: string) => {
+      const [proxy = '', ca = '', gatewaySocketDir = ''] = readFileSync(
+        join(bin, `agent-kurumi-${runId}`),
+        'utf8',
+      ).split('\n')
+      const server = createServer((client) => {
+        const up = connect(gatewaySocket(gatewaySocketDir))
+        const close = () => (client.destroy(), up.destroy())
+        for (const s of [client, up]) s.on('error', close).on('close', close)
+        client.pipe(up).pipe(client)
+      })
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+      const address = server.address()
+      if (address === null || typeof address === 'string') throw new Error('not listening')
+      const { port } = address
+      return {
+        proxy: proxy.replace(/@[^@]*$/, `@127.0.0.1:${port}`),
+        ca,
+        close: () => server.close(),
+      }
     },
     cfgList: () => readFileSync(join(bin, 'cfg-list'), 'utf8').trim(),
     claudeArgs: () =>

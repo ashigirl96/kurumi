@@ -14,10 +14,10 @@ import { join } from 'node:path'
 
 import { ensureImage, kurumiInstructionsDir, readActions } from '@kurumi/agent/image'
 import {
+  createSandbox,
+  gatewaySocket,
   labeledContainers,
   labelValues,
-  openSandbox,
-  removeSandbox,
   type Sandbox,
   type SandboxSpec,
 } from '@kurumi/agent/sandbox'
@@ -73,9 +73,12 @@ beforeAll(async () => {
   })
   await new Promise<void>((r) => echo.listen(0, '127.0.0.1', r))
   const token = crypto.randomUUID()
+  const gatewaySocketDir = join(dir, 'gateway')
+  mkdirSync(gatewaySocketDir, { mode: 0o700 })
   gateway = await startCredentialGateway({
     ca,
     proxyToken: token,
+    socketPath: gatewaySocket(gatewaySocketDir),
     log: (e) => events.push(e),
     deniedHosts: new Set(['denied.example.test']),
     credentials: new Map<HostPortKey, Credential>([
@@ -143,15 +146,15 @@ beforeAll(async () => {
     user: `${process.getuid!()}:${process.getgid!()}`,
     ...dirs,
     caBundlePath: ca.bundlePath,
-    gatewayPort: gateway.port,
+    gatewaySocketDir,
     proxyToken: token,
   }
-  sandbox = await openSandbox(spec)
+  sandbox = createSandbox(spec)
 }, 600_000)
 
 afterAll(async () => {
   if (!enabled) return
-  if (spec) await removeSandbox(spec)
+  await sandbox?.remove()
   gateway?.stop()
   echo?.close()
   hostServer?.close()
@@ -173,6 +176,100 @@ test.skipIf(!enabled)(
     expect((await sh('getent hosts example.com')).code).not.toBe(0)
     expect((await sh('curl -s -m 5 --noproxy "*" https://1.1.1.1/')).code).not.toBe(0)
   },
+)
+
+test.skipIf(!enabled)(
+  'Agent Sandbox で上がっているネットワークのインターフェースは lo だけで、経路も無い',
+  async () => {
+    // 新しいネットワークの名前空間には、上がらず番地も無い tunl0 などの既定のトンネルが並ぶので、IFF_UP の立つものを数える
+    const up = await sh(
+      'for f in /sys/class/net/*/flags; do i=${f%/flags}; [ $(( $(cat $f) & 1 )) -ne 0 ] && echo ${i##*/}; done',
+    )
+    expect(up.out).toBe('lo')
+    expect((await sh('tail -n +2 /proc/net/route')).out).toBe('')
+  },
+)
+
+const tcpProbe = (host: string, port: number) =>
+  `timeout 5 bash -c 'exec 3<>/dev/tcp/${host}/${port}' >/dev/null 2>&1 && echo open || echo closed`
+
+test.skipIf(!enabled)(
+  '--internal の網の gateway の番地で届く、VM で待つ口（--network host のサーバー）に、Agent Sandbox は届かない',
+  async () => {
+    const net = `kurumi-iso-net-${crypto.randomUUID().slice(0, 8)}`
+    const server = `kurumi-iso-host-${crypto.randomUUID().slice(0, 8)}`
+    const port = 40_000 + Math.floor(Math.random() * 10_000)
+    const created = await docker('network', 'create', '--internal', '--label', spec!.label, net)
+    try {
+      expect(created.code).toBe(0)
+      const gatewayAddress = (
+        await docker('network', 'inspect', net, '--format', '{{(index .IPAM.Config 0).Gateway}}')
+      ).out
+      expect(gatewayAddress).toMatch(/^\d+\.\d+\.\d+\.\d+$/)
+      const fromInternalNetwork = async (target: number) =>
+        (
+          await docker(
+            'run',
+            '--rm',
+            '--label',
+            spec!.label,
+            '--network',
+            net,
+            '--entrypoint',
+            'bash',
+            spec!.image,
+            '-c',
+            tcpProbe(gatewayAddress, target),
+          )
+        ).out
+      const started = await docker(
+        'run',
+        '-d',
+        '--rm',
+        '--label',
+        spec!.label,
+        '--network',
+        'host',
+        '--name',
+        server,
+        '--entrypoint',
+        'timeout',
+        spec!.image,
+        '120',
+        'bun',
+        '-e',
+        `Bun.serve({ hostname: '0.0.0.0', port: ${port}, fetch: () => new Response('x') })`,
+      )
+      expect(started.code).toBe(0)
+      await until(
+        () => fromInternalNetwork(port),
+        (out) => out === 'open',
+        30_000,
+      )
+      expect(await sh(tcpProbe(gatewayAddress, port))).toEqual({ code: 0, out: 'closed' })
+    } finally {
+      await docker('rm', '-f', server)
+      await docker('network', 'rm', net)
+    }
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
+  'Credential Gateway のソケットが無い Agent Sandbox は、終了コード 69 で終わり、command を起こさない',
+  async () => {
+    const emptyDir = join(dir, 'no-gateway')
+    mkdirSync(emptyDir)
+    const lonely = { ...spec!, name: `${spec!.name}-lonely`, gatewaySocketDir: emptyDir }
+    const lonelySandbox = createSandbox(lonely)
+    try {
+      expect(await sh('echo started', lonelySandbox)).toEqual({ code: 69, out: '' })
+      expect(lonelySandbox.setupFailure()).toContain('could not reach the Credential Gateway')
+    } finally {
+      await lonelySandbox.remove()
+    }
+  },
+  60_000,
 )
 
 test.skipIf(!enabled)('プロキシの資格情報が無いと 407 で断られる', async () => {
@@ -298,7 +395,7 @@ test.skipIf(!enabled)(
     expect(write.code).toBe(0)
     const next = { ...spec!, name: `${spec!.name}-next`, configDir: join(dir, 'cfg-next') }
     mkdirSync(next.configDir)
-    const nextSandbox = await openSandbox(next)
+    const nextSandbox = createSandbox(next)
     try {
       expect((await sh('cat /cfg/projects/-work/t.jsonl', nextSandbox)).out).toBe('kept')
       expect((await sh('ls -A /cfg', nextSandbox)).out).toBe('projects')
@@ -308,7 +405,7 @@ test.skipIf(!enabled)(
       )
       expect(found.out).toBe('')
     } finally {
-      await removeSandbox(next)
+      await nextSandbox.remove()
     }
   },
   60_000,
@@ -673,9 +770,6 @@ test.skipIf(!enabled)(
     }
     const left = await docker('ps', '-a', '-q', '--filter', `label=${dockerLabel(host.home)}`)
     expect(left.out).toBe('')
-    expect(
-      (await docker('network', 'ls', '-q', '--filter', `label=${dockerLabel(host.home)}`)).out,
-    ).toBe('')
   },
   600_000,
 )

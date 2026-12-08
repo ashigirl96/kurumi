@@ -16,7 +16,7 @@ const agentCurl = async (
   url: string,
   { body, headers = [] }: { body?: unknown; headers?: string[] } = {},
 ) => {
-  const { proxy, ca } = docker.agentProxy(runId)
+  const { proxy, ca, close } = await docker.agentProxy(runId)
   const proc = Bun.spawn(
     [
       'curl',
@@ -39,6 +39,7 @@ const agentCurl = async (
   )
   const out = await new Response(proc.stdout).text()
   const exit = await proc.exited
+  close()
   const lines = out.split('\n')
   const status = Number(lines.pop())
   const text = lines.join('\n')

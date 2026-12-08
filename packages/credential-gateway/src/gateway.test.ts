@@ -1,8 +1,13 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { connect as netConnect } from 'node:net'
+import {
+  connect as netConnect,
+  createServer as createNetServer,
+  type Server as NetServer,
+} from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,10 +16,22 @@ import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { type CaFiles, ensureCa } from './ca.ts'
 import { type CredentialGateway, type GatewayEvent, startCredentialGateway } from './gateway.ts'
 
-const portOf = (server: Server) => {
+const portOf = (server: NetServer) => {
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('not listening')
   return address.port
+}
+
+// curl の --unix-socket はプロキシへの接続に使えないので、空きポートで受けてソケットへ流す
+const forwardTo = async (socketPath: string) => {
+  const server = createNetServer((client) => {
+    const up = netConnect(socketPath)
+    const close = () => (client.destroy(), up.destroy())
+    for (const s of [client, up]) s.on('error', close).on('close', close)
+    client.pipe(up).pipe(client)
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  return { server, port: portOf(server) }
 }
 
 const token = 'turn-token'
@@ -24,6 +41,8 @@ let ca: CaFiles
 let echo: Server
 let echoUrl: string
 let gateway: CredentialGateway
+let forwarder: NetServer
+let proxyPort: number
 const events: GatewayEvent[] = []
 const answers: Record<string, { address: string; family: number }[]> = {
   'mixed.test': [
@@ -84,10 +103,20 @@ beforeAll(async () => {
       'git.example.test:443',
       { connection: 'git', attach: { kind: 'basic', username: 'x-access-token' }, secret },
     ],
+    [
+      'fresh.example.test:443',
+      {
+        connection: 'fresh',
+        attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
+        secret,
+      },
+    ],
   ])
+  const socketPath = join(dir, 'gateway.sock')
   gateway = await startCredentialGateway({
     ca,
     proxyToken: token,
+    socketPath,
     credentials,
     log: (e) => events.push(e),
     deniedHosts: new Set(['denied.test']),
@@ -101,15 +130,20 @@ beforeAll(async () => {
     upstreams: {
       'api.example.test:443': echoUrl,
       'git.example.test:443': echoUrl,
+      'fresh.example.test:443': echoUrl,
       'public.test:8080': echoUrl,
       'public.test:80': echoUrl,
       'denied.test:80': echoUrl,
     },
   })
+  const forwarded = await forwardTo(socketPath)
+  forwarder = forwarded.server
+  proxyPort = forwarded.port
 })
 
 afterAll(() => {
   gateway.stop()
+  forwarder.close()
   echo.close()
   rmSync(dir, { recursive: true, force: true })
 })
@@ -120,7 +154,7 @@ const curl = async (url: string, { auth = `kurumi:${token}`, args = [] as string
       'curl',
       '-s',
       '--proxy',
-      `http://${auth}@127.0.0.1:${gateway.port}`,
+      `http://${auth}@127.0.0.1:${proxyPort}`,
       '--cacert',
       ca.bundlePath,
       '-w',
@@ -276,7 +310,7 @@ test('絶対形式でない要求は 403、http 以外の scheme は 400 で断�
   const auth = `Proxy-Authorization: Basic ${Buffer.from(`kurumi:${token}`).toString('base64')}`
   const raw = (target: string) =>
     new Promise<string>((resolve) => {
-      const s = netConnect(gateway.port, '127.0.0.1', () =>
+      const s = netConnect(proxyPort, '127.0.0.1', () =>
         s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\n${auth}\r\n\r\n`),
       )
       let out = ''
@@ -296,6 +330,25 @@ test('記録に秘密とクエリは出ない', async () => {
     expect.objectContaining({ kind: 'sent', connection: 'example', path: '/q', status: 201 }),
   )
 })
+
+// fresh.example.test は、証明書を発行する間に利用側の EOF が届くよう、ほかの試験で使わない
+for (const [when, host] of [
+  ['受ける前', 'fresh.example.test:443'],
+  ['受けた後', 'api.example.test:443'],
+] as const)
+  test(`Connection の宛先への CONNECT で、利用側が応答を${when}に送信を閉じたら、Gateway も接続を閉じる`, async () => {
+    const client = netConnect(join(dir, 'gateway.sock'))
+    await once(client, 'connect')
+    const closed = once(client, 'close').then(() => 'closed')
+    client.resume()
+    const replied = once(client, 'data')
+    const proof = Buffer.from(`kurumi:${token}`).toString('base64')
+    client.write(`CONNECT ${host} HTTP/1.1\r\nProxy-Authorization: Basic ${proof}\r\n\r\n`)
+    if (when === '受けた後') await replied
+    client.end()
+    expect(await Promise.race([closed, Bun.sleep(2000).then(() => 'open')])).toBe('closed')
+    client.destroy()
+  })
 
 test('上流が応答の途中で切れたら、利用側の接続も切る', async () => {
   const r = await curl('https://api.example.test/truncate', { args: ['-m', '10'] })
@@ -333,22 +386,41 @@ test('Connection ヘッダーが本文の長さを名指しても、長さは消
 })
 
 test('止めた後は、どの要求も通らない', async () => {
+  const otherSocket = join(dir, 'other.sock')
   const other = await startCredentialGateway({
     ca,
     proxyToken: token,
+    socketPath: otherSocket,
     credentials: new Map(),
     deniedHosts: new Set(),
   })
+  const forwarded = await forwardTo(otherSocket)
   other.stop()
   const proc = Bun.spawn(
     [
       'curl',
       '-s',
       '--proxy',
-      `http://kurumi:${token}@127.0.0.1:${other.port}`,
+      `http://kurumi:${token}@127.0.0.1:${forwarded.port}`,
       'https://example.com/',
     ],
     { stdout: 'ignore', stderr: 'ignore' },
   )
   expect(await proc.exited).not.toBe(0)
+  forwarded.server.close()
+})
+
+test('ソケットで待ち受けられなければ、起動はパスを示して失敗する', async () => {
+  const socketPath = join(dir, 'missing', 'gateway.sock')
+  const failure = await startCredentialGateway({
+    ca,
+    proxyToken: token,
+    socketPath,
+    credentials: new Map(),
+    deniedHosts: new Set(),
+  }).then(
+    () => undefined,
+    (e: unknown) => e,
+  )
+  expect(failure instanceof Error && failure.message).toContain(socketPath)
 })

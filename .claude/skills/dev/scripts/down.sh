@@ -15,7 +15,6 @@ for name in web host; do
   [ -f "$state/$name.pid" ] || continue
   pid=$(cat "$state/$name.pid")
   kill -0 "$pid" 2>/dev/null || continue
-  # Host は SIGTERM で走っている Run を中断し、コンテナと中継を片付けてから終わる
   kill -TERM "$pid"
   i=0
   while kill -0 "$pid" 2>/dev/null; do
@@ -29,9 +28,8 @@ for name in web host; do
 done
 
 label="dev.kurumi.home=$home"
-left="$(docker ps -aq --filter "label=$label")$(docker network ls -q --filter "label=$label")"
-if [ -n "$left" ]; then
-  echo "dev: containers or networks labeled $label are left; $home is kept" >&2
+if [ -n "$(docker ps -aq --filter "label=$label")" ]; then
+  echo "dev: containers labeled $label are left; $home is kept" >&2
   exit 1
 fi
 

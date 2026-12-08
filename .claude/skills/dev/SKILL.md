@@ -20,11 +20,11 @@ description: 利用者が手で機能を確かめる dev 環境（Host と Web�
 
 利用者が確認を済ませたと言ったら（問題ない・OK・片付けて）:
 
-1. `sh .claude/skills/dev/scripts/down.sh` を流す。Host と Web を PID で止め、Run のコンテナとネットワークが残っていないことを確かめてから、`.kurumi` を消す。完了: `removed <path>` が出る。
+1. `sh .claude/skills/dev/scripts/down.sh` を流す。Host と Web を PID で止め、Run のコンテナが残っていないことを確かめてから、`.kurumi` を消す。完了: `removed <path>` が出る。
    - 失敗したら `.kurumi` は残る。出た理由を利用者に伝え、残ったプロセスやコンテナは、出た PID か label を名指して扱う。
 2. 確認のために自分が開いたブラウザのタブと一時のファイルを片付ける。
 3. 報告に、消したものと戻し方を 1 行ずつ書く。Connection の値の正本は手元の指示の置き場にあるので、`.kurumi` を消しても up.sh と手順 2 で戻せる。
 
 ## 持ち主のいない跡を掃除する
 
-worktree ごと消えた checkout の Host・Web、テストが残したプロセス、Kurumi Home の無いコンテナ・ネットワーク、どの checkout も使わない `kurumi-agent` のイメージは、`sh .claude/skills/dev/scripts/sweep.sh` で挙げる。挙がったものを利用者に見せ、承認を得てから `--yes` を付けて消す。launchd の Host・Web と、今ある checkout の up.sh が起こした dev は残る。
+worktree ごと消えた checkout の Host・Web、テストが残したプロセス、Kurumi Home の無いコンテナ、どの checkout も使わない `kurumi-agent` のイメージは、`sh .claude/skills/dev/scripts/sweep.sh` で挙げる。挙がったものを利用者に見せ、承認を得てから `--yes` を付けて消す。launchd の Host・Web と、今ある checkout の up.sh が起こした dev は残る。

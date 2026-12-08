@@ -327,6 +327,24 @@ test('Host が作る形でない Session の ID と、知らない欄を持つ M
   }
 })
 
+test('Agent Sandbox が Credential Gateway に届かず終了コード 69 で終わると、Run は理由を示して失敗し、後始末が済む', async () => {
+  const docker = fakeDocker()
+  docker.failToReachGateway()
+  const h = await docker.start()
+  try {
+    const run = await finishedOn((await readyClient(h)).ok)()
+    expect(run.status).toEqual({
+      _tag: 'failed',
+      reason:
+        'the agent sandbox could not reach the Credential Gateway through its Unix socket; see the Host log for the cause',
+    })
+    expect(readdirSync(join(h.home, 'tmp', 'runs'))).toEqual([])
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+})
+
 test('Session の始め方は会話記録で決まり、リンクに替えられた会話記録は会話記録の消失として Run を失敗させる', async () => {
   const docker = fakeDocker()
   docker.failToStart()

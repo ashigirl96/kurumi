@@ -1,5 +1,5 @@
 #!/bin/sh
-# 持ち主のいなくなった Kurumi の跡（Host・Web・テストのプロセス、コンテナ・ネットワーク、古い Agent Sandbox のイメージ）を挙げ、--yes で消す
+# 持ち主のいなくなった Kurumi の跡（Host・Web・テストのプロセス、コンテナ、古い Agent Sandbox のイメージ）を挙げ、--yes で消す
 set -eu
 
 act=false
@@ -30,7 +30,6 @@ ps -axo pid=,ppid=,command= | while read -r pid ppid cmd; do
   fi
   say "process $pid (cwd ${cwd:-?}) $cmd"
   if $act; then
-    # Host は SIGTERM で走っている Run を中断し、コンテナと中継を片付けてから終わる
     kill -TERM "$pid" 2>/dev/null || true
     i=0
     while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 60 ]; do i=$((i + 1)); sleep 0.5; done
@@ -39,20 +38,15 @@ ps -axo pid=,ppid=,command= | while read -r pid ppid cmd; do
 done
 
 if ! docker info >/dev/null 2>&1; then
-  echo "sweep: docker is not running; containers, networks and images were not checked" >&2
+  echo "sweep: docker is not running; containers and images were not checked" >&2
   exit 0
 fi
 
-# 2. コンテナとネットワーク: label の Kurumi Home が無いもの
+# 2. コンテナ: label の Kurumi Home が無いもの
 docker ps -a --filter label=dev.kurumi.home --format '{{.ID}} {{.Label "dev.kurumi.home"}}' | while read -r id home; do
   [ -e "$home" ] && continue
   say "container $id (home $home)"
   if $act; then docker rm -f "$id" >/dev/null; fi
-done
-docker network ls --filter label=dev.kurumi.home --format '{{.ID}} {{.Label "dev.kurumi.home"}}' | while read -r id home; do
-  [ -e "$home" ] && continue
-  say "network $id (home $home)"
-  if $act; then docker network rm "$id" >/dev/null; fi
 done
 
 # 3. イメージ: 今あるどの checkout のタグでもない kurumi-agent

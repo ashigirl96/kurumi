@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import { type AgentHooks, type Inbox, runAgent } from '@kurumi/agent/agent'
 import { ensureImage } from '@kurumi/agent/image'
-import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
+import { createSandbox, gatewaySocket, type SandboxSpec } from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
@@ -60,6 +60,7 @@ const runDirs = (home: string, id: string) =>
       const dirs = {
         configDir: join(dir, 'cfg'),
         homeDir: join(dir, 'home'),
+        gatewaySocketDir: join(dir, 'gateway'),
       }
       for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 })
       mkdirSync(join(dirs.configDir, 'projects'), { mode: 0o700 })
@@ -68,7 +69,6 @@ const runDirs = (home: string, id: string) =>
     ({ dir }) => Effect.promise(() => removeTree(dir)),
   )
 
-/** 中断されても、作ったコンテナ・中継・ネットワーク・Credential Gateway・一時ディレクトリを消してから終わる */
 export const executeRun = Effect.fn('executeRun')(
   function* (input: RunInput) {
     const [ca, image] = yield* Effect.all(
@@ -88,11 +88,13 @@ export const executeRun = Effect.fn('executeRun')(
       Effect.sync(() => tags.issue(access)),
       (tag) => Effect.sync(() => tags.revoke(tag)),
     )
-    const gateway = yield* Effect.acquireRelease(
+    const socketPath = gatewaySocket(dirs.gatewaySocketDir)
+    yield* Effect.acquireRelease(
       Effect.tryPromise(() =>
         startCredentialGateway({
           ca,
           proxyToken,
+          socketPath,
           credentials: new Map(input.credentials).set(internalHost, {
             connection: internalConnection,
             attach: { kind: 'header', header: runTagHeader, prefix: '' },
@@ -117,30 +119,34 @@ export const executeRun = Effect.fn('executeRun')(
       workDir: workDir(input.home),
       projectsDir: input.projectsDir,
       caBundlePath: ca.bundlePath,
-      gatewayPort: gateway.port,
       proxyToken,
     }
     const sandbox = yield* Effect.acquireRelease(
-      Effect.tryPromise(() => openSandbox(spec)),
-      () =>
-        Effect.promise(() => removeSandbox(spec)).pipe(
+      Effect.sync(() => createSandbox(spec)),
+      (s) =>
+        Effect.promise(s.remove).pipe(
           Effect.flatMap((removed) => (removed ? Effect.sync(input.onSandboxGone) : Effect.void)),
         ),
     )
-    yield* Effect.tryPromise((signal) =>
-      runAgent(
-        sandbox,
-        input.inbox,
-        input.start,
-        (m) => {
-          // サブエージェントの発言は別の会話記録に書かれる
-          if (m.type === 'assistant' && m.parent_tool_use_id === null) input.onUuid(m.uuid)
-          input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken))
-          if (m.type === 'result') input.onResult(m)
-        },
-        { signal, onSpawn: input.onSpawn, onInterrupt: input.onInterrupt },
-      ),
-    )
+    yield* Effect.tryPromise({
+      try: (signal) =>
+        runAgent(
+          sandbox,
+          input.inbox,
+          input.start,
+          (m) => {
+            // サブエージェントの発言は別の会話記録に書かれる
+            if (m.type === 'assistant' && m.parent_tool_use_id === null) input.onUuid(m.uuid)
+            input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken))
+            if (m.type === 'result') input.onResult(m)
+          },
+          { signal, onSpawn: input.onSpawn, onInterrupt: input.onInterrupt },
+        ),
+      catch: (e) => {
+        const failure = sandbox.setupFailure()
+        return failure === undefined ? e : new RunSetupError(failure)
+      },
+    })
   },
   (run, input) => Effect.ensuring(run, Effect.sync(input.onAgentEnd)),
   Effect.scoped,

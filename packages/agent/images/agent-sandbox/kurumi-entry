@@ -1,0 +1,30 @@
+#!/usr/bin/env bun
+import { connect, createServer } from 'node:net'
+
+const socketPath = '/run/kurumi/gateway.sock'
+const proxyPort = 3128
+const unreachable = 69
+
+const probe = await new Promise<string | undefined>((resolve) => {
+  const s = connect(socketPath)
+  s.once('connect', () => (s.destroy(), resolve(undefined)))
+  s.once('error', (e: NodeJS.ErrnoException) => resolve(e.code ?? e.message))
+})
+if (probe !== undefined) {
+  console.error(`kurumi-entry: cannot reach the Credential Gateway at ${socketPath}: ${probe}`)
+  process.exit(unreachable)
+}
+
+const proxy = createServer((client) => {
+  const up = connect(socketPath)
+  const close = () => (client.destroy(), up.destroy())
+  for (const s of [client, up]) s.on('error', close).on('close', close)
+  client.pipe(up).pipe(client)
+})
+await new Promise<void>((resolve) => proxy.listen(proxyPort, '127.0.0.1', resolve))
+proxy.on('error', (e) => console.error(`kurumi-entry: proxy listener on 127.0.0.1:${proxyPort}: ${e.message}`))
+
+const child = Bun.spawn(process.argv.slice(2), { stdio: ['inherit', 'inherit', 'inherit'] })
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const)
+  process.on(signal, () => child.kill(signal))
+process.exit(await child.exited)
