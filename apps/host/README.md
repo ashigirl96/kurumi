@@ -89,6 +89,7 @@ CLI と Web は同じ操作を持つ。
 - Scheduler は、Host の起動の処理（残ったコンテナの片付け、実行中の Run の中断）の後に動き始め、有効な Schedule の次の予定の時刻のうち最も早いものか 1 分後の早い方で起きる（Schedule の登録・変更・再開でも起きる）。起きるたびに、Schedule ごとに 1 つのトランザクションで、`since` より後で今以前の予定の時刻のうち最新の 1 つだけを見て、その時刻の Occurrence があれば何もせず、遅れの上限を過ぎていれば `late`（上限ちょうどは過ぎていない）、同じ Schedule の Occurrence の Run が `running` なら `previousRunning` の見送りを書く。どちらでもなければ、新しい Session・Occurrence・実行中の Run の行を 1 つのトランザクションで書き、同じ同期の区間で Run を始める。見送りの Occurrence は Run を持たず、Session も作らない。メモリには処理中の回の集合を持たず、前の回の Run が動いているかは `runs.status` で決める。
 - Occurrence の Run は、Schedule の名前と ID と、予定の時刻を Schedule の時刻帯（一度限りは Host の時刻帯）で書いた前置きに、依頼の文を続けた 1 つの入力を、Occurrence の ID を `uuid` にして Agent に渡し、最初の result で入力を閉じる。Reply は Run に結ばれ、答えた Message は無い。この Run は Message を引き受けず、動いている間にその Session へ送った Message は待ちになり、Run が終わった後の Run が処理する（止めた Run は、ほかの Run と同じく、止める前から待っていた Message のために次の Run を始めない）。Occurrence の Run が中断・失敗しても、やり直さない。一度限りの Schedule は、Occurrence を 1 つ書くと `ended` になる。
 - Occurrence のための復旧の処理は無い。行を書いた後に Host が落ちると、起動の処理がその Run を `interrupted`（`host`）にし、同じ回の Run は始まらない。行を書く前に落ちた回は、何も書かれていないので、起動の後に最初から処理し直す。1 つの Schedule の処理が失敗しても、ほかの Schedule の処理は続き、同じ失敗のログは、その Schedule が成功するまで 1 度だけ出る。
+- Agent は、Run の中から `curl https://kurumi.internal/api/schedules...` で Schedule の一覧・詳細・登録・変更・一時停止・再開・削除をする（使い方は Kurumi Instructions の `kurumi-schedules.md`。Codemode の `fetch` は無効なので `curl` で呼ぶ）。Run ごとの Credential Gateway が `kurumi.internal:443` を、名前を引かずに Host の内部 API に向け、Run ごとの乱数（32 バイトの 16 進）の名札を `x-kurumi-run` に付ける。Agent が同じヘッダーを付けても上書きする。内部 API は Host API とは別の `127.0.0.1` の口で、Schedule の操作だけを持ち、同じ `Kurumi` の処理を呼ぶ。Connection・Session・Run・Message の操作は、この API に無いので `404` になる。名札と許す操作の対応は Host のメモリが持ち、Run の Agent Sandbox が動いている間だけ有効で、知らない名札・名札の無い要求・終わった Run の名札は `403` である。Message を処理する Run には、すべての操作を許す。Occurrence の Run には、GET（一覧と詳細）だけを許し、ほかは `403` で断る。許す操作は Run を始めたときに決まり、元の Schedule が消えても変わらない。Run の events には、この通信が Connection `kurumi.internal`（利用者の Connection の名前に `.` は使えない）として出る。
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が有効か（`connection list` は `enabled`・`disabled`）と、対応する Plugin が出る（無ければ `-`）。
 - Connection の有効・無効は `connections.db` に 1 つだけ持ち、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶ手段は無い。足した Connection は有効で、有効・無効の表を持たない古い `connections.db` の Connection は、すべて無効で読まれる。使うなら `connection enable` で有効にする。動いている Run の Credential Gateway は、始めたときの Connection のままで、変えた後に始める Run から効く。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
@@ -112,6 +113,7 @@ CLI と Web は同じ操作を持つ。
   etc/claude-code/                 # Kurumi Instructions。起動のたびに repo の正本で置き換え、/etc/claude-code に読み取り専用で mount する
     CLAUDE.md
     .claude/rules/kurumi-actions.md  # 有効な Connection から Host が作る Action の案内。Connection を変えたときと Host の起動のときに作り直す
+    .claude/rules/kurumi-schedules.md  # kurumi.internal で Schedule を操作する使い方。正本のまま
     .claude/skills/
   etc/codemode/config.json         # Codemode の設定（秘密は偽の値）。/.codemode に読み取り専用で mount する。案内と同じときに作り直す
   work/                            # /work に mount する。全 Session が共有する。User Instructions（CLAUDE.md と .claude/）もここ
@@ -156,6 +158,8 @@ Agent は Bash から `codemode exec` で JavaScript を動かし、Plugin の A
 ## 公開の宛先と Denied Host
 
 Credential Gateway は、有効な Connection の宛先への要求にだけ、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、method と port を絞らず繋ぐ。`CONNECT` は中身を見ずに両方向へ流し（出来事は `tunneled`）、絶対形式の `http://` の要求は `proxy-authorization` などを消して送る（出来事は `connection` の無い `sent` か `failed`）。リダイレクトは追わず、3xx はそのまま Agent に返る。Agent が次に送る要求は、新しい要求として判断される。
+
+例外は、Agent が Schedule を操作する宛先 `kurumi.internal:443` だけで、名前を引かずに Host の内部 API に繋ぎ、Run ごとの名札を付ける（Denied Host の判断は先に効く）。`http://kurumi.internal:443` の要求は名札が付かないので、内部 API が `403` で断る。
 
 宛先の名前は 1 回の要求につき 1 回だけホストで引き、次の順に判断する。有効な Connection の宛先も同じ規則で検査する。
 

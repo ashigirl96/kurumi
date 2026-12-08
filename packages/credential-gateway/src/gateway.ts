@@ -45,7 +45,7 @@ export type GatewayOptions = {
   readonly proxyToken: string
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly log?: (event: GatewayEvent) => void
-  /** 試験だけが渡す。値は宛先の代わりに送る上流の基底 URL */
+  /** 宛先の代わりに繋ぐ上流の基底 URL。名前を引かず、Internal Address の検査も通さないので、Host が自分の口にだけ使う */
   readonly upstreams?: Readonly<Record<HostPortKey, string>>
   readonly deniedHosts: ReadonlySet<string>
   /** 試験だけが渡す */

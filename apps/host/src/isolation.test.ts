@@ -442,3 +442,240 @@ test.skipIf(!enabled)(
   },
   60_000,
 )
+
+const holdingDocker = () => {
+  const bin = mkdtempSync(join(tmpdir(), 'kurumi-holding-docker-'))
+  writeFileSync(
+    join(bin, 'docker'),
+    `#!/usr/bin/env bun
+const args = process.argv.slice(2)
+if (args[0] === 'run' && args[1] === '-i')
+  args.splice(args.findIndex((a) => a.startsWith('kurumi-agent:')) + 1, args.length, 'sleep', '600')
+const child = Bun.spawn(['${Bun.which('docker')}', ...args], { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' })
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => child.kill(signal))
+process.exit(await child.exited)
+`,
+    { mode: 0o755 },
+  )
+  return { bin, remove: () => rmSync(bin, { recursive: true, force: true }) }
+}
+
+const docker = async (...args: string[]) => {
+  const proc = Bun.spawn(['docker', ...args], { stdout: 'pipe', stderr: 'pipe' })
+  const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+  return { code, out: out.trim() }
+}
+
+const until = async <A>(read: () => Promise<A>, done: (a: A) => boolean, ms = 60_000) => {
+  for (const start = Date.now(); ; await Bun.sleep(200)) {
+    const a = await read()
+    if (done(a)) return a
+    if (Date.now() - start > ms) throw new Error('timed out')
+  }
+}
+
+const hostCall =
+  (h: { readonly url: string; readonly token: string }) =>
+  async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`${h.url}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${h.token}`, 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const text = await res.text()
+    return { status: res.status, json: text === '' ? undefined : JSON.parse(text) }
+  }
+
+const agentCurl = async (
+  container: string,
+  method: string,
+  url: string,
+  { body, headers = [] }: { body?: unknown; headers?: string[] } = {},
+) => {
+  const r = await docker(
+    'exec',
+    container,
+    'curl',
+    '-s',
+    '-m',
+    '20',
+    '-X',
+    method,
+    ...[...headers, ...(body === undefined ? [] : ['content-type: application/json'])].flatMap(
+      (h) => ['-H', h],
+    ),
+    ...(body === undefined ? [] : ['-d', JSON.stringify(body)]),
+    '-w',
+    '\n%{http_code}',
+    url,
+  )
+  const lines = r.out.split('\n')
+  const status = Number(lines.pop())
+  const text = lines.join('\n')
+  return { exit: r.code, status, json: text === '' ? undefined : JSON.parse(text) }
+}
+
+const internal = (
+  container: string,
+  method: string,
+  path: string,
+  options?: Parameters<typeof agentCurl>[3],
+) => agentCurl(container, method, `https://kurumi.internal${path}`, options)
+
+const newSchedule = (name: string) => ({
+  name,
+  prompt: `${name} prompt`,
+  rule: { kind: 'once', at: new Date(Date.now() + 365 * 24 * 3_600_000).toISOString() },
+})
+
+test.skipIf(!enabled)(
+  'コンテナの中の curl から、kurumi.internal で Schedule を操作でき、名札は上書きされ、Occurrence の Run は書けず、ほかの操作には届かない',
+  async () => {
+    const holding = holdingDocker()
+    const host = await startHost('http://localhost:5173', {
+      PATH: `${holding.bin}:${process.env['PATH']}`,
+    })
+    const call = hostCall(host)
+    try {
+      expect(
+        (await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' }))
+          .status,
+      ).toBe(201)
+      const containerOf = async (runId: string) => {
+        const name = `kurumi-${runId}`
+        await until(
+          () => docker('exec', name, 'true'),
+          (r) => r.code === 0,
+        )
+        return name
+      }
+
+      const message = (await call('POST', '/api/messages', { text: 'hold' })).json
+      const messageRun = await until(
+        async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
+        (s) => s._tag === 'delivered',
+      ).then((s) => s.runId)
+      const messageAgent = await containerOf(messageRun)
+
+      const forged = ['x-kurumi-run: forged']
+      expect(
+        (await internal(messageAgent, 'GET', '/api/schedules', { headers: forged })).status,
+      ).toBe(200)
+      const added = await internal(messageAgent, 'POST', '/api/schedules', {
+        body: newSchedule('from the agent'),
+        headers: forged,
+      })
+      expect(added.status).toBe(201)
+      const mine = (await call('GET', '/api/schedules')).json
+      expect(mine).toEqual([added.json])
+      const renamed = await internal(messageAgent, 'PATCH', `/api/schedules/${added.json.id}`, {
+        body: { name: 'renamed by the agent' },
+      })
+      expect(renamed.status).toBe(200)
+      expect((await call('GET', `/api/schedules/${added.json.id}`)).json.schedule).toEqual(
+        renamed.json,
+      )
+
+      const connections = (await call('GET', '/api/connections')).json
+      for (const [method, path, body] of [
+        ['GET', '/api/connections'],
+        ['POST', '/api/connections', { template: 'github', secret: 'github_pat_x' }],
+        ['DELETE', '/api/connections/anthropic'],
+        ['GET', '/api/sessions'],
+        ['GET', '/api/runs'],
+        ['POST', `/api/runs/${messageRun}/cancel`],
+        ['POST', '/api/messages', { text: 'x' }],
+        ['GET', '/api/status'],
+      ] as const)
+        expect([
+          method,
+          path,
+          (await internal(messageAgent, method, path, body === undefined ? {} : { body })).status,
+        ]).toEqual([method, path, 404])
+      expect((await call('GET', '/api/connections')).json).toEqual(connections)
+      expect(
+        (
+          await agentCurl(messageAgent, 'POST', 'http://kurumi.internal:443/api/schedules', {
+            body: newSchedule('without a tag'),
+            headers: forged,
+          })
+        ).status,
+      ).toBe(403)
+      expect(
+        (await agentCurl(messageAgent, 'GET', 'http://kurumi.internal/api/schedules')).status,
+      ).toBe(403)
+      expect(
+        (
+          await docker(
+            'exec',
+            messageAgent,
+            'curl',
+            '-s',
+            '-m',
+            '5',
+            '--noproxy',
+            '*',
+            'https://kurumi.internal/api/schedules',
+          )
+        ).code,
+      ).not.toBe(0)
+      expect((await call('GET', '/api/schedules')).json).toHaveLength(1)
+
+      const source = (
+        await call('POST', '/api/schedules', {
+          name: 'morning check',
+          prompt: 'summarize the inbox',
+          rule: { kind: 'once', at: new Date(Date.now() + 3_000).toISOString() },
+        })
+      ).json
+      const occurrenceRun = await until(
+        async () =>
+          (await call('GET', `/api/schedules/${source.id}`)).json.occurrences[0]?.outcome.run?.id,
+        (id) => id !== undefined,
+      )
+      const occurrenceAgent = await containerOf(occurrenceRun)
+      const before = (await call('GET', '/api/schedules')).json
+      expect(before).toHaveLength(2)
+
+      expect(
+        (await internal(occurrenceAgent, 'GET', '/api/schedules', { headers: forged })).json,
+      ).toEqual(before)
+      expect(
+        (await internal(occurrenceAgent, 'GET', `/api/schedules/${added.json.id}`)).status,
+      ).toBe(200)
+      const writes = async () =>
+        [
+          await internal(occurrenceAgent, 'POST', '/api/schedules', {
+            body: newSchedule('from the occurrence'),
+            headers: forged,
+          }),
+          await internal(occurrenceAgent, 'PATCH', `/api/schedules/${added.json.id}`, {
+            body: { name: 'taken over' },
+          }),
+          await internal(occurrenceAgent, 'POST', `/api/schedules/${added.json.id}/pause`),
+          await internal(occurrenceAgent, 'POST', `/api/schedules/${added.json.id}/resume`),
+          await internal(occurrenceAgent, 'DELETE', `/api/schedules/${added.json.id}`),
+        ].map((r) => r.status)
+      expect(await writes()).toEqual([403, 403, 403, 403, 403])
+      expect((await call('GET', '/api/schedules')).json).toEqual(before)
+
+      expect((await call('DELETE', `/api/schedules/${source.id}`)).status).toBe(204)
+      expect((await internal(occurrenceAgent, 'GET', `/api/schedules/${source.id}`)).status).toBe(
+        404,
+      )
+      expect(await writes()).toEqual([403, 403, 403, 403, 403])
+      expect((await call('GET', '/api/schedules')).json).toEqual([
+        before.find((s: { id: string }) => s.id === added.json.id),
+      ])
+    } finally {
+      await host.stop()
+      holding.remove()
+    }
+    const left = await docker('ps', '-a', '-q', '--filter', `label=${dockerLabel(host.home)}`)
+    expect(left.out).toBe('')
+    expect(
+      (await docker('network', 'ls', '-q', '--filter', `label=${dockerLabel(host.home)}`)).out,
+    ).toBe('')
+  },
+  600_000,
+)

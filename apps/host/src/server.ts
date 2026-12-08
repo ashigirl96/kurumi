@@ -6,6 +6,7 @@ import { Effect, Layer } from 'effect'
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http'
 import { HttpApiBuilder } from 'effect/http-api'
 
+import { scheduleHandlers } from './internal-api.ts'
 import { Kurumi } from './kurumi.ts'
 
 const HostHandlers = HttpApiBuilder.group(
@@ -84,16 +85,7 @@ const SchedulesHandlers = HttpApiBuilder.group(
   HostApi,
   'schedules',
   Effect.fn(function* (handlers) {
-    const kurumi = yield* Kurumi
-    return handlers.handleAll({
-      list: () => kurumi.listSchedules,
-      add: ({ payload }) => kurumi.addSchedule(payload),
-      get: ({ params }) => kurumi.getSchedule(params.id),
-      set: ({ params, payload }) => kurumi.setSchedule(params.id, payload),
-      pause: ({ params }) => kurumi.pauseSchedule(params.id),
-      resume: ({ params }) => kurumi.resumeSchedule(params.id),
-      remove: ({ params }) => kurumi.removeSchedule(params.id),
-    })
+    return scheduleHandlers(yield* Kurumi)(handlers)
   }),
 )
 

@@ -150,12 +150,17 @@ dir='${bin}'
 case "$1 $2" in
 "run -i")
   echo "$*" >> "$dir/claude-args"
-  projects=''
-  for a in "$@"; do case "$a" in
+  projects=''; name=''; ca=''; prev=''
+  for a in "$@"; do
+    [ "$prev" = --name ] && name="$a"
+    prev="$a"
+    case "$a" in
     dev.kurumi.home=*) echo "label=$a" > "$dir/home-label";;
     *:/cfg) /bin/ls -A "\${a%:/cfg}" > "$dir/cfg-list";;
     *:/cfg/projects) projects="\${a%:/cfg/projects}";;
+    *:/etc/kurumi/ca.pem:ro) ca="\${a%:/etc/kurumi/ca.pem:ro}";;
   esac; done
+  printf '%s\n%s\n' "$HTTPS_PROXY" "$ca" > "$dir/agent-$name"
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
   [ -f "$dir/fail" ] && exit 1
   export FAKE_CLI_DIR="$dir" FAKE_CLI_PROJECTS="$projects" FAKE_CLI_ARGS="$*"
@@ -182,7 +187,15 @@ case "$1 $2" in
 "image inspect")
   [ -f "$dir/image-hold" ] && : > "$dir/image-held"
   while [ -f "$dir/image-hold" ]; do /bin/sleep 0.05; done;;
-"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
+"run -d")
+  name=''; prev=''; port=''
+  for a in "$@"; do
+    [ "$prev" = --name ] && name="$a"
+    prev="$a"
+    case "$a" in *"connect("*) port="\${a#*connect(}"; port="\${port%%,*}";; esac
+  done
+  echo "$port" > "$dir/gateway-port-\${name%-relay}";;
+"network create"|"network connect"|"network rm"|"network prune") exit 0;;
 *) exit 1;;
 esac
 `,
@@ -258,6 +271,13 @@ esac
         ? writeFileSync(join(bin, 'ps-hold'), '')
         : rmSync(join(bin, 'ps-hold'), { force: true }),
     psHeld: () => existsSync(join(bin, 'ps-held')),
+    agentProxy: (runId: string) => {
+      const [proxy = '', ca = ''] = readFileSync(join(bin, `agent-kurumi-${runId}`), 'utf8').split(
+        '\n',
+      )
+      const port = readFileSync(join(bin, `gateway-port-kurumi-${runId}`), 'utf8').trim()
+      return { proxy: proxy.replace(/@[^@]*$/, `@127.0.0.1:${port}`), ca }
+    },
     cfgList: () => readFileSync(join(bin, 'cfg-list'), 'utf8').trim(),
     claudeArgs: () =>
       existsSync(join(bin, 'claude-args'))

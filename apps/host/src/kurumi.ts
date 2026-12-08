@@ -24,7 +24,6 @@ import {
   RunNotFound,
   type RunStatus,
   type Schedule,
-  type ScheduleDetail,
   ScheduleNotFound,
   ScheduleRejected,
   type ScheduleRuleInput,
@@ -52,6 +51,12 @@ import {
 import { writeCodemodeFiles } from './codemode.ts'
 import { type OccurrenceIds, openKurumiDb, type StoredMessage, type StoredSchedule } from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
+import {
+  type Access,
+  makeRunTags,
+  type ScheduleOperations,
+  serveInternalApi,
+} from './internal-api.ts'
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
 import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './schedule-rule.ts'
 import { makeFailureLog, occurrenceInput } from './scheduler.ts'
@@ -87,6 +92,7 @@ const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionL
 
 type Live = {
   readonly sessionId: string
+  readonly access: Access
   phase: 'prompted' | 'accepting' | 'closing' | 'stopping' | 'failing'
   spawned: boolean
   sandboxGone: boolean
@@ -139,7 +145,7 @@ const checkedRule = (input: ScheduleRuleInput, now: number) => {
 /** Host の唯一のユースケースの入口。HTTP にも CLI にも依存しない */
 export class Kurumi extends Context.Service<
   Kurumi,
-  {
+  ScheduleOperations & {
     readonly status: Effect.Effect<HostStatus>
     readonly listConnections: Effect.Effect<readonly Connection[]>
     readonly listTemplates: Effect.Effect<readonly Template[]>
@@ -165,26 +171,6 @@ export class Kurumi extends Context.Service<
     readonly listSessions: Effect.Effect<readonly Session[]>
     readonly getSession: (id: string) => Effect.Effect<SessionDetail, SessionNotFound>
     readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
-    readonly listSchedules: Effect.Effect<readonly Schedule[]>
-    readonly addSchedule: (input: {
-      readonly name: string
-      readonly prompt: string
-      readonly rule: ScheduleRuleInput
-      readonly maxLatenessMs?: number | undefined
-    }) => Effect.Effect<Schedule, ScheduleRejected>
-    readonly getSchedule: (id: string) => Effect.Effect<ScheduleDetail, ScheduleNotFound>
-    readonly setSchedule: (
-      id: string,
-      patch: {
-        readonly name?: string | undefined
-        readonly prompt?: string | undefined
-        readonly rule?: ScheduleRuleInput | undefined
-        readonly maxLatenessMs?: number | undefined
-      },
-    ) => Effect.Effect<Schedule, ScheduleRejected | ScheduleNotFound>
-    readonly pauseSchedule: (id: string) => Effect.Effect<Schedule, ScheduleNotFound>
-    readonly resumeSchedule: (id: string) => Effect.Effect<Schedule, ScheduleNotFound>
-    readonly removeSchedule: (id: string) => Effect.Effect<void, ScheduleNotFound>
   }
 >()('kurumi/host/Kurumi') {
   static readonly layer = (home: string, deniedHostsFile: string) =>
@@ -265,6 +251,8 @@ export class Kurumi extends Context.Service<
         // 利用者が止めた Run。中断を interrupted（user）と interrupted（host）に分ける
         const cancelled = new Set<string>()
         const live = new Map<string, Live>()
+        const runTags = makeRunTags()
+        const internalUrl = yield* Deferred.make<string>()
         // Host が唯一の実行主体なので、Session の排他はメモリで足りる
         const busy = new Map<string, SessionBusy['reason']>()
         // Run を始める前の古い Agent Sandbox の確認の結果。確認の間に同じ Session へ送られた Message は、これを待ってから振り分け直す
@@ -464,6 +452,7 @@ export class Kurumi extends Context.Service<
               ),
             )
             yield* syncFiles
+            const url = yield* Deferred.await(internalUrl)
             yield* executeRun({
               home,
               id,
@@ -473,6 +462,7 @@ export class Kurumi extends Context.Service<
               start,
               credentials,
               deniedHosts,
+              internalApi: { url, tags: runTags, access: l.access },
               onEvent: (e) => {
                 l.events = [...l.events, e]
               },
@@ -523,9 +513,11 @@ export class Kurumi extends Context.Service<
         const makeLive = (
           sessionId: string,
           phase: Live['phase'],
+          access: Access,
           sent: Iterable<string>,
         ): Live => ({
           sessionId,
+          access,
           phase,
           spawned: false,
           sandboxGone: false,
@@ -543,6 +535,7 @@ export class Kurumi extends Context.Service<
           const l = makeLive(
             sessionId,
             'accepting',
+            'all',
             pending.map((m) => m.id),
           )
           // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
@@ -554,7 +547,7 @@ export class Kurumi extends Context.Service<
           return id
         }
         const startOccurrenceRun = (s: StoredSchedule, scheduledAt: number, ids: OccurrenceIds) => {
-          const l = makeLive(ids.sessionId, 'prompted', [])
+          const l = makeLive(ids.sessionId, 'prompted', 'read', [])
           l.input.push(
             userMessage(ids.occurrenceId, occurrenceInput(s, scheduledAt, hostTimeZone())),
           )
@@ -609,12 +602,7 @@ export class Kurumi extends Context.Service<
             reportFailure('*', reasonOf(cause)).pipe(Effect.as(maxSleep)),
           ),
         )
-        yield* tick.pipe(
-          Effect.flatMap((ms) => Effect.race(Effect.sleep(Duration.millis(ms)), wake.await)),
-          Effect.forever,
-          Effect.forkScoped,
-        )
-        return Kurumi.of({
+        const service = Kurumi.of({
           status: Effect.gen(function* () {
             // 動いている Run の Session のコンテナは、その Run のもの
             const leftoverSandboxes = yield* Effect.tryPromise(() =>
@@ -906,6 +894,13 @@ export class Kurumi extends Context.Service<
                 : Effect.fail(new MessageNotFound({ id }))
             }),
         })
+        yield* Deferred.succeed(internalUrl, yield* serveInternalApi(service, runTags))
+        yield* tick.pipe(
+          Effect.flatMap((ms) => Effect.race(Effect.sleep(Duration.millis(ms)), wake.await)),
+          Effect.forever,
+          Effect.forkScoped,
+        )
+        return service
       }),
     )
 }
