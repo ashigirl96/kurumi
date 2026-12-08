@@ -63,7 +63,6 @@ export const App = () => {
   const [selected, setSelected] = useState<string>()
   const [selectedSchedule, setSelectedSchedule] = useState<string>()
   const [focusedRun, setFocusedRun] = useState<string>()
-  // Run・Session・Schedule の表示から、別のタブの同じ対象を開く
   const navigate = useMemo(
     () => ({
       schedule: (id: string) => (setSelectedSchedule(id), setTab('schedules')),

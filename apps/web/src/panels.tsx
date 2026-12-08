@@ -46,7 +46,6 @@ import { createContext, type ReactNode, useContext, useEffect, useState } from '
 import { absoluteTime, relativeTime } from './format.ts'
 import { host } from './host.ts'
 
-/** Run・Session・Schedule の表示から、別のタブの同じ対象へ移る。移った先で何を選ぶかは App が持つ */
 export const Navigate = createContext({
   schedule: (_id: string) => {},
   run: (_id: string) => {},
@@ -187,7 +186,6 @@ const Conversation = ({
   const textOf = new Map(messages.map((m) => [m.id, m.text]))
   const lastAnswered = (r: Reply) =>
     Math.max(-1, ...r.messageIds.map((id) => position.get(id) ?? -1))
-  // どの Message にも結ばれない Reply は、Occurrence の依頼の文への Reply
   const requestReplies = request ? replies.filter((r) => r.messageIds.length === 0) : []
   const entries = [
     ...(request ? [{ request }, ...requestReplies.map((reply) => ({ reply }))] : []),
@@ -817,7 +815,6 @@ export const RunsPanel = ({
 }: {
   runs?: readonly Run[] | undefined
   sessions: readonly Session[]
-  /** 開いて見せる Run。Schedule の Occurrence から移ってきたとき */
   focus?: string | undefined
   refresh: () => Promise<unknown>
 }) => (

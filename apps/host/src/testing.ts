@@ -117,7 +117,6 @@ export const startHost = async (
     deniedHosts,
     url,
     token,
-    /** `captureLogs` で起こした Host の標準出力と標準エラー */
     logs: () => logs,
     stop: async () => {
       proc.kill('SIGINT')
@@ -247,7 +246,6 @@ esac
       else rmSync(join(bin, 'rm-hold'), { force: true })
     },
     removeHeld: () => existsSync(join(bin, 'rm-held')),
-    /** `holdImage(false)` まで `docker image inspect` を返さない。Run が Agent Sandbox を作る最初の `docker` なので、Run の記録の後で止まる。`imageHeld` は、止めた呼び出しが来たか */
     holdImage: (hold = true) => {
       rmSync(join(bin, 'image-held'), { force: true })
       if (hold) writeFileSync(join(bin, 'image-hold'), '')

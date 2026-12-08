@@ -19,7 +19,6 @@ import { type Decision, decide } from './scheduler.ts'
 
 type StoredSession = Omit<Session, 'runningRunId'>
 
-/** Occurrence の記録と同じトランザクションで作る行の ID */
 export type OccurrenceIds = {
   readonly occurrenceId: string
   readonly sessionId: string
@@ -341,7 +340,6 @@ const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] =
         check ((prompt is null) = (skipped is not null)),
         unique (schedule_id, scheduled_at)
       ) strict;`),
-  // Occurrence の Run を、始めた Occurrence に結ぶ唯一の場所。Occurrence を消しても Run は残る
   (db) =>
     db.run(`
       alter table runs add column occurrence_id text references occurrences(id) on delete set null;
@@ -522,7 +520,6 @@ export const openKurumiDb = (home: string) => {
       )
       .get(scheduleId, scheduledAt) !== null
 
-  /** 読み、決め、書くまでを 1 つのトランザクションで行う。Run を始めるときは Session と実行中の Run の行も同じトランザクションに書く */
   const sweepSchedule = db.transaction(
     (
       scheduleId: string,
@@ -651,7 +648,6 @@ export const openKurumiDb = (home: string) => {
         .map(toSchedule),
     schedule: scheduleById,
     sweepSchedule,
-    /** 予定の時刻の新しい順 */
     occurrencesOf: (scheduleId: string) =>
       db
         .query<OccurrenceRow, [string]>(

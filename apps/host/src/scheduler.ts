@@ -20,10 +20,6 @@ type Decidable = {
 
 const idle: Decision = { _tag: 'idle' }
 
-/**
- * 1 つの Schedule が、今、何を記録するか。過ぎた予定の時刻が複数あっても、最新の 1 つだけを見る。
- * `recorded` はその時刻の Occurrence の有無、`previousRunning` は同じ Schedule の Occurrence の Run が DB で実行中か
- */
 export const decide = (
   s: Decidable,
   now: number,
@@ -38,11 +34,9 @@ export const decide = (
   return { _tag: 'start', scheduledAt }
 }
 
-/** 一度限りの規則に時刻帯は無いので、Host の時刻帯で書く。Agent が「今日」を取り違えないため */
 const zoneOf = (rule: ScheduleRule, hostZone: string) =>
   rule.kind === 'once' ? hostZone : rule.timeZone
 
-/** Agent に渡す入力。決まった形の前置きに、Schedule の名前と ID と、予定の時刻を Schedule の時刻帯の日時で書く */
 export const occurrenceInput = (
   s: {
     readonly id: string
@@ -55,7 +49,6 @@ export const occurrenceInput = (
 ) =>
   `This request comes from the schedule "${s.name}" (id ${s.id}), scheduled for ${formatInZone(scheduledAt, zoneOf(s.rule, hostZone))}.\n\n${s.prompt}`
 
-/** 同じ Schedule の同じ失敗は 1 度だけ知らせ、その Schedule が成功したら忘れる */
 export const makeFailureLog = () => {
   const reported = new Map<string, string>()
   return {

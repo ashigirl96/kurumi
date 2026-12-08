@@ -11,7 +11,6 @@ import { fakeDocker, startHost } from './testing.ts'
 
 type Client = HttpApiClient.ForApi<typeof HostApi>
 
-/** 同じ Kurumi Home で起こし直した Host では、Connection は残っていて、足し直しは断られるだけでよい */
 const clientOf = async (h: { readonly url: string; readonly token: string }) => {
   const call = <A, E>(f: (c: Client) => Effect.Effect<A, E>) =>
     Effect.runPromise(
@@ -62,7 +61,6 @@ const answered = (ok: Ok, id: string) =>
     (m) => m.status._tag === 'answered' || m.status._tag === 'unanswered',
   )
 
-/** 毎日、`msAgo` 前の分に当たる UTC の時刻の規則。今から見て必ず過ぎた予定の時刻になる */
 const dailyAt = (msAgo: number) => {
   const t = new Date(Date.now() - msAgo)
   return {
@@ -78,7 +76,6 @@ const tokyo = 'Asia/Tokyo'
 const hour = 3_600_000
 const day = 24 * hour
 
-/** 数秒先の一度限りの Schedule。Host が止まっていない限り、予定の時刻の数秒後に Run が始まる */
 const addOnce = (
   ok: Ok,
   { name = 'morning check', prompt = 'summarize the inbox', inMs = 2_000, maxLatenessMs = 0 } = {},
@@ -243,7 +240,6 @@ test('長く止まっていた Schedule は、過ぎた予定の時刻が何回�
       }),
     )
     await first.terminate()
-    // 登録が 10 日前だったことにする。止まっていた間に、毎日 0 時が 10 回分過ぎた
     withDb(first.home, (db) => db.query('update schedules set since = since - ?').run(10 * day))
 
     const again = await docker.start(first.home)
@@ -272,7 +268,6 @@ test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こ
   try {
     const { ok } = await clientOf(first)
     const { schedule, scheduledAt } = await addOnce(ok)
-    // Run の記録を書いた後、Agent Sandbox を作る最初の docker で止まっている
     await until(docker.imageHeld, Boolean)
     const before = await firstOccurrence(ok, schedule.id)
     expect(started(before).status).toEqual({ _tag: 'running' })
@@ -355,7 +350,6 @@ test('規則を変えると、変える前から数えて過ぎていた予定�
       )
     const untouched = await add('untouched')
     const changed = await add('changed')
-    // 2 つとも 2 日前に登録したことにする
     withDb(h.home, (db) => db.query('update schedules set since = since - ?').run(2 * day))
     await ok((c) =>
       c.schedules.set({ params: { id: changed.id }, payload: { rule: dailyAt(60_000) } }),
@@ -389,7 +383,6 @@ test('同じ Schedule の前の Occurrence の Run がまだ動いていると�
     await until(() => docker.reached('one'), Boolean)
     expect(started(first).status).toEqual({ _tag: 'running' })
 
-    // 規則を後の時刻に変えてから、登録を 2 日前に戻す。Run が動いている間に、もう 1 つ予定の時刻が過ぎたことになる
     await ok((c) =>
       c.schedules.set({ params: { id: added.id }, payload: { rule: dailyAt(60_000) } }),
     )
@@ -557,7 +550,6 @@ test('DB への書き込みが続けて失敗する Schedule の同じ失敗は 
     const refused = await addOnce(ok, { name: 'refused' })
     const fine = await addOnce(ok, { name: 'fine' })
     const poked = await addOnce(ok, { name: 'poked', inMs: hour })
-    // この Schedule の Occurrence だけ、DB が書き込みを断る
     withDb(h.home, (db) =>
       db.run(
         `create trigger refuse after insert on occurrences when new.schedule_id = '${refused.schedule.id}' begin select raise(abort, 'the disk is full'); end`,
@@ -566,7 +558,6 @@ test('DB への書き込みが続けて失敗する Schedule の同じ失敗は 
 
     const ran = await firstOccurrence(ok, fine.schedule.id)
     expect(ran.outcome._tag).toBe('started')
-    // 登録・変更・再開が掃引を起こすので、同じ失敗を何度も重ねる
     for (let i = 0; i < 4; i++) {
       await ok((c) =>
         c.schedules.set({ params: { id: poked.schedule.id }, payload: { name: `poked ${i}` } }),

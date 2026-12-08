@@ -87,7 +87,6 @@ const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionL
 
 type Live = {
   readonly sessionId: string
-  /** `prompted` は、依頼の文だけを渡した Occurrence の Run が最初の result を受ける前。Message は引き受けない */
   phase: 'prompted' | 'accepting' | 'closing' | 'stopping' | 'failing'
   spawned: boolean
   sandboxGone: boolean
@@ -554,7 +553,6 @@ export class Kurumi extends Context.Service<
           fork(id, runFiber(id, sessionId, l))
           return id
         }
-        /** 新しい Session の排他は、記録を書いたのと同じ同期の区間で取る。Agent Sandbox の確認は要らない */
         const startOccurrenceRun = (s: StoredSchedule, scheduledAt: number, ids: OccurrenceIds) => {
           const l = makeLive(ids.sessionId, 'prompted', [])
           l.input.push(
@@ -565,7 +563,6 @@ export class Kurumi extends Context.Service<
           fork(ids.runId, runFiber(ids.runId, ids.sessionId, l))
           return ids.runId
         }
-        // 登録・変更・再開の合図。掃引の前に閉じるので、掃引の最中の合図も取りこぼさない
         const wake = Latch.makeUnsafe(false)
         const poke = Effect.sync(() => void wake.openUnsafe())
         const failures = makeFailureLog()
@@ -573,7 +570,6 @@ export class Kurumi extends Context.Service<
           failures.shouldReport(key, message)
             ? Effect.logWarning(`could not process schedule ${key}: ${message}`)
             : Effect.void
-        /** 1 つの Schedule の失敗は、ほかの Schedule の処理を止めない */
         const sweep = (id: string) =>
           Effect.try({
             try: () => {
@@ -594,7 +590,6 @@ export class Kurumi extends Context.Service<
             Effect.flatMap((runId) => (runId === undefined ? Effect.void : started(runId))),
             Effect.catch((message) => reportFailure(id, message)),
           )
-        /** 次に起きるまでの時間 */
         const tick = Effect.gen(function* () {
           wake.closeUnsafe()
           const listed = yield* Effect.try({ try: () => db.schedules(), catch: messageOf })
