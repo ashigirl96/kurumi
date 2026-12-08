@@ -204,6 +204,7 @@ td.actions {
   }
   &[data-status='succeeded'],
   &[data-state='succeeded'],
+  &[data-state='active'],
   &[data-event='sent'],
   &[data-event='tunneled'] {
     color: var(--ok);

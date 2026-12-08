@@ -24,6 +24,7 @@ const messageOf = (e: unknown) => {
   if (e._tag === 'ConnectionNotFound' && 'name' in e) return `no connection named ${String(e.name)}`
   if (e._tag === 'RunNotFound' && 'id' in e) return `no run ${String(e.id)}`
   if (e._tag === 'SessionNotFound' && 'id' in e) return `no session ${String(e.id)}`
+  if (e._tag === 'ScheduleNotFound' && 'id' in e) return `no schedule ${String(e.id)}`
   if (e instanceof SessionBusy) return sessionBusyMessage(e)
   if (e._tag === 'HttpClientError')
     return 'message' in e && /\(401 /.test(String(e.message))
