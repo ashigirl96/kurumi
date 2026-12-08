@@ -5,11 +5,15 @@ import { homedir } from 'node:os'
 import { BunRuntime, BunServices } from '@effect/platform-bun'
 import { templates } from '@kurumi/connections/model'
 import {
+  describeRule,
+  formatScheduleTime,
   HostApi,
   hostTokenPath,
   kurumiHome,
   type MessageStatus,
   type Run,
+  type Schedule as HostSchedule,
+  type ScheduleRuleInput,
   sessionBusyMessage,
 } from '@kurumi/host-api'
 import {
@@ -17,6 +21,7 @@ import {
   Console,
   Context,
   Data,
+  Duration,
   Effect,
   flow,
   Layer,
@@ -52,6 +57,8 @@ class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()
   ).pipe(Layer.provide(FetchHttpClient.layer))
 }
 
+class Usage extends Data.TaggedError('Usage')<{ readonly message: string }> {}
+
 const fail = (message: string) =>
   Console.error(`kurumi: ${message}`).pipe(
     Effect.andThen(Effect.sync(() => (process.exitCode = 1))),
@@ -71,6 +78,100 @@ const statusText = (status: MessageStatus) =>
     answered: (s) => `answered by reply ${s.replyId}`,
     unanswered: () => 'unanswered',
   })
+
+const printSchedule = Effect.fn(function* (s: HostSchedule) {
+  yield* Console.log(`id\t${s.id}`)
+  yield* Console.log(`name\t${oneLine(s.name)}`)
+  yield* Console.log(`status\t${s.status}`)
+  yield* Console.log(`rule\t${describeRule(s.rule)}`)
+  yield* Console.log(`prompt\t${oneLine(s.prompt)}`)
+  yield* Console.log(`max lateness\t${Duration.format(Duration.millis(s.maxLatenessMs))}`)
+  for (const t of s.next) yield* Console.log(`next\t${formatScheduleTime(s.rule, t)}`)
+  if (s.next.length === 0) yield* Console.log('next\t-')
+  yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
+})
+
+const ruleFlags = {
+  once: Flag.String('once').pipe(
+    Flag.withDescription('Run once at this time, ISO with an offset: 2026-12-05T09:00:00+09:00'),
+    Flag.optional,
+  ),
+  cron: Flag.String('cron').pipe(
+    Flag.withDescription('Run by this cron expression of 5 fields: "0 9 * * 1-5"'),
+    Flag.optional,
+  ),
+  everyDays: Flag.Int('every-days').pipe(
+    Flag.withDescription('Run every N days, counted from --anchor (1 to 366)'),
+    Flag.optional,
+  ),
+  everyWeeks: Flag.Int('every-weeks').pipe(
+    Flag.withDescription('Run every N weeks, counted from the week of --anchor (1 to 366)'),
+    Flag.optional,
+  ),
+  time: Flag.String('time').pipe(
+    Flag.withDescription('Time of day for --every-days and --every-weeks, HH:MM'),
+    Flag.optional,
+  ),
+  anchor: Flag.String('anchor').pipe(
+    Flag.withDescription('First day for --every-days and --every-weeks, YYYY-MM-DD'),
+    Flag.optional,
+  ),
+  weekdays: Flag.String('weekdays').pipe(
+    Flag.withDescription('Days of the week for --every-weeks, 0 (Sunday) to 6: 1,3'),
+    Flag.optional,
+  ),
+  timeZone: Flag.String('time-zone').pipe(
+    Flag.withDescription('IANA time zone of --cron and --every-* (default: the Host time zone)'),
+    Flag.optional,
+  ),
+}
+
+const maxLatenessFlag = Flag.Int('max-lateness-minutes').pipe(
+  Flag.withDescription(
+    'Do not start a Run later than this after the scheduled time (default: 1440 for --once, 60 otherwise)',
+  ),
+  Flag.optional,
+)
+
+const chooseRule = 'choose the rule with --once, --cron, --every-days or --every-weeks'
+
+type RuleFlags = {
+  readonly once: Option.Option<string>
+  readonly cron: Option.Option<string>
+  readonly everyDays: Option.Option<number>
+  readonly everyWeeks: Option.Option<number>
+  readonly time: Option.Option<string>
+  readonly anchor: Option.Option<string>
+  readonly weekdays: Option.Option<string>
+  readonly timeZone: Option.Option<string>
+}
+
+const given = (...flags: Option.Option<unknown>[]) => flags.filter(Option.isSome).length
+
+/** 規則の flag を 1 つも付けなければ `undefined`。登録の入力の確かめは Host が行う */
+const ruleOf = Effect.fn(function* (f: RuleFlags) {
+  const kinds = given(f.once, f.cron, f.everyDays, f.everyWeeks)
+  if (kinds > 1) return yield* new Usage({ message: `give only one rule: ${chooseRule}` })
+  if (kinds === 0) {
+    if (given(f.time, f.anchor, f.weekdays, f.timeZone) > 0)
+      return yield* new Usage({ message: chooseRule })
+    return undefined
+  }
+  const timeZone = Option.getOrUndefined(f.timeZone)
+  if (Option.isSome(f.once)) return { kind: 'once', at: f.once.value } satisfies ScheduleRuleInput
+  if (Option.isSome(f.cron))
+    return { kind: 'cron', expression: f.cron.value, timeZone } satisfies ScheduleRuleInput
+  if (Option.isNone(f.time) || Option.isNone(f.anchor))
+    return yield* new Usage({ message: '--every-days and --every-weeks need --time and --anchor' })
+  return {
+    kind: 'every',
+    every: { days: Option.getOrUndefined(f.everyDays), weeks: Option.getOrUndefined(f.everyWeeks) },
+    at: f.time.value,
+    anchor: f.anchor.value,
+    weekdays: Option.getOrUndefined(f.weekdays)?.split(',').map(Number),
+    timeZone,
+  } satisfies ScheduleRuleInput
+})
 
 const status = Command.make(
   'status',
@@ -347,9 +448,118 @@ const session = Command.make('session').pipe(
   ]),
 )
 
+const schedule = Command.make('schedule').pipe(
+  Command.withDescription('Manage Schedules'),
+  Command.withSubcommands([
+    Command.make(
+      'add',
+      {
+        name: Argument.String('name').pipe(Argument.withDescription('Short name of the Schedule')),
+        prompt: Flag.String('prompt').pipe(
+          Flag.withDescription('What the Agent is asked to do at each scheduled time'),
+        ),
+        ...ruleFlags,
+        maxLateness: maxLatenessFlag,
+      },
+      Effect.fn(function* ({ name, prompt, maxLateness, ...flags }) {
+        const rule = (yield* ruleOf(flags)) ?? (yield* new Usage({ message: chooseRule }))
+        yield* printSchedule(
+          yield* (yield* Host).schedules.add({
+            payload: {
+              name,
+              prompt,
+              rule,
+              maxLatenessMs: Option.getOrUndefined(Option.map(maxLateness, (m) => m * 60_000)),
+            },
+          }),
+        )
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Add a Schedule and show its next scheduled times; nothing is saved if the rule is refused',
+      ),
+    ),
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const s of yield* (yield* Host).schedules.list())
+          yield* Console.log(
+            `${s.id}\t${s.status}\t${oneLine(s.name)}\t${describeRule(s.rule)}\t${s.next[0] === undefined ? '-' : formatScheduleTime(s.rule, s.next[0])}`,
+          )
+      }),
+    ).pipe(
+      Command.withDescription(
+        'List Schedules, newest first, with the status and the next scheduled time',
+      ),
+    ),
+    Command.make(
+      'show',
+      { id: Argument.String('id').pipe(Argument.withDescription('Schedule id')) },
+      Effect.fn(function* ({ id }) {
+        yield* printSchedule((yield* (yield* Host).schedules.get({ params: { id } })).schedule)
+      }),
+    ).pipe(Command.withDescription('Show a Schedule with its next scheduled times')),
+    Command.make(
+      'set',
+      {
+        id: Argument.String('id').pipe(Argument.withDescription('Schedule id')),
+        name: Flag.String('name').pipe(Flag.withDescription('New name'), Flag.optional),
+        prompt: Flag.String('prompt').pipe(Flag.withDescription('New prompt'), Flag.optional),
+        ...ruleFlags,
+        maxLateness: maxLatenessFlag,
+      },
+      Effect.fn(function* ({ id, name, prompt, maxLateness, ...flags }) {
+        const rule = yield* ruleOf(flags)
+        const payload = {
+          name: Option.getOrUndefined(name),
+          prompt: Option.getOrUndefined(prompt),
+          rule,
+          maxLatenessMs: Option.getOrUndefined(Option.map(maxLateness, (m) => m * 60_000)),
+        }
+        if (Object.values(payload).every((v) => v === undefined))
+          yield* new Usage({ message: 'nothing to change' })
+        yield* printSchedule(yield* (yield* Host).schedules.set({ params: { id }, payload }))
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Change a Schedule. A new rule replaces the whole rule, and no time before the change is run',
+      ),
+    ),
+    ...(['pause', 'resume'] as const).map((verb) =>
+      Command.make(
+        verb,
+        { id: Argument.String('id').pipe(Argument.withDescription('Schedule id')) },
+        Effect.fn(function* ({ id }) {
+          const host = yield* Host
+          yield* printSchedule(
+            yield* (verb === 'pause' ? host.schedules.pause : host.schedules.resume)({
+              params: { id },
+            }),
+          )
+        }),
+      ).pipe(
+        Command.withDescription(
+          verb === 'pause'
+            ? 'Pause a Schedule so that it starts no Run'
+            : 'Resume a paused Schedule; the times it missed while paused are not run',
+        ),
+      ),
+    ),
+    Command.make(
+      'rm',
+      { id: Argument.String('id').pipe(Argument.withDescription('Schedule id')) },
+      Effect.fn(function* ({ id }) {
+        yield* (yield* Host).schedules.remove({ params: { id } })
+        yield* Console.log(`removed ${id}`)
+      }),
+    ).pipe(Command.withDescription('Remove a Schedule with its Occurrences; its Runs stay')),
+  ]),
+)
+
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, action, send, message, run, session]),
+  Command.withSubcommands([status, connection, action, send, message, run, session, schedule]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
@@ -361,6 +571,10 @@ Command.make('kurumi').pipe(
     RunNotFound: (e) => fail(`no run ${e.id}`),
     SessionNotFound: (e) => fail(`no session ${e.id}`),
     SessionBusy: (e) => fail(sessionBusyMessage(e)),
+    ScheduleRejected: (e) => fail(e.message),
+    ScheduleNotFound: (e) => fail(`no schedule ${e.id}`),
+    Usage: (e) => fail(e.message),
+    SchemaError: (e) => fail(e.message),
     HttpClientError: (e) => fail(`cannot reach the Host: ${e.message}`),
     HostTokenMissing: (e) =>
       fail(

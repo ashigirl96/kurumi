@@ -224,6 +224,10 @@ export const formatInZone = (ms: number, timeZone: string) => {
   return `${parts['year']}-${parts['month']}-${parts['day']}T${parts['hour']}:${parts['minute']}:${parts['second']}${offset}`
 }
 
+/** 規則の時刻帯の壁時計で書く。一度限りの規則に時刻帯は無いので UTC */
+export const formatScheduleTime = (rule: ScheduleRule, ms: number) =>
+  formatInZone(ms, rule.kind === 'once' ? 'UTC' : rule.timeZone)
+
 const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 /** CLI と Web が利用者に見せる、規則の 1 行の文 */
