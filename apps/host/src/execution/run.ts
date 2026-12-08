@@ -4,12 +4,7 @@ import { join } from 'node:path'
 import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import { type AgentHooks, type Inbox, runAgent } from '@kurumi/agent/agent'
 import { ensureImage } from '@kurumi/agent/image'
-import {
-  createSandbox,
-  gatewaySocket,
-  removeSandbox,
-  type SandboxSpec,
-} from '@kurumi/agent/sandbox'
+import { createSandbox, gatewaySocket, type SandboxSpec } from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
@@ -95,26 +90,21 @@ export const executeRun = Effect.fn('executeRun')(
     )
     const socketPath = gatewaySocket(dirs.gatewaySocketDir)
     yield* Effect.acquireRelease(
-      Effect.tryPromise({
-        try: () =>
-          startCredentialGateway({
-            ca,
-            proxyToken,
-            socketPath,
-            credentials: new Map(input.credentials).set(internalHost, {
-              connection: internalConnection,
-              attach: { kind: 'header', header: runTagHeader, prefix: '' },
-              secret: runTag,
-            }),
-            upstreams: { [internalHost]: url },
-            deniedHosts: input.deniedHosts,
-            log: input.onEvent,
+      Effect.tryPromise(() =>
+        startCredentialGateway({
+          ca,
+          proxyToken,
+          socketPath,
+          credentials: new Map(input.credentials).set(internalHost, {
+            connection: internalConnection,
+            attach: { kind: 'header', header: runTagHeader, prefix: '' },
+            secret: runTag,
           }),
-        catch: (e) =>
-          new RunSetupError(
-            `the Credential Gateway could not listen on its Unix socket ${socketPath}: ${e instanceof Error ? e.message : String(e)}`,
-          ),
-      }),
+          upstreams: { [internalHost]: url },
+          deniedHosts: input.deniedHosts,
+          log: input.onEvent,
+        }),
+      ),
       (g) => Effect.sync(g.stop),
     )
     const spec: SandboxSpec = {
@@ -131,14 +121,12 @@ export const executeRun = Effect.fn('executeRun')(
       caBundlePath: ca.bundlePath,
       proxyToken,
     }
-    let gatewayUnreachable = false
-    const sandbox = createSandbox(spec, () => {
-      gatewayUnreachable = true
-    })
-    yield* Effect.addFinalizer(() =>
-      Effect.promise(() => removeSandbox(spec)).pipe(
-        Effect.flatMap((removed) => (removed ? Effect.sync(input.onSandboxGone) : Effect.void)),
-      ),
+    const sandbox = yield* Effect.acquireRelease(
+      Effect.sync(() => createSandbox(spec)),
+      (s) =>
+        Effect.promise(s.remove).pipe(
+          Effect.flatMap((removed) => (removed ? Effect.sync(input.onSandboxGone) : Effect.void)),
+        ),
     )
     yield* Effect.tryPromise({
       try: (signal) =>
@@ -154,12 +142,10 @@ export const executeRun = Effect.fn('executeRun')(
           },
           { signal, onSpawn: input.onSpawn, onInterrupt: input.onInterrupt },
         ),
-      catch: (e) =>
-        gatewayUnreachable
-          ? new RunSetupError(
-              'the agent sandbox could not reach the Credential Gateway through its Unix socket; see the Host log for the cause',
-            )
-          : e,
+      catch: (e) => {
+        const failure = sandbox.setupFailure()
+        return failure === undefined ? e : new RunSetupError(failure)
+      },
     })
   },
   (run, input) => Effect.ensuring(run, Effect.sync(input.onAgentEnd)),

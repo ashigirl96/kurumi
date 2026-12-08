@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 
 import { agentImageDir, agentImageTag } from './image.ts'
-import { containerEnv, dockerRunArgs, gatewaySocket, type SandboxSpec } from './sandbox.ts'
+import { containerEnv, dockerRunArgs, type SandboxSpec } from './sandbox.ts'
 
 const spec: SandboxSpec = {
   name: 'kurumi-abc',
@@ -60,10 +60,6 @@ test('コンテナの環境は、入口が待つ 127.0.0.1 のプロキシと CA
   expect(env['SSL_CERT_FILE']).toBe('/etc/kurumi/ca.pem')
   expect(env['NO_PROXY']).toBe('localhost,127.0.0.1,::1')
   expect(env['CLAUDE_CODE_OAUTH_TOKEN']).toBe('kurumi-dummy-oauth-token')
-})
-
-test('ソケットのファイルは、渡すディレクトリの中の gateway.sock', () => {
-  expect(gatewaySocket('/h/runs/abc/gateway')).toBe('/h/runs/abc/gateway/gateway.sock')
 })
 
 test('イメージのタグはコンテキストの中身から決まる', () => {

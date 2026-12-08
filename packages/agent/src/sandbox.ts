@@ -30,6 +30,10 @@ export type Sandbox = {
     command: readonly string[],
     options?: { readonly env?: Record<string, string>; readonly signal?: AbortSignal },
   ) => ChildProcessByStdio<Writable, Readable, null>
+  /** 作った Agent Sandbox のコンテナを消す。消せたかを返す */
+  readonly remove: () => Promise<boolean>
+  /** spawn したコンテナが Credential Gateway に繋げず終わっていれば、Run の失敗の理由 */
+  readonly setupFailure: () => string | undefined
 }
 
 const proxyPort = 3128
@@ -145,12 +149,6 @@ const dockerClientEnv = () =>
     }),
   )
 
-export const removeSandbox = (spec: SandboxSpec) =>
-  docker('rm', '-f', spec.name).then(
-    () => true,
-    () => false,
-  )
-
 const labelFilters = (labels: readonly string[]) =>
   labels.flatMap((l) => ['--filter', `label=${l}`])
 
@@ -170,17 +168,29 @@ export const removeLabeledContainers = async (labels: readonly string[]) => {
   if (ids.length > 0) await docker('rm', '-f', ...ids)
 }
 
-export const createSandbox = (spec: SandboxSpec, onGatewayUnreachable: () => void): Sandbox => ({
-  spawn: (command, options = {}) => {
-    const env = { ...containerEnv(spec), ...options.env }
-    const child = spawn('docker', dockerRunArgs(spec, command, Object.keys(env)), {
-      env: { ...dockerClientEnv(), ...env },
-      stdio: ['pipe', 'pipe', 'inherit'],
-      signal: options.signal,
-    })
-    child.once('exit', (code) => {
-      if (code === gatewayUnreachableExitCode) onGatewayUnreachable()
-    })
-    return child
-  },
-})
+export const createSandbox = (spec: SandboxSpec): Sandbox => {
+  let gatewayUnreachable = false
+  return {
+    spawn: (command, options = {}) => {
+      const env = { ...containerEnv(spec), ...options.env }
+      const child = spawn('docker', dockerRunArgs(spec, command, Object.keys(env)), {
+        env: { ...dockerClientEnv(), ...env },
+        stdio: ['pipe', 'pipe', 'inherit'],
+        signal: options.signal,
+      })
+      child.once('exit', (code) => {
+        if (code === gatewayUnreachableExitCode) gatewayUnreachable = true
+      })
+      return child
+    },
+    remove: () =>
+      docker('rm', '-f', spec.name).then(
+        () => true,
+        () => false,
+      ),
+    setupFailure: () =>
+      gatewayUnreachable
+        ? 'the agent sandbox could not reach the Credential Gateway through its Unix socket; see the Host log for the cause'
+        : undefined,
+  }
+}

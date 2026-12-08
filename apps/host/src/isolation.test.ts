@@ -18,7 +18,6 @@ import {
   gatewaySocket,
   labeledContainers,
   labelValues,
-  removeSandbox,
   type Sandbox,
   type SandboxSpec,
 } from '@kurumi/agent/sandbox'
@@ -150,12 +149,12 @@ beforeAll(async () => {
     gatewaySocketDir,
     proxyToken: token,
   }
-  sandbox = createSandbox(spec, () => {})
+  sandbox = createSandbox(spec)
 }, 600_000)
 
 afterAll(async () => {
   if (!enabled) return
-  if (spec) await removeSandbox(spec)
+  await sandbox?.remove()
   gateway?.stop()
   echo?.close()
   hostServer?.close()
@@ -267,18 +266,12 @@ test.skipIf(!enabled)(
     const emptyDir = join(dir, 'no-gateway')
     mkdirSync(emptyDir)
     const lonely = { ...spec!, name: `${spec!.name}-lonely`, gatewaySocketDir: emptyDir }
-    let reported = false
+    const lonelySandbox = createSandbox(lonely)
     try {
-      const r = await sh(
-        'echo started',
-        createSandbox(lonely, () => {
-          reported = true
-        }),
-      )
-      expect(r).toEqual({ code: 69, out: '' })
-      expect(reported).toBe(true)
+      expect(await sh('echo started', lonelySandbox)).toEqual({ code: 69, out: '' })
+      expect(lonelySandbox.setupFailure()).toContain('could not reach the Credential Gateway')
     } finally {
-      await removeSandbox(lonely)
+      await lonelySandbox.remove()
     }
   },
   60_000,
@@ -407,7 +400,7 @@ test.skipIf(!enabled)(
     expect(write.code).toBe(0)
     const next = { ...spec!, name: `${spec!.name}-next`, configDir: join(dir, 'cfg-next') }
     mkdirSync(next.configDir)
-    const nextSandbox = createSandbox(next, () => {})
+    const nextSandbox = createSandbox(next)
     try {
       expect((await sh('cat /cfg/projects/-work/t.jsonl', nextSandbox)).out).toBe('kept')
       expect((await sh('ls -A /cfg', nextSandbox)).out).toBe('projects')
@@ -417,7 +410,7 @@ test.skipIf(!enabled)(
       )
       expect(found.out).toBe('')
     } finally {
-      await removeSandbox(next)
+      await nextSandbox.remove()
     }
   },
   60_000,

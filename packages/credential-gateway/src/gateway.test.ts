@@ -25,12 +25,9 @@ const portOf = (server: NetServer) => {
 const forwardTo = async (socketPath: string) => {
   const server = createNetServer((client) => {
     const up = netConnect(socketPath)
-    client.pipe(up).pipe(client)
     const close = () => (client.destroy(), up.destroy())
-    up.on('error', close)
-    client.on('error', close)
-    up.on('close', close)
-    client.on('close', close)
+    for (const s of [client, up]) s.on('error', close).on('close', close)
+    client.pipe(up).pipe(client)
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
   return { server, port: portOf(server) }
