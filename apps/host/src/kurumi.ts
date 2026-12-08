@@ -40,10 +40,9 @@ import {
   FiberMap,
   Layer,
   Option,
-  Semaphore,
 } from 'effect'
 
-import { writeCodemodeFiles } from './codemode.ts'
+import { makeCodemodeFiles } from './codemode.ts'
 import { newId, type OccurrenceIds, openKurumiDb, type StoredMessage } from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { prepareRemoval, projectsDir, recover, removeSessionDir } from './home.ts'
@@ -151,39 +150,9 @@ export class Kurumi extends Context.Service<
           Effect.sync(() => openConnections(home)),
           (s) => Effect.sync(s.close),
         )
-        // Action の案内と Codemode の設定は Kurumi Home に 1 組で、書き手はこの処理だけ。直列にして、並行の変更の古い読みが新しい読みを上書きしないようにする
-        const syncLock = yield* Semaphore.make(1)
-        // `changes` は DB の変更の回数、`written` はファイルに映した回数。起動のときは必ず書く
-        let changes = 1
-        let written = 0
-        const syncFiles = Effect.gen(function* () {
-          const seen = changes
-          if (written === seen) return
-          const enabled = store.list().filter((c) => c.enabled)
-          const actions = enabled.some((c) => c.plugin !== undefined)
-            ? yield* Effect.tryPromise({
-                try: async () => readActions(await ensureImage()),
-                catch: (e) => new RunSetupError(`the Action list is unavailable: ${messageOf(e)}`),
-              })
-            : []
-          yield* Effect.try({
-            try: () => writeCodemodeFiles(home, enabled, actions),
-            catch: (e) =>
-              new RunSetupError(
-                `could not write the Action rule and the Codemode config: ${messageOf(e)}`,
-              ),
-          })
-          written = seen
-        }).pipe(syncLock.withPermits(1))
-        /** 失敗しても DB が正本で、次の Run の開始で作り直す */
-        const changed = Effect.sync(() => changes++).pipe(
-          Effect.andThen(syncFiles),
-          Effect.catch((e) =>
-            Effect.logWarning('could not update the Action rule and the Codemode config', e),
-          ),
-        )
+        const codemode = makeCodemodeFiles(home, () => store.list().filter((c) => c.enabled))
         // Docker が上がっていなくても Host API は起きる
-        yield* syncFiles.pipe(
+        yield* codemode.sync.pipe(
           Effect.catch((e) =>
             Effect.logWarning('could not write the Action rule and the Codemode config', e),
           ),
@@ -391,7 +360,7 @@ export class Kurumi extends Context.Service<
                   : Effect.succeed(s),
               ),
             )
-            yield* syncFiles
+            yield* codemode.sync
             const url = yield* Deferred.await(internalUrl)
             yield* executeRun({
               home,
@@ -550,7 +519,7 @@ export class Kurumi extends Context.Service<
                 })
               },
               catch: (e) => new ConnectionRejected({ message: messageOf(e) }),
-            }).pipe(Effect.tap(() => changed)),
+            }).pipe(Effect.tap(() => codemode.changed)),
 
           setConnectionEnabled: (name, enabled) =>
             Effect.try({
@@ -559,13 +528,13 @@ export class Kurumi extends Context.Service<
                 return withPluginName(store.list().find((c) => c.name === name)!)
               },
               catch: () => new ConnectionNotFound({ name }),
-            }).pipe(Effect.tap(() => changed)),
+            }).pipe(Effect.tap(() => codemode.changed)),
 
           removeConnection: (name) =>
             Effect.try({
               try: () => store.remove(name),
               catch: () => new ConnectionNotFound({ name }),
-            }).pipe(Effect.andThen(changed)),
+            }).pipe(Effect.andThen(codemode.changed)),
 
           listRuns: Effect.sync(() => db.runs().map(toRun)),
 
