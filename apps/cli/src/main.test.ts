@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -7,17 +7,27 @@ import { dirname, join } from 'node:path'
 import { templates } from '@kurumi/connections/model'
 import { fakeDocker, startHost } from '@kurumi/host/testing'
 
-const sharedDocker = fakeDocker()
-let host: Awaited<ReturnType<typeof startHost>>
-beforeAll(async () => {
-  host = await sharedDocker.start()
-})
-afterAll(async () => {
-  await host.stop()
-  sharedDocker.remove()
-})
+// Bun は時間切れの試験が出ると、そのファイルが起こした子のプロセスをすべて止めるので、Host を試験の間で共有しない
+const ownHost = async () => {
+  const docker = fakeDocker()
+  const host = await docker.start()
+  return {
+    ...host,
+    [Symbol.asyncDispose]: async () => {
+      await host.stop()
+      docker.remove()
+    },
+  }
+}
 
-const kurumi = async (args: string[], { stdin = '', url = host.url, home = host.home } = {}) => {
+const kurumi = async (
+  args: string[],
+  {
+    stdin = '',
+    url,
+    home,
+  }: { readonly stdin?: string; readonly url: string; readonly home: string },
+) => {
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), ...args], {
     env: { ...process.env, KURUMI_HOST_URL: url, KURUMI_HOME: home },
     stdin: new Blob([stdin]),
@@ -33,36 +43,38 @@ const kurumi = async (args: string[], { stdin = '', url = host.url, home = host.
 }
 
 test('Host の状態を Host API から読む', async () => {
-  const r = await kurumi(['status'])
+  await using host = await ownHost()
+  const r = await kurumi(['status'], host)
   expect(r.code).toBe(0)
   expect(r.out).toContain(`home\t${host.home}`)
 })
 
 test('Connection を標準入力の秘密で足し、一覧に秘密を出さず、消せる', async () => {
-  expect((await kurumi(['connection', 'add', 'github'], { stdin: 'github_pat_abc\n' })).code).toBe(
-    0,
-  )
-  const listed = await kurumi(['connection', 'list'])
+  await using host = await ownHost()
+  expect(
+    (await kurumi(['connection', 'add', 'github'], { ...host, stdin: 'github_pat_abc\n' })).code,
+  ).toBe(0)
+  const listed = await kurumi(['connection', 'list'], host)
   expect(listed.out).toBe('github\tenabled\tgithub.com:443 api.github.com:443\tgithub\n')
   expect(listed.out).not.toContain('github_pat_abc')
-  expect((await kurumi(['connection', 'add', 'anthropic'], { stdin: 'sk-ant-oat-abc' })).code).toBe(
-    0,
-  )
-  expect((await kurumi(['connection', 'list'])).out).toContain(
+  expect(
+    (await kurumi(['connection', 'add', 'anthropic'], { ...host, stdin: 'sk-ant-oat-abc' })).code,
+  ).toBe(0)
+  expect((await kurumi(['connection', 'list'], host)).out).toContain(
     'anthropic\tenabled\tapi.anthropic.com:443\t-\n',
   )
-  expect((await kurumi(['connection', 'disable', 'github'])).out).toBe('disabled github\n')
-  expect((await kurumi(['connection', 'list'])).out).toContain(
+  expect((await kurumi(['connection', 'disable', 'github'], host)).out).toBe('disabled github\n')
+  expect((await kurumi(['connection', 'list'], host)).out).toContain(
     'github\tdisabled\tgithub.com:443 api.github.com:443\tgithub\n',
   )
-  expect((await kurumi(['connection', 'enable', 'github'])).out).toBe('enabled github\n')
-  expect((await kurumi(['connection', 'list'])).out).toContain('github\tenabled\t')
-  expect((await kurumi(['connection', 'templates'])).out).toBe(
+  expect((await kurumi(['connection', 'enable', 'github'], host)).out).toBe('enabled github\n')
+  expect((await kurumi(['connection', 'list'], host)).out).toContain('github\tenabled\t')
+  expect((await kurumi(['connection', 'templates'], host)).out).toBe(
     'anthropic\tapi.anthropic.com:443\t-\ngithub\tgithub.com:443 api.github.com:443\tgithub\n',
   )
-  expect((await kurumi(['connection', 'remove', 'github'])).code).toBe(0)
-  expect((await kurumi(['connection', 'remove', 'anthropic'])).code).toBe(0)
-  expect((await kurumi(['connection', 'list'])).out).toBe('')
+  expect((await kurumi(['connection', 'remove', 'github'], host)).code).toBe(0)
+  expect((await kurumi(['connection', 'remove', 'anthropic'], host)).code).toBe(0)
+  expect((await kurumi(['connection', 'list'], host)).out).toBe('')
 })
 
 test('Action の一覧を、Template が名指した Plugin の分だけ、タブ区切りで 1 行に 1 つ出す。読めなければ 1 行で出して 1 で終わる', async () => {
@@ -97,17 +109,21 @@ test('Action の一覧を、Template が名指した Plugin の分だけ、タ�
 })
 
 test('Host が断った操作は、理由を 1 行で出して 1 で終わる', async () => {
-  const wrong = await kurumi(['connection', 'add', 'anthropic'], { stdin: 'github_pat_abc' })
+  await using host = await ownHost()
+  const wrong = await kurumi(['connection', 'add', 'anthropic'], {
+    ...host,
+    stdin: 'github_pat_abc',
+  })
   expect(wrong).toMatchObject({
     code: 1,
     err: 'kurumi: the secret for anthropic must start with sk-ant-oat\n',
   })
-  const noModel = await kurumi(['send', 'hello'])
+  const noModel = await kurumi(['send', 'hello'], host)
   expect(noModel.code).toBe(1)
   expect(noModel.err).toContain('enable a connection for api.anthropic.com:443')
-  const missing = await kurumi(['connection', 'remove', 'nope'])
+  const missing = await kurumi(['connection', 'remove', 'nope'], host)
   expect(missing).toMatchObject({ code: 1, err: 'kurumi: no connection named nope\n' })
-  expect(await kurumi(['connection', 'disable', 'nope'])).toMatchObject({
+  expect(await kurumi(['connection', 'disable', 'nope'], host)).toMatchObject({
     code: 1,
     err: 'kurumi: no connection named nope\n',
   })
@@ -310,7 +326,8 @@ for (const timing of ['締め切った直後', 'CLI が終わった直後'] as c
 }
 
 test('kurumi run start は無い', async () => {
-  const r = await kurumi(['run', 'start', 'hello'])
+  await using host = await ownHost()
+  const r = await kurumi(['run', 'start', 'hello'], host)
   expect(r.code).not.toBe(0)
   expect(r.err).not.toContain('enable a connection')
 })
@@ -355,7 +372,11 @@ test('古い Agent Sandbox が残る Session は、詳細にそう出し、Run �
 
 test('Host のトークンが無ければ、Host を起こすよう出して 1 で終わる。--help は Host 無しでも出る', async () => {
   const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), 'status'], {
-    env: { ...process.env, KURUMI_HOST_URL: host.url, KURUMI_HOME: '/nonexistent-kurumi-home' },
+    env: {
+      ...process.env,
+      KURUMI_HOST_URL: 'http://127.0.0.1:9',
+      KURUMI_HOME: '/nonexistent-kurumi-home',
+    },
     stderr: 'pipe',
   })
   expect(await proc.exited).toBe(1)
@@ -369,7 +390,8 @@ test('Host のトークンが無ければ、Host を起こすよう出して 1 �
 })
 
 test('Host に繋がらなければ、そう出して 1 で終わる', async () => {
-  const r = await kurumi(['status'], { url: 'http://127.0.0.1:9' })
+  await using host = await ownHost()
+  const r = await kurumi(['status'], { url: 'http://127.0.0.1:9', home: host.home })
   expect(r.code).toBe(1)
   expect(r.err).toContain('kurumi: cannot reach the Host')
 })
@@ -378,17 +400,21 @@ const scheduleId = (out: string) => /^id\t(\S+)$/m.exec(out)?.[1] ?? ''
 const nextTimes = (out: string) => [...out.matchAll(/^next\t(\S+)$/gm)].map((m) => m[1])
 
 test('Schedule を登録し、一覧と詳細で読み、変え、一時停止し、再開し、消せる。登録の出力に次の予定の時刻が 3 件出る', async () => {
-  const added = await kurumi([
-    'schedule',
-    'add',
-    'morning',
-    '--prompt',
-    'check the inbox',
-    '--cron',
-    '0 9 * * *',
-    '--time-zone',
-    'Asia/Tokyo',
-  ])
+  await using host = await ownHost()
+  const added = await kurumi(
+    [
+      'schedule',
+      'add',
+      'morning',
+      '--prompt',
+      'check the inbox',
+      '--cron',
+      '0 9 * * *',
+      '--time-zone',
+      'Asia/Tokyo',
+    ],
+    host,
+  )
   expect(added.code).toBe(0)
   const id = scheduleId(added.out)
   expect(added.out).toMatch(
@@ -397,73 +423,83 @@ test('Schedule を登録し、一覧と詳細で読み、変え、一時停止�
     ),
   )
   const [first] = nextTimes(added.out)
-  expect((await kurumi(['schedule', 'list'])).out).toBe(
+  expect((await kurumi(['schedule', 'list'], host)).out).toBe(
     `${id}\tactive\tmorning\tcron 0 9 * * * (Asia/Tokyo)\t${first}\n`,
   )
-  expect((await kurumi(['schedule', 'show', id])).out).toBe(added.out)
+  expect((await kurumi(['schedule', 'show', id], host)).out).toBe(added.out)
 
-  const changed = await kurumi([
-    'schedule',
-    'set',
-    id,
-    '--name',
-    'evening',
-    '--prompt',
-    'summarize the day',
-    '--max-lateness-minutes',
-    '30',
-  ])
+  const changed = await kurumi(
+    [
+      'schedule',
+      'set',
+      id,
+      '--name',
+      'evening',
+      '--prompt',
+      'summarize the day',
+      '--max-lateness-minutes',
+      '30',
+    ],
+    host,
+  )
   expect(changed.out).toContain('name\tevening\n')
   expect(changed.out).toContain('prompt\tsummarize the day\n')
   expect(changed.out).toContain('max lateness\t30m\n')
   expect(nextTimes(changed.out)).toEqual(nextTimes(added.out))
 
-  const moved = await kurumi(['schedule', 'set', id, '--cron', '30 18 * * 1-5'])
+  const moved = await kurumi(['schedule', 'set', id, '--cron', '30 18 * * 1-5'], host)
   expect(moved.out).toContain('rule\tcron 30 18 * * 1-5 (')
   expect(nextTimes(moved.out)).toHaveLength(3)
 
-  const paused = await kurumi(['schedule', 'pause', id])
+  const paused = await kurumi(['schedule', 'pause', id], host)
   expect(paused.out).toContain('status\tpaused\n')
   expect(paused.out).toContain('next\t-\n')
-  expect((await kurumi(['schedule', 'list'])).out).toMatch(/^\S+\tpaused\tevening\t.*\t-\n$/)
-  expect((await kurumi(['schedule', 'resume', id])).out).toContain('status\tactive\n')
+  expect((await kurumi(['schedule', 'list'], host)).out).toMatch(/^\S+\tpaused\tevening\t.*\t-\n$/)
+  expect((await kurumi(['schedule', 'resume', id], host)).out).toContain('status\tactive\n')
 
-  expect(await kurumi(['schedule', 'rm', id])).toMatchObject({ code: 0, out: `removed ${id}\n` })
-  expect((await kurumi(['schedule', 'list'])).out).toBe('')
+  expect(await kurumi(['schedule', 'rm', id], host)).toMatchObject({
+    code: 0,
+    out: `removed ${id}\n`,
+  })
+  expect((await kurumi(['schedule', 'list'], host)).out).toBe('')
   for (const args of [['show'], ['pause'], ['resume'], ['rm'], ['set', '--name', 'x']])
-    expect(await kurumi(['schedule', args[0]!, id, ...args.slice(1)])).toMatchObject({
+    expect(await kurumi(['schedule', args[0]!, id, ...args.slice(1)], host)).toMatchObject({
       code: 1,
       err: `kurumi: no schedule ${id}\n`,
     })
 })
 
 test('一度限りと、曜日を指定した N 週ごとの Schedule を登録できる。遅れの上限は省くと規則に応じた既定になる', async () => {
+  await using host = await ownHost()
   const at = new Date(Date.now() + 3_600_000).toISOString()
-  const once = await kurumi(['schedule', 'add', 'remind', '--prompt', 'p', '--once', at])
+  const once = await kurumi(['schedule', 'add', 'remind', '--prompt', 'p', '--once', at], host)
   expect(once.code).toBe(0)
   expect(once.out).toContain(`rule\tonce at ${at}\n`)
   expect(once.out).toContain('max lateness\t1d\n')
   expect(nextTimes(once.out)).toEqual([at.replace('Z', '+00:00').replace(/\.\d+/, '')])
 
-  const every = await kurumi([
-    'schedule',
-    'add',
-    'standup',
-    '--prompt',
-    'p',
-    '--every-weeks',
-    '2',
-    '--weekdays',
-    '3,1',
-    '--time',
-    '10:30',
-    '--anchor',
-    '2026-01-05',
-    '--time-zone',
-    'America/New_York',
-    '--max-lateness-minutes',
-    '10',
-  ])
+  const every = await kurumi(
+    [
+      'schedule',
+      'add',
+      'standup',
+      '--prompt',
+      'p',
+      '--every-weeks',
+      '2',
+      '--weekdays',
+      '3,1',
+      '--time',
+      '10:30',
+      '--anchor',
+      '2026-01-05',
+      '--time-zone',
+      'America/New_York',
+      '--max-lateness-minutes',
+      '10',
+    ],
+    host,
+  )
   expect(every.code).toBe(0)
   expect(every.out).toContain(
     'rule\tevery 2 weeks on Mon,Wed at 10:30 from 2026-01-05 (America/New_York)\n',
@@ -473,11 +509,13 @@ test('一度限りと、曜日を指定した N 週ごとの Schedule を登録�
   for (const t of nextTimes(every.out)) expect(t).toMatch(/T10:30:00-0[45]:00$/)
 
   for (const id of [scheduleId(once.out), scheduleId(every.out)])
-    expect((await kurumi(['schedule', 'rm', id])).code).toBe(0)
+    expect((await kurumi(['schedule', 'rm', id], host)).code).toBe(0)
 })
 
 test('Host が断った規則は、理由を 1 行で出して 1 で終わり、保存されない。flag の組み合わせが誤っていても同じ', async () => {
-  const add = (...rule: string[]) => kurumi(['schedule', 'add', 'n', '--prompt', 'p', ...rule])
+  await using host = await ownHost()
+  const add = (...rule: string[]) =>
+    kurumi(['schedule', 'add', 'n', '--prompt', 'p', ...rule], host)
   expect(await add('--cron', '0 0 9 * * *')).toMatchObject({
     code: 1,
     err: 'kurumi: cron takes 5 fields: minute hour day month weekday\n',
@@ -492,7 +530,10 @@ test('Host が断った規則は、理由を 1 行で出して 1 で終わり、
   expect((await add('--every-days', '3', '--time', '09:00', '--anchor', 'someday')).err).toContain(
     'the every anchor must be a real date',
   )
-  const unnamed = await kurumi(['schedule', 'add', '', '--prompt', 'p', '--cron', '0 9 * * *'])
+  const unnamed = await kurumi(
+    ['schedule', 'add', '', '--prompt', 'p', '--cron', '0 9 * * *'],
+    host,
+  )
   expect(unnamed.code).toBe(1)
   expect(unnamed.err).toStartWith('kurumi: Expected a value with a length of at least 1')
   expect((await add()).err).toBe(
@@ -503,14 +544,17 @@ test('Host が断った規則は、理由を 1 行で出して 1 で終わり、
   expect((await add('--every-days', '3')).err).toBe(
     'kurumi: --every-days and --every-weeks need --time and --anchor\n',
   )
-  expect((await kurumi(['schedule', 'list'])).out).toBe('')
+  expect((await kurumi(['schedule', 'list'], host)).out).toBe('')
 
-  const kept = await kurumi(['schedule', 'add', 'keep', '--prompt', 'p', '--cron', '0 9 * * *'])
+  const kept = await kurumi(
+    ['schedule', 'add', 'keep', '--prompt', 'p', '--cron', '0 9 * * *'],
+    host,
+  )
   const id = scheduleId(kept.out)
-  expect((await kurumi(['schedule', 'set', id, '--cron', 'not a cron'])).code).toBe(1)
-  expect((await kurumi(['schedule', 'set', id])).err).toBe('kurumi: nothing to change\n')
-  expect((await kurumi(['schedule', 'show', id])).out).toBe(kept.out)
-  expect((await kurumi(['schedule', 'rm', id])).code).toBe(0)
+  expect((await kurumi(['schedule', 'set', id, '--cron', 'not a cron'], host)).code).toBe(1)
+  expect((await kurumi(['schedule', 'set', id], host)).err).toBe('kurumi: nothing to change\n')
+  expect((await kurumi(['schedule', 'show', id], host)).out).toBe(kept.out)
+  expect((await kurumi(['schedule', 'rm', id], host)).code).toBe(0)
 })
 
 test('Occurrence は、schedule show に新しい順で、始めた Run と Session か見送りの理由と一緒に出て、run list と session show にも Occurrence が出る', async () => {
@@ -574,7 +618,8 @@ test('Occurrence は、schedule show に新しい順で、始めた Run と Sess
 }, 30_000)
 
 test('Zsh の補完を CLI の定義から作る。Template は保管が知る名前を候補に出す', async () => {
-  const r = await kurumi(['--completions', 'zsh'])
+  await using host = await ownHost()
+  const r = await kurumi(['--completions', 'zsh'], host)
   expect(r.code).toBe(0)
   expect(r.out).toStartWith('#compdef kurumi')
   for (const line of [
@@ -587,5 +632,5 @@ test('Zsh の補完を CLI の定義から作る。Template は保管が知る�
   ])
     expect(r.out).toContain(line)
   expect(r.out).not.toContain('--connection')
-  expect((await kurumi(['connection', 'add', 'nope'])).code).not.toBe(0)
+  expect((await kurumi(['connection', 'add', 'nope'], host)).code).not.toBe(0)
 })
