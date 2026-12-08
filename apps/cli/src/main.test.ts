@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -511,6 +512,66 @@ test('Host が断った規則は、理由を 1 行で出して 1 で終わり、
   expect((await kurumi(['schedule', 'show', id])).out).toBe(kept.out)
   expect((await kurumi(['schedule', 'rm', id])).code).toBe(0)
 })
+
+test('Occurrence は、schedule show に新しい順で、始めた Run と Session か見送りの理由と一緒に出て、run list と session show にも Occurrence が出る', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    await kurumi(['connection', 'add', 'anthropic'], { ...h, stdin: 'sk-ant-oat-x' })
+    const at = new Date(Date.now() + 2_000).toISOString()
+    const added = await kurumi(
+      ['schedule', 'add', 'morning', '--prompt', 'say hi', '--once', at],
+      h,
+    )
+    const id = scheduleId(added.out)
+    expect(added.out).not.toContain('occurrence')
+
+    const line =
+      /^occurrence\t(\S+)\t([0-9a-f-]{36})\tstarted\trun (\w+)\tsession ([0-9a-f-]{36})\t(\S+)$/m
+    const occurrence = async () => (await kurumi(['schedule', 'show', id], h)).out.match(line)
+    let found = await occurrence()
+    while (found?.[5] !== 'succeeded') {
+      await Bun.sleep(100)
+      found = await occurrence()
+    }
+    const [startedLine, time, occurrenceId, runId, sessionId] = found
+    expect(time).toBe(at.replace('Z', '+00:00').replace(/\.\d+/, ''))
+
+    const db = new Database(join(h.home, 'kurumi.db'))
+    try {
+      db.query(
+        "insert into occurrences (id, schedule_id, scheduled_at, recorded_at, skipped) values ('late-one', ?, ?, ?, 'previousRunning')",
+      ).run(id, Date.parse(at) - 60_000, Date.parse(at) - 60_000)
+    } finally {
+      db.close()
+    }
+    const lines = (await kurumi(['schedule', 'show', id], h)).out
+      .split('\n')
+      .filter((l) => l.startsWith('occurrence\t'))
+    expect(lines[0]).toBe(startedLine)
+    expect(lines[1]).toMatch(/^occurrence\t\S+\tlate-one\tskipped \(previousRunning\)$/)
+    expect(lines).toHaveLength(2)
+
+    const runs = (await kurumi(['run', 'list'], h)).out
+    expect(runs).toMatch(
+      new RegExp(
+        `^${runId}\tsucceeded\t\\S+\t1 replies\toccurrence ${occurrenceId} of schedule ${id}\n$`,
+      ),
+    )
+    expect((await kurumi(['session', 'show', sessionId!], h)).out).toMatch(
+      new RegExp(
+        `\n\n${occurrenceId}\tscheduled by schedule ${id}\tsay hi\treply to: This request comes from the schedule "morning" \\(id ${id}\\)[^\n]* say hi\n\n${runId}\tsucceeded\t[^\n]*occurrence ${occurrenceId} of schedule ${id}\n$`,
+      ),
+    )
+    expect(JSON.parse((await kurumi(['run', 'show', runId!], h)).out).occurrence).toEqual({
+      id: occurrenceId,
+      scheduleId: id,
+    })
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+}, 30_000)
 
 test('Zsh の補完を CLI の定義から作る。Template は保管が知る名前を候補に出す', async () => {
   const r = await kurumi(['--completions', 'zsh'])

@@ -5,16 +5,25 @@ import { join } from 'node:path'
 import type {
   Message,
   MessageStatus,
+  Occurrence,
   Reply,
   Run,
   RunStatus,
   ScheduleRule,
   Session,
+  SessionDetail,
 } from '@kurumi/host-api'
 
 import { type LegacyRun, readLegacyRuns } from './import-json.ts'
+import { type Decision, decide } from './scheduler.ts'
 
 type StoredSession = Omit<Session, 'runningRunId'>
+
+export type OccurrenceIds = {
+  readonly occurrenceId: string
+  readonly sessionId: string
+  readonly runId: string
+}
 
 type Detail = Pick<Run, 'events' | 'toolCalls'>
 
@@ -58,6 +67,22 @@ type RunRow = {
   reason: string | null
   interrupted_by: 'user' | 'host' | null
   detail: string
+  occurrence_id: string | null
+  occurrence_schedule_id: string | null
+}
+
+type OccurrenceRow = {
+  id: string
+  schedule_id: string
+  scheduled_at: number
+  recorded_at: number
+  prompt: string | null
+  skipped: 'late' | 'previousRunning' | null
+  run_id: string | null
+  session_id: string | null
+  status: RunStatus['_tag'] | null
+  reason: string | null
+  interrupted_by: 'user' | 'host' | null
 }
 
 type ReplyRow = {
@@ -82,7 +107,7 @@ type MessageRow = {
 
 const emptyDetail: Detail = { events: [], toolCalls: [] }
 
-const statusOf = (r: RunRow): RunStatus =>
+const statusOf = (r: Pick<RunRow, 'status' | 'reason' | 'interrupted_by'>): RunStatus =>
   r.status === 'succeeded'
     ? { _tag: 'succeeded' }
     : r.status === 'failed'
@@ -101,9 +126,39 @@ const toRun = (r: RunRow, replies: readonly Reply[]): Run => {
     ...(r.finished_at === null ? {} : { finishedAt: r.finished_at }),
     status: statusOf(r),
     replies,
+    ...(r.occurrence_id === null
+      ? {}
+      : { occurrence: { id: r.occurrence_id, scheduleId: r.occurrence_schedule_id! } }),
     ...detail,
   }
 }
+
+const toOccurrence = (r: OccurrenceRow): Occurrence => ({
+  id: r.id,
+  scheduleId: r.schedule_id,
+  scheduledAt: r.scheduled_at,
+  recordedAt: r.recorded_at,
+  outcome:
+    r.skipped !== null
+      ? { _tag: 'skipped', reason: r.skipped }
+      : {
+          _tag: 'started',
+          prompt: r.prompt!,
+          ...(r.run_id === null
+            ? {}
+            : {
+                run: {
+                  id: r.run_id,
+                  sessionId: r.session_id!,
+                  status: statusOf({
+                    status: r.status!,
+                    reason: r.reason,
+                    interrupted_by: r.interrupted_by,
+                  }),
+                },
+              }),
+        },
+})
 
 const withReplies = (rows: readonly RunRow[], all: readonly Reply[]) => {
   const byRun = Map.groupBy(all, (r) => r.runId)
@@ -154,8 +209,9 @@ const statusColumns = (status: RunStatus) =>
   ] as const
 
 const runSelect = `
-  select r.id, r.session_id, r.started_at, r.finished_at, r.status, r.reason, r.interrupted_by, r.detail
-  from runs r`
+  select r.id, r.session_id, r.started_at, r.finished_at, r.status, r.reason, r.interrupted_by, r.detail,
+    r.occurrence_id, o.schedule_id as occurrence_schedule_id
+  from runs r left join occurrences o on o.id = r.occurrence_id`
 
 const replySelect = `
   select r.seq, r.run_id, r.created_at, r.ok, r.error, r.text,
@@ -284,6 +340,10 @@ const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] =
         check ((prompt is null) = (skipped is not null)),
         unique (schedule_id, scheduled_at)
       ) strict;`),
+  (db) =>
+    db.run(`
+      alter table runs add column occurrence_id text references occurrences(id) on delete set null;
+      create index runs_by_occurrence on runs (occurrence_id);`),
 ]
 
 const migrate = (db: Database, home: string) => {
@@ -438,6 +498,59 @@ export const openKurumiDb = (home: string) => {
     )
   })
 
+  const scheduleById = (id: string) => {
+    const row = db.query<ScheduleRow, [string]>(`${scheduleSelect} where s.id = ?`).get(id)
+    return row === null ? undefined : toSchedule(row)
+  }
+
+  const previousRunning = (scheduleId: string) =>
+    db
+      .query<{ running: number }, [string]>(
+        `select exists (
+           select 1 from runs r join occurrences o on o.id = r.occurrence_id
+           where o.schedule_id = ? and r.status = 'running'
+         ) as running`,
+      )
+      .get(scheduleId)!.running === 1
+
+  const hasOccurrence = (scheduleId: string, scheduledAt: number) =>
+    db
+      .query<{ found: number }, [string, number]>(
+        'select 1 as found from occurrences where schedule_id = ? and scheduled_at = ?',
+      )
+      .get(scheduleId, scheduledAt) !== null
+
+  const sweepSchedule = db.transaction(
+    (
+      scheduleId: string,
+      now: number,
+      ids: OccurrenceIds,
+    ): { readonly schedule: StoredSchedule; readonly decision: Decision } | undefined => {
+      const schedule = scheduleById(scheduleId)
+      if (schedule === undefined) return undefined
+      const decision = decide(
+        schedule,
+        now,
+        (at) => hasOccurrence(scheduleId, at),
+        previousRunning(scheduleId),
+      )
+      if (decision._tag === 'skip')
+        db.query(
+          'insert into occurrences (id, schedule_id, scheduled_at, recorded_at, skipped) values (?, ?, ?, ?, ?)',
+        ).run(ids.occurrenceId, scheduleId, decision.scheduledAt, now, decision.reason)
+      if (decision._tag === 'start') {
+        db.query('insert into sessions (id, created_at) values (?, ?)').run(ids.sessionId, now)
+        db.query(
+          'insert into occurrences (id, schedule_id, scheduled_at, recorded_at, prompt) values (?, ?, ?, ?, ?)',
+        ).run(ids.occurrenceId, scheduleId, decision.scheduledAt, now, schedule.prompt)
+        db.query(
+          "insert into runs (id, session_id, started_at, status, detail, sent, occurrence_id) values (?, ?, ?, 'running', ?, '[]', ?)",
+        ).run(ids.runId, ids.sessionId, now, JSON.stringify(emptyDetail), ids.occurrenceId)
+      }
+      return { schedule, decision }
+    },
+  )
+
   return {
     pragmas: () => ({
       journal_mode: db.query<{ journal_mode: string }, []>('pragma journal_mode').get()!
@@ -533,9 +646,33 @@ export const openKurumiDb = (home: string) => {
         .query<ScheduleRow, []>(`${scheduleSelect} order by s.created_at desc, s.rowid desc`)
         .all()
         .map(toSchedule),
-    schedule: (id: string) => {
-      const row = db.query<ScheduleRow, [string]>(`${scheduleSelect} where s.id = ?`).get(id)
-      return row === null ? undefined : toSchedule(row)
+    schedule: scheduleById,
+    sweepSchedule,
+    occurrencesOf: (scheduleId: string) =>
+      db
+        .query<OccurrenceRow, [string]>(
+          `select o.id, o.schedule_id, o.scheduled_at, o.recorded_at, o.prompt, o.skipped,
+             r.id as run_id, r.session_id, r.status, r.reason, r.interrupted_by
+           from occurrences o left join runs r on r.occurrence_id = o.id
+           where o.schedule_id = ? order by o.scheduled_at desc`,
+        )
+        .all(scheduleId)
+        .map(toOccurrence),
+    occurrenceOfSession: (sessionId: string): SessionDetail['occurrence'] => {
+      const row = db
+        .query<{ id: string; schedule_id: string; scheduled_at: number; prompt: string }, [string]>(
+          `select o.id, o.schedule_id, o.scheduled_at, o.prompt
+           from runs r join occurrences o on o.id = r.occurrence_id where r.session_id = ? limit 1`,
+        )
+        .get(sessionId)
+      return row === null
+        ? undefined
+        : {
+            id: row.id,
+            scheduleId: row.schedule_id,
+            scheduledAt: row.scheduled_at,
+            prompt: row.prompt,
+          }
     },
     insertSchedule: (s: Omit<StoredSchedule, 'occurred'>) =>
       db

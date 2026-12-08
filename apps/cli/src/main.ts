@@ -11,6 +11,7 @@ import {
   hostTokenPath,
   kurumiHome,
   type MessageStatus,
+  type Occurrence,
   type Run,
   type Schedule as HostSchedule,
   type ScheduleRuleInput,
@@ -66,7 +67,7 @@ const fail = (message: string) =>
 
 const printRun = (run: Run) =>
   Console.log(
-    `${run.id}\t${run.status._tag}\t${new Date(run.startedAt).toISOString()}\t${run.replies.length} replies`,
+    `${run.id}\t${run.status._tag}\t${new Date(run.startedAt).toISOString()}\t${run.replies.length} replies${run.occurrence === undefined ? '' : `\toccurrence ${run.occurrence.id} of schedule ${run.occurrence.scheduleId}`}`,
   )
 
 const oneLine = (text: string) => text.replaceAll(/\s+/g, ' ')
@@ -78,6 +79,18 @@ const statusText = (status: MessageStatus) =>
     answered: (s) => `answered by reply ${s.replyId}`,
     unanswered: () => 'unanswered',
   })
+
+const runEnd = (status: Run['status']) =>
+  status._tag === 'interrupted' ? `interrupted by the ${status.by}` : status._tag
+
+const printOccurrence = (rule: HostSchedule['rule'], o: Occurrence) =>
+  Console.log(
+    `occurrence\t${formatScheduleTime(rule, o.scheduledAt)}\t${o.id}\t${
+      o.outcome._tag === 'skipped'
+        ? `skipped (${o.outcome.reason})`
+        : `started\trun ${o.outcome.run?.id ?? '-'}\tsession ${o.outcome.run?.sessionId ?? '-'}\t${o.outcome.run === undefined ? '-' : runEnd(o.outcome.run.status)}`
+    }`,
+  )
 
 const printSchedule = Effect.fn(function* (s: HostSchedule) {
   yield* Console.log(`id\t${s.id}`)
@@ -415,7 +428,9 @@ const session = Command.make('session').pipe(
       Effect.fn(function* ({ id }) {
         const {
           session: s,
+          occurrence,
           messages,
+          replies,
           runs,
           staleSandbox,
         } = yield* (yield* Host).sessions.get({ params: { id } })
@@ -424,14 +439,26 @@ const session = Command.make('session').pipe(
         yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
         yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
         yield* Console.log('')
+        if (occurrence) {
+          const reply = replies.find(
+            (r) => r.runId === runs.find((x) => x.occurrence?.id === occurrence.id)?.id,
+          )
+          yield* Console.log(
+            `${occurrence.id}\tscheduled by schedule ${occurrence.scheduleId}\t${oneLine(occurrence.prompt)}${reply ? `\t${oneLine(reply.text)}` : ''}`,
+          )
+        }
         for (const m of messages)
           yield* Console.log(
             `${m.id}\t${statusText(m.status)}\t${oneLine(m.text)}${m.reply ? `\t${oneLine(m.reply.text)}` : ''}`,
           )
-        if (messages.length > 0) yield* Console.log('')
+        if (occurrence || messages.length > 0) yield* Console.log('')
         for (const r of runs) yield* printRun(r)
       }),
-    ).pipe(Command.withDescription('Show a Session with its Messages and Runs')),
+    ).pipe(
+      Command.withDescription(
+        'Show a Session with its Messages and Runs, led by the request of the Occurrence that started it',
+      ),
+    ),
     Command.make(
       'remove',
       { id: Argument.String('id').pipe(Argument.withDescription('Session id')) },
@@ -496,9 +523,15 @@ const schedule = Command.make('schedule').pipe(
       'show',
       { id: Argument.String('id').pipe(Argument.withDescription('Schedule id')) },
       Effect.fn(function* ({ id }) {
-        yield* printSchedule((yield* (yield* Host).schedules.get({ params: { id } })).schedule)
+        const detail = yield* (yield* Host).schedules.get({ params: { id } })
+        yield* printSchedule(detail.schedule)
+        for (const o of detail.occurrences) yield* printOccurrence(detail.schedule.rule, o)
       }),
-    ).pipe(Command.withDescription('Show a Schedule with its next scheduled times')),
+    ).pipe(
+      Command.withDescription(
+        'Show a Schedule with its next scheduled times and its Occurrences, newest first',
+      ),
+    ),
     Command.make(
       'set',
       {
