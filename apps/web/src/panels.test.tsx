@@ -913,7 +913,7 @@ test('Run の詳細は、Occurrence の Run だけ Occurrence と Schedule を�
   expect([expanded('run-p'), expanded('run-o')]).toEqual(['false', 'true'])
 })
 
-test('Occurrence の Session の詳細は、依頼の文とその Reply を会話の最初に置き、Schedule を開ける', () => {
+test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run の Reply を会話の最初に置き、Schedule を開ける', () => {
   const opened: string[] = []
   const requestReply: Reply = {
     id: '9',
@@ -921,6 +921,15 @@ test('Occurrence の Session の詳細は、依頼の文とその Reply を会�
     createdAt: now - 500,
     ok: true,
     text: 'nothing new in the inbox',
+    messageIds: [],
+  }
+  const laterUnbound: Reply = {
+    id: '10',
+    runId: 'run-m',
+    createdAt: now - 100,
+    ok: false,
+    error: 'error_during_execution',
+    text: 'the later run failed',
     messageIds: [],
   }
   const followUp = message('m-1', 'and the calendar?', 100, { _tag: 'pending', scheduled: true })
@@ -939,8 +948,11 @@ test('Occurrence の Session の詳細は、依頼の文とその Reply を会�
             prompt: 'check the inbox',
           },
           messages: [followUp],
-          replies: [requestReply],
-          runs: [],
+          replies: [requestReply, laterUnbound],
+          runs: [
+            run('run-m', 's-1'),
+            { ...run('run-o', 's-1'), occurrence: { id: 'o-7', scheduleId: 'sch-1' } },
+          ],
           staleSandbox: false,
         }}
         select={() => {}}
@@ -949,11 +961,12 @@ test('Occurrence の Session の詳細は、依頼の文とその Reply を会�
     </Navigate.Provider>,
   )
   const items = [...container.querySelectorAll('.conversation > li')]
-  expect(items).toHaveLength(3)
+  expect(items).toHaveLength(4)
   expect(items[0]!.textContent).toContain('Request from a schedule')
   expect(items[0]!.querySelector('pre')?.textContent).toBe('check the inbox')
   expect(items[1]!.textContent).toContain('nothing new in the inbox')
   expect(items[2]!.querySelector('pre')?.textContent).toBe('and the calendar?')
+  expect(items[3]!.textContent).toContain('the later run failed')
   fireEvent.click(screen.getByRole('button', { name: 'Show schedule sch-1' }))
   expect(opened).toEqual(['sch-1'])
 })

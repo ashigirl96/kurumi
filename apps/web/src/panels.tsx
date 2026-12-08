@@ -174,10 +174,12 @@ const OccurrenceRequest = ({ request }: { request: NonNullable<SessionDetail['oc
 
 const Conversation = ({
   request,
+  runs,
   messages,
   replies,
 }: {
   request?: SessionDetail['occurrence']
+  runs: readonly Run[]
   messages: readonly Message[]
   replies: readonly Reply[]
 }) => {
@@ -186,7 +188,8 @@ const Conversation = ({
   const textOf = new Map(messages.map((m) => [m.id, m.text]))
   const lastAnswered = (r: Reply) =>
     Math.max(-1, ...r.messageIds.map((id) => position.get(id) ?? -1))
-  const requestReplies = request ? replies.filter((r) => r.messageIds.length === 0) : []
+  const requestRun = runs.find((r) => request !== undefined && r.occurrence?.id === request.id)
+  const requestReplies = replies.filter((r) => r.runId === requestRun?.id)
   const entries = [
     ...(request ? [{ request }, ...requestReplies.map((reply) => ({ reply }))] : []),
     ...messages.flatMap((message, i) => [
@@ -902,7 +905,7 @@ const SessionView = ({
       </div>
       <InlineError message={message} />
       <h3>Messages and replies</h3>
-      <Conversation request={occurrence} messages={messages} replies={replies} />
+      <Conversation request={occurrence} runs={runs} messages={messages} replies={replies} />
       <SendMessage sessionId={s.id} refresh={refresh} />
       <h3>Runs</h3>
       {runs.length === 0 ? (
