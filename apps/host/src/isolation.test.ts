@@ -12,7 +12,7 @@ import { createServer, type Server } from 'node:http'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { ensureImage, kurumiInstructionsDir, readActions } from '@kurumi/agent/image'
+import { ensureImage, kurumiInstructionsDir, kurumiPlugin, readActions } from '@kurumi/agent/image'
 import {
   createSandbox,
   gatewaySocket,
@@ -32,6 +32,7 @@ import {
 import { writeCodemodeFiles } from './codemode.ts'
 import { dockerLabel, sessionLabel, sessionLabelKey } from './execution/run.ts'
 import { codemodeDir, instructionsDir, projectsDir, workDir } from './home.ts'
+import { kurumiPluginOperations } from './kurumi-plugin.ts'
 import { startHost } from './testing/harness.ts'
 
 const portOf = (server: Server) => {
@@ -521,7 +522,7 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'GET /api/actions は、本物のイメージから github の Action を返す',
+  'GET /api/actions は、本物のイメージから github と kurumi の Action を返す',
   async () => {
     const host = await startHost()
     try {
@@ -530,12 +531,40 @@ test.skipIf(!enabled)(
       })
       const actions: { plugin: string; action: string }[] = JSON.parse(await res.text())
       expect(res.status).toBe(200)
-      expect(actions).toHaveLength(37)
-      expect(new Set(actions.map((a) => a.plugin))).toEqual(new Set(['github']))
+      expect(actions).toHaveLength(37 + kurumiPluginOperations().length)
+      expect(new Set(actions.map((a) => a.plugin))).toEqual(new Set(['github', kurumiPlugin]))
       expect(actions.map((a) => a.action)).toContain('issue.get')
+      expect(actions.map((a) => a.action)).toContain('schedules.add')
     } finally {
       await host.stop()
     }
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  'イメージの kurumi Plugin は、実行時の Action の一覧がビルド時と同じで operations.json に沿い、Plugin のディレクトリは書き込めない',
+  async () => {
+    type Listed = { plugin: string; action: string; access: string; description: string }
+    const kurumiOf = (json: string) => {
+      const listed: Listed[] = JSON.parse(json)
+      return listed.filter((a) => a.plugin === kurumiPlugin)
+    }
+    const runtime = kurumiOf((await sh('codemode actions --json')).out)
+    const built = kurumiOf((await sh('cat /opt/kurumi/actions.json')).out)
+    expect(runtime).toEqual(built)
+    expect(
+      runtime.map(({ action, access, description }) => ({ action, access, description })),
+    ).toEqual(
+      kurumiPluginOperations().map(({ action, access, description }) => ({
+        action,
+        access,
+        description,
+      })),
+    )
+    expect((await sh('touch "$HOME/.codemode/plugins/x"')).code).not.toBe(0)
+    expect((await sh('echo x >> "$HOME/.codemode/plugins/kurumi/index.js"')).code).not.toBe(0)
+    expect((await sh('touch "$HOME/other" && rm "$HOME/other"')).code).toBe(0)
   },
   60_000,
 )
@@ -559,8 +588,12 @@ process.exit(await child.exited)
 
 const docker = async (...args: string[]) => {
   const proc = Bun.spawn(['docker', ...args], { stdout: 'pipe', stderr: 'pipe' })
-  const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
-  return { code, out: out.trim() }
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  return { code, out: out.trim(), err: err.trim() }
 }
 
 const until = async <A>(read: () => Promise<A>, done: (a: A) => boolean, ms = 60_000) => {
@@ -569,6 +602,15 @@ const until = async <A>(read: () => Promise<A>, done: (a: A) => boolean, ms = 60
     if (done(a)) return a
     if (Date.now() - start > ms) throw new Error('timed out')
   }
+}
+
+const containerOf = async (runId: string) => {
+  const name = `kurumi-${runId}`
+  await until(
+    () => docker('exec', name, 'true'),
+    (r) => r.code === 0,
+  )
+  return name
 }
 
 const hostCall =
@@ -609,7 +651,12 @@ const agentCurl = async (
   const lines = r.out.split('\n')
   const status = Number(lines.pop())
   const text = lines.join('\n')
-  return { exit: r.code, status, json: text === '' ? undefined : JSON.parse(text) }
+  return {
+    exit: r.code,
+    status,
+    text,
+    json: text.startsWith('{') || text.startsWith('[') ? JSON.parse(text) : undefined,
+  }
 }
 
 const internal = (
@@ -626,7 +673,7 @@ const newSchedule = (name: string) => ({
 })
 
 test.skipIf(!enabled)(
-  'コンテナの中の curl から、kurumi.internal で Schedule を操作でき、名札は上書きされ、Occurrence の Run は書けず、ほかの操作には届かない',
+  '内部 API は、コンテナの中の curl からも、kurumi.internal で Schedule を操作でき、名札は上書きされ、Occurrence の Run は書けず、ほかの操作には届かない',
   async () => {
     const holding = holdingDocker()
     const host = await startHost('http://localhost:5173', {
@@ -638,15 +685,6 @@ test.skipIf(!enabled)(
         (await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' }))
           .status,
       ).toBe(201)
-      const containerOf = async (runId: string) => {
-        const name = `kurumi-${runId}`
-        await until(
-          () => docker('exec', name, 'true'),
-          (r) => r.code === 0,
-        )
-        return name
-      }
-
       const message = (await call('POST', '/api/messages', { text: 'hold' })).json
       const messageRun = await until(
         async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
@@ -764,6 +802,109 @@ test.skipIf(!enabled)(
       expect((await call('GET', '/api/schedules')).json).toEqual([
         before.find((s: { id: string }) => s.id === added.json.id),
       ])
+    } finally {
+      await host.stop()
+      holding.remove()
+    }
+    const left = await docker('ps', '-a', '-q', '--filter', `label=${dockerLabel(host.home)}`)
+    expect(left.out).toBe('')
+  },
+  600_000,
+)
+
+const agentAction = async (container: string, action: string, input: unknown = {}) => {
+  const r = await docker(
+    'exec',
+    container,
+    'codemode',
+    'exec',
+    `return await kurumi.${action}(${JSON.stringify(input)})`,
+  )
+  return {
+    code: r.code,
+    out: `${r.out}${r.err}`,
+    json: r.code === 0 && r.out !== '' ? JSON.parse(r.out) : undefined,
+  }
+}
+
+test.skipIf(!enabled)(
+  'コンテナの中の codemode から kurumi Plugin で全 Schedule 操作ができ、Occurrence の Run は読めるだけで、書きは 403 で何も変えない',
+  async () => {
+    const holding = holdingDocker()
+    const host = await startHost('http://localhost:5173', {
+      PATH: `${holding.bin}:${process.env['PATH']}`,
+    })
+    const call = hostCall(host)
+    try {
+      await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' })
+      const message = (await call('POST', '/api/messages', { text: 'hold' })).json
+      const messageRun = await until(
+        async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
+        (s) => s._tag === 'delivered',
+      ).then((s) => s.runId)
+      const agent = await containerOf(messageRun)
+
+      const added = await agentAction(agent, 'schedules.add', newSchedule('via plugin'))
+      expect(added.code).toBe(0)
+      expect((await call('GET', '/api/schedules')).json).toEqual([added.json])
+      const id: string = added.json.id
+      expect((await agentAction(agent, 'schedules.list')).json).toEqual([added.json])
+      expect((await agentAction(agent, 'schedules.get', { id })).json).toEqual(
+        (await call('GET', `/api/schedules/${id}`)).json,
+      )
+      const renamed = await agentAction(agent, 'schedules.set', { id, name: 'renamed' })
+      expect(renamed.json.name).toBe('renamed')
+      expect((await call('GET', `/api/schedules/${id}`)).json.schedule).toEqual(renamed.json)
+      const paused = await agentAction(agent, 'schedules.pause', { id })
+      expect((await call('GET', `/api/schedules/${id}`)).json.schedule).toEqual(paused.json)
+      const resumed = await agentAction(agent, 'schedules.resume', { id })
+      expect((await call('GET', `/api/schedules/${id}`)).json.schedule).toEqual(resumed.json)
+      expect(paused.json).not.toEqual(resumed.json)
+      const rejected = await agentAction(agent, 'schedules.add', {
+        ...newSchedule('past'),
+        rule: { kind: 'once', at: '2020-01-01T00:00:00+00:00' },
+      })
+      expect(rejected.code).not.toBe(0)
+      expect((await call('GET', '/api/schedules')).json).toHaveLength(1)
+
+      const sent = (await call('GET', `/api/runs/${messageRun}`)).json.events.filter(
+        (e: { kind: string; connection?: string }) => e.connection === 'kurumi.internal',
+      )
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.every((e: { kind: string }) => e.kind === 'sent')).toBe(true)
+
+      const source = (
+        await call('POST', '/api/schedules', {
+          name: 'morning check',
+          prompt: 'summarize the inbox',
+          rule: { kind: 'once', at: new Date(Date.now() + 3_000).toISOString() },
+        })
+      ).json
+      const occurrenceRun = await until(
+        async () =>
+          (await call('GET', `/api/schedules/${source.id}`)).json.occurrences[0]?.outcome.run?.id,
+        (runId) => runId !== undefined,
+      )
+      const occurrenceAgent = await containerOf(occurrenceRun)
+      const before = (await call('GET', '/api/schedules')).json
+      expect((await agentAction(occurrenceAgent, 'schedules.list')).json).toEqual(before)
+      expect((await agentAction(occurrenceAgent, 'schedules.get', { id })).code).toBe(0)
+      for (const [action, input] of [
+        ['schedules.add', newSchedule('from the occurrence')],
+        ['schedules.set', { id, name: 'taken over' }],
+        ['schedules.pause', { id }],
+        ['schedules.resume', { id }],
+        ['schedules.remove', { id }],
+      ] as const) {
+        const r = await agentAction(occurrenceAgent, action, input)
+        expect([action, r.code === 0]).toEqual([action, false])
+        expect(r.out).toContain('403')
+        expect(r.out).toContain('can only read Schedules')
+      }
+      expect((await call('GET', '/api/schedules')).json).toEqual(before)
+
+      expect((await agentAction(agent, 'schedules.remove', { id })).code).toBe(0)
+      expect((await call('GET', `/api/schedules/${id}`)).status).toBe(404)
     } finally {
       await host.stop()
       holding.remove()
