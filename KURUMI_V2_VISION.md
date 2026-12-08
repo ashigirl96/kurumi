@@ -223,10 +223,11 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 | --- | --- | --- |
 | host | `GET /api/status` Hostの状態 | なし |
 | connections | `GET /api/connections` 一覧、`GET /api/templates` 雛形、`POST /api/connections` 追加、`PUT /api/connections/:name/enabled` 有効・無効、`DELETE /api/connections/:name` 削除 | `ConnectionRejected`（400）、`ConnectionNotFound`（404） |
-| runs | `GET /api/runs` 一覧、`GET /api/runs/:id` 詳細、`POST /api/runs` 開始（Sessionの指定は省ける。Connectionは選べず、知らない欄は断る）、`POST /api/runs/:id/cancel` 中断（終わったRunはそのまま返す） | `RunRejected`（400）、`RunNotFound`（404）、`SessionNotFound`（404）、`SessionBusy`（409） |
-| sessions | `GET /api/sessions` 一覧、`GET /api/sessions/:id` 詳細（SessionとそのRunの一覧、古いAgent Sandboxが残っているか）、`DELETE /api/sessions/:id` 削除（会話記録・Runの記録。作業ファイルは残す） | `SessionNotFound`（404）、`SessionBusy`（409） |
+| runs | `GET /api/runs` 一覧、`GET /api/runs/:id` 詳細（自分のReplyを持つ）、`POST /api/runs/:id/cancel` 中断（終わったRunはそのまま返す） | `RunNotFound`（404） |
+| messages | `POST /api/messages` Messageを送る（Sessionの指定は省ける。知らない欄は断る。保存してから202で返す）、`GET /api/messages/:id` Messageの状態と答えたReply | `MessageRejected`（400）、`MessageNotFound`（404）、`SessionNotFound`（404）、`SessionBusy`（409） |
+| sessions | `GET /api/sessions` 一覧、`GET /api/sessions/:id` 詳細（SessionとそのMessage・Reply・Runの一覧、古いAgent Sandboxが残っているか）、`DELETE /api/sessions/:id` 削除（会話記録・Runの記録。作業ファイルは残す） | `SessionNotFound`（404）、`SessionBusy`（409） |
 
-秘密は `POST /api/connections` の本文でだけ受け取り、どの応答にも入れない。Runの状態は `running`・`succeeded`（返事）・`failed`（理由）・`interrupted`（利用者が止めた `user` か、Hostが止まった `host` か）のタグ付きの共用体で表し、Credential Gatewayの出来事をRunに積む。RunはSessionのIDを持つ。Sessionを指定しないRunは新しいSessionで動く。SessionのIDはHostが作る小文字のUUID（v4）の形だけを受け付ける。同じSessionのRunの開始とSessionの削除は、Runが動いている間、削除中、古いAgent Sandboxの停止を確かめられない間は `SessionBusy` で断り、そのどれかを理由（動いているRunはそのID）として返す。異なるSessionのRunは並行に動く。Hostの状態は、動いているRunに当たらないAgent Sandboxの数（Dockerに問い合わせられないときは分からない）を返す。
+秘密は `POST /api/connections` の本文でだけ受け取り、どの応答にも入れない。Runの状態は `running`・`succeeded`・`failed`（理由）・`interrupted`（利用者が止めた `user` か、Hostが止まった `host` か）のタグ付きの共用体で表し、Credential Gatewayの出来事とRunが出したReplyをRunに積む。Messageの状態は `pending`（待ち）・`delivered`（処理中。Runに渡したこと）・`answered`（返事済み）・`unanswered`（返事なし）のタグ付きの共用体で表す。RunはSessionのIDを持つ。Sessionを指定しないMessageは新しいSessionを作る。SessionのIDはHostが作る小文字のUUID（v4）の形だけを受け付ける。SessionのMessageは、削除中、古いAgent Sandboxの停止を確かめられない間は `SessionBusy` で断り、保存しない。Runが入力を受け付けているSessionへのMessageは、そのRunに `priority: 'next'` で渡して処理中にする。Runが入力を締め切った後か止めている最中なら、Messageは待ちになり、そのRunが終わったあとの次のRunが処理する。Sessionの削除は、Runが動いている間も `SessionBusy` で断る。異なるSessionのRunは並行に動く。Hostの状態は、動いているRunに当たらないAgent Sandboxの数（Dockerに問い合わせられないときは分からない）を返す。
 
 ハンドラーはドメインの処理を持たず、Application Serviceに委ねる。
 
@@ -235,9 +236,9 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 `Kurumi`（`apps/host/src/kurumi.ts`）が、Hostのユースケースを提供する唯一のサービスである。HTTP・CLI・Reactに依存しない。Host APIの型（`packages/host-api` のスキーマ）を入出力に使うので、契約とサービスの間に変換の層を置かない。
 
 - Connectionは、今の保管（`packages/connections` の SQLite）に読み書きする。
-- Runは、受け付けた時点で `running` として記録して応答し、Hostの寿命に結んだfiberの中で実行する。Hostが止まると、走っているRunを中断し、コンテナ・中継・ネットワーク・Credential Gatewayを片付けてから終わる。利用者がRunを止めたときも、同じ片付けを終えてから応答する。
-- 作業ファイルはKurumi Homeの `work/` に1つ置き、すべてのSessionのRunが `/work` で読み書きする。Hostは作業ファイルの競合を防がない。Session・Runの記録は `sessions/<SessionのID>/` の下のファイルに置き、一時ファイルに書いてから名前を変える。Hostが落ちても古い中身か新しい中身のどちらかになり、再起動の後も残る。走っているRunのTool CallとCredential Gatewayの出来事はHostのメモリにだけあり、Runを終えたときに記録に入る。Hostが落ちたときに動いていたRunは、次の起動で `interrupted`（`host`）になり、再実行しない。
-- Agentのコンテナには、Kurumi HomeとSessionの名札を付ける。Hostは、Sessionを指定したRunとSessionの削除を受け付ける前に、その名札のコンテナをDockerに問い合わせて消し直す。消えたと確かめられない（コンテナが残る、Dockerに問い合わせられない）間は、古いAgent Sandboxの停止を確かめられないという理由の `SessionBusy` で断る。別のSessionのRunは断らない。Hostが覚えていなくても名札で見分けるので、再起動の後も同じく守る。Sessionの詳細は、古いAgent Sandboxが残っているかを返す。
+- Messageは、`kurumi.db` に保存してから受け付けたと応答する。そのSessionでRunが動いていなければ、待ちのMessageを古い順に全部入力に入れたRunを `running` として記録し、Hostの寿命に結んだfiberの中でStreaming Inputで実行する。動いていて入力を受け付けていれば、`uuid` と `priority: 'next'` を付けてそのRunの入力に渡し、処理中にする。入力を締め切った後か止めている最中なら、Messageは待ちのまま残り、そのRunが終わったあとの次のRunが処理する。保存した後にRunの記録に失敗しても、Messageは断らず、待ちのまま受け付ける。RunはResultを受けるたびにReplyを記録し、渡したMessageのすべてにReplyが付き、Sessionに待ちのMessageが無ければ入力を閉じて成功で終わる。Hostが止まると、走っているRunを中断し、コンテナ・中継・ネットワーク・Credential Gatewayを片付けてから終わる。利用者がRunを止めたときも、同じ片付けを終えてから応答する。
+- 作業ファイルはKurumi Homeの `work/` に1つ置き、すべてのSessionのRunが `/work` で読み書きする。Hostは作業ファイルの競合を防がない。Session・Run・Message・Replyの記録はKurumi Homeの直下の `kurumi.db`（SQLite）に置き、書くのはHostの1本の接続だけである。Hostが落ちても、コミットした記録は再起動の後も残る。古い版のJSONのRunの記録は、起動のときに1度だけ取り込む。走っているRunのTool CallとCredential Gatewayの出来事はHostのメモリにだけあり、Runを終えたときに記録に入る。Hostが落ちたときに動いていたRunは、次の起動で `interrupted`（`host`）になり、再実行しない。
+- Agentのコンテナには、Kurumi HomeとSessionの名札を付ける。Hostは、Sessionを指定したMessageとSessionの削除を受け付ける前に、その名札のコンテナをDockerに問い合わせて消し直す。消えたと確かめられない（コンテナが残る、Dockerに問い合わせられない）間は、古いAgent Sandboxの停止を確かめられないという理由の `SessionBusy` で断る。別のSessionのRunは断らない。Hostが覚えていなくても名札で見分けるので、再起動の後も同じく守る。Sessionの詳細は、古いAgent Sandboxが残っているかを返す。
 - 会話の文脈はClaude Agent SDKのSessionの保存と再開で引き継ぎ、Kurumiは独自の会話の履歴を持たない。Hostは、前のRunの最後の発言が会話記録に残っているかを確かめてから再開し、残っていなければ会話記録の消失としてRunを失敗させる。
 
 ドメイン、状態管理、永続化のための空の層は作らない。今あるドメインは `packages/agent`・`packages/credential-gateway`・`packages/connections` で、サービスはそれらを直接使う。
@@ -254,19 +255,19 @@ sequenceDiagram
     participant G as Credential Gateway
     participant S as Agent Sandbox
 
-    U->>A: POST /api/runs（プロンプト、Session）
-    A->>K: startRun
+    U->>A: POST /api/messages（Messageの文、Session）
+    A->>K: sendMessage
     K->>C: 有効なConnectionの秘密を読む
-    K-->>A: Run（running）
-    A-->>U: 202 Run
+    K-->>A: Message（保存した）
+    A-->>U: 202 Message
     K->>R: fiberで実行
     R->>G: Runだけのプロキシの資格情報で起動
     R->>S: --internal のネットワークでClaude Code CLIを起動
     S->>G: 外部への要求
     G-->>R: 出来事をRunに積む
     R-->>K: succeeded / failed / interrupted を記録
-    U->>A: GET /api/runs/:id（CLIは1秒ごと、Webは一覧を1秒ごと）
-    A-->>U: Run（状態、返事、通信履歴）
+    U->>A: GET /api/messages/:id（CLIは0.2秒ごと）、GET /api/runs（Webは1秒ごと）
+    A-->>U: Message（状態、Reply）、Run（状態、Reply、通信履歴）
 ```
 
 ### 4.5 Host APIの守り
@@ -526,7 +527,7 @@ CLIとWebはHostのパッケージに依存しない（CLIの試験だけが、�
 
 - Hostの状態の変化をCLIとWebへ押し出すか（今は問い合わせを繰り返す）。
 - 6.5の先送りした論点（OAuthの更新、応答を考慮した認可、人間による承認、Policyの置き場所と保守、本文の上限）。
-- 完全な監査の記録を持つか、その永続化方式。Runの記録はKurumi Homeのファイルに置くが、Hostが落ちたRunのTool CallとCredential Gatewayの出来事は失われうる。DBの有無・スキーマ・マイグレーションは要求から決める。
+- 完全な監査の記録を持つか、その永続化方式。Runの記録はKurumi Homeの `kurumi.db` に置くが、Hostが落ちたRunのTool CallとCredential Gatewayの出来事は失われうる。
 - 記録の保存期限と定期的な削除（今は記録をSessionを消すまで残す）。
 - Slackの受信・返信配信、Conversation、Turn、Bot、Schedulerなどを将来的にどのように実現するか。
 - 旧AssignmentやRuleのような概念を再導入する必要があるか。必要な認可の性質と、既存のデータモデルを再利用することは区別する。

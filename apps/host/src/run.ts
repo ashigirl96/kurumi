@@ -1,7 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { runAgent } from '@kurumi/agent/agent'
+import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
+import { type AgentHooks, type Inbox, runAgent } from '@kurumi/agent/agent'
 import { ensureImage } from '@kurumi/agent/image'
 import { openSandbox, removeSandbox, type SandboxSpec } from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
@@ -31,7 +32,7 @@ export type RunInput = {
   readonly home: string
   readonly id: string
   readonly sessionId: string
-  readonly prompt: string
+  readonly inbox: Inbox
   readonly projectsDir: string
   readonly start: Start
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
@@ -39,6 +40,11 @@ export type RunInput = {
   readonly onEvent: (event: GatewayEvent) => void
   readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
   readonly onUuid: (uuid: string) => void
+  readonly onResult: (result: SDKResultMessage) => void
+  readonly onSpawn: NonNullable<AgentHooks['onSpawn']>
+  readonly onAgentEnd: () => void
+  readonly onSandboxGone: () => void
+  readonly onInterrupt: NonNullable<AgentHooks['onInterrupt']>
 }
 
 /** Run の準備で止まった理由。利用者に見せる文なので、そのまま Run の失敗の理由にする */
@@ -61,61 +67,69 @@ const runDirs = (home: string, id: string) =>
   )
 
 /** 中断されても、作ったコンテナ・中継・ネットワーク・Credential Gateway・一時ディレクトリを消してから終わる */
-export const executeRun = Effect.fn('executeRun')(function* (input: RunInput) {
-  const [ca, image] = yield* Effect.all(
-    [
-      // 中断しても作り終えるまで待ち、CA を作る一時ディレクトリを消させてから Host を止める
-      Effect.tryPromise(() => ensureCa(join(input.home, 'ca'))).pipe(Effect.uninterruptible),
-      Effect.tryPromise(() => ensureImage()),
-    ],
-    { concurrency: 'unbounded' },
-  )
-  const { dirs } = yield* runDirs(input.home, input.id)
-  // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
-  mkdirSync(input.projectsDir, { recursive: true, mode: 0o700 })
-  const proxyToken = crypto.randomUUID()
-  const gateway = yield* Effect.acquireRelease(
-    Effect.tryPromise(() =>
-      startCredentialGateway({
-        ca,
-        proxyToken,
-        credentials: input.credentials,
-        deniedHosts: input.deniedHosts,
-        log: input.onEvent,
-      }),
-    ),
-    (g) => Effect.sync(g.stop),
-  )
-  const spec: SandboxSpec = {
-    name: `kurumi-${input.id}`,
-    label: dockerLabel(input.home),
-    sessionLabel: sessionLabel(input.sessionId),
-    image,
-    user: `${process.getuid!()}:${process.getgid!()}`,
-    ...dirs,
-    codemodeDir: codemodeDir(input.home),
-    instructionsDir: instructionsDir(input.home),
-    workDir: workDir(input.home),
-    projectsDir: input.projectsDir,
-    caBundlePath: ca.bundlePath,
-    gatewayPort: gateway.port,
-    proxyToken,
-  }
-  const sandbox = yield* Effect.acquireRelease(
-    Effect.tryPromise(() => openSandbox(spec)),
-    () => Effect.promise(() => removeSandbox(spec)),
-  )
-  return yield* Effect.tryPromise((signal) =>
-    runAgent(
-      sandbox,
-      input.prompt,
-      input.start,
-      (m) => {
-        // サブエージェントの発言は別の会話記録に書かれる
-        if (m.type === 'assistant' && m.parent_tool_use_id === null) input.onUuid(m.uuid)
-        input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken))
-      },
-      signal,
-    ),
-  )
-}, Effect.scoped)
+export const executeRun = Effect.fn('executeRun')(
+  function* (input: RunInput) {
+    const [ca, image] = yield* Effect.all(
+      [
+        // 中断しても作り終えるまで待ち、CA を作る一時ディレクトリを消させてから Host を止める
+        Effect.tryPromise(() => ensureCa(join(input.home, 'ca'))).pipe(Effect.uninterruptible),
+        Effect.tryPromise(() => ensureImage()),
+      ],
+      { concurrency: 'unbounded' },
+    )
+    const { dirs } = yield* runDirs(input.home, input.id)
+    // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
+    mkdirSync(input.projectsDir, { recursive: true, mode: 0o700 })
+    const proxyToken = crypto.randomUUID()
+    const gateway = yield* Effect.acquireRelease(
+      Effect.tryPromise(() =>
+        startCredentialGateway({
+          ca,
+          proxyToken,
+          credentials: input.credentials,
+          deniedHosts: input.deniedHosts,
+          log: input.onEvent,
+        }),
+      ),
+      (g) => Effect.sync(g.stop),
+    )
+    const spec: SandboxSpec = {
+      name: `kurumi-${input.id}`,
+      label: dockerLabel(input.home),
+      sessionLabel: sessionLabel(input.sessionId),
+      image,
+      user: `${process.getuid!()}:${process.getgid!()}`,
+      ...dirs,
+      codemodeDir: codemodeDir(input.home),
+      instructionsDir: instructionsDir(input.home),
+      workDir: workDir(input.home),
+      projectsDir: input.projectsDir,
+      caBundlePath: ca.bundlePath,
+      gatewayPort: gateway.port,
+      proxyToken,
+    }
+    const sandbox = yield* Effect.acquireRelease(
+      Effect.tryPromise(() => openSandbox(spec)),
+      () =>
+        Effect.promise(() => removeSandbox(spec)).pipe(
+          Effect.flatMap((removed) => (removed ? Effect.sync(input.onSandboxGone) : Effect.void)),
+        ),
+    )
+    yield* Effect.tryPromise((signal) =>
+      runAgent(
+        sandbox,
+        input.inbox,
+        input.start,
+        (m) => {
+          // サブエージェントの発言は別の会話記録に書かれる
+          if (m.type === 'assistant' && m.parent_tool_use_id === null) input.onUuid(m.uuid)
+          input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken))
+          if (m.type === 'result') input.onResult(m)
+        },
+        { signal, onSpawn: input.onSpawn, onInterrupt: input.onInterrupt },
+      ),
+    )
+  },
+  (run, input) => Effect.ensuring(run, Effect.sync(input.onAgentEnd)),
+  Effect.scoped,
+)

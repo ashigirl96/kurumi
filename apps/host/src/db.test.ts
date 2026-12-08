@@ -1,0 +1,18 @@
+import { expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { openKurumiDb } from './db.ts'
+
+test('kurumi.db は Kurumi Home の直下に権限 0600 で作り、開いた接続から読み返すと WAL・FULL・foreign keys ON である', () => {
+  const home = mkdtempSync(join(tmpdir(), 'kurumi-db-'))
+  const db = openKurumiDb(home)
+  try {
+    expect(db.pragmas()).toEqual({ journal_mode: 'wal', synchronous: 'full', foreign_keys: 'on' })
+    expect(statSync(join(home, 'kurumi.db')).mode & 0o777).toBe(0o600)
+  } finally {
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

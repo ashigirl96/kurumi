@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { Run, ToolCall } from '@kurumi/host-api'
+import type { Message, Run, ToolCall } from '@kurumi/host-api'
 import { dockerLabel } from '@kurumi/host/run'
 import { startHost } from '@kurumi/host/testing'
 
@@ -31,18 +31,23 @@ const kurumi = async (args: string[], stdin = '') => {
   return { out, err, code }
 }
 
-/** `kurumi run start` を流し、標準エラーに出た Run と Session の ID を添えて返す */
-const start = async (prompt: string, ...args: string[]) => {
-  const r = await kurumi(['run', 'start', ...args, prompt])
-  const [, run = '', session = ''] = /run (\w+), session ([\w-]+)/.exec(r.err) ?? []
-  return { ...r, run, session }
+const start = async (text: string, ...args: string[]) => {
+  const r = await kurumi(['send', ...args, text])
+  const [, message = '', session = ''] = /message ([\w-]+), session ([\w-]+)/.exec(r.err) ?? []
+  const run = await runOf(message)
+  if (run !== '' && !args.includes('--detach'))
+    for (let i = 0; (await api(`/runs/${run}`)).status._tag === 'running'; i++) {
+      if (i > 600) throw new Error('the run did not finish')
+      await Bun.sleep(100)
+    }
+  return { ...r, run, session, message }
 }
 
 const transcriptOf = (session: string) =>
   join(host.home, 'sessions', session, 'projects', '-work', `${session}.jsonl`)
 
 /** CLI の起動を待たずに Host API を呼ぶ */
-const api = async (path: string, method = 'GET'): Promise<Run> =>
+const apiJson = async (path: string, method = 'GET') =>
   JSON.parse(
     await (
       await fetch(`${host.url}/api${path}`, {
@@ -51,6 +56,43 @@ const api = async (path: string, method = 'GET'): Promise<Run> =>
       })
     ).text(),
   )
+
+const api = (path: string, method = 'GET'): Promise<Run> => apiJson(path, method)
+
+const runOf = async (message: string) => {
+  const { status }: Message = await apiJson(`/messages/${message}`)
+  return status._tag === 'pending' ? '' : status.runId
+}
+
+const statusOf = async (message: string) => {
+  const m: Message = await apiJson(`/messages/${message}`)
+  return m.status
+}
+
+const runCount = async () => {
+  const runs: Run[] = await apiJson('/runs')
+  return runs.length
+}
+
+const readUuids = (session: string) =>
+  readFileSync(transcriptOf(session), 'utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line): { type: string; uuid: string } => JSON.parse(line))
+    .filter((row) => row.type === 'user')
+    .map((row) => row.uuid)
+
+/** 共有の /work に前の試験の Agent が書いたファイルを、この試験の Agent が読まないよう、自分の Kurumi Home の Host で流す */
+const withFreshHost = async (run: () => Promise<void>) => {
+  const shared = host
+  host = await startHost()
+  try {
+    await run()
+  } finally {
+    await host.stop()
+    host = shared
+  }
+}
 
 const word = () => `kurumi-${crypto.randomUUID().slice(0, 8)}`
 const remember = (w: string) => `Remember this code word: ${w}. Reply with exactly: ok`
@@ -67,15 +109,12 @@ test.skipIf(token === undefined)(
   'CLI から始めた Run を Host が本物の Claude Code で最後まで動かし、コンテナとネットワークを残さない',
   async () => {
     expect((await kurumi(['connection', 'add', 'anthropic'], token)).code).toBe(0)
-    const r = await kurumi([
-      'run',
-      'start',
+    const r = await start(
       'Write the word kurumi-ok into /work/answer.txt with the Bash tool, then reply with exactly: kurumi-ok',
-    ])
+    )
     expect(r.code).toBe(0)
     expect(r.out).toContain('kurumi-ok')
-    const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
-    const run: { toolCalls: ToolCall[] } = JSON.parse((await kurumi(['run', 'show', id])).out)
+    const run: { toolCalls: ToolCall[] } = JSON.parse((await kurumi(['run', 'show', r.run])).out)
     expect(await Bun.file(join(host.home, 'work', 'answer.txt')).text()).toContain('kurumi-ok')
     expect(run.toolCalls).toContainEqual(
       expect.objectContaining({
@@ -134,17 +173,14 @@ test.skipIf(token === undefined || githubPat === undefined)(
       ).text(),
     )
     try {
-      const r = await kurumi([
-        'run',
-        'start',
+      const r = await start(
         `Using only the Actions listed in your rules, read issue #${issue.number} of ${sandboxRepo}, then add a comment to it whose body is exactly: ${marker}. Reply with exactly: done`,
-      ])
+      )
       expect(r.code).toBe(0)
-      const id = (await kurumi(['run', 'list'])).out.split('\t')[0]!
       const run: {
         events: { kind: string; host?: string }[]
         toolCalls: ToolCall[]
-      } = JSON.parse((await kurumi(['run', 'show', id])).out)
+      } = JSON.parse((await kurumi(['run', 'show', r.run])).out)
       expect(run.toolCalls).toContainEqual(
         expect.objectContaining({
           name: 'Bash',
@@ -240,23 +276,24 @@ test.skipIf(token === undefined)(
 
 test.skipIf(token === undefined)(
   '新しい Session の Run の Agent は、前の Session で伝えた言葉を答えられず、前の Session が /work に書いたファイルは読める',
-  async () => {
-    await kurumi(['connection', 'add', 'anthropic'], token)
-    const code = word()
-    const content = word()
-    const file = `${word()}.txt`
-    const first = await start(
-      `Remember this code word: ${code}. Also write the text ${content} into /work/${file} with the Bash tool. Reply with exactly: ok`,
-    )
-    expect(first.code).toBe(0)
-    const after = await start(
-      `What code word did I ask you to remember? Also read /work/${file} with the Bash tool. Reply with the code word (or none if you do not know it), a space, and the content of the file.`,
-    )
-    expect(after.code).toBe(0)
-    expect(after.session).not.toBe(first.session)
-    expect(after.out).not.toContain(code)
-    expect(after.out).toContain(content)
-  },
+  () =>
+    withFreshHost(async () => {
+      await kurumi(['connection', 'add', 'anthropic'], token)
+      const code = word()
+      const content = word()
+      const file = `${word()}.txt`
+      const first = await start(
+        `Remember this code word: ${code}. Do not write the code word into any file. Write the text ${content} into /work/${file} with the Bash tool. Reply with exactly: ok`,
+      )
+      expect(first.code).toBe(0)
+      const after = await start(
+        `What code word did I ask you to remember? Also read /work/${file} with the Bash tool. Reply with the code word (or none if you do not know it), a space, and the content of the file.`,
+      )
+      expect(after.code).toBe(0)
+      expect(after.session).not.toBe(first.session)
+      expect(after.out).not.toContain(code)
+      expect(after.out).toContain(content)
+    }),
   600_000,
 )
 
@@ -338,6 +375,97 @@ test.skipIf(token === undefined)(
     expect(after.session).toBe(first.session)
     expect(after.out).toContain(code)
     expect(after.out.toLowerCase()).toMatch(/\bno\b/)
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  'ツールの呼び出しの途中で止めると、Agent が読んだ Message は返事なしに、待っていた Message は待ちに戻り、止めた後に Run は始まらず、次の Message で待ちの Message も処理される',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const code = word()
+    const first = await start(remember(code))
+    expect(first.code).toBe(0)
+    const long = await start(
+      'Run `sleep 120 && echo slept` with the Bash tool, then reply with exactly: done',
+      '--session',
+      first.session,
+      '--detach',
+    )
+    for (let i = 0; (await api(`/runs/${long.run}`)).toolCalls.length === 0; i++) {
+      if (i > 1200) throw new Error('the agent did not call a tool')
+      await Bun.sleep(100)
+    }
+    const queued = await start(
+      'Reply with exactly: queued-ok',
+      '--session',
+      first.session,
+      '--detach',
+    )
+    expect(await statusOf(queued.message)).toEqual({ _tag: 'delivered', runId: long.run })
+    const before = await runCount()
+
+    const cancelled = await kurumi(['run', 'cancel', long.run])
+    expect(cancelled.out).toStartWith(`${long.run}\tinterrupted\t`)
+    // close() だけで止めた CLI は、この印を会話記録に書かない
+    expect(readFileSync(transcriptOf(first.session), 'utf8')).toContain(
+      '[Request interrupted by user',
+    )
+    expect(await statusOf(long.message)).toEqual({ _tag: 'unanswered', runId: long.run })
+    expect(await statusOf(queued.message)).toEqual({ _tag: 'pending', scheduled: false })
+    expect(readUuids(first.session)).toContain(long.message)
+    await Bun.sleep(3000)
+    expect(await runCount()).toBe(before)
+    expect(await leftovers(['ps', '-a'])).toBe('')
+
+    const after = await start(recall, '--session', first.session)
+    expect(after.code).toBe(0)
+    expect(after.out).toContain(code)
+    expect((await statusOf(queued.message))._tag).toBe('answered')
+    expect(readUuids(first.session).filter((u) => u === long.message)).toHaveLength(1)
+    expect(readUuids(first.session).filter((u) => u === queued.message)).toHaveLength(1)
+  },
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  'Run の最中に kurumi send -s で足した Message に、同じ Run の中で Reply が返り、新しい Run は始まらない',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const first = await start(
+      'Run `sleep 10 && echo slept` with the Bash tool, then reply with the word first-done.',
+      '--detach',
+    )
+    expect(first.code).toBe(0)
+    for (let i = 0; (await api(`/runs/${first.run}`)).toolCalls.length === 0; i++) {
+      if (i > 1200) throw new Error('the agent did not call a tool')
+      await Bun.sleep(100)
+    }
+    const before = await runCount()
+
+    const added = await kurumi([
+      'send',
+      '-s',
+      first.session,
+      'Also reply with the word second-done.',
+    ])
+    expect(added.code).toBe(0)
+    expect(added.out).toContain('second-done')
+    const [, message = ''] = /message ([\w-]+), session/.exec(added.err) ?? []
+    expect(await runCount()).toBe(before)
+    for (const id of [first.message, message]) {
+      const m: Message = await apiJson(`/messages/${id}`)
+      expect(m.status).toMatchObject({ _tag: 'answered', runId: first.run })
+    }
+    for (let i = 0; (await api(`/runs/${first.run}`)).status._tag === 'running'; i++) {
+      if (i > 600) throw new Error('the run did not finish')
+      await Bun.sleep(100)
+    }
+    const run = await api(`/runs/${first.run}`)
+    expect(run.status).toEqual({ _tag: 'succeeded' })
+    expect(run.replies.flatMap((r) => r.messageIds)).toEqual(
+      expect.arrayContaining([first.message, message]),
+    )
   },
   600_000,
 )
@@ -483,6 +611,7 @@ test.skipIf(token === undefined)(
       (await kurumi(['run', 'show', long.run])).out,
     )
     expect(interrupted.status).toEqual({ _tag: 'interrupted', by: 'host' })
+    expect(await statusOf(long.message)).toEqual({ _tag: 'unanswered', runId: long.run })
     const after = await start(recall, '--session', first.session)
     expect(after.code).toBe(0)
     expect(after.out).toContain(code)

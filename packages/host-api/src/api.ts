@@ -55,7 +55,7 @@ const GatewayEvent = Schema.Union([
 
 export const RunStatus = Schema.Union([
   Schema.TaggedStruct('running', {}),
-  Schema.TaggedStruct('succeeded', { result: Schema.String }),
+  Schema.TaggedStruct('succeeded', {}),
   Schema.TaggedStruct('failed', { reason: Schema.String }),
   Schema.TaggedStruct('interrupted', { by: Schema.Literals(['user', 'host']) }),
 ])
@@ -74,21 +74,54 @@ export type ToolCall = typeof ToolCall.Type
 
 export const toolCallLimits = { callsPerRun: 200, charactersPerText: 4_000 } as const
 
+/** 成功した Run の中にも失敗の Reply がある */
+export const Reply = Schema.Struct({
+  id: Schema.String,
+  runId: Schema.String,
+  createdAt: Schema.Number,
+  ok: Schema.Boolean,
+  error: Schema.optional(Schema.String),
+  text: Schema.String,
+  messageIds: Schema.Array(Schema.String),
+})
+export type Reply = typeof Reply.Type
+
 export const Run = Schema.Struct({
   id: Schema.String,
-  prompt: Schema.String,
   sessionId: Schema.String,
   startedAt: Schema.Number,
   finishedAt: Schema.optional(Schema.Number),
   status: RunStatus,
+  /** 作った順 */
+  replies: Schema.Array(Reply),
   events: Schema.Array(GatewayEvent),
   toolCalls: Schema.Array(ToolCall),
 })
 export type Run = typeof Run.Type
 
+export const MessageStatus = Schema.Union([
+  /** `scheduled` は、その Session に動いている Run があるか、その Run が終わったら次の Run を始める要求が立っているか */
+  Schema.TaggedStruct('pending', { scheduled: Schema.Boolean }),
+  /** Agent が読んだとは限らない */
+  Schema.TaggedStruct('delivered', { runId: Schema.String }),
+  Schema.TaggedStruct('answered', { runId: Schema.String, replyId: Schema.String }),
+  /** Agent が読んだかもしれないので、渡し直さない */
+  Schema.TaggedStruct('unanswered', { runId: Schema.String }),
+])
+export type MessageStatus = typeof MessageStatus.Type
+
+export const Message = Schema.Struct({
+  id: Schema.String,
+  sessionId: Schema.String,
+  text: Schema.String,
+  receivedAt: Schema.Number,
+  status: MessageStatus,
+  reply: Schema.optional(Reply),
+})
+export type Message = typeof Message.Type
+
 export const Session = Schema.Struct({
   id: Schema.String,
-  /** 最初の Run を始めた時刻 */
   createdAt: Schema.Number,
   runningRunId: Schema.optional(Schema.String),
 })
@@ -96,6 +129,10 @@ export type Session = typeof Session.Type
 
 export const SessionDetail = Schema.Struct({
   session: Session,
+  /** 受け付けた順 */
+  messages: Schema.Array(Message),
+  /** 作った順 */
+  replies: Schema.Array(Reply),
   /** 新しい順 */
   runs: Schema.Array(Run),
   /** 前の Run の Agent のコンテナが残っているか。Docker に問い合わせられないときも true */
@@ -125,10 +162,16 @@ export class ConnectionNotFound extends Schema.TaggedError<ConnectionNotFound>()
   { httpApiStatus: 404 },
 ) {}
 
-export class RunRejected extends Schema.TaggedError<RunRejected>()(
-  'RunRejected',
+export class MessageRejected extends Schema.TaggedError<MessageRejected>()(
+  'MessageRejected',
   { message: Schema.String },
   { httpApiStatus: 400 },
+) {}
+
+export class MessageNotFound extends Schema.TaggedError<MessageNotFound>()(
+  'MessageNotFound',
+  { id: Schema.String },
+  { httpApiStatus: 404 },
 ) {}
 
 export class RunNotFound extends Schema.TaggedError<RunNotFound>()(
@@ -217,21 +260,30 @@ class RunsGroup extends HttpApiGroup.make('runs').add(
     success: Run,
     error: RunNotFound,
   }),
-  // 古い CLI や Web が送った欄を黙って捨てると、意図しない新しい Session で Run が始まる
-  HttpApiEndpoint.post('start', '/runs', {
-    payload: Schema.Struct({
-      prompt: Schema.NonEmptyString,
-      /** 省くと新しい Session で動く */
-      sessionId: Schema.optional(Schema.String),
-    }),
-    success: Run.pipe(HttpApiSchema.status(202)),
-    error: [RunRejected, SessionNotFound, SessionBusy],
-  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
   /** 終わった Run には何もせず、今の Run を返す */
   HttpApiEndpoint.post('cancel', '/runs/:id/cancel', {
     params: { id: Schema.String },
     success: Run,
     error: RunNotFound,
+  }),
+) {}
+
+class MessagesGroup extends HttpApiGroup.make('messages').add(
+  /** 保存してから受け付けたと返す。Run が動いていなければ、待ちの Message を処理する Run を始める */
+  // 古い CLI や Web が送った欄を黙って捨てると、意図しない新しい Session に Message が入る
+  HttpApiEndpoint.post('send', '/messages', {
+    payload: Schema.Struct({
+      text: Schema.NonEmptyString,
+      /** 省くと新しい Session ができる */
+      sessionId: Schema.optional(Schema.String),
+    }),
+    success: Message.pipe(HttpApiSchema.status(202)),
+    error: [MessageRejected, SessionNotFound, SessionBusy],
+  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
+  HttpApiEndpoint.get('get', '/messages/:id', {
+    params: { id: Schema.String },
+    success: Message,
+    error: MessageNotFound,
   }),
 ) {}
 
@@ -267,5 +319,6 @@ export class HostApi extends HttpApi.make('kurumi-host')
   .add(ConnectionsGroup)
   .add(ActionsGroup)
   .add(RunsGroup)
+  .add(MessagesGroup)
   .add(SessionsGroup)
   .prefix('/api') {}

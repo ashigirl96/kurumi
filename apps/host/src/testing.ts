@@ -14,6 +14,17 @@ import { dirname, join } from 'node:path'
 
 import { hostTokenPath } from '@kurumi/host-api'
 
+import type { Script } from './fake-cli.ts'
+
+export const completeLines = (path: string): string[] => {
+  for (let i = 0; i < 100; i++) {
+    const text = readFileSync(path, 'utf8')
+    if (text === '' || text.endsWith('\n')) return text.split('\n').filter((line) => line !== '')
+    Bun.sleepSync(10)
+  }
+  throw new Error(`${path} ends in a partial line`)
+}
+
 export const freePort = () =>
   new Promise<number>((resolve) => {
     const server = createServer().listen(0, '127.0.0.1', () => {
@@ -22,16 +33,13 @@ export const freePort = () =>
     })
   })
 
-/**
- * 本物の Host のプロセスを起こす。`home` を省くと、Host が使うのと同じ実体のパスで一時の Kurumi Home を作る。
- * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`kill` は kill -9 で止めて Kurumi Home を残す
- */
-export const startHost = async (
-  webOrigin = 'http://localhost:5173',
-  env: Record<string, string> = {},
-  home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
+export const spawnHost = (
+  webOrigin: string,
+  env: Record<string, string>,
+  home: string,
+  port: number,
+  io: 'ignore' | 'pipe',
 ) => {
-  const port = await freePort()
   const deniedHosts = join(home, 'config', 'kurumi', 'denied-hosts')
   mkdirSync(dirname(deniedHosts), { recursive: true })
   if (!existsSync(deniedHosts)) writeFileSync(deniedHosts, '')
@@ -44,9 +52,38 @@ export const startHost = async (
       KURUMI_HOST_PORT: String(port),
       KURUMI_WEB_ORIGIN: webOrigin,
     },
-    stdout: 'ignore',
-    stderr: 'ignore',
+    stdout: io,
+    stderr: io,
   })
+  return { proc, deniedHosts }
+}
+
+const startHostThatExits = async (
+  env: Record<string, string>,
+  home: string,
+): Promise<{ readonly code: number | null; readonly output: string }> => {
+  const { proc } = spawnHost('http://localhost:5173', env, home, await freePort(), 'pipe')
+  const timer = setTimeout(() => proc.kill('SIGKILL'), 30_000)
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  clearTimeout(timer)
+  return { code, output: stdout + stderr }
+}
+
+/**
+ * 本物の Host のプロセスを起こす。`home` を省くと、Host が使うのと同じ実体のパスで一時の Kurumi Home を作る。
+ * `stop` は起こしたプロセスだけを止めて Kurumi Home を消し、`kill` は kill -9 で止めて Kurumi Home を残す
+ */
+export const startHost = async (
+  webOrigin = 'http://localhost:5173',
+  env: Record<string, string> = {},
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
+) => {
+  const port = await freePort()
+  const { proc, deniedHosts } = spawnHost(webOrigin, env, home, port, 'ignore')
   const url = `http://127.0.0.1:${port}`
   let token = ''
   for (let i = 0; ; i++) {
@@ -71,6 +108,10 @@ export const startHost = async (
       await proc.exited
       rmSync(home, { recursive: true, force: true })
     },
+    terminate: async () => {
+      proc.kill('SIGINT')
+      await proc.exited
+    },
     kill: async () => {
       proc.kill('SIGKILL')
       await proc.exited
@@ -80,10 +121,13 @@ export const startHost = async (
 
 /**
  * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
- * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければすぐ失敗する
+ * 起動の間だけ在る Run の `/cfg` の一覧を写す。`hang` のファイルがあれば標準入力が閉じるまで終わらず、無ければ stream-json を話す偽の Claude Code CLI
+ * （`fake-cli.ts`）になる。`fail` のファイルがあれば、CLI を起こさずすぐ exit 1 で終わる。偽の CLI は `script.json` の手順（無ければすべての Message に返事をする）で
+ * Message に答え、受け取った user の入力を `received.jsonl` に 1 行ずつ残す
  */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
+  const fakeCli = join(import.meta.dir, 'fake-cli.ts')
   writeFileSync(
     join(bin, 'docker'),
     `#!/bin/sh
@@ -91,12 +135,16 @@ dir='${bin}'
 case "$1 $2" in
 "run -i")
   echo "$*" >> "$dir/claude-args"
+  projects=''
   for a in "$@"; do case "$a" in
     dev.kurumi.home=*) echo "label=$a" > "$dir/home-label";;
     *:/cfg) /bin/ls -A "\${a%:/cfg}" > "$dir/cfg-list";;
+    *:/cfg/projects) projects="\${a%:/cfg/projects}";;
   esac; done
   [ -f "$dir/hang" ] && exec /bin/cat >/dev/null
-  exit 1;;
+  [ -f "$dir/fail" ] && exit 1
+  export FAKE_CLI_DIR="$dir" FAKE_CLI_PROJECTS="$projects" FAKE_CLI_ARGS="$*"
+  exec bun '${fakeCli}';;
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"}]';;
 "logs "*) echo listening;;
 "ps -aq"|"ps -a")
@@ -112,6 +160,9 @@ case "$1 $2" in
   case "$*" in *dev.kurumi.session=*) case "$*" in *"dev.kurumi.session=$sid"*) ;; *) exit 0;; esac;; esac
   if [ "$2" = -aq ]; then echo "leftover-$sid"; else echo "$sid"; fi;;
 "rm -f")
+  [ -f "$dir/rm-hold" ] && : > "$dir/rm-held"
+  while [ -f "$dir/rm-hold" ]; do /bin/sleep 0.05; done
+  [ -f "$dir/rm-fails" ] && exit 1
   case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
 "image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
 *) exit 1;;
@@ -122,7 +173,39 @@ esac
   const env = { PATH: `${bin}:${dirname(process.execPath)}` }
   return {
     bin,
+    env,
     hang: () => writeFileSync(join(bin, 'hang'), ''),
+    failToStart: (fail = true) =>
+      fail ? writeFileSync(join(bin, 'fail'), '') : rmSync(join(bin, 'fail')),
+    script: (script: Script) => writeFileSync(join(bin, 'script.json'), JSON.stringify(script)),
+    terminated: () => existsSync(join(bin, 'terminated')),
+    reached: (name: string) => existsSync(join(bin, `${name}.reached`)),
+    release: (name: string) => writeFileSync(join(bin, `${name}.go`), ''),
+    interrupts: (): { readonly cancelQueued: boolean }[] =>
+      existsSync(join(bin, 'interrupts.jsonl'))
+        ? completeLines(join(bin, 'interrupts.jsonl')).map((line) => ({
+            cancelQueued: JSON.parse(line).cancel_queued === true,
+          }))
+        : [],
+    received: (): {
+      readonly uuid: string
+      readonly text: string
+      readonly priority: string | undefined
+    }[] =>
+      existsSync(join(bin, 'received.jsonl'))
+        ? completeLines(join(bin, 'received.jsonl')).map((line) => {
+            const m = JSON.parse(line)
+            const { content } = m.message
+            return {
+              uuid: m.uuid,
+              priority: m.priority,
+              text:
+                typeof content === 'string'
+                  ? content
+                  : content.map((b: { text: string }) => b.text).join(''),
+            }
+          })
+        : [],
     /**
      * その Session の Agent のコンテナが残っていると答え、`allowRemove` までは `docker rm -f` で消せない。
      * 本物と同じく、Kurumi Home の名札は最後の Run に付けた文字列と完全に一致するときだけ合う
@@ -130,10 +213,26 @@ esac
     leftover: (sessionId: string) => writeFileSync(join(bin, 'leftover'), sessionId),
     allowRemove: () => writeFileSync(join(bin, 'removable'), ''),
     failPs: (fail = true) =>
-      fail ? writeFileSync(join(bin, 'ps-fails'), '') : rmSync(join(bin, 'ps-fails')),
+      fail
+        ? writeFileSync(join(bin, 'ps-fails'), '')
+        : rmSync(join(bin, 'ps-fails'), { force: true }),
+    /** `docker rm -f` が失敗する。Run のコンテナを消せたと確かめられない */
+    failRemove: (fail = true) =>
+      fail
+        ? writeFileSync(join(bin, 'rm-fails'), '')
+        : rmSync(join(bin, 'rm-fails'), { force: true }),
+    /** `holdRemove(false)` まで `docker rm -f` を返さない。`removeHeld` は、止めた `docker rm -f` が来たか */
+    holdRemove: (hold = true) => {
+      rmSync(join(bin, 'rm-held'), { force: true })
+      if (hold) writeFileSync(join(bin, 'rm-hold'), '')
+      else rmSync(join(bin, 'rm-hold'), { force: true })
+    },
+    removeHeld: () => existsSync(join(bin, 'rm-held')),
     /** `holdPs(false)` まで `docker ps` を返さない。`psHeld` は、止めた `docker ps` が来たか */
     holdPs: (hold = true) =>
-      hold ? writeFileSync(join(bin, 'ps-hold'), '') : rmSync(join(bin, 'ps-hold')),
+      hold
+        ? writeFileSync(join(bin, 'ps-hold'), '')
+        : rmSync(join(bin, 'ps-hold'), { force: true }),
     psHeld: () => existsSync(join(bin, 'ps-held')),
     cfgList: () => readFileSync(join(bin, 'cfg-list'), 'utf8').trim(),
     claudeArgs: () =>
@@ -141,6 +240,7 @@ esac
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')
         : [],
     start: (home?: string) => startHost('http://localhost:5173', env, home),
+    startThatExits: (home: string) => startHostThatExits(env, home),
     remove: () => rmSync(bin, { recursive: true, force: true }),
   }
 }

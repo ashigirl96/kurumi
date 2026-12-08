@@ -4,8 +4,26 @@ import { homedir } from 'node:os'
 
 import { BunRuntime, BunServices } from '@effect/platform-bun'
 import { templates } from '@kurumi/connections/model'
-import { HostApi, hostTokenPath, kurumiHome, type Run, sessionBusyMessage } from '@kurumi/host-api'
-import { Config, Console, Context, Data, Effect, flow, Layer, Option, Schedule } from 'effect'
+import {
+  HostApi,
+  hostTokenPath,
+  kurumiHome,
+  type MessageStatus,
+  type Run,
+  sessionBusyMessage,
+} from '@kurumi/host-api'
+import {
+  Config,
+  Console,
+  Context,
+  Data,
+  Effect,
+  flow,
+  Layer,
+  Match,
+  Option,
+  Schedule,
+} from 'effect'
 import { Argument, Command, Flag } from 'effect/cli'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
@@ -41,8 +59,18 @@ const fail = (message: string) =>
 
 const printRun = (run: Run) =>
   Console.log(
-    `${run.id}\t${run.status._tag}\t${new Date(run.startedAt).toISOString()}\t${run.prompt}`,
+    `${run.id}\t${run.status._tag}\t${new Date(run.startedAt).toISOString()}\t${run.replies.length} replies`,
   )
+
+const oneLine = (text: string) => text.replaceAll(/\s+/g, ' ')
+
+const statusText = (status: MessageStatus) =>
+  Match.valueTags(status, {
+    pending: (s) => (s.scheduled ? 'pending' : 'pending (no run is scheduled)'),
+    delivered: (s) => `handed to run ${s.runId} (the agent may not have read it yet)`,
+    answered: (s) => `answered by reply ${s.replyId}`,
+    unanswered: () => 'unanswered',
+  })
 
 const status = Command.make(
   'status',
@@ -149,45 +177,92 @@ const action = Command.make('action').pipe(
   ]),
 )
 
-const run = Command.make('run').pipe(
-  Command.withDescription('Start and observe Runs'),
+const send = Command.make(
+  'send',
+  {
+    text: Argument.String('text').pipe(Argument.withDescription('Message for the agent')),
+    session: Flag.String('session').pipe(
+      Flag.withAlias('s'),
+      Flag.withDescription('Session to send the Message to (default: a new Session)'),
+      Flag.optional,
+    ),
+    detach: Flag.Boolean('detach').pipe(
+      Flag.withDescription('Return once the Host has accepted the Message'),
+      Flag.withDefault(false),
+    ),
+  },
+  Effect.fn(function* ({ text, session, detach }) {
+    const host = yield* Host
+    const sent = yield* host.messages.send({
+      payload: { text, sessionId: Option.getOrUndefined(session) },
+    })
+    yield* Console.error(`kurumi: message ${sent.id}, session ${sent.sessionId}`)
+    if (detach) return
+    let handedTo = sent.status._tag === 'delivered' ? sent.status.runId : undefined
+    const { status: outcome, reply } = yield* host.messages.get({ params: { id: sent.id } }).pipe(
+      Effect.tap((m) =>
+        Effect.sync(() => {
+          if (m.status._tag === 'delivered') handedTo = m.status.runId
+        }),
+      ),
+      Effect.repeat({
+        schedule: Schedule.spaced('200 millis'),
+        until: (m) =>
+          m.status._tag === 'answered' ||
+          m.status._tag === 'unanswered' ||
+          (m.status._tag === 'pending' && !m.status.scheduled),
+      }),
+    )
+    const endOf = Effect.fn(function* (runId: string) {
+      const { status: ended } = yield* host.runs.get({ params: { id: runId } })
+      return ended._tag === 'failed'
+        ? `run ${runId} failed: ${ended.reason.split('\n')[0]}`
+        : ended._tag === 'interrupted'
+          ? `run ${runId} was interrupted by the ${ended.by}`
+          : `run ${runId} ended without a reply`
+    })
+    if (outcome._tag === 'answered' && reply) {
+      yield* Console.log(reply.text)
+      if (!reply.ok) yield* fail(`the reply failed: ${reply.error ?? 'unknown'}`)
+    }
+    if (outcome._tag === 'unanswered')
+      yield* fail(
+        `no reply, and the message is not sent again because the agent may have read it (${yield* endOf(outcome.runId)})`,
+      )
+    if (outcome._tag === 'pending')
+      yield* fail(
+        `no run is scheduled; the message waits, and the next message sent to session ${sent.sessionId} starts a run that handles it${handedTo === undefined ? '' : ` (${yield* endOf(handedTo)})`}`,
+      )
+  }),
+).pipe(Command.withDescription('Send a Message to a Session and wait for its Reply'))
+
+const message = Command.make('message').pipe(
+  Command.withDescription('Observe Messages'),
   Command.withSubcommands([
     Command.make(
-      'start',
-      {
-        prompt: Argument.String('prompt').pipe(Argument.withDescription('Prompt for the agent')),
-        session: Flag.String('session').pipe(
-          Flag.withAlias('s'),
-          Flag.withDescription('Session the Run continues (default: a new Session)'),
-          Flag.optional,
-        ),
-        detach: Flag.Boolean('detach').pipe(
-          Flag.withDescription('Return once the Run has started'),
-          Flag.withDefault(false),
-        ),
-      },
-      Effect.fn(function* ({ prompt, session, detach }) {
-        const host = yield* Host
-        const started = yield* host.runs.start({
-          payload: { prompt, sessionId: Option.getOrUndefined(session) },
-        })
-        yield* Console.error(`kurumi: run ${started.id}, session ${started.sessionId}`)
-        if (detach) return
-        const done = yield* host.runs.get({ params: { id: started.id } }).pipe(
-          Effect.repeat({
-            schedule: Schedule.spaced('1 second'),
-            until: (r) => r.status._tag !== 'running',
-          }),
-        )
-        for (const e of done.events)
-          if (e.kind !== 'sent' && e.kind !== 'tunneled')
-            yield* Console.error(`kurumi: gateway observed ${JSON.stringify(e)}`)
-        if (done.status._tag === 'succeeded') yield* Console.log(done.status.result)
-        if (done.status._tag === 'failed') yield* fail(`the run failed: ${done.status.reason}`)
-        if (done.status._tag === 'interrupted')
-          yield* fail(`the run was interrupted by the ${done.status.by}`)
+      'show',
+      { id: Argument.String('id').pipe(Argument.withDescription('Message id')) },
+      Effect.fn(function* ({ id }) {
+        const m = yield* (yield* Host).messages.get({ params: { id } })
+        yield* Console.log(`id\t${m.id}`)
+        yield* Console.log(`session\t${m.sessionId}`)
+        yield* Console.log(`status\t${statusText(m.status)}`)
+        if ('runId' in m.status) yield* Console.log(`run\t${m.status.runId}`)
+        if (m.reply) {
+          yield* Console.log(
+            `reply\t${m.reply.ok ? 'ok' : `failed: ${m.reply.error ?? 'unknown'}`}`,
+          )
+          yield* Console.log('')
+          yield* Console.log(m.reply.text)
+        }
       }),
-    ).pipe(Command.withDescription('Start a Run and wait for its reply')),
+    ).pipe(Command.withDescription('Show a Message with its status and, once answered, its Reply')),
+  ]),
+)
+
+const run = Command.make('run').pipe(
+  Command.withDescription('Observe and stop Runs'),
+  Command.withSubcommands([
     Command.make(
       'list',
       {},
@@ -240,6 +315,7 @@ const session = Command.make('session').pipe(
       Effect.fn(function* ({ id }) {
         const {
           session: s,
+          messages,
           runs,
           staleSandbox,
         } = yield* (yield* Host).sessions.get({ params: { id } })
@@ -248,9 +324,14 @@ const session = Command.make('session').pipe(
         yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
         yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
         yield* Console.log('')
+        for (const m of messages)
+          yield* Console.log(
+            `${m.id}\t${statusText(m.status)}\t${oneLine(m.text)}${m.reply ? `\t${oneLine(m.reply.text)}` : ''}`,
+          )
+        if (messages.length > 0) yield* Console.log('')
         for (const r of runs) yield* printRun(r)
       }),
-    ).pipe(Command.withDescription('Show a Session with its Runs')),
+    ).pipe(Command.withDescription('Show a Session with its Messages and Runs')),
     Command.make(
       'remove',
       { id: Argument.String('id').pipe(Argument.withDescription('Session id')) },
@@ -268,14 +349,15 @@ const session = Command.make('session').pipe(
 
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, action, run, session]),
+  Command.withSubcommands([status, connection, action, send, message, run, session]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
     ConnectionRejected: (e) => fail(e.message),
     ActionsUnavailable: (e) => fail(`the Action list is unavailable: ${e.message}`),
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
-    RunRejected: (e) => fail(e.message),
+    MessageRejected: (e) => fail(e.message),
+    MessageNotFound: (e) => fail(`no message ${e.id}`),
     RunNotFound: (e) => fail(`no run ${e.id}`),
     SessionNotFound: (e) => fail(`no session ${e.id}`),
     SessionBusy: (e) => fail(sessionBusyMessage(e)),
