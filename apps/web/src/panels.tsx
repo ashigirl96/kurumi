@@ -1255,7 +1255,6 @@ const ScheduleView = ({
             payload: {
               name: f.name,
               prompt: f.prompt,
-              // 規則を直していなければ送らない。同じ規則でも、過ぎた一度限りの日時は断られるため
               rule:
                 JSON.stringify(ruleOf(f)) === JSON.stringify(ruleOf(formOf(s)))
                   ? undefined

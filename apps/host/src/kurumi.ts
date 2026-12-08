@@ -709,7 +709,6 @@ export class Kurumi extends Context.Service<
                 rule,
                 maxLatenessMs,
                 paused: current.paused,
-                // 同じ規則を書き直しても、名前などの変更と同じく、処理の起点は動かさない
                 since: JSON.stringify(rule) === JSON.stringify(current.rule) ? current.since : now,
                 updatedAt: now,
               })

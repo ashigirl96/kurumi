@@ -140,7 +140,6 @@ export const SessionDetail = Schema.Struct({
 })
 export type SessionDetail = typeof SessionDetail.Type
 
-/** 規則の読み方は、登録と変更のときに Host が 1 度だけ確かめる。時刻帯は応答では必ず決まっている */
 export const ScheduleRule = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('once'), at: Schema.String }),
   Schema.Struct({
@@ -162,7 +161,7 @@ export const ScheduleRule = Schema.Union([
 ])
 export type ScheduleRule = typeof ScheduleRule.Type
 
-/** 時刻帯を省くと Host の時刻帯になる。範囲と形の確かめは Host が、断る理由を付けて行う */
+/** 時刻帯を省くと Host の時刻帯になる */
 export const ScheduleRuleInput = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('once'), at: Schema.String }),
   Schema.Struct({
@@ -187,7 +186,6 @@ export type ScheduleRuleInput = typeof ScheduleRuleInput.Type
 export const Schedule = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
-  /** 依頼の文 */
   prompt: Schema.String,
   rule: ScheduleRule,
   maxLatenessMs: Schema.Number,
@@ -224,13 +222,11 @@ export const formatInZone = (ms: number, timeZone: string) => {
   return `${parts['year']}-${parts['month']}-${parts['day']}T${parts['hour']}:${parts['minute']}:${parts['second']}${offset}`
 }
 
-/** 規則の時刻帯の壁時計で書く。一度限りの規則に時刻帯は無いので UTC */
 export const formatScheduleTime = (rule: ScheduleRule, ms: number) =>
   formatInZone(ms, rule.kind === 'once' ? 'UTC' : rule.timeZone)
 
 const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
-/** CLI と Web が利用者に見せる、規則の 1 行の文 */
 export const describeRule = (rule: ScheduleRule) => {
   if (rule.kind === 'once') return `once at ${rule.at}`
   if (rule.kind === 'cron') return `cron ${rule.expression} (${rule.timeZone})`

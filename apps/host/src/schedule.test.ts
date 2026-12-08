@@ -35,7 +35,6 @@ const clientOf = (h: { readonly url: string; readonly token: string }) => {
 
 const newYork = 'America/New_York'
 
-/** `TZ` を Host のプロセスの環境に渡して、Host の時刻帯を決める */
 const startIn = async (timeZone: string, home?: string) => {
   const docker = fakeDocker()
   const h = await startHost('http://localhost:5173', { ...docker.env, TZ: timeZone }, home)

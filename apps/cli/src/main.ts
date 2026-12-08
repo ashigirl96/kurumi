@@ -148,7 +148,6 @@ type RuleFlags = {
 
 const given = (...flags: Option.Option<unknown>[]) => flags.filter(Option.isSome).length
 
-/** 規則の flag を 1 つも付けなければ `undefined`。登録の入力の確かめは Host が行う */
 const ruleOf = Effect.fn(function* (f: RuleFlags) {
   const kinds = given(f.once, f.cron, f.everyDays, f.everyWeeks)
   if (kinds > 1) return yield* new Usage({ message: `give only one rule: ${chooseRule}` })

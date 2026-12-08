@@ -23,7 +23,6 @@ export type StoredMessage = Omit<Message, 'status'> & {
   readonly outcome?: Extract<MessageStatus, { readonly _tag: 'answered' | 'unanswered' }>
 }
 
-/** 状態と次の予定の時刻は、これと今の時刻から導く。`occurred` は、Occurrence が 1 つでもあるか */
 export type StoredSchedule = {
   readonly id: string
   readonly name: string
@@ -31,7 +30,6 @@ export type StoredSchedule = {
   readonly rule: ScheduleRule
   readonly maxLatenessMs: number
   readonly paused: boolean
-  /** この時刻より後の予定の時刻だけを処理する */
   readonly since: number
   readonly occurred: boolean
   readonly createdAt: number
@@ -530,7 +528,6 @@ export const openKurumiDb = (home: string) => {
     interruptRunning,
     deleteSession: (id: string) => db.query('delete from sessions where id = ?').run(id),
 
-    /** 新しい順 */
     schedules: () =>
       db
         .query<ScheduleRow, []>(`${scheduleSelect} order by s.created_at desc, s.rowid desc`)

@@ -58,7 +58,6 @@ const runsOn = (rule: Every, dayNo: number, anchorDay: number) => {
   )
 }
 
-// 1 周期は最大 366 週
 const searchDays = 366 * 7 + 1
 
 const nextEvery = (rule: Every, after: number): number | undefined => {
@@ -95,7 +94,6 @@ const next = (rule: ScheduleRule, after: number): number | undefined => {
   return nextEvery(rule, after)
 }
 
-/** `after` より後の予定の時刻を、早い順に `count` 件まで */
 export const nextTimes = (rule: ScheduleRule, after: number, count: number): number[] => {
   const times: number[] = []
   for (let at = after; times.length < count;) {
@@ -107,7 +105,6 @@ export const nextTimes = (rule: ScheduleRule, after: number, count: number): num
   return times
 }
 
-/** `since` より後で `now` 以前の予定の時刻のうち、最も遅いもの。`now` ちょうどの時刻も含む */
 export const latestDue = (rule: ScheduleRule, since: number, now: number): number | undefined => {
   if (rule.kind === 'once') {
     const at = Date.parse(rule.at)
@@ -142,7 +139,6 @@ const validateCron = (expression: string, timeZone: string, now: number): Valida
   if (!stepsDivide(hourField, 24)) return refuse('the hour step (/n) must divide 24')
   const rule: ScheduleRule = { kind: 'cron', expression: expression.trim(), timeZone }
   try {
-    // 5 欄の式は分が最小の単位なので、間隔が 1 分より短い式は 5 欄の確かめで断っている
     if (nextTimes(rule, now, 1).length === 0) return refuse('this expression never occurs again')
   } catch (error) {
     return refuse(error instanceof Error ? error.message : String(error))
@@ -198,7 +194,6 @@ const knownZone = (timeZone: string) => {
   }
 }
 
-/** 規則を 1 度だけ確かめ、時刻帯を決めた規則にする。時刻帯を省いたら `hostZone` */
 export const validateRule = (
   input: ScheduleRuleInput,
   now: number,
