@@ -35,9 +35,13 @@ export type Template = {
 
 const bearer: Attachment = { kind: 'header', header: 'authorization', prefix: 'Bearer ' }
 
+const modelApiHost: HostPort = { host: 'api.anthropic.com', port: 443 }
+
+export const modelApi = keyOf(modelApiHost)
+
 export const templates: Readonly<Record<string, Template>> = {
   anthropic: {
-    destinations: [{ host: 'api.anthropic.com', port: 443, attach: bearer }],
+    destinations: [{ ...modelApiHost, attach: bearer }],
     secretPrefix: 'sk-ant-oat',
   },
   github: {
