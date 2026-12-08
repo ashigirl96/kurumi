@@ -7,8 +7,8 @@ import {
   removeLabeled,
   removeLabeledContainers,
 } from '@kurumi/agent/sandbox'
-import { type PluginBinding, templates } from '@kurumi/connections/model'
-import { ConnectionError, openConnections } from '@kurumi/connections/store'
+import { modelApi, type PluginBinding, templates } from '@kurumi/connections/model'
+import { openConnections } from '@kurumi/connections/store'
 import {
   type Action,
   ActionsUnavailable,
@@ -50,8 +50,6 @@ import { type Access, makeRunTags, serveInternalApi } from './internal-api.ts'
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
 import { makeSchedules, type ScheduleOperations } from './schedules/schedules.ts'
 import { startOf, unreadOf } from './transcript.ts'
-
-const modelApi = 'api.anthropic.com:443'
 
 const stopTimeout = Duration.seconds(5)
 
@@ -500,24 +498,7 @@ export class Kurumi extends Context.Service<
 
           addConnection: ({ template, name, secret }) =>
             Effect.try({
-              try: () => {
-                const t = Object.hasOwn(templates, template) ? templates[template] : undefined
-                if (!t) throw new ConnectionError(`unknown template: ${template}`)
-                // 秘密は Credential Gateway がヘッダーに入れ、制御文字があると要求の処理の中で throw する
-                if (!/^[\x21-\x7e]+$/.test(secret))
-                  throw new ConnectionError('the secret must be printable ASCII without spaces')
-                if (!secret.startsWith(t.secretPrefix))
-                  throw new ConnectionError(
-                    `the secret for ${template} must start with ${t.secretPrefix}`,
-                  )
-                store.add(name ?? template, t.destinations, secret, t.plugin)
-                return withPluginName({
-                  name: name ?? template,
-                  destinations: t.destinations,
-                  enabled: true,
-                  ...(t.plugin ? { plugin: t.plugin } : {}),
-                })
-              },
+              try: () => withPluginName(store.add(template, name, secret)),
               catch: (e) => new ConnectionRejected({ message: messageOf(e) }),
             }).pipe(Effect.tap(() => codemode.changed)),
 

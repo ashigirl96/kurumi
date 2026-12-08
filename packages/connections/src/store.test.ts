@@ -23,8 +23,15 @@ const anthropic = templates['anthropic']!.destinations
 test('秘密は封をして置き、一覧には出さず、開き直しても有効なら読める', () => {
   const dir = fresh()
   const store = openConnections(dir)
-  store.add('github', github, 'github_pat_secret-value')
-  expect(store.list()).toEqual([{ name: 'github', destinations: [...github], enabled: true }])
+  store.add('github', undefined, 'github_pat_secret-value')
+  expect(store.list()).toEqual([
+    {
+      name: 'github',
+      destinations: [...github],
+      enabled: true,
+      plugin: { name: 'github', secretField: 'token' },
+    },
+  ])
   store.close()
 
   expect(readFileSync(join(dir, 'connections.db')).includes('github_pat_secret-value')).toBe(false)
@@ -47,8 +54,9 @@ test('秘密は封をして置き、一覧には出さず、開き直しても�
 
 test('Template の Plugin は Connection に写り、Plugin の無い Connection も足せる', () => {
   const store = openConnections(fresh())
-  store.add('github', github, 'pat', templates['github']!.plugin)
-  store.add('anthropic', anthropic, 'oat')
+  const added = store.add('github', undefined, 'github_pat_x')
+  store.add('anthropic', undefined, 'sk-ant-oat-x')
+  expect(store.list()).toContainEqual(added)
   expect(store.list()).toEqual([
     { name: 'anthropic', destinations: [...anthropic], enabled: true },
     {
@@ -64,7 +72,7 @@ test('Template の Plugin は Connection に写り、Plugin の無い Connection
 test('enabled_connections の表が無い古い保管を開くと、既にある Connection は無効で読め、有効にすれば秘密が読める', () => {
   const dir = fresh()
   const first = openConnections(dir)
-  first.add('anthropic', anthropic, 'oat')
+  first.add('anthropic', undefined, 'sk-ant-oat-x')
   first.close()
   const db = new Database(join(dir, 'connections.db'))
   db.run('drop table enabled_connections')
@@ -80,15 +88,15 @@ test('enabled_connections の表が無い古い保管を開くと、既にある
   }
   const store = openConnections(dir)
   store.setEnabled('anthropic', true)
-  expect(store.credentials().get('api.anthropic.com:443')?.secret).toBe('oat')
+  expect(store.credentials().get('api.anthropic.com:443')?.secret).toBe('sk-ant-oat-x')
   store.close()
 })
 
 test('無効にした Connection の秘密は渡さず、何度有効・無効にしても同じ状態に収まり、開き直しても残る', () => {
   const dir = fresh()
   const store = openConnections(dir)
-  store.add('github', github, 'pat')
-  store.add('anthropic', anthropic, 'oat')
+  store.add('github', undefined, 'github_pat_x')
+  store.add('anthropic', undefined, 'sk-ant-oat-x')
   store.setEnabled('github', false)
   store.setEnabled('github', false)
   expect([...store.credentials().keys()]).toEqual(['api.anthropic.com:443'])
@@ -107,29 +115,46 @@ test('無効にした Connection の秘密は渡さず、何度有効・無効�
   reopened.close()
 })
 
-test('同じ名前・同じ宛先の 2 つ目と、悪い名前と空の秘密は断り、消した Connection はもう無い', () => {
+test('同じ名前・同じ宛先の 2 つ目と、悪い名前は断り、消した Connection はもう無い', () => {
   const store = openConnections(fresh())
-  store.add('github', github, 'pat')
-  expect(() => store.add('github', anthropic, 'x')).toThrow('already exists')
-  expect(() => store.add('github-2', github, 'x')).toThrow('already belongs to connection github')
-  expect(() => store.add('Bad Name', anthropic, 'x')).toThrow('invalid connection name')
-  expect(() => store.add('anthropic', anthropic, '')).toThrow('empty')
+  store.add('github', undefined, 'github_pat_x')
+  expect(() => store.add('anthropic', 'github', 'sk-ant-oat-x')).toThrow('already exists')
+  expect(() => store.add('github', 'github-2', 'github_pat_x')).toThrow(
+    'already belongs to connection github',
+  )
+  expect(() => store.add('anthropic', 'Bad Name', 'sk-ant-oat-x')).toThrow(
+    'invalid connection name',
+  )
   store.remove('github')
   expect(store.list()).toEqual([])
   expect(() => store.remove('github')).toThrow('no connection named github')
-  store.add('github', github, 'pat')
+  store.add('github', undefined, 'github_pat_x')
   store.setEnabled('github', false)
   store.remove('github')
-  store.add('github', github, 'pat2')
+  store.add('github', undefined, 'github_pat_y')
   expect(store.list().map((c) => c.enabled)).toEqual([true])
+  store.close()
+})
+
+test('雛形に無い名前、接頭辞の違う秘密、空・空白・制御文字を含む秘密は断り、何も保管しない', () => {
+  const store = openConnections(fresh())
+  expect(() => store.add('slack', undefined, 'xoxb-x')).toThrow('unknown template: slack')
+  expect(() => store.add('anthropic', undefined, 'github_pat_x')).toThrow(
+    'the secret for anthropic must start with sk-ant-oat',
+  )
+  for (const secret of ['', 'sk-ant-oat x', 'sk-ant-oat\nx'])
+    expect(() => store.add('anthropic', undefined, secret)).toThrow(
+      'the secret must be printable ASCII without spaces',
+    )
+  expect(store.list()).toEqual([])
   store.close()
 })
 
 test('封を別の名前の行へ写しても開けない', () => {
   const dir = fresh()
   const store = openConnections(dir)
-  store.add('github', github, 'pat')
-  store.add('anthropic', anthropic, 'oat')
+  store.add('github', undefined, 'github_pat_x')
+  store.add('anthropic', undefined, 'sk-ant-oat-x')
   store.close()
   const db = new Database(join(dir, 'connections.db'))
   db.run(
@@ -144,7 +169,7 @@ test('封を別の名前の行へ写しても開けない', () => {
 test('鍵が違えば秘密は開けない', () => {
   const dir = fresh()
   const store = openConnections(dir)
-  store.add('github', github, 'pat')
+  store.add('github', undefined, 'github_pat_x')
   store.close()
   rmSync(join(dir, 'connections.key'))
   const other = openConnections(dir)

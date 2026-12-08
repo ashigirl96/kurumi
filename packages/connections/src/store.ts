@@ -10,6 +10,7 @@ import {
   type HostPortKey,
   keyOf,
   type PluginBinding,
+  templates,
 } from './model.ts'
 import { seal, unseal } from './seal.ts'
 
@@ -63,14 +64,17 @@ export const openConnections = (dir: string) => {
   return {
     list: (): Connection[] => rows().map(toConnection),
 
-    add: (
-      name: string,
-      destinations: readonly Destination[],
-      secret: string,
-      plugin?: PluginBinding,
-    ) => {
+    add: (template: string, requestedName: string | undefined, secret: string): Connection => {
+      const t = Object.hasOwn(templates, template) ? templates[template] : undefined
+      if (!t) throw new ConnectionError(`unknown template: ${template}`)
+      // 秘密は Credential Gateway がヘッダーに入れ、制御文字があると要求の処理の中で throw する
+      if (!/^[\x21-\x7e]+$/.test(secret))
+        throw new ConnectionError('the secret must be printable ASCII without spaces')
+      if (!secret.startsWith(t.secretPrefix))
+        throw new ConnectionError(`the secret for ${template} must start with ${t.secretPrefix}`)
+      const name = requestedName ?? template
+      const { destinations, plugin } = t
       if (!nameRule.test(name)) throw new ConnectionError(`invalid connection name: ${name}`)
-      if (secret === '') throw new ConnectionError('the secret is empty')
       // 1 つの宛先の秘密を 1 つに決めるため、ほかの Connection と宛先を共有させない
       const taken = new Map(
         rows().flatMap((r) => toConnection(r).destinations.map((d) => [keyOf(d), r.name])),
@@ -98,6 +102,7 @@ export const openConnections = (dir: string) => {
           throw new ConnectionError(`connection ${name} already exists`)
         throw e
       }
+      return { name, destinations, enabled: true, ...(plugin ? { plugin } : {}) }
     },
 
     remove: (name: string) => {
