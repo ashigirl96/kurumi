@@ -1,10 +1,14 @@
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import type { ImageAction } from '@kurumi/agent/image'
+import { ensureImage, type ImageAction, readActions } from '@kurumi/agent/image'
 import type { Connection, PluginBinding } from '@kurumi/connections/model'
+import { Effect, Semaphore } from 'effect'
 
 import { codemodeDir, instructionsDir, writeAtomically } from './home.ts'
+import { RunSetupError } from './run.ts'
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 const actionsRulePath = (home: string) =>
   join(instructionsDir(home), '.claude', 'rules', 'kurumi-actions.md')
@@ -56,4 +60,42 @@ export const writeCodemodeFiles = (
     mkdirSync(dirname(path), { recursive: true })
     writeAtomically(home, path, data)
   }
+}
+
+export const makeCodemodeFiles = (
+  home: string,
+  enabledConnections: () => readonly Connection[],
+) => {
+  // Action の案内と Codemode の設定は Kurumi Home に 1 組で、書き手はこの処理だけ。直列にして、並行の変更の古い読みが新しい読みを上書きしないようにする
+  const syncLock = Semaphore.makeUnsafe(1)
+  // `changes` は DB の変更の回数、`written` はファイルに映した回数。起動のときは必ず書く
+  let changes = 1
+  let written = 0
+  const sync = Effect.gen(function* () {
+    const seen = changes
+    if (written === seen) return
+    const enabled = enabledConnections()
+    const actions = enabled.some((c) => c.plugin !== undefined)
+      ? yield* Effect.tryPromise({
+          try: async () => readActions(await ensureImage()),
+          catch: (e) => new RunSetupError(`the Action list is unavailable: ${messageOf(e)}`),
+        })
+      : []
+    yield* Effect.try({
+      try: () => writeCodemodeFiles(home, enabled, actions),
+      catch: (e) =>
+        new RunSetupError(
+          `could not write the Action rule and the Codemode config: ${messageOf(e)}`,
+        ),
+    })
+    written = seen
+  }).pipe(syncLock.withPermits(1))
+  /** 失敗しても DB が正本で、次の Run の開始で作り直す */
+  const changed = Effect.sync(() => changes++).pipe(
+    Effect.andThen(sync),
+    Effect.catch((e) =>
+      Effect.logWarning('could not update the Action rule and the Codemode config', e),
+    ),
+  )
+  return { sync, changed }
 }
