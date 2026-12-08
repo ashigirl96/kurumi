@@ -150,7 +150,7 @@ test('数秒先の Once の Schedule は、Occurrence を記録し、新しい S
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('Host を予定の時刻の前に止めて遅れの上限を過ぎてから起こすと、見送り（late）が 1 つだけ記録されて Run は始まらず、上限の内に起こすと Run が始まる', async () => {
   const docker = fakeDocker()
@@ -189,7 +189,7 @@ test('Host を予定の時刻の前に止めて遅れの上限を過ぎてから
   } finally {
     docker.remove()
   }
-}, 30_000)
+})
 
 test('長く止まっていた Schedule は、過ぎた予定の時刻が何回分あっても、最新の 1 回だけを Occurrence にして Run を 1 つ始める', async () => {
   const docker = fakeDocker()
@@ -226,7 +226,7 @@ test('長く止まっていた Schedule は、過ぎた予定の時刻が何回�
   } finally {
     docker.remove()
   }
-}, 30_000)
+})
 
 test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こし直すと、Run は中断（host）になり、同じ回の Run は始まらない', async () => {
   const docker = fakeDocker()
@@ -265,7 +265,7 @@ test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こ
     docker.holdImage(false)
     docker.remove()
   }
-}, 30_000)
+})
 
 test('登録・規則の変更より前の予定の時刻では Run が始まらず、一時停止の間は Occurrence が書かれず、再開しても止めていた間の時刻は処理されない', async () => {
   const docker = fakeDocker()
@@ -302,7 +302,7 @@ test('登録・規則の変更より前の予定の時刻では Run が始まら
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('規則を変えると、変える前から数えて過ぎていた予定の時刻では Run が始まらない。名前だけの変更や、変えていない Schedule は、過ぎた時刻の分を処理する', async () => {
   const docker = fakeDocker()
@@ -331,7 +331,7 @@ test('規則を変えると、変える前から数えて過ぎていた予定�
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('同じ Schedule の前の Occurrence の Run がまだ動いているときに過ぎた予定の時刻は、見送り（previousRunning）として記録され、新しい順に並ぶ', async () => {
   const docker = fakeDocker()
@@ -373,7 +373,7 @@ test('同じ Schedule の前の Occurrence の Run がまだ動いていると�
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('Occurrence の Run が動いている間に Session へ送った Message は、その Run に渡らず待ちになり、その Run が成功で終わった後の次の Run が処理する', async () => {
   const docker = fakeDocker()
@@ -411,7 +411,7 @@ test('Occurrence の Run が動いている間に Session へ送った Message �
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('止めた Occurrence の Run は、自動でやり直されず、止める前に送った Message も自分からは始めない。次に Message を送ると、待っていた Message も一緒に処理される', async () => {
   const docker = fakeDocker()
@@ -449,7 +449,7 @@ test('止めた Occurrence の Run は、自動でやり直されず、止める
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('Occurrence の Run を止めている最中に送った Message は、止め終わった後の次の Run が、止める前から待っていた Message と一緒に処理する', async () => {
   const docker = fakeDocker()
@@ -485,7 +485,7 @@ test('Occurrence の Run を止めている最中に送った Message は、止�
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('Agent が途中で落ちた Occurrence の Run は失敗になり、自動でやり直されない', async () => {
   const docker = fakeDocker()
@@ -507,7 +507,7 @@ test('Agent が途中で落ちた Occurrence の Run は失敗になり、自動
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('DB への書き込みが続けて失敗する Schedule の同じ失敗は 1 度だけログに出て、ほかの Schedule の処理は続く', async () => {
   const docker = fakeDocker()
@@ -545,4 +545,4 @@ test('DB への書き込みが続けて失敗する Schedule の同じ失敗は 
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})

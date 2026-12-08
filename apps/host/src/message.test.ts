@@ -581,7 +581,7 @@ test('落ちた Run が会話記録を照合している間に受け付けた Me
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('通常の終わり方では、Host は close() を呼ばずに入力を終え、CLI は自分で終わる', async () => {
   const docker = fakeDocker()
@@ -958,7 +958,7 @@ test('CLI が interrupt に答えないと、決めた時間の後に close() �
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('止めている最中に Message を受け付けてから同じ Run をもう一度止めても、その Message は止め終わった後の次の Run が処理する', async () => {
   const docker = fakeDocker()
@@ -986,7 +986,7 @@ test('止めている最中に Message を受け付けてから同じ Run をも
     await h.stop()
     docker.remove()
   }
-}, 30_000)
+})
 
 test('Agent が途中で落ちた Run は失敗になり、読まれていない Message は待ちに、読まれた Message は返事なしになる。Run は自動で始まらず、次の Run が待ちの Message を処理する', async () => {
   const docker = fakeDocker()
