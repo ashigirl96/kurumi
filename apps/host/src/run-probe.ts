@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { makeInbox, userMessage } from '@kurumi/agent/agent'
 import { Effect, Exit, Fiber } from 'effect'
 
+import { newId } from './db.ts'
+import { projectsDir, recover, removeTree } from './home.ts'
 import { type Access, makeRunTags } from './internal-api.ts'
 import { executeRun } from './run.ts'
-import { newId, projectsDir, recover, removeTree } from './sessions.ts'
 
 export type Ending = 'finish' | 'interrupt'
 

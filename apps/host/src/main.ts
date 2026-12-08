@@ -2,13 +2,13 @@ import { dlopen, FFIType } from 'bun:ffi'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
 
 import { BunRuntime } from '@effect/platform-bun'
 import { hostTokenPath, kurumiHome } from '@kurumi/host-api'
 import { Config, Effect, Layer, Option } from 'effect'
 
 import { deniedHostsPath } from './denied-hosts.ts'
+import { hostLockPath } from './home.ts'
 import { serverLayer } from './server.ts'
 
 /** OS がプロセスの終わりに外す錠なので、落ちた Host の錠は残らず、同時に起こした Host もどちらか 1 つしか取れない */
@@ -18,7 +18,7 @@ const lockHome = (home: string) => {
   })
   const LOCK_EX = 2
   const LOCK_NB = 4
-  const fd = openSync(join(home, 'host.lock'), 'a', 0o600)
+  const fd = openSync(hostLockPath(home), 'a', 0o600)
   if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0)
     throw new Error(`another Host already uses ${home}`)
 }

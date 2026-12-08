@@ -49,8 +49,15 @@ import {
 } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
-import { type OccurrenceIds, openKurumiDb, type StoredMessage, type StoredSchedule } from './db.ts'
+import {
+  newId,
+  type OccurrenceIds,
+  openKurumiDb,
+  type StoredMessage,
+  type StoredSchedule,
+} from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
+import { prepareRemoval, projectsDir, recover, removeSessionDir } from './home.ts'
 import {
   type Access,
   makeRunTags,
@@ -60,15 +67,7 @@ import {
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
 import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './schedule-rule.ts'
 import { makeFailureLog, occurrenceInput } from './scheduler.ts'
-import {
-  newId,
-  prepareRemoval,
-  projectsDir,
-  recover,
-  removeSessionDir,
-  startOf,
-  unreadOf,
-} from './sessions.ts'
+import { startOf, unreadOf } from './transcript.ts'
 
 const modelApi = 'api.anthropic.com:443'
 

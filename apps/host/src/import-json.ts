@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { Run } from '@kurumi/host-api'
 import { Schema } from 'effect'
 
-import { entries, listSessionIds, sessionDir } from './sessions.ts'
+import { entries, listSessionIds, sessionDir } from './home.ts'
 
 class ImportError extends Error {}
 

@@ -11,6 +11,7 @@ import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-ga
 import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
+import { caDir, codemodeDir, instructionsDir, removeTree, runTmpDir, workDir } from './home.ts'
 import {
   type Access,
   internalConnection,
@@ -18,15 +19,8 @@ import {
   type RunTags,
   runTagHeader,
 } from './internal-api.ts'
-import {
-  codemodeDir,
-  instructionsDir,
-  removeTree,
-  type Start,
-  tmpDir,
-  workDir,
-} from './sessions.ts'
 import { recordToolCalls } from './tool-calls.ts'
+import type { Start } from './transcript.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
@@ -62,7 +56,7 @@ export class RunSetupError extends Error {}
 const runDirs = (home: string, id: string) =>
   Effect.acquireRelease(
     Effect.sync(() => {
-      const dir = join(tmpDir(home), 'runs', id)
+      const dir = runTmpDir(home, id)
       const dirs = {
         configDir: join(dir, 'cfg'),
         homeDir: join(dir, 'home'),
@@ -80,7 +74,7 @@ export const executeRun = Effect.fn('executeRun')(
     const [ca, image] = yield* Effect.all(
       [
         // 中断しても作り終えるまで待ち、CA を作る一時ディレクトリを消させてから Host を止める
-        Effect.tryPromise(() => ensureCa(join(input.home, 'ca'))).pipe(Effect.uninterruptible),
+        Effect.tryPromise(() => ensureCa(caDir(input.home))).pipe(Effect.uninterruptible),
         Effect.tryPromise(() => ensureImage()),
       ],
       { concurrency: 'unbounded' },

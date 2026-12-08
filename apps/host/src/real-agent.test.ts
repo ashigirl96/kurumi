@@ -10,9 +10,11 @@ import type { ToolCall } from '@kurumi/host-api'
 import { Effect, Exit, Fiber } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
+import { newId } from './db.ts'
+import { projectsDir, recover, removeTree } from './home.ts'
 import { makeRunTags } from './internal-api.ts'
 import { executeRun } from './run.ts'
-import { newId, projectsDir, recover, removeTree, type Start, unreadOf } from './sessions.ts'
+import { type Start, unreadOf } from './transcript.ts'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
 
