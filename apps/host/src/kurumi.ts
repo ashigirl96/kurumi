@@ -252,7 +252,6 @@ export class Kurumi extends Context.Service<
         const cancelled = new Set<string>()
         const live = new Map<string, Live>()
         const runTags = makeRunTags()
-        // 内部 API の口は、Kurumi の値ができてから開く。Run はその URL が決まるまで Agent Sandbox を作らない
         const internalUrl = yield* Deferred.make<string>()
         // Host が唯一の実行主体なので、Session の排他はメモリで足りる
         const busy = new Map<string, SessionBusy['reason']>()
@@ -896,7 +895,6 @@ export class Kurumi extends Context.Service<
             }),
         })
         yield* Deferred.succeed(internalUrl, yield* serveInternalApi(service, runTags))
-        // Scheduler は、内部 API の口が開いた後に動き始める
         yield* tick.pipe(
           Effect.flatMap((ms) => Effect.race(Effect.sleep(Duration.millis(ms)), wake.await)),
           Effect.forever,

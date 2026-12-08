@@ -13,19 +13,14 @@ import { Context, Effect, Layer } from 'effect'
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
 import { HttpApi, HttpApiBuilder } from 'effect/http-api'
 
-/** Agent が `curl` で呼ぶ予約の宛先。Connection の宛先は Template が決めるので、Connection とぶつからない */
 export const internalHost = 'kurumi.internal:443'
 
-/** Credential Gateway が Run ごとの名札を付けるヘッダー。Agent が付けても上書きされる */
 export const runTagHeader = 'x-kurumi-run'
 
-/** Run の events に出る名前。Connection の名前に `.` は使えないので、Connection の名前とぶつからない */
 export const internalConnection = 'kurumi.internal'
 
-/** `read` は GET だけ。内部 API の GET は一覧と詳細だけである */
 export type Access = 'all' | 'read'
 
-/** 名札は Host のメモリだけが持ち、Run の Agent Sandbox が消えると外れる */
 export const makeRunTags = () => {
   const tags = new Map<string, Access>()
   return {
@@ -63,10 +58,8 @@ export type ScheduleOperations = {
   readonly removeSchedule: (id: string) => Effect.Effect<void, ScheduleNotFound>
 }
 
-/** Schedule の操作だけを持つ。Connection・Session・Run・Message の操作は、この API に無いので、名札があっても届かない */
 class InternalApi extends HttpApi.make('kurumi-internal').add(SchedulesGroup).prefix('/api') {}
 
-/** Host API の Schedule の操作と、内部 API の Schedule の操作は、同じ Host の処理を呼ぶ */
 export const scheduleHandlers =
   (kurumi: ScheduleOperations) =>
   (handlers: HttpApiBuilder.Handlers.FromGroup<(typeof InternalApi)['groups']['schedules']>) =>
@@ -91,7 +84,6 @@ const guard =
       return yield* app
     })
 
-/** Host API とは別の口。Scope が閉じると止まり、Agent が届く URL を返す */
 export const serveInternalApi = (kurumi: ScheduleOperations, tags: RunTags) =>
   Effect.gen(function* () {
     const context = yield* Layer.build(

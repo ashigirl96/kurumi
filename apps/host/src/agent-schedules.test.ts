@@ -40,7 +40,6 @@ const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => 
 
 type Docker = ReturnType<typeof fakeDocker>
 
-/** Run の中の Agent の `curl`。Run の Credential Gateway を通り、コンテナの中と同じく、宛先は `kurumi.internal` の名前で書く */
 const agentCurl = async (
   docker: Docker,
   runId: string,
@@ -101,7 +100,6 @@ const newSchedule = (name: string) => ({
   rule: { kind: 'once', at: inAYear() } as const,
 })
 
-/** 動いている Message の Run を `hold` で止めておく。Run の Agent は、止まっている間だけ Credential Gateway を通れる */
 const holdMessageRun = async (docker: Docker, ok: Ok) => {
   const message = await ok((c) => c.messages.send({ payload: { text: 'hello' } }))
   const delivered = await until(
@@ -116,7 +114,6 @@ const holdMessageRun = async (docker: Docker, ok: Ok) => {
   return delivered.status.runId
 }
 
-/** 数秒先の一度限りの Schedule が始めた Occurrence の Run を `hold` で止めておく */
 const holdOccurrenceRun = async (docker: Docker, ok: Ok) => {
   const schedule = await ok((c) =>
     c.schedules.add({

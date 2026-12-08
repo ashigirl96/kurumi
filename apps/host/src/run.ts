@@ -44,7 +44,6 @@ export type RunInput = {
   readonly start: Start
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly deniedHosts: ReadonlySet<string>
-  /** Agent が `kurumi.internal` で Host の内部 API を呼ぶための設定。名札は、この Run の Credential Gateway が動いている間だけ有効 */
   readonly internalApi: { readonly url: string; readonly tags: RunTags; readonly access: Access }
   readonly onEvent: (event: GatewayEvent) => void
   readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
@@ -100,7 +99,6 @@ export const executeRun = Effect.fn('executeRun')(
         startCredentialGateway({
           ca,
           proxyToken,
-          // 同じ宛先の Connection があっても、後から足す内部 API が勝つ
           credentials: new Map(input.credentials).set(internalHost, {
             connection: internalConnection,
             attach: { kind: 'header', header: runTagHeader, prefix: '' },

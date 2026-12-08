@@ -68,9 +68,7 @@ const main = async () => {
   process.on('SIGTERM', () => {
     try {
       writeFileSync(join(dir, 'terminated'), '')
-    } catch {
-      // 試験が一時ディレクトリを消した後に止められた CLI は、記す先が無い
-    }
+    } catch {}
     process.exit(143)
   })
 

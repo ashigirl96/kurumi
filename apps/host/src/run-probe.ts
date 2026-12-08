@@ -9,13 +9,9 @@ import { type Access, makeRunTags } from './internal-api.ts'
 import { executeRun } from './run.ts'
 import { newId, projectsDir, recover, removeTree } from './sessions.ts'
 
-/** `finish` は入力を終えて Run を成功で終わらせ、`interrupt` は Run の fiber を中断する */
 export type Ending = 'finish' | 'interrupt'
 
-/**
- * `executeRun` を 1 回動かし、Agent の入力を `hold` で止めている間と、Run が終わった後の、名札の権限と、Run が成功したかを、空白で区切って 1 行で出力する（権限は、名札が無ければ `-`）。
- * Linux の Bun は、起動した後に変えた PATH を `Bun.spawn` に使わないので、偽の `docker` を PATH に置いた子のプロセスで動かす
- */
+/** Linux の Bun は、起動した後に変えた PATH を `Bun.spawn` に使わないので、偽の `docker` を PATH に置いた子のプロセスで動かす */
 const main = async () => {
   const access: Access = process.env['PROBE_ACCESS'] === 'read' ? 'read' : 'all'
   const ending: Ending = process.env['PROBE_ENDING'] === 'interrupt' ? 'interrupt' : 'finish'

@@ -443,10 +443,6 @@ test.skipIf(!enabled)(
   60_000,
 )
 
-/**
- * 本物の Docker に流し、Agent のコンテナの `claude` だけを眠るだけの命令に替える `docker`。
- * 本物の Host と Credential Gateway と Agent Sandbox のまま、モデルを使わずに、コンテナを動かしたままにする
- */
 const holdingDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-holding-docker-'))
   writeFileSync(
@@ -490,7 +486,6 @@ const hostCall =
     return { status: res.status, json: text === '' ? undefined : JSON.parse(text) }
   }
 
-/** コンテナの中の Agent の `curl`。プロキシと CA はコンテナの環境のまま使う */
 const agentCurl = async (
   container: string,
   method: string,
@@ -562,7 +557,6 @@ test.skipIf(!enabled)(
       ).then((s) => s.runId)
       const messageAgent = await containerOf(messageRun)
 
-      // Message の Run の Agent は、Schedule を操作でき、名札の偽りは上書きされる
       const forged = ['x-kurumi-run: forged']
       expect(
         (await internal(messageAgent, 'GET', '/api/schedules', { headers: forged })).status,
@@ -582,7 +576,6 @@ test.skipIf(!enabled)(
         renamed.json,
       )
 
-      // kurumi.internal から、Host API のほかの操作には届かず、名札を付けない経路は断られる
       const connections = (await call('GET', '/api/connections')).json
       for (const [method, path, body] of [
         ['GET', '/api/connections'],
@@ -628,7 +621,6 @@ test.skipIf(!enabled)(
       ).not.toBe(0)
       expect((await call('GET', '/api/schedules')).json).toHaveLength(1)
 
-      // Occurrence の Run の Agent は読むだけで、元の Schedule が消えても変わらない
       const source = (
         await call('POST', '/api/schedules', {
           name: 'morning check',

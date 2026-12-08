@@ -271,7 +271,6 @@ esac
         ? writeFileSync(join(bin, 'ps-hold'), '')
         : rmSync(join(bin, 'ps-hold'), { force: true }),
     psHeld: () => existsSync(join(bin, 'ps-held')),
-    /** `runId` の Run の Agent が `curl` で外へ出る口。コンテナの中のプロキシの宛先を、ホストから届く Credential Gateway に替えたもの */
     agentProxy: (runId: string) => {
       const [proxy = '', ca = ''] = readFileSync(join(bin, `agent-kurumi-${runId}`), 'utf8').split(
         '\n',
