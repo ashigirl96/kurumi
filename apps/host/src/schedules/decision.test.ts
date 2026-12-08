@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import type { ScheduleRule } from '@kurumi/host-api'
 
-import { decide, makeFailureLog, occurrenceInput } from './scheduler.ts'
+import { decide, occurrenceInput } from './decision.ts'
 
 const at = (time: string) => Date.parse(time)
 const minute = 60_000
@@ -174,21 +174,4 @@ describe('the input handed to the Agent', () => {
     expect(input).toContain('scheduled for 2026-12-07T04:00:00-05:00.')
     expect(input.endsWith('\n\nsummarize the inbox')).toBe(true)
   })
-})
-
-test('a failure is reported once per Schedule and message until that Schedule succeeds', () => {
-  const log = makeFailureLog()
-  expect([
-    log.shouldReport('a', 'disk full'),
-    log.shouldReport('a', 'disk full'),
-    log.shouldReport('b', 'disk full'),
-    log.shouldReport('a', 'locked'),
-    log.shouldReport('a', 'locked'),
-  ]).toEqual([true, false, true, true, false])
-  log.succeeded('a')
-  expect([
-    log.shouldReport('a', 'locked'),
-    log.shouldReport('a', 'locked'),
-    log.shouldReport('b', 'disk full'),
-  ]).toEqual([true, false, false])
 })

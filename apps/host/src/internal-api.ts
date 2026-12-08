@@ -1,17 +1,12 @@
 import { randomBytes } from 'node:crypto'
 
 import { BunHttpServer } from '@effect/platform-bun'
-import {
-  type Schedule,
-  type ScheduleDetail,
-  ScheduleNotFound,
-  ScheduleRejected,
-  type ScheduleRuleInput,
-  SchedulesGroup,
-} from '@kurumi/host-api'
+import { SchedulesGroup } from '@kurumi/host-api'
 import { Context, Effect, Layer } from 'effect'
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
 import { HttpApi, HttpApiBuilder } from 'effect/http-api'
+
+import type { ScheduleOperations } from './schedules/schedules.ts'
 
 export const internalHost = 'kurumi.internal:443'
 
@@ -34,29 +29,6 @@ export const makeRunTags = () => {
   }
 }
 export type RunTags = ReturnType<typeof makeRunTags>
-
-export type ScheduleOperations = {
-  readonly listSchedules: Effect.Effect<readonly Schedule[]>
-  readonly addSchedule: (input: {
-    readonly name: string
-    readonly prompt: string
-    readonly rule: ScheduleRuleInput
-    readonly maxLatenessMs?: number | undefined
-  }) => Effect.Effect<Schedule, ScheduleRejected>
-  readonly getSchedule: (id: string) => Effect.Effect<ScheduleDetail, ScheduleNotFound>
-  readonly setSchedule: (
-    id: string,
-    patch: {
-      readonly name?: string | undefined
-      readonly prompt?: string | undefined
-      readonly rule?: ScheduleRuleInput | undefined
-      readonly maxLatenessMs?: number | undefined
-    },
-  ) => Effect.Effect<Schedule, ScheduleRejected | ScheduleNotFound>
-  readonly pauseSchedule: (id: string) => Effect.Effect<Schedule, ScheduleNotFound>
-  readonly resumeSchedule: (id: string) => Effect.Effect<Schedule, ScheduleNotFound>
-  readonly removeSchedule: (id: string) => Effect.Effect<void, ScheduleNotFound>
-}
 
 class InternalApi extends HttpApi.make('kurumi-internal').add(SchedulesGroup).prefix('/api') {}
 

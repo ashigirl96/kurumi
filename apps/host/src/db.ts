@@ -16,7 +16,7 @@ import type {
 
 import { kurumiDbPath } from './home.ts'
 import { type LegacyRun, readLegacyRuns } from './import-json.ts'
-import { type Decision, decide } from './scheduler.ts'
+import { type Decision, decide } from './schedules/decision.ts'
 
 export const newId = () => randomBytes(6).toString('hex')
 
@@ -713,3 +713,5 @@ export const openKurumiDb = (home: string) => {
     close: () => db.close(),
   }
 }
+
+export type KurumiDb = ReturnType<typeof openKurumiDb>

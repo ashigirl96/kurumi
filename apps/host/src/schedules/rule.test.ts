@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import type { ScheduleRule, ScheduleRuleInput } from '@kurumi/host-api'
 
-import { defaultMaxLatenessMs, latestDue, nextTimes, validateRule } from './schedule-rule.ts'
+import { defaultMaxLatenessMs, latestDue, nextTimes, validateRule } from './rule.ts'
 
 const tokyo = 'Asia/Tokyo'
 const newYork = 'America/New_York'
