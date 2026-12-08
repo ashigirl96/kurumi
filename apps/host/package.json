@@ -13,6 +13,7 @@
     "@kurumi/connections": "workspace:*",
     "@kurumi/credential-gateway": "workspace:*",
     "@kurumi/host-api": "workspace:*",
+    "croner": "catalog:",
     "effect": "catalog:"
   }
 }

@@ -140,6 +140,102 @@ export const SessionDetail = Schema.Struct({
 })
 export type SessionDetail = typeof SessionDetail.Type
 
+/** 規則の読み方は、登録と変更のときに Host が 1 度だけ確かめる。時刻帯は応答では必ず決まっている */
+export const ScheduleRule = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('once'), at: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal('cron'),
+    expression: Schema.String,
+    timeZone: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('every'),
+    every: Schema.Union([
+      Schema.Struct({ days: Schema.Number }),
+      Schema.Struct({ weeks: Schema.Number }),
+    ]),
+    at: Schema.String,
+    anchor: Schema.String,
+    weekdays: Schema.optional(Schema.Array(Schema.Number)),
+    timeZone: Schema.String,
+  }),
+])
+export type ScheduleRule = typeof ScheduleRule.Type
+
+/** 時刻帯を省くと Host の時刻帯になる。範囲と形の確かめは Host が、断る理由を付けて行う */
+export const ScheduleRuleInput = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('once'), at: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal('cron'),
+    expression: Schema.String,
+    timeZone: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('every'),
+    every: Schema.Struct({
+      days: Schema.optional(Schema.Number),
+      weeks: Schema.optional(Schema.Number),
+    }),
+    at: Schema.String,
+    anchor: Schema.String,
+    weekdays: Schema.optional(Schema.Array(Schema.Number)),
+    timeZone: Schema.optional(Schema.String),
+  }),
+])
+export type ScheduleRuleInput = typeof ScheduleRuleInput.Type
+
+export const Schedule = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  /** 依頼の文 */
+  prompt: Schema.String,
+  rule: ScheduleRule,
+  maxLatenessMs: Schema.Number,
+  /** 一時停止は利用者が決める。終了は、一度限りの日時が登録・再開より前か、Occurrence が記録されたとき */
+  status: Schema.Literals(['active', 'paused', 'ended']),
+  /** 有効なときだけ、今より後の予定の時刻を 3 件まで */
+  next: Schema.Array(Schema.Number),
+  createdAt: Schema.Number,
+  updatedAt: Schema.Number,
+})
+export type Schedule = typeof Schedule.Type
+
+export const ScheduleDetail = Schema.Struct({ schedule: Schedule })
+export type ScheduleDetail = typeof ScheduleDetail.Type
+
+/** 時刻帯の壁時計で書いた ISO の日時。`Intl` が読めない時刻帯は RangeError */
+export const formatInZone = (ms: number, timeZone: string) => {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZoneName: 'longOffset',
+    })
+      .formatToParts(new Date(ms))
+      .map((p) => [p.type, p.value]),
+  )
+  const offset = (parts['timeZoneName'] ?? 'GMT').replace('GMT', '') || '+00:00'
+  return `${parts['year']}-${parts['month']}-${parts['day']}T${parts['hour']}:${parts['minute']}:${parts['second']}${offset}`
+}
+
+const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/** CLI と Web が利用者に見せる、規則の 1 行の文 */
+export const describeRule = (rule: ScheduleRule) => {
+  if (rule.kind === 'once') return `once at ${rule.at}`
+  if (rule.kind === 'cron') return `cron ${rule.expression} (${rule.timeZone})`
+  const step = 'days' in rule.every ? `${rule.every.days} days` : `${rule.every.weeks} weeks`
+  const on =
+    rule.weekdays === undefined ? '' : ` on ${rule.weekdays.map((d) => weekdayNames[d]).join(',')}`
+  return `every ${step}${on} at ${rule.at} from ${rule.anchor} (${rule.timeZone})`
+}
+
 export const HostStatus = Schema.Struct({
   startedAt: Schema.Number,
   home: Schema.String,
