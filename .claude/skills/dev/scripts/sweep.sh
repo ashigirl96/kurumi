@@ -4,7 +4,8 @@ set -eu
 
 act=false
 [ "${1:-}" = "--yes" ] && act=true
-repo=$(git rev-parse --path-format=absolute --git-common-dir | sed 's|/\.git$||')
+git_dir=$(git rev-parse --path-format=absolute --git-common-dir)
+repo=${git_dir%/.git}
 
 say() { if $act; then echo "remove: $*"; else echo "would remove: $*"; fi; }
 
@@ -55,6 +56,8 @@ docker network ls --filter label=dev.kurumi.home --format '{{.ID}} {{.Label "dev
 done
 
 # 3. イメージ: 今あるどの checkout のタグでもない kurumi-agent
+# パイプと heredoc は git の失敗を隠すので、一覧は先に変数へ取る
+worktrees=$(git -C "$repo" worktree list --porcelain)
 keep=""
 while IFS= read -r wt; do
   [ -d "$wt" ] || continue
@@ -64,8 +67,12 @@ while IFS= read -r wt; do
   fi
   keep="$keep $tag"
 done <<EOF
-$(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p')
+$(printf "%s\n" "$worktrees" | sed -n "s/^worktree //p")
 EOF
+if [ -z "$keep" ]; then
+  echo "sweep: found no checkout to keep images for; images were not checked" >&2
+  exit 0
+fi
 docker images --format '{{.Repository}}:{{.Tag}}' kurumi-agent | while read -r image; do
   case " $keep " in *" $image "*) continue ;; esac
   say "image $image"
