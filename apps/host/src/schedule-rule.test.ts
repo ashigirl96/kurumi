@@ -154,6 +154,9 @@ describe('the next times of an every rule', () => {
     expect(
       series(rule({ ...everyDays(3), anchor: '2026-12-20' }), '2026-12-04T00:00:00Z', 2),
     ).toEqual(['2026-12-20T00:00', '2026-12-23T00:00'])
+    expect(
+      series(rule({ ...everyDays(1), anchor: '2040-01-01' }), '2026-12-04T00:00:00Z', 2),
+    ).toEqual(['2040-01-01T00:00', '2040-01-02T00:00'])
   })
 
   test('a run today is still ahead when the time has not come yet, and gone when it has', () => {

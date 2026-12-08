@@ -64,7 +64,8 @@ const nextEvery = (rule: Every, after: number): number | undefined => {
   const anchorDay = dayNumber(rule.anchor)
   const today = dayOf(after, rule.timeZone)
   // 前日から数えて時差の違いで取りこぼさない
-  for (let dayNo = Math.max(today - 1, anchorDay); dayNo <= today + searchDays; dayNo++) {
+  const first = Math.max(today - 1, anchorDay)
+  for (let dayNo = first; dayNo <= first + searchDays; dayNo++) {
     if (!runsOn(rule, dayNo, anchorDay)) continue
     const at = instantOf(dayNo, rule.at, rule.timeZone)
     if (at > after) return at
