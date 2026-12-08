@@ -11,9 +11,9 @@ import { Effect, Exit, Fiber } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
 import { newId } from './db.ts'
+import { executeRun } from './execution/run.ts'
 import { projectsDir, recover, removeTree } from './home.ts'
 import { makeRunTags } from './internal-api.ts'
-import { executeRun } from './run.ts'
 import { type Start, unreadOf } from './transcript.ts'
 
 const token = process.env['CLAUDE_REAL_TOKEN']

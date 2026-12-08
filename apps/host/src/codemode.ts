@@ -5,8 +5,8 @@ import { ensureImage, type ImageAction, readActions } from '@kurumi/agent/image'
 import type { Connection, PluginBinding } from '@kurumi/connections/model'
 import { Effect, Semaphore } from 'effect'
 
+import { RunSetupError } from './execution/run.ts'
 import { codemodeDir, instructionsDir, writeAtomically } from './home.ts'
-import { RunSetupError } from './run.ts'
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 

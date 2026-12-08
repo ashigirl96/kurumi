@@ -1,24 +1,27 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 
-import { fakeDocker } from './testing/harness.ts'
-import type { Ending } from './testing/run-probe.ts'
+import { fakeDocker } from '../testing/harness.ts'
+import type { Ending } from '../testing/run-probe.ts'
 
 const probe = async (access: 'all' | 'read', ending: Ending) => {
   const docker = fakeDocker()
   docker.script({ steps: [{ wait: 'hold' }] })
   try {
-    const proc = Bun.spawn([process.execPath, join(import.meta.dir, 'testing', 'run-probe.ts')], {
-      env: {
-        ...process.env,
-        ...docker.env,
-        PROBE_ACCESS: access,
-        PROBE_ENDING: ending,
-        PROBE_DIR: docker.bin,
+    const proc = Bun.spawn(
+      [process.execPath, join(import.meta.dir, '..', 'testing', 'run-probe.ts')],
+      {
+        env: {
+          ...process.env,
+          ...docker.env,
+          PROBE_ACCESS: access,
+          PROBE_ENDING: ending,
+          PROBE_DIR: docker.bin,
+        },
+        stdout: 'pipe',
+        stderr: 'inherit',
       },
-      stdout: 'pipe',
-      stderr: 'inherit',
-    })
+    )
     const out = await new Response(proc.stdout).text()
     await proc.exited
     return out.trim().split(' ')
