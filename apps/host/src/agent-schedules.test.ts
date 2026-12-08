@@ -1,42 +1,11 @@
 import { expect, test } from 'bun:test'
 
-import { HostApi, type Schedule } from '@kurumi/host-api'
-import { Effect, flow } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
-import { HttpApiClient } from 'effect/http-api'
+import { type Schedule } from '@kurumi/host-api'
 
-import { fakeDocker, startHost } from './testing.ts'
+import { readyClient, until } from './testing/client.ts'
+import { fakeDocker, startHost } from './testing/harness.ts'
 
-type Client = HttpApiClient.ForApi<typeof HostApi>
-
-const clientOf = async (h: { readonly url: string; readonly token: string }) => {
-  const call = <A, E>(f: (c: Client) => Effect.Effect<A, E>) =>
-    Effect.runPromise(
-      HttpApiClient.make(HostApi, {
-        baseUrl: h.url,
-        transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(h.token))),
-      }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
-    )
-  await call((c) =>
-    c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
-  )
-  return async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
-    const r = await call(f)
-    if (r._tag === 'Failure') throw new Error(`unexpected failure: ${JSON.stringify(r.failure)}`)
-    return r.success
-  }
-}
-
-type Ok = Awaited<ReturnType<typeof clientOf>>
-
-const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => {
-  for (let i = 0; i < 100; i++) {
-    const a = await read()
-    if (done(a)) return a
-    await Bun.sleep(100)
-  }
-  throw new Error('timed out')
-}
+type Ok = Awaited<ReturnType<typeof readyClient>>['ok']
 
 type Docker = ReturnType<typeof fakeDocker>
 
@@ -142,7 +111,7 @@ const withHost = async (use: (docker: Docker, ok: Ok) => Promise<void>) => {
   docker.script({ steps: [{ wait: 'hold' }] })
   const h = await startHost('http://localhost:5173', docker.env)
   try {
-    await use(docker, await clientOf(h))
+    await use(docker, (await readyClient(h)).ok)
   } finally {
     docker.release('hold')
     await h.stop()

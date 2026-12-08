@@ -43,7 +43,7 @@ export const spawnHost = (
   const deniedHosts = join(home, 'config', 'kurumi', 'denied-hosts')
   mkdirSync(dirname(deniedHosts), { recursive: true })
   if (!existsSync(deniedHosts)) writeFileSync(deniedHosts, '')
-  const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts')], {
+  const proc = Bun.spawn(['bun', join(import.meta.dir, '..', 'main.ts')], {
     env: {
       ...process.env,
       ...env,

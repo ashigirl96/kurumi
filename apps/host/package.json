@@ -4,7 +4,7 @@
   "type": "module",
   "exports": {
     "./run": "./src/run.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing/harness.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "catalog:",

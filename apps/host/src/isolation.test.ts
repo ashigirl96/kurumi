@@ -32,7 +32,7 @@ import {
 import { writeCodemodeFiles } from './codemode.ts'
 import { codemodeDir, instructionsDir, projectsDir, workDir } from './home.ts'
 import { dockerLabel, sessionLabel, sessionLabelKey } from './run.ts'
-import { startHost } from './testing.ts'
+import { startHost } from './testing/harness.ts'
 
 const portOf = (server: Server) => {
   const address = server.address()

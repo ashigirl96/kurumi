@@ -1,14 +1,14 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 
-import type { Ending } from './run-probe.ts'
-import { fakeDocker } from './testing.ts'
+import { fakeDocker } from './testing/harness.ts'
+import type { Ending } from './testing/run-probe.ts'
 
 const probe = async (access: 'all' | 'read', ending: Ending) => {
   const docker = fakeDocker()
   docker.script({ steps: [{ wait: 'hold' }] })
   try {
-    const proc = Bun.spawn([process.execPath, join(import.meta.dir, 'run-probe.ts')], {
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, 'testing', 'run-probe.ts')], {
       env: {
         ...process.env,
         ...docker.env,

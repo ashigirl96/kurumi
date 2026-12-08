@@ -9,7 +9,7 @@ import { flow } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
 
-import { fakeDocker, startHost } from './testing.ts'
+import { fakeDocker, startHost } from './testing/harness.ts'
 
 const docker = fakeDocker()
 let host: Awaited<ReturnType<typeof startHost>>
