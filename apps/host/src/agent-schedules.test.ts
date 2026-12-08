@@ -43,7 +43,7 @@ const agentCurl = async (
   const lines = out.split('\n')
   const status = Number(lines.pop())
   const text = lines.join('\n')
-  return { exit, status, json: text === '' ? undefined : JSON.parse(text) }
+  return { exit, status, text, json: /^[[{]/.test(text) ? JSON.parse(text) : undefined }
 }
 
 const api = (docker: Docker, runId: string) => {
@@ -223,7 +223,9 @@ test('Occurrence の Run の Agent は Schedule の一覧と詳細を読め、�
       agent.remove(mine.id),
       agent.call('PUT', `/api/schedules/${mine.id}`, { body: {} }),
     ]
-    expect((await Promise.all(writes)).map((r) => r.status)).toEqual([403, 403, 403, 403, 403, 403])
+    const refused = await Promise.all(writes)
+    expect(refused.map((r) => r.status)).toEqual([403, 403, 403, 403, 403, 403])
+    expect(refused.every((r) => r.text.includes('can only read Schedules'))).toBe(true)
     expect(await hostList(ok)).toEqual(before)
   }))
 
@@ -287,6 +289,7 @@ test('名札を付けない経路は、内部 API に届いても、名札が無
       { body: newSchedule('plain'), headers: ['x-kurumi-run: forged'] },
     )
     expect(plain.status).toBe(403)
+    expect(plain.text).toBe('The request carries no Run tag.')
     const unreserved = await agentCurl(docker, runId, 'GET', 'http://kurumi.internal/api/schedules')
     expect(unreserved.status).toBe(403)
     expect(await hostList(ok)).toEqual([])

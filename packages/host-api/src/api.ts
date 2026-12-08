@@ -1,5 +1,5 @@
 import { Schema } from 'effect'
-import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from 'effect/http-api'
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from 'effect/http-api'
 
 const Attachment = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('header'), header: Schema.String, prefix: Schema.String }),
@@ -172,25 +172,43 @@ export const ScheduleRule = Schema.Union([
 ])
 export type ScheduleRule = typeof ScheduleRule.Type
 
-/** 時刻帯を省くと Host の時刻帯になる */
+const timeZoneInput = Schema.optional(
+  Schema.String.annotate({
+    description: "IANA time zone, e.g. 'Asia/Tokyo'. Defaults to the Host's time zone.",
+  }),
+)
+
 export const ScheduleRuleInput = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('once'), at: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal('once'),
+    at: Schema.String.annotate({
+      description: "ISO 8601 date and time with an offset, e.g. '2026-12-24T09:00:00+09:00'.",
+    }),
+  }).annotate({ description: 'Fires one time.' }),
   Schema.Struct({
     kind: Schema.Literal('cron'),
-    expression: Schema.String,
-    timeZone: Schema.optional(Schema.String),
-  }),
+    expression: Schema.String.annotate({
+      description: "Five fields, e.g. '0 9 * * 1-5'. `L`, `#` and `W` are supported.",
+    }),
+    timeZone: timeZoneInput,
+  }).annotate({ description: 'Fires by a cron expression.' }),
   Schema.Struct({
     kind: Schema.Literal('every'),
     every: Schema.Struct({
-      days: Schema.optional(Schema.Number),
-      weeks: Schema.optional(Schema.Number),
+      days: Schema.optional(Schema.Finite),
+      weeks: Schema.optional(Schema.Finite),
+    }).annotate({ description: 'Either `{ "days": N }` or `{ "weeks": N }`.' }),
+    at: Schema.String.annotate({ description: "Time of day, 'HH:MM'." }),
+    anchor: Schema.String.annotate({
+      description: "Date 'YYYY-MM-DD' the counting of days or weeks starts from.",
     }),
-    at: Schema.String,
-    anchor: Schema.String,
-    weekdays: Schema.optional(Schema.Array(Schema.Number)),
-    timeZone: Schema.optional(Schema.String),
-  }),
+    weekdays: Schema.optional(
+      Schema.Array(Schema.Finite).annotate({
+        description: 'Days of the week to fire on, where 0 is Sunday.',
+      }),
+    ),
+    timeZone: timeZoneInput,
+  }).annotate({ description: 'Fires every N days or weeks, counted from `anchor`.' }),
 ])
 export type ScheduleRuleInput = typeof ScheduleRuleInput.Type
 
@@ -445,53 +463,73 @@ class SessionsGroup extends HttpApiGroup.make('sessions').add(
   }),
 ) {}
 
+const maxLatenessMs = Schema.Finite.annotate({
+  description:
+    'How late (ms) a time may still start. Defaults to 24 hours for `once` and 1 hour otherwise.',
+})
+
+const schedulePrompt = Schema.NonEmptyString.annotate({
+  description: 'All the new Run sees. It has none of this conversation, so make it self-contained.',
+})
+
 export class SchedulesGroup extends HttpApiGroup.make('schedules').add(
-  HttpApiEndpoint.get('list', '/schedules', { success: Schema.Array(Schedule) }),
-  /** 規則を読めないとき、二度と起きないとき、間隔が 1 分より短いとき、過去の一度限りの日時のときは、保存せずに断る */
+  HttpApiEndpoint.get('list', '/schedules', { success: Schema.Array(Schedule) }).annotate(
+    OpenApi.Description,
+    'List all Schedules.',
+  ),
   HttpApiEndpoint.post('add', '/schedules', {
     payload: Schema.Struct({
       name: Schema.NonEmptyString,
-      prompt: Schema.NonEmptyString,
+      prompt: schedulePrompt,
       rule: ScheduleRuleInput,
-      /** 省くと、一度限りで 24 時間、繰り返しで 1 時間 */
-      maxLatenessMs: Schema.optional(Schema.Number),
+      maxLatenessMs: Schema.optional(maxLatenessMs),
     }),
     success: Schedule.pipe(HttpApiSchema.status(201)),
     error: ScheduleRejected,
-  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
+  })
+    .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
+    .annotate(
+      OpenApi.Description,
+      'Create a Schedule that starts a new Session at the times its rule gives. A rule that is invalid, never fires or is in the past is refused with the reason; read `next` in the answer to check the times.',
+    ),
   HttpApiEndpoint.get('get', '/schedules/:id', {
     params: { id: Schema.String },
     success: ScheduleDetail,
     error: ScheduleNotFound,
-  }),
-  /** 規則が変わると、変えた時刻より前の予定の時刻は処理しない */
+  }).annotate(OpenApi.Description, 'Get one Schedule and its occurrences.'),
   HttpApiEndpoint.patch('set', '/schedules/:id', {
     params: { id: Schema.String },
     payload: Schema.Struct({
       name: Schema.optional(Schema.NonEmptyString),
-      prompt: Schema.optional(Schema.NonEmptyString),
+      prompt: Schema.optional(schedulePrompt),
       rule: Schema.optional(ScheduleRuleInput),
-      maxLatenessMs: Schema.optional(Schema.Number),
+      maxLatenessMs: Schema.optional(maxLatenessMs),
     }),
     success: Schedule,
     error: [ScheduleRejected, ScheduleNotFound],
-  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
-  /** 一時停止中の Schedule には何もしない */
+  })
+    .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
+    .annotate(
+      OpenApi.Description,
+      'Change any of name, prompt, rule and maxLatenessMs. A changed rule skips the times before the change.',
+    ),
   HttpApiEndpoint.post('pause', '/schedules/:id/pause', {
     params: { id: Schema.String },
     success: Schedule,
     error: ScheduleNotFound,
-  }),
-  /** 一時停止していない Schedule には何もしない。再開した時刻より前の予定の時刻は処理しない */
+  }).annotate(OpenApi.Description, 'Pause a Schedule. Does nothing to a paused one.'),
   HttpApiEndpoint.post('resume', '/schedules/:id/resume', {
     params: { id: Schema.String },
     success: Schedule,
     error: ScheduleNotFound,
-  }),
+  }).annotate(
+    OpenApi.Description,
+    'Resume a paused Schedule. Times before the resume are skipped. Does nothing to one that is not paused.',
+  ),
   HttpApiEndpoint.delete('remove', '/schedules/:id', {
     params: { id: Schema.String },
     error: ScheduleNotFound,
-  }),
+  }).annotate(OpenApi.Description, 'Delete a Schedule and its occurrences.'),
 ) {}
 
 /** Host・CLI・Web の中継が共に使う Kurumi Home の場所 */

@@ -30,7 +30,9 @@ export const makeRunTags = () => {
 }
 export type RunTags = ReturnType<typeof makeRunTags>
 
-class InternalApi extends HttpApi.make('kurumi-internal').add(SchedulesGroup).prefix('/api') {}
+export class InternalApi extends HttpApi.make('kurumi-internal')
+  .add(SchedulesGroup)
+  .prefix('/api') {}
 
 export const scheduleHandlers =
   (kurumi: ScheduleOperations) =>
@@ -51,8 +53,13 @@ const guard =
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
       const access = tags.accessOf(request.headers[runTagHeader])
-      if (access === undefined || (access === 'read' && request.method !== 'GET'))
-        return HttpServerResponse.empty({ status: 403 })
+      if (access === undefined)
+        return HttpServerResponse.text('The request carries no Run tag.', { status: 403 })
+      if (access === 'read' && request.method !== 'GET')
+        return HttpServerResponse.text(
+          'A Run started by a Schedule can only read Schedules. Tell the user to change the Schedule instead.',
+          { status: 403 },
+        )
       return yield* app
     })
 
