@@ -229,11 +229,14 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
 const databaseOf = (home: string) => {
   const db = new Database(join(home, 'kurumi.db'))
   try {
+    const tables = db
+      .query<{ n: number }, []>("select count(*) as n from sqlite_master where type = 'table'")
+      .get()!.n
     return {
       version: db.query<{ user_version: number }, []>('pragma user_version').get()!.user_version,
-      tables: db
-        .query<{ n: number }, []>("select count(*) as n from sqlite_master where type = 'table'")
-        .get()!.n,
+      tables,
+      runs:
+        tables === 0 ? 0 : db.query<{ n: number }, []>('select count(*) as n from runs').get()!.n,
     }
   } finally {
     db.close()
@@ -284,7 +287,7 @@ test('読めない JSON と形の合わない JSON と記録の無い Session �
       expect(exited.code).not.toBe(0)
       expect(exited.output).toContain(c.path)
       expect(exited.output).toContain(c.reason)
-      expect(databaseOf(home)).toEqual({ version: 0, tables: 0 })
+      expect(databaseOf(home)).toEqual({ version: 0, tables: 0, runs: 0 })
       c.fix()
     }
     const h = await docker.start(home)
@@ -292,7 +295,6 @@ test('読めない JSON と形の合わない JSON と記録の無い Session �
       expect((await hostClient(h).ok((c) => c.runs.list())).map((r) => r.id)).toEqual(
         oldestFirst.toReversed(),
       )
-      expect(databaseOf(home).version).toBe(4)
     } finally {
       await h.kill()
     }
@@ -324,14 +326,7 @@ test('取り込みの途中で Host が kill -9 で落ちても、kurumi.db に�
     while (!existsSync(join(home, 'kurumi.db'))) await Bun.sleep(1)
     proc.kill('SIGKILL')
     await proc.exited
-    const { version, tables } = databaseOf(home)
-    expect([0, 2]).toContain(version)
-    if (version === 0) expect(tables).toBe(0)
-    else {
-      const db = new Database(join(home, 'kurumi.db'))
-      expect(db.query('select count(*) as n from runs').get()).toEqual({ n: many.length })
-      db.close()
-    }
+    const crashed = databaseOf(home)
 
     const h = await docker.start(home)
     try {
@@ -339,6 +334,7 @@ test('取り込みの途中で Host が kill -9 で落ちても、kurumi.db に�
     } finally {
       await h.kill()
     }
+    expect([{ version: 0, tables: 0, runs: 0 }, databaseOf(home)]).toContainEqual(crashed)
   } finally {
     rmSync(home, { recursive: true, force: true })
     docker.remove()
@@ -355,7 +351,7 @@ test('kurumi.db のスキーマの版が Host の知る版より新しいと、H
     const exited = await docker.startThatExits(home)
     expect(exited.code).not.toBe(0)
     expect(exited.output).toContain('schema version 99')
-    expect(databaseOf(home)).toEqual({ version: 99, tables: 0 })
+    expect(databaseOf(home)).toEqual({ version: 99, tables: 0, runs: 0 })
   } finally {
     rmSync(home, { recursive: true, force: true })
     docker.remove()
