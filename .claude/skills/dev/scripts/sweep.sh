@@ -56,14 +56,16 @@ done
 
 # 3. イメージ: 今あるどの checkout のタグでもない kurumi-agent
 keep=""
-for wt in $(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p'); do
-  [ -f "$wt/packages/agent/src/image.ts" ] || continue
-  if ! tag=$(bun -e "console.log((await import('$wt/packages/agent/src/image.ts')).agentImageTag())" 2>/dev/null); then
+while IFS= read -r wt; do
+  [ -d "$wt" ] || continue
+  if ! tag=$(WT="$wt" bun -e "console.log((await import(process.env.WT + '/packages/agent/src/image.ts')).agentImageTag())" 2>/dev/null); then
     echo "sweep: could not read the image tag of $wt; images were not checked" >&2
     exit 0
   fi
   keep="$keep $tag"
-done
+done <<EOF
+$(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p')
+EOF
 docker images --format '{{.Repository}}:{{.Tag}}' kurumi-agent | while read -r image; do
   case " $keep " in *" $image "*) continue ;; esac
   say "image $image"
