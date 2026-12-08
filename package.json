@@ -28,7 +28,7 @@
     "check": "bun run check:static && sh scripts/check-test.sh",
     "check:static": "oxlint --no-error-on-unmatched-pattern --report-unused-disable-directives-severity=error && knip --treat-config-hints-as-errors && oxfmt --check && sh scripts/check-image-sdk.sh && tsc --noEmit && tsc --noEmit -p apps/web && bun run --cwd apps/web build",
     "check:linux": "sh scripts/check-linux.sh",
-    "test": "bun test ./apps ./packages",
+    "test": "bun test --timeout=30000 ./apps ./packages",
     "host": "bun apps/host/src/main.ts",
     "launchd": "bun apps/launchd/src/main.ts",
     "web": "bun --hot apps/web/src/server.ts"

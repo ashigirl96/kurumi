@@ -41,6 +41,7 @@ CI は `static`（`bun run check:static`）と `test`（`bun run test`）を Lin
 | PR に commit を足したら、本文の Evidence、残した危険、積み方の説明を読み直す | 判断 |
 | root の `README.md` には一言の紹介と構成の図（mermaid）だけを、英語で置く。使い方・手順・設定の説明は `apps/host/README.md` に書く | 判断 |
 | PR を出す前に、macOS の手元で `sh scripts/check-test.sh` を流す。サンドボックス・Credential Gateway・Host を変えたら `KURUMI_DOCKER_CHECKS=1` で `apps/host/src/isolation.test.ts` を、エージェントの実行を変えたら `CLAUDE_REAL_TOKEN` を付けて `apps/cli/src/real.test.ts` も流す。CI はこの 2 つを流さない | 判断 |
+| 試験の時間切れは、root の `package.json` の `test` の `--timeout=30000` に任せる。ただし、ファイルを直に `bun test` で流すとこのフラグが渡らず 5 秒のままなので、本物の Host を起こす試験で単独でも 5 秒を越えるものには、試験ごとに `30_000` を付ける | `package.json` の `test`（CI が流し、`scripts/check-test.sh` も通す）の `--timeout=30000`。ファイルを直に流すときの `30_000` は判断 |
 
 ## Learning more about Effect
 
