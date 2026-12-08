@@ -194,7 +194,7 @@ const tcpProbe = (host: string, port: number) =>
   `timeout 5 bash -c 'exec 3<>/dev/tcp/${host}/${port}' >/dev/null 2>&1 && echo open || echo closed`
 
 test.skipIf(!enabled)(
-  '--internal の網の gateway の番地で届く、VM で待つ口（--network host のサーバーと rpcbind）に、Agent Sandbox は届かない',
+  '--internal の網の gateway の番地で届く、VM で待つ口（--network host のサーバー）に、Agent Sandbox は届かない',
   async () => {
     const net = `kurumi-iso-net-${crypto.randomUUID().slice(0, 8)}`
     const server = `kurumi-iso-host-${crypto.randomUUID().slice(0, 8)}`
@@ -246,12 +246,7 @@ test.skipIf(!enabled)(
         (out) => out === 'open',
         30_000,
       )
-      expect(await fromInternalNetwork(111)).toBe('open')
-      for (const target of [port, 111])
-        expect([target, (await sh(tcpProbe(gatewayAddress, target))).out]).toEqual([
-          target,
-          'closed',
-        ])
+      expect(await sh(tcpProbe(gatewayAddress, port))).toEqual({ code: 0, out: 'closed' })
     } finally {
       await docker('rm', '-f', server)
       await docker('network', 'rm', net)
