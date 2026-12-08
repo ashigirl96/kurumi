@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./run": "./src/run.ts",
+    "./run": "./src/execution/run.ts",
     "./testing": "./src/testing/harness.ts"
   },
   "dependencies": {

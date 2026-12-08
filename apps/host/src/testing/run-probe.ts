@@ -6,9 +6,9 @@ import { makeInbox, userMessage } from '@kurumi/agent/agent'
 import { Effect, Exit, Fiber } from 'effect'
 
 import { newId } from '../db.ts'
+import { executeRun } from '../execution/run.ts'
 import { projectsDir, recover, removeTree } from '../home.ts'
 import { type Access, makeRunTags } from '../internal-api.ts'
-import { executeRun } from '../run.ts'
 
 export type Ending = 'finish' | 'interrupt'
 

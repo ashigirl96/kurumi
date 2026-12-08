@@ -11,16 +11,16 @@ import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-ga
 import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
-import { caDir, codemodeDir, instructionsDir, removeTree, runTmpDir, workDir } from './home.ts'
+import { caDir, codemodeDir, instructionsDir, removeTree, runTmpDir, workDir } from '../home.ts'
 import {
   type Access,
   internalConnection,
   internalHost,
   type RunTags,
   runTagHeader,
-} from './internal-api.ts'
+} from '../internal-api.ts'
+import type { Start } from '../transcript.ts'
 import { recordToolCalls } from './tool-calls.ts'
-import type { Start } from './transcript.ts'
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
