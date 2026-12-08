@@ -66,7 +66,11 @@ const main = async () => {
 
   // `close()` は入力を閉じた後に CLI を止めるので、入力を終えるだけで終わった CLI と、止められた CLI を分ける
   process.on('SIGTERM', () => {
-    writeFileSync(join(dir, 'terminated'), '')
+    try {
+      writeFileSync(join(dir, 'terminated'), '')
+    } catch {
+      // 試験が一時ディレクトリを消した後に止められた CLI は、記す先が無い
+    }
     process.exit(143)
   })
 
