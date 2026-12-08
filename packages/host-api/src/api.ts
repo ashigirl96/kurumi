@@ -445,7 +445,7 @@ class SessionsGroup extends HttpApiGroup.make('sessions').add(
   }),
 ) {}
 
-class SchedulesGroup extends HttpApiGroup.make('schedules').add(
+export class SchedulesGroup extends HttpApiGroup.make('schedules').add(
   HttpApiEndpoint.get('list', '/schedules', { success: Schema.Array(Schedule) }),
   /** 規則を読めないとき、二度と起きないとき、間隔が 1 分より短いとき、過去の一度限りの日時のときは、保存せずに断る */
   HttpApiEndpoint.post('add', '/schedules', {

@@ -12,6 +12,13 @@ import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
 import {
+  type Access,
+  internalConnection,
+  internalHost,
+  type RunTags,
+  runTagHeader,
+} from './internal-api.ts'
+import {
   codemodeDir,
   instructionsDir,
   removeTree,
@@ -37,6 +44,8 @@ export type RunInput = {
   readonly start: Start
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly deniedHosts: ReadonlySet<string>
+  /** Agent が `kurumi.internal` で Host の内部 API を呼ぶための設定。名札は、この Run の Credential Gateway が動いている間だけ有効 */
+  readonly internalApi: { readonly url: string; readonly tags: RunTags; readonly access: Access }
   readonly onEvent: (event: GatewayEvent) => void
   readonly onToolCalls: (update: (calls: readonly ToolCall[]) => readonly ToolCall[]) => void
   readonly onUuid: (uuid: string) => void
@@ -81,12 +90,23 @@ export const executeRun = Effect.fn('executeRun')(
     // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
     mkdirSync(input.projectsDir, { recursive: true, mode: 0o700 })
     const proxyToken = crypto.randomUUID()
+    const { url, tags, access } = input.internalApi
+    const runTag = yield* Effect.acquireRelease(
+      Effect.sync(() => tags.issue(access)),
+      (tag) => Effect.sync(() => tags.revoke(tag)),
+    )
     const gateway = yield* Effect.acquireRelease(
       Effect.tryPromise(() =>
         startCredentialGateway({
           ca,
           proxyToken,
-          credentials: input.credentials,
+          // 同じ宛先の Connection があっても、後から足す内部 API が勝つ
+          credentials: new Map(input.credentials).set(internalHost, {
+            connection: internalConnection,
+            attach: { kind: 'header', header: runTagHeader, prefix: '' },
+            secret: runTag,
+          }),
+          upstreams: { [internalHost]: url },
           deniedHosts: input.deniedHosts,
           log: input.onEvent,
         }),

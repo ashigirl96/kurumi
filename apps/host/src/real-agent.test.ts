@@ -10,6 +10,7 @@ import type { ToolCall } from '@kurumi/host-api'
 import { Effect, Exit, Fiber } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
+import { makeRunTags } from './internal-api.ts'
 import { executeRun } from './run.ts'
 import { newId, projectsDir, recover, removeTree, type Start, unreadOf } from './sessions.ts'
 
@@ -65,6 +66,7 @@ const startAgent = (home: string, sessionId: string, start: Start) => {
       start,
       credentials,
       deniedHosts: new Set(),
+      internalApi: { url: 'http://127.0.0.1:1', tags: makeRunTags(), access: 'all' },
       onEvent: () => {},
       onToolCalls: (update) => {
         calls = update(calls)
