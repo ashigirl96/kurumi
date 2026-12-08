@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import type { ScheduleRule } from '@kurumi/host-api'
 
-import { decide } from './scheduler.ts'
+import { decide, makeFailureLog, occurrenceInput } from './scheduler.ts'
 
 const at = (time: string) => Date.parse(time)
 const minute = 60_000
@@ -148,4 +148,47 @@ describe('what a Schedule does at the wake', () => {
   test.each(cases)('%s', (_, s, now, { recorded = none, previousRunning = false }, expected) => {
     expect(decide(s, at(now), recorded, previousRunning)).toEqual(expected)
   })
+})
+
+describe('the input handed to the Agent', () => {
+  const base = { id: 'abc123', name: 'morning check', prompt: 'summarize the inbox' }
+  const scheduledAt = at('2026-12-07T09:00:00Z')
+
+  test('writes the scheduled time in the time zone of a cron rule, not the Host zone', () => {
+    const input = occurrenceInput(
+      { ...base, rule: { kind: 'cron', expression: '0 18 * * *', timeZone: 'Asia/Tokyo' } },
+      scheduledAt,
+      'America/New_York',
+    )
+    expect(input).toBe(
+      'This request comes from the schedule "morning check" (id abc123), scheduled for 2026-12-07T18:00:00+09:00.\n\nsummarize the inbox',
+    )
+  })
+
+  test('writes the scheduled time of a once rule in the Host zone, which the rule does not have', () => {
+    const input = occurrenceInput(
+      { ...base, rule: { kind: 'once', at: '2026-12-07T09:00:00Z' } },
+      scheduledAt,
+      'America/New_York',
+    )
+    expect(input).toContain('scheduled for 2026-12-07T04:00:00-05:00.')
+    expect(input.endsWith('\n\nsummarize the inbox')).toBe(true)
+  })
+})
+
+test('a failure is reported once per Schedule and message until that Schedule succeeds', () => {
+  const log = makeFailureLog()
+  expect([
+    log.shouldReport('a', 'disk full'),
+    log.shouldReport('a', 'disk full'),
+    log.shouldReport('b', 'disk full'),
+    log.shouldReport('a', 'locked'),
+    log.shouldReport('a', 'locked'),
+  ]).toEqual([true, false, true, true, false])
+  log.succeeded('a')
+  expect([
+    log.shouldReport('a', 'locked'),
+    log.shouldReport('a', 'locked'),
+    log.shouldReport('b', 'disk full'),
+  ]).toEqual([true, false, false])
 })

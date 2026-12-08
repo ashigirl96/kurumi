@@ -81,9 +81,23 @@ export const startHost = async (
   webOrigin = 'http://localhost:5173',
   env: Record<string, string> = {},
   home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
+  captureLogs = false,
 ) => {
   const port = await freePort()
-  const { proc, deniedHosts } = spawnHost(webOrigin, env, home, port, 'ignore')
+  const { proc, deniedHosts } = spawnHost(
+    webOrigin,
+    env,
+    home,
+    port,
+    captureLogs ? 'pipe' : 'ignore',
+  )
+  let logs = ''
+  for (const stream of [proc.stdout, proc.stderr])
+    if (stream instanceof ReadableStream)
+      void (async () => {
+        const decoder = new TextDecoder()
+        for await (const chunk of stream) logs += decoder.decode(chunk, { stream: true })
+      })()
   const url = `http://127.0.0.1:${port}`
   let token = ''
   for (let i = 0; ; i++) {
@@ -103,6 +117,8 @@ export const startHost = async (
     deniedHosts,
     url,
     token,
+    /** `captureLogs` で起こした Host の標準出力と標準エラー */
+    logs: () => logs,
     stop: async () => {
       proc.kill('SIGINT')
       await proc.exited
@@ -164,7 +180,10 @@ case "$1 $2" in
   while [ -f "$dir/rm-hold" ]; do /bin/sleep 0.05; done
   [ -f "$dir/rm-fails" ] && exit 1
   case "$*" in *leftover-*) [ -f "$dir/removable" ] || exit 1; /bin/rm "$dir/leftover";; esac;;
-"image inspect"|"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
+"image inspect")
+  [ -f "$dir/image-hold" ] && : > "$dir/image-held"
+  while [ -f "$dir/image-hold" ]; do /bin/sleep 0.05; done;;
+"network create"|"run -d"|"network connect"|"network rm"|"network prune") exit 0;;
 *) exit 1;;
 esac
 `,
@@ -228,6 +247,13 @@ esac
       else rmSync(join(bin, 'rm-hold'), { force: true })
     },
     removeHeld: () => existsSync(join(bin, 'rm-held')),
+    /** `holdImage(false)` まで `docker image inspect` を返さない。Run が Agent Sandbox を作る最初の `docker` なので、Run の記録の後で止まる。`imageHeld` は、止めた呼び出しが来たか */
+    holdImage: (hold = true) => {
+      rmSync(join(bin, 'image-held'), { force: true })
+      if (hold) writeFileSync(join(bin, 'image-hold'), '')
+      else rmSync(join(bin, 'image-hold'), { force: true })
+    },
+    imageHeld: () => existsSync(join(bin, 'image-held')),
     /** `holdPs(false)` まで `docker ps` を返さない。`psHeld` は、止めた `docker ps` が来たか */
     holdPs: (hold = true) =>
       hold

@@ -92,6 +92,8 @@ export const Run = Schema.Struct({
   startedAt: Schema.Number,
   finishedAt: Schema.optional(Schema.Number),
   status: RunStatus,
+  /** Occurrence の Run のとき、その Occurrence と Schedule。Schedule を消すと Occurrence も消え、この欄も無くなる */
+  occurrence: Schema.optional(Schema.Struct({ id: Schema.String, scheduleId: Schema.String })),
   /** 作った順 */
   replies: Schema.Array(Reply),
   events: Schema.Array(GatewayEvent),
@@ -129,6 +131,15 @@ export type Session = typeof Session.Type
 
 export const SessionDetail = Schema.Struct({
   session: Session,
+  /** Occurrence が始めた Session のとき、Agent に渡した依頼の文。会話の最初の項目として見せる */
+  occurrence: Schema.optional(
+    Schema.Struct({
+      id: Schema.String,
+      scheduleId: Schema.String,
+      scheduledAt: Schema.Number,
+      prompt: Schema.String,
+    }),
+  ),
   /** 受け付けた順 */
   messages: Schema.Array(Message),
   /** 作った順 */
@@ -198,7 +209,32 @@ export const Schedule = Schema.Struct({
 })
 export type Schedule = typeof Schedule.Type
 
-export const ScheduleDetail = Schema.Struct({ schedule: Schedule })
+/** 1 つの予定の時刻を処理した結果。Run を始めたか、理由を付けて見送ったかのどちらか */
+export const Occurrence = Schema.Struct({
+  id: Schema.String,
+  scheduleId: Schema.String,
+  scheduledAt: Schema.Number,
+  recordedAt: Schema.Number,
+  outcome: Schema.Union([
+    Schema.TaggedStruct('started', {
+      /** Run を始めたときの依頼の文 */
+      prompt: Schema.String,
+      /** その Session を消すと、Run も無くなる */
+      run: Schema.optional(
+        Schema.Struct({ id: Schema.String, sessionId: Schema.String, status: RunStatus }),
+      ),
+    }),
+    /** `late` は遅れの上限を過ぎた、`previousRunning` は同じ Schedule の前の Occurrence の Run がまだ動いている */
+    Schema.TaggedStruct('skipped', { reason: Schema.Literals(['late', 'previousRunning']) }),
+  ]),
+})
+export type Occurrence = typeof Occurrence.Type
+
+export const ScheduleDetail = Schema.Struct({
+  schedule: Schedule,
+  /** 予定の時刻の新しい順 */
+  occurrences: Schema.Array(Occurrence),
+})
 export type ScheduleDetail = typeof ScheduleDetail.Type
 
 /** 時刻帯の壁時計で書いた ISO の日時。`Intl` が読めない時刻帯は RangeError */

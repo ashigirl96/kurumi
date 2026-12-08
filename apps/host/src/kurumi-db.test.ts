@@ -320,7 +320,7 @@ test('読めない JSON と形の合わない JSON と記録の無い Session �
       expect((await apiOf(h)((c) => c.runs.list())).map((r) => r.id)).toEqual(
         oldestFirst.toReversed(),
       )
-      expect(databaseOf(home).version).toBe(3)
+      expect(databaseOf(home).version).toBe(4)
     } finally {
       await h.kill()
     }

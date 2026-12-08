@@ -1,4 +1,4 @@
-import type { ScheduleRule } from '@kurumi/host-api'
+import { formatInZone, type ScheduleRule } from '@kurumi/host-api'
 
 import { latestDue } from './schedule-rule.ts'
 
@@ -36,4 +36,34 @@ export const decide = (
   if (now - scheduledAt > s.maxLatenessMs) return { _tag: 'skip', scheduledAt, reason: 'late' }
   if (previousRunning) return { _tag: 'skip', scheduledAt, reason: 'previousRunning' }
   return { _tag: 'start', scheduledAt }
+}
+
+/** 一度限りの規則に時刻帯は無いので、Host の時刻帯で書く。Agent が「今日」を取り違えないため */
+const zoneOf = (rule: ScheduleRule, hostZone: string) =>
+  rule.kind === 'once' ? hostZone : rule.timeZone
+
+/** Agent に渡す入力。決まった形の前置きに、Schedule の名前と ID と、予定の時刻を Schedule の時刻帯の日時で書く */
+export const occurrenceInput = (
+  s: {
+    readonly id: string
+    readonly name: string
+    readonly prompt: string
+    readonly rule: ScheduleRule
+  },
+  scheduledAt: number,
+  hostZone: string,
+) =>
+  `This request comes from the schedule "${s.name}" (id ${s.id}), scheduled for ${formatInZone(scheduledAt, zoneOf(s.rule, hostZone))}.\n\n${s.prompt}`
+
+/** 同じ Schedule の同じ失敗は 1 度だけ知らせ、その Schedule が成功したら忘れる */
+export const makeFailureLog = () => {
+  const reported = new Map<string, string>()
+  return {
+    shouldReport: (scheduleId: string, message: string) => {
+      if (reported.get(scheduleId) === message) return false
+      reported.set(scheduleId, message)
+      return true
+    },
+    succeeded: (scheduleId: string) => void reported.delete(scheduleId),
+  }
 }

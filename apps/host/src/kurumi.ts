@@ -43,16 +43,18 @@ import {
   Exit,
   Fiber,
   FiberMap,
+  Latch,
   Layer,
   Option,
   Semaphore,
 } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
-import { openKurumiDb, type StoredMessage, type StoredSchedule } from './db.ts'
+import { type OccurrenceIds, openKurumiDb, type StoredMessage, type StoredSchedule } from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
 import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './schedule-rule.ts'
+import { makeFailureLog, occurrenceInput } from './scheduler.ts'
 import {
   newId,
   prepareRemoval,
@@ -66,6 +68,9 @@ import {
 const modelApi = 'api.anthropic.com:443'
 
 const stopTimeout = Duration.seconds(5)
+
+/** Schedule の登録・変更・再開で起きなくても、時計の飛びや取りこぼしを拾うために、これより長くは寝ない */
+const maxSleep = Duration.toMillis(Duration.minutes(1))
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -82,7 +87,8 @@ const sandboxLabels = (home: string, id: string) => [dockerLabel(home), sessionL
 
 type Live = {
   readonly sessionId: string
-  phase: 'accepting' | 'closing' | 'stopping' | 'failing'
+  /** `prompted` は、依頼の文だけを渡した Occurrence の Run が最初の result を受ける前。Message は引き受けない */
+  phase: 'prompted' | 'accepting' | 'closing' | 'stopping' | 'failing'
   spawned: boolean
   sandboxGone: boolean
   interrupt: (() => Promise<boolean>) | undefined
@@ -367,13 +373,16 @@ export class Kurumi extends Context.Service<
               (result.user_message_uuid === undefined ? [] : [result.user_message_uuid]),
           })
           // 渡した Message に返事が無ければ、それも Session の待ちの Message に数える
-          if (l.phase === 'accepting' && db.pendingMessages(l.sessionId).length === 0) {
+          if (
+            l.phase === 'prompted' ||
+            (l.phase === 'accepting' && db.pendingMessages(l.sessionId).length === 0)
+          ) {
             l.phase = 'closing'
             l.input.end()
           }
         }
         const stopAccepting = (l: Live) => {
-          if (l.phase === 'accepting') l.phase = 'failing'
+          if (l.phase === 'accepting' || l.phase === 'prompted') l.phase = 'failing'
         }
         const unreadOfRun = (l: Live) => {
           const ids = db.pendingAmong([...l.sent])
@@ -512,22 +521,31 @@ export class Kurumi extends Context.Service<
           }).pipe(Effect.timeoutOption(stopTimeout), Effect.map(Option.getOrElse(() => false)))
           if (!ended) yield* FiberMap.remove(fibers, id)
         })
+        const makeLive = (
+          sessionId: string,
+          phase: Live['phase'],
+          sent: Iterable<string>,
+        ): Live => ({
+          sessionId,
+          phase,
+          spawned: false,
+          sandboxGone: false,
+          interrupt: undefined,
+          sent: new Set(sent),
+          input: makeInbox(),
+          events: [],
+          toolCalls: [],
+        })
         const startRun = (sessionId: string, now = Date.now()) => {
           const pending = db.pendingMessages(sessionId)
           if (pending.length === 0)
             throw new Error(`session ${sessionId} has no message to start a run for`)
           const id = newId()
-          const l: Live = {
+          const l = makeLive(
             sessionId,
-            phase: 'accepting',
-            spawned: false,
-            sandboxGone: false,
-            interrupt: undefined,
-            sent: new Set(pending.map((m) => m.id)),
-            input: makeInbox(),
-            events: [],
-            toolCalls: [],
-          }
+            'accepting',
+            pending.map((m) => m.id),
+          )
           // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
           db.beginRun({ runId: id, sessionId, sent: [...l.sent], now })
           for (const m of pending) l.input.push(userMessage(m.id, m.text))
@@ -536,6 +554,70 @@ export class Kurumi extends Context.Service<
           fork(id, runFiber(id, sessionId, l))
           return id
         }
+        /** 新しい Session の排他は、記録を書いたのと同じ同期の区間で取る。Agent Sandbox の確認は要らない */
+        const startOccurrenceRun = (s: StoredSchedule, scheduledAt: number, ids: OccurrenceIds) => {
+          const l = makeLive(ids.sessionId, 'prompted', [])
+          l.input.push(
+            userMessage(ids.occurrenceId, occurrenceInput(s, scheduledAt, hostTimeZone())),
+          )
+          live.set(ids.runId, l)
+          busy.set(ids.sessionId, { _tag: 'running', runId: ids.runId })
+          fork(ids.runId, runFiber(ids.runId, ids.sessionId, l))
+          return ids.runId
+        }
+        // 登録・変更・再開の合図。掃引の前に閉じるので、掃引の最中の合図も取りこぼさない
+        const wake = Latch.makeUnsafe(false)
+        const poke = Effect.sync(() => void wake.openUnsafe())
+        const failures = makeFailureLog()
+        const reportFailure = (key: string, message: string) =>
+          failures.shouldReport(key, message)
+            ? Effect.logWarning(`could not process schedule ${key}: ${message}`)
+            : Effect.void
+        /** 1 つの Schedule の失敗は、ほかの Schedule の処理を止めない */
+        const sweep = (id: string) =>
+          Effect.try({
+            try: () => {
+              if (hostStopping) return undefined
+              const ids: OccurrenceIds = {
+                occurrenceId: crypto.randomUUID(),
+                sessionId: crypto.randomUUID(),
+                runId: newId(),
+              }
+              const swept = db.sweepSchedule(id, Date.now(), ids)
+              return swept?.decision._tag === 'start'
+                ? startOccurrenceRun(swept.schedule, swept.decision.scheduledAt, ids)
+                : undefined
+            },
+            catch: messageOf,
+          }).pipe(
+            Effect.tap(() => Effect.sync(() => failures.succeeded(id))),
+            Effect.flatMap((runId) => (runId === undefined ? Effect.void : started(runId))),
+            Effect.catch((message) => reportFailure(id, message)),
+          )
+        /** 次に起きるまでの時間 */
+        const tick = Effect.gen(function* () {
+          wake.closeUnsafe()
+          const listed = yield* Effect.try({ try: () => db.schedules(), catch: messageOf })
+          for (const s of listed) yield* sweep(s.id)
+          yield* Effect.sync(() => failures.succeeded('*'))
+          const now = Date.now()
+          return Math.max(
+            1,
+            Math.min(
+              maxSleep,
+              ...listed.flatMap((s) => toSchedule(s, now).next.slice(0, 1)).map((t) => t - now),
+            ),
+          )
+        }).pipe(
+          Effect.catchCause((cause) =>
+            reportFailure('*', reasonOf(cause)).pipe(Effect.as(maxSleep)),
+          ),
+        )
+        yield* tick.pipe(
+          Effect.flatMap((ms) => Effect.race(Effect.sleep(Duration.millis(ms)), wake.await)),
+          Effect.forever,
+          Effect.forkScoped,
+        )
         return Kurumi.of({
           status: Effect.gen(function* () {
             // 動いている Run の Session のコンテナは、その Run のもの
@@ -639,8 +721,10 @@ export class Kurumi extends Context.Service<
                       Effect.map((ids) => ids.length > 0),
                       Effect.orElseSucceed(() => true),
                     )
+              const occurrence = db.occurrenceOfSession(id)
               return {
                 session,
+                ...(occurrence === undefined ? {} : { occurrence }),
                 messages: db.messagesOfSession(id).map(toMessage),
                 replies: db.repliesOfSession(id),
                 runs: db.runsOfSession(id).map(toRun),
@@ -686,11 +770,17 @@ export class Kurumi extends Context.Service<
                 createdAt: now,
                 updatedAt: now,
               })
+              yield* poke
               return savedSchedule(id, now)
             }),
 
           getSchedule: (id) =>
-            findSchedule(id).pipe(Effect.map((s) => ({ schedule: toSchedule(s, Date.now()) }))),
+            findSchedule(id).pipe(
+              Effect.map((s) => ({
+                schedule: toSchedule(s, Date.now()),
+                occurrences: db.occurrencesOf(id),
+              })),
+            ),
 
           setSchedule: (id, patch) =>
             Effect.gen(function* () {
@@ -712,6 +802,7 @@ export class Kurumi extends Context.Service<
                 since: JSON.stringify(rule) === JSON.stringify(current.rule) ? current.since : now,
                 updatedAt: now,
               })
+              yield* poke
               return savedSchedule(id, now)
             }),
 
@@ -729,6 +820,7 @@ export class Kurumi extends Context.Service<
               const now = Date.now()
               if (current.paused)
                 db.updateSchedule({ ...current, paused: false, since: now, updatedAt: now })
+              yield* poke
               return savedSchedule(id, now)
             }),
 
