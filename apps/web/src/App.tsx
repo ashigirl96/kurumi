@@ -2,7 +2,14 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { useCallback, useEffect, useState } from 'react'
 
 import { host } from './host.ts'
-import { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, SessionsPanel } from './panels.tsx'
+import {
+  ActionsPanel,
+  ConnectionsPanel,
+  HostPanel,
+  RunsPanel,
+  SchedulesPanel,
+  SessionsPanel,
+} from './panels.tsx'
 
 /** Host の状態を `ms` ごとに読み直す。Web は状態を持たず、表示するだけ */
 const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
@@ -30,6 +37,7 @@ const loadTemplates = () => host((c) => c.connections.templates())
 const loadActions = () => host((c) => c.actions.list())
 const loadRuns = () => host((c) => c.runs.list())
 const loadSessions = () => host((c) => c.sessions.list())
+const loadSchedules = () => host((c) => c.schedules.list())
 
 const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
   const state = reachable === undefined ? 'checking' : reachable ? 'up' : 'down'
@@ -49,6 +57,7 @@ export const App = () => {
   const actions = usePoll(loadActions, 60_000)
   const runs = usePoll(loadRuns, 1000)
   const sessions = usePoll(loadSessions, 2000)
+  const schedules = usePoll(loadSchedules, 5000)
   const [selected, setSelected] = useState<string>()
   const loadDetail = useCallback(
     () =>
@@ -74,6 +83,7 @@ export const App = () => {
             <TabsTab value="actions">Actions</TabsTab>
             <TabsTab value="runs">Runs</TabsTab>
             <TabsTab value="sessions">Sessions</TabsTab>
+            <TabsTab value="schedules">Schedules</TabsTab>
           </TabsList>
           <TabsPanel value="host">
             <HostPanel status={status.value} error={status.error} />
@@ -98,6 +108,9 @@ export const App = () => {
               select={setSelected}
               refresh={() => Promise.all([sessions.refresh(), detail.refresh()])}
             />
+          </TabsPanel>
+          <TabsPanel value="schedules">
+            <SchedulesPanel schedules={schedules.value} refresh={schedules.refresh} />
           </TabsPanel>
         </Tabs>
       </main>

@@ -6,10 +6,15 @@ import {
   type MessageStatus,
   type Reply,
   type Run,
+  type Schedule,
+  type ScheduleRule,
+  type ScheduleRuleInput,
   type Session,
   type SessionDetail,
   type Template,
   type ToolCall,
+  describeRule,
+  formatScheduleTime,
   toolCallLimits,
 } from '@kurumi/host-api'
 import {
@@ -893,3 +898,445 @@ export const SessionsPanel = ({
     ) : null}
   </section>
 )
+
+type ScheduleForm = {
+  readonly name: string
+  readonly prompt: string
+  readonly kind: 'cron' | 'once' | 'every'
+  readonly expression: string
+  readonly at: string
+  readonly step: string
+  readonly unit: 'days' | 'weeks'
+  readonly time: string
+  readonly anchor: string
+  readonly weekdays: string
+  readonly timeZone: string
+  readonly maxLateness: string
+}
+
+const emptyForm: ScheduleForm = {
+  name: '',
+  prompt: '',
+  kind: 'cron',
+  expression: '0 9 * * *',
+  at: '',
+  step: '1',
+  unit: 'weeks',
+  time: '09:00',
+  anchor: '',
+  weekdays: '',
+  timeZone: '',
+  maxLateness: '',
+}
+
+const ruleForm = (r: ScheduleRule): Partial<ScheduleForm> =>
+  r.kind === 'once'
+    ? { kind: 'once', at: r.at }
+    : r.kind === 'cron'
+      ? { kind: 'cron', expression: r.expression, timeZone: r.timeZone }
+      : {
+          kind: 'every',
+          step: String('days' in r.every ? r.every.days : r.every.weeks),
+          unit: 'days' in r.every ? 'days' : 'weeks',
+          time: r.at,
+          anchor: r.anchor,
+          weekdays: r.weekdays?.join(',') ?? '',
+          timeZone: r.timeZone,
+        }
+
+const formOf = (s: Schedule): ScheduleForm => ({
+  ...emptyForm,
+  name: s.name,
+  prompt: s.prompt,
+  maxLateness: String(s.maxLatenessMs / 60_000),
+  ...ruleForm(s.rule),
+})
+
+const ruleOf = (f: ScheduleForm): ScheduleRuleInput => {
+  const timeZone = f.timeZone.trim() === '' ? undefined : f.timeZone.trim()
+  if (f.kind === 'once') return { kind: 'once', at: f.at.trim() }
+  if (f.kind === 'cron') return { kind: 'cron', expression: f.expression, timeZone }
+  const step = Number(f.step)
+  return {
+    kind: 'every',
+    every: f.unit === 'days' ? { days: step } : { weeks: step },
+    at: f.time.trim(),
+    anchor: f.anchor.trim(),
+    weekdays: f.weekdays.trim() === '' ? undefined : f.weekdays.split(',').map(Number),
+    timeZone,
+  }
+}
+
+const ruleKinds: { value: ScheduleForm['kind']; label: string }[] = [
+  { value: 'cron', label: 'Cron expression' },
+  { value: 'once', label: 'Once' },
+  { value: 'every', label: 'Every N days or weeks' },
+]
+
+const stepUnits: { value: ScheduleForm['unit']; label: string }[] = [
+  { value: 'days', label: 'days' },
+  { value: 'weeks', label: 'weeks' },
+]
+
+const ScheduleFields = ({
+  form,
+  set,
+}: {
+  form: ScheduleForm
+  set: (change: Partial<ScheduleForm>) => void
+}) => (
+  <>
+    <Field>
+      <FieldLabel>Name</FieldLabel>
+      <Input value={form.name} onValueChange={(name) => set({ name })} />
+    </Field>
+    <Field>
+      <FieldLabel>Prompt</FieldLabel>
+      <Textarea rows={3} value={form.prompt} onValueChange={(prompt) => set({ prompt })} />
+    </Field>
+    <Field>
+      <FieldLabel>Rule</FieldLabel>
+      <Select
+        items={ruleKinds}
+        value={form.kind}
+        onValueChange={(kind) => kind !== null && set({ kind })}
+      >
+        <SelectTrigger>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {ruleKinds.map((i) => (
+            <SelectItem key={i.value} value={i.value}>
+              {i.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+    {form.kind === 'cron' ? (
+      <Field>
+        <FieldLabel>Cron expression</FieldLabel>
+        <Input value={form.expression} onValueChange={(expression) => set({ expression })} />
+      </Field>
+    ) : null}
+    {form.kind === 'once' ? (
+      <Field>
+        <FieldLabel>Time (ISO with an offset)</FieldLabel>
+        <Input
+          value={form.at}
+          onValueChange={(at) => set({ at })}
+          placeholder="2026-12-05T09:00:00+09:00"
+        />
+      </Field>
+    ) : null}
+    {form.kind === 'every' ? (
+      <>
+        <Field>
+          <FieldLabel>Every N</FieldLabel>
+          <Input value={form.step} onValueChange={(step) => set({ step })} />
+        </Field>
+        <Field>
+          <FieldLabel>Unit</FieldLabel>
+          <Select
+            items={stepUnits}
+            value={form.unit}
+            onValueChange={(unit) => unit !== null && set({ unit })}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {stepUnits.map((i) => (
+                <SelectItem key={i.value} value={i.value}>
+                  {i.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field>
+          <FieldLabel>Time of day (HH:MM)</FieldLabel>
+          <Input value={form.time} onValueChange={(time) => set({ time })} />
+        </Field>
+        <Field>
+          <FieldLabel>First day (YYYY-MM-DD)</FieldLabel>
+          <Input value={form.anchor} onValueChange={(anchor) => set({ anchor })} />
+        </Field>
+        <Field>
+          <FieldLabel>Weekdays (optional, 0 is Sunday: 1,3)</FieldLabel>
+          <Input value={form.weekdays} onValueChange={(weekdays) => set({ weekdays })} />
+        </Field>
+      </>
+    ) : null}
+    {form.kind === 'once' ? null : (
+      <Field>
+        <FieldLabel>Time zone (optional)</FieldLabel>
+        <Input
+          value={form.timeZone}
+          onValueChange={(timeZone) => set({ timeZone })}
+          placeholder="defaults to the Host time zone"
+        />
+      </Field>
+    )}
+    <Field>
+      <FieldLabel>Maximum lateness in minutes (optional)</FieldLabel>
+      <Input
+        value={form.maxLateness}
+        onValueChange={(maxLateness) => set({ maxLateness })}
+        placeholder="1440 for once, 60 otherwise"
+      />
+    </Field>
+  </>
+)
+
+const ScheduleFormCard = ({
+  title,
+  submitLabel,
+  initial,
+  submit,
+}: {
+  title: string
+  submitLabel: string
+  initial: ScheduleForm
+  submit: (form: ScheduleForm) => Promise<unknown>
+}) => {
+  const [form, setForm] = useState(initial)
+  const [message, setMessage] = useState<string>()
+  return (
+    <form
+      className="card form"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void submit(form).then(
+          () => setMessage(undefined),
+          (err: Error) => setMessage(err.message),
+        )
+      }}
+    >
+      <h2>{title}</h2>
+      <ScheduleFields form={form} set={(change) => setForm((f) => ({ ...f, ...change }))} />
+      <InlineError message={message} />
+      <div>
+        <Button type="submit" data-variant="solid">
+          {submitLabel}
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+const scheduleBadge = (status: Schedule['status']) => (
+  <span className="badge" data-state={status}>
+    {status}
+  </span>
+)
+
+const nextText = (s: Schedule) =>
+  s.next[0] === undefined ? '—' : formatScheduleTime(s.rule, s.next[0])
+
+const ScheduleRow = ({
+  schedule: s,
+  show,
+  act,
+}: {
+  schedule: Schedule
+  show: (id: string) => void
+  act: (call: () => Promise<unknown>) => void
+}) => (
+  <tr>
+    <td>{s.name}</td>
+    <td className="mono">{describeRule(s.rule)}</td>
+    <td>{scheduleBadge(s.status)}</td>
+    <td className="mono">{nextText(s)}</td>
+    <td className="actions">
+      <Button aria-label={`Show ${s.name}`} onClick={() => show(s.id)}>
+        Show
+      </Button>
+      {s.status === 'ended' ? null : s.status === 'paused' ? (
+        <Button
+          aria-label={`Resume ${s.name}`}
+          onClick={() => act(() => host((h) => h.schedules.resume({ params: { id: s.id } })))}
+        >
+          Resume
+        </Button>
+      ) : (
+        <Button
+          aria-label={`Pause ${s.name}`}
+          onClick={() => act(() => host((h) => h.schedules.pause({ params: { id: s.id } })))}
+        >
+          Pause
+        </Button>
+      )}
+      <AlertDialog
+        onOpenChange={(open, details) => {
+          if (!open && details.returnValue === 'confirm')
+            act(() => host((h) => h.schedules.remove({ params: { id: s.id } })))
+        }}
+      >
+        <AlertDialogTrigger aria-label={`Remove ${s.name}`}>Remove</AlertDialogTrigger>
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <div data-slot="stack">
+            <AlertDialogTitle>Remove schedule {s.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Its occurrence records are deleted. The runs and sessions it started stay.
+            </AlertDialogDescription>
+          </div>
+          <div data-slot="row">
+            <AlertDialogClose>Keep {s.name}</AlertDialogClose>
+            <AlertDialogClose
+              data-variant="destructive"
+              value="confirm"
+              data-agent-confirm={`Deletes the ${s.name} schedule with its occurrence records`}
+            >
+              Yes, delete {s.name}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+    </td>
+  </tr>
+)
+
+const ScheduleView = ({
+  schedule: s,
+  refresh,
+}: {
+  schedule: Schedule
+  refresh: () => Promise<unknown>
+}) => (
+  <div className="stack">
+    <h2>
+      Schedule <span className="mono">{s.name}</span>
+    </h2>
+    <dl className="facts">
+      <div>
+        <dt>ID</dt>
+        <dd className="mono">{s.id}</dd>
+      </div>
+      <div>
+        <dt>Status</dt>
+        <dd>{scheduleBadge(s.status)}</dd>
+      </div>
+      <div>
+        <dt>Rule</dt>
+        <dd className="mono">{describeRule(s.rule)}</dd>
+      </div>
+      <div>
+        <dt>Maximum lateness</dt>
+        <dd>{s.maxLatenessMs / 60_000} minutes</dd>
+      </div>
+      <div>
+        <dt>Next</dt>
+        <dd className="mono">
+          {s.next.length === 0 ? '—' : s.next.map((t) => formatScheduleTime(s.rule, t)).join(' ')}
+        </dd>
+      </div>
+      <div>
+        <dt>Created</dt>
+        <dd>
+          <Time ms={s.createdAt} />
+        </dd>
+      </div>
+    </dl>
+    <div>
+      <h3>Prompt</h3>
+      <pre>{s.prompt}</pre>
+    </div>
+    <ScheduleFormCard
+      key={s.updatedAt}
+      title="Edit the schedule"
+      submitLabel="Save changes"
+      initial={formOf(s)}
+      submit={(f) =>
+        host((h) =>
+          h.schedules.set({
+            params: { id: s.id },
+            payload: {
+              name: f.name,
+              prompt: f.prompt,
+              rule:
+                JSON.stringify(ruleOf(f)) === JSON.stringify(ruleOf(formOf(s)))
+                  ? undefined
+                  : ruleOf(f),
+              maxLatenessMs:
+                f.maxLateness.trim() === '' ? undefined : Number(f.maxLateness) * 60_000,
+            },
+          }),
+        ).then(refresh)
+      }
+    />
+  </div>
+)
+
+export const SchedulesPanel = ({
+  schedules,
+  refresh,
+}: {
+  schedules?: readonly Schedule[] | undefined
+  refresh: () => Promise<unknown>
+}) => {
+  const [selected, setSelected] = useState<string>()
+  const [message, setMessage] = useState<string>()
+  const [added, setAdded] = useState(0)
+  const act = (call: () => Promise<unknown>) =>
+    void call().then(
+      () => (setMessage(undefined), refresh()),
+      (e: Error) => setMessage(e.message),
+    )
+  const shown = schedules?.find((s) => s.id === selected)
+
+  return (
+    <section aria-label="Schedules" className="stack">
+      <PanelHead title="Schedules">
+        A schedule is a rule for when to run the agent and a prompt to give it. Nothing starts a run
+        from a schedule yet; this panel keeps the rules and shows their next times.
+      </PanelHead>
+      <InlineError message={message} />
+      {schedules === undefined ? (
+        <Empty>Loading schedules…</Empty>
+      ) : schedules.length === 0 ? (
+        <Empty>No schedules yet. Add one below.</Empty>
+      ) : (
+        <ScrollTable label="Schedules list">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Rule</th>
+              <th scope="col">Status</th>
+              <th scope="col">Next</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {schedules.map((s) => (
+              <ScheduleRow key={s.id} schedule={s} show={setSelected} act={act} />
+            ))}
+          </tbody>
+        </ScrollTable>
+      )}
+      {shown ? <ScheduleView key={shown.id} schedule={shown} refresh={refresh} /> : null}
+      <ScheduleFormCard
+        key={added}
+        title="Add a schedule"
+        submitLabel="Add schedule"
+        initial={emptyForm}
+        submit={(f) =>
+          host((h) =>
+            h.schedules.add({
+              payload: {
+                name: f.name,
+                prompt: f.prompt,
+                rule: ruleOf(f),
+                maxLatenessMs:
+                  f.maxLateness.trim() === '' ? undefined : Number(f.maxLateness) * 60_000,
+              },
+            }),
+          ).then(() => (setAdded((n) => n + 1), refresh()))
+        }
+      />
+    </section>
+  )
+}

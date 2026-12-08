@@ -373,6 +373,145 @@ test('Host に繋がらなければ、そう出して 1 で終わる', async () 
   expect(r.err).toContain('kurumi: cannot reach the Host')
 })
 
+const scheduleId = (out: string) => /^id\t(\S+)$/m.exec(out)?.[1] ?? ''
+const nextTimes = (out: string) => [...out.matchAll(/^next\t(\S+)$/gm)].map((m) => m[1])
+
+test('Schedule を登録し、一覧と詳細で読み、変え、一時停止し、再開し、消せる。登録の出力に次の予定の時刻が 3 件出る', async () => {
+  const added = await kurumi([
+    'schedule',
+    'add',
+    'morning',
+    '--prompt',
+    'check the inbox',
+    '--cron',
+    '0 9 * * *',
+    '--time-zone',
+    'Asia/Tokyo',
+  ])
+  expect(added.code).toBe(0)
+  const id = scheduleId(added.out)
+  expect(added.out).toMatch(
+    new RegExp(
+      `^id\t${id}\nname\tmorning\nstatus\tactive\nrule\tcron 0 9 \\* \\* \\* \\(Asia/Tokyo\\)\nprompt\tcheck the inbox\nmax lateness\t1h\n(next\t\\S+T09:00:00\\+09:00\n){3}created\t\\S+\n$`,
+    ),
+  )
+  const [first] = nextTimes(added.out)
+  expect((await kurumi(['schedule', 'list'])).out).toBe(
+    `${id}\tactive\tmorning\tcron 0 9 * * * (Asia/Tokyo)\t${first}\n`,
+  )
+  expect((await kurumi(['schedule', 'show', id])).out).toBe(added.out)
+
+  const changed = await kurumi([
+    'schedule',
+    'set',
+    id,
+    '--name',
+    'evening',
+    '--prompt',
+    'summarize the day',
+    '--max-lateness-minutes',
+    '30',
+  ])
+  expect(changed.out).toContain('name\tevening\n')
+  expect(changed.out).toContain('prompt\tsummarize the day\n')
+  expect(changed.out).toContain('max lateness\t30m\n')
+  expect(nextTimes(changed.out)).toEqual(nextTimes(added.out))
+
+  const moved = await kurumi(['schedule', 'set', id, '--cron', '30 18 * * 1-5'])
+  expect(moved.out).toContain('rule\tcron 30 18 * * 1-5 (')
+  expect(nextTimes(moved.out)).toHaveLength(3)
+
+  const paused = await kurumi(['schedule', 'pause', id])
+  expect(paused.out).toContain('status\tpaused\n')
+  expect(paused.out).toContain('next\t-\n')
+  expect((await kurumi(['schedule', 'list'])).out).toMatch(/^\S+\tpaused\tevening\t.*\t-\n$/)
+  expect((await kurumi(['schedule', 'resume', id])).out).toContain('status\tactive\n')
+
+  expect(await kurumi(['schedule', 'rm', id])).toMatchObject({ code: 0, out: `removed ${id}\n` })
+  expect((await kurumi(['schedule', 'list'])).out).toBe('')
+  for (const args of [['show'], ['pause'], ['resume'], ['rm'], ['set', '--name', 'x']])
+    expect(await kurumi(['schedule', args[0]!, id, ...args.slice(1)])).toMatchObject({
+      code: 1,
+      err: `kurumi: no schedule ${id}\n`,
+    })
+})
+
+test('一度限りと、曜日を指定した N 週ごとの Schedule を登録できる。遅れの上限は省くと規則に応じた既定になる', async () => {
+  const at = new Date(Date.now() + 3_600_000).toISOString()
+  const once = await kurumi(['schedule', 'add', 'remind', '--prompt', 'p', '--once', at])
+  expect(once.code).toBe(0)
+  expect(once.out).toContain(`rule\tonce at ${at}\n`)
+  expect(once.out).toContain('max lateness\t1d\n')
+  expect(nextTimes(once.out)).toEqual([at.replace('Z', '+00:00').replace(/\.\d+/, '')])
+
+  const every = await kurumi([
+    'schedule',
+    'add',
+    'standup',
+    '--prompt',
+    'p',
+    '--every-weeks',
+    '2',
+    '--weekdays',
+    '3,1',
+    '--time',
+    '10:30',
+    '--anchor',
+    '2026-01-05',
+    '--time-zone',
+    'America/New_York',
+    '--max-lateness-minutes',
+    '10',
+  ])
+  expect(every.code).toBe(0)
+  expect(every.out).toContain(
+    'rule\tevery 2 weeks on Mon,Wed at 10:30 from 2026-01-05 (America/New_York)\n',
+  )
+  expect(every.out).toContain('max lateness\t10m\n')
+  expect(nextTimes(every.out)).toHaveLength(3)
+  for (const t of nextTimes(every.out)) expect(t).toMatch(/T10:30:00-0[45]:00$/)
+
+  for (const id of [scheduleId(once.out), scheduleId(every.out)])
+    expect((await kurumi(['schedule', 'rm', id])).code).toBe(0)
+})
+
+test('Host が断った規則は、理由を 1 行で出して 1 で終わり、保存されない。flag の組み合わせが誤っていても同じ', async () => {
+  const add = (...rule: string[]) => kurumi(['schedule', 'add', 'n', '--prompt', 'p', ...rule])
+  expect(await add('--cron', '0 0 9 * * *')).toMatchObject({
+    code: 1,
+    err: 'kurumi: cron takes 5 fields: minute hour day month weekday\n',
+  })
+  expect(await add('--once', '2020-01-01T09:00:00Z')).toMatchObject({
+    code: 1,
+    err: 'kurumi: the once time is in the past\n',
+  })
+  expect((await add('--cron', '0 9 * * *', '--time-zone', 'Mars/Base')).err).toBe(
+    'kurumi: unknown time zone: Mars/Base\n',
+  )
+  expect((await add('--every-days', '3', '--time', '09:00', '--anchor', 'someday')).err).toContain(
+    'the every anchor must be a real date',
+  )
+  const unnamed = await kurumi(['schedule', 'add', '', '--prompt', 'p', '--cron', '0 9 * * *'])
+  expect(unnamed.code).toBe(1)
+  expect(unnamed.err).toStartWith('kurumi: Expected a value with a length of at least 1')
+  expect((await add()).err).toBe(
+    'kurumi: choose the rule with --once, --cron, --every-days or --every-weeks\n',
+  )
+  expect((await add('--time', '09:00')).code).toBe(1)
+  expect((await add('--cron', '0 9 * * *', '--once', '2030-01-01T00:00:00Z')).code).toBe(1)
+  expect((await add('--every-days', '3')).err).toBe(
+    'kurumi: --every-days and --every-weeks need --time and --anchor\n',
+  )
+  expect((await kurumi(['schedule', 'list'])).out).toBe('')
+
+  const kept = await kurumi(['schedule', 'add', 'keep', '--prompt', 'p', '--cron', '0 9 * * *'])
+  const id = scheduleId(kept.out)
+  expect((await kurumi(['schedule', 'set', id, '--cron', 'not a cron'])).code).toBe(1)
+  expect((await kurumi(['schedule', 'set', id])).err).toBe('kurumi: nothing to change\n')
+  expect((await kurumi(['schedule', 'show', id])).out).toBe(kept.out)
+  expect((await kurumi(['schedule', 'rm', id])).code).toBe(0)
+})
+
 test('Zsh の補完を CLI の定義から作る。Template は保管が知る名前を候補に出す', async () => {
   const r = await kurumi(['--completions', 'zsh'])
   expect(r.code).toBe(0)

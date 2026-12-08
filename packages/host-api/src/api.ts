@@ -140,6 +140,102 @@ export const SessionDetail = Schema.Struct({
 })
 export type SessionDetail = typeof SessionDetail.Type
 
+export const ScheduleRule = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('once'), at: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal('cron'),
+    expression: Schema.String,
+    timeZone: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('every'),
+    every: Schema.Union([
+      Schema.Struct({ days: Schema.Number }),
+      Schema.Struct({ weeks: Schema.Number }),
+    ]),
+    at: Schema.String,
+    anchor: Schema.String,
+    weekdays: Schema.optional(Schema.Array(Schema.Number)),
+    timeZone: Schema.String,
+  }),
+])
+export type ScheduleRule = typeof ScheduleRule.Type
+
+/** 時刻帯を省くと Host の時刻帯になる */
+export const ScheduleRuleInput = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('once'), at: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal('cron'),
+    expression: Schema.String,
+    timeZone: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('every'),
+    every: Schema.Struct({
+      days: Schema.optional(Schema.Number),
+      weeks: Schema.optional(Schema.Number),
+    }),
+    at: Schema.String,
+    anchor: Schema.String,
+    weekdays: Schema.optional(Schema.Array(Schema.Number)),
+    timeZone: Schema.optional(Schema.String),
+  }),
+])
+export type ScheduleRuleInput = typeof ScheduleRuleInput.Type
+
+export const Schedule = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  prompt: Schema.String,
+  rule: ScheduleRule,
+  maxLatenessMs: Schema.Number,
+  /** 一時停止は利用者が決める。終了は、一度限りの日時が登録・再開より前か、Occurrence が記録されたとき */
+  status: Schema.Literals(['active', 'paused', 'ended']),
+  /** 有効なときだけ、今より後の予定の時刻を 3 件まで */
+  next: Schema.Array(Schema.Number),
+  createdAt: Schema.Number,
+  updatedAt: Schema.Number,
+})
+export type Schedule = typeof Schedule.Type
+
+export const ScheduleDetail = Schema.Struct({ schedule: Schedule })
+export type ScheduleDetail = typeof ScheduleDetail.Type
+
+/** 時刻帯の壁時計で書いた ISO の日時。`Intl` が読めない時刻帯は RangeError */
+export const formatInZone = (ms: number, timeZone: string) => {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZoneName: 'longOffset',
+    })
+      .formatToParts(new Date(ms))
+      .map((p) => [p.type, p.value]),
+  )
+  const offset = (parts['timeZoneName'] ?? 'GMT').replace('GMT', '') || '+00:00'
+  return `${parts['year']}-${parts['month']}-${parts['day']}T${parts['hour']}:${parts['minute']}:${parts['second']}${offset}`
+}
+
+export const formatScheduleTime = (rule: ScheduleRule, ms: number) =>
+  formatInZone(ms, rule.kind === 'once' ? 'UTC' : rule.timeZone)
+
+const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+export const describeRule = (rule: ScheduleRule) => {
+  if (rule.kind === 'once') return `once at ${rule.at}`
+  if (rule.kind === 'cron') return `cron ${rule.expression} (${rule.timeZone})`
+  const step = 'days' in rule.every ? `${rule.every.days} days` : `${rule.every.weeks} weeks`
+  const on =
+    rule.weekdays === undefined ? '' : ` on ${rule.weekdays.map((d) => weekdayNames[d]).join(',')}`
+  return `every ${step}${on} at ${rule.at} from ${rule.anchor} (${rule.timeZone})`
+}
+
 export const HostStatus = Schema.Struct({
   startedAt: Schema.Number,
   home: Schema.String,
@@ -176,6 +272,18 @@ export class MessageNotFound extends Schema.TaggedError<MessageNotFound>()(
 
 export class RunNotFound extends Schema.TaggedError<RunNotFound>()(
   'RunNotFound',
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
+export class ScheduleRejected extends Schema.TaggedError<ScheduleRejected>()(
+  'ScheduleRejected',
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+
+export class ScheduleNotFound extends Schema.TaggedError<ScheduleNotFound>()(
+  'ScheduleNotFound',
   { id: Schema.String },
   { httpApiStatus: 404 },
 ) {}
@@ -301,6 +409,55 @@ class SessionsGroup extends HttpApiGroup.make('sessions').add(
   }),
 ) {}
 
+class SchedulesGroup extends HttpApiGroup.make('schedules').add(
+  HttpApiEndpoint.get('list', '/schedules', { success: Schema.Array(Schedule) }),
+  /** 規則を読めないとき、二度と起きないとき、間隔が 1 分より短いとき、過去の一度限りの日時のときは、保存せずに断る */
+  HttpApiEndpoint.post('add', '/schedules', {
+    payload: Schema.Struct({
+      name: Schema.NonEmptyString,
+      prompt: Schema.NonEmptyString,
+      rule: ScheduleRuleInput,
+      /** 省くと、一度限りで 24 時間、繰り返しで 1 時間 */
+      maxLatenessMs: Schema.optional(Schema.Number),
+    }),
+    success: Schedule.pipe(HttpApiSchema.status(201)),
+    error: ScheduleRejected,
+  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
+  HttpApiEndpoint.get('get', '/schedules/:id', {
+    params: { id: Schema.String },
+    success: ScheduleDetail,
+    error: ScheduleNotFound,
+  }),
+  /** 規則が変わると、変えた時刻より前の予定の時刻は処理しない */
+  HttpApiEndpoint.patch('set', '/schedules/:id', {
+    params: { id: Schema.String },
+    payload: Schema.Struct({
+      name: Schema.optional(Schema.NonEmptyString),
+      prompt: Schema.optional(Schema.NonEmptyString),
+      rule: Schema.optional(ScheduleRuleInput),
+      maxLatenessMs: Schema.optional(Schema.Number),
+    }),
+    success: Schedule,
+    error: [ScheduleRejected, ScheduleNotFound],
+  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
+  /** 一時停止中の Schedule には何もしない */
+  HttpApiEndpoint.post('pause', '/schedules/:id/pause', {
+    params: { id: Schema.String },
+    success: Schedule,
+    error: ScheduleNotFound,
+  }),
+  /** 一時停止していない Schedule には何もしない。再開した時刻より前の予定の時刻は処理しない */
+  HttpApiEndpoint.post('resume', '/schedules/:id/resume', {
+    params: { id: Schema.String },
+    success: Schedule,
+    error: ScheduleNotFound,
+  }),
+  HttpApiEndpoint.delete('remove', '/schedules/:id', {
+    params: { id: Schema.String },
+    error: ScheduleNotFound,
+  }),
+) {}
+
 /** Host・CLI・Web の中継が共に使う Kurumi Home の場所 */
 export const kurumiHome = (env: Record<string, string | undefined>, userHome: string) => {
   const home = env['KURUMI_HOME'] ?? `${userHome}/.kurumi`
@@ -321,4 +478,5 @@ export class HostApi extends HttpApi.make('kurumi-host')
   .add(RunsGroup)
   .add(MessagesGroup)
   .add(SessionsGroup)
+  .add(SchedulesGroup)
   .prefix('/api') {}

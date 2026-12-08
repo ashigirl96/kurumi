@@ -2,7 +2,15 @@ import { Database } from 'bun:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { Message, MessageStatus, Reply, Run, RunStatus, Session } from '@kurumi/host-api'
+import type {
+  Message,
+  MessageStatus,
+  Reply,
+  Run,
+  RunStatus,
+  ScheduleRule,
+  Session,
+} from '@kurumi/host-api'
 
 import { type LegacyRun, readLegacyRuns } from './import-json.ts'
 
@@ -13,6 +21,32 @@ type Detail = Pick<Run, 'events' | 'toolCalls'>
 /** 処理中と待ちは Host のメモリから導くので、記録に残る返事済みと返事なしだけを持つ */
 export type StoredMessage = Omit<Message, 'status'> & {
   readonly outcome?: Extract<MessageStatus, { readonly _tag: 'answered' | 'unanswered' }>
+}
+
+export type StoredSchedule = {
+  readonly id: string
+  readonly name: string
+  readonly prompt: string
+  readonly rule: ScheduleRule
+  readonly maxLatenessMs: number
+  readonly paused: boolean
+  readonly since: number
+  readonly occurred: boolean
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+type ScheduleRow = {
+  id: string
+  name: string
+  prompt: string
+  rule: string
+  max_lateness_ms: number
+  paused: number
+  since: number
+  occurred: number
+  created_at: number
+  updated_at: number
 }
 
 type RunRow = {
@@ -99,6 +133,19 @@ const toMessage = (m: MessageRow, reply: Reply | undefined): StoredMessage => ({
       : {}),
 })
 
+const toSchedule = (r: ScheduleRow): StoredSchedule => ({
+  id: r.id,
+  name: r.name,
+  prompt: r.prompt,
+  rule: JSON.parse(r.rule),
+  maxLatenessMs: r.max_lateness_ms,
+  paused: r.paused === 1,
+  since: r.since,
+  occurred: r.occurred === 1,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+})
+
 const statusColumns = (status: RunStatus) =>
   [
     status._tag,
@@ -118,6 +165,11 @@ const replySelect = `
 const messageSelect = `
   select m.id, m.session_id, m.text, m.received_at, m.outcome, m.run_id, m.reply_seq
   from messages m`
+
+const scheduleSelect = `
+  select s.id, s.name, s.prompt, s.rule, s.max_lateness_ms, s.paused, s.since, s.created_at, s.updated_at,
+    exists (select 1 from occurrences o where o.schedule_id = s.id) as occurred
+  from schedules s`
 
 const importRuns = (db: Database, runs: readonly LegacyRun[]) => {
   const addSession = db.query('insert or ignore into sessions (id, created_at) values (?, ?)')
@@ -209,6 +261,29 @@ const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] =
   },
   // Run が引き受けた Message の id（JSON の配列）。Host が落ちたとき、引き受けていない待ちの Message を返事なしにしないため
   (db) => db.run("alter table runs add column sent text not null default '[]'"),
+  (db) =>
+    db.run(`
+      create table schedules (
+        id text primary key,
+        name text not null,
+        prompt text not null,
+        rule text not null,
+        max_lateness_ms integer not null,
+        paused integer not null,
+        since integer not null,
+        created_at integer not null,
+        updated_at integer not null
+      ) strict;
+      create table occurrences (
+        id text primary key,
+        schedule_id text not null references schedules(id) on delete cascade,
+        scheduled_at integer not null,
+        recorded_at integer not null,
+        prompt text,
+        skipped text check (skipped in ('late', 'previousRunning')),
+        check ((prompt is null) = (skipped is not null)),
+        unique (schedule_id, scheduled_at)
+      ) strict;`),
 ]
 
 const migrate = (db: Database, home: string) => {
@@ -452,6 +527,48 @@ export const openKurumiDb = (home: string) => {
     finishRun,
     interruptRunning,
     deleteSession: (id: string) => db.query('delete from sessions where id = ?').run(id),
+
+    schedules: () =>
+      db
+        .query<ScheduleRow, []>(`${scheduleSelect} order by s.created_at desc, s.rowid desc`)
+        .all()
+        .map(toSchedule),
+    schedule: (id: string) => {
+      const row = db.query<ScheduleRow, [string]>(`${scheduleSelect} where s.id = ?`).get(id)
+      return row === null ? undefined : toSchedule(row)
+    },
+    insertSchedule: (s: Omit<StoredSchedule, 'occurred'>) =>
+      db
+        .query(
+          'insert into schedules (id, name, prompt, rule, max_lateness_ms, paused, since, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          s.id,
+          s.name,
+          s.prompt,
+          JSON.stringify(s.rule),
+          s.maxLatenessMs,
+          s.paused ? 1 : 0,
+          s.since,
+          s.createdAt,
+          s.updatedAt,
+        ),
+    updateSchedule: (s: Omit<StoredSchedule, 'occurred' | 'createdAt'>) =>
+      db
+        .query(
+          'update schedules set name = ?, prompt = ?, rule = ?, max_lateness_ms = ?, paused = ?, since = ?, updated_at = ? where id = ?',
+        )
+        .run(
+          s.name,
+          s.prompt,
+          JSON.stringify(s.rule),
+          s.maxLatenessMs,
+          s.paused ? 1 : 0,
+          s.since,
+          s.updatedAt,
+          s.id,
+        ),
+    deleteSchedule: (id: string) => db.query('delete from schedules where id = ?').run(id),
 
     close: () => db.close(),
   }

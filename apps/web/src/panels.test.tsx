@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import type { Connection, Message, Reply, Run, Session, Template } from '@kurumi/host-api'
+import type { Connection, Message, Reply, Run, Schedule, Session, Template } from '@kurumi/host-api'
 
 declare global {
   // oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
@@ -21,7 +21,7 @@ document.elementsFromPoint = () => []
 
 const { cleanup, fireEvent, render, screen, waitFor } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
-const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, SessionsPanel } =
+const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, SchedulesPanel, SessionsPanel } =
   await import('./panels.tsx')
 
 // Host に繋がらない状態を既定にして、Host に要求を出す試験が本物のネットワークへ出ないようにする
@@ -514,4 +514,226 @@ test('Session の詳細から、その Session に Message を送れ、送り先
   expect(new URL(request.url).pathname).toBe('/api/messages')
   expect(await request.json()).toEqual({ text: 'keep going', sessionId: 's-new' })
   await screen.findByRole('alert')
+})
+
+const schedules: Schedule[] = [
+  {
+    id: 'sch-1',
+    name: 'morning',
+    prompt: 'check the inbox',
+    rule: { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Tokyo' },
+    maxLatenessMs: 3_600_000,
+    status: 'active',
+    next: [
+      Date.parse('2026-12-09T00:00:00Z'),
+      Date.parse('2026-12-10T00:00:00Z'),
+      Date.parse('2026-12-11T00:00:00Z'),
+    ],
+    createdAt: now - 100_000,
+    updatedAt: now - 100_000,
+  },
+  {
+    id: 'sch-2',
+    name: 'standup',
+    prompt: 'prepare the standup',
+    rule: {
+      kind: 'every',
+      every: { weeks: 2 },
+      at: '10:30',
+      anchor: '2026-01-05',
+      weekdays: [1, 3],
+      timeZone: 'America/New_York',
+    },
+    maxLatenessMs: 600_000,
+    status: 'paused',
+    next: [],
+    createdAt: now - 200_000,
+    updatedAt: now - 200_000,
+  },
+  {
+    id: 'sch-3',
+    name: 'remind',
+    prompt: 'call back',
+    rule: { kind: 'once', at: '2026-12-05T09:00:00+09:00' },
+    maxLatenessMs: 86_400_000,
+    status: 'ended',
+    next: [],
+    createdAt: now - 300_000,
+    updatedAt: now - 300_000,
+  },
+]
+
+const answerWith = (body: unknown, status = 200) => {
+  const requests: { method: string; path: string; body: unknown }[] = []
+  fetching.mockImplementationOnce(
+    Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init)
+        const text = await request.text()
+        requests.push({
+          method: request.method,
+          path: new URL(request.url).pathname,
+          body: text === '' ? undefined : JSON.parse(text, (_, v) => v ?? undefined),
+        })
+        return new Response(JSON.stringify(body), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+      { preconnect: () => {} },
+    ),
+  )
+  return requests
+}
+
+test('Schedule の一覧に、名前・規則・状態・次の予定の時刻を出し、一時停止中は再開、終わったものは操作を置かない', () => {
+  render(<SchedulesPanel schedules={schedules} refresh={refresh} />)
+  const rows = screen.getAllByRole('row').map((r) => r.textContent)
+  expect(rows).toContain(
+    'morningcron 0 9 * * * (Asia/Tokyo)active2026-12-09T09:00:00+09:00ShowPauseRemove',
+  )
+  expect(rows).toContain(
+    'standupevery 2 weeks on Mon,Wed at 10:30 from 2026-01-05 (America/New_York)paused—ShowResumeRemove',
+  )
+  expect(rows).toContain('remindonce at 2026-12-05T09:00:00+09:00ended—ShowRemove')
+  expect(screen.queryByRole('button', { name: 'Pause standup' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Resume standup' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Pause remind' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Resume remind' })).toBeNull()
+})
+
+test('Schedule の詳細に、依頼の文と次の予定の時刻を 3 件出し、編集の欄に今の値を入れる', () => {
+  render(<SchedulesPanel schedules={schedules} refresh={refresh} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Show morning' }))
+  expect(screen.getByText('check the inbox', { selector: 'pre' })).toBeTruthy()
+  expect(screen.getByText('Next', { selector: 'dt' }).nextSibling?.textContent).toBe(
+    '2026-12-09T09:00:00+09:00 2026-12-10T09:00:00+09:00 2026-12-11T09:00:00+09:00',
+  )
+  expect(screen.getByText('Maximum lateness').nextSibling?.textContent).toBe('60 minutes')
+  expect(screen.getAllByLabelText<HTMLInputElement>('Name').map((i) => i.value)).toContain(
+    'morning',
+  )
+  expect(screen.getAllByLabelText<HTMLInputElement>('Cron expression')[0]!.value).toBe('0 9 * * *')
+  expect(screen.getAllByLabelText<HTMLInputElement>('Time zone (optional)')[0]!.value).toBe(
+    'Asia/Tokyo',
+  )
+})
+
+test('Schedule が無いときと、Host に繋がらないときの表示', () => {
+  const { unmount } = render(<SchedulesPanel schedules={[]} refresh={refresh} />)
+  expect(screen.getByText(/No schedules yet/)).toBeTruthy()
+  expect(screen.queryByRole('table')).toBeNull()
+  unmount()
+  render(<SchedulesPanel refresh={refresh} />)
+  expect(screen.getByText('Loading schedules…')).toBeTruthy()
+})
+
+test('an agent finds every Schedules control by name and Remove needs a confirmation', async () => {
+  const agent = createAgent({ allow: (step) => !step.confirm })
+  render(<SchedulesPanel schedules={schedules} refresh={refresh} />)
+  const labels = named(agent)
+  for (const label of [
+    'Show morning',
+    'Pause morning',
+    'Remove morning',
+    'Resume standup',
+    'Name',
+    'Prompt',
+    'Rule',
+    'Cron expression',
+    'Time zone (optional)',
+    'Maximum lateness in minutes (optional)',
+    'Add schedule',
+  ])
+    expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  const remove = await agent.act({
+    steps: [{ ref: 'Remove morning', action: 'press', args: ['Yes, delete morning'] }],
+  })
+  expect(remove.ok).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Remove morning' }))
+  expect(screen.getByText(/The runs and sessions it started stay/)).toBeTruthy()
+})
+
+test('一時停止と再開の操作は、その Schedule の操作を Host に送り、一覧を読み直す', async () => {
+  let refreshed = 0
+  const requests = answerWith({ ...schedules[0]!, status: 'paused', next: [] })
+  render(<SchedulesPanel schedules={schedules} refresh={() => Promise.resolve(refreshed++)} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Pause morning' }))
+  await waitFor(() => expect(refreshed).toBe(1))
+  expect(requests).toEqual([
+    { method: 'POST', path: '/api/schedules/sch-1/pause', body: undefined },
+  ])
+
+  const resume = answerWith({ ...schedules[1]!, status: 'active' })
+  fireEvent.click(screen.getByRole('button', { name: 'Resume standup' }))
+  await waitFor(() => expect(refreshed).toBe(2))
+  expect(resume).toEqual([{ method: 'POST', path: '/api/schedules/sch-2/resume', body: undefined }])
+})
+
+test('Host が断った操作は、理由をその場に出す', async () => {
+  answerWith({ _tag: 'ScheduleNotFound', id: 'sch-1' }, 404)
+  render(<SchedulesPanel schedules={schedules} refresh={refresh} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Pause morning' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('no schedule sch-1')
+})
+
+test('Schedule の登録は、欄の値を規則にして Host に送り、断られたら理由を出して欄を残す', async () => {
+  const requests = answerWith({ ...schedules[0]!, id: 'sch-9', name: 'daily' }, 201)
+  let refreshed = 0
+  render(<SchedulesPanel schedules={[]} refresh={() => Promise.resolve(refreshed++)} />)
+  fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'daily' } })
+  fireEvent.input(screen.getByLabelText('Prompt'), { target: { value: 'say hi' } })
+  fireEvent.input(screen.getByLabelText('Maximum lateness in minutes (optional)'), {
+    target: { value: '15' },
+  })
+  fireEvent.submit(screen.getByRole('button', { name: 'Add schedule' }).closest('form')!)
+  await waitFor(() => expect(refreshed).toBe(1))
+  expect(requests).toEqual([
+    {
+      method: 'POST',
+      path: '/api/schedules',
+      body: {
+        name: 'daily',
+        prompt: 'say hi',
+        rule: { kind: 'cron', expression: '0 9 * * *' },
+        maxLatenessMs: 900_000,
+      },
+    },
+  ])
+  expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('')
+
+  answerWith({ _tag: 'ScheduleRejected', message: 'the once time is in the past' }, 400)
+  fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'late' } })
+  fireEvent.input(screen.getByLabelText('Prompt'), { target: { value: 'p' } })
+  fireEvent.submit(screen.getByRole('button', { name: 'Add schedule' }).closest('form')!)
+  expect((await screen.findByRole('alert')).textContent).toContain('the once time is in the past')
+  expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('late')
+})
+
+test('Schedule の編集は、直していない規則を送らず、直した欄だけを今の値と一緒に送る', async () => {
+  const requests = answerWith({ ...schedules[0]!, name: 'evening' })
+  let refreshed = 0
+  render(<SchedulesPanel schedules={schedules} refresh={() => Promise.resolve(refreshed++)} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Show morning' }))
+  const [name] = screen.getAllByLabelText('Name')
+  fireEvent.input(name!, { target: { value: 'evening' } })
+  fireEvent.submit(screen.getByRole('button', { name: 'Save changes' }).closest('form')!)
+  await waitFor(() => expect(refreshed).toBe(1))
+  expect(requests).toEqual([
+    {
+      method: 'PATCH',
+      path: '/api/schedules/sch-1',
+      body: { name: 'evening', prompt: 'check the inbox', maxLatenessMs: 3_600_000 },
+    },
+  ])
+
+  const moved = answerWith({ ...schedules[0]! })
+  fireEvent.input(screen.getAllByLabelText('Cron expression')[0]!, {
+    target: { value: '0 18 * * 1-5' },
+  })
+  fireEvent.submit(screen.getByRole('button', { name: 'Save changes' }).closest('form')!)
+  await waitFor(() => expect(refreshed).toBe(2))
+  expect(moved[0]!.body).toMatchObject({
+    rule: { kind: 'cron', expression: '0 18 * * 1-5', timeZone: 'Asia/Tokyo' },
+  })
 })
