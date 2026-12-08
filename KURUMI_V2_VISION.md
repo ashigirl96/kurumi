@@ -346,7 +346,7 @@ flowchart TD
 
 ### 5.4 Kurumi自身の内部機能
 
-Kurumi自身の内部機能（会話の検索、予定など）は、外部のCredentialを持たず、Hostの状態に触れるので、外部サービスと分けて扱う。必要になったら、Agent Sandboxの `kurumi` Pluginが、Credential Gatewayの予約した宛先（`kurumi.internal`）を通してHostの内部機能のAPIを呼ぶ。Runの識別はCredential Gatewayが決め、認可はHostの内部機能のAPIが行う。必要になるまで、この経路は作らない。
+Kurumi自身の内部機能（会話の検索、予定など）は、外部のCredentialを持たず、Hostの状態に触れるので、外部サービスと分けて扱う。Agent Sandboxの `kurumi` Pluginが、Credential Gatewayの予約した宛先（`kurumi.internal`）を通してHostの内部機能のAPIを呼ぶ。Runの識別はCredential Gatewayが決め、認可はHostの内部機能のAPIが行う。`kurumi` Pluginはイメージの `~/.codemode/plugins/` に置いて読み取り専用で重ね、Connectionの設定行は要らず、Actionは内部機能のAPIの定義から作る。今の内部機能はScheduleである。
 
 ---
 
