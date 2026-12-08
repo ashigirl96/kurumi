@@ -39,6 +39,7 @@ test('エージェントのコンテナは、ネットワークを持たず、Cr
     '-v /h/etc/codemode:/.codemode:ro',
     '-v /h/etc/claude-code:/etc/claude-code:ro',
     '-v /h/work:/work',
+    '--mount type=image,source=kurumi-agent:x,image-subpath=home/kurumi/.codemode/plugins,target=/home/kurumi/.codemode/plugins',
     '-v /h/sessions/s/projects:/cfg/projects',
   ])
     expect(p).toContain(expected)

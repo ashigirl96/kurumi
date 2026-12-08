@@ -39,6 +39,8 @@ export type Sandbox = {
 const proxyPort = 3128
 const containerCaBundle = '/etc/kurumi/ca.pem'
 const containerHome = '/home/kurumi'
+
+const kurumiPluginsSubpath = 'home/kurumi/.codemode/plugins'
 const containerGatewayDir = '/run/kurumi'
 
 /** Docker Desktop では、ソケットのファイルだけを mount すると非 root の利用者が EACCES になるので、ディレクトリごと渡す */
@@ -121,6 +123,9 @@ export const dockerRunArgs = (
   `${spec.workDir}:/work`,
   '-v',
   `${spec.homeDir}:${containerHome}`,
+  // Run ごとの書き込める HOME がイメージの中身を隠すので、Plugin のディレクトリだけを読み取り専用で重ねる
+  '--mount',
+  `type=image,source=${spec.image},image-subpath=${kurumiPluginsSubpath},target=${containerHome}/.codemode/plugins`,
   '-v',
   `${spec.caBundlePath}:${containerCaBundle}:ro`,
   '-w',

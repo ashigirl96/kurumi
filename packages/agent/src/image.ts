@@ -38,6 +38,9 @@ export const ensureImage = async (tag = agentImageTag(), contextDir = agentImage
   return tag
 }
 
+/** イメージが Codemode のユーザーの Plugin のディレクトリに持つので、Connection が無くても読み込まれる */
+export const kurumiPlugin = 'kurumi'
+
 const actionsPath = '/opt/kurumi/actions.json'
 
 export type ImageAction = {
