@@ -207,6 +207,38 @@ test.skipIf(token === undefined || githubPat === undefined)(
 )
 
 test.skipIf(token === undefined)(
+  'Agent が案内だけを頼りに kurumi Plugin で Schedule を登録し、Host API に同じ Schedule が出る',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const marker = `kurumi-schedule-${crypto.randomUUID().slice(0, 8)}`
+    const r = await start(
+      `Using only the Actions listed in your rules, add a Schedule named ${marker} that runs once on 2030-01-01 at 09:00 Asia/Tokyo with the prompt "Say hello". Reply with exactly: done`,
+    )
+    expect(r.code).toBe(0)
+    const schedules: { id: string; name: string; rule: { kind: string } }[] =
+      await apiJson('/schedules')
+    const added = schedules.find((s) => s.name === marker)
+    try {
+      expect(added?.rule.kind).toBe('once')
+      const run: { events: { kind: string; connection?: string }[]; toolCalls: ToolCall[] } =
+        JSON.parse((await kurumi(['run', 'show', r.run])).out)
+      expect(run.toolCalls).toContainEqual(
+        expect.objectContaining({
+          name: 'Bash',
+          input: expect.objectContaining({ command: expect.stringContaining('kurumi.schedules') }),
+        }),
+      )
+      expect(run.events).toContainEqual(
+        expect.objectContaining({ kind: 'sent', connection: 'kurumi.internal' }),
+      )
+    } finally {
+      if (added !== undefined) await apiJson(`/schedules/${added.id}`, 'DELETE').catch(() => {})
+    }
+  },
+  300_000,
+)
+
+test.skipIf(token === undefined)(
   '同じ Session の 2 つ目の Run の Agent が、1 つ目の Run で伝えた言葉を答え、1 つ目の Run のファイルを /work で読める',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
@@ -553,21 +585,22 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
-  '同時に動く 2 つの Session の Run は同じ Action の案内を読み、Connection を無効にすると、次の Run からは読まない',
+  '同時に動く 2 つの Session の Run は同じ Action の案内を読み、Connection を無効にすると、次の Run からはその Plugin の Action を読まず、kurumi の Action は読み続ける',
   async () => {
     await addConnections()
     const ask =
-      'Without using any tools, list every Action in your rules as plugin.action, comma separated. If your rules say no Action is available, reply with exactly: none'
+      'Without using any tools, list every Action in your rules as plugin.action, comma separated.'
     try {
       const enabled = await Promise.all([start(ask), start(ask)])
       expect(enabled.map((r) => r.code)).toEqual([0, 0])
       for (const r of enabled) expect(r.out).toContain('github.issue.get')
+      for (const r of enabled) expect(r.out).toContain('kurumi.schedules.add')
       expect(enabled[0].session).not.toBe(enabled[1].session)
 
       expect((await kurumi(['connection', 'disable', 'github'])).code).toBe(0)
       const disabled = await start(ask)
       expect(disabled.code).toBe(0)
-      expect(disabled.out.toLowerCase()).toContain('none')
+      expect(disabled.out).toContain('kurumi.schedules.add')
       expect(disabled.out).not.toContain('github')
       expect(await toolCallsOf(disabled.run)).toEqual([])
     } finally {
