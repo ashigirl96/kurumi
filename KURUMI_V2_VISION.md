@@ -236,7 +236,7 @@ Host APIは、CLIとWebに公開する唯一の操作の契約である。Effect
 `Kurumi`（`apps/host/src/kurumi.ts`）が、Hostのユースケースを提供する唯一のサービスである。HTTP・CLI・Reactに依存しない。Host APIの型（`packages/host-api` のスキーマ）を入出力に使うので、契約とサービスの間に変換の層を置かない。
 
 - Connectionは、今の保管（`packages/connections` の SQLite）に読み書きする。
-- Messageは、`kurumi.db` に保存してから受け付けたと応答する。そのSessionでRunが動いていなければ、待ちのMessageを古い順に全部入力に入れたRunを `running` として記録し、Hostの寿命に結んだfiberの中でStreaming Inputで実行する。動いていて入力を受け付けていれば、`uuid` と `priority: 'next'` を付けてそのRunの入力に渡し、処理中にする。入力を締め切った後か止めている最中なら、Messageは待ちのまま残り、そのRunが終わったあとの次のRunが処理する。保存した後にRunの記録に失敗しても、Messageは断らず、待ちのまま受け付ける。RunはResultを受けるたびにReplyを記録し、渡したMessageのすべてにReplyが付き、Sessionに待ちのMessageが無ければ入力を閉じて成功で終わる。Hostが止まると、走っているRunを中断し、コンテナ・中継・ネットワーク・Credential Gatewayを片付けてから終わる。利用者がRunを止めたときも、同じ片付けを終えてから応答する。
+- Messageは、`kurumi.db` に保存してから受け付けたと応答する。そのSessionでRunが動いていなければ、待ちのMessageを古い順に全部入力に入れたRunを `running` として記録し、Hostの寿命に結んだfiberの中でStreaming Inputで実行する。動いていて入力を受け付けていれば、`uuid` と `priority: 'next'` を付けてそのRunの入力に渡し、処理中にする。入力を締め切った後か止めている最中なら、Messageは待ちのまま残り、そのRunが終わったあとの次のRunが処理する。保存した後にRunの記録に失敗しても、Messageは断らず、待ちのまま受け付ける。RunはResultを受けるたびにReplyを記録し、渡したMessageのすべてにReplyが付き、Sessionに待ちのMessageが無ければ入力を閉じて成功で終わる。Hostが止まると、走っているRunを中断し、コンテナとCredential Gatewayを片付けてから終わる。利用者がRunを止めたときも、同じ片付けを終えてから応答する。
 - 作業ファイルはKurumi Homeの `work/` に1つ置き、すべてのSessionのRunが `/work` で読み書きする。Hostは作業ファイルの競合を防がない。Session・Run・Message・Replyの記録はKurumi Homeの直下の `kurumi.db`（SQLite）に置き、書くのはHostの1本の接続だけである。Hostが落ちても、コミットした記録は再起動の後も残る。古い版のJSONのRunの記録は、起動のときに1度だけ取り込む。走っているRunのTool CallとCredential Gatewayの出来事はHostのメモリにだけあり、Runを終えたときに記録に入る。Hostが落ちたときに動いていたRunは、次の起動で `interrupted`（`host`）になり、再実行しない。
 - Agentのコンテナには、Kurumi HomeとSessionの名札を付ける。Hostは、Sessionを指定したMessageとSessionの削除を受け付ける前に、その名札のコンテナをDockerに問い合わせて消し直す。消えたと確かめられない（コンテナが残る、Dockerに問い合わせられない）間は、古いAgent Sandboxの停止を確かめられないという理由の `SessionBusy` で断る。別のSessionのRunは断らない。Hostが覚えていなくても名札で見分けるので、再起動の後も同じく守る。Sessionの詳細は、古いAgent Sandboxが残っているかを返す。
 - 会話の文脈はClaude Agent SDKのSessionの保存と再開で引き継ぎ、Kurumiは独自の会話の履歴を持たない。Hostは、前のRunの最後の発言が会話記録に残っているかを確かめてから再開し、残っていなければ会話記録の消失としてRunを失敗させる。
@@ -262,7 +262,7 @@ sequenceDiagram
     A-->>U: 202 Message
     K->>R: fiberで実行
     R->>G: Runだけのプロキシの資格情報で起動
-    R->>S: --internal のネットワークでClaude Code CLIを起動
+    R->>S: --network none のコンテナでClaude Code CLIを起動（Gatewayの Unix ソケットだけをmount）
     S->>G: 外部への要求
     G-->>R: 出来事をRunに積む
     R-->>K: succeeded / failed / interrupted を記録
@@ -304,17 +304,18 @@ flowchart TD
             CORE -.-> POL
         end
     end
-    subgraph AS["Agent Sandbox（--internal のネットワーク）"]
+    subgraph AS["Agent Sandbox（--network none）"]
         CC["Claude Code CLI<br/>settingSources: user・project で指示と rules を読む"] -->|"Bash"| EX["codemode exec<br/>モデルのコードと同梱の Plugin"]
         CC -->|"Bash"| ANY["git・gh・curl など"]
+        Entry["kurumi-entry<br/>127.0.0.1:3128 を Unix ソケットへ流す"]
     end
     GEN -.->|"案内は /etc/claude-code の中に、設定は /.codemode に読み取り専用で mount"| AS
-    EX -->|"HTTPS_PROXY"| Relay["中継"]
-    ANY -->|"HTTPS_PROXY"| Relay
-    CC -->|"HTTPS_PROXY"| Relay
-    Relay --> CORE
+    EX -->|"HTTPS_PROXY"| Entry
+    ANY -->|"HTTPS_PROXY"| Entry
+    CC -->|"HTTPS_PROXY"| Entry
+    Entry -->|"/run/kurumi/gateway.sock<br/>Run ごとの Unix ソケット"| CORE
     CORE --> EXT["外部の API"]
-    Relay -.->|"内部機能が要るときだけ<br/>予約した宛先 kurumi.internal"| INT["Host の内部機能の API"]
+    CORE -.->|"内部機能が要るときだけ<br/>予約した宛先 kurumi.internal"| INT["Host の内部機能の API"]
 ```
 
 ### 5.1 機能の提供：CodemodeとPlugin

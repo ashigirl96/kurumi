@@ -16,10 +16,7 @@ flowchart TD
     end
 
     subgraph Docker["Docker Desktop"]
-        subgraph Net["Per-run network, --internal"]
-            Agent["Agent Sandbox<br/>Claude Code CLI"]
-        end
-        Relay["TCP relay<br/>holds no secrets"]
+        Agent["Agent Sandbox, --network none<br/>Claude Code CLI"]
     end
 
     External["External services"]
@@ -35,7 +32,6 @@ flowchart TD
     API --> App
     App --> Store
     App -->|"Claude Agent SDK, docker run"| Agent
-    Agent -->|"HTTPS_PROXY, per-run token"| Relay
-    Relay --> Gateway
+    Agent -->|"HTTPS_PROXY, per-run token<br/>per-run Unix socket at /run/kurumi"| Gateway
     Gateway -->|"Credential attached"| External
 ```

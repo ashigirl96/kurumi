@@ -5,7 +5,7 @@
 ## 実行
 
 **Host（ホスト）**:
-利用者の Mac で動く、Kurumi の唯一の実行主体のサーバー。Connection の保管、Schedule と Occurrence の記録、Run の実行と状態、Credential Gateway と Agent Sandbox を持つ。Run ごとに Credential Gateway、中継、Agent Sandbox を作り、終わったら消す。
+利用者の Mac で動く、Kurumi の唯一の実行主体のサーバー。Connection の保管、Schedule と Occurrence の記録、Run の実行と状態、Credential Gateway と Agent Sandbox を持つ。Run ごとに Credential Gateway と Agent Sandbox を作り、終わったら消す。
 _Avoid_: backend、daemon
 
 **Host API（Host の API）**:
@@ -53,7 +53,7 @@ Run の中で Agent が Claude Code のツール（Bash・Read など）を 1 �
 _Avoid_: Action、tool use、audit log
 
 **Agent Sandbox（エージェントの実行環境）**:
-エージェントの CLI と、モデルが書いたコードが動く、Run ごとの隔離された環境。外へ出る経路の無いネットワークに居て、Credential を持たず、外への通信はすべて中継を経て Credential Gateway を通る。
+エージェントの CLI と、モデルが書いたコードが動く、Run ごとの隔離された環境。ネットワークのインターフェースは loopback だけで、Credential を持たず、外への通信はすべて、Host が mount した Unix ソケットを経て Credential Gateway を通る。
 _Avoid_: container、agent container
 
 ## 境界
