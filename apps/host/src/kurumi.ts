@@ -430,8 +430,11 @@ export class Kurumi extends Context.Service<
             Effect.onExit(finish(id, sessionId, l)),
           )
         const stop = Effect.fnUntraced(function* (id: string, l: Live) {
-          l.phase = 'stopping'
-          nextRun.delete(l.sessionId)
+          // 止めている最中に受け付けた Message の次の Run を、2 度目の取り消しで消さない
+          if (l.phase !== 'stopping') {
+            l.phase = 'stopping'
+            nextRun.delete(l.sessionId)
+          }
           const ended = yield* Effect.gen(function* () {
             const interrupted = yield* Effect.tryPromise(
               () => l.interrupt?.() ?? Promise.resolve(false),

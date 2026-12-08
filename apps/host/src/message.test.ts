@@ -998,6 +998,34 @@ test('CLI が interrupt に答えないと、決めた時間の後に close() �
   }
 }, 30_000)
 
+test('止めている最中に Message を受け付けてから同じ Run をもう一度止めても、その Message は止め終わった後の次の Run が処理する', async () => {
+  const docker = fakeDocker()
+  docker.script({ ignoreInterrupt: true, runs: [[{ wait: 'one' }]] })
+  const h = await docker.start()
+  try {
+    const { ok } = await clientOf(h)
+    const a = await ok(send('A'))
+    await until(() => docker.reached('one'), Boolean)
+
+    const first = ok(cancel(runIdOf(a)))
+    await until(
+      () => docker.interrupts().length,
+      (n) => n === 1,
+    )
+    const c = await ok(send('C', a.sessionId))
+    expect(c.status).toEqual({ _tag: 'pending', scheduled: true })
+    const second = ok(cancel(runIdOf(a)))
+
+    expect((await first).status).toEqual({ _tag: 'interrupted', by: 'user' })
+    await second
+    const afterC = await settled(ok, c.id)
+    expect(runIdOf(afterC)).not.toBe(runIdOf(a))
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+}, 30_000)
+
 test('Agent が途中で落ちた Run は失敗になり、読まれていない Message は待ちに、読まれた Message は返事なしになる。Run は自動で始まらず、次の Run が待ちの Message を処理する', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
