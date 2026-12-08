@@ -79,7 +79,13 @@ CLI と Web は同じ操作を持つ。
 | Run を止める | `kurumi run cancel <id>` | Runs の Run の詳細の stop |
 | Session の一覧・詳細（Message と Reply） | `kurumi session list`・`kurumi session show <id>` | Sessions |
 | Session を消す | `kurumi session remove <id>` | Sessions の詳細の remove |
+| Schedule の一覧・詳細 | `kurumi schedule list`・`kurumi schedule show <id>` | Schedules（行の Show で詳細） |
+| Schedule を登録する | `kurumi schedule add <名前> --prompt <依頼の文> (--once <日時> \| --cron '<式>' \| --every-days <N> \| --every-weeks <N> --time <HH:MM> --anchor <日> [--weekdays <0-6,...>]) [--time-zone <時刻帯>] [--max-lateness-minutes <分>]` | Schedules の Add a schedule |
+| Schedule を変える | `kurumi schedule set <id> [--name <名前>] [--prompt <依頼の文>] [規則の flag] [--max-lateness-minutes <分>]` | Schedules の詳細の Edit the schedule |
+| Schedule を一時停止・再開する | `kurumi schedule pause <id>`・`kurumi schedule resume <id>` | Schedules の行の Pause・Resume |
+| Schedule を消す | `kurumi schedule rm <id>` | Schedules の行の Remove |
 
+- Schedule は時刻の規則（一度限り・cron・起点の日から数える N 日か N 週ごと）、依頼の文、遅れの上限の組で、`kurumi.db` に残る。登録・変更の応答と詳細は、状態（`active`・`paused`・`ended`）と、有効なときの次の予定の時刻を 3 件まで返す。時刻帯を省くと Host の時刻帯になり、遅れの上限を省くと一度限りで 24 時間、繰り返しで 1 時間になる。読めない規則・二度と起きない規則・過去の一度限りの日時は理由付きで断り、保存しない。規則を変える・一時停止から再開すると、その時刻より前の予定の時刻は処理の対象から外れる。Occurrence はまだ書かず、Run も始めない。
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が有効か（`connection list` は `enabled`・`disabled`）と、対応する Plugin が出る（無ければ `-`）。
 - Connection の有効・無効は `connections.db` に 1 つだけ持ち、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶ手段は無い。足した Connection は有効で、有効・無効の表を持たない古い `connections.db` の Connection は、すべて無効で読まれる。使うなら `connection enable` で有効にする。動いている Run の Credential Gateway は、始めたときの Connection のままで、変えた後に始める Run から効く。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
