@@ -1,7 +1,17 @@
 import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import type { Connection, Message, Reply, Run, Schedule, Session, Template } from '@kurumi/host-api'
+import type {
+  Connection,
+  Message,
+  Occurrence,
+  Reply,
+  Run,
+  Schedule,
+  ScheduleDetail,
+  Session,
+  Template,
+} from '@kurumi/host-api'
 
 declare global {
   // oxlint-disable-next-line no-underscore-dangle -- ui-sdk が読む名前
@@ -21,8 +31,15 @@ document.elementsFromPoint = () => []
 
 const { cleanup, fireEvent, render, screen, waitFor } = await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
-const { ActionsPanel, ConnectionsPanel, HostPanel, RunsPanel, SchedulesPanel, SessionsPanel } =
-  await import('./panels.tsx')
+const {
+  ActionsPanel,
+  ConnectionsPanel,
+  HostPanel,
+  Navigate,
+  RunsPanel,
+  SchedulesPanel,
+  SessionsPanel,
+} = await import('./panels.tsx')
 
 // Host に繋がらない状態を既定にして、Host に要求を出す試験が本物のネットワークへ出ないようにする
 const fetching = spyOn(globalThis, 'fetch').mockImplementation(
@@ -586,8 +603,15 @@ const answerWith = (body: unknown, status = 200) => {
   return requests
 }
 
+const detailOf = (id: string, occurrences: Occurrence[] = []): ScheduleDetail => ({
+  schedule: schedules.find((s) => s.id === id)!,
+  occurrences,
+})
+
+const noSelection = { select: () => {} }
+
 test('Schedule の一覧に、名前・規則・状態・次の予定の時刻を出し、一時停止中は再開、終わったものは操作を置かない', () => {
-  render(<SchedulesPanel schedules={schedules} refresh={refresh} />)
+  render(<SchedulesPanel schedules={schedules} {...noSelection} refresh={refresh} />)
   const rows = screen.getAllByRole('row').map((r) => r.textContent)
   expect(rows).toContain(
     'morningcron 0 9 * * * (Asia/Tokyo)active2026-12-09T09:00:00+09:00ShowPauseRemove',
@@ -602,9 +626,24 @@ test('Schedule の一覧に、名前・規則・状態・次の予定の時刻�
   expect(screen.queryByRole('button', { name: 'Resume remind' })).toBeNull()
 })
 
-test('Schedule の詳細に、依頼の文と次の予定の時刻を 3 件出し、編集の欄に今の値を入れる', () => {
-  render(<SchedulesPanel schedules={schedules} refresh={refresh} />)
+test('Schedule の一覧の Show は、その Schedule を選ぶ', () => {
+  const selected: (string | undefined)[] = []
+  render(
+    <SchedulesPanel schedules={schedules} select={(id) => selected.push(id)} refresh={refresh} />,
+  )
   fireEvent.click(screen.getByRole('button', { name: 'Show morning' }))
+  expect(selected).toEqual(['sch-1'])
+})
+
+test('Schedule の詳細に、依頼の文と次の予定の時刻を 3 件出し、編集の欄に今の値を入れる', () => {
+  render(
+    <SchedulesPanel
+      schedules={schedules}
+      detail={detailOf('sch-1')}
+      {...noSelection}
+      refresh={refresh}
+    />,
+  )
   expect(screen.getByText('check the inbox', { selector: 'pre' })).toBeTruthy()
   expect(screen.getByText('Next', { selector: 'dt' }).nextSibling?.textContent).toBe(
     '2026-12-09T09:00:00+09:00 2026-12-10T09:00:00+09:00 2026-12-11T09:00:00+09:00',
@@ -620,17 +659,17 @@ test('Schedule の詳細に、依頼の文と次の予定の時刻を 3 件出�
 })
 
 test('Schedule が無いときと、Host に繋がらないときの表示', () => {
-  const { unmount } = render(<SchedulesPanel schedules={[]} refresh={refresh} />)
+  const { unmount } = render(<SchedulesPanel schedules={[]} {...noSelection} refresh={refresh} />)
   expect(screen.getByText(/No schedules yet/)).toBeTruthy()
   expect(screen.queryByRole('table')).toBeNull()
   unmount()
-  render(<SchedulesPanel refresh={refresh} />)
+  render(<SchedulesPanel {...noSelection} refresh={refresh} />)
   expect(screen.getByText('Loading schedules…')).toBeTruthy()
 })
 
 test('an agent finds every Schedules control by name and Remove needs a confirmation', async () => {
   const agent = createAgent({ allow: (step) => !step.confirm })
-  render(<SchedulesPanel schedules={schedules} refresh={refresh} />)
+  render(<SchedulesPanel schedules={schedules} {...noSelection} refresh={refresh} />)
   const labels = named(agent)
   for (const label of [
     'Show morning',
@@ -657,7 +696,13 @@ test('an agent finds every Schedules control by name and Remove needs a confirma
 test('一時停止と再開の操作は、その Schedule の操作を Host に送り、一覧を読み直す', async () => {
   let refreshed = 0
   const requests = answerWith({ ...schedules[0]!, status: 'paused', next: [] })
-  render(<SchedulesPanel schedules={schedules} refresh={() => Promise.resolve(refreshed++)} />)
+  render(
+    <SchedulesPanel
+      schedules={schedules}
+      {...noSelection}
+      refresh={() => Promise.resolve(refreshed++)}
+    />,
+  )
   fireEvent.click(screen.getByRole('button', { name: 'Pause morning' }))
   await waitFor(() => expect(refreshed).toBe(1))
   expect(requests).toEqual([
@@ -672,7 +717,7 @@ test('一時停止と再開の操作は、その Schedule の操作を Host に�
 
 test('Host が断った操作は、理由をその場に出す', async () => {
   answerWith({ _tag: 'ScheduleNotFound', id: 'sch-1' }, 404)
-  render(<SchedulesPanel schedules={schedules} refresh={refresh} />)
+  render(<SchedulesPanel schedules={schedules} {...noSelection} refresh={refresh} />)
   fireEvent.click(screen.getByRole('button', { name: 'Pause morning' }))
   expect((await screen.findByRole('alert')).textContent).toContain('no schedule sch-1')
 })
@@ -680,7 +725,9 @@ test('Host が断った操作は、理由をその場に出す', async () => {
 test('Schedule の登録は、欄の値を規則にして Host に送り、断られたら理由を出して欄を残す', async () => {
   const requests = answerWith({ ...schedules[0]!, id: 'sch-9', name: 'daily' }, 201)
   let refreshed = 0
-  render(<SchedulesPanel schedules={[]} refresh={() => Promise.resolve(refreshed++)} />)
+  render(
+    <SchedulesPanel schedules={[]} {...noSelection} refresh={() => Promise.resolve(refreshed++)} />,
+  )
   fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'daily' } })
   fireEvent.input(screen.getByLabelText('Prompt'), { target: { value: 'say hi' } })
   fireEvent.input(screen.getByLabelText('Maximum lateness in minutes (optional)'), {
@@ -713,8 +760,14 @@ test('Schedule の登録は、欄の値を規則にして Host に送り、断�
 test('Schedule の編集は、直していない規則を送らず、直した欄だけを今の値と一緒に送る', async () => {
   const requests = answerWith({ ...schedules[0]!, name: 'evening' })
   let refreshed = 0
-  render(<SchedulesPanel schedules={schedules} refresh={() => Promise.resolve(refreshed++)} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Show morning' }))
+  render(
+    <SchedulesPanel
+      schedules={schedules}
+      detail={detailOf('sch-1')}
+      {...noSelection}
+      refresh={() => Promise.resolve(refreshed++)}
+    />,
+  )
   const [name] = screen.getAllByLabelText('Name')
   fireEvent.input(name!, { target: { value: 'evening' } })
   fireEvent.submit(screen.getByRole('button', { name: 'Save changes' }).closest('form')!)
@@ -736,4 +789,171 @@ test('Schedule の編集は、直していない規則を送らず、直した�
   expect(moved[0]!.body).toMatchObject({
     rule: { kind: 'cron', expression: '0 18 * * 1-5', timeZone: 'Asia/Tokyo' },
   })
+})
+
+const run = (id: string, sessionId: string): Run => ({ ...runs[1]!, id, sessionId })
+
+const occurrences: Occurrence[] = [
+  {
+    id: 'o-3',
+    scheduleId: 'sch-1',
+    scheduledAt: Date.parse('2026-12-08T00:00:00Z'),
+    recordedAt: now - 1_000,
+    outcome: { _tag: 'skipped', reason: 'previousRunning' },
+  },
+  {
+    id: 'o-2',
+    scheduleId: 'sch-1',
+    scheduledAt: Date.parse('2026-12-07T00:00:00Z'),
+    recordedAt: now - 2_000,
+    outcome: {
+      _tag: 'started',
+      prompt: 'check the inbox',
+      run: { id: 'run-2', sessionId: 's-old', status: { _tag: 'succeeded' } },
+    },
+  },
+  {
+    id: 'o-1',
+    scheduleId: 'sch-1',
+    scheduledAt: Date.parse('2026-12-06T00:00:00Z'),
+    recordedAt: now - 3_000,
+    outcome: { _tag: 'skipped', reason: 'late' },
+  },
+  {
+    id: 'o-0',
+    scheduleId: 'sch-1',
+    scheduledAt: Date.parse('2026-12-05T00:00:00Z'),
+    recordedAt: now - 4_000,
+    outcome: { _tag: 'started', prompt: 'check the inbox' },
+  },
+]
+
+test('Schedule の詳細に、Occurrence を渡された順に、始めた Run の状態か見送りの理由と一緒に出す', () => {
+  render(
+    <SchedulesPanel
+      schedules={schedules}
+      detail={detailOf('sch-1', occurrences)}
+      {...noSelection}
+      refresh={refresh}
+    />,
+  )
+  const rows = screen
+    .getAllByRole('row')
+    .map((r) => r.textContent)
+    .filter((t) => t?.startsWith('2026-12-0'))
+  expect(rows).toEqual([
+    expect.stringMatching(
+      /^2026-12-08T09:00:00\+09:00.*Skipped: the previous run was still running—$/,
+    ),
+    expect.stringMatching(/^2026-12-07T09:00:00\+09:00.*succeededrun-2Show runShow session$/),
+    expect.stringMatching(/^2026-12-06T09:00:00\+09:00.*Skipped: too late—$/),
+    expect.stringMatching(/^2026-12-05T09:00:00\+09:00.*Started; its session was removed—$/),
+  ])
+})
+
+test('Occurrence が無い Schedule の詳細は、まだ無いことを出す', () => {
+  render(
+    <SchedulesPanel
+      schedules={schedules}
+      detail={detailOf('sch-1')}
+      {...noSelection}
+      refresh={refresh}
+    />,
+  )
+  expect(screen.getByText(/No occurrence yet/)).toBeTruthy()
+})
+
+test('Occurrence の Show run と Show session は、その Run と Session を開き、Run と Session の表示は元の Schedule を開く', () => {
+  const opened: string[] = []
+  const navigate = {
+    schedule: (id: string) => opened.push(`schedule ${id}`),
+    run: (id: string) => opened.push(`run ${id}`),
+    session: (id: string) => opened.push(`session ${id}`),
+  }
+  const { unmount } = render(
+    <Navigate.Provider value={navigate}>
+      <SchedulesPanel
+        schedules={schedules}
+        detail={detailOf('sch-1', occurrences)}
+        {...noSelection}
+        refresh={refresh}
+      />
+    </Navigate.Provider>,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Show run run-2' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Show session s-old' }))
+  expect(opened).toEqual(['run run-2', 'session s-old'])
+  unmount()
+
+  const fromSchedule: Run = {
+    ...run('run-9', 's-9'),
+    occurrence: { id: 'o-9', scheduleId: 'sch-1' },
+  }
+  render(
+    <Navigate.Provider value={navigate}>
+      <RunsPanel runs={[fromSchedule]} sessions={[]} focus="run-9" refresh={refresh} />
+    </Navigate.Provider>,
+  )
+  expect(screen.getByText('o-9').closest('div')?.textContent).toContain('of schedule sch-1')
+  fireEvent.click(screen.getByRole('button', { name: 'Show schedule sch-1' }))
+  expect(opened.at(-1)).toBe('schedule sch-1')
+})
+
+test('Run の詳細は、Occurrence の Run だけ Occurrence と Schedule を出し、Schedule から移ってきた Run は開いている', () => {
+  const plain = run('run-p', 's-p')
+  const fromSchedule: Run = {
+    ...run('run-o', 's-o'),
+    occurrence: { id: 'o-7', scheduleId: 'sch-1' },
+  }
+  render(<RunsPanel runs={[plain, fromSchedule]} sessions={[]} focus="run-o" refresh={refresh} />)
+  expect(screen.getAllByText('Occurrence', { selector: 'dt' })).toHaveLength(1)
+  expect(screen.getByText('o-7')).toBeTruthy()
+  const expanded = (id: string) =>
+    screen.getByText(id).closest('[aria-expanded]')?.getAttribute('aria-expanded')
+  expect([expanded('run-p'), expanded('run-o')]).toEqual(['false', 'true'])
+})
+
+test('Occurrence の Session の詳細は、依頼の文とその Reply を会話の最初に置き、Schedule を開ける', () => {
+  const opened: string[] = []
+  const requestReply: Reply = {
+    id: '9',
+    runId: 'run-o',
+    createdAt: now - 500,
+    ok: true,
+    text: 'nothing new in the inbox',
+    messageIds: [],
+  }
+  const followUp = message('m-1', 'and the calendar?', 100, { _tag: 'pending', scheduled: true })
+  const { container } = render(
+    <Navigate.Provider
+      value={{ schedule: (id) => opened.push(id), run: () => {}, session: () => {} }}
+    >
+      <SessionsPanel
+        sessions={sessions}
+        detail={{
+          session: sessions[0]!,
+          occurrence: {
+            id: 'o-7',
+            scheduleId: 'sch-1',
+            scheduledAt: now - 2_000,
+            prompt: 'check the inbox',
+          },
+          messages: [followUp],
+          replies: [requestReply],
+          runs: [],
+          staleSandbox: false,
+        }}
+        select={() => {}}
+        refresh={refresh}
+      />
+    </Navigate.Provider>,
+  )
+  const items = [...container.querySelectorAll('.conversation > li')]
+  expect(items).toHaveLength(3)
+  expect(items[0]!.textContent).toContain('Request from a schedule')
+  expect(items[0]!.querySelector('pre')?.textContent).toBe('check the inbox')
+  expect(items[1]!.textContent).toContain('nothing new in the inbox')
+  expect(items[2]!.querySelector('pre')?.textContent).toBe('and the calendar?')
+  fireEvent.click(screen.getByRole('button', { name: 'Show schedule sch-1' }))
+  expect(opened).toEqual(['sch-1'])
 })

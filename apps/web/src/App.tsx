@@ -1,11 +1,12 @@
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { host } from './host.ts'
 import {
   ActionsPanel,
   ConnectionsPanel,
   HostPanel,
+  Navigate,
   RunsPanel,
   SchedulesPanel,
   SessionsPanel,
@@ -58,7 +59,19 @@ export const App = () => {
   const runs = usePoll(loadRuns, 1000)
   const sessions = usePoll(loadSessions, 2000)
   const schedules = usePoll(loadSchedules, 5000)
+  const [tab, setTab] = useState('host')
   const [selected, setSelected] = useState<string>()
+  const [selectedSchedule, setSelectedSchedule] = useState<string>()
+  const [focusedRun, setFocusedRun] = useState<string>()
+  // Run・Session・Schedule の表示から、別のタブの同じ対象を開く
+  const navigate = useMemo(
+    () => ({
+      schedule: (id: string) => (setSelectedSchedule(id), setTab('schedules')),
+      run: (id: string) => (setFocusedRun(id), setTab('runs')),
+      session: (id: string) => (setSelected(id), setTab('sessions')),
+    }),
+    [],
+  )
   const loadDetail = useCallback(
     () =>
       selected === undefined
@@ -67,6 +80,14 @@ export const App = () => {
     [selected],
   )
   const detail = usePoll(loadDetail, 1000)
+  const loadScheduleDetail = useCallback(
+    () =>
+      selectedSchedule === undefined
+        ? Promise.resolve(undefined)
+        : host((c) => c.schedules.get({ params: { id: selectedSchedule } })),
+    [selectedSchedule],
+  )
+  const scheduleDetail = usePoll(loadScheduleDetail, 1000)
   const reachable = status.error ? false : status.value ? true : undefined
 
   return (
@@ -76,43 +97,55 @@ export const App = () => {
         <HostIndicator reachable={reachable} />
       </header>
       <main>
-        <Tabs defaultValue="host">
-          <TabsList aria-label="Kurumi">
-            <TabsTab value="host">Host</TabsTab>
-            <TabsTab value="connections">Connections</TabsTab>
-            <TabsTab value="actions">Actions</TabsTab>
-            <TabsTab value="runs">Runs</TabsTab>
-            <TabsTab value="sessions">Sessions</TabsTab>
-            <TabsTab value="schedules">Schedules</TabsTab>
-          </TabsList>
-          <TabsPanel value="host">
-            <HostPanel status={status.value} error={status.error} />
-          </TabsPanel>
-          <TabsPanel value="connections">
-            <ConnectionsPanel
-              connections={connections.value}
-              templates={templates.value ?? []}
-              refresh={connections.refresh}
-            />
-          </TabsPanel>
-          <TabsPanel value="actions">
-            <ActionsPanel actions={actions.value} error={actions.error} />
-          </TabsPanel>
-          <TabsPanel value="runs">
-            <RunsPanel runs={runs.value} sessions={sessions.value ?? []} refresh={runs.refresh} />
-          </TabsPanel>
-          <TabsPanel value="sessions">
-            <SessionsPanel
-              sessions={sessions.value}
-              detail={detail.value}
-              select={setSelected}
-              refresh={() => Promise.all([sessions.refresh(), detail.refresh()])}
-            />
-          </TabsPanel>
-          <TabsPanel value="schedules">
-            <SchedulesPanel schedules={schedules.value} refresh={schedules.refresh} />
-          </TabsPanel>
-        </Tabs>
+        <Navigate.Provider value={navigate}>
+          <Tabs value={tab} onValueChange={(next) => next !== null && setTab(next)}>
+            <TabsList aria-label="Kurumi">
+              <TabsTab value="host">Host</TabsTab>
+              <TabsTab value="connections">Connections</TabsTab>
+              <TabsTab value="actions">Actions</TabsTab>
+              <TabsTab value="runs">Runs</TabsTab>
+              <TabsTab value="sessions">Sessions</TabsTab>
+              <TabsTab value="schedules">Schedules</TabsTab>
+            </TabsList>
+            <TabsPanel value="host">
+              <HostPanel status={status.value} error={status.error} />
+            </TabsPanel>
+            <TabsPanel value="connections">
+              <ConnectionsPanel
+                connections={connections.value}
+                templates={templates.value ?? []}
+                refresh={connections.refresh}
+              />
+            </TabsPanel>
+            <TabsPanel value="actions">
+              <ActionsPanel actions={actions.value} error={actions.error} />
+            </TabsPanel>
+            <TabsPanel value="runs">
+              <RunsPanel
+                runs={runs.value}
+                sessions={sessions.value ?? []}
+                focus={focusedRun}
+                refresh={runs.refresh}
+              />
+            </TabsPanel>
+            <TabsPanel value="sessions">
+              <SessionsPanel
+                sessions={sessions.value}
+                detail={detail.value}
+                select={setSelected}
+                refresh={() => Promise.all([sessions.refresh(), detail.refresh()])}
+              />
+            </TabsPanel>
+            <TabsPanel value="schedules">
+              <SchedulesPanel
+                schedules={schedules.value}
+                detail={scheduleDetail.value}
+                select={setSelectedSchedule}
+                refresh={() => Promise.all([schedules.refresh(), scheduleDetail.refresh()])}
+              />
+            </TabsPanel>
+          </Tabs>
+        </Navigate.Provider>
       </main>
     </>
   )

@@ -4,9 +4,11 @@ import {
   type HostStatus,
   type Message,
   type MessageStatus,
+  type Occurrence,
   type Reply,
   type Run,
   type Schedule,
+  type ScheduleDetail,
   type ScheduleRule,
   type ScheduleRuleInput,
   type Session,
@@ -39,10 +41,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Textarea } from '@ui-sdk/react/textarea'
 import { Match } from 'effect'
-import { type ReactNode, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 
 import { absoluteTime, relativeTime } from './format.ts'
 import { host } from './host.ts'
+
+/** Run・Session・Schedule の表示から、別のタブの同じ対象へ移る。移った先で何を選ぶかは App が持つ */
+export const Navigate = createContext({
+  schedule: (_id: string) => {},
+  run: (_id: string) => {},
+  session: (_id: string) => {},
+})
 
 type Destinations = Pick<Connection, 'destinations'>
 
@@ -141,10 +150,35 @@ const ReplyView = ({
   </div>
 )
 
+const OccurrenceRequest = ({ request }: { request: NonNullable<SessionDetail['occurrence']> }) => {
+  const navigate = useContext(Navigate)
+  return (
+    <div className="card stack">
+      <p>
+        <span className="badge" data-state="active">
+          Request from a schedule
+        </span>{' '}
+        <span className="muted">
+          scheduled for <Time ms={request.scheduledAt} />
+        </span>{' '}
+        <Button
+          aria-label={`Show schedule ${request.scheduleId}`}
+          onClick={() => navigate.schedule(request.scheduleId)}
+        >
+          Show schedule
+        </Button>
+      </p>
+      <pre>{request.prompt}</pre>
+    </div>
+  )
+}
+
 const Conversation = ({
+  request,
   messages,
   replies,
 }: {
+  request?: SessionDetail['occurrence']
   messages: readonly Message[]
   replies: readonly Reply[]
 }) => {
@@ -153,20 +187,35 @@ const Conversation = ({
   const textOf = new Map(messages.map((m) => [m.id, m.text]))
   const lastAnswered = (r: Reply) =>
     Math.max(-1, ...r.messageIds.map((id) => position.get(id) ?? -1))
+  // どの Message にも結ばれない Reply は、Occurrence の依頼の文への Reply
+  const requestReplies = request ? replies.filter((r) => r.messageIds.length === 0) : []
   const entries = [
+    ...(request ? [{ request }, ...requestReplies.map((reply) => ({ reply }))] : []),
     ...messages.flatMap((message, i) => [
       { message },
       ...replies.filter((r) => lastAnswered(r) === i).map((reply) => ({ reply })),
     ]),
-    ...replies.filter((r) => lastAnswered(r) === -1).map((reply) => ({ reply })),
+    ...replies
+      .filter((r) => lastAnswered(r) === -1 && !requestReplies.includes(r))
+      .map((reply) => ({ reply })),
   ]
   return entries.length === 0 ? (
     <Empty>No messages in this session yet.</Empty>
   ) : (
     <ol className="stack conversation">
       {entries.map((e) => (
-        <li key={'message' in e ? `message-${e.message.id}` : `reply-${e.reply.id}`}>
-          {'message' in e ? (
+        <li
+          key={
+            'request' in e
+              ? `request-${e.request.id}`
+              : 'message' in e
+                ? `message-${e.message.id}`
+                : `reply-${e.reply.id}`
+          }
+        >
+          {'request' in e ? (
+            <OccurrenceRequest request={e.request} />
+          ) : 'message' in e ? (
             <div className="card stack">
               <p>
                 <span className="badge" data-state={messageState[e.message.status._tag]}>
@@ -570,91 +619,117 @@ const StopRun = ({ id }: { id: string }) => {
   )
 }
 
-const RunItem = ({ run }: { run: Run }) => (
-  <Collapsible className="card run" defaultOpen={run.status._tag === 'running'}>
-    <CollapsibleTrigger>
-      <span className="run-head">
-        <StatusBadge status={run.status._tag} />
-        <span className="mono muted">{run.id}</span>
-        <span className="run-summary">
-          {run.replies.at(-1)?.text.replaceAll(/\s+/g, ' ') ??
-            (run.status._tag === 'running' ? 'Waiting for a reply' : 'No reply')}
+const RunItem = ({ run, focused = false }: { run: Run; focused?: boolean }) => {
+  const navigate = useContext(Navigate)
+  const elementId = `run-${run.id}`
+  useEffect(() => {
+    if (focused) document.getElementById(elementId)?.scrollIntoView()
+  }, [focused, elementId])
+  return (
+    <Collapsible
+      id={elementId}
+      className="card run"
+      defaultOpen={run.status._tag === 'running' || focused}
+    >
+      <CollapsibleTrigger>
+        <span className="run-head">
+          <StatusBadge status={run.status._tag} />
+          <span className="mono muted">{run.id}</span>
+          <span className="run-summary">
+            {run.replies.at(-1)?.text.replaceAll(/\s+/g, ' ') ??
+              (run.status._tag === 'running' ? 'Waiting for a reply' : 'No reply')}
+          </span>
+          <span className="muted">
+            <Time ms={run.startedAt} />
+          </span>
         </span>
-        <span className="muted">
-          <Time ms={run.startedAt} />
-        </span>
-      </span>
-    </CollapsibleTrigger>
-    <CollapsiblePanel>
-      <div className="stack">
-        <dl className="facts">
-          <div>
-            <dt>Session</dt>
-            <dd className="mono">{run.sessionId}</dd>
-          </div>
-          <div>
-            <dt>Started</dt>
-            <dd>
-              <Time ms={run.startedAt} />
-            </dd>
-          </div>
-          {run.finishedAt ? (
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        <div className="stack">
+          <dl className="facts">
             <div>
-              <dt>Finished</dt>
+              <dt>Session</dt>
+              <dd className="mono">{run.sessionId}</dd>
+            </div>
+            {run.occurrence ? (
+              <div>
+                <dt>Occurrence</dt>
+                <dd>
+                  <span className="mono">{run.occurrence.id}</span> of schedule{' '}
+                  <span className="mono">{run.occurrence.scheduleId}</span>{' '}
+                  <Button
+                    aria-label={`Show schedule ${run.occurrence.scheduleId}`}
+                    onClick={() => navigate.schedule(run.occurrence!.scheduleId)}
+                  >
+                    Show schedule
+                  </Button>
+                </dd>
+              </div>
+            ) : null}
+            <div>
+              <dt>Started</dt>
               <dd>
-                <Time ms={run.finishedAt} />
+                <Time ms={run.startedAt} />
               </dd>
             </div>
-          ) : null}
-        </dl>
-        {run.status._tag === 'running' ? <StopRun id={run.id} /> : null}
-        <div>
-          <h3>Replies</h3>
-          {run.replies.length === 0 ? (
-            <Empty>No replies yet.</Empty>
-          ) : (
-            <div className="stack">
-              {run.replies.map((r) => (
-                <ReplyView key={r.id} reply={r} />
-              ))}
-            </div>
-          )}
-        </div>
-        {run.status._tag === 'failed' ? (
+            {run.finishedAt ? (
+              <div>
+                <dt>Finished</dt>
+                <dd>
+                  <Time ms={run.finishedAt} />
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+          {run.status._tag === 'running' ? <StopRun id={run.id} /> : null}
           <div>
-            <h3>Failure reason</h3>
-            <pre className="error">{run.status.reason}</pre>
+            <h3>Replies</h3>
+            {run.replies.length === 0 ? (
+              <Empty>No replies yet.</Empty>
+            ) : (
+              <div className="stack">
+                {run.replies.map((r) => (
+                  <ReplyView key={r.id} reply={r} />
+                ))}
+              </div>
+            )}
           </div>
-        ) : null}
-        {run.status._tag === 'interrupted' ? (
-          <p>
-            {run.status.by === 'host'
-              ? 'Interrupted because the Host stopped.'
-              : 'Interrupted by the user.'}
-          </p>
-        ) : null}
-        <div>
-          <h3>Tool calls</h3>
-          <p className="muted">
-            Recorded from the messages the Claude Agent SDK received from the agent. The agent can
-            shape them, so they are not an audit record. Kurumi keeps the latest{' '}
-            {toolCallLimits.callsPerRun} tool calls of a Run and cuts each input and output at{' '}
-            {toolCallLimits.charactersPerText} characters.
-          </p>
-          <ToolCalls run={run} />
+          {run.status._tag === 'failed' ? (
+            <div>
+              <h3>Failure reason</h3>
+              <pre className="error">{run.status.reason}</pre>
+            </div>
+          ) : null}
+          {run.status._tag === 'interrupted' ? (
+            <p>
+              {run.status.by === 'host'
+                ? 'Interrupted because the Host stopped.'
+                : 'Interrupted by the user.'}
+            </p>
+          ) : null}
+          <div>
+            <h3>Tool calls</h3>
+            <p className="muted">
+              Recorded from the messages the Claude Agent SDK received from the agent. The agent can
+              shape them, so they are not an audit record. Kurumi keeps the latest{' '}
+              {toolCallLimits.callsPerRun} tool calls of a Run and cuts each input and output at{' '}
+              {toolCallLimits.charactersPerText} characters.
+            </p>
+            <ToolCalls run={run} />
+          </div>
+          <div>
+            <h3>Credential Gateway events</h3>
+            <p className="muted">
+              These are the HTTP requests the Credential Gateway observed. They do not show which
+              Action ran, or whether it took effect at the external service.
+            </p>
+            <EventsTable run={run} />
+          </div>
         </div>
-        <div>
-          <h3>Credential Gateway events</h3>
-          <p className="muted">
-            These are the HTTP requests the Credential Gateway observed. They do not show which
-            Action ran, or whether it took effect at the external service.
-          </p>
-          <EventsTable run={run} />
-        </div>
-      </div>
-    </CollapsiblePanel>
-  </Collapsible>
-)
+      </CollapsiblePanel>
+    </Collapsible>
+  )
+}
 
 const newSession = 'new'
 
@@ -737,15 +812,19 @@ const SendMessage = ({
 export const RunsPanel = ({
   runs,
   sessions,
+  focus,
   refresh,
 }: {
   runs?: readonly Run[] | undefined
   sessions: readonly Session[]
+  /** 開いて見せる Run。Schedule の Occurrence から移ってきたとき */
+  focus?: string | undefined
   refresh: () => Promise<unknown>
 }) => (
   <section aria-label="Runs" className="stack">
     <PanelHead title="Runs">
-      A run hands the waiting messages of a session to the agent and records its replies.
+      A run hands the waiting messages of a session, or the prompt of a schedule&apos;s occurrence,
+      to the agent and records its replies.
     </PanelHead>
     <SendMessage sessions={sessions} refresh={refresh} />
     <h2>History</h2>
@@ -754,13 +833,13 @@ export const RunsPanel = ({
     ) : runs.length === 0 ? (
       <Empty>No runs yet. Send a message above.</Empty>
     ) : (
-      runs.map((r) => <RunItem key={r.id} run={r} />)
+      runs.map((r) => <RunItem key={r.id} run={r} focused={r.id === focus} />)
     )}
   </section>
 )
 
 const SessionView = ({
-  detail: { session: s, messages, replies, runs, staleSandbox },
+  detail: { session: s, occurrence, messages, replies, runs, staleSandbox },
   removed,
   refresh,
 }: {
@@ -826,7 +905,7 @@ const SessionView = ({
       </div>
       <InlineError message={message} />
       <h3>Messages and replies</h3>
-      <Conversation messages={messages} replies={replies} />
+      <Conversation request={occurrence} messages={messages} replies={replies} />
       <SendMessage sessionId={s.id} refresh={refresh} />
       <h3>Runs</h3>
       {runs.length === 0 ? (
@@ -1137,10 +1216,12 @@ const nextText = (s: Schedule) =>
 const ScheduleRow = ({
   schedule: s,
   show,
+  remove,
   act,
 }: {
   schedule: Schedule
   show: (id: string) => void
+  remove: (id: string) => Promise<unknown>
   act: (call: () => Promise<unknown>) => void
 }) => (
   <tr>
@@ -1169,8 +1250,7 @@ const ScheduleRow = ({
       )}
       <AlertDialog
         onOpenChange={(open, details) => {
-          if (!open && details.returnValue === 'confirm')
-            act(() => host((h) => h.schedules.remove({ params: { id: s.id } })))
+          if (!open && details.returnValue === 'confirm') act(() => remove(s.id))
         }}
       >
         <AlertDialogTrigger aria-label={`Remove ${s.name}`}>Remove</AlertDialogTrigger>
@@ -1198,11 +1278,61 @@ const ScheduleRow = ({
   </tr>
 )
 
-const ScheduleView = ({
+const outcomeLabel = (o: Occurrence) =>
+  o.outcome._tag === 'skipped'
+    ? {
+        late: 'Skipped: too late',
+        previousRunning: 'Skipped: the previous run was still running',
+      }[o.outcome.reason]
+    : o.outcome.run === undefined
+      ? 'Started; its session was removed'
+      : null
+
+const OccurrenceRow = ({
   schedule: s,
-  refresh,
+  occurrence: o,
 }: {
   schedule: Schedule
+  occurrence: Occurrence
+}) => {
+  const navigate = useContext(Navigate)
+  const run = o.outcome._tag === 'started' ? o.outcome.run : undefined
+  const label = outcomeLabel(o)
+  return (
+    <tr>
+      <td className="mono">{formatScheduleTime(s.rule, o.scheduledAt)}</td>
+      <td>
+        <Time ms={o.recordedAt} />
+      </td>
+      <td>
+        {run ? <StatusBadge status={run.status._tag} /> : null}
+        {label ? <span className={run ? undefined : 'badge'}>{label}</span> : null}
+      </td>
+      <td className="mono">{run?.id ?? '—'}</td>
+      <td className="actions">
+        {run ? (
+          <>
+            <Button aria-label={`Show run ${run.id}`} onClick={() => navigate.run(run.id)}>
+              Show run
+            </Button>
+            <Button
+              aria-label={`Show session ${run.sessionId}`}
+              onClick={() => navigate.session(run.sessionId)}
+            >
+              Show session
+            </Button>
+          </>
+        ) : null}
+      </td>
+    </tr>
+  )
+}
+
+const ScheduleView = ({
+  detail: { schedule: s, occurrences },
+  refresh,
+}: {
+  detail: ScheduleDetail
   refresh: () => Promise<unknown>
 }) => (
   <div className="stack">
@@ -1243,6 +1373,33 @@ const ScheduleView = ({
       <h3>Prompt</h3>
       <pre>{s.prompt}</pre>
     </div>
+    <div>
+      <h3>Occurrences</h3>
+      {occurrences.length === 0 ? (
+        <Empty>
+          No occurrence yet. A scheduled time that comes while the Host runs is recorded here.
+        </Empty>
+      ) : (
+        <ScrollTable label="Occurrences list">
+          <thead>
+            <tr>
+              <th scope="col">Scheduled</th>
+              <th scope="col">Recorded</th>
+              <th scope="col">Outcome</th>
+              <th scope="col">Run</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {occurrences.map((o) => (
+              <OccurrenceRow key={o.id} schedule={s} occurrence={o} />
+            ))}
+          </tbody>
+        </ScrollTable>
+      )}
+    </div>
     <ScheduleFormCard
       key={s.updatedAt}
       title="Edit the schedule"
@@ -1271,12 +1428,15 @@ const ScheduleView = ({
 
 export const SchedulesPanel = ({
   schedules,
+  detail,
+  select,
   refresh,
 }: {
   schedules?: readonly Schedule[] | undefined
+  detail?: ScheduleDetail | undefined
+  select: (id: string | undefined) => void
   refresh: () => Promise<unknown>
 }) => {
-  const [selected, setSelected] = useState<string>()
   const [message, setMessage] = useState<string>()
   const [added, setAdded] = useState(0)
   const act = (call: () => Promise<unknown>) =>
@@ -1284,13 +1444,17 @@ export const SchedulesPanel = ({
       () => (setMessage(undefined), refresh()),
       (e: Error) => setMessage(e.message),
     )
-  const shown = schedules?.find((s) => s.id === selected)
+  const remove = (id: string) =>
+    host((h) => h.schedules.remove({ params: { id } })).then(() => {
+      if (detail?.schedule.id === id) select(undefined)
+    })
 
   return (
     <section aria-label="Schedules" className="stack">
       <PanelHead title="Schedules">
-        A schedule is a rule for when to run the agent and a prompt to give it. Nothing starts a run
-        from a schedule yet; this panel keeps the rules and shows their next times.
+        A schedule is a rule for when to run the agent and a prompt to give it. At each scheduled
+        time the Host records an occurrence and starts a run in a new session that handles only the
+        prompt, or records why it skipped the time.
       </PanelHead>
       <InlineError message={message} />
       {schedules === undefined ? (
@@ -1312,12 +1476,12 @@ export const SchedulesPanel = ({
           </thead>
           <tbody>
             {schedules.map((s) => (
-              <ScheduleRow key={s.id} schedule={s} show={setSelected} act={act} />
+              <ScheduleRow key={s.id} schedule={s} show={select} remove={remove} act={act} />
             ))}
           </tbody>
         </ScrollTable>
       )}
-      {shown ? <ScheduleView key={shown.id} schedule={shown} refresh={refresh} /> : null}
+      {detail ? <ScheduleView key={detail.schedule.id} detail={detail} refresh={refresh} /> : null}
       <ScheduleFormCard
         key={added}
         title="Add a schedule"
