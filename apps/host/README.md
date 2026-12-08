@@ -79,13 +79,16 @@ CLI と Web は同じ操作を持つ。
 | Run を止める | `kurumi run cancel <id>` | Runs の Run の詳細の stop |
 | Session の一覧・詳細（Message と Reply） | `kurumi session list`・`kurumi session show <id>` | Sessions |
 | Session を消す | `kurumi session remove <id>` | Sessions の詳細の remove |
-| Schedule の一覧・詳細 | `kurumi schedule list`・`kurumi schedule show <id>` | Schedules（行の Show で詳細） |
+| Schedule の一覧・詳細（Occurrence） | `kurumi schedule list`・`kurumi schedule show <id>` | Schedules（行の Show で詳細と Occurrence。Occurrence から Run と Session を開ける） |
 | Schedule を登録する | `kurumi schedule add <名前> --prompt <依頼の文> (--once <日時> \| --cron '<式>' \| --every-days <N> \| --every-weeks <N> --time <HH:MM> --anchor <日> [--weekdays <0-6,...>]) [--time-zone <時刻帯>] [--max-lateness-minutes <分>]` | Schedules の Add a schedule |
 | Schedule を変える | `kurumi schedule set <id> [--name <名前>] [--prompt <依頼の文>] [規則の flag] [--max-lateness-minutes <分>]` | Schedules の詳細の Edit the schedule |
 | Schedule を一時停止・再開する | `kurumi schedule pause <id>`・`kurumi schedule resume <id>` | Schedules の行の Pause・Resume |
 | Schedule を消す | `kurumi schedule rm <id>` | Schedules の行の Remove |
 
-- Schedule は時刻の規則（一度限り・cron・起点の日から数える N 日か N 週ごと）、依頼の文、遅れの上限の組で、`kurumi.db` に残る。登録・変更の応答と詳細は、状態（`active`・`paused`・`ended`）と、有効なときの次の予定の時刻を 3 件まで返す。時刻帯を省くと Host の時刻帯になり、遅れの上限を省くと一度限りで 24 時間、繰り返しで 1 時間になる。読めない規則・二度と起きない規則・過去の一度限りの日時は理由付きで断り、保存しない。規則を変える・一時停止から再開すると、その時刻より前の予定の時刻は処理の対象から外れる。Occurrence はまだ書かず、Run も始めない。
+- Schedule は時刻の規則（一度限り・cron・起点の日から数える N 日か N 週ごと）、依頼の文、遅れの上限の組で、`kurumi.db` に残る。登録・変更の応答と詳細は、状態（`active`・`paused`・`ended`）と、有効なときの次の予定の時刻を 3 件まで返す。時刻帯を省くと Host の時刻帯になり、遅れの上限を省くと一度限りで 24 時間、繰り返しで 1 時間になる。読めない規則・二度と起きない規則・過去の一度限りの日時は理由付きで断り、保存しない。規則を変える・一時停止から再開すると、その時刻より前の予定の時刻は処理の対象から外れる。詳細は、Occurrence（予定の回）を予定の時刻の新しい順に返し、Run を始めた回は Run の ID・Session の ID・Run の状態を、見送った回は理由（`late`・`previousRunning`）を添える。Schedule を消すと Occurrence も消え、始めた Run と Session は残る（Run は Occurrence との結び付きを失う）。
+- Scheduler は、Host の起動の処理（残ったコンテナの片付け、実行中の Run の中断）の後に動き始め、有効な Schedule の次の予定の時刻のうち最も早いものか 1 分後の早い方で起きる（Schedule の登録・変更・再開でも起きる）。起きるたびに、Schedule ごとに 1 つのトランザクションで、`since` より後で今以前の予定の時刻のうち最新の 1 つだけを見て、その時刻の Occurrence があれば何もせず、遅れの上限を過ぎていれば `late`（上限ちょうどは過ぎていない）、同じ Schedule の Occurrence の Run が `running` なら `previousRunning` の見送りを書く。どちらでもなければ、新しい Session・Occurrence・実行中の Run の行を 1 つのトランザクションで書き、同じ同期の区間で Run を始める。見送りの Occurrence は Run を持たず、Session も作らない。メモリには処理中の回の集合を持たず、前の回の Run が動いているかは `runs.status` で決める。
+- Occurrence の Run は、Schedule の名前と ID と、予定の時刻を Schedule の時刻帯（一度限りは Host の時刻帯）で書いた前置きに、依頼の文を続けた 1 つの入力を、Occurrence の ID を `uuid` にして Agent に渡し、最初の result で入力を閉じる。Reply は Run に結ばれ、答えた Message は無い。この Run は Message を引き受けず、動いている間にその Session へ送った Message は待ちになり、Run が終わった後の Run が処理する（止めた Run は、ほかの Run と同じく、止める前から待っていた Message のために次の Run を始めない）。Occurrence の Run が中断・失敗しても、やり直さない。一度限りの Schedule は、Occurrence を 1 つ書くと `ended` になる。
+- Occurrence のための復旧の処理は無い。行を書いた後に Host が落ちると、起動の処理がその Run を `interrupted`（`host`）にし、同じ回の Run は始まらない。行を書く前に落ちた回は、何も書かれていないので、起動の後に最初から処理し直す。1 つの Schedule の処理が失敗しても、ほかの Schedule の処理は続き、同じ失敗のログは、その Schedule が成功するまで 1 度だけ出る。
 - `connection list`・`connection templates` の行の末尾と、Web の Connections の表に、Connection が有効か（`connection list` は `enabled`・`disabled`）と、対応する Plugin が出る（無ければ `-`）。
 - Connection の有効・無効は `connections.db` に 1 つだけ持ち、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶ手段は無い。足した Connection は有効で、有効・無効の表を持たない古い `connections.db` の Connection は、すべて無効で読まれる。使うなら `connection enable` で有効にする。動いている Run の Credential Gateway は、始めたときの Connection のままで、変えた後に始める Run から効く。
 - 秘密は CLI では標準入力、Web では入力欄から Host に渡す。Host はどの応答にも秘密を入れない。
@@ -94,14 +97,14 @@ CLI と Web は同じ操作を持つ。
 - `--session` を付けると、その Session の続きとして Run が動き、Agent は前の Run の会話を覚えている。付けなければ新しい Session ができる。会話をやり直したいときは、新しい Session で始める。同じ Session の Run は重ならず、異なる Session の Run は同時に動ける。モデルの API の Connection が無いときと `denied-hosts` が読めないときは、Message を保存せずに断る。
 - どの Session の Run の Agent も、Kurumi Home に 1 つある作業ファイルの置き場（`work/`）を `/work` で読み書きする。Host は作業ファイルの競合を防がないので、同時に動く Run が同じファイルを書くと、片方が消えるか中身が混ざる。
 - `run cancel` は動いている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから、`interrupted`（`user`）になった Run を返す。終わった Run には何もしない。CLI が起動で `interrupt_cancel_queued_v1` を知らせていれば、まず `interrupt` で実行中のターンと CLI の列の Message を止め、応答の後に入力を終えて、CLI が終わるのを待つ。知らせていないときと、5 秒で終わらないときは、`close()` で止める（`close()` だけでは、CLI が終わるまでの数秒、Agent がツールを呼び続けうる）。止めた Run に渡した Message のうち Reply が付いていないものは、コンテナを消した後に会話記録で照合する。Agent が読んでいないと確かめられたものは待ちに戻り、会話記録に uuid があるものと、確かめられないもの（CLI を起こした後で会話記録が無い、リンクなど通常でないファイル、読めない行がある、1 行が上限を超える）は、Agent が読んだかもしれないので返事なしになり、次の Run に渡し直さない。CLI を起こす前に止まった Run の Message は、会話記録を見るまでもなく待ちに戻る。止めただけでは、Host は次の Run を始めず、止める前に立っていた次の Run の要求も消える。止めている最中に送られた Message は、止め終わった後の次の Run が、待ちに戻った Message と一緒に古い順に処理する。止めた後は、同じ Session で次の Message を送れ、Agent は止めた Run の会話の続きから、ツールの呼び出しが途中で終わったことを知って動く。
-- `message show <id>` は、Message の状態と、答えた Run の id と、Reply（成功か失敗の種類と文）を出す。`session show` は、動いている Run と、その Session の Message（状態と文。返事済みなら Reply の文も）と Run の一覧を出す。`run list`・`run show` の Run は、自分が出した Reply を持ち、Message の文は持たない。
+- `message show <id>` は、Message の状態と、答えた Run の id と、Reply（成功か失敗の種類と文）を出す。`session show` は、動いている Run と、その Session の Message（状態と文。返事済みなら Reply の文も）と Run の一覧を出す。`run list`・`run show` の Run は、自分が出した Reply を持ち、Message の文は持たない。Occurrence の Run は、`occurrence`（Occurrence と Schedule の ID）も持つ。Occurrence の Session の `session show` と Web の Sessions は、依頼の文とその Reply を最初の項目に出す。
 - 前の Run のコンテナが残っている Session は、Host がそのコンテナを消せたと Docker で確かめるまで、Message を保存せずに `session <id> is busy: the old agent sandbox is not confirmed gone; ...` で断る。`session remove` も同じく断る。別の Session の Run は断らない。消えた後に同じ操作を送り直せば受け付けられる。`session show` の `stale sandbox` が、残っているか（Docker に問い合わせられないときも `yes`）を出す。
 - `status` の `leftover sandboxes` は、動いている Run に当たらない Agent のコンテナの数を出す（Docker に問い合わせられないときは `unknown`）。残ったコンテナは共有の作業ファイルに書けるままなので、0 でなければ Docker で確かめる。
 - Session・Run の記録と作業ファイルは Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナ・中継・ネットワーク・Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行せず、起動のあとに自分から Run を始めない。落ちたときに Run に渡していた Message は、残ったコンテナを消した後に、会話記録だけで照合する（CLI を起こしたかは分からない）。読んでいないと確かめられたものは待ちに戻り、それ以外は返事なしになる。渡していなかった待ちの Message は待ちのまま残って、次に Message を送ったときの Run が、待ちに戻った Message と一緒に処理する。
 - `session remove` は、その Session の会話記録と Run の記録を一緒に消す。作業ファイルは残る。Run が動いている間は断り、消している間の Message は `session <id> is busy: it is being removed` で断られる。Agent が会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Session は、全部残っているか、一覧に無いかのどちらかになる。
 - Session・Run・Message・Reply の記録は、Kurumi Home の直下の `kurumi.db` に置く。Host の 1 本の接続が書き、`journal_mode` は WAL、`synchronous` は FULL、外部キーは ON である。スキーマの版は `user_version` に持ち、起動のときに足りない手順を 1 つのトランザクションで当てる。`kurumi.db` の版が Host の知る版より新しいと、Host は起動を止める（新しい版の Host が書いた `kurumi.db` を、古い Host に使わせない）。`sqlite3 <Kurumi Home>/kurumi.db` で中を読める。
 - 古い版の Host が `sessions/<Session の ID>/runs/*.json` に書いた Run の記録は、`kurumi.db` が無い（`user_version` が 0 の）Kurumi Home で Host を起こしたときに、1 度だけ取り込む。取り込みとその記録は 1 つのトランザクションで、途中で落ちれば次の起動が最初からやり直す。1 件でも読めない・形の合わない記録があるか、Run の記録が 1 件も無い Session のディレクトリがあれば、何も入れずに起動を止め、そのファイルかディレクトリの path と理由を出す。直してから起こし直す。取り込んだ後も JSON のファイルは消さない。`running` の記録は `interrupted`（`host`）になり、取り込んだ Message は待ちにならない。本番の Kurumi Home の Host を取り込む版に替える前に、`sessions/` と `connections.db` を別の場所に写しておく（`cp -R <Kurumi Home>/sessions <Kurumi Home>/connections.db <退避先>/`。Host を止めてから写す）。戻すときは、新しい Host を止め、`kurumi.db` と `kurumi.db-wal`・`kurumi.db-shm` を消して、写しを戻す。
-- 起動のときは、残ったコンテナを消し、`kurumi.db` を開いて（必要なら取り込んで）、`tmp/` と、`kurumi.db` に行の無い Session のディレクトリを消してから、動いていた Run が渡した Message を会話記録で照合し、その Run を `interrupted`（`host`）にする。
+- 起動のときは、残ったコンテナを消し、`kurumi.db` を開いて（必要なら取り込んで）、`tmp/` と、`kurumi.db` に行の無い Session のディレクトリを消してから、動いていた Run が渡した Message を会話記録で照合し、その Run を `interrupted`（`host`）にする。Scheduler はその後に動き始める。
 - 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。CLI を起こしていないので、渡した Message は待ちのまま残る。新しい Session で始めれば続けられる。
 
 ```text
@@ -112,7 +115,7 @@ CLI と Web は同じ操作を持つ。
     .claude/skills/
   etc/codemode/config.json         # Codemode の設定（秘密は偽の値）。/.codemode に読み取り専用で mount する。案内と同じときに作り直す
   work/                            # /work に mount する。全 Session が共有する。User Instructions（CLAUDE.md と .claude/）もここ
-  kurumi.db                        # Session・Run・Message・Reply の記録（SQLite、0600）。どこにも mount しない
+  kurumi.db                        # Session・Run・Message・Reply・Schedule・Occurrence の記録（SQLite、0600）。どこにも mount しない
   sessions/<Session の ID>/
     projects/                      # /cfg/projects に mount する。Claude Code が会話記録を書く
     runs/<Run の ID>.json          # 古い版が書いた Run の記録。起動のときに 1 度だけ kurumi.db に取り込み、その後は読まず、消さない
