@@ -570,7 +570,7 @@ export class Kurumi extends Context.Service<
           failures.shouldReport(key, message)
             ? Effect.logWarning(`could not process schedule ${key}: ${message}`)
             : Effect.void
-        const sweep = (id: string) =>
+        const sweep = (id: string, now: number) =>
           Effect.try({
             try: () => {
               if (hostStopping) return undefined
@@ -579,7 +579,7 @@ export class Kurumi extends Context.Service<
                 sessionId: crypto.randomUUID(),
                 runId: newId(),
               }
-              const swept = db.sweepSchedule(id, Date.now(), ids)
+              const swept = db.sweepSchedule(id, now, ids)
               return swept?.decision._tag === 'start'
                 ? startOccurrenceRun(swept.schedule, swept.decision.scheduledAt, ids)
                 : undefined
@@ -592,10 +592,11 @@ export class Kurumi extends Context.Service<
           )
         const tick = Effect.gen(function* () {
           wake.closeUnsafe()
-          const listed = yield* Effect.try({ try: () => db.schedules(), catch: messageOf })
-          for (const s of listed) yield* sweep(s.id)
-          yield* Effect.sync(() => failures.succeeded('*'))
+          // 次の予定を処理と同じ時刻から数え、周の途中で来た予定はすぐ次の周で拾う
           const now = Date.now()
+          const listed = yield* Effect.try({ try: () => db.schedules(), catch: messageOf })
+          for (const s of listed) yield* sweep(s.id, now)
+          yield* Effect.sync(() => failures.succeeded('*'))
           return Math.max(
             1,
             Math.min(
