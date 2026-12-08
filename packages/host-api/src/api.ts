@@ -276,6 +276,18 @@ export class RunNotFound extends Schema.TaggedError<RunNotFound>()(
   { httpApiStatus: 404 },
 ) {}
 
+export class ScheduleRejected extends Schema.TaggedError<ScheduleRejected>()(
+  'ScheduleRejected',
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+
+export class ScheduleNotFound extends Schema.TaggedError<ScheduleNotFound>()(
+  'ScheduleNotFound',
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
 export class ActionsUnavailable extends Schema.TaggedError<ActionsUnavailable>()(
   'ActionsUnavailable',
   { message: Schema.String },
@@ -397,6 +409,55 @@ class SessionsGroup extends HttpApiGroup.make('sessions').add(
   }),
 ) {}
 
+class SchedulesGroup extends HttpApiGroup.make('schedules').add(
+  HttpApiEndpoint.get('list', '/schedules', { success: Schema.Array(Schedule) }),
+  /** 規則を読めないとき、二度と起きないとき、間隔が 1 分より短いとき、過去の一度限りの日時のときは、保存せずに断る */
+  HttpApiEndpoint.post('add', '/schedules', {
+    payload: Schema.Struct({
+      name: Schema.NonEmptyString,
+      prompt: Schema.NonEmptyString,
+      rule: ScheduleRuleInput,
+      /** 省くと、一度限りで 24 時間、繰り返しで 1 時間 */
+      maxLatenessMs: Schema.optional(Schema.Number),
+    }),
+    success: Schedule.pipe(HttpApiSchema.status(201)),
+    error: ScheduleRejected,
+  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
+  HttpApiEndpoint.get('get', '/schedules/:id', {
+    params: { id: Schema.String },
+    success: ScheduleDetail,
+    error: ScheduleNotFound,
+  }),
+  /** 規則が変わると、変えた時刻より前の予定の時刻は処理しない */
+  HttpApiEndpoint.patch('set', '/schedules/:id', {
+    params: { id: Schema.String },
+    payload: Schema.Struct({
+      name: Schema.optional(Schema.NonEmptyString),
+      prompt: Schema.optional(Schema.NonEmptyString),
+      rule: Schema.optional(ScheduleRuleInput),
+      maxLatenessMs: Schema.optional(Schema.Number),
+    }),
+    success: Schedule,
+    error: [ScheduleRejected, ScheduleNotFound],
+  }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
+  /** 一時停止中の Schedule には何もしない */
+  HttpApiEndpoint.post('pause', '/schedules/:id/pause', {
+    params: { id: Schema.String },
+    success: Schedule,
+    error: ScheduleNotFound,
+  }),
+  /** 一時停止していない Schedule には何もしない。再開した時刻より前の予定の時刻は処理しない */
+  HttpApiEndpoint.post('resume', '/schedules/:id/resume', {
+    params: { id: Schema.String },
+    success: Schedule,
+    error: ScheduleNotFound,
+  }),
+  HttpApiEndpoint.delete('remove', '/schedules/:id', {
+    params: { id: Schema.String },
+    error: ScheduleNotFound,
+  }),
+) {}
+
 /** Host・CLI・Web の中継が共に使う Kurumi Home の場所 */
 export const kurumiHome = (env: Record<string, string | undefined>, userHome: string) => {
   const home = env['KURUMI_HOME'] ?? `${userHome}/.kurumi`
@@ -417,4 +478,5 @@ export class HostApi extends HttpApi.make('kurumi-host')
   .add(RunsGroup)
   .add(MessagesGroup)
   .add(SessionsGroup)
+  .add(SchedulesGroup)
   .prefix('/api') {}

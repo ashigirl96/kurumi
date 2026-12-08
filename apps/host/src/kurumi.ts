@@ -23,6 +23,11 @@ import {
   type Run,
   RunNotFound,
   type RunStatus,
+  type Schedule,
+  type ScheduleDetail,
+  ScheduleNotFound,
+  ScheduleRejected,
+  type ScheduleRuleInput,
   type Session,
   SessionBusy,
   type SessionDetail,
@@ -44,9 +49,10 @@ import {
 } from 'effect'
 
 import { writeCodemodeFiles } from './codemode.ts'
-import { openKurumiDb, type StoredMessage } from './db.ts'
+import { openKurumiDb, type StoredMessage, type StoredSchedule } from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { dockerLabel, executeRun, RunSetupError, sessionLabel, sessionLabelKey } from './run.ts'
+import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './schedule-rule.ts'
 import {
   newId,
   prepareRemoval,
@@ -91,6 +97,40 @@ type Live = {
 const withPluginName = <T extends { readonly plugin?: PluginBinding }>({ plugin, ...rest }: T) =>
   plugin === undefined ? rest : { ...rest, plugin: plugin.name }
 
+const nextTimesShown = 3
+
+const toSchedule = (s: StoredSchedule, now: number): Schedule => {
+  const ended = s.rule.kind === 'once' && (Date.parse(s.rule.at) <= s.since || s.occurred)
+  const status = s.paused ? 'paused' : ended ? 'ended' : 'active'
+  return {
+    id: s.id,
+    name: s.name,
+    prompt: s.prompt,
+    rule: s.rule,
+    maxLatenessMs: s.maxLatenessMs,
+    status,
+    next: status === 'active' ? nextTimes(s.rule, now, nextTimesShown) : [],
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
+  }
+}
+
+const checkedLateness = (ms: number) =>
+  Number.isInteger(ms) && ms > 0
+    ? Effect.succeed(ms)
+    : Effect.fail(
+        new ScheduleRejected({
+          message: 'the maximum lateness must be a positive integer of milliseconds',
+        }),
+      )
+
+const checkedRule = (input: ScheduleRuleInput, now: number) => {
+  const checked = validateRule(input, now, hostTimeZone())
+  return checked.ok
+    ? Effect.succeed(checked.rule)
+    : Effect.fail(new ScheduleRejected({ message: checked.reason }))
+}
+
 /** Host の唯一のユースケースの入口。HTTP にも CLI にも依存しない */
 export class Kurumi extends Context.Service<
   Kurumi,
@@ -120,6 +160,26 @@ export class Kurumi extends Context.Service<
     readonly listSessions: Effect.Effect<readonly Session[]>
     readonly getSession: (id: string) => Effect.Effect<SessionDetail, SessionNotFound>
     readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
+    readonly listSchedules: Effect.Effect<readonly Schedule[]>
+    readonly addSchedule: (input: {
+      readonly name: string
+      readonly prompt: string
+      readonly rule: ScheduleRuleInput
+      readonly maxLatenessMs?: number | undefined
+    }) => Effect.Effect<Schedule, ScheduleRejected>
+    readonly getSchedule: (id: string) => Effect.Effect<ScheduleDetail, ScheduleNotFound>
+    readonly setSchedule: (
+      id: string,
+      patch: {
+        readonly name?: string | undefined
+        readonly prompt?: string | undefined
+        readonly rule?: ScheduleRuleInput | undefined
+        readonly maxLatenessMs?: number | undefined
+      },
+    ) => Effect.Effect<Schedule, ScheduleRejected | ScheduleNotFound>
+    readonly pauseSchedule: (id: string) => Effect.Effect<Schedule, ScheduleNotFound>
+    readonly resumeSchedule: (id: string) => Effect.Effect<Schedule, ScheduleNotFound>
+    readonly removeSchedule: (id: string) => Effect.Effect<void, ScheduleNotFound>
   }
 >()('kurumi/host/Kurumi') {
   static readonly layer = (home: string, deniedHostsFile: string) =>
@@ -248,6 +308,11 @@ export class Kurumi extends Context.Service<
           const session = sessionOf(id)
           return session ? Effect.succeed(session) : Effect.fail(new SessionNotFound({ id }))
         }
+        const findSchedule = (id: string): Effect.Effect<StoredSchedule, ScheduleNotFound> => {
+          const stored = db.schedule(id)
+          return stored ? Effect.succeed(stored) : Effect.fail(new ScheduleNotFound({ id }))
+        }
+        const savedSchedule = (id: string, now: number) => toSchedule(db.schedule(id)!, now)
         const release = (id: string) => Effect.sync(() => busy.delete(id))
         /** 失敗と中断では排他を外し、成功した `use` が排他を外す役目を引き継ぐ */
         const claim = <A, E>(id: string, reason: SessionBusy['reason'], use: Effect.Effect<A, E>) =>
@@ -598,6 +663,82 @@ export class Kurumi extends Context.Service<
               )
               yield* Effect.logInfo(`session ${id} removed`)
             }),
+
+          listSchedules: Effect.sync(() => {
+            const now = Date.now()
+            return db.schedules().map((s) => toSchedule(s, now))
+          }),
+
+          addSchedule: ({ name, prompt, rule: input, maxLatenessMs }) =>
+            Effect.gen(function* () {
+              const now = Date.now()
+              const rule = yield* checkedRule(input, now)
+              const lateness = yield* checkedLateness(maxLatenessMs ?? defaultMaxLatenessMs(rule))
+              const id = newId()
+              db.insertSchedule({
+                id,
+                name,
+                prompt,
+                rule,
+                maxLatenessMs: lateness,
+                paused: false,
+                since: now,
+                createdAt: now,
+                updatedAt: now,
+              })
+              return savedSchedule(id, now)
+            }),
+
+          getSchedule: (id) =>
+            findSchedule(id).pipe(Effect.map((s) => ({ schedule: toSchedule(s, Date.now()) }))),
+
+          setSchedule: (id, patch) =>
+            Effect.gen(function* () {
+              const current = yield* findSchedule(id)
+              const now = Date.now()
+              const rule =
+                patch.rule === undefined ? current.rule : yield* checkedRule(patch.rule, now)
+              const maxLatenessMs =
+                patch.maxLatenessMs === undefined
+                  ? current.maxLatenessMs
+                  : yield* checkedLateness(patch.maxLatenessMs)
+              db.updateSchedule({
+                id,
+                name: patch.name ?? current.name,
+                prompt: patch.prompt ?? current.prompt,
+                rule,
+                maxLatenessMs,
+                paused: current.paused,
+                // 同じ規則を書き直しても、名前などの変更と同じく、処理の起点は動かさない
+                since: JSON.stringify(rule) === JSON.stringify(current.rule) ? current.since : now,
+                updatedAt: now,
+              })
+              return savedSchedule(id, now)
+            }),
+
+          pauseSchedule: (id) =>
+            Effect.gen(function* () {
+              const current = yield* findSchedule(id)
+              const now = Date.now()
+              if (!current.paused) db.updateSchedule({ ...current, paused: true, updatedAt: now })
+              return savedSchedule(id, now)
+            }),
+
+          resumeSchedule: (id) =>
+            Effect.gen(function* () {
+              const current = yield* findSchedule(id)
+              const now = Date.now()
+              if (current.paused)
+                db.updateSchedule({ ...current, paused: false, since: now, updatedAt: now })
+              return savedSchedule(id, now)
+            }),
+
+          removeSchedule: (id) =>
+            Effect.suspend(() =>
+              db.deleteSchedule(id).changes === 1
+                ? Effect.void
+                : Effect.fail(new ScheduleNotFound({ id })),
+            ),
 
           sendMessage: ({ text, sessionId: requested }) =>
             Effect.gen(function* () {
