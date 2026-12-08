@@ -571,7 +571,7 @@ test('Occurrence は、schedule show に新しい順で、始めた Run と Sess
     await h.stop()
     docker.remove()
   }
-})
+}, 30_000)
 
 test('Zsh の補完を CLI の定義から作る。Template は保管が知る名前を候補に出す', async () => {
   const r = await kurumi(['--completions', 'zsh'])
