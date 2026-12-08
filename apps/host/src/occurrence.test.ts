@@ -2,45 +2,12 @@ import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 
-import { formatInZone, HostApi, type Occurrence } from '@kurumi/host-api'
-import { Effect, flow } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
-import { HttpApiClient } from 'effect/http-api'
+import { formatInZone, type Occurrence } from '@kurumi/host-api'
 
-import { fakeDocker, startHost } from './testing.ts'
+import { type HostClient, readyClient, until } from './testing/client.ts'
+import { fakeDocker, startHost } from './testing/harness.ts'
 
-type Client = HttpApiClient.ForApi<typeof HostApi>
-
-const clientOf = async (h: { readonly url: string; readonly token: string }) => {
-  const call = <A, E>(f: (c: Client) => Effect.Effect<A, E>) =>
-    Effect.runPromise(
-      HttpApiClient.make(HostApi, {
-        baseUrl: h.url,
-        transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(h.token))),
-      }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
-    )
-  await call((c) =>
-    c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
-  )
-  return {
-    ok: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
-      const r = await call(f)
-      if (r._tag === 'Failure') throw new Error(`unexpected failure: ${JSON.stringify(r.failure)}`)
-      return r.success
-    },
-  }
-}
-
-type Ok = Awaited<ReturnType<typeof clientOf>>['ok']
-
-const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => {
-  for (let i = 0; i < 100; i++) {
-    const a = await read()
-    if (done(a)) return a
-    await Bun.sleep(100)
-  }
-  throw new Error('timed out')
-}
+type Ok = Awaited<ReturnType<typeof readyClient>>['ok']
 
 const withDb = <A>(home: string, use: (db: Database) => A) => {
   const db = new Database(join(home, 'kurumi.db'))
@@ -52,7 +19,7 @@ const withDb = <A>(home: string, use: (db: Database) => A) => {
   }
 }
 
-const send = (text: string, sessionId: string) => (c: Client) =>
+const send = (text: string, sessionId: string) => (c: HostClient) =>
   c.messages.send({ payload: { text, sessionId } })
 
 const answered = (ok: Ok, id: string) =>
@@ -119,7 +86,7 @@ test('数秒先の Once の Schedule は、Occurrence を記録し、新しい S
   const docker = fakeDocker()
   const h = await startHost('http://localhost:5173', { ...docker.env, TZ: tokyo })
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const { schedule, at, scheduledAt } = await addOnce(ok)
     expect(await occurrencesOf(ok, schedule.id)).toEqual([])
     expect(await ok((c) => c.sessions.list())).toEqual([])
@@ -189,7 +156,7 @@ test('Host を予定の時刻の前に止めて遅れの上限を過ぎてから
   const docker = fakeDocker()
   const first = await docker.start()
   try {
-    const { ok } = await clientOf(first)
+    const { ok } = await readyClient(first)
     const late = await addOnce(ok, { name: 'late', maxLatenessMs: 1_000 })
     const within = await addOnce(ok, { name: 'within', maxLatenessMs: hour })
     await first.terminate()
@@ -197,7 +164,7 @@ test('Host を予定の時刻の前に止めて遅れの上限を過ぎてから
 
     const again = await docker.start(first.home)
     try {
-      const after = await clientOf(again)
+      const after = await readyClient(again)
       const skipped = await firstOccurrence(after.ok, late.schedule.id)
       expect(skipped).toMatchObject({
         scheduledAt: late.scheduledAt,
@@ -228,7 +195,7 @@ test('長く止まっていた Schedule は、過ぎた予定の時刻が何回�
   const docker = fakeDocker()
   const first = await docker.start()
   try {
-    const { ok } = await clientOf(first)
+    const { ok } = await readyClient(first)
     const added = await ok((c) =>
       c.schedules.add({
         payload: {
@@ -244,7 +211,7 @@ test('長く止まっていた Schedule は、過ぎた予定の時刻が何回�
 
     const again = await docker.start(first.home)
     try {
-      const after = await clientOf(again)
+      const after = await readyClient(again)
       const occurrence = await firstOccurrence(after.ok, added.id)
       const now = Date.now()
       expect(occurrence.scheduledAt % day).toBe(0)
@@ -266,7 +233,7 @@ test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こ
   docker.holdImage()
   const first = await docker.start()
   try {
-    const { ok } = await clientOf(first)
+    const { ok } = await readyClient(first)
     const { schedule, scheduledAt } = await addOnce(ok)
     await until(docker.imageHeld, Boolean)
     const before = await firstOccurrence(ok, schedule.id)
@@ -277,7 +244,7 @@ test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こ
 
     const again = await docker.start(first.home)
     try {
-      const after = await clientOf(again)
+      const after = await readyClient(again)
       const run = await finishedRun(after.ok, started(before).id)
       expect(run.status).toEqual({ _tag: 'interrupted', by: 'host' })
       expect(run.occurrence).toEqual({ id: before.id, scheduleId: schedule.id })
@@ -304,7 +271,7 @@ test('登録・規則の変更より前の予定の時刻では Run が始まら
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const added = await ok((c) =>
       c.schedules.add({
         payload: {
@@ -341,7 +308,7 @@ test('規則を変えると、変える前から数えて過ぎていた予定�
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const add = (name: string) =>
       ok((c) =>
         c.schedules.add({
@@ -371,7 +338,7 @@ test('同じ Schedule の前の Occurrence の Run がまだ動いていると�
   docker.script({ runs: [[{ wait: 'one' }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const added = await ok((c) =>
       c.schedules.add({
         payload: { name: 'busy', prompt: 'p', rule: dailyAt(3 * 60_000), maxLatenessMs: day },
@@ -415,7 +382,7 @@ test('Occurrence の Run が動いている間に Session へ送った Message �
   })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const { schedule } = await addOnce(ok)
     await until(() => docker.reached('one'), Boolean)
     const occurrence = await firstOccurrence(ok, schedule.id)
@@ -451,7 +418,7 @@ test('止めた Occurrence の Run は、自動でやり直されず、止める
   docker.script({ runs: [[{ hang: true }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const { schedule } = await addOnce(ok)
     await until(
       () => docker.received().length,
@@ -489,7 +456,7 @@ test('Occurrence の Run を止めている最中に送った Message は、止�
   docker.script({ ignoreInterrupt: true, runs: [[{ wait: 'one' }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const { schedule } = await addOnce(ok)
     await until(() => docker.reached('one'), Boolean)
     const { id: runId, sessionId } = started(await firstOccurrence(ok, schedule.id))
@@ -525,7 +492,7 @@ test('Agent が途中で落ちた Occurrence の Run は失敗になり、自動
   docker.script({ runs: [[{ crash: 1 }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const { schedule } = await addOnce(ok)
     const occurrence = await firstOccurrence(ok, schedule.id)
     const run = await finishedRun(ok, started(occurrence).id)
@@ -546,7 +513,7 @@ test('DB への書き込みが続けて失敗する Schedule の同じ失敗は 
   const docker = fakeDocker()
   const h = await startHost('http://localhost:5173', docker.env, undefined, true)
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const refused = await addOnce(ok, { name: 'refused' })
     const fine = await addOnce(ok, { name: 'fine' })
     const poked = await addOnce(ok, { name: 'poked', inMs: hour })

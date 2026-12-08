@@ -2,43 +2,18 @@ import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 
-import { HostApi, ScheduleNotFound, ScheduleRejected } from '@kurumi/host-api'
-import { Effect, flow } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
-import { HttpApiClient } from 'effect/http-api'
+import { ScheduleNotFound, ScheduleRejected } from '@kurumi/host-api'
+import { Effect } from 'effect'
 
-import { fakeDocker, startHost } from './testing.ts'
-
-type Client = HttpApiClient.ForApi<typeof HostApi>
-
-const clientOf = (h: { readonly url: string; readonly token: string }) => {
-  const call = <A, E>(f: (c: Client) => Effect.Effect<A, E>) =>
-    Effect.runPromise(
-      HttpApiClient.make(HostApi, {
-        baseUrl: h.url,
-        transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(h.token))),
-      }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
-    )
-  return {
-    ok: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
-      const r = await call(f)
-      if (r._tag === 'Failure') throw new Error(`unexpected failure: ${JSON.stringify(r.failure)}`)
-      return r.success
-    },
-    failure: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
-      const r = await call(f)
-      if (r._tag === 'Success') throw new Error('expected a failure')
-      return r.failure
-    },
-  }
-}
+import { type HostClient, hostClient } from './testing/client.ts'
+import { fakeDocker, startHost } from './testing/harness.ts'
 
 const newYork = 'America/New_York'
 
 const startIn = async (timeZone: string, home?: string) => {
   const docker = fakeDocker()
   const h = await startHost('http://localhost:5173', { ...docker.env, TZ: timeZone }, home)
-  return { docker, h, ...clientOf(h) }
+  return { docker, h, ...hostClient(h) }
 }
 
 const daily = { kind: 'cron', expression: '0 9 * * *' } as const
@@ -104,12 +79,12 @@ test('Schedule を登録し、一覧と詳細で読み、変え、一時停止�
 
     await ok((c) => c.schedules.remove({ params: { id: added.id } }))
     expect(await ok((c) => c.schedules.list())).toEqual([])
-    const calls: ((c: Client) => Effect.Effect<unknown, unknown>)[] = [
-      (c: Client) => c.schedules.get({ params: { id: added.id } }),
-      (c: Client) => c.schedules.set({ params: { id: added.id }, payload: { name: 'x' } }),
-      (c: Client) => c.schedules.pause({ params: { id: added.id } }),
-      (c: Client) => c.schedules.resume({ params: { id: added.id } }),
-      (c: Client) => c.schedules.remove({ params: { id: added.id } }),
+    const calls: ((c: HostClient) => Effect.Effect<unknown, unknown>)[] = [
+      (c: HostClient) => c.schedules.get({ params: { id: added.id } }),
+      (c: HostClient) => c.schedules.set({ params: { id: added.id }, payload: { name: 'x' } }),
+      (c: HostClient) => c.schedules.pause({ params: { id: added.id } }),
+      (c: HostClient) => c.schedules.resume({ params: { id: added.id } }),
+      (c: HostClient) => c.schedules.remove({ params: { id: added.id } }),
     ]
     for (const call of calls)
       expect(await failure(call)).toEqual(new ScheduleNotFound({ id: added.id }))
@@ -184,7 +159,7 @@ test('不正な規則と遅れの上限は理由付きで断り、保存せず�
     const every = { kind: 'every', at: '09:00', anchor: '2026-12-05' } as const
     const refused: readonly [
       string,
-      Parameters<Client['schedules']['add']>[0]['payload']['rule'],
+      Parameters<HostClient['schedules']['add']>[0]['payload']['rule'],
     ][] = [
       ['5 fields', { kind: 'cron', expression: '0 0 9 * * *' }],
       ['cannot both be set', { kind: 'cron', expression: '0 9 1 * 1' }],

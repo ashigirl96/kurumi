@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { completeLines } from './testing.ts'
+import { completeLines } from './harness.ts'
 
 test('completeLines は、書きかけの最後の行を、書き終わるまで待ってから返す', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'kurumi-lines-'))

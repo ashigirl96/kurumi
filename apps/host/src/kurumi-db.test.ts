@@ -14,38 +14,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { HostApi, type Message, type Run } from '@kurumi/host-api'
-import { Effect, flow } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
-import { HttpApiClient } from 'effect/http-api'
+import { type Message, type Run } from '@kurumi/host-api'
 
-import { fakeDocker, freePort, spawnHost } from './testing.ts'
-
-type Client = HttpApiClient.ForApi<typeof HostApi>
-
-const apiOf = (h: { readonly url: string; readonly token: string }) => {
-  const call = <A, E>(f: (c: Client) => Effect.Effect<A, E>) =>
-    Effect.runPromise(
-      HttpApiClient.make(HostApi, {
-        baseUrl: h.url,
-        transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(h.token))),
-      }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
-    )
-  return async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
-    const r = await call(f)
-    if (r._tag === 'Failure') throw new Error(`unexpected failure: ${JSON.stringify(r.failure)}`)
-    return r.success
-  }
-}
-
-const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => {
-  for (let i = 0; i < 100; i++) {
-    const a = await read()
-    if (done(a)) return a
-    await Bun.sleep(100)
-  }
-  throw new Error('timed out')
-}
+import { hostClient, until } from './testing/client.ts'
+import { fakeDocker, freePort, spawnHost } from './testing/harness.ts'
 
 const newHome = () => realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
 
@@ -190,7 +162,7 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
   const before = Object.fromEntries(records.map((r) => [r.id, readFileSync(recordPath(home, r))]))
   const h = await docker.start(home)
   try {
-    const ok = apiOf(h)
+    const ok = hostClient(h).ok
     const byId = new Map(records.map((r) => [r.id, r]))
     const expected = oldestFirst.map((id) => shown(byId.get(id)!)).toReversed()
     expect(await ok((c) => c.runs.list())).toEqual(expected)
@@ -216,7 +188,7 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
   writeFileSync(recordPath(home, extra), JSON.stringify(extra))
   const again = await docker.start(home)
   try {
-    const ok = apiOf(again)
+    const ok = hostClient(again).ok
     expect((await ok((c) => c.runs.list())).map((r) => r.id)).toEqual(oldestFirst.toReversed())
     expect(await ok((c) => c.sessions.list())).toHaveLength(3)
 
@@ -317,7 +289,7 @@ test('読めない JSON と形の合わない JSON と記録の無い Session �
     }
     const h = await docker.start(home)
     try {
-      expect((await apiOf(h)((c) => c.runs.list())).map((r) => r.id)).toEqual(
+      expect((await hostClient(h).ok((c) => c.runs.list())).map((r) => r.id)).toEqual(
         oldestFirst.toReversed(),
       )
       expect(databaseOf(home).version).toBe(4)
@@ -363,7 +335,7 @@ test('取り込みの途中で Host が kill -9 で落ちても、kurumi.db に�
 
     const h = await docker.start(home)
     try {
-      expect(await apiOf(h)((c) => c.runs.list())).toHaveLength(many.length)
+      expect(await hostClient(h).ok((c) => c.runs.list())).toHaveLength(many.length)
     } finally {
       await h.kill()
     }
@@ -390,7 +362,7 @@ test('kurumi.db のスキーマの版が Host の知る版より新しいと、H
   }
 })
 
-const sendAndFinish = (ok: ReturnType<typeof apiOf>) => async () => {
+const sendAndFinish = (ok: ReturnType<typeof hostClient>['ok']) => async () => {
   const message: Message = await ok((c) => c.messages.send({ payload: { text: 'hi' } }))
   if (message.status._tag !== 'delivered') throw new Error('the message was not handed to a run')
   const { runId } = message.status
@@ -403,7 +375,7 @@ const sendAndFinish = (ok: ReturnType<typeof apiOf>) => async () => {
 
 const sessionsFinished = async (docker: ReturnType<typeof fakeDocker>) => {
   const h = await docker.start()
-  const ok = apiOf(h)
+  const ok = hostClient(h).ok
   await ok((c) => c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }))
   return { h, ok, ...(await sendAndFinish(ok)()) }
 }
@@ -426,8 +398,8 @@ test('Session を消す途中で落ちて、行が消えた後にディレクト
     const afterRow = await docker.start(home)
     try {
       expect(readdirSync(join(home, 'sessions'))).toEqual([])
-      expect(await apiOf(afterRow)((c) => c.sessions.list())).toEqual([])
-      const started = await sendAndFinish(apiOf(afterRow))()
+      expect(await hostClient(afterRow).ok((c) => c.sessions.list())).toEqual([])
+      const started = await sendAndFinish(hostClient(afterRow).ok)()
       await afterRow.kill()
       deleteRow(home, started.sessionId)
       mkdirSync(join(home, 'tmp'), { recursive: true })
@@ -442,8 +414,8 @@ test('Session を消す途中で落ちて、行が消えた後にディレクト
     try {
       expect(readdirSync(join(home, 'sessions'))).toEqual([])
       expect(readdirSync(join(home, 'tmp'))).toEqual([])
-      expect(await apiOf(afterRename)((c) => c.sessions.list())).toEqual([])
-      expect(await apiOf(afterRename)((c) => c.runs.list())).toEqual([])
+      expect(await hostClient(afterRename).ok((c) => c.sessions.list())).toEqual([])
+      expect(await hostClient(afterRename).ok((c) => c.runs.list())).toEqual([])
     } finally {
       await afterRename.stop()
     }

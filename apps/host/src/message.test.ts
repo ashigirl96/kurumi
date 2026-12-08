@@ -3,54 +3,16 @@ import { expect, test } from 'bun:test'
 import { appendFileSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { HostApi, Message } from '@kurumi/host-api'
-import { Effect, flow, Schema } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
-import { HttpApiClient } from 'effect/http-api'
+import { Message } from '@kurumi/host-api'
+import { Schema } from 'effect'
 
-import type { Script } from './fake-cli.ts'
-import { completeLines, fakeDocker, startHost } from './testing.ts'
+import { type HostClient, readyClient, until } from './testing/client.ts'
+import type { Script } from './testing/fake-cli.ts'
+import { completeLines, fakeDocker, startHost } from './testing/harness.ts'
 
-type Client = HttpApiClient.ForApi<typeof HostApi>
+type Ok = Awaited<ReturnType<typeof readyClient>>['ok']
 
-/** 同じ Kurumi Home で起こし直した Host では、Connection は残っていて、足し直しは断られるだけでよい */
-const clientOf = async (h: { readonly url: string; readonly token: string }) => {
-  const call = <A, E>(f: (c: Client) => Effect.Effect<A, E>) =>
-    Effect.runPromise(
-      HttpApiClient.make(HostApi, {
-        baseUrl: h.url,
-        transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(h.token))),
-      }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
-    )
-  await call((c) =>
-    c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
-  )
-  return {
-    ok: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
-      const r = await call(f)
-      if (r._tag === 'Failure') throw new Error(`unexpected failure: ${JSON.stringify(r.failure)}`)
-      return r.success
-    },
-    failure: async <A, E>(f: (c: Client) => Effect.Effect<A, E>) => {
-      const r = await call(f)
-      if (r._tag === 'Success') throw new Error('expected a failure')
-      return r.failure
-    },
-  }
-}
-
-type Ok = Awaited<ReturnType<typeof clientOf>>['ok']
-
-const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boolean) => {
-  for (let i = 0; i < 100; i++) {
-    const a = await read()
-    if (done(a)) return a
-    await Bun.sleep(100)
-  }
-  throw new Error('timed out')
-}
-
-const send = (text: string, sessionId?: string) => (c: Client) =>
+const send = (text: string, sessionId?: string) => (c: HostClient) =>
   c.messages.send({ payload: { text, sessionId } })
 
 const message = (ok: Ok, id: string) => ok((c) => c.messages.get({ params: { id } }))
@@ -123,14 +85,14 @@ const closingRun = async (docker: ReturnType<typeof fakeDocker>, ok: Ok, script:
   return a
 }
 
-const cancel = (id: string) => (c: Client) => c.runs.cancel({ params: { id } })
+const cancel = (id: string) => (c: HostClient) => c.runs.cancel({ params: { id } })
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 const pendingAfterKill = async (docker: ReturnType<typeof fakeDocker>) => {
   docker.script({ runs: [[{ hang: true }]] })
   const h = await docker.start()
-  const { ok } = await clientOf(h)
+  const { ok } = await readyClient(h)
   const a = await ok(send('A'))
   await until(
     () => docker.received().length,
@@ -146,7 +108,7 @@ test('Message は保存してから 202 で返り、Session の ID を省くと�
   docker.hang()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const response = await fetch(`${h.url}/api/messages`, {
       method: 'POST',
       headers: { authorization: `Bearer ${h.token}`, 'content-type': 'application/json' },
@@ -175,14 +137,14 @@ test('Host を kill -9 で止めて起こし直しても、受け付けた Messa
   docker.script({ runs: [[{ hang: true }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     const b = await ok(send('B', a.sessionId))
     await h.kill()
 
     const again = await docker.start(h.home)
     try {
-      const after = await clientOf(again)
+      const after = await readyClient(again)
       const detail = await after.ok((c) => c.sessions.get({ params: { id: a.sessionId } }))
       expect(detail.messages.map((m) => [m.id, m.text])).toEqual([
         [a.id, 'A'],
@@ -202,7 +164,7 @@ test('存在しない Session と、削除中と古い Agent Sandbox の停止�
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok, failure } = await clientOf(h)
+    const { ok, failure } = await readyClient(h)
     const first = await ok(send('hi'))
     const sid = first.sessionId
     await settled(ok, first.id)
@@ -247,7 +209,7 @@ for (const target of ['新しい Session', '動いていない既存の Session'
     const docker = fakeDocker()
     const h = await docker.start()
     try {
-      const { ok } = await clientOf(h)
+      const { ok } = await readyClient(h)
       const sid = target === '新しい Session' ? undefined : await idleSession(ok)
       const db = new Database(join(h.home, 'kurumi.db'))
       db.run(
@@ -276,7 +238,7 @@ test('古い Agent Sandbox の確認の間に同じ Session へ送った Message
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const sid = await idleSession(ok)
     docker.holdPs()
     const b = ok(send('B', sid))
@@ -297,7 +259,7 @@ test('Run が終わって次の Run のために古い Agent Sandbox を確か�
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await closingRun(docker, ok)
     const b = await ok(send('B', a.sessionId))
     expect(b.status).toEqual({ _tag: 'pending', scheduled: true })
@@ -320,7 +282,7 @@ test('古い Agent Sandbox の確認が失敗すると、待っていた Message
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok, failure } = await clientOf(h)
+    const { ok, failure } = await readyClient(h)
     const sid = await idleSession(ok)
     docker.failPs()
     docker.holdPs()
@@ -354,7 +316,7 @@ test('Reply は答えた Message と一緒に返り、Session の詳細は Messa
   docker.script({ steps: [{ reply: 'pong' }] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const sent = await ok(send('ping'))
     const answered = await settled(ok, sent.id)
     expect(answered.status).toEqual({
@@ -408,7 +370,7 @@ test('Run が動いている Session に送った Message は、待ちになら�
   docker.script({ steps: [{ wait: 'before', reply: 'one' }, { reply: 'two' }] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     await until(() => docker.reached('before'), Boolean)
     const b = await ok(send('B', a.sessionId))
@@ -439,7 +401,7 @@ test('Agent が途中で渡された Message を前の Message と一緒に答�
   docker.script({ steps: [{ merge: true, reply: 'both' }] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     await until(
       () => docker.received().length,
@@ -472,7 +434,7 @@ test('result の直後でも、渡した Message に返事の無いものが残�
   })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     await until(() => docker.reached('one'), Boolean)
     const b = await ok(send('B', a.sessionId))
@@ -503,7 +465,7 @@ test('入力を締め切った直後に受け付けた Message は待ちにな�
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await closingRun(docker, ok)
     const b = await ok(send('B', a.sessionId))
     expect(b.status).toEqual({ _tag: 'pending', scheduled: true })
@@ -528,7 +490,7 @@ test('CLI が終わった直後で Run がまだ片付いていない間に受�
   docker.script({ steps: [{ reply: 'one' }] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     docker.holdRemove()
     const a = await ok(send('A'))
     await until(docker.removeHeld, Boolean)
@@ -563,7 +525,7 @@ test('締め切る前に CLI が落ちた後、Run が片付く前に受け付�
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await crashedRunBeingRemoved(docker, ok)
     const b = await ok(send('B', a.sessionId))
     expect(b.status).toEqual({ _tag: 'pending', scheduled: true })
@@ -597,7 +559,7 @@ test('落ちた Run が会話記録を照合している間に受け付けた Me
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await crashedRunBeingRemoved(docker, ok)
     slowToReconcile(h.home, a.sessionId)
     docker.holdRemove(false)
@@ -626,7 +588,7 @@ test('通常の終わり方では、Host は close() を呼ばずに入力を終
   docker.script({ lingerMs: 2500, steps: [{ wait: 'one', reply: 'one' }, { reply: 'two' }] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     await until(() => docker.reached('one'), Boolean)
     const b = await ok(send('B', a.sessionId))
@@ -645,13 +607,13 @@ test('Run の途中で渡した Message も、Host を kill -9 で止めて起�
   const first = await docker.start()
   let second: Awaited<ReturnType<typeof docker.start>> | undefined
   try {
-    const { a, b, c, run } = await runReadingBWithCQueued(docker, (await clientOf(first)).ok, [
+    const { a, b, c, run } = await runReadingBWithCQueued(docker, (await readyClient(first)).ok, [
       { wait: 'two' },
     ])
     await first.kill()
 
     second = await docker.start(first.home)
-    const { ok } = await clientOf(second)
+    const { ok } = await readyClient(second)
     expect((await message(ok, a.id)).status._tag).toBe('answered')
     expect((await message(ok, b.id)).status).toEqual({ _tag: 'unanswered', runId: run })
     expect((await message(ok, c.id)).status).toEqual({ _tag: 'pending', scheduled: false })
@@ -669,7 +631,7 @@ test('Host を起こし直したとき、待ちの Message が残っていても
   const { home, a, b } = await pendingAfterKill(docker)
   const again = await docker.start(home)
   try {
-    const { ok } = await clientOf(again)
+    const { ok } = await readyClient(again)
     await Bun.sleep(1500)
     expect(docker.claudeArgs()).toHaveLength(1)
     expect((await message(ok, a.id)).status).toEqual({ _tag: 'unanswered', runId: runIdOf(a) })
@@ -698,7 +660,7 @@ test('Host を止めるとき、待ちの Message のために次の Run を始�
   docker.script({ runs: [[{ hang: true }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     await until(
       () => docker.received().length,
@@ -710,7 +672,7 @@ test('Host を止めるとき、待ちの Message のために次の Run を始�
 
     const again = await docker.start(h.home)
     try {
-      const after = await clientOf(again)
+      const after = await readyClient(again)
       expect((await message(after.ok, a.id)).status).toEqual({
         _tag: 'unanswered',
         runId: runIdOf(a),
@@ -730,7 +692,7 @@ test('Run の途中で Host を SIGINT で止めると、Run は Host が中断�
   const first = await docker.start()
   let second: Awaited<ReturnType<typeof docker.start>> | undefined
   try {
-    const { a, b, c, run } = await runReadingBWithCQueued(docker, (await clientOf(first)).ok, [
+    const { a, b, c, run } = await runReadingBWithCQueued(docker, (await readyClient(first)).ok, [
       { wait: 'two' },
       {},
     ])
@@ -738,7 +700,7 @@ test('Run の途中で Host を SIGINT で止めると、Run は Host が中断�
     await first.terminate()
 
     second = await docker.start(first.home)
-    const { ok } = await clientOf(second)
+    const { ok } = await readyClient(second)
     expect((await ok((x) => x.runs.get({ params: { id: run } }))).status).toEqual({
       _tag: 'interrupted',
       by: 'host',
@@ -765,7 +727,7 @@ test('Reply の直後に Host を kill -9 で止めても、Reply があるの�
   const again = await docker.start(home)
   let killed = false
   try {
-    const { ok } = await clientOf(again)
+    const { ok } = await readyClient(again)
     docker.script({ runs: [[], [{ reply: 'one' }, { wait: 'second', reply: 'two' }]] })
     const c = await ok(send('C', a.sessionId))
     await settled(ok, b.id)
@@ -775,7 +737,7 @@ test('Reply の直後に Host を kill -9 で止めても、Reply があるの�
 
     const last = await docker.start(home)
     try {
-      const after = await clientOf(last)
+      const after = await readyClient(last)
       const detail = await after.ok((x) => x.sessions.get({ params: { id: a.sessionId } }))
       const answered = detail.messages.filter((m) => m.status._tag === 'answered')
       expect(answered.map((m) => m.id)).toEqual([b.id])
@@ -798,7 +760,7 @@ test('error の Reply があっても、Run は渡した Message のすべてに
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     docker.script({ steps: [{ error: 'error_max_turns', reply: 'turn limit' }] })
     const limited = await settled(ok, (await ok(send('one'))).id)
     expect(limited.reply).toMatchObject({ ok: false, error: 'error_max_turns', text: 'turn limit' })
@@ -819,7 +781,7 @@ test('止められた Run と落ちた Run の、Reply の無い Message は返�
   docker.script({ runs: [[{ hang: true }], [{ crash: 1 }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const stopped = await ok(send('stopped'))
     await until(
       () => docker.received().length,
@@ -867,7 +829,7 @@ test('動いている Run を止めると、読まれていない Message は待
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const { a, b, c, run } = await runReadingBWithCQueued(docker, ok, [{ wait: 'two' }])
     const before = readFileSync(transcriptOf(h.home, a.sessionId), 'utf8')
 
@@ -906,7 +868,7 @@ for (const cli of [
     const docker = fakeDocker()
     const h = await docker.start()
     try {
-      const { ok } = await clientOf(h)
+      const { ok } = await readyClient(h)
       const { a, b, c, run } = await runReadingBWithCQueued(docker, ok, [{ wait: 'two' }, {}], {
         capabilities: [],
         readQueueOnClose: cli.readQueueOnClose,
@@ -939,7 +901,7 @@ test('Message を読んでも会話記録に書かずに止まった Run を止�
   docker.script({ runs: [[{ unrecorded: true, hang: true }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     await until(
       () => docker.received().length,
@@ -968,7 +930,7 @@ test('CLI が interrupt に答えないと、決めた時間の後に close() �
   docker.script({ ignoreInterrupt: true, runs: [[{ wait: 'one' }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     await until(() => docker.reached('one'), Boolean)
     const b = await ok(send('B', a.sessionId))
@@ -1003,7 +965,7 @@ test('止めている最中に Message を受け付けてから同じ Run をも
   docker.script({ ignoreInterrupt: true, runs: [[{ wait: 'one' }]] })
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const a = await ok(send('A'))
     await until(() => docker.reached('one'), Boolean)
 
@@ -1030,7 +992,7 @@ test('Agent が途中で落ちた Run は失敗になり、読まれていない
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const { a, b, c, run } = await runReadingBWithCQueued(docker, ok, [{ wait: 'two', crash: 1 }])
     docker.release('two')
 
@@ -1054,7 +1016,7 @@ test('Run のコンテナを消せたと確かめられないときは、CLI が
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const { a, b, c, run } = await runReadingBWithCQueued(docker, ok, [{ wait: 'two' }], {
       capabilities: [],
     })
@@ -1081,7 +1043,7 @@ for (const corrupt of [false, true]) {
     })
     const h = await docker.start()
     try {
-      const { ok } = await clientOf(h)
+      const { ok } = await readyClient(h)
       const a = await ok(send('A'))
       expect((await finishedRun(ok, runIdOf(a))).status._tag).toBe('failed')
       expect((await message(ok, a.id)).status).toEqual(
@@ -1102,7 +1064,7 @@ test('準備で止まって CLI を起こしていない Run の Message は、�
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     const sid = await idleSession(ok)
     rmSync(transcriptOf(h.home, sid))
     const b = await ok(send('B', sid))
@@ -1129,16 +1091,16 @@ for (const restart of ['plain', 'lateWrite', 'removalFails'] as const) {
     const first = await docker.start()
     let last: Awaited<ReturnType<typeof docker.start>> | undefined
     try {
-      const a = await (await clientOf(first)).ok(send('A'))
+      const a = await (await readyClient(first)).ok(send('A'))
       await until(
         () => docker.received().length,
         (n) => n === 1,
       )
-      const b = await (await clientOf(first)).ok(send('B', a.sessionId))
+      const b = await (await readyClient(first)).ok(send('B', a.sessionId))
       await first.kill()
 
       const second = await docker.start(first.home)
-      const c = await (await clientOf(second)).ok(send('C', a.sessionId))
+      const c = await (await readyClient(second)).ok(send('C', a.sessionId))
       await until(
         () => userRowUuids(first.home, a.sessionId),
         (uuids) => uuids.includes(b.id),
@@ -1161,7 +1123,7 @@ for (const restart of ['plain', 'lateWrite', 'removalFails'] as const) {
         last = await docker.start(first.home)
         docker.failPs(false)
       }
-      const { ok } = await clientOf(last)
+      const { ok } = await readyClient(last)
       await Bun.sleep(1000)
       expect(docker.claudeArgs()).toHaveLength(2)
       expect((await message(ok, a.id)).status._tag).toBe('unanswered')
@@ -1192,7 +1154,7 @@ test('Host の環境に CLAUDE_CODE_RESUME_INTERRUPTED_TURN があっても、Ag
     CLAUDE_CODE_RESUME_INTERRUPTED_TURN: '1',
   })
   try {
-    const { ok } = await clientOf(h)
+    const { ok } = await readyClient(h)
     await settled(ok, (await ok(send('hi'))).id)
     const args = docker.claudeArgs()[0]!
     expect(args).toContain('-e CLAUDE_CODE_ENTRYPOINT')
