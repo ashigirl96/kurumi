@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 
 import { agentImageDir, agentImageTag } from './image.ts'
-import { containerEnv, dockerRunArgs, relayRunArgs, type SandboxSpec } from './sandbox.ts'
+import { containerEnv, dockerRunArgs, gatewaySocket, type SandboxSpec } from './sandbox.ts'
 
 const spec: SandboxSpec = {
   name: 'kurumi-abc',
@@ -16,18 +16,20 @@ const spec: SandboxSpec = {
   projectsDir: '/h/sessions/s/projects',
   homeDir: '/h/runs/abc/home',
   caBundlePath: '/h/ca/bundle.crt',
-  gatewayPort: 54321,
+  gatewaySocketDir: '/h/runs/abc/gateway',
   proxyToken: 'turn-token',
 }
 
 const pairs = (args: readonly string[]) =>
   args.flatMap((a, i) => (i > 0 ? [`${args[i - 1]} ${a}`] : []))
 
-test('エージェントのコンテナは、実行のネットワークだけに繋ぎ、権限を落として、ルートを読み取り専用にする', () => {
+test('エージェントのコンテナは、ネットワークを持たず、Credential Gateway のディレクトリだけを読み取り専用で受け取り、権限を落として、ルートを読み取り専用にする', () => {
   const args = dockerRunArgs(spec, ['claude', '--print'], ['HTTPS_PROXY'])
   const p = pairs(args)
   for (const expected of [
-    '--network kurumi-abc',
+    '--network none',
+    '--entrypoint /usr/local/bin/kurumi-entry',
+    '-v /h/runs/abc/gateway:/run/kurumi:ro',
     '--cap-drop ALL',
     '--security-opt no-new-privileges',
     '--user 501:20',
@@ -52,23 +54,16 @@ test('値は argv に載せず、キーだけを渡す', () => {
   expect(pairs(args)).toContain('-e HTTPS_PROXY')
 })
 
-test('コンテナの環境は、中継を経たプロキシと CA の束を指し、本物の秘密の代わりに偽の値を持つ', () => {
+test('コンテナの環境は、入口が待つ 127.0.0.1 のプロキシと CA の束を指し、本物の秘密の代わりに偽の値を持つ', () => {
   const env = containerEnv(spec)
-  expect(env['HTTPS_PROXY']).toBe('http://kurumi:turn-token@kurumi-abc-relay:3128')
+  expect(env['HTTPS_PROXY']).toBe('http://kurumi:turn-token@127.0.0.1:3128')
   expect(env['SSL_CERT_FILE']).toBe('/etc/kurumi/ca.pem')
   expect(env['NO_PROXY']).toBe('localhost,127.0.0.1,::1')
   expect(env['CLAUDE_CODE_OAUTH_TOKEN']).toBe('kurumi-dummy-oauth-token')
 })
 
-test('中継は bridge に居てネットワークの間の転送を止め、ホストの Credential Gateway の port へ流す', () => {
-  const args = relayRunArgs(spec)
-  const p = pairs(args)
-  expect(p).toContain('--name kurumi-abc-relay')
-  expect(p).toContain('--network bridge')
-  expect(p).toContain('--sysctl net.ipv4.ip_forward=0')
-  // 中継は作業ファイルも会話記録も mount しないので、古い Agent Sandbox の確認の対象にしない
-  expect(p).not.toContain('--label kurumi.session=s')
-  expect(args.at(-1)).toContain("connect(54321, 'host.docker.internal')")
+test('ソケットのファイルは、渡すディレクトリの中の gateway.sock', () => {
+  expect(gatewaySocket('/h/runs/abc/gateway')).toBe('/h/runs/abc/gateway/gateway.sock')
 })
 
 test('イメージのタグはコンテキストの中身から決まる', () => {

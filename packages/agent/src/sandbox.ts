@@ -1,4 +1,5 @@
 import { type ChildProcessByStdio, execFile, spawn } from 'node:child_process'
+import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { promisify } from 'node:util'
 
@@ -20,7 +21,7 @@ export type SandboxSpec = {
   readonly projectsDir: string
   readonly homeDir: string
   readonly caBundlePath: string
-  readonly gatewayPort: number
+  readonly gatewaySocketDir: string
   readonly proxyToken: string
 }
 
@@ -31,15 +32,19 @@ export type Sandbox = {
   ) => ChildProcessByStdio<Writable, Readable, null>
 }
 
-const relayPort = 3128
+const proxyPort = 3128
 const containerCaBundle = '/etc/kurumi/ca.pem'
 const containerHome = '/home/kurumi'
+const containerGatewayDir = '/run/kurumi'
 
-const relayName = (spec: SandboxSpec) => `${spec.name}-relay`
+/** Docker Desktop では、ソケットのファイルだけを mount すると非 root の利用者が EACCES になるので、ディレクトリごと渡す */
+export const gatewaySocket = (gatewaySocketDir: string) => join(gatewaySocketDir, 'gateway.sock')
+
+const gatewayUnreachableExitCode = 69
 
 /** CLI と gh は資格情報が無いと要求を送らないので、偽の値を渡す */
 export const containerEnv = (spec: SandboxSpec): Record<string, string> => {
-  const proxy = `http://kurumi:${spec.proxyToken}@${relayName(spec)}:${relayPort}`
+  const proxy = `http://kurumi:${spec.proxyToken}@127.0.0.1:${proxyPort}`
   return {
     CLAUDE_CONFIG_DIR: '/cfg',
     CLAUDE_CODE_OAUTH_TOKEN: 'kurumi-dummy-oauth-token',
@@ -116,61 +121,17 @@ export const dockerRunArgs = (
   `${spec.caBundlePath}:${containerCaBundle}:ro`,
   '-w',
   '/work',
+  '-v',
+  `${spec.gatewaySocketDir}:${containerGatewayDir}:ro`,
   '--network',
-  spec.name,
+  'none',
+  '--entrypoint',
+  '/usr/local/bin/kurumi-entry',
   '-e',
   `HOME=${containerHome}`,
   ...envKeys.flatMap((key) => ['-e', key]),
   spec.image,
   ...command,
-]
-
-// host.docker.internal がホストの 127.0.0.1 に届くのは Docker Desktop だけ
-const forwarder = (gatewayPort: number) => `
-import { connect, createServer } from 'node:net'
-createServer((client) => {
-  const up = connect(${gatewayPort}, 'host.docker.internal')
-  client.pipe(up).pipe(client)
-  const close = () => (client.destroy(), up.destroy())
-  up.on('error', close)
-  client.on('error', close)
-  up.on('close', close)
-  client.on('close', close)
-}).listen(${relayPort}, '0.0.0.0', () => console.log('listening'))
-`
-
-export const relayRunArgs = (spec: SandboxSpec): string[] => [
-  'run',
-  '-d',
-  '--rm',
-  '--name',
-  relayName(spec),
-  '--label',
-  spec.label,
-  '--network',
-  'bridge',
-  // Docker のコンテナの netns は ip_forward が既定で 1 なので、ネットワークの間の転送を止める
-  '--sysctl',
-  'net.ipv4.ip_forward=0',
-  '--sysctl',
-  'net.ipv4.conf.all.forwarding=0',
-  '--cap-drop',
-  'ALL',
-  '--security-opt',
-  'no-new-privileges',
-  '--read-only',
-  '--tmpfs',
-  '/tmp',
-  '--user',
-  spec.user,
-  '--memory',
-  '128m',
-  '--pids-limit',
-  '64',
-  spec.image,
-  'bun',
-  '-e',
-  forwarder(spec.gatewayPort),
 ]
 
 const docker = async (...args: string[]) =>
@@ -184,15 +145,11 @@ const dockerClientEnv = () =>
     }),
   )
 
-/** 途中まで作った状態からでも片付く。コンテナを消せたかを返す */
-export const removeSandbox = async (spec: SandboxSpec) => {
-  const removed = await docker('rm', '-f', spec.name, relayName(spec)).then(
+export const removeSandbox = (spec: SandboxSpec) =>
+  docker('rm', '-f', spec.name).then(
     () => true,
     () => false,
   )
-  await docker('network', 'rm', spec.name).catch(() => {})
-  return removed
-}
 
 const labelFilters = (labels: readonly string[]) =>
   labels.flatMap((l) => ['--filter', `label=${l}`])
@@ -213,37 +170,17 @@ export const removeLabeledContainers = async (labels: readonly string[]) => {
   if (ids.length > 0) await docker('rm', '-f', ...ids)
 }
 
-/** finalizer の走らなかった Run（Host の kill -9 など）が残した、名札の付いたコンテナとネットワークを消す */
-export const removeLabeled = async (label: string) => {
-  await removeLabeledContainers([label])
-  await docker('network', 'prune', '-f', '--filter', `label=${label}`)
-}
-
-export const openSandbox = async (spec: SandboxSpec): Promise<Sandbox> => {
-  try {
-    await docker('network', 'create', '--internal', '--label', spec.label, spec.name)
-    await docker(...relayRunArgs(spec))
-    await docker('network', 'connect', spec.name, relayName(spec))
-    for (
-      let attempt = 0;
-      !(await docker('logs', relayName(spec))).includes('listening');
-      attempt++
-    ) {
-      if (attempt >= 50) throw new Error('the relay did not start listening')
-      await Bun.sleep(100)
-    }
-  } catch (e) {
-    await removeSandbox(spec)
-    throw e
-  }
-  return {
-    spawn: (command, options = {}) => {
-      const env = { ...containerEnv(spec), ...options.env }
-      return spawn('docker', dockerRunArgs(spec, command, Object.keys(env)), {
-        env: { ...dockerClientEnv(), ...env },
-        stdio: ['pipe', 'pipe', 'inherit'],
-        signal: options.signal,
-      })
-    },
-  }
-}
+export const createSandbox = (spec: SandboxSpec, onGatewayUnreachable: () => void): Sandbox => ({
+  spawn: (command, options = {}) => {
+    const env = { ...containerEnv(spec), ...options.env }
+    const child = spawn('docker', dockerRunArgs(spec, command, Object.keys(env)), {
+      env: { ...dockerClientEnv(), ...env },
+      stdio: ['pipe', 'pipe', 'inherit'],
+      signal: options.signal,
+    })
+    child.once('exit', (code) => {
+      if (code === gatewayUnreachableExitCode) onGatewayUnreachable()
+    })
+    return child
+  },
+})

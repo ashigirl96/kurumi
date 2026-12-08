@@ -1,5 +1,5 @@
 import { ensureImage, readActions } from '@kurumi/agent/image'
-import { removeLabeled } from '@kurumi/agent/sandbox'
+import { removeLabeledContainers } from '@kurumi/agent/sandbox'
 import { modelApi, type PluginBinding, templates } from '@kurumi/connections/model'
 import { openConnections } from '@kurumi/connections/store'
 import {
@@ -54,7 +54,9 @@ export class Kurumi extends Context.Service<
     Layer.effect(
       Kurumi,
       Effect.gen(function* () {
-        const leftoversGone = yield* Effect.tryPromise(() => removeLabeled(dockerLabel(home))).pipe(
+        const leftoversGone = yield* Effect.tryPromise(() =>
+          removeLabeledContainers([dockerLabel(home)]),
+        ).pipe(
           Effect.as(true),
           Effect.catch((e) =>
             Effect.logWarning('could not remove leftover runs', e).pipe(Effect.as(false)),

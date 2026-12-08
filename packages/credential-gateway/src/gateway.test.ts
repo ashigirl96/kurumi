@@ -2,7 +2,11 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { connect as netConnect } from 'node:net'
+import {
+  connect as netConnect,
+  createServer as createNetServer,
+  type Server as NetServer,
+} from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,10 +15,25 @@ import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { type CaFiles, ensureCa } from './ca.ts'
 import { type CredentialGateway, type GatewayEvent, startCredentialGateway } from './gateway.ts'
 
-const portOf = (server: Server) => {
+const portOf = (server: NetServer) => {
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('not listening')
   return address.port
+}
+
+// curl の --unix-socket はプロキシへの接続に使えないので、空きポートで受けてソケットへ流す
+const forwardTo = async (socketPath: string) => {
+  const server = createNetServer((client) => {
+    const up = netConnect(socketPath)
+    client.pipe(up).pipe(client)
+    const close = () => (client.destroy(), up.destroy())
+    up.on('error', close)
+    client.on('error', close)
+    up.on('close', close)
+    client.on('close', close)
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  return { server, port: portOf(server) }
 }
 
 const token = 'turn-token'
@@ -24,6 +43,8 @@ let ca: CaFiles
 let echo: Server
 let echoUrl: string
 let gateway: CredentialGateway
+let forwarder: NetServer
+let proxyPort: number
 const events: GatewayEvent[] = []
 const answers: Record<string, { address: string; family: number }[]> = {
   'mixed.test': [
@@ -85,9 +106,11 @@ beforeAll(async () => {
       { connection: 'git', attach: { kind: 'basic', username: 'x-access-token' }, secret },
     ],
   ])
+  const socketPath = join(dir, 'gateway.sock')
   gateway = await startCredentialGateway({
     ca,
     proxyToken: token,
+    socketPath,
     credentials,
     log: (e) => events.push(e),
     deniedHosts: new Set(['denied.test']),
@@ -106,10 +129,14 @@ beforeAll(async () => {
       'denied.test:80': echoUrl,
     },
   })
+  const forwarded = await forwardTo(socketPath)
+  forwarder = forwarded.server
+  proxyPort = forwarded.port
 })
 
 afterAll(() => {
   gateway.stop()
+  forwarder.close()
   echo.close()
   rmSync(dir, { recursive: true, force: true })
 })
@@ -120,7 +147,7 @@ const curl = async (url: string, { auth = `kurumi:${token}`, args = [] as string
       'curl',
       '-s',
       '--proxy',
-      `http://${auth}@127.0.0.1:${gateway.port}`,
+      `http://${auth}@127.0.0.1:${proxyPort}`,
       '--cacert',
       ca.bundlePath,
       '-w',
@@ -276,7 +303,7 @@ test('絶対形式でない要求は 403、http 以外の scheme は 400 で断�
   const auth = `Proxy-Authorization: Basic ${Buffer.from(`kurumi:${token}`).toString('base64')}`
   const raw = (target: string) =>
     new Promise<string>((resolve) => {
-      const s = netConnect(gateway.port, '127.0.0.1', () =>
+      const s = netConnect(proxyPort, '127.0.0.1', () =>
         s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\n${auth}\r\n\r\n`),
       )
       let out = ''
@@ -333,22 +360,41 @@ test('Connection ヘッダーが本文の長さを名指しても、長さは消
 })
 
 test('止めた後は、どの要求も通らない', async () => {
+  const otherSocket = join(dir, 'other.sock')
   const other = await startCredentialGateway({
     ca,
     proxyToken: token,
+    socketPath: otherSocket,
     credentials: new Map(),
     deniedHosts: new Set(),
   })
+  const forwarded = await forwardTo(otherSocket)
   other.stop()
   const proc = Bun.spawn(
     [
       'curl',
       '-s',
       '--proxy',
-      `http://kurumi:${token}@127.0.0.1:${other.port}`,
+      `http://kurumi:${token}@127.0.0.1:${forwarded.port}`,
       'https://example.com/',
     ],
     { stdout: 'ignore', stderr: 'ignore' },
   )
   expect(await proc.exited).not.toBe(0)
+  forwarded.server.close()
+})
+
+test('ソケットで待ち受けられなければ、起動はパスを示して失敗する', async () => {
+  const socketPath = join(dir, 'missing', 'gateway.sock')
+  const failure = await startCredentialGateway({
+    ca,
+    proxyToken: token,
+    socketPath,
+    credentials: new Map(),
+    deniedHosts: new Set(),
+  }).then(
+    () => undefined,
+    (e: unknown) => e,
+  )
+  expect(failure instanceof Error && failure.message).toContain(socketPath)
 })

@@ -43,6 +43,7 @@ export type GatewayEvent =
 export type GatewayOptions = {
   readonly ca: Ca
   readonly proxyToken: string
+  readonly socketPath: string
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly log?: (event: GatewayEvent) => void
   /** 宛先の代わりに繋ぐ上流の基底 URL。名前を引かず、Internal Address の検査も通さないので、Host が自分の口にだけ使う */
@@ -58,7 +59,7 @@ type Route =
   | { readonly kind: 'override'; readonly base: URL }
   | { readonly kind: 'checked'; readonly addresses: readonly Address[] }
 
-export type CredentialGateway = { readonly port: number; readonly stop: () => void }
+export type CredentialGateway = { readonly stop: () => void }
 
 type Tunnel = Target & { readonly credential: Credential; readonly route: Route }
 
@@ -155,14 +156,10 @@ const isInternalAddress = (address: string, family: number) => {
 
 const connectTimeoutMs = 10_000
 
-const listen = (server: ReturnType<typeof createServer>) =>
-  new Promise<number>((resolve, reject) => {
+const listen = (server: ReturnType<typeof createServer>, socketPath: string) =>
+  new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const a = server.address()
-      if (a !== null && typeof a === 'object') resolve(a.port)
-      else reject(new Error('no address'))
-    })
+    server.listen(socketPath, resolve)
   })
 
 const bodyFraming = new Set(['content-length', 'transfer-encoding'])
@@ -478,9 +475,8 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     inner.emit('connection', tls)
   })
 
-  const port = await listen(server)
+  await listen(server, o.socketPath)
   return {
-    port,
     stop: () => {
       stopped = true
       for (const s of sockets) s.destroy()
