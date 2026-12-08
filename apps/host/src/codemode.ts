@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import type { ImageAction } from '@kurumi/agent/image'
 import type { Connection, PluginBinding } from '@kurumi/connections/model'
 
-import { codemodeDir, instructionsDir, writeAtomically } from './sessions.ts'
+import { codemodeDir, instructionsDir, writeAtomically } from './home.ts'
 
 const actionsRulePath = (home: string) =>
   join(instructionsDir(home), '.claude', 'rules', 'kurumi-actions.md')

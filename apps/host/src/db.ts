@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
+import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
-import { join } from 'node:path'
 
 import type {
   Message,
@@ -14,8 +14,11 @@ import type {
   SessionDetail,
 } from '@kurumi/host-api'
 
+import { kurumiDbPath } from './home.ts'
 import { type LegacyRun, readLegacyRuns } from './import-json.ts'
 import { type Decision, decide } from './scheduler.ts'
+
+export const newId = () => randomBytes(6).toString('hex')
 
 type StoredSession = Omit<Session, 'runningRunId'>
 
@@ -352,7 +355,7 @@ const migrate = (db: Database, home: string) => {
     .get()!
   if (current > steps.length)
     throw new Error(
-      `${join(home, 'kurumi.db')} is at schema version ${current}, but this Host knows up to ${steps.length}; use the Host version that wrote it`,
+      `${kurumiDbPath(home)} is at schema version ${current}, but this Host knows up to ${steps.length}; use the Host version that wrote it`,
     )
   // 時間のかかる読みはトランザクションの前に済ませ、読めない記録があれば何も書かずに止める
   const legacy = current === 0 ? readLegacyRuns(home) : []
@@ -366,7 +369,7 @@ const synchronousNames = ['off', 'normal', 'full', 'extra']
 
 export const openKurumiDb = (home: string) => {
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  const path = join(home, 'kurumi.db')
+  const path = kurumiDbPath(home)
   const db = new Database(path, { create: true, strict: true })
   try {
     chmodSync(path, 0o600)

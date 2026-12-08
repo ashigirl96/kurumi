@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { unreadOf } from './sessions.ts'
+import { unreadOf } from './transcript.ts'
 
 const sessionId = crypto.randomUUID()
 const [a, b, c] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
