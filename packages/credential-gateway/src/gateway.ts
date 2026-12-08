@@ -423,6 +423,9 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
       client.end(closeWith('400 Bad Request'))
       return
     }
+    const credential = o.credentials.get(`${target.host}:${target.port}`)
+    // http の server が渡すソケットは半開きを許し、TLS で解く道には利用側の EOF の後に送信を閉じる者がいない
+    if (credential) client.allowHalfOpen = false
     sockets.add(client)
     client.once('close', () => sockets.delete(client))
     const admission = await admit(target)
@@ -436,7 +439,6 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
       client.end(closeWith('403 Forbidden'))
       return
     }
-    const credential = o.credentials.get(`${target.host}:${target.port}`)
     if (!credential) {
       let upstream: Socket
       try {

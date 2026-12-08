@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import {
@@ -102,6 +103,14 @@ beforeAll(async () => {
       'git.example.test:443',
       { connection: 'git', attach: { kind: 'basic', username: 'x-access-token' }, secret },
     ],
+    [
+      'fresh.example.test:443',
+      {
+        connection: 'fresh',
+        attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
+        secret,
+      },
+    ],
   ])
   const socketPath = join(dir, 'gateway.sock')
   gateway = await startCredentialGateway({
@@ -121,6 +130,7 @@ beforeAll(async () => {
     upstreams: {
       'api.example.test:443': echoUrl,
       'git.example.test:443': echoUrl,
+      'fresh.example.test:443': echoUrl,
       'public.test:8080': echoUrl,
       'public.test:80': echoUrl,
       'denied.test:80': echoUrl,
@@ -320,6 +330,25 @@ test('記録に秘密とクエリは出ない', async () => {
     expect.objectContaining({ kind: 'sent', connection: 'example', path: '/q', status: 201 }),
   )
 })
+
+// fresh.example.test は、証明書を発行する間に利用側の EOF が届くよう、ほかの試験で使わない
+for (const [when, host] of [
+  ['受ける前', 'fresh.example.test:443'],
+  ['受けた後', 'api.example.test:443'],
+] as const)
+  test(`Connection の宛先への CONNECT で、利用側が応答を${when}に送信を閉じたら、Gateway も接続を閉じる`, async () => {
+    const client = netConnect(join(dir, 'gateway.sock'))
+    await once(client, 'connect')
+    const closed = once(client, 'close').then(() => 'closed')
+    client.resume()
+    const replied = once(client, 'data')
+    const proof = Buffer.from(`kurumi:${token}`).toString('base64')
+    client.write(`CONNECT ${host} HTTP/1.1\r\nProxy-Authorization: Basic ${proof}\r\n\r\n`)
+    if (when === '受けた後') await replied
+    client.end()
+    expect(await Promise.race([closed, Bun.sleep(2000).then(() => 'open')])).toBe('closed')
+    client.destroy()
+  })
 
 test('上流が応答の途中で切れたら、利用側の接続も切る', async () => {
   const r = await curl('https://api.example.test/truncate', { args: ['-m', '10'] })
