@@ -10,6 +10,7 @@ sandbox=packages/agent/src/sandbox.ts
 entry=packages/agent/images/agent-sandbox/kurumi-entry
 gateway=packages/credential-gateway/src/gateway.ts
 runs=apps/host/src/execution/session-runs.ts
+docker_sandbox=apps/host/src/agent-sandbox/docker.ts
 net=kurumi-mutation-net
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/kurumi-mutations.XXXXXX")
@@ -121,6 +122,13 @@ mutate contract-codemode-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.codemod
 mutate contract-instructions-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.instructionsDir\}[^\n]*\n//' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate contract-work-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.workDir\}[^\n]*\n//' 'capability をすべて落とし'
 mutate contract-projects-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.projectsDir\}[^\n]*\n//' '会話記録の置き場の'
+
+host_run='Host が始めた Run の Agent Sandbox'
+mutate host-denied-hosts "$docker_sandbox" 's/deniedHosts: setup\.deniedHosts,/deniedHosts: new Set(),/' "$host_run"
+mutate host-run-denied-hosts "$runs" 's/( +)deniedHosts,\n( +internalApi)/$1deniedHosts: new Set(),\n$2/' "$host_run"
+mutate host-user-credentials "$docker_sandbox" 's/new Map\(setup\.credentials\)/new Map()/' "$host_run"
+mutate host-work-dir "$docker_sandbox" "s/workDir: workDir\(home\),/workDir: join(home, \x27elsewhere\x27),/" "$host_run"
+mutate host-projects-dir "$docker_sandbox" "s/projectsDir: projects,/projectsDir: join(projects, \x27..\x27),/" "$host_run"
 
 mutate I13-command-before-69 "$entry" \
   "s/  process\.exit\(unreachable\)/  await Bun.spawn(process.argv.slice(2), { stdio: [\x27inherit\x27, \x27inherit\x27, \x27inherit\x27] }).exited\n  process.exit(unreachable)/" \
