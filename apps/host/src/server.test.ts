@@ -3,12 +3,10 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { HostApi, hostTokenPath } from '@kurumi/host-api'
-import { Effect } from 'effect'
-import { flow } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
-import { HttpApiClient } from 'effect/http-api'
+import { hostTokenPath } from '@kurumi/host-api'
+import type { Effect } from 'effect'
 
+import { type HostClient, hostClient } from './testing/client.ts'
 import { fakeDocker, startHost } from './testing/harness.ts'
 
 const docker = fakeDocker()
@@ -21,27 +19,9 @@ afterAll(async () => {
   docker.remove()
 })
 
-const call = <A, E>(f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>) =>
-  Effect.runPromise(
-    HttpApiClient.make(HostApi, {
-      baseUrl: host.url,
-      transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(host.token))),
-    }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
-  )
+const ok = <A, E>(f: (c: HostClient) => Effect.Effect<A, E>) => hostClient(host).ok(f)
 
-const ok = async <A, E>(f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>) => {
-  const r = await call(f)
-  if (r._tag === 'Failure') throw new Error(`unexpected failure: ${JSON.stringify(r.failure)}`)
-  return r.success
-}
-
-const failure = async <A, E>(
-  f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>,
-) => {
-  const r = await call(f)
-  if (r._tag === 'Success') throw new Error('expected a failure')
-  return r.failure
-}
+const failure = <A, E>(f: (c: HostClient) => Effect.Effect<A, E>) => hostClient(host).failure(f)
 
 test('Host の状態と雛形を返す', async () => {
   const status = await ok((c) => c.status())
@@ -158,24 +138,12 @@ test('同じ port で起こした 2 つ目の Host は落ち、動いている H
 test('Docker が見つからない Host は、Action の一覧だけを断り、ほかの操作は今までどおり動く', async () => {
   const noDocker = await startHost('http://localhost:5173', { PATH: dirname(process.execPath) })
   try {
-    const client = (
-      f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<unknown, unknown>,
-    ) =>
-      Effect.runPromise(
-        HttpApiClient.make(HostApi, {
-          baseUrl: noDocker.url,
-          transformClient: HttpClient.mapRequest(
-            flow(HttpClientRequest.bearerToken(noDocker.token)),
-          ),
-        }).pipe(Effect.flatMap(f), Effect.result, Effect.provide(FetchHttpClient.layer)),
-      )
-    const actions = await client((c) => c.actions.list())
-    expect(actions).toMatchObject({ _tag: 'Failure', failure: { _tag: 'ActionsUnavailable' } })
-    expect(await client((c) => c.status())).toMatchObject({ _tag: 'Success' })
-    expect(await client((c) => c.connections.list())).toMatchObject({
-      _tag: 'Success',
-      success: [],
+    const client = hostClient(noDocker)
+    expect(await client.failure((c) => c.actions.list())).toMatchObject({
+      _tag: 'ActionsUnavailable',
     })
+    await client.ok((c) => c.status())
+    expect(await client.ok((c) => c.connections.list())).toEqual([])
   } finally {
     await noDocker.stop()
   }
@@ -193,13 +161,7 @@ test('Action の一覧を読めない Host は、すべての Run を理由を�
     PATH: `${bin}:${dirname(process.execPath)}`,
   })
   try {
-    const client = <A, E>(f: (c: HttpApiClient.ForApi<typeof HostApi>) => Effect.Effect<A, E>) =>
-      Effect.runPromise(
-        HttpApiClient.make(HostApi, {
-          baseUrl: fake.url,
-          transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(fake.token))),
-        }).pipe(Effect.flatMap(f), Effect.provide(FetchHttpClient.layer)),
-      )
+    const { ok: client } = hostClient(fake)
     await client((c) =>
       c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
     )
