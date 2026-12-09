@@ -12,7 +12,7 @@ import { type FakeSandbox, fakeSandbox } from './fake-sandbox.ts'
 type Host = {
   readonly kurumi: Kurumi['Service']
   readonly home: string
-  /** Host を止める。Run の fiber を中断し、Kurumi Home の DB を閉じる */
+  /** Run の fiber を中断し、Kurumi Home の DB を閉じる */
   readonly stop: Effect.Effect<void>
 }
 

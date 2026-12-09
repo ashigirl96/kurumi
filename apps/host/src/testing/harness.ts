@@ -128,8 +128,7 @@ export const startHost = async (
 
 /**
  * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
- * 起動の間だけ在る Run の `/cfg` の一覧を写し、標準入力が閉じるまで何もせず待つ（Run は終わらない）。Run の中身を確かめる試験は、
- * 同じプロセスの Kurumi と偽の Agent Sandbox（`kurumi.ts`）で書く
+ * 起動の間だけ在る Run の `/cfg` の一覧を写し、標準入力が閉じるまで何もせず待つ（Run は終わらない）
  */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))

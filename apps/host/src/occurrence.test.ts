@@ -31,7 +31,6 @@ const started = (o: Occurrence) => {
   return o.outcome.run
 }
 
-/** Schedule の時刻を迎えさせ、Occurrence が 1 つ記録されるまで待つ */
 const fire = (kurumi: Host, id: string) =>
   Effect.gen(function* () {
     yield* TestClock.adjust(2_000)

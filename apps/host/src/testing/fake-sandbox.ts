@@ -19,7 +19,7 @@ export type FakeRun = {
   readonly prompts: () => { readonly read: readonly Prompt[]; readonly unread: readonly Prompt[] }
   /** 列の先頭から `count` 個（省くと全部）の Prompt を読む。取り消された Prompt は読めない */
   readonly read: (count?: number) => void
-  /** `ids` を省くと、読んで答えていない Prompt 全部に答える。読んでいない Prompt には答えない */
+  /** `ids` を省くと、読んで答えていない Prompt 全部に答える。読んでいない Prompt を `ids` に入れると throw する */
   readonly answer: (
     text: string,
     options?: { readonly ids?: readonly string[]; readonly error?: string },
@@ -40,7 +40,6 @@ export type ContainerHold = {
 
 const unavailable = (cause: string) => new SandboxUnavailable({ cause: new Error(cause) })
 
-/** `AgentSandbox` の、メモリの中だけで動く偽物。Claude Code も Docker も知らない */
 export const fakeSandbox = () => {
   const started: FakeRun[] = []
   const startWaits = new Map<number, Deferred.Deferred<FakeRun>>()
@@ -185,7 +184,6 @@ export const fakeSandbox = () => {
     layer: Layer.succeed(AgentSandbox, service),
     /** `index` 番目（0 から）に始まった Run。まだ始まっていなければ、始まるまで待つ */
     run: (index: number): Effect.Effect<FakeRun> => Deferred.await(waitFor(index)),
-    /** ここまでに始まった Run の全部 */
     runs: (): readonly FakeRun[] => [...started],
     /** この Session に残った Agent Sandbox を置く。`removable` になるまで、消す要求は失敗する */
     leftover: (sessionId: string, removable = false) =>

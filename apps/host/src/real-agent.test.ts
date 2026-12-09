@@ -154,7 +154,7 @@ test.skipIf(token === undefined)(
         crypto.randomUUID(),
         crypto.randomUUID(),
       ]
-      // mergedSendUuids は優先度 'later' の Message にだけ付き、口は 'later' を送らないので、ここでは作れない。最初の 2 通の 2 通目と、ツールの間に送る c は queued_command に、d は user になる
+      // mergedSendUuids は優先度 'later' の Message にだけ付き、口は 'later' を送らないので、ここでは作れない
       const agent = await startAgent(home, sessionId, [
         { id: a, text: sleeps(6) },
         { id: b, text: 'Also put the word two in the reply.' },

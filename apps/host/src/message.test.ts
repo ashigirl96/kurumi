@@ -29,7 +29,6 @@ const refused = (kurumi: Host, text: string, sessionId: string) =>
 
 const interrupted = (run: FakeRun) => Deferred.isDone(run.interrupted)
 
-/** A を読んで B と C を渡した Run。B を読み、C は列に残り、A にだけ答えた */
 const readingBWithCQueued = (kurumi: Host, sandbox: FakeSandbox) =>
   Effect.gen(function* () {
     const a = yield* kurumi.sendMessage({ text: 'A' })

@@ -21,7 +21,6 @@ const staleRefusal = (sid: string) => ({
   reason: { _tag: 'staleSandbox' },
 })
 
-/** 次に始まる Run（`index` 番目）が読んで答え、終わった Session の ID を返す */
 const finishedSession = (kurumi: Host, sandbox: FakeSandbox, index: number, sessionId?: string) =>
   Effect.gen(function* () {
     const sent = yield* kurumi.sendMessage({ text: 'hi', sessionId })
