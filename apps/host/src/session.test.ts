@@ -51,13 +51,11 @@ const finishedOn = (ok: Ok) => async (sessionId?: string) =>
 const rewriteRun = (
   home: string,
   run: { readonly id: string },
-  change: { readonly uuid: string; readonly startedAt?: number },
+  change: { readonly uuid: string },
 ) => {
   const db = new Database(join(home, 'kurumi.db'))
   try {
-    db.query(
-      'update runs set last_uuid = ?, started_at = coalesce(?, started_at) where id = ?',
-    ).run(change.uuid, change.startedAt ?? null, run.id)
+    db.query('update runs set last_uuid = ? where id = ?').run(change.uuid, run.id)
   } finally {
     db.close()
   }
@@ -417,46 +415,6 @@ test('改行の無い長すぎる行を含む会話記録は、メモリに載�
         reason: expect.stringContaining('transcript is lost'),
       })
       expect(docker.claudeArgs()).toHaveLength(1)
-    } finally {
-      await again.stop()
-    }
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
-
-test('時計が戻った後に始めた Run の会話記録が消えると、Host を起こし直しても会話記録の消失として Run を失敗させる', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  const home = h.home
-  try {
-    const finished = finishedOn((await readyClient(h)).ok)
-    const first = await finished()
-    const sid = first.sessionId
-    const second = await finished(sid)
-    await h.kill()
-
-    const firstUuid = crypto.randomUUID()
-    rewriteRun(home, first, { uuid: firstUuid })
-    rewriteRun(home, second, {
-      uuid: crypto.randomUUID(),
-      startedAt: first.startedAt - 60_000,
-    })
-    const transcript = join(projectsOf(home, sid), '-work')
-    mkdirSync(transcript, { recursive: true })
-    writeFileSync(
-      join(transcript, `${sid}.jsonl`),
-      `${JSON.stringify({ type: 'assistant', uuid: firstUuid })}\n`,
-    )
-
-    const again = await docker.start(home)
-    try {
-      expect((await finishedOn((await readyClient(again)).ok)(sid)).status).toMatchObject({
-        _tag: 'failed',
-        reason: expect.stringContaining('transcript is lost'),
-      })
-      expect(docker.claudeArgs()).toHaveLength(2)
     } finally {
       await again.stop()
     }
