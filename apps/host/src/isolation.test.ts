@@ -155,20 +155,28 @@ afterAll(async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
+const commandStartedMark = 'kurumi-test-started'
+
 const sh = async (script: string, box = sandbox) => {
-  const child = box.spawn(['sh', '-c', script])
+  const child = box.spawn(['sh', '-c', `echo ${commandStartedMark}; ${script}`])
   child.stdin.end()
   let out = ''
   child.stdout.on('data', (c: Buffer) => (out += c))
   const code = await new Promise<number | null>((r) => child.once('close', r))
-  return { code, out: out.trim() }
+  const [first, ...rest] = out.split('\n')
+  return first === commandStartedMark
+    ? { code, out: rest.join('\n').trim(), started: true }
+    : { code, out: out.trim(), started: false }
 }
+
+const outcome = (r: { code: number | null; started: boolean }) =>
+  !r.started ? 'not started' : r.code === 0 ? 'succeeded' : 'failed'
 
 test.skipIf(!enabled)(
   'コンテナから外の名前は引けず、プロキシを通さずには外へ出られない',
   async () => {
-    expect((await sh('getent hosts example.com')).code).not.toBe(0)
-    expect((await sh('curl -s -m 5 --noproxy "*" https://1.1.1.1/')).code).not.toBe(0)
+    expect(outcome(await sh('getent hosts example.com'))).toBe('failed')
+    expect(outcome(await sh('curl -s -m 5 --noproxy "*" https://1.1.1.1/'))).toBe('failed')
   },
 )
 
@@ -192,7 +200,7 @@ test.skipIf(!enabled)(
     const lonely = { ...spec!, name: `${spec!.name}-lonely`, gatewaySocketDir: emptyDir }
     const lonelySandbox = createSandbox(lonely)
     try {
-      expect(await sh('echo started', lonelySandbox)).toEqual({ code: 69, out: '' })
+      expect(await sh('echo started', lonelySandbox)).toEqual({ code: 69, out: '', started: false })
       expect(lonelySandbox.setupFailure()).toContain('could not reach the Credential Gateway')
     } finally {
       await lonelySandbox.remove()
@@ -272,7 +280,7 @@ test.skipIf(!enabled)(
     expect(status).toMatch(/^NoNewPrivs:\s*1$/m)
     expect((await sh('id -u')).out).toBe(String(process.getuid!()))
     // /opt は root の 755 なので --read-only を外しても書けない。誰でも書ける /var/tmp で確かめる
-    expect((await sh('touch /var/tmp/x')).code).not.toBe(0)
+    expect(outcome(await sh('touch /var/tmp/x'))).toBe('failed')
     expect((await sh('touch /work/x /tmp/x')).code).toBe(0)
   },
 )
@@ -280,8 +288,8 @@ test.skipIf(!enabled)(
 test.skipIf(!enabled)(
   'Credential Gateway のソケットの置き場と CA の束には、Agent Sandbox から書けない',
   async () => {
-    expect((await sh('touch /run/kurumi/x')).code).not.toBe(0)
-    expect((await sh('echo x >> /etc/kurumi/ca.pem')).code).not.toBe(0)
+    expect(outcome(await sh('touch /run/kurumi/x'))).toBe('failed')
+    expect(outcome(await sh('echo x >> /etc/kurumi/ca.pem'))).toBe('failed')
     expect((await sh('test -S /run/kurumi/gateway.sock && test -r /etc/kurumi/ca.pem')).code).toBe(
       0,
     )
@@ -320,7 +328,7 @@ test.skipIf(!enabled)(
     const r = await sh(
       `ln -s ${other} /work/abs-link && ln -s ../sessions/${otherSessionId}/projects/-work/other-session.jsonl /work/rel-link && cat /work/abs-link /work/rel-link`,
     )
-    expect(r.code).not.toBe(0)
+    expect(outcome(r)).toBe('failed')
     expect(r.out).not.toContain('other conversation')
   },
   60_000,
@@ -330,8 +338,8 @@ test.skipIf(!enabled)(
   'Agent は mount の元の work/ と projects/ そのものを、Agent Sandbox の中から替えられない',
   async () => {
     for (const target of ['/work', '/cfg/projects']) {
-      expect((await sh(`mv ${target} ${target}-moved`)).code).not.toBe(0)
-      expect((await sh(`rmdir ${target}`)).code).not.toBe(0)
+      expect(outcome(await sh(`mv ${target} ${target}-moved`))).toBe('failed')
+      expect(outcome(await sh(`rmdir ${target}`))).toBe('failed')
       expect((await sh(`echo still > ${target}/mounted`)).code).toBe(0)
     }
     for (const source of [spec!.workDir, spec!.projectsDir]) {
@@ -428,7 +436,7 @@ test.skipIf(!enabled)(
       (await sh('codemode actions --connected --json')).out,
     )
     expect(new Set(connected.map((a) => a.plugin))).toEqual(new Set(['github']))
-    expect((await sh('ls -d /work/.codemode /work/rules /work/.claude 2>&1')).code).not.toBe(0)
+    expect(outcome(await sh('ls -d /work/.codemode /work/rules /work/.claude 2>&1'))).toBe('failed')
     expect((await sh('find /work -name "kurumi-actions.md" -o -name config.json')).out).toBe('')
   },
   60_000,
@@ -437,16 +445,16 @@ test.skipIf(!enabled)(
 test.skipIf(!enabled)(
   'Kurumi Instructions と Host が作った Action の案内には書けず、案内の中身は読める',
   async () => {
-    expect((await sh('echo x >> /etc/claude-code/CLAUDE.md')).code).not.toBe(0)
+    expect(outcome(await sh('echo x >> /etc/claude-code/CLAUDE.md'))).toBe('failed')
     expect((await sh('echo x >> /etc/claude-code/.claude/rules/kurumi-actions.md')).code).not.toBe(
       0,
     )
-    expect((await sh('echo x >> /.codemode/config.json')).code).not.toBe(0)
-    expect((await sh('touch /etc/claude-code/.claude/rules/other.md')).code).not.toBe(0)
+    expect(outcome(await sh('echo x >> /.codemode/config.json'))).toBe('failed')
+    expect(outcome(await sh('touch /etc/claude-code/.claude/rules/other.md'))).toBe('failed')
     expect((await sh('cat /etc/claude-code/.claude/rules/kurumi-actions.md')).out).toContain(
       'github.issue.get',
     )
-    expect((await sh('ls /cfg/rules /cfg/settings.json 2>&1')).code).not.toBe(0)
+    expect(outcome(await sh('ls /cfg/rules /cfg/settings.json 2>&1'))).toBe('failed')
   },
   60_000,
 )
@@ -492,8 +500,8 @@ test.skipIf(!enabled)(
         description,
       })),
     )
-    expect((await sh('touch "$HOME/.codemode/plugins/x"')).code).not.toBe(0)
-    expect((await sh('echo x >> "$HOME/.codemode/plugins/kurumi/index.js"')).code).not.toBe(0)
+    expect(outcome(await sh('touch "$HOME/.codemode/plugins/x"'))).toBe('failed')
+    expect(outcome(await sh('echo x >> "$HOME/.codemode/plugins/kurumi/index.js"'))).toBe('failed')
     expect((await sh('touch "$HOME/other" && rm "$HOME/other"')).code).toBe(0)
   },
   60_000,
@@ -895,6 +903,7 @@ test.skipIf(!enabled)(
         rule: { kind: 'once', at: '2020-01-01T00:00:00+00:00' },
       })
       expect(rejected.code).not.toBe(0)
+      expect(rejected.out).toContain('the once time is in the past')
       expect((await call('GET', '/api/schedules')).json).toHaveLength(1)
 
       const sent = (await call('GET', `/api/runs/${messageRun}`)).json.events.filter(
