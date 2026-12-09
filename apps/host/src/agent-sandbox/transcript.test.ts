@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { unreadOf } from './transcript.ts'
+import { startOf, unreadOf } from './transcript.ts'
 
 const sessionId = crypto.randomUUID()
 const [a, b, c] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
@@ -104,4 +104,43 @@ test('会話記録が無い・通常のファイルでない・1 行が上限を
 
 test('照合する Message が無ければ、会話記録を読まずに空を返す', async () => {
   expect(await unread()).toEqual([])
+})
+
+const start = (uuid?: string) => startOf(projects, sessionId, uuid)
+
+test('会話記録が無い Session は新しい会話として始まり、uuid を覚えていなければ会話記録があれば続きから始まる', async () => {
+  expect(await start()).toEqual({ sessionId })
+  write(user(a))
+  expect(await start()).toEqual({ resume: sessionId })
+})
+
+test('覚えている uuid が会話記録にあれば続きから始まり、無ければ会話記録の消失になる', async () => {
+  write(user(a), { type: 'assistant', uuid: b })
+  expect(await start(b)).toEqual({ resume: sessionId })
+  expect(await start(c)).toBeUndefined()
+  rmSync(transcript())
+  expect(await start(b)).toBeUndefined()
+})
+
+test('リンクに替えられた会話記録と -work は、会話記録の消失になる', async () => {
+  const elsewhere = join(projects, 'elsewhere')
+  mkdirSync(elsewhere)
+  writeFileSync(join(elsewhere, `${sessionId}.jsonl`), `${JSON.stringify(user(a))}\n`)
+  symlinkSync(join(elsewhere, `${sessionId}.jsonl`), transcript())
+  expect(await start()).toBeUndefined()
+  expect(await start(a)).toBeUndefined()
+  rmSync(transcript())
+
+  rmSync(join(projects, '-work'), { recursive: true })
+  symlinkSync(elsewhere, join(projects, '-work'))
+  expect(await start()).toBeUndefined()
+  expect(await start(a)).toBeUndefined()
+})
+
+test('改行の無い長すぎる行を含む会話記録は、メモリに載せきらずに会話記録の消失になる', async () => {
+  writeFileSync(
+    transcript(),
+    `${'x'.repeat(64 * 1024 * 1024)}\n${JSON.stringify({ type: 'assistant', uuid: a })}\n`,
+  )
+  expect(await start(a)).toBeUndefined()
 })

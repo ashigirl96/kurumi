@@ -3,8 +3,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { Message, Run, ToolCall } from '@kurumi/host-api'
-import { dockerLabel } from '@kurumi/host/run'
-import { startHost } from '@kurumi/host/testing'
+import { dockerLabel, startHost } from '@kurumi/host/testing'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
 const githubPat = process.env['GITHUB_REAL_PAT']

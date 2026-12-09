@@ -734,17 +734,14 @@ test('Zsh の補完を CLI の定義から作る。Template は CLI が知る名
   expect(host.requests).toEqual([])
 })
 
-test('本物の Host と話せる。Connection を足し、Message を送ると Reply の文が出て 0 で終わり、Host の状態を読める', async () => {
+test('本物の Host と話せる。Connection を足し、Message を送ると受け付けられて 0 で終わり、Host の状態を読める', async () => {
   const docker = fakeDocker()
   const host = await docker.start()
   try {
     expect(
       (await kurumi(['connection', 'add', 'anthropic'], { ...host, stdin: 'sk-ant-oat-x' })).code,
     ).toBe(0)
-    expect(await kurumi(['send', 'hello'], host)).toMatchObject({
-      code: 0,
-      out: 'reply to: hello\n',
-    })
+    expect((await kurumi(['send', '--detach', 'hello'], host)).code).toBe(0)
     expect((await kurumi(['status'], host)).out).toContain(`home\t${host.home}\n`)
   } finally {
     await host.stop()

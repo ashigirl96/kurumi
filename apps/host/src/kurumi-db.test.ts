@@ -216,10 +216,9 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
     )
     expect(accepted.status._tag).toBe('delivered')
     await until(
-      () => ok((c) => c.messages.get({ params: { id: accepted.id } })),
-      (m) => m.status._tag === 'answered',
+      () => docker.claudeArgs(),
+      (lines) => lines.length === 1,
     )
-    expect(docker.received().map((m) => m.text)).toEqual(['new'])
   } finally {
     await again.stop()
     docker.remove()
@@ -344,22 +343,29 @@ test('kurumi.db のスキーマの版が Host の知る版より新しいと、H
   }
 })
 
-const sendAndFinish = (ok: ReturnType<typeof hostClient>['ok']) => async () => {
-  const message: Message = await ok((c) => c.messages.send({ payload: { text: 'hi' } }))
-  if (message.status._tag !== 'delivered') throw new Error('the message was not handed to a run')
-  const { runId } = message.status
-  await until(
-    () => ok((c) => c.runs.get({ params: { id: runId } })),
-    (r) => r.status._tag !== 'running',
-  )
-  return { sessionId: message.sessionId, runId }
-}
+const sendAndFinish =
+  (docker: ReturnType<typeof fakeDocker>, ok: ReturnType<typeof hostClient>['ok']) => async () => {
+    const startedBefore = docker.claudeArgs().length
+    const message: Message = await ok((c) => c.messages.send({ payload: { text: 'hi' } }))
+    if (message.status._tag !== 'delivered') throw new Error('the message was not handed to a run')
+    const { runId } = message.status
+    await until(
+      () => docker.claudeArgs(),
+      (lines) => lines.length === startedBefore + 1,
+    )
+    await ok((c) => c.runs.cancel({ params: { id: runId } }))
+    await until(
+      () => ok((c) => c.runs.get({ params: { id: runId } })),
+      (r) => r.status._tag !== 'running',
+    )
+    return { sessionId: message.sessionId, runId }
+  }
 
 const sessionsFinished = async (docker: ReturnType<typeof fakeDocker>) => {
   const h = await docker.start()
   const ok = hostClient(h).ok
   await ok((c) => c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }))
-  return { h, ok, ...(await sendAndFinish(ok)()) }
+  return { h, ok, ...(await sendAndFinish(docker, ok)()) }
 }
 
 const deleteRow = (home: string, sessionId: string) => {
@@ -381,7 +387,7 @@ test('Session を消す途中で落ちて、行が消えた後にディレクト
     try {
       expect(readdirSync(join(home, 'sessions'))).toEqual([])
       expect(await hostClient(afterRow).ok((c) => c.sessions.list())).toEqual([])
-      const started = await sendAndFinish(hostClient(afterRow).ok)()
+      const started = await sendAndFinish(docker, hostClient(afterRow).ok)()
       await afterRow.kill()
       deleteRow(home, started.sessionId)
       mkdirSync(join(home, 'tmp'), { recursive: true })

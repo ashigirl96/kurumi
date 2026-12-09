@@ -1,5 +1,3 @@
-import { ensureImage, readActions } from '@kurumi/agent/image'
-import { removeLabeledContainers } from '@kurumi/agent/sandbox'
 import { modelApi, type PluginBinding, templates } from '@kurumi/connections/model'
 import { openConnections } from '@kurumi/connections/store'
 import {
@@ -13,15 +11,14 @@ import {
 } from '@kurumi/host-api'
 import { Clock, Context, Deferred, Effect, Layer } from 'effect'
 
+import { AgentSandbox, RunSetupError } from './agent-sandbox/service.ts'
 import { makeCodemodeFiles, usableActions } from './codemode.ts'
 import { openKurumiDb } from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
-import { dockerLabel, RunSetupError } from './execution/run.ts'
 import { makeSessionRuns, type SessionRunOperations } from './execution/session-runs.ts'
-import { projectsDir, recover } from './home.ts'
+import { recover } from './home.ts'
 import { makeRunTags, serveInternalApi } from './internal-api.ts'
 import { makeSchedules, type ScheduleOperations } from './schedules/schedules.ts'
-import { unreadOf } from './transcript.ts'
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -54,9 +51,8 @@ export class Kurumi extends Context.Service<
     Layer.effect(
       Kurumi,
       Effect.gen(function* () {
-        const leftoversGone = yield* Effect.tryPromise(() =>
-          removeLabeledContainers([dockerLabel(home)]),
-        ).pipe(
+        const sandbox = yield* AgentSandbox
+        const leftoversGone = yield* sandbox.clear().pipe(
           Effect.as(true),
           Effect.catch((e) =>
             Effect.logWarning('could not remove leftover runs', e).pipe(Effect.as(false)),
@@ -67,17 +63,11 @@ export class Kurumi extends Context.Service<
           (d) => Effect.sync(d.close),
         )
         yield* Effect.promise(() => recover(home, db.sessionIds()))
-        const unreadByRun = yield* Effect.promise(() =>
-          leftoversGone
-            ? Promise.all(
-                db
-                  .runningRuns()
-                  .map((r) =>
-                    unreadOf(projectsDir(home, r.sessionId), r.sessionId, db.pendingAmong(r.sent)),
-                  ),
-              )
-            : Promise.resolve([]),
-        )
+        const unreadByRun = yield* leftoversGone
+          ? Effect.all(
+              db.runningRuns().map((r) => sandbox.unread(r.sessionId, db.pendingAmong(r.sent))),
+            )
+          : Effect.succeed([])
         yield* Effect.sync(() =>
           db.interruptRunning(new Set(unreadByRun.flatMap((ids) => [...ids]))),
         )
@@ -85,7 +75,11 @@ export class Kurumi extends Context.Service<
           Effect.sync(() => openConnections(home)),
           (s) => Effect.sync(s.close),
         )
-        const codemode = makeCodemodeFiles(home, () => store.list().filter((c) => c.enabled))
+        const codemode = makeCodemodeFiles(
+          home,
+          () => store.list().filter((c) => c.enabled),
+          sandbox.actions,
+        )
         // Docker が上がっていなくても Host API は起きる
         yield* codemode.sync.pipe(
           Effect.catch((e) =>
@@ -130,15 +124,15 @@ export class Kurumi extends Context.Service<
             Object.entries(templates).map(([name, t]) => ({ name, ...withPluginName(t) })),
           ),
 
-          listActions: Effect.tryPromise({
-            try: async () => {
-              const plugins = new Set(
-                Object.values(templates).flatMap((t) => (t.plugin ? [t.plugin.name] : [])),
-              )
-              return usableActions(await readActions(await ensureImage()), plugins)
-            },
-            catch: (e) => new ActionsUnavailable({ message: messageOf(e) }),
-          }),
+          listActions: sandbox.actions.pipe(
+            Effect.map((actions) =>
+              usableActions(
+                actions,
+                new Set(Object.values(templates).flatMap((t) => (t.plugin ? [t.plugin.name] : []))),
+              ),
+            ),
+            Effect.mapError((e) => new ActionsUnavailable({ message: messageOf(e) })),
+          ),
 
           addConnection: ({ template, name, secret }) =>
             Effect.try({

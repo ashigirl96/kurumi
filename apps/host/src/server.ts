@@ -6,6 +6,7 @@ import { Effect, Layer } from 'effect'
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http'
 import { HttpApiBuilder } from 'effect/http-api'
 
+import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
 import { scheduleHandlers } from './internal-api.ts'
 import { Kurumi } from './kurumi.ts'
 
@@ -134,6 +135,8 @@ export const serverLayer = (o: ServerOptions) =>
     ),
     { middleware: guard(o), disableLogger: true },
   ).pipe(
-    Layer.provide(Kurumi.layer(o.home, o.deniedHostsFile)),
+    Layer.provide(
+      Kurumi.layer(o.home, o.deniedHostsFile).pipe(Layer.provide(dockerSandboxLayer(o.home))),
+    ),
     Layer.provide(BunHttpServer.layer({ port: o.port, hostname: '127.0.0.1' })),
   )
