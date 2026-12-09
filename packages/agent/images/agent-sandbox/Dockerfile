@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4-debian
+FROM oven/bun:1.4.5-debian
 WORKDIR /opt/claude
 # CLI はプロセスの木を ps -A でたどって止めるので procps が要る
 # codemode は bun で動かす。apt の node 20 の fetch は HTTPS_PROXY を読まず、Credential Gateway を通らない
