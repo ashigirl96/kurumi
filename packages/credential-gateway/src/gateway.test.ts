@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import {
   connect as netConnect,
@@ -10,6 +10,7 @@ import {
 } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { connect as tlsConnect } from 'node:tls'
 
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 
@@ -320,6 +321,26 @@ test('絶対形式でない要求は 403、http 以外の scheme は 400 で断�
     })
   expect(await raw('/')).toBe('HTTP/1.1 403 Forbidden')
   expect(await raw('https://public.test/')).toBe('HTTP/1.1 400 Bad Request')
+})
+
+test('TLS を解いた後の絶対形式の要求は、Connection の宛先でも 400 で断る', async () => {
+  const socket = netConnect(proxyPort, '127.0.0.1')
+  const proof = Buffer.from(`kurumi:${token}`).toString('base64')
+  socket.write(
+    `CONNECT api.example.test:443 HTTP/1.1\r\nProxy-Authorization: Basic ${proof}\r\n\r\n`,
+  )
+  await once(socket, 'data')
+  const tls = tlsConnect({
+    socket,
+    servername: 'api.example.test',
+    ca: readFileSync(ca.bundlePath),
+  })
+  await once(tls, 'secureConnect')
+  tls.write('GET http://elsewhere.test/ HTTP/1.1\r\nHost: elsewhere.test\r\n\r\n')
+  const [reply] = await once(tls, 'data')
+  tls.destroy()
+  expect(String(reply).split('\r\n')[0]).toBe('HTTP/1.1 400 Bad Request')
+  expect(lastEvent()).toMatchObject({ kind: 'refused', status: 400, host: 'api.example.test' })
 })
 
 test('記録に秘密とクエリは出ない', async () => {
