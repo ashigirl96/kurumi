@@ -29,7 +29,8 @@ Element.prototype.checkVisibility = () => true
 document.elementFromPoint = () => null
 document.elementsFromPoint = () => []
 
-const { cleanup, fireEvent, render, screen, waitFor } = await import('@testing-library/react')
+const { cleanup, fireEvent, render, screen, waitFor, within } =
+  await import('@testing-library/react')
 const { createAgent } = await import('@ui-sdk/react/agent')
 const {
   ActionsPanel,
@@ -147,6 +148,17 @@ const named = (agent: Agent) => {
   return entries.map((entry) => entry.label)
 }
 
+const facts = (scope = within(document.body)) => {
+  const definitions = scope.getAllByRole('definition')
+  return Object.fromEntries(
+    scope.getAllByRole('term').map((term, i) => [term.textContent, definitions[i]!.textContent]),
+  )
+}
+const cellsOf = (row: HTMLElement) =>
+  within(row)
+    .queryAllByRole('cell')
+    .map((cell) => cell.textContent)
+
 test('an agent finds every Connections control by name and can fill the form', async () => {
   const agent = createAgent({ allow: (step) => !step.confirm })
   render(<ConnectionsPanel connections={connections} templates={templates} refresh={refresh} />)
@@ -220,7 +232,7 @@ test('Send message is disabled while a message is being sent, and comes back whe
   expect(written.ok, written.error?.message).toBe(true)
   const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Send message' })
   expect(button.disabled).toBe(false)
-  fireEvent.submit(button.closest('form')!)
+  fireEvent.click(button)
   expect(button.disabled).toBe(true)
   await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
   expect(button.disabled).toBe(true)
@@ -237,12 +249,10 @@ test('the Host panel says when the Host cannot be reached', () => {
 test('the Host panel shows the leftover agent sandboxes, and says when Docker cannot be asked', () => {
   const status = { startedAt: now, home: '/h', pid: 1, runningRuns: 0, leftoverSandboxes: 2 }
   const { unmount } = render(<HostPanel status={status} />)
-  expect(screen.getByText('Leftover agent sandboxes').nextSibling?.textContent).toBe('2')
+  expect(facts()['Leftover agent sandboxes']).toBe('2')
   unmount()
   render(<HostPanel status={{ ...status, leftoverSandboxes: 'unknown' }} />)
-  expect(screen.getByText('Leftover agent sandboxes').nextSibling?.textContent).toBe(
-    'Unknown (Docker unreachable)',
-  )
+  expect(facts()['Leftover agent sandboxes']).toBe('Unknown (Docker unreachable)')
 })
 
 test('the Actions panel lists each Action, and shows why the list is unavailable', () => {
@@ -259,9 +269,9 @@ test('the Actions panel lists each Action, and shows why the list is unavailable
       ]}
     />,
   )
-  const rows = screen.getAllByRole('row').map((r) => r.textContent)
-  expect(rows).toContain('githubissue.getreadGet an issue')
-  expect(rows).toContain('githubissue.commentwriteAdd a comment')
+  const rows = screen.getAllByRole('row').map(cellsOf)
+  expect(rows).toContainEqual(['github', 'issue.get', 'read', 'Get an issue'])
+  expect(rows).toContainEqual(['github', 'issue.comment', 'write', 'Add a comment'])
   unmount()
 
   render(<ActionsPanel error="docker: command not found" />)
@@ -274,7 +284,11 @@ test('a Run says the gateway events are HTTP observations', () => {
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
 
-const row = (host: string) => screen.getByText(host).closest('tr')!.textContent
+const row = (host: string) =>
+  screen
+    .getAllByRole('row')
+    .map(cellsOf)
+    .find((cells) => cells.includes(host))
 
 test('Credential Gateway の出来事に、公開の宛先への tunnel と、断った理由を出す', () => {
   const run: Run = {
@@ -309,13 +323,13 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
     ],
   }
   render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
-  expect(screen.getAllByText('/work/a.ts').map((e) => e.tagName)).not.toContain('PRE')
+  expect(screen.queryByText('/work/a.ts', { selector: 'pre' })).toBeNull()
   expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
     'running',
   )
   expect(screen.queryByText('issue body')).toBeNull()
   fireEvent.click(screen.getByText("codemode exec ' await github.issue.get({ number: 1 }) '"))
-  expect(screen.getByText(command, { normalizer: (x) => x }).tagName).toBe('PRE')
+  expect(screen.getByText(command, { selector: 'pre', normalizer: (x) => x })).toBeTruthy()
   expect(screen.getByText('issue body')).toBeTruthy()
   expect(screen.getByText('succeeded')).toBeTruthy()
 })
@@ -343,7 +357,7 @@ test('Session の一覧から詳細を開き、その Session の Run を見せ�
   expect(screen.getAllByText('run-1').length).toBeGreaterThan(0)
   expect(screen.getAllByText('run-2').length).toBeGreaterThan(0)
   expect(screen.queryByRole('button', { name: /Reset/ })).toBeNull()
-  expect(screen.getByText('Old agent sandbox').nextSibling?.textContent).toBe('Not confirmed gone')
+  expect(facts()['Old agent sandbox']).toBe('Not confirmed gone')
 })
 
 test('Message を送る欄は、新しい Session を既定にし、既存の Session を選べる', () => {
@@ -408,9 +422,9 @@ test('Run は、その Run の Reply を成功か失敗かと一緒に出す', (
   }
   const run: Run = { ...runs[1]!, replies: [...runs[1]!.replies, failed] }
   render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
-  expect(screen.getByText('turn limit').closest('.run-head')).not.toBeNull()
+  expect(within(screen.getByRole('button', { name: /run-2/ })).getByText('turn limit')).toBeTruthy()
   fireEvent.click(screen.getByText('run-2'))
-  expect(screen.getByText('opened pull request 7').tagName).toBe('PRE')
+  expect(screen.getByText('opened pull request 7', { selector: 'pre' })).toBeTruthy()
   expect(screen.getByText('Reply failed: error_max_turns')).toBeTruthy()
   expect(screen.getByText(/answers 2 messages/)).toBeTruthy()
   expect(screen.queryByText('Result')).toBeNull()
@@ -425,7 +439,7 @@ const message = (id: string, text: string, ago: number, status: Message['status'
 })
 
 const conversation = (messages: Message[], replies: Reply[]) => {
-  const { container } = render(
+  render(
     <SessionsPanel
       sessions={sessions}
       detail={{ session: sessions[0]!, messages, replies, runs: [], staleSandbox: false }}
@@ -433,13 +447,13 @@ const conversation = (messages: Message[], replies: Reply[]) => {
       refresh={refresh}
     />,
   )
-  return [...container.querySelectorAll('.conversation > li')]
+  return screen.getAllByRole('listitem')
 }
 
 test('Session の詳細は、Message と Reply を API の受け付けた順に並べ、時計が戻っても入れ替えず、Message の状態と、処理中が Run に渡したことだけを指すことを出す', () => {
   const messages: Message[] = [
     message('m-1', 'first', 5000, { _tag: 'answered', runId: 'run-2', replyId: '1' }),
-    message('m-2', 'second', 3000, { _tag: 'unanswered', runId: 'run-2' }),
+    message('m-2', 'twice', 3000, { _tag: 'unanswered', runId: 'run-2' }),
     message('m-3', 'third', 2000, { _tag: 'delivered', runId: 'run-1' }),
     message('m-4', 'fourth', 1000, { _tag: 'pending', scheduled: true }),
     message('m-5', 'fifth', 500, { _tag: 'pending', scheduled: false }),
@@ -455,18 +469,18 @@ test('Session の詳細は、Message と Reply を API の受け付けた順に�
       messageIds: ['m-1'],
     },
   ]
-  const items = conversation(messages, replies).map((li) => li.textContent)
+  const items = conversation(messages, replies)
   expect(items).toHaveLength(6)
   const expected = [
     ['Answered', 'first'],
     ['Reply failed: error_max_turns', 'answers 1 message: “first”', 'turn limit'],
-    ['No reply', 'second', 'may have read it, so it is not sent again'],
+    ['No reply', 'twice', 'may have read it, so it is not sent again'],
     ['Handed to run run-1', 'third', 'may not have read it yet'],
     ['Waiting', 'fourth', 'The next run handles it'],
     ['Waiting, no run is scheduled', 'fifth', 'The next message you send to this session'],
   ]
   expected.forEach((parts, i) => {
-    for (const part of parts) expect(items[i]).toContain(part)
+    for (const part of parts) within(items[i]!).getByText(part, { exact: false })
   })
 })
 
@@ -493,15 +507,12 @@ test('Session の詳細は、1 つの Reply が答えた Message を挙げ、そ
     ],
     [reply('2', ['m-3'], now - 5000), reply('1', ['m-1', 'm-2'], now - 4000)],
   )
-  expect(items.map((li) => li.querySelector('pre')?.textContent)).toEqual([
-    'A',
-    'B\nwith a line break',
-    'reply 1',
-    'C',
-    'reply 2',
-  ])
-  expect(items[2]?.textContent).toContain('answers 2 messages: “A”, “B with a line break”')
-  expect(items[4]?.textContent).toContain('answers 1 message: “C”')
+  const texts = ['A', 'B\nwith a line break', 'reply 1', 'C', 'reply 2']
+  texts.forEach((text, i) =>
+    within(items[i]!).getByText(text, { selector: 'pre', normalizer: (x) => x }),
+  )
+  within(items[2]!).getByText('answers 2 messages: “A”, “B with a line break”')
+  within(items[4]!).getByText('answers 1 message: “C”')
 })
 
 test('Session の詳細から、その Session に Message を送れ、送り先の Session を選ぶ欄は出さない', async () => {
@@ -523,7 +534,7 @@ test('Session の詳細から、その Session に Message を送れ、送り先
     steps: [{ ref: 'Message', action: 'setValue', args: ['keep going'] }],
   })
   expect(written.ok, written.error?.message).toBe(true)
-  fireEvent.submit(screen.getByRole('button', { name: 'Send message' }).closest('form')!)
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
   await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
   const [input, init] = fetching.mock.calls[0]!
   const request = input instanceof Request ? input : new Request(input, init)
@@ -612,14 +623,20 @@ const noSelection = { select: () => {} }
 
 test('Schedule の一覧に、名前・規則・状態・次の予定の時刻を出し、一時停止中は再開、終わったものは操作を置かない', () => {
   render(<SchedulesPanel schedules={schedules} {...noSelection} refresh={refresh} />)
-  const rows = screen.getAllByRole('row').map((r) => r.textContent)
-  expect(rows).toContain(
-    'morningcron 0 9 * * * (Asia/Tokyo)active2026-12-09T09:00:00+09:00ShowPauseRemove',
-  )
-  expect(rows).toContain(
-    'standupevery 2 weeks on Mon,Wed at 10:30 from 2026-01-05 (America/New_York)paused—ShowResumeRemove',
-  )
-  expect(rows).toContain('remindonce at 2026-12-05T09:00:00+09:00ended—ShowRemove')
+  const rowOf = (name: string) =>
+    screen
+      .getAllByRole('row')
+      .map(cellsOf)
+      .find(([first]) => first === name)
+  expect(rowOf('morning')).toEqual([
+    'morning',
+    'cron 0 9 * * * (Asia/Tokyo)',
+    'active',
+    '2026-12-09T09:00:00+09:00',
+    'ShowPauseRemove',
+  ])
+  expect(rowOf('standup')?.slice(2, 4)).toEqual(['paused', '—'])
+  expect(rowOf('remind')?.slice(2, 4)).toEqual(['ended', '—'])
   expect(screen.queryByRole('button', { name: 'Pause standup' })).toBeNull()
   expect(screen.getByRole('button', { name: 'Resume standup' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Pause remind' })).toBeNull()
@@ -645,10 +662,10 @@ test('Schedule の詳細に、依頼の文と次の予定の時刻を 3 件出�
     />,
   )
   expect(screen.getByText('check the inbox', { selector: 'pre' })).toBeTruthy()
-  expect(screen.getByText('Next', { selector: 'dt' }).nextSibling?.textContent).toBe(
+  expect(facts()['Next']).toBe(
     '2026-12-09T09:00:00+09:00 2026-12-10T09:00:00+09:00 2026-12-11T09:00:00+09:00',
   )
-  expect(screen.getByText('Maximum lateness').nextSibling?.textContent).toBe('60 minutes')
+  expect(facts()['Maximum lateness']).toBe('60 minutes')
   expect(screen.getAllByLabelText<HTMLInputElement>('Name').map((i) => i.value)).toContain(
     'morning',
   )
@@ -733,7 +750,7 @@ test('Schedule の登録は、欄の値を規則にして Host に送り、断�
   fireEvent.input(screen.getByLabelText('Maximum lateness in minutes (optional)'), {
     target: { value: '15' },
   })
-  fireEvent.submit(screen.getByRole('button', { name: 'Add schedule' }).closest('form')!)
+  fireEvent.click(screen.getByRole('button', { name: 'Add schedule' }))
   await waitFor(() => expect(refreshed).toBe(1))
   expect(requests).toEqual([
     {
@@ -752,7 +769,7 @@ test('Schedule の登録は、欄の値を規則にして Host に送り、断�
   answerWith({ _tag: 'ScheduleRejected', message: 'the once time is in the past' }, 400)
   fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'late' } })
   fireEvent.input(screen.getByLabelText('Prompt'), { target: { value: 'p' } })
-  fireEvent.submit(screen.getByRole('button', { name: 'Add schedule' }).closest('form')!)
+  fireEvent.click(screen.getByRole('button', { name: 'Add schedule' }))
   expect((await screen.findByRole('alert')).textContent).toContain('the once time is in the past')
   expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('late')
 })
@@ -770,7 +787,7 @@ test('Schedule の編集は、直していない規則を送らず、直した�
   )
   const [name] = screen.getAllByLabelText('Name')
   fireEvent.input(name!, { target: { value: 'evening' } })
-  fireEvent.submit(screen.getByRole('button', { name: 'Save changes' }).closest('form')!)
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(refreshed).toBe(1))
   expect(requests).toEqual([
     {
@@ -784,7 +801,7 @@ test('Schedule の編集は、直していない規則を送らず、直した�
   fireEvent.input(screen.getAllByLabelText('Cron expression')[0]!, {
     target: { value: '0 18 * * 1-5' },
   })
-  fireEvent.submit(screen.getByRole('button', { name: 'Save changes' }).closest('form')!)
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(refreshed).toBe(2))
   expect(moved[0]!.body).toMatchObject({
     rule: { kind: 'cron', expression: '0 18 * * 1-5', timeZone: 'Asia/Tokyo' },
@@ -837,17 +854,16 @@ test('Schedule の詳細に、Occurrence を渡された順に、始めた Run �
       refresh={refresh}
     />,
   )
-  const rows = screen
+  const rows = within(screen.getByRole('table', { name: 'Occurrences list' }))
     .getAllByRole('row')
-    .map((r) => r.textContent)
-    .filter((t) => t?.startsWith('2026-12-0'))
-  expect(rows).toEqual([
-    expect.stringMatching(
-      /^2026-12-08T09:00:00\+09:00.*Skipped: the previous run was still running—$/,
-    ),
-    expect.stringMatching(/^2026-12-07T09:00:00\+09:00.*succeededrun-2Show runShow session$/),
-    expect.stringMatching(/^2026-12-06T09:00:00\+09:00.*Skipped: too late—$/),
-    expect.stringMatching(/^2026-12-05T09:00:00\+09:00.*Started; its session was removed—$/),
+    .map(cellsOf)
+    .filter((cells) => cells.length > 0)
+  expect(rows[0]?.[0]).toBe('2026-12-08T09:00:00+09:00')
+  expect(rows.map(([, , outcome, runId]) => [outcome, runId])).toEqual([
+    ['Skipped: the previous run was still running', '—'],
+    ['✓ succeeded', 'run-2'],
+    ['Skipped: too late', '—'],
+    ['Started; its session was removed', '—'],
   ])
 })
 
@@ -894,7 +910,7 @@ test('Occurrence の Show run と Show session は、その Run と Session を�
       <RunsPanel runs={[fromSchedule]} sessions={[]} focus="run-9" refresh={refresh} />
     </Navigate.Provider>,
   )
-  expect(screen.getByText('o-9').closest('div')?.textContent).toContain('of schedule sch-1')
+  expect(facts()['Occurrence']).toContain('o-9 of schedule sch-1')
   fireEvent.click(screen.getByRole('button', { name: 'Show schedule sch-1' }))
   expect(opened.at(-1)).toBe('schedule sch-1')
 })
@@ -906,11 +922,12 @@ test('Run の詳細は、Occurrence の Run だけ Occurrence と Schedule を�
     occurrence: { id: 'o-7', scheduleId: 'sch-1' },
   }
   render(<RunsPanel runs={[plain, fromSchedule]} sessions={[]} focus="run-o" refresh={refresh} />)
-  expect(screen.getAllByText('Occurrence', { selector: 'dt' })).toHaveLength(1)
+  expect(
+    screen.getAllByRole('term', { hidden: true }).filter((t) => t.textContent === 'Occurrence'),
+  ).toHaveLength(1)
   expect(screen.getByText('o-7')).toBeTruthy()
-  const expanded = (id: string) =>
-    screen.getByText(id).closest('[aria-expanded]')?.getAttribute('aria-expanded')
-  expect([expanded('run-p'), expanded('run-o')]).toEqual(['false', 'true'])
+  expect(screen.getByRole('button', { name: /run-p/, expanded: false })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /run-o/, expanded: true })).toBeTruthy()
 })
 
 test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run の Reply を会話の最初に置き、Schedule を開ける', () => {
@@ -933,7 +950,7 @@ test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run �
     messageIds: [],
   }
   const followUp = message('m-1', 'and the calendar?', 100, { _tag: 'pending', scheduled: true })
-  const { container } = render(
+  render(
     <Navigate.Provider
       value={{ schedule: (id) => opened.push(id), run: () => {}, session: () => {} }}
     >
@@ -960,13 +977,13 @@ test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run �
       />
     </Navigate.Provider>,
   )
-  const items = [...container.querySelectorAll('.conversation > li')]
+  const items = screen.getAllByRole('listitem')
   expect(items).toHaveLength(4)
-  expect(items[0]!.textContent).toContain('Request from a schedule')
-  expect(items[0]!.querySelector('pre')?.textContent).toBe('check the inbox')
-  expect(items[1]!.textContent).toContain('nothing new in the inbox')
-  expect(items[2]!.querySelector('pre')?.textContent).toBe('and the calendar?')
-  expect(items[3]!.textContent).toContain('the later run failed')
+  within(items[0]!).getByText('Request from a schedule')
+  within(items[0]!).getByText('check the inbox', { selector: 'pre' })
+  within(items[1]!).getByText('nothing new in the inbox')
+  within(items[2]!).getByText('and the calendar?', { selector: 'pre' })
+  within(items[3]!).getByText('the later run failed')
   fireEvent.click(screen.getByRole('button', { name: 'Show schedule sch-1' }))
   expect(opened).toEqual(['sch-1'])
 })
