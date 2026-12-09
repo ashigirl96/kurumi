@@ -275,3 +275,24 @@ test('途中で切られた要求と、ファイルの操作で失敗した削�
       })
     }),
   ))
+
+test('前の Run が残した resume は、同じ Session の次の Run の準備に渡り、最初の Run には渡らない', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      const first = yield* kurumi.sendMessage({ text: 'hi' })
+      const firstAgent = yield* t.sandbox.run(0)
+      expect((yield* firstAgent.setup).resume).toBeUndefined()
+      firstAgent.resume('conversation-1')
+      firstAgent.read()
+      firstAgent.answer('hello')
+      yield* finishedRun(kurumi, runIdOf(first))
+
+      const second = yield* kurumi.sendMessage({ text: 'again', sessionId: first.sessionId })
+      const secondAgent = yield* t.sandbox.run(1)
+      expect((yield* secondAgent.setup).resume).toBe('conversation-1')
+      secondAgent.read()
+      secondAgent.answer('hello')
+      yield* finishedRun(kurumi, runIdOf(second))
+    }),
+  ))
