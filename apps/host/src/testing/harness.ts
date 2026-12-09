@@ -52,9 +52,10 @@ const spawnHost = (
 const startHostThatExits = async (
   env: Record<string, string>,
   home: string,
+  port?: number,
 ): Promise<{ readonly code: number | null; readonly output: string }> => {
-  const { proc } = spawnHost('http://localhost:5173', env, home, await freePort(), 'pipe')
-  const timer = setTimeout(() => proc.kill('SIGKILL'), 30_000)
+  const { proc } = spawnHost('http://localhost:5173', env, home, port ?? (await freePort()), 'pipe')
+  const timer = setTimeout(() => proc.kill('SIGKILL'), 20_000)
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -151,7 +152,7 @@ esac
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')
         : [],
     start: (home?: string) => startHost('http://localhost:5173', env, home),
-    startThatExits: (home: string) => startHostThatExits(env, home),
+    startThatExits: (home: string, port?: number) => startHostThatExits(env, home, port),
     remove: () => rmSync(bin, { recursive: true, force: true }),
   }
 }
