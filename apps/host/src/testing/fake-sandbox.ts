@@ -51,6 +51,7 @@ export const fakeSandbox = () => {
   let setupFailure: string | undefined
   let clearHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
   let exitGate: Deferred.Deferred<void> | undefined
+  let actionsGate: Deferred.Deferred<void> | undefined
 
   const waitFor = (index: number) =>
     startWaits.get(index) ?? startWaits.set(index, Deferred.makeUnsafe<FakeRun>()).get(index)!
@@ -177,7 +178,9 @@ export const fakeSandbox = () => {
       }),
     unread: (sessionId, ids) =>
       Effect.sync(() => new Set(ids.filter((id) => !readBySession.get(sessionId)?.has(id)))),
-    actions: Effect.succeed([]),
+    actions: Effect.suspend(() =>
+      actionsGate ? Deferred.await(actionsGate).pipe(Effect.as([])) : Effect.succeed([]),
+    ),
   })
 
   return {
@@ -208,6 +211,15 @@ export const fakeSandbox = () => {
       exitGate = gate
       return () => {
         if (exitGate === gate) exitGate = undefined
+        Deferred.doneUnsafe(gate, Effect.void)
+      }
+    },
+    /** イメージを作っている間のように、Action の一覧を `release` まで返さない */
+    holdActions: () => {
+      const gate = Deferred.makeUnsafe<void>()
+      actionsGate = gate
+      return () => {
+        if (actionsGate === gate) actionsGate = undefined
         Deferred.doneUnsafe(gate, Effect.void)
       }
     },

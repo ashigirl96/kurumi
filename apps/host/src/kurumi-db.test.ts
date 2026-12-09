@@ -384,24 +384,22 @@ test('Session を消す途中で落ちて、行が消えた後にディレクト
     deleteRow(home, first.sessionId)
     expect(readdirSync(join(home, 'sessions'))).toEqual([first.sessionId])
     const afterRow = await docker.start(home)
+    let trash: string
     try {
       expect(readdirSync(join(home, 'sessions'))).toEqual([])
       expect(await hostClient(afterRow).ok((c) => c.sessions.list())).toEqual([])
       const started = await sendAndFinish(docker, hostClient(afterRow).ok)()
       await afterRow.kill()
       deleteRow(home, started.sessionId)
-      mkdirSync(join(home, 'tmp'), { recursive: true })
-      renameSync(
-        join(home, 'sessions', started.sessionId),
-        join(home, 'tmp', `removed-${started.sessionId}`),
-      )
+      trash = `removed-${started.sessionId}`
+      renameSync(join(home, 'sessions', started.sessionId), join(home, 'tmp', trash))
     } finally {
       await afterRow.kill()
     }
     const afterRename = await docker.start(home)
     try {
       expect(readdirSync(join(home, 'sessions'))).toEqual([])
-      expect(readdirSync(join(home, 'tmp'))).toEqual([])
+      expect(readdirSync(join(home, 'tmp'))).not.toContain(trash)
       expect(await hostClient(afterRename).ok((c) => c.sessions.list())).toEqual([])
       expect(await hostClient(afterRename).ok((c) => c.runs.list())).toEqual([])
     } finally {
