@@ -757,9 +757,56 @@ const holdMessageRun = async (host: Awaited<ReturnType<typeof startHost>>) => {
     async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
     (s) => s._tag === 'delivered',
   ).then((s) => s.runId)
-  await containerOf(runId)
-  return runId
+  const container = await containerOf(runId)
+  const session: string = message.sessionId
+  return { runId, session, container }
 }
+
+test.skipIf(!enabled)(
+  'Host が始めた Run の Agent Sandbox は、Denied Host を断り、有効な Connection の Credential を付け、/work と /cfg/projects に Kurumi Home の work と Session の projects を重ねる',
+  async () => {
+    const holding = holdingDocker()
+    const host = await startHost('http://localhost:5173', {
+      PATH: `${holding.bin}:${process.env['PATH']}`,
+    })
+    try {
+      writeFileSync(host.deniedHosts, 'example.com\n')
+      const { runId, session, container } = await holdMessageRun(host)
+
+      expect((await agentCurl(container, 'GET', 'https://example.com/')).exit).not.toBe(0)
+      await agentCurl(container, 'GET', 'https://api.anthropic.com/v1/models')
+      const runEvents = (await hostCall(host)('GET', `/api/runs/${runId}`)).json.events
+      expect(runEvents).toContainEqual(
+        expect.objectContaining({ kind: 'refused', host: 'example.com', reason: 'denied-host' }),
+      )
+      expect(runEvents).toContainEqual(
+        expect.objectContaining({
+          connection: 'anthropic',
+          host: 'api.anthropic.com',
+          path: '/v1/models',
+        }),
+      )
+
+      expect(
+        (
+          await docker(
+            'exec',
+            container,
+            'sh',
+            '-c',
+            'echo w > /work/from-agent && echo p > /cfg/projects/from-agent',
+          )
+        ).code,
+      ).toBe(0)
+      expect(readFileSync(join(workDir(host.home), 'from-agent'), 'utf8')).toBe('w\n')
+      expect(readFileSync(join(projectsDir(host.home, session), 'from-agent'), 'utf8')).toBe('p\n')
+    } finally {
+      await host.stop()
+      holding.remove()
+    }
+  },
+  600_000,
+)
 
 test.skipIf(!enabled)(
   '落ちて残った Run の Agent Sandbox は、別の綴りの Kurumi Home で起こし直した Host が消し、ほかの Kurumi Home の Run は消さない',
@@ -773,8 +820,8 @@ test.skipIf(!enabled)(
     let again: Awaited<ReturnType<typeof startHost>> | undefined
     const names: string[] = []
     try {
-      const leftRun = await holdMessageRun(crashed)
-      const keptRun = await holdMessageRun(other)
+      const { runId: leftRun } = await holdMessageRun(crashed)
+      const { runId: keptRun } = await holdMessageRun(other)
       names.push(`kurumi-${leftRun}`, `kurumi-${keptRun}`)
       await crashed.kill()
       expect(await idsOf(`name=kurumi-${leftRun}`)).not.toBe('')

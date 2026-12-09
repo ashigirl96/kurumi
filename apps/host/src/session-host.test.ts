@@ -50,21 +50,15 @@ const remove = (id: string) => (c: HostClient) => c.sessions.remove({ params: { 
 
 const projectsOf = (home: string, sid: string) => join(home, 'sessions', sid, 'projects')
 
-test('Agent Sandbox には Kurumi Home の work と Session の projects を重ね、Kurumi Home の DB は所有者だけが読み書きでき、Run の記録のディレクトリは作らない', async () => {
+test('Kurumi Home の DB は所有者だけが読み書きでき、Run の記録のディレクトリは作らない', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
     const { ok } = await readyClient(h)
     const first = await ok(send())
-    const other = await ok(send())
-    await until(docker.claudeArgs, (lines) => lines.length === 2)
+    await until(docker.claudeArgs, (lines) => lines.length === 1)
     expect(statSync(join(h.home, 'kurumi.db')).mode & 0o777).toBe(0o600)
     expect(existsSync(join(h.home, 'sessions', first.sessionId, 'runs'))).toBe(false)
-    for (const sessionId of [first.sessionId, other.sessionId]) {
-      const args = docker.claudeArgs().find((l) => l.includes(`--session-id=${sessionId}`))
-      expect(args).toContain(`-v ${join(h.home, 'work')}:/work`)
-      expect(args).toContain(`-v ${projectsOf(h.home, sessionId)}:/cfg/projects`)
-    }
   } finally {
     await h.stop()
     docker.remove()
