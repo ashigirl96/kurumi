@@ -39,7 +39,6 @@ export type Sandbox = {
 const proxyPort = 3128
 const containerCaBundle = '/etc/kurumi/ca.pem'
 const containerHome = '/home/kurumi'
-
 const kurumiPluginsSubpath = 'home/kurumi/.codemode/plugins'
 const containerGatewayDir = '/run/kurumi'
 

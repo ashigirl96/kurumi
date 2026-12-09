@@ -39,14 +39,19 @@
               "properties": {
                 "kind": {
                   "type": "string",
-                  "enum": ["once"]
+                  "enum": [
+                    "once"
+                  ]
                 },
                 "at": {
                   "type": "string",
                   "description": "ISO 8601 date and time with an offset, e.g. '2026-12-24T09:00:00+09:00'."
                 }
               },
-              "required": ["kind", "at"],
+              "required": [
+                "kind",
+                "at"
+              ],
               "additionalProperties": false,
               "description": "Fires one time."
             },
@@ -55,7 +60,9 @@
               "properties": {
                 "kind": {
                   "type": "string",
-                  "enum": ["cron"]
+                  "enum": [
+                    "cron"
+                  ]
                 },
                 "expression": {
                   "type": "string",
@@ -66,7 +73,10 @@
                   "description": "IANA time zone, e.g. 'Asia/Tokyo'. Defaults to the Host's time zone."
                 }
               },
-              "required": ["kind", "expression"],
+              "required": [
+                "kind",
+                "expression"
+              ],
               "additionalProperties": false,
               "description": "Fires by a cron expression."
             },
@@ -75,7 +85,9 @@
               "properties": {
                 "kind": {
                   "type": "string",
-                  "enum": ["every"]
+                  "enum": [
+                    "every"
+                  ]
                 },
                 "every": {
                   "type": "object",
@@ -110,7 +122,12 @@
                   "description": "IANA time zone, e.g. 'Asia/Tokyo'. Defaults to the Host's time zone."
                 }
               },
-              "required": ["kind", "every", "at", "anchor"],
+              "required": [
+                "kind",
+                "every",
+                "at",
+                "anchor"
+              ],
               "additionalProperties": false,
               "description": "Fires every N days or weeks, counted from `anchor`."
             }
@@ -121,7 +138,11 @@
           "description": "How late (ms) a time may still start. Defaults to 24 hours for `once` and 1 hour otherwise."
         }
       },
-      "required": ["name", "prompt", "rule"],
+      "required": [
+        "name",
+        "prompt",
+        "rule"
+      ],
       "additionalProperties": false
     }
   },
@@ -139,7 +160,9 @@
           "type": "string"
         }
       },
-      "required": ["id"],
+      "required": [
+        "id"
+      ],
       "additionalProperties": false
     }
   },
@@ -172,14 +195,19 @@
               "properties": {
                 "kind": {
                   "type": "string",
-                  "enum": ["once"]
+                  "enum": [
+                    "once"
+                  ]
                 },
                 "at": {
                   "type": "string",
                   "description": "ISO 8601 date and time with an offset, e.g. '2026-12-24T09:00:00+09:00'."
                 }
               },
-              "required": ["kind", "at"],
+              "required": [
+                "kind",
+                "at"
+              ],
               "additionalProperties": false,
               "description": "Fires one time."
             },
@@ -188,7 +216,9 @@
               "properties": {
                 "kind": {
                   "type": "string",
-                  "enum": ["cron"]
+                  "enum": [
+                    "cron"
+                  ]
                 },
                 "expression": {
                   "type": "string",
@@ -199,7 +229,10 @@
                   "description": "IANA time zone, e.g. 'Asia/Tokyo'. Defaults to the Host's time zone."
                 }
               },
-              "required": ["kind", "expression"],
+              "required": [
+                "kind",
+                "expression"
+              ],
               "additionalProperties": false,
               "description": "Fires by a cron expression."
             },
@@ -208,7 +241,9 @@
               "properties": {
                 "kind": {
                   "type": "string",
-                  "enum": ["every"]
+                  "enum": [
+                    "every"
+                  ]
                 },
                 "every": {
                   "type": "object",
@@ -243,7 +278,12 @@
                   "description": "IANA time zone, e.g. 'Asia/Tokyo'. Defaults to the Host's time zone."
                 }
               },
-              "required": ["kind", "every", "at", "anchor"],
+              "required": [
+                "kind",
+                "every",
+                "at",
+                "anchor"
+              ],
               "additionalProperties": false,
               "description": "Fires every N days or weeks, counted from `anchor`."
             }
@@ -254,7 +294,9 @@
           "description": "How late (ms) a time may still start. Defaults to 24 hours for `once` and 1 hour otherwise."
         }
       },
-      "required": ["id"],
+      "required": [
+        "id"
+      ],
       "additionalProperties": false
     }
   },
@@ -272,7 +314,9 @@
           "type": "string"
         }
       },
-      "required": ["id"],
+      "required": [
+        "id"
+      ],
       "additionalProperties": false
     }
   },
@@ -290,7 +334,9 @@
           "type": "string"
         }
       },
-      "required": ["id"],
+      "required": [
+        "id"
+      ],
       "additionalProperties": false
     }
   },
@@ -308,7 +354,9 @@
           "type": "string"
         }
       },
-      "required": ["id"],
+      "required": [
+        "id"
+      ],
       "additionalProperties": false
     }
   }
