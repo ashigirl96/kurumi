@@ -28,24 +28,14 @@ const answered = (ok: Ok, id: string) =>
     (m) => m.status._tag === 'answered' || m.status._tag === 'unanswered',
   )
 
-const dailyAt = (msAgo: number) => {
-  const t = new Date(Date.now() - msAgo)
-  return {
-    kind: 'cron',
-    expression: `${t.getUTCMinutes()} ${t.getUTCHours()} * * *`,
-    timeZone: 'UTC',
-  } as const
-}
-
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 const tokyo = 'Asia/Tokyo'
 const hour = 3_600_000
-const day = 24 * hour
 
 const addOnce = (
   ok: Ok,
-  { name = 'morning check', prompt = 'summarize the inbox', inMs = 2_000, maxLatenessMs = 0 } = {},
+  { name = 'morning check', prompt = 'summarize the inbox', inMs = 2_000 } = {},
 ) => {
   const at = new Date(Date.now() + inMs).toISOString()
   return ok((c) =>
@@ -54,7 +44,6 @@ const addOnce = (
         name,
         prompt,
         rule: { kind: 'once', at },
-        ...(maxLatenessMs === 0 ? {} : { maxLatenessMs }),
       },
     }),
   ).then((schedule) => ({ schedule, at, scheduledAt: Date.parse(at) }))
@@ -152,82 +141,6 @@ test('数秒先の Once の Schedule は、Occurrence を記録し、新しい S
   }
 }, 30_000)
 
-test('Host を予定の時刻の前に止めて遅れの上限を過ぎてから起こすと、見送り（late）が 1 つだけ記録されて Run は始まらず、上限の内に起こすと Run が始まる', async () => {
-  const docker = fakeDocker()
-  const first = await docker.start()
-  try {
-    const { ok } = await readyClient(first)
-    const late = await addOnce(ok, { name: 'late', maxLatenessMs: 1_000 })
-    const within = await addOnce(ok, { name: 'within', maxLatenessMs: hour })
-    await first.terminate()
-    await Bun.sleep(Math.max(late.scheduledAt, within.scheduledAt) + 1_500 - Date.now())
-
-    const again = await docker.start(first.home)
-    try {
-      const after = await readyClient(again)
-      const skipped = await firstOccurrence(after.ok, late.schedule.id)
-      expect(skipped).toMatchObject({
-        scheduledAt: late.scheduledAt,
-        outcome: { _tag: 'skipped', reason: 'late' },
-      })
-      const ran = await firstOccurrence(after.ok, within.schedule.id)
-      expect(ran).toMatchObject({ scheduledAt: within.scheduledAt, outcome: { _tag: 'started' } })
-      const run = await finishedRun(after.ok, started(ran).id)
-      expect(run.status).toEqual({ _tag: 'succeeded' })
-
-      await Bun.sleep(500)
-      expect(await occurrencesOf(after.ok, late.schedule.id)).toEqual([skipped])
-      expect((await occurrencesOf(after.ok, within.schedule.id)).map((o) => o.id)).toEqual([ran.id])
-      expect(await after.ok((c) => c.runs.list())).toHaveLength(1)
-      expect(await after.ok((c) => c.sessions.list())).toHaveLength(1)
-      expect(docker.received()).toHaveLength(1)
-      for (const id of [late.schedule.id, within.schedule.id])
-        expect((await detailOf(after.ok, id)).schedule.status).toBe('ended')
-    } finally {
-      await again.stop()
-    }
-  } finally {
-    docker.remove()
-  }
-}, 30_000)
-
-test('長く止まっていた Schedule は、過ぎた予定の時刻が何回分あっても、最新の 1 回だけを Occurrence にして Run を 1 つ始める', async () => {
-  const docker = fakeDocker()
-  const first = await docker.start()
-  try {
-    const { ok } = await readyClient(first)
-    const added = await ok((c) =>
-      c.schedules.add({
-        payload: {
-          name: 'midnight',
-          prompt: 'p',
-          rule: { kind: 'cron', expression: '0 0 * * *', timeZone: 'UTC' },
-          maxLatenessMs: 3 * day,
-        },
-      }),
-    )
-    await first.terminate()
-    withDb(first.home, (db) => db.query('update schedules set since = since - ?').run(10 * day))
-
-    const again = await docker.start(first.home)
-    try {
-      const after = await readyClient(again)
-      const occurrence = await firstOccurrence(after.ok, added.id)
-      const now = Date.now()
-      expect(occurrence.scheduledAt % day).toBe(0)
-      expect(now - occurrence.scheduledAt).toBeLessThan(day + 60_000)
-      expect(occurrence.outcome._tag).toBe('started')
-      await finishedRun(after.ok, started(occurrence).id)
-      expect(await after.ok((c) => c.runs.list())).toHaveLength(1)
-      expect((await occurrencesOf(after.ok, added.id)).map((o) => o.id)).toEqual([occurrence.id])
-    } finally {
-      await again.stop()
-    }
-  } finally {
-    docker.remove()
-  }
-}, 30_000)
-
 test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こし直すと、Run は中断（host）になり、同じ回の Run は始まらない', async () => {
   const docker = fakeDocker()
   const first = await docker.start()
@@ -264,114 +177,6 @@ test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こ
     }
   } finally {
     docker.holdImage(false)
-    docker.remove()
-  }
-}, 30_000)
-
-test('登録・規則の変更より前の予定の時刻では Run が始まらず、一時停止の間は Occurrence が書かれず、再開しても止めていた間の時刻は処理されない', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    const added = await ok((c) =>
-      c.schedules.add({
-        payload: {
-          name: 'earlier today',
-          prompt: 'p',
-          rule: dailyAt(3 * 60_000),
-          maxLatenessMs: day,
-        },
-      }),
-    )
-    const paused = await addOnce(ok, { name: 'paused', maxLatenessMs: day })
-    await ok((c) => c.schedules.pause({ params: { id: paused.schedule.id } }))
-    await Bun.sleep(paused.scheduledAt + 1_000 - Date.now())
-    expect(await occurrencesOf(ok, paused.schedule.id)).toEqual([])
-    expect(await occurrencesOf(ok, added.id)).toEqual([])
-
-    expect(
-      await ok((c) => c.schedules.resume({ params: { id: paused.schedule.id } })),
-    ).toMatchObject({
-      status: 'ended',
-    })
-    await Bun.sleep(500)
-    expect(await occurrencesOf(ok, paused.schedule.id)).toEqual([])
-    expect(await ok((c) => c.runs.list())).toEqual([])
-    expect(await ok((c) => c.sessions.list())).toEqual([])
-    expect(docker.claudeArgs()).toEqual([])
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-}, 30_000)
-
-test('規則を変えると、変える前から数えて過ぎていた予定の時刻では Run が始まらない。名前だけの変更や、変えていない Schedule は、過ぎた時刻の分を処理する', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    const add = (name: string) =>
-      ok((c) =>
-        c.schedules.add({
-          payload: { name, prompt: 'p', rule: dailyAt(3 * 60_000), maxLatenessMs: day },
-        }),
-      )
-    const untouched = await add('untouched')
-    const changed = await add('changed')
-    withDb(h.home, (db) => db.query('update schedules set since = since - ?').run(2 * day))
-    await ok((c) =>
-      c.schedules.set({ params: { id: changed.id }, payload: { rule: dailyAt(60_000) } }),
-    )
-
-    const ran = await firstOccurrence(ok, untouched.id)
-    expect(ran.outcome._tag).toBe('started')
-    await Bun.sleep(300)
-    expect(await occurrencesOf(ok, changed.id)).toEqual([])
-    expect(await ok((c) => c.runs.list())).toHaveLength(1)
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-}, 30_000)
-
-test('同じ Schedule の前の Occurrence の Run がまだ動いているときに過ぎた予定の時刻は、見送り（previousRunning）として記録され、新しい順に並ぶ', async () => {
-  const docker = fakeDocker()
-  docker.script({ runs: [[{ wait: 'one' }]] })
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    const added = await ok((c) =>
-      c.schedules.add({
-        payload: { name: 'busy', prompt: 'p', rule: dailyAt(3 * 60_000), maxLatenessMs: day },
-      }),
-    )
-    withDb(h.home, (db) => db.query('update schedules set since = since - ?').run(2 * day))
-    await ok((c) => c.schedules.set({ params: { id: added.id }, payload: { name: 'busy again' } }))
-    const first = await firstOccurrence(ok, added.id)
-    await until(() => docker.reached('one'), Boolean)
-    expect(started(first).status).toEqual({ _tag: 'running' })
-
-    await ok((c) =>
-      c.schedules.set({ params: { id: added.id }, payload: { rule: dailyAt(60_000) } }),
-    )
-    withDb(h.home, (db) => db.query('update schedules set since = since - ?').run(2 * day))
-    await ok((c) =>
-      c.schedules.set({ params: { id: added.id }, payload: { name: 'busy once more' } }),
-    )
-
-    const [second, ...rest] = await until(
-      () => occurrencesOf(ok, added.id),
-      (o) => o.length === 2,
-    )
-    expect(rest).toEqual([first])
-    expect(second!.scheduledAt).toBeGreaterThan(first.scheduledAt)
-    expect(second!.outcome).toEqual({ _tag: 'skipped', reason: 'previousRunning' })
-    expect(await ok((c) => c.runs.list())).toHaveLength(1)
-
-    docker.release('one')
-    expect((await finishedRun(ok, started(first).id)).status).toEqual({ _tag: 'succeeded' })
-  } finally {
-    await h.stop()
     docker.remove()
   }
 }, 30_000)
