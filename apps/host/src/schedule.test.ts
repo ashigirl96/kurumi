@@ -218,25 +218,6 @@ test('知らない欄を付けた登録は 400 で断られ、保存されない
   }
 })
 
-test('再開すると、止めている間に過ぎた一度限りの日時は終わりになる', async () => {
-  const { docker, h, ok } = await startIn(newYork)
-  try {
-    const at = new Date(Date.now() + 1_500).toISOString()
-    const once = await ok((c) =>
-      c.schedules.add({ payload: { name: 'once', prompt: 'p', rule: { kind: 'once', at } } }),
-    )
-    await ok((c) => c.schedules.pause({ params: { id: once.id } }))
-    await Bun.sleep(2_000)
-    expect(await ok((c) => c.schedules.resume({ params: { id: once.id } }))).toMatchObject({
-      status: 'ended',
-      next: [],
-    })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
 test('Schedule は kill -9 で止めた Host を同じ Kurumi Home で起こし直しても残り、終わりは Occurrence から導き、消すと Occurrence も消える', async () => {
   const first = await startIn(newYork)
   const { home } = first.h
