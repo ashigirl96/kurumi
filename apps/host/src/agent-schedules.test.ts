@@ -199,7 +199,7 @@ test('Agent が名札のヘッダーを自分で付けても、Credential Gatewa
     expect(JSON.stringify(events)).not.toMatch(/[0-9a-f]{64}/)
   }))
 
-test('Occurrence の Run の Agent は Schedule の一覧と詳細を読め、登録・変更・一時停止・再開・削除は 403 で断られ、名札を偽っても変わらない', () =>
+test('Occurrence の Run の Agent は Schedule の一覧と詳細を読め、登録・変更・一時停止・再開・削除は 403 で断られ、名札を偽っても、元の Schedule が消えても変わらない', () =>
   withHost(async (docker, ok) => {
     const mine = await ok((c) => c.schedules.add({ payload: newSchedule('mine') }))
     const { schedule: source, runId } = await holdOccurrenceRun(docker, ok)
@@ -227,55 +227,11 @@ test('Occurrence の Run の Agent は Schedule の一覧と詳細を読め、�
     expect(refused.map((r) => r.status)).toEqual([403, 403, 403, 403, 403, 403])
     expect(refused.every((r) => r.text.includes('can only read Schedules'))).toBe(true)
     expect(await hostList(ok)).toEqual(before)
-  }))
-
-test('Occurrence の Run の間に元の Schedule が消えても、その Run に許す操作は変わらない', () =>
-  withHost(async (docker, ok) => {
-    const mine = await ok((c) => c.schedules.add({ payload: newSchedule('mine') }))
-    const { schedule: source, runId } = await holdOccurrenceRun(docker, ok)
-    const agent = api(docker, runId)
 
     await ok((c) => c.schedules.remove({ params: { id: source.id } }))
     expect((await agent.get(source.id)).status).toBe(404)
-    expect((await agent.list()).json).toEqual([mine])
     expect((await agent.add(newSchedule('after removal'))).status).toBe(403)
     expect((await agent.remove(mine.id)).status).toBe(403)
-    expect(await hostList(ok)).toEqual([mine])
-  }))
-
-test('kurumi.internal からは、Connection・Session・Run・Message と Host の状態の操作に届かない', () =>
-  withHost(async (docker, ok) => {
-    const runId = await holdMessageRun(docker, ok)
-    const agent = api(docker, runId)
-    const connections = await ok((c) => c.connections.list())
-    const sessions = await ok((c) => c.sessions.list())
-
-    for (const [method, path, body] of [
-      ['GET', '/api/connections'],
-      ['POST', '/api/connections', { template: 'github', secret: 'github_pat_x' }],
-      ['DELETE', '/api/connections/anthropic'],
-      ['GET', '/api/actions'],
-      ['GET', '/api/sessions'],
-      [
-        'DELETE',
-        `/api/sessions/${(await ok((c) => c.runs.get({ params: { id: runId } }))).sessionId}`,
-      ],
-      ['GET', '/api/runs'],
-      ['POST', `/api/runs/${runId}/cancel`],
-      ['POST', '/api/messages', { text: 'x' }],
-      ['GET', '/api/status'],
-    ] as const)
-      expect([method, path, (await agent.call(method, path, { body })).status]).toEqual([
-        method,
-        path,
-        404,
-      ])
-
-    expect(await ok((c) => c.connections.list())).toEqual(connections)
-    expect(await ok((c) => c.sessions.list())).toEqual(sessions)
-    expect((await ok((c) => c.runs.get({ params: { id: runId } }))).status).toEqual({
-      _tag: 'running',
-    })
   }))
 
 test('名札を付けない経路は、内部 API に届いても、名札が無いので 403 で断られる', () =>

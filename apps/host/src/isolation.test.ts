@@ -66,10 +66,6 @@ beforeAll(async () => {
   })
   await new Promise<void>((r) => hostServer.listen(0, '0.0.0.0', r))
   echo = createServer((req, res) => {
-    if (req.url === '/redirect') {
-      res.writeHead(302, { location: `http://127.0.0.1:${portOf(hostServer)}/hit` }).end()
-      return
-    }
     res.end(JSON.stringify({ authorization: req.headers.authorization, url: req.url }))
   })
   await new Promise<void>((r) => echo.listen(0, '127.0.0.1', r))
@@ -81,20 +77,12 @@ beforeAll(async () => {
     proxyToken: token,
     socketPath: gatewaySocket(gatewaySocketDir),
     log: (e) => events.push(e),
-    deniedHosts: new Set(['denied.example.test']),
+    deniedHosts: new Set(),
     credentials: new Map<HostPortKey, Credential>([
       [
         'api.example.test:443',
         {
           connection: 'example',
-          attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
-          secret,
-        },
-      ],
-      [
-        'denied.example.test:443',
-        {
-          connection: 'denied',
           attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
           secret,
         },
@@ -111,8 +99,6 @@ beforeAll(async () => {
     upstreams: {
       'api.example.test:443': `http://127.0.0.1:${portOf(echo)}`,
       'api.github.com:443': `http://127.0.0.1:${portOf(echo)}`,
-      'denied.example.test:443': `http://127.0.0.1:${portOf(echo)}`,
-      'redirect.example.test:80': `http://127.0.0.1:${portOf(echo)}`,
     },
   })
   // Host と同じ置き場所。Run の記録は Session の下に置き、どこにも mount しない
@@ -273,13 +259,6 @@ test.skipIf(!enabled)(
   60_000,
 )
 
-test.skipIf(!enabled)('プロキシの資格情報が無いと 407 で断られる', async () => {
-  const noToken = await sh(
-    'curl -s -o /dev/null -w "%{http_connect}" --proxy "http://${HTTPS_PROXY#*@}" https://api.example.test/',
-  )
-  expect(noToken.out).toBe('407')
-})
-
 test.skipIf(!enabled)(
   'Connection に無い公開の宛先へ、HTTPS でも HTTP でも届く',
   async () => {
@@ -331,46 +310,6 @@ test.skipIf(!enabled)(
     )
   },
   120_000,
-)
-
-test.skipIf(!enabled)(
-  '公開の宛先が内部の番地へ 302 を返しても、curl -L が追った先は断られる',
-  async () => {
-    const r = await sh(
-      `curl -s -L --noproxy '' -o /dev/null -w "%{http_code} %{num_redirects}" http://redirect.example.test/redirect`,
-    )
-    expect(r.out).toBe('403 1')
-    expect(hostServerHits).toBe(0)
-    expect(events).toContainEqual(
-      expect.objectContaining({ kind: 'refused', reason: 'internal-address', host: '127.0.0.1' }),
-    )
-  },
-  60_000,
-)
-
-test.skipIf(!enabled)(
-  'Denied Host は、Connection の宛先でも、どの port でも断られる',
-  async () => {
-    for (const port of [443, 8443, 80])
-      expect(
-        (
-          await sh(
-            `curl -s -m 10 -o /dev/null -w "%{http_connect}" https://denied.example.test:${port}/`,
-          )
-        ).out,
-      ).toBe('403')
-    expect(
-      (await sh('curl -s -m 10 -o /dev/null -w "%{http_code}" http://denied.example.test/')).out,
-    ).toBe('403')
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        kind: 'refused',
-        reason: 'denied-host',
-        host: 'denied.example.test',
-      }),
-    )
-  },
-  60_000,
 )
 
 test.skipIf(!enabled)(

@@ -82,6 +82,11 @@ test('内部 API には Schedule の操作しか無く、all の名札でも、�
     const all = tags.issue('all')
     for (const [method, path] of [
       ['GET', '/api/connections'],
+      ['POST', '/api/connections'],
+      ['DELETE', '/api/connections/anthropic'],
+      ['GET', '/api/actions'],
+      ['DELETE', '/api/sessions/x'],
+      ['POST', '/api/runs/x/cancel'],
       ['GET', '/api/sessions'],
       ['GET', '/api/runs'],
       ['POST', '/api/messages'],

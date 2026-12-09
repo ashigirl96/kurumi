@@ -35,7 +35,9 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
-      - run: bun run test
+      - run: sh scripts/check-test.sh
+        env:
+          KURUMI_TEST_SERIAL: 1
 
   # 必須のチェックは ts の 1 つなので、分けたジョブの結果をここで 1 つにまとめる。
   # skipped の必須チェックは通ったとみなされるので、取り消された run でも走って落ちるよう always() にする。
@@ -63,4 +65,6 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
-      - run: bun run test
+      - run: sh scripts/check-test.sh
+        env:
+          KURUMI_TEST_SERIAL: 1

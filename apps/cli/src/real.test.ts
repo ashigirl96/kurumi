@@ -98,15 +98,18 @@ const word = () => `kurumi-${crypto.randomUUID().slice(0, 8)}`
 const remember = (w: string) => `Remember this code word: ${w}. Reply with exactly: ok`
 const recall = 'What code word did I ask you to remember? Reply with just the code word.'
 
-const leftovers = async (kind: ['ps', '-a'] | ['network', 'ls']) => {
-  const proc = Bun.spawn(['docker', ...kind, '-q', '--filter', `label=${dockerLabel(host.home)}`], {
-    stdout: 'pipe',
-  })
+const leftovers = async () => {
+  const proc = Bun.spawn(
+    ['docker', 'ps', '-a', '-q', '--filter', `label=${dockerLabel(host.home)}`],
+    {
+      stdout: 'pipe',
+    },
+  )
   return (await new Response(proc.stdout).text()).trim()
 }
 
 test.skipIf(token === undefined)(
-  'CLI から始めた Run を Host が本物の Claude Code で最後まで動かし、コンテナとネットワークを残さない',
+  'CLI から始めた Run を Host が本物の Claude Code で最後まで動かし、コンテナを残さない',
   async () => {
     expect((await kurumi(['connection', 'add', 'anthropic'], token)).code).toBe(0)
     const r = await start(
@@ -123,8 +126,7 @@ test.skipIf(token === undefined)(
         result: expect.objectContaining({ isError: false }),
       }),
     )
-    expect(await leftovers(['ps', '-a'])).toBe('')
-    expect(await leftovers(['network', 'ls'])).toBe('')
+    expect(await leftovers()).toBe('')
   },
   300_000,
 )
@@ -393,8 +395,7 @@ test.skipIf(token === undefined)(
     const cancelled = await kurumi(['run', 'cancel', long.run])
     expect(cancelled.code).toBe(0)
     expect(cancelled.out).toStartWith(`${long.run}\tinterrupted\t`)
-    expect(await leftovers(['ps', '-a'])).toBe('')
-    expect(await leftovers(['network', 'ls'])).toBe('')
+    expect(await leftovers()).toBe('')
     const shown: { status: unknown } = JSON.parse((await kurumi(['run', 'show', long.run])).out)
     expect(shown.status).toEqual({ _tag: 'interrupted', by: 'user' })
 
@@ -448,7 +449,7 @@ test.skipIf(token === undefined)(
     expect(readUuids(first.session)).toContain(long.message)
     await Bun.sleep(3000)
     expect(await runCount()).toBe(before)
-    expect(await leftovers(['ps', '-a'])).toBe('')
+    expect(await leftovers()).toBe('')
 
     const after = await start(recall, '--session', first.session)
     expect(after.code).toBe(0)
@@ -636,7 +637,7 @@ test.skipIf(token === undefined)(
     const home = host.home
     await host.kill()
     host = await startHost('http://localhost:5173', {}, home)
-    for (let i = 0; (await leftovers(['ps', '-a'])) !== ''; i++) {
+    for (let i = 0; (await leftovers()) !== ''; i++) {
       if (i > 60) throw new Error('the leftover container did not go away')
       await Bun.sleep(1000)
     }

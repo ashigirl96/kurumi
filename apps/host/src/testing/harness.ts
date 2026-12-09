@@ -34,7 +34,7 @@ export const freePort = () =>
     })
   })
 
-export const spawnHost = (
+const spawnHost = (
   webOrigin: string,
   env: Record<string, string>,
   home: string,
