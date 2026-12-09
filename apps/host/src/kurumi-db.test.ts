@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { type Message, type Run } from '@kurumi/host-api'
 
 import { hostClient, until } from './testing/client.ts'
-import { fakeDocker, freePort, spawnHost } from './testing/harness.ts'
+import { fakeDocker } from './testing/harness.ts'
 
 const newHome = () => realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
 
@@ -304,37 +304,23 @@ test('読めない JSON と形の合わない JSON と記録の無い Session �
   }
 })
 
-test('取り込みの途中で Host が kill -9 で落ちても、kurumi.db には何も入らないか全部入っていて、次の起動で取り込みを終える', async () => {
+test('取り込みの途中の行で失敗しても、kurumi.db には何も入らず、直して起こし直すと全部入る', async () => {
   const docker = fakeDocker()
   const home = newHome()
-  const many = Array.from({ length: 2_000 }, (_, i) =>
-    run(String(i).padStart(12, '0'), crypto.randomUUID(), i, {
-      seq: i + 1,
-      status: { _tag: 'succeeded', result: 'x'.repeat(200) },
-      finishedAt: i + 1,
-    }),
-  )
+  const fractionalStartedAt = run('ddddddddddd1', sid.three, 1.5, { seq: 99 })
   try {
-    seed(home, many)
-    const { proc } = spawnHost(
-      'http://localhost:5173',
-      { PATH: docker.env.PATH },
-      home,
-      await freePort(),
-      'ignore',
-    )
-    while (!existsSync(join(home, 'kurumi.db'))) await Bun.sleep(1)
-    proc.kill('SIGKILL')
-    await proc.exited
-    const crashed = databaseOf(home)
+    seed(home, [...records, fractionalStartedAt])
+    const exited = await docker.startThatExits(home)
+    expect(exited.code).not.toBe(0)
+    expect(databaseOf(home)).toEqual({ version: 0, tables: 0, runs: 0 })
 
+    seed(home, [{ ...fractionalStartedAt, startedAt: 40_000 }])
     const h = await docker.start(home)
     try {
-      expect(await hostClient(h).ok((c) => c.runs.list())).toHaveLength(many.length)
+      expect(await hostClient(h).ok((c) => c.runs.list())).toHaveLength(records.length + 1)
     } finally {
       await h.kill()
     }
-    expect([{ version: 0, tables: 0, runs: 0 }, databaseOf(home)]).toContainEqual(crashed)
   } finally {
     rmSync(home, { recursive: true, force: true })
     docker.remove()
