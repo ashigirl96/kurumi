@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 
 import { templates } from '@kurumi/connections/model'
 import type {
@@ -19,12 +19,11 @@ import type {
   SessionDetail,
   Template,
 } from '@kurumi/host-api'
-import { fakeDocker, startHost } from '@kurumi/host/testing'
+import { fakeDocker } from '@kurumi/host/testing'
 
 type Answer = { readonly status?: number; readonly body?: unknown }
 type Route = Answer | ((body: unknown) => Answer)
 
-// Host のトークンを Kurumi Home に置き、持たない要求を断る。表に無い道は 404 で答え、どの要求も requests に残る
 const fakeHost = (routes: Record<string, Route>) => {
   const token = 'fake-host-token'
   const home = mkdtempSync(join(tmpdir(), 'kurumi-cli-home-'))
@@ -83,12 +82,10 @@ const kurumi = async (
   return { out, err, code }
 }
 
-// 閉じ込めた数で、呼ばれるたびに次の答えへ進む。最後の答えは繰り返す
-const inOrder =
-  (...answers: Answer[]): Route =>
-  () =>
-    answers[Math.min(calls++, answers.length - 1)]!
-let calls = 0
+const inOrder = (...answers: Answer[]): Route => {
+  let calls = 0
+  return () => answers[Math.min(calls++, answers.length - 1)]!
+}
 
 const at = Date.parse('2026-12-01T00:00:00Z')
 const iso = '2026-12-01T00:00:00.000Z'
@@ -616,7 +613,6 @@ test('kurumi send は、受け付けた Message の id を標準エラーに出�
       { body: answeredWith({ text: 'reply to: hello' }) },
     ),
   })
-  calls = 0
   expect(await kurumi(['send', 'hello'], host)).toEqual({
     code: 0,
     out: 'reply to: hello\n',
@@ -682,7 +678,6 @@ test('kurumi send は、待ちに戻って Run の予定が無いとき、次に
     'POST /api/messages': { status: 202, body: accepted },
     'GET /api/messages/m-1': { body: idle },
   })
-  calls = 0
   const end = ' (run run-1 was interrupted by the user)\n'
   for (const [host, tail] of [
     [handedAtSend, end],
@@ -754,30 +749,5 @@ test('本物の Host と話せる。Connection を足し、Message を送ると 
   } finally {
     await host.stop()
     docker.remove()
-  }
-})
-
-test('本物の Host の action list は、Template が名指した Plugin の Action だけを出す', async () => {
-  const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
-  const actions = [
-    { plugin: 'github', action: 'issue.get', access: 'read', description: 'Get an issue' },
-    { plugin: 'slack', action: 'message.send', access: 'write', description: 'Send a message' },
-  ]
-  writeFileSync(
-    join(bin, 'docker'),
-    `#!/bin/sh\ncase "$1 $2" in\n"image inspect") exit 0;;\n"run --rm") echo '${JSON.stringify(actions)}';;\n*) exit 1;;\nesac\n`,
-  )
-  chmodSync(join(bin, 'docker'), 0o755)
-  const host = await startHost('http://localhost:5173', {
-    PATH: `${bin}:${dirname(process.execPath)}`,
-  })
-  try {
-    expect(await kurumi(['action', 'list'], host)).toMatchObject({
-      code: 0,
-      out: 'github\tissue.get\tread\tGet an issue\n',
-    })
-  } finally {
-    await host.stop()
-    rmSync(bin, { recursive: true, force: true })
   }
 })

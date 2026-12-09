@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { hostTokenPath } from '@kurumi/host-api'
+import { type Action, hostTokenPath } from '@kurumi/host-api'
 import type { Effect } from 'effect'
 
 import { type HostClient, hostClient } from './testing/client.ts'
@@ -146,6 +146,36 @@ test('Docker が見つからない Host は、Action の一覧だけを断り、
     expect(await client.ok((c) => c.connections.list())).toEqual([])
   } finally {
     await noDocker.stop()
+  }
+})
+
+test('Action の一覧は、Template が名指した Plugin の Action だけを返す', async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
+  const github: Action = {
+    plugin: 'github',
+    action: 'issue.get',
+    access: 'read',
+    description: 'Get an issue',
+  }
+  const slack: Action = {
+    plugin: 'slack',
+    action: 'message.send',
+    access: 'write',
+    description: 'Send a message',
+  }
+  writeFileSync(
+    join(bin, 'docker'),
+    `#!/bin/sh\ncase "$1 $2" in\n"image inspect") exit 0;;\n"run --rm") echo '${JSON.stringify([github, slack])}';;\n*) exit 1;;\nesac\n`,
+  )
+  chmodSync(join(bin, 'docker'), 0o755)
+  const withActions = await startHost('http://localhost:5173', {
+    PATH: `${bin}:${dirname(process.execPath)}`,
+  })
+  try {
+    expect(await hostClient(withActions).ok((c) => c.actions.list())).toEqual([github])
+  } finally {
+    await withActions.stop()
+    rmSync(bin, { recursive: true, force: true })
   }
 })
 
