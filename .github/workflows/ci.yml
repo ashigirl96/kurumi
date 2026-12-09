@@ -39,19 +39,61 @@ jobs:
         env:
           KURUMI_TEST_SERIAL: 1
 
+  # 隔離の試験は Host 全体を通るので、paths で絞ると必要な検証が漏れる
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - name: イメージのタグを求める
+        id: image
+        run: |
+          tag=$(bun -e "import { agentImageTag } from '@kurumi/agent/image'; console.log(agentImageTag())")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: イメージのキャッシュを引く
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/agent-image.tar.zst
+          key: agent-image-${{ steps.image.outputs.tag }}
+      - name: キャッシュのイメージを読み込む
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: zstd -dc "$RUNNER_TEMP/agent-image.tar.zst" | docker load
+      - name: イメージを build する
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bun -e "import { ensureImage } from '@kurumi/agent/image'; await ensureImage()"
+      - name: 隔離の試験
+        run: bun test --timeout=30000 apps/host/src/isolation.test.ts
+        env:
+          KURUMI_DOCKER_CHECKS: '1'
+      - name: イメージをキャッシュに保存する
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        run: docker save "${{ steps.image.outputs.tag }}" | zstd -T0 -3 -o "$RUNNER_TEMP/agent-image.tar.zst"
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: ${{ runner.temp }}/agent-image.tar.zst
+          key: agent-image-${{ steps.image.outputs.tag }}
+
   # 必須のチェックは ts の 1 つなので、分けたジョブの結果をここで 1 つにまとめる。
   # skipped の必須チェックは通ったとみなされるので、取り消された run でも走って落ちるよう always() にする。
   ts:
     name: ts
-    needs: [static, test]
+    needs: [static, test, docker]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
-      - run: test "$STATIC" = success && test "$TEST" = success
+      - run: test "$STATIC" = success && test "$TEST" = success && test "$DOCKER" = success
         env:
           STATIC: ${{ needs.static.result }}
           TEST: ${{ needs.test.result }}
+          DOCKER: ${{ needs.docker.result }}
 
   # macOS のランナーは待たされるので PR では流さない。PR の前の macOS の手元の sh scripts/check-test.sh が代わりになる。
   macos:
