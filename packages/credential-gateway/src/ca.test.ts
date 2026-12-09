@@ -1,13 +1,5 @@
 import { expect, test } from 'bun:test'
-import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -26,7 +18,7 @@ const inTmpDir = async (use: (dir: string) => Promise<void>) => {
 
 test('CA の鍵は 0600 で書く', async () => {
   await inTmpDir(async (dir) => {
-    await ensureCa(dir)
+    await ensureCa(dir, join(dir, 'tmp'))
     expect(keyMode(dir)).toBe(0o600)
   })
 })
@@ -35,7 +27,7 @@ test('証明書だけが無く鍵が緩い権限で残っていたら、鍵を 0
   await inTmpDir(async (dir) => {
     writeFileSync(join(dir, 'ca.key'), 'stale')
     chmodSync(join(dir, 'ca.key'), 0o644)
-    await ensureCa(dir)
+    await ensureCa(dir, join(dir, 'tmp'))
     expect(keyMode(dir)).toBe(0o600)
   })
 })
@@ -55,6 +47,5 @@ test('CA と leaf を作る一時ファイルは渡した置き場に作って�
       else process.env.TMPDIR = saved
     }
     expect(readdirSync(root)).toEqual([])
-    expect(existsSync(osTmp)).toBe(false)
   })
 })

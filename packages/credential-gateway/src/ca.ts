@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rootCertificates } from 'node:tls'
 import { promisify } from 'node:util'
@@ -19,8 +18,9 @@ const openssl = async (...args: string[]) => (await execFileAsync(opensslBin, ar
 
 const ecKey = () => openssl('ecparam', '-genkey', '-name', 'prime256v1', '-noout')
 
-const withTmpDir = async <A>(use: (dir: string) => Promise<A>): Promise<A> => {
-  const dir = await mkdtemp(join(tmpdir(), 'kurumi-ca-'))
+const withTmpDir = async <A>(root: string, use: (dir: string) => Promise<A>): Promise<A> => {
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  const dir = await mkdtemp(join(root, 'kurumi-ca-'))
   try {
     return await use(dir)
   } finally {
@@ -31,24 +31,24 @@ const withTmpDir = async <A>(use: (dir: string) => Promise<A>): Promise<A> => {
 const creating = new Map<string, Promise<CaFiles>>()
 
 /** 同時に始まった Run が、互いの鍵や、走っている Run がマウントした束を書き換えないよう、1 つの dir では 1 度だけ作る */
-export const ensureCa = (dir: string): Promise<CaFiles> => {
+export const ensureCa = (dir: string, tmpRoot: string): Promise<CaFiles> => {
   let pending = creating.get(dir)
   if (!pending) {
-    pending = createCa(dir)
+    pending = createCa(dir, tmpRoot)
     creating.set(dir, pending)
     pending.catch(() => creating.delete(dir))
   }
   return pending
 }
 
-const createCa = async (dir: string): Promise<CaFiles> => {
+const createCa = async (dir: string, tmpRoot: string): Promise<CaFiles> => {
   await mkdir(dir, { recursive: true })
   const keyPath = join(dir, 'ca.key')
   const certPath = join(dir, 'ca.crt')
   if (!existsSync(keyPath) || !existsSync(certPath)) {
     await writeFile(keyPath, await ecKey(), { mode: 0o600 })
     await chmod(keyPath, 0o600)
-    await withTmpDir(async (tmp) => {
+    await withTmpDir(tmpRoot, async (tmp) => {
       const conf = join(tmp, 'ca.cnf')
       await writeFile(
         conf,
@@ -78,8 +78,9 @@ const createCa = async (dir: string): Promise<CaFiles> => {
 export const issueLeaf = (
   ca: Ca,
   hosts: readonly string[],
+  tmpRoot: string,
 ): Promise<{ cert: string; key: string }> =>
-  withTmpDir(async (tmp) => {
+  withTmpDir(tmpRoot, async (tmp) => {
     const p = (name: string) => join(tmp, name)
     const key = await ecKey()
     await writeFile(p('leaf.key'), key)

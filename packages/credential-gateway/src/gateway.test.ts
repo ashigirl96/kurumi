@@ -56,7 +56,7 @@ const streamClosed = Promise.withResolvers<void>()
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'kurumi-gateway-'))
-  ca = await ensureCa(join(dir, 'ca'))
+  ca = await ensureCa(join(dir, 'ca'), join(dir, 'tmp'))
   echo = createServer((req, res) => {
     if (req.url === '/truncate') {
       res.writeHead(200, { 'content-length': '1000' }).write('partial')
@@ -116,6 +116,7 @@ beforeAll(async () => {
   const socketPath = join(dir, 'gateway.sock')
   gateway = await startCredentialGateway({
     ca,
+    tmpDir: join(dir, 'tmp'),
     proxyToken: token,
     socketPath,
     credentials,
@@ -411,6 +412,7 @@ test('止めた後は、どの要求も通らない', async () => {
   const otherSocket = join(dir, 'other.sock')
   const other = await startCredentialGateway({
     ca,
+    tmpDir: join(dir, 'tmp'),
     proxyToken: token,
     socketPath: otherSocket,
     credentials: new Map(),
@@ -436,6 +438,7 @@ test('ソケットで待ち受けられなければ、起動はパスを示し�
   const socketPath = join(dir, 'missing', 'gateway.sock')
   const failure = await startCredentialGateway({
     ca,
+    tmpDir: join(dir, 'tmp'),
     proxyToken: token,
     socketPath,
     credentials: new Map(),
