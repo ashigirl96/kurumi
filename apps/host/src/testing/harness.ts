@@ -168,7 +168,7 @@ case "$1 $2" in
   [ -f "$dir/fail" ] && exit 1
   export FAKE_CLI_DIR="$dir" FAKE_CLI_PROJECTS="$projects" FAKE_CLI_ARGS="$*"
   exec bun '${fakeCli}';;
-"run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"}]';;
+"run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"},{"plugin":"kurumi","action":"schedules.list","access":"read","description":"List Schedules"}]';;
 "ps -aq"|"ps -a")
   [ -f "$dir/ps-hold" ] && : > "$dir/ps-held"
   while [ -f "$dir/ps-hold" ]; do /bin/sleep 0.05; done

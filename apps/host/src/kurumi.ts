@@ -13,7 +13,7 @@ import {
 } from '@kurumi/host-api'
 import { Context, Deferred, Effect, Layer } from 'effect'
 
-import { makeCodemodeFiles } from './codemode.ts'
+import { makeCodemodeFiles, usableActions } from './codemode.ts'
 import { openKurumiDb } from './db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { dockerLabel, RunSetupError } from './execution/run.ts'
@@ -135,7 +135,7 @@ export class Kurumi extends Context.Service<
               const plugins = new Set(
                 Object.values(templates).flatMap((t) => (t.plugin ? [t.plugin.name] : [])),
               )
-              return (await readActions(await ensureImage())).filter((a) => plugins.has(a.plugin))
+              return usableActions(await readActions(await ensureImage()), plugins)
             },
             catch: (e) => new ActionsUnavailable({ message: messageOf(e) }),
           }),

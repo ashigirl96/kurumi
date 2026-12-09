@@ -3,6 +3,7 @@
   "ignorePatterns": [
     "**/*.md",
     "packages/agent-runtime/images/agent-sandbox/opt/**",
+    "packages/agent/images/agent-sandbox/codemode-plugins/kurumi/operations.json",
     "packages/*/migrations/**",
     "packages/*/src/fixtures/*/migrations-*/**"
   ],

@@ -9,6 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends procps git gh c
  && ln -s "$(find /opt/claude/node_modules/@anthropic-ai -path '*claude-agent-sdk-linux-*' ! -path '*musl*' -name claude -type f)" /usr/local/bin/claude \
  && printf '#!/bin/sh\nexec bun /opt/claude/node_modules/@shiftlabs/codemode/dist/main.js "$@"\n' > /usr/local/bin/codemode \
  && chmod +x /usr/local/bin/codemode \
- && mkdir -p /opt/kurumi && codemode actions --json > /opt/kurumi/actions.json \
  && claude --version && git --version && gh --version && python3 --version && pip --version && node --version && npm --version
+# Run の HOME と同じ HOME で一覧を作り、ビルドの時と実行の時の Plugin の発見を揃える
+COPY codemode-plugins /home/kurumi/.codemode/plugins
+RUN mkdir -p /opt/kurumi && HOME=/home/kurumi codemode actions --json > /opt/kurumi/actions.json
 COPY --chmod=755 kurumi-entry /usr/local/bin/kurumi-entry

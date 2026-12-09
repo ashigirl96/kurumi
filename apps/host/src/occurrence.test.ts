@@ -230,10 +230,11 @@ test('長く止まっていた Schedule は、過ぎた予定の時刻が何回�
 
 test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こし直すと、Run は中断（host）になり、同じ回の Run は始まらない', async () => {
   const docker = fakeDocker()
-  docker.holdImage()
   const first = await docker.start()
   try {
     const { ok } = await readyClient(first)
+    // Action の一覧を読む処理も image inspect を通るので、Connection を足し終えてから止める
+    docker.holdImage()
     const { schedule, scheduledAt } = await addOnce(ok)
     await until(docker.imageHeld, Boolean)
     const before = await firstOccurrence(ok, schedule.id)

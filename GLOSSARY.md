@@ -37,7 +37,7 @@ Agent が 1 つ以上の Message、または 1 つの Occurrence の依頼の文
 _Avoid_: result、response、answer
 
 **Schedule（予定）**:
-決めた時刻に Run を始めるための、時刻の規則、依頼の文、遅れの上限の組。時刻の規則は、一度限りの日時（Once）、cron の式（Cron）、起点の日からの日数か週数の間隔（Every）のいずれかである。遅れの上限の既定は、一度限りで 24 時間、繰り返しで 1 時間である。利用者は Web と CLI から、Agent は Run の中から、登録・変更・一時停止・再開・削除をする。Occurrence の Run の Agent は、Schedule を見られるが変えられない。正本は Host が持つ。登録・再開・時刻の規則の変更より前の時刻では、Run を始めない。一度限りの Schedule は、Occurrence を 1 つ記録したら終わる。
+決めた時刻に Run を始めるための、時刻の規則、依頼の文、遅れの上限の組。時刻の規則は、一度限りの日時（Once）、cron の式（Cron）、起点の日からの日数か週数の間隔（Every）のいずれかである。遅れの上限の既定は、一度限りで 24 時間、繰り返しで 1 時間である。利用者は Web と CLI から、Agent は Run の中から Codemode の `kurumi` Plugin を通して、登録・変更・一時停止・再開・削除をする。Occurrence の Run の Agent は、Schedule を見られるが変えられない。正本は Host が持つ。登録・再開・時刻の規則の変更より前の時刻では、Run を始めない。一度限りの Schedule は、Occurrence を 1 つ記録したら終わる。
 _Avoid_: job、cron、routine、task
 
 **Occurrence（予定の回）**:
@@ -99,7 +99,7 @@ _Avoid_: connector、integration、extension
 ## 指示
 
 **Kurumi Instructions（Kurumi の指示）**:
-Kurumi が提供し、Agent が Run の始めに読む指示・rules・Skill。正本は Kurumi のソースにあり、Host が起動のたびに Kurumi Home の写しを置き換える。有効な Connection から Host が作る、Codemode の Action の案内を含む。Agent からは書き換えられず、利用者が Kurumi Home の写しを直しても、Host の次の起動で戻る。
+Kurumi が提供し、Agent が Run の始めに読む指示・rules・Skill。正本は Kurumi のソースにあり、Host が起動のたびに Kurumi Home の写しを置き換える。Kurumi 自身の Plugin（`kurumi`）と有効な Connection の Plugin から Host が作る、Codemode の Action の案内を含む。Agent からは書き換えられず、利用者が Kurumi Home の写しを直しても、Host の次の起動で戻る。
 _Avoid_: system prompt、built-in rules、managed instructions
 
 **User Instructions（利用者の指示）**:

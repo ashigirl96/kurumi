@@ -181,7 +181,7 @@ test('Docker が見つからない Host は、Action の一覧だけを断り、
   }
 })
 
-test('Action の一覧を読めない Host は、Plugin を持つ有効な Connection がある Run だけを、理由を添えて失敗させる', async () => {
+test('Action の一覧を読めない Host は、すべての Run を理由を添えて失敗させ、Host API は動き続ける', async () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
   // image inspect だけが通り、イメージの中身を読む docker run は失敗する
   writeFileSync(
@@ -203,9 +203,6 @@ test('Action の一覧を読めない Host は、Plugin を持つ有効な Conne
     await client((c) =>
       c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
     )
-    await client((c) =>
-      c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
-    )
     const finished = async () => {
       const { status } = await client((c) => c.messages.send({ payload: { text: 'hi' } }))
       if (status._tag !== 'delivered') throw new Error('the Message was not handed to a Run')
@@ -217,19 +214,12 @@ test('Action の一覧を読めない Host は、Plugin を持つ有効な Conne
       }
       throw new Error('the Run did not finish')
     }
-    const withPlugin = await finished()
-    expect(withPlugin.status).toMatchObject({ _tag: 'failed' })
-    const reason = withPlugin.status._tag === 'failed' ? withPlugin.status.reason : ''
+    const run = await finished()
+    expect(run.status).toMatchObject({ _tag: 'failed' })
+    const reason = run.status._tag === 'failed' ? run.status.reason : ''
     expect(reason).toContain('the Action list is unavailable:')
     expect(reason).toContain('no actions here')
-
-    await client((c) =>
-      c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-    )
-    const withoutPlugin = await finished()
-    expect(withoutPlugin.status).toMatchObject({ _tag: 'failed' })
-    const other = withoutPlugin.status._tag === 'failed' ? withoutPlugin.status.reason : ''
-    expect(other).not.toContain('Action list')
+    expect((await client((c) => c.connections.list())).length).toBeGreaterThan(0)
   } finally {
     await fake.stop()
     rmSync(bin, { recursive: true, force: true })

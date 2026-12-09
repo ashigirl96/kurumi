@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { ensureImage, type ImageAction, readActions } from '@kurumi/agent/image'
+import { ensureImage, type ImageAction, kurumiPlugin, readActions } from '@kurumi/agent/image'
 import type { Connection, PluginBinding } from '@kurumi/connections/model'
 import { Effect, Semaphore } from 'effect'
 
@@ -18,6 +18,10 @@ const codemodeConfigPath = (home: string) => join(codemodeDir(home), 'config.jso
 /** Plugin は設定に秘密の欄が無いと読み込まれないので、欄を埋める偽の値を作る。本物は Credential Gateway が付ける */
 const dummySecret = (plugin: PluginBinding) => `kurumi-dummy-${plugin.name}-secret`
 
+/** 同梱の Plugin は Connection が名指ししたときだけ読み込まれ、`kurumi` はイメージが常に持つ。Action が使えるかはここだけで決める */
+export const usableActions = (actions: readonly ImageAction[], pluginNames: ReadonlySet<string>) =>
+  actions.filter((a) => a.plugin === kurumiPlugin || pluginNames.has(a.plugin))
+
 const codemodeFiles = (enabled: readonly Connection[], actions: readonly ImageAction[]) => {
   const withPlugin = enabled.flatMap(({ name, plugin }) => (plugin ? [{ name, plugin }] : []))
   const config = {
@@ -27,23 +31,19 @@ const codemodeFiles = (enabled: readonly Connection[], actions: readonly ImageAc
       config: { [plugin.secretField]: dummySecret(plugin) },
     })),
   }
-  const names = new Set(withPlugin.map((c) => c.plugin.name))
-  const usable = actions.filter((a) => names.has(a.plugin))
-  const rules =
-    usable.length === 0
-      ? '# Actions\n\nNo Action is available.\n'
-      : [
-          '# Actions',
-          '',
-          "Run JavaScript with `codemode exec '<code>'`.",
-          'The code is the body of an async function: `return` the value you want to read.',
-          'Each plugin is a global, e.g. `await github.issue.get({ owner, repo, issueNumber })`.',
-          'Look up the input of an Action with `await actions.describe("<plugin>.<action>")`.',
-          '',
-          'Available Actions (`<plugin>.<action>`, access, description):',
-          ...usable.map((a) => `- ${a.plugin}.${a.action} [${a.access}] ${a.description}`),
-          '',
-        ].join('\n')
+  const usable = usableActions(actions, new Set(withPlugin.map((c) => c.plugin.name)))
+  const rules = [
+    '# Actions',
+    '',
+    "Run JavaScript with `codemode exec '<code>'`.",
+    'The code is the body of an async function: `return` the value you want to read.',
+    'Each plugin is a global, e.g. `await kurumi.schedules.list()`.',
+    'Look up the input of an Action with `await actions.describe("<plugin>.<action>")`.',
+    '',
+    'Available Actions (`<plugin>.<action>`, access, description):',
+    ...usable.map((a) => `- ${a.plugin}.${a.action} [${a.access}] ${a.description}`),
+    '',
+  ].join('\n')
   return { config: `${JSON.stringify(config, null, 2)}\n`, rules }
 }
 
@@ -75,12 +75,10 @@ export const makeCodemodeFiles = (
     const seen = changes
     if (written === seen) return
     const enabled = enabledConnections()
-    const actions = enabled.some((c) => c.plugin !== undefined)
-      ? yield* Effect.tryPromise({
-          try: async () => readActions(await ensureImage()),
-          catch: (e) => new RunSetupError(`the Action list is unavailable: ${messageOf(e)}`),
-        })
-      : []
+    const actions = yield* Effect.tryPromise({
+      try: async () => readActions(await ensureImage()),
+      catch: (e) => new RunSetupError(`the Action list is unavailable: ${messageOf(e)}`),
+    })
     yield* Effect.try({
       try: () => writeCodemodeFiles(home, enabled, actions),
       catch: (e) =>
