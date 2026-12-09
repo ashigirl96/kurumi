@@ -231,9 +231,8 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
     await until(docker.claudeArgs, (lines) => lines.length === 1)
     writeFileSync(join(home, 'work', 'draft.txt'), 'draft')
     // Session を作る途中で落ちた Host が残すもの
-    mkdirSync(join(home, 'tmp', `session-${crypto.randomUUID()}`, 'projects'), {
-      recursive: true,
-    })
+    const halfMade = `session-${crypto.randomUUID()}`
+    mkdirSync(join(home, 'tmp', halfMade, 'projects'), { recursive: true })
     readOnlyTree(join(home, 'tmp', 'runs', run.id, 'home'))
     await h.kill()
 
@@ -248,7 +247,8 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
       expect(await ok((c) => c.sessions.list())).toEqual([
         { id: run.sessionId, createdAt: run.startedAt },
       ])
-      expect(readdirSync(join(home, 'tmp'))).toEqual([])
+      expect(readdirSync(join(home, 'tmp'))).not.toContain(halfMade)
+      expect(readdirSync(join(home, 'tmp'))).not.toContain('runs')
       expect(readdirSync(join(home, 'sessions'))).toEqual([run.sessionId])
       expect(readFileSync(join(home, 'work', 'draft.txt'), 'utf8')).toBe('draft')
       expect(await ok(send(run.sessionId))).toMatchObject({ sessionId: run.sessionId })

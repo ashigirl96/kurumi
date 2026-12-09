@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { SessionBusy } from '@kurumi/host-api'
@@ -190,6 +190,19 @@ test('古い Agent Sandbox を確かめている間に Host が落ちると、�
       expect(detail.runs.map((r) => r.id)).toEqual([run.id])
       yield* after.removeSession(sid)
       expect(yield* after.listSessions).toEqual([])
+    }),
+  ))
+
+test('Action の一覧が届く前でも、起こし直した Host の tmp/ は空であり、落ちる前に残ったものは無い', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      yield* t.open()
+      const image = t.crashImage()
+      mkdirSync(join(image, 'tmp', `removed-${crypto.randomUUID()}`), { recursive: true })
+      const release = t.sandbox.holdActions()
+      yield* t.open(image)
+      expect(readdirSync(join(image, 'tmp'))).toEqual([])
+      release()
     }),
   ))
 

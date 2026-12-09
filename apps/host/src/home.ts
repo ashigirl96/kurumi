@@ -94,6 +94,7 @@ export const removeSessionDir = async (home: string, id: string) => {
 
 export const recover = async (home: string, knownSessions: ReadonlySet<string>) => {
   await removeTree(tmpDir(home))
+  mkdirSync(tmpDir(home), { mode: 0o700 })
   await Promise.all(
     listSessionIds(home)
       .filter((sid) => !knownSessions.has(sid))
