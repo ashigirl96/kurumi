@@ -73,7 +73,7 @@ const checkedRule = (input: ScheduleRuleInput, now: number) => {
     : Effect.fail(new ScheduleRejected({ message: checked.reason }))
 }
 
-export const makeFailureLog = () => {
+const makeFailureLog = () => {
   const reported = new Map<string, string>()
   return {
     shouldReport: (scheduleId: string, message: string) => {

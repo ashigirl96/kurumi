@@ -73,23 +73,9 @@ export const startHost = async (
   webOrigin = 'http://localhost:5173',
   env: Record<string, string> = {},
   home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
-  captureLogs = false,
 ) => {
   const port = await freePort()
-  const { proc, deniedHosts } = spawnHost(
-    webOrigin,
-    env,
-    home,
-    port,
-    captureLogs ? 'pipe' : 'ignore',
-  )
-  let logs = ''
-  for (const stream of [proc.stdout, proc.stderr])
-    if (stream instanceof ReadableStream)
-      void (async () => {
-        const decoder = new TextDecoder()
-        for await (const chunk of stream) logs += decoder.decode(chunk, { stream: true })
-      })()
+  const { proc, deniedHosts } = spawnHost(webOrigin, env, home, port, 'ignore')
   const url = `http://127.0.0.1:${port}`
   let token = ''
   for (let i = 0; ; i++) {
@@ -109,7 +95,6 @@ export const startHost = async (
     deniedHosts,
     url,
     token,
-    logs: () => logs,
     stop: async () => {
       proc.kill('SIGINT')
       await proc.exited

@@ -1,4 +1,6 @@
+import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
+import { join } from 'node:path'
 
 import { formatInZone, type Occurrence } from '@kurumi/host-api'
 import { Clock, Deferred, Effect, Fiber } from 'effect'
@@ -267,4 +269,105 @@ test('Agent が途中で落ちた Occurrence の Run は失敗になり、自動
         expect(yield* occurrencesOf(kurumi, schedule.id)).toHaveLength(1)
       }),
     { testClock: true },
+  ))
+
+const onDb = (home: string, sql: string) => {
+  const db = new Database(join(home, 'kurumi.db'))
+  db.run(sql)
+  db.close()
+}
+
+const refuseOccurrences = (
+  home: string,
+  scheduleIds: readonly string[],
+  reason = 'the disk is full',
+) =>
+  onDb(
+    home,
+    `create trigger refuse after insert on occurrences when new.schedule_id in (${scheduleIds.map((id) => `'${id}'`).join(', ')}) begin select raise(abort, '${reason}'); end`,
+  )
+
+const allowOccurrences = (home: string) => onDb(home, 'drop trigger refuse')
+
+test('Occurrence の書き込みが失敗する Schedule は、同じ失敗を 1 度だけログに出し、見回りが毎分やり直して、書き込みが直った後に予定の時刻の Occurrence を 1 度だけ記録する。見回りでその前と後に処理される Schedule の Run は始まる', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi, home } = yield* t.open()
+        const before = yield* addOnce(kurumi, { name: 'before' })
+        const refused = yield* addOnce(kurumi, { name: 'refused' })
+        const after = yield* addOnce(kurumi, { name: 'after' })
+        refuseOccurrences(home, [refused.schedule.id])
+
+        yield* TestClock.adjust(2_000)
+        for (const fine of [before, after]) {
+          const [ran] = yield* until(occurrencesOf(kurumi, fine.schedule.id), (o) => o.length === 1)
+          expect(ran!.outcome._tag).toBe('started')
+        }
+        yield* t.sandbox.run(1)
+        for (let i = 0; i < 5; i++) {
+          yield* TestClock.adjust('1 minute')
+          yield* quiesce
+        }
+        expect(yield* occurrencesOf(kurumi, refused.schedule.id)).toEqual([])
+        expect(t.sandbox.runs()).toHaveLength(2)
+        expect(t.warnings().filter((w) => w.includes(refused.schedule.id))).toHaveLength(1)
+
+        allowOccurrences(home)
+        yield* TestClock.adjust('1 minute')
+        const [recorded] = yield* until(
+          occurrencesOf(kurumi, refused.schedule.id),
+          (o) => o.length === 1,
+        )
+        expect(recorded).toMatchObject({
+          scheduledAt: refused.scheduledAt,
+          outcome: { _tag: 'started' },
+        })
+        yield* t.sandbox.run(2)
+        for (let i = 0; i < 3; i++) {
+          yield* TestClock.adjust('1 minute')
+          yield* quiesce
+        }
+        expect(yield* occurrencesOf(kurumi, refused.schedule.id)).toHaveLength(1)
+        expect(t.sandbox.runs()).toHaveLength(3)
+      }),
+    { testClock: true, expectWarnings: ['the disk is full'] },
+  ))
+
+test('書き込みの失敗の警告は、Schedule と失敗の文ごとに 1 度出て、直った後にまた同じ失敗をすると、その失敗もログに出る', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi, home } = yield* t.open()
+        const add = (name: string) =>
+          kurumi.addSchedule({
+            name,
+            prompt: 'p',
+            rule: { kind: 'cron', expression: '* * * * *', timeZone: 'UTC' },
+          })
+        const [a, b] = yield* Effect.all([add('a'), add('b')])
+        const failures = (id: string) =>
+          Effect.sync(() => t.warnings().filter((w) => w.includes(id)).length)
+        refuseOccurrences(home, [a.id, b.id])
+        for (let i = 0; i < 3; i++) {
+          yield* TestClock.adjust('1 minute')
+          yield* quiesce
+        }
+        expect(yield* failures(a.id)).toBe(1)
+        expect(yield* failures(b.id)).toBe(1)
+
+        allowOccurrences(home)
+        refuseOccurrences(home, [a.id], 'the disk is locked')
+        yield* TestClock.adjust('1 minute')
+        yield* until(failures(a.id), (n) => n === 2)
+
+        allowOccurrences(home)
+        yield* TestClock.adjust('1 minute')
+        yield* until(occurrencesOf(kurumi, a.id), (o) => o.length === 1)
+
+        refuseOccurrences(home, [a.id], 'the disk is locked')
+        yield* TestClock.adjust('1 minute')
+        yield* until(failures(a.id), (n) => n === 3)
+      }),
+    { testClock: true, expectWarnings: ['the disk is full', 'the disk is locked'] },
   ))
