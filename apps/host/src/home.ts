@@ -20,7 +20,7 @@ import { Predicate } from 'effect'
 const isSessionId = (id: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
 
-const tmpDir = (home: string) => join(home, 'tmp')
+export const tmpDir = (home: string) => join(home, 'tmp')
 export const workDir = (home: string) => join(home, 'work')
 export const instructionsDir = (home: string) => join(home, 'etc', 'claude-code')
 export const codemodeDir = (home: string) => join(home, 'etc', 'codemode')

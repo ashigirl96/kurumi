@@ -42,6 +42,7 @@ export type GatewayEvent =
 
 export type GatewayOptions = {
   readonly ca: Ca
+  readonly tmpDir: string
   readonly proxyToken: string
   readonly socketPath: string
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
@@ -210,7 +211,7 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
   const leafFor = (host: string) => {
     let leaf = leaves.get(host)
     if (!leaf) {
-      leaf = issueLeaf(o.ca, [host])
+      leaf = issueLeaf(o.ca, [host], o.tmpDir)
       leaves.set(host, leaf)
       leaf.catch(() => leaves.delete(host))
     }

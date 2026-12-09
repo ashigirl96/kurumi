@@ -59,7 +59,10 @@ const events: GatewayEvent[] = []
 beforeAll(async () => {
   if (!enabled) return
   dir = mkdtempSync(join(tmpdir(), 'kurumi-isolation-'))
-  const [ca, image] = await Promise.all([ensureCa(join(dir, 'ca')), ensureImage()])
+  const [ca, image] = await Promise.all([
+    ensureCa(join(dir, 'ca'), join(dir, 'tmp')),
+    ensureImage(),
+  ])
   hostServer = createServer((_, res) => {
     hostServerHits++
     res.end('reached')
@@ -74,6 +77,7 @@ beforeAll(async () => {
   mkdirSync(gatewaySocketDir, { mode: 0o700 })
   gateway = await startCredentialGateway({
     ca,
+    tmpDir: join(dir, 'tmp'),
     proxyToken: token,
     socketPath: gatewaySocket(gatewaySocketDir),
     log: (e) => events.push(e),

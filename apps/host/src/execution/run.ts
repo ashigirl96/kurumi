@@ -11,7 +11,15 @@ import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-ga
 import type { ToolCall } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
-import { caDir, codemodeDir, instructionsDir, removeTree, runTmpDir, workDir } from '../home.ts'
+import {
+  caDir,
+  codemodeDir,
+  instructionsDir,
+  removeTree,
+  runTmpDir,
+  tmpDir,
+  workDir,
+} from '../home.ts'
 import {
   type Access,
   internalConnection,
@@ -74,7 +82,9 @@ export const executeRun = Effect.fn('executeRun')(
     const [ca, image] = yield* Effect.all(
       [
         // 中断しても作り終えるまで待ち、CA を作る一時ディレクトリを消させてから Host を止める
-        Effect.tryPromise(() => ensureCa(caDir(input.home))).pipe(Effect.uninterruptible),
+        Effect.tryPromise(() => ensureCa(caDir(input.home), tmpDir(input.home))).pipe(
+          Effect.uninterruptible,
+        ),
         Effect.tryPromise(() => ensureImage()),
       ],
       { concurrency: 'unbounded' },
@@ -93,6 +103,7 @@ export const executeRun = Effect.fn('executeRun')(
       Effect.tryPromise(() =>
         startCredentialGateway({
           ca,
+          tmpDir: tmpDir(input.home),
           proxyToken,
           socketPath,
           credentials: new Map(input.credentials).set(internalHost, {
