@@ -19,7 +19,7 @@ import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { type Message } from '@kurumi/host-api'
 
 import { type HostClient, readyClient, until } from './testing/client.ts'
-import { dockerLabel, fakeDocker } from './testing/harness.ts'
+import { fakeDocker } from './testing/harness.ts'
 
 type Ok = Awaited<ReturnType<typeof readyClient>>['ok']
 
@@ -93,18 +93,11 @@ const kurumiOnly = (rule: string | undefined) =>
   rule?.includes('- kurumi.schedules.list [read] List Schedules\n') === true &&
   !rule.includes('github.issue.get')
 
-test('Agent Sandbox は Kurumi Instructions と Codemode の設定を Kurumi Home から読み取り専用で重ね、/cfg に rules も settings.json も作らない', async () => {
+test('Host は Kurumi Home に、Kurumi の Action だけの案内と、Connection の無い Codemode の設定を作る', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
     await begun((await readyClient(h)).ok)
-    await until(docker.claudeArgs, (lines) => lines.length === 1)
-    const args = docker.claudeArgs()[0]!.split(' ')
-    const mounts = args.filter((_, i) => args[i - 1] === '-v')
-    expect(mounts).toContain(`${join(h.home, 'etc', 'claude-code')}:/etc/claude-code:ro`)
-    expect(mounts).toContain(`${join(h.home, 'etc', 'codemode')}:/.codemode:ro`)
-    expect(mounts.filter((m) => m.includes('kurumi-actions.md'))).toEqual([])
-    expect(docker.cfgList()).toBe('projects')
     await until(() => ruleOf(h.home), kurumiOnly)
     expect(configOf(h.home)).toEqual({ connections: [] })
   } finally {
@@ -290,32 +283,6 @@ test('動いている Run を止めると、片付けを終えてから interrup
     expect(await ok(send(run.sessionId))).toMatchObject({ sessionId: run.sessionId })
   } finally {
     await h.stop()
-    docker.remove()
-  }
-})
-
-test('Kurumi Home を別の綴りで指して起こし直しても、Agent Sandbox の名札は Kurumi Home の実体のパスから作る', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  const home = h.home
-  const link = `${home}-link`
-  symlinkSync(home, link)
-  try {
-    await h.kill()
-    const spellings = [`${home}/`, `${home}/./sessions/..`, link]
-    for (const [i, spelling] of spellings.entries()) {
-      const again = await docker.start(spelling)
-      try {
-        await (await readyClient(again)).ok(send())
-        await until(docker.claudeArgs, (lines) => lines.length === i + 1)
-        expect(docker.claudeArgs()[i]).toContain(` ${dockerLabel(realpathSync(home))} `)
-      } finally {
-        await again.kill()
-      }
-    }
-  } finally {
-    rmSync(link, { force: true })
-    rmSync(home, { recursive: true, force: true })
     docker.remove()
   }
 })

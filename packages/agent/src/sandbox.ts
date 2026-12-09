@@ -1,4 +1,5 @@
 import { type ChildProcessByStdio, execFile, spawn } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { promisify } from 'node:util'
@@ -164,7 +165,7 @@ const labelFilters = (labels: readonly string[]) =>
   labels.flatMap((l) => ['--filter', `label=${l}`])
 
 /** 名札をすべて持つコンテナの ID。Docker に問い合わせられなければ throw する */
-export const labeledContainers = async (labels: readonly string[]) =>
+const labeledContainers = async (labels: readonly string[]) =>
   (await docker('ps', '-aq', ...labelFilters(labels))).split('\n').filter(Boolean)
 
 /** Docker に問い合わせられなければ throw する */
@@ -183,6 +184,12 @@ export const createSandbox = (spec: SandboxSpec): Sandbox => {
   let gatewayUnreachable = false
   return {
     spawn: (command, options = {}) => {
+      // Linux の Docker は、bind mount の中に無い入れ子の mount 先を root の持ち物で作り、Host が Run の後に消せなくなる
+      for (const target of [
+        join(spec.configDir, 'projects'),
+        join(spec.homeDir, '.codemode', 'plugins'),
+      ])
+        mkdirSync(target, { recursive: true, mode: 0o700 })
       const env = { ...containerEnv(spec), ...options.env }
       const child = spawn('docker', dockerRunArgs(spec, command, Object.keys(env)), {
         env: { ...dockerClientEnv(), ...env },

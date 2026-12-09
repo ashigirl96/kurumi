@@ -16,7 +16,7 @@ triage の 5 つの役割に、既定のラベル名（`needs-triage`・`needs-i
 
 ## CI
 
-CI は `static`（`bun run check:static`）と `test`（`bun run test`）を Linux で流し、必須のチェック `ts` が 2 つの結果をまとめる。本物の Docker と Claude Code が要る試験（`apps/host/src/isolation.test.ts`・`apps/cli/src/real.test.ts`）は、環境変数が無いと skip され、CI では流れない。
+CI は `static`（`bun run check:static`）と `test`（`bun run test`）と `docker`（本物の Docker での `apps/host/src/isolation.test.ts`）を Linux で流し、必須のチェック `ts` が 3 つの結果をまとめる。`test` では隔離の試験は環境変数が無く skip される。本物の Claude Code が要る試験（`apps/cli/src/real.test.ts` など）は CI では流れない。
 
 ## 振る舞いの変更と手動確認
 
@@ -40,7 +40,7 @@ CI は `static`（`bun run check:static`）と `test`（`bun run test`）を Lin
 | PR を開く前と、CI だけが落ちたときに `bun run check:linux` を流す。macOS の `bun run check` では、Linux でだけ出る失敗が見えない | 判断。`scripts/check-linux.sh` が CI と同じ版の Bun のコンテナで `bun run check` を流す |
 | PR に commit を足したら、本文の Evidence、残した危険、積み方の説明を読み直す | 判断 |
 | root の `README.md` には一言の紹介と構成の図（mermaid）だけを、英語で置く。使い方・手順・設定の説明は `apps/host/README.md` に書く | 判断 |
-| PR を出す前に、macOS の手元で `sh scripts/check-test.sh` を流す。サンドボックス・Credential Gateway・Host を変えたら `KURUMI_DOCKER_CHECKS=1` で `apps/host/src/isolation.test.ts` を、エージェントの実行を変えたら `CLAUDE_REAL_TOKEN` を付けて `apps/cli/src/real.test.ts` も流す。CI はこの 2 つを流さない | 判断 |
+| PR を出す前に、macOS の手元で `sh scripts/check-test.sh` を流す。隔離の試験（`apps/host/src/isolation.test.ts`）は Linux の CI の `docker` が流すので、手元では Docker Desktop に固有の確認（VirtioFS 越しの Unix ソケットの権限など、Linux では起きないもの）のために、サンドボックス・Credential Gateway・Host を変えたときに `KURUMI_DOCKER_CHECKS=1` で流す。隔離の保証に当たる変更（`packages/agent/src/sandbox.ts` の引数、`kurumi-entry`、Gateway の名札の上書きなど）は `sh scripts/check-isolation-mutations.sh` で、わざと入れた不具合に試験が落ちることも確かめる。エージェントの実行を変えたら `CLAUDE_REAL_TOKEN` を付けて `apps/cli/src/real.test.ts` も流す（CI は流さない） | 隔離の試験は CI の `docker`。変異の確認と本物の Claude Code は判断 |
 | 試験の時間切れは、root の `package.json` の `test` の `--timeout=30000` に任せる。ただし、ファイルを直に `bun test` で流すとこのフラグが渡らず 5 秒のままなので、本物の Host を起こす試験で単独でも 5 秒を越えるものには、試験ごとに `30_000` を付ける | `package.json` の `test`（CI が流し、`scripts/check-test.sh` も通す）の `--timeout=30000`。ファイルを直に流すときの `30_000` は判断 |
 
 ## Learning more about Effect

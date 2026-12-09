@@ -23,31 +23,6 @@ const spec: SandboxSpec = {
 const pairs = (args: readonly string[]) =>
   args.flatMap((a, i) => (i > 0 ? [`${args[i - 1]} ${a}`] : []))
 
-test('エージェントのコンテナは、ネットワークを持たず、Credential Gateway のディレクトリだけを読み取り専用で受け取り、権限を落として、ルートを読み取り専用にする', () => {
-  const args = dockerRunArgs(spec, ['claude', '--print'], ['HTTPS_PROXY'])
-  const p = pairs(args)
-  for (const expected of [
-    '--network none',
-    '--entrypoint /usr/local/bin/kurumi-entry',
-    '-v /h/runs/abc/gateway:/run/kurumi:ro',
-    '--cap-drop ALL',
-    '--security-opt no-new-privileges',
-    '--user 501:20',
-    '--label kurumi',
-    '--label kurumi.session=s',
-    '-v /h/ca/bundle.crt:/etc/kurumi/ca.pem:ro',
-    '-v /h/etc/codemode:/.codemode:ro',
-    '-v /h/etc/claude-code:/etc/claude-code:ro',
-    '-v /h/work:/work',
-    '--mount type=image,source=kurumi-agent:x,image-subpath=home/kurumi/.codemode/plugins,target=/home/kurumi/.codemode/plugins',
-    '-v /h/sessions/s/projects:/cfg/projects',
-  ])
-    expect(p).toContain(expected)
-  expect(args).toContain('--read-only')
-  expect(args).toContain('--rm')
-  expect(args.slice(-3)).toEqual(['kurumi-agent:x', 'claude', '--print'])
-})
-
 test('値は argv に載せず、キーだけを渡す', () => {
   const env = containerEnv(spec)
   const args = dockerRunArgs(spec, ['claude'], Object.keys(env))

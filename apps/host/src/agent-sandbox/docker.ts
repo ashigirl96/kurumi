@@ -51,7 +51,6 @@ const runDirs = (home: string, id: string) =>
         gatewaySocketDir: join(dir, 'gateway'),
       }
       for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 })
-      mkdirSync(join(dirs.configDir, 'projects'), { mode: 0o700 })
       return { dir, dirs }
     }),
     ({ dir }) => Effect.promise(() => removeTree(dir)),

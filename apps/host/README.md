@@ -215,6 +215,7 @@ Denied Host が断る範囲は次のとおり。照らすのは要求が名指�
 
 ```sh
 sh scripts/check-test.sh                                          # docker の要らない試験（Host API と CLI は、偽の docker の中の偽の Claude Code CLI（`apps/host/src/testing/fake-cli.ts`）につないだ本物の Host を起こす）
-KURUMI_DOCKER_CHECKS=1 bun test apps/host/src/isolation.test.ts   # 本物の Docker での隔離
+KURUMI_DOCKER_CHECKS=1 bun test apps/host/src/isolation.test.ts   # 本物の Docker での隔離（Linux の CI の docker ジョブも同じ試験を流す）
+sh scripts/check-isolation-mutations.sh                           # 隔離の不変条件をわざと壊し、isolation.test.ts が落ちることを確かめる（本物の Docker が要る）
 CLAUDE_REAL_TOKEN=<sk-ant-oat…> bun test apps/cli/src/real.test.ts # CLI から Host を通した、本物の Claude Code での Message と Reply（GITHUB_REAL_PAT も付けると、github の Plugin で kurumi-sandbox の issue に comment を書く試験も流れる）
 ```

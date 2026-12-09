@@ -8,11 +8,10 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { connect, createServer } from 'node:net'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { gatewaySocket } from '@kurumi/agent/sandbox'
 import { hostTokenPath } from '@kurumi/host-api'
 
 export { dockerLabel } from '@kurumi/agent/sandbox'
@@ -126,10 +125,6 @@ export const startHost = async (
   }
 }
 
-/**
- * 偽の `docker` を PATH に置いた Host を起こす。エージェントのコンテナを起こす `docker run -i` は、引数を `claude-args` に 1 行ずつ書き、
- * 起動の間だけ在る Run の `/cfg` の一覧を写し、標準入力が閉じるまで何もせず待つ（Run は終わらない）
- */
 export const fakeDocker = () => {
   const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
   writeFileSync(
@@ -139,16 +134,6 @@ dir='${bin}'
 case "$1 $2" in
 "run -i")
   echo "$*" >> "$dir/claude-args"
-  name=''; ca=''; gw=''; prev=''
-  for a in "$@"; do
-    [ "$prev" = --name ] && name="$a"
-    prev="$a"
-    case "$a" in
-    *:/cfg) /bin/ls -A "\${a%:/cfg}" > "$dir/cfg-list";;
-    *:/etc/kurumi/ca.pem:ro) ca="\${a%:/etc/kurumi/ca.pem:ro}";;
-    *:/run/kurumi:ro) gw="\${a%:/run/kurumi:ro}";;
-  esac; done
-  printf '%s\n%s\n%s\n' "$HTTPS_PROXY" "$ca" "$gw" > "$dir/agent-$name"
   exec /bin/cat >/dev/null;;
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"},{"plugin":"kurumi","action":"schedules.list","access":"read","description":"List Schedules"}]';;
 "ps -aq"|"ps -a"|"rm -f"|"image inspect") exit 0;;
@@ -161,29 +146,6 @@ esac
   return {
     bin,
     env,
-    // curl の `--unix-socket` はプロキシへの接続に使えない
-    agentProxy: async (runId: string) => {
-      const [proxy = '', ca = '', gatewaySocketDir = ''] = readFileSync(
-        join(bin, `agent-kurumi-${runId}`),
-        'utf8',
-      ).split('\n')
-      const server = createServer((client) => {
-        const up = connect(gatewaySocket(gatewaySocketDir))
-        const close = () => (client.destroy(), up.destroy())
-        for (const s of [client, up]) s.on('error', close).on('close', close)
-        client.pipe(up).pipe(client)
-      })
-      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
-      const address = server.address()
-      if (address === null || typeof address === 'string') throw new Error('not listening')
-      const { port } = address
-      return {
-        proxy: proxy.replace(/@[^@]*$/, `@127.0.0.1:${port}`),
-        ca,
-        close: () => server.close(),
-      }
-    },
-    cfgList: () => readFileSync(join(bin, 'cfg-list'), 'utf8').trim(),
     claudeArgs: () =>
       existsSync(join(bin, 'claude-args'))
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')

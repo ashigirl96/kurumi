@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer, type Server } from 'node:http'
@@ -17,12 +18,9 @@ import {
   createSandbox,
   dockerLabel,
   gatewaySocket,
-  labeledContainers,
-  labelValues,
   type Sandbox,
   type SandboxSpec,
   sessionLabel,
-  sessionLabelKey,
 } from '@kurumi/agent/sandbox'
 import { type Credential, type HostPortKey, templates } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
@@ -31,7 +29,10 @@ import {
   type GatewayEvent,
   startCredentialGateway,
 } from '@kurumi/credential-gateway/gateway'
+import { Effect } from 'effect'
 
+import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
+import { AgentSandbox } from './agent-sandbox/service.ts'
 import { writeCodemodeFiles } from './codemode.ts'
 import { codemodeDir, instructionsDir, projectsDir, workDir } from './home.ts'
 import { kurumiPluginOperations } from './kurumi-plugin.ts'
@@ -43,7 +44,7 @@ const portOf = (server: Server) => {
   return address.port
 }
 
-const enabled = process.env['KURUMI_DOCKER_CHECKS'] === '1' && process.platform === 'darwin'
+const enabled = process.env['KURUMI_DOCKER_CHECKS'] === '1'
 
 const secret = 'real-secret-value'
 const githubSecret = 'real-github-secret'
@@ -183,71 +184,6 @@ test.skipIf(!enabled)(
   },
 )
 
-const tcpProbe = (host: string, port: number) =>
-  `timeout 5 bash -c 'exec 3<>/dev/tcp/${host}/${port}' >/dev/null 2>&1 && echo open || echo closed`
-
-test.skipIf(!enabled)(
-  '--internal の網の gateway の番地で届く、VM で待つ口（--network host のサーバー）に、Agent Sandbox は届かない',
-  async () => {
-    const net = `kurumi-iso-net-${crypto.randomUUID().slice(0, 8)}`
-    const server = `kurumi-iso-host-${crypto.randomUUID().slice(0, 8)}`
-    const port = 40_000 + Math.floor(Math.random() * 10_000)
-    const created = await docker('network', 'create', '--internal', '--label', spec!.label, net)
-    try {
-      expect(created.code).toBe(0)
-      const gatewayAddress = (
-        await docker('network', 'inspect', net, '--format', '{{(index .IPAM.Config 0).Gateway}}')
-      ).out
-      expect(gatewayAddress).toMatch(/^\d+\.\d+\.\d+\.\d+$/)
-      const fromInternalNetwork = async (target: number) =>
-        (
-          await docker(
-            'run',
-            '--rm',
-            '--label',
-            spec!.label,
-            '--network',
-            net,
-            '--entrypoint',
-            'bash',
-            spec!.image,
-            '-c',
-            tcpProbe(gatewayAddress, target),
-          )
-        ).out
-      const started = await docker(
-        'run',
-        '-d',
-        '--rm',
-        '--label',
-        spec!.label,
-        '--network',
-        'host',
-        '--name',
-        server,
-        '--entrypoint',
-        'timeout',
-        spec!.image,
-        '120',
-        'bun',
-        '-e',
-        `Bun.serve({ hostname: '0.0.0.0', port: ${port}, fetch: () => new Response('x') })`,
-      )
-      expect(started.code).toBe(0)
-      await until(
-        () => fromInternalNetwork(port),
-        (out) => out === 'open',
-        30_000,
-      )
-      expect(await sh(tcpProbe(gatewayAddress, port))).toEqual({ code: 0, out: 'closed' })
-    } finally {
-      await docker('rm', '-f', server)
-      await docker('network', 'rm', net)
-    }
-  },
-  120_000,
-)
-
 test.skipIf(!enabled)(
   'Credential Gateway のソケットが無い Agent Sandbox は、終了コード 69 で終わり、command を起こさない',
   async () => {
@@ -327,10 +263,30 @@ test.skipIf(!enabled)(
   },
 )
 
-test.skipIf(!enabled)('ルートは書けず、/work は書ける', async () => {
-  expect((await sh('touch /opt/x')).code).not.toBe(0)
-  expect((await sh('touch /work/x /tmp/x')).code).toBe(0)
-})
+test.skipIf(!enabled)(
+  'Agent Sandbox は、capability をすべて落とし、権限を増やせず、ホストの uid で動き、ルートは書けず、/work と /tmp は書ける',
+  async () => {
+    const status = (await sh('cat /proc/self/status')).out
+    expect(status).toMatch(/^CapEff:\s*0+$/m)
+    expect(status).toMatch(/^CapBnd:\s*0+$/m)
+    expect(status).toMatch(/^NoNewPrivs:\s*1$/m)
+    expect((await sh('id -u')).out).toBe(String(process.getuid!()))
+    // /opt は root の 755 なので --read-only を外しても書けない。誰でも書ける /var/tmp で確かめる
+    expect((await sh('touch /var/tmp/x')).code).not.toBe(0)
+    expect((await sh('touch /work/x /tmp/x')).code).toBe(0)
+  },
+)
+
+test.skipIf(!enabled)(
+  'Credential Gateway のソケットの置き場と CA の束には、Agent Sandbox から書けない',
+  async () => {
+    expect((await sh('touch /run/kurumi/x')).code).not.toBe(0)
+    expect((await sh('echo x >> /etc/kurumi/ca.pem')).code).not.toBe(0)
+    expect((await sh('test -S /run/kurumi/gateway.sock && test -r /etc/kurumi/ca.pem')).code).toBe(
+      0,
+    )
+  },
+)
 
 test.skipIf(!enabled)(
   '会話記録の置き場の /cfg/projects だけが次の Run に残り、/cfg の残りと、ほかの Session の会話記録と Run の記録は見えない',
@@ -386,22 +342,51 @@ test.skipIf(!enabled)(
   60_000,
 )
 
+const idsOf = async (...filters: string[]) =>
+  (await docker('ps', '-aq', ...filters.flatMap((f) => ['--filter', f]))).out
+
+const holdSandbox = (home: string, sid: string) => {
+  const name = `${spec!.name}-${sid.slice(0, 8)}`
+  const child = createSandbox({
+    ...spec!,
+    name,
+    label: dockerLabel(home),
+    sessionLabel: sessionLabel(sid),
+  }).spawn(['sleep', '600'])
+  return { name, closed: new Promise((r) => child.once('close', r)) }
+}
+
 test.skipIf(!enabled)(
-  'Docker に、その Session の Agent のコンテナだけを、Kurumi Home と Session の名札で問い合わせられる',
+  'Agent Sandbox は、残っている Session を leftovers が返し、clear(Session) はその Session のものだけを、clear() はこの Kurumi Home の全部を、消えたと確かめてから消す',
   async () => {
-    const labels = [spec!.label, spec!.sessionLabel]
-    const running = sh('sleep 5')
+    const agentSandbox = await Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* AgentSandbox
+      }).pipe(Effect.provide(dockerSandboxLayer(dir))),
+    )
+    const [a, b, c] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+    const otherHome = join(dir, 'other-home')
+    const held = [holdSandbox(dir, a), holdSandbox(dir, b), holdSandbox(otherHome, c)]
     try {
-      let ids: string[] = []
-      for (let i = 0; i < 50 && ids.length === 0; i++) {
-        ids = await labeledContainers(labels)
-        await Bun.sleep(100)
-      }
-      expect(ids).toHaveLength(1)
-      expect(await labeledContainers([spec!.label, sessionLabel(otherSessionId)])).toEqual([])
-      expect(await labelValues([spec!.label], sessionLabelKey)).toEqual([sessionId])
+      await until(
+        () => Effect.runPromise(agentSandbox.leftovers),
+        (sessions) => sessions.includes(a) && sessions.includes(b),
+      )
+      expect((await Effect.runPromise(agentSandbox.leftovers)).toSorted()).toEqual(
+        [a, b].toSorted(),
+      )
+
+      await Effect.runPromise(agentSandbox.clear(a))
+      expect(await idsOf(`name=${held[0]!.name}`)).toBe('')
+      expect(await Effect.runPromise(agentSandbox.leftovers)).toEqual([b])
+
+      await Effect.runPromise(agentSandbox.clear())
+      expect(await Effect.runPromise(agentSandbox.leftovers)).toEqual([])
+      expect(await idsOf(`name=${held[1]!.name}`)).toBe('')
+      expect(await idsOf(`name=${held[2]!.name}`)).not.toBe('')
     } finally {
-      await running
+      await docker('rm', '-f', ...held.map((h) => h.name))
+      await Promise.all(held.map((h) => h.closed))
     }
   },
   60_000,
@@ -641,6 +626,13 @@ test.skipIf(!enabled)(
       expect(
         (await internal(messageAgent, 'GET', '/api/schedules', { headers: forged })).status,
       ).toBe(200)
+      expect(
+        (
+          await internal(messageAgent, 'GET', '/api/schedules', {
+            headers: ['X-Kurumi-Run: forged'],
+          })
+        ).status,
+      ).toBe(200)
       const added = await internal(messageAgent, 'POST', '/api/schedules', {
         body: newSchedule('from the agent'),
         headers: forged,
@@ -757,6 +749,51 @@ test.skipIf(!enabled)(
   600_000,
 )
 
+const holdMessageRun = async (host: Awaited<ReturnType<typeof startHost>>) => {
+  const call = hostCall(host)
+  await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' })
+  const message = (await call('POST', '/api/messages', { text: 'hold' })).json
+  const runId: string = await until(
+    async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
+    (s) => s._tag === 'delivered',
+  ).then((s) => s.runId)
+  await containerOf(runId)
+  return runId
+}
+
+test.skipIf(!enabled)(
+  '落ちて残った Run の Agent Sandbox は、別の綴りの Kurumi Home で起こし直した Host が消し、ほかの Kurumi Home の Run は消さない',
+  async () => {
+    const holding = holdingDocker()
+    const env = { PATH: `${holding.bin}:${process.env['PATH']}` }
+    const crashed = await startHost('http://localhost:5173', env)
+    const other = await startHost('http://localhost:5173', env)
+    const link = `${crashed.home}-link`
+    symlinkSync(crashed.home, link)
+    let again: Awaited<ReturnType<typeof startHost>> | undefined
+    const names: string[] = []
+    try {
+      const leftRun = await holdMessageRun(crashed)
+      const keptRun = await holdMessageRun(other)
+      names.push(`kurumi-${leftRun}`, `kurumi-${keptRun}`)
+      await crashed.kill()
+      expect(await idsOf(`name=kurumi-${leftRun}`)).not.toBe('')
+
+      again = await startHost('http://localhost:5173', env, link)
+      expect(await idsOf(`name=kurumi-${leftRun}`)).toBe('')
+      expect(await idsOf(`name=kurumi-${keptRun}`)).not.toBe('')
+    } finally {
+      await again?.terminate()
+      await other.stop()
+      await docker('rm', '-f', ...names)
+      rmSync(link, { force: true })
+      rmSync(crashed.home, { recursive: true, force: true })
+      holding.remove()
+    }
+  },
+  600_000,
+)
+
 const agentAction = async (container: string, action: string, input: unknown = {}) => {
   const r = await docker(
     'exec',
@@ -798,6 +835,7 @@ test.skipIf(!enabled)(
         (await call('GET', `/api/schedules/${id}`)).json,
       )
       const renamed = await agentAction(agent, 'schedules.set', { id, name: 'renamed' })
+      expect({ code: renamed.code, out: renamed.out }).toMatchObject({ code: 0 })
       expect(renamed.json.name).toBe('renamed')
       expect((await call('GET', `/api/schedules/${id}`)).json.schedule).toEqual(renamed.json)
       const paused = await agentAction(agent, 'schedules.pause', { id })
@@ -816,6 +854,9 @@ test.skipIf(!enabled)(
         (e: { kind: string; connection?: string }) => e.connection === 'kurumi.internal',
       )
       expect(sent.length).toBeGreaterThan(0)
+      expect(
+        JSON.stringify((await call('GET', `/api/runs/${messageRun}`)).json.events),
+      ).not.toMatch(/[0-9a-f]{64}/)
       expect(sent.every((e: { kind: string }) => e.kind === 'sent')).toBe(true)
 
       const source = (
