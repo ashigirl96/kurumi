@@ -77,8 +77,8 @@ const holdMessageRun = async (docker: Docker, ok: Ok) => {
     (m) => m.status._tag === 'delivered',
   )
   await until(
-    () => docker.reached('hold'),
-    (reached) => reached,
+    () => docker.claudeArgs(),
+    (lines) => lines.length === 1,
   )
   if (delivered.status._tag !== 'delivered') throw new Error('unreachable')
   return delivered.status.runId
@@ -99,8 +99,8 @@ const holdOccurrenceRun = async (docker: Docker, ok: Ok) => {
     (o) => o?.outcome._tag === 'started',
   )
   await until(
-    () => docker.reached('hold'),
-    (reached) => reached,
+    () => docker.claudeArgs(),
+    (lines) => lines.length === 1,
   )
   if (occurrence?.outcome._tag !== 'started' || occurrence.outcome.run === undefined)
     throw new Error('the occurrence did not start a run')
@@ -109,12 +109,11 @@ const holdOccurrenceRun = async (docker: Docker, ok: Ok) => {
 
 const withHost = async (use: (docker: Docker, ok: Ok) => Promise<void>) => {
   const docker = fakeDocker()
-  docker.script({ steps: [{ wait: 'hold' }] })
+  docker.hang()
   const h = await startHost('http://localhost:5173', docker.env)
   try {
     await use(docker, (await readyClient(h)).ok)
   } finally {
-    docker.release('hold')
     await h.stop()
     docker.remove()
   }

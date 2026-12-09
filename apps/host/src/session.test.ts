@@ -1,795 +1,265 @@
-import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
-import { kurumiInstructionsDir } from '@kurumi/agent/image'
-import { type Message, SessionBusy } from '@kurumi/host-api'
+import { SessionBusy } from '@kurumi/host-api'
+import { Effect, Exit, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
 
-import { type HostClient, readyClient, until } from './testing/client.ts'
-import { fakeDocker } from './testing/harness.ts'
+import type { Kurumi } from './kurumi.ts'
+import type { FakeSandbox } from './testing/fake-sandbox.ts'
+import { finishedRun, kurumiTest, runIdOf, until } from './testing/kurumi.ts'
 
-type Ok = Awaited<ReturnType<typeof readyClient>>['ok']
+type Host = Kurumi['Service']
 
-const send =
-  (sessionId?: string, text = 'hi') =>
-  (c: HostClient) =>
-    c.messages.send({ payload: { text, sessionId } })
+const refused = (kurumi: Host, sessionId: string, text = 'hi') =>
+  Effect.flip(kurumi.sendMessage({ text, sessionId }))
 
-const deliveredRunId = (m: Message) => {
-  if (m.status._tag !== 'delivered') throw new Error(`not delivered: ${JSON.stringify(m.status)}`)
-  return m.status.runId
-}
-
-const begun = async (ok: Ok, sessionId?: string) => {
-  const sent = await ok(send(sessionId))
-  return ok((c) => c.runs.get({ params: { id: deliveredRunId(sent) } }))
-}
-
-const finishedRun = (ok: Ok, id: string) =>
-  until(
-    () => ok((c) => c.runs.get({ params: { id } })),
-    (r) => r.status._tag !== 'running',
-  )
-
-const finishedOn = (ok: Ok) => async (sessionId?: string) =>
-  finishedRun(ok, deliveredRunId(await ok(send(sessionId))))
-
-const rewriteRun = (
-  home: string,
-  run: { readonly id: string },
-  change: { readonly uuid: string },
-) => {
-  const db = new Database(join(home, 'kurumi.db'))
-  try {
-    db.query('update runs set last_uuid = ? where id = ?').run(change.uuid, run.id)
-  } finally {
-    db.close()
-  }
-}
-
-/** Go のモジュールのキャッシュのように、Agent が書き込みを許さずに残すディレクトリ */
-const readOnlyTree = (dir: string) => {
-  const leaf = join(dir, 'go', 'pkg', 'mod', 'example.com', 'dep@v1.0.0')
-  mkdirSync(leaf, { recursive: true })
-  writeFileSync(join(leaf, 'go.mod'), 'module example.com/dep')
-  chmodSync(leaf, 0o555)
-}
-
-const remove = (id: string) => (c: HostClient) => c.sessions.remove({ params: { id } })
-
-const projectsOf = (home: string, sid: string) => join(home, 'sessions', sid, 'projects')
-
-test('Session を指定しない Message は新しい Session を作り、異なる Session の Run は同時に動き、同じ Session に送った Message は動いている Run に渡る', async () => {
-  const docker = fakeDocker()
-  docker.hang()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    const first = await ok(send())
-    expect(first.sessionId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-    )
-    const firstRun = deliveredRunId(first)
-    expect(await failure(remove(first.sessionId))).toMatchObject({
-      _tag: 'SessionBusy',
-      id: first.sessionId,
-      reason: { _tag: 'running', runId: firstRun },
-    })
-    const queued = await ok(send(first.sessionId, 'later'))
-    expect(queued.status).toEqual({ _tag: 'delivered', runId: firstRun })
-
-    const other = await ok(send())
-    expect(other.sessionId).not.toBe(first.sessionId)
-    const otherRun = deliveredRunId(other)
-    await until(docker.claudeArgs, (lines) => lines.length === 2)
-    expect(statSync(join(h.home, 'kurumi.db')).mode & 0o777).toBe(0o600)
-    expect(existsSync(join(h.home, 'sessions', first.sessionId, 'runs'))).toBe(false)
-    expect((await ok((c) => c.runs.list())).map((r) => [r.id, r.sessionId, r.status._tag])).toEqual(
-      [
-        [otherRun, other.sessionId, 'running'],
-        [firstRun, first.sessionId, 'running'],
-      ],
-    )
-    for (const sessionId of [first.sessionId, other.sessionId]) {
-      const args = docker.claudeArgs().find((l) => l.includes(`--session-id=${sessionId}`))
-      expect(args).toContain(`-v ${join(h.home, 'work')}:/work`)
-      expect(args).toContain(`-v ${projectsOf(h.home, sessionId)}:/cfg/projects`)
-    }
-
-    expect(await ok((c) => c.sessions.list())).toEqual([
-      { id: other.sessionId, createdAt: other.receivedAt, runningRunId: otherRun },
-      { id: first.sessionId, createdAt: first.receivedAt, runningRunId: firstRun },
-    ])
-    const detail = await ok((c) => c.sessions.get({ params: { id: first.sessionId } }))
-    expect(detail.session.runningRunId).toBe(firstRun)
-    expect(detail.runs.map((r) => r.id)).toEqual([firstRun])
-    expect(detail.messages.map((m) => [m.text, m.status._tag])).toEqual([
-      ['hi', 'delivered'],
-      ['later', 'delivered'],
-    ])
-    expect(detail.staleSandbox).toBe(false)
-
-    await ok((c) => c.runs.cancel({ params: { id: firstRun } }))
-    // 会話記録が無いので、渡した Message は読まれたかどうか確かめられず、返事なしになる
-    expect((await ok((c) => c.messages.get({ params: { id: queued.id } }))).status).toEqual({
-      _tag: 'unanswered',
-      runId: firstRun,
-    })
-    expect(await ok((c) => c.status())).toMatchObject({ runningRuns: 1, leftoverSandboxes: 0 })
-    const again = await ok(send(first.sessionId, 'again'))
-    expect(deliveredRunId(again)).not.toBe(firstRun)
-    expect(await ok((c) => c.status())).toMatchObject({ runningRuns: 2, leftoverSandboxes: 0 })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
+const staleRefusal = (sid: string) => ({
+  _tag: 'SessionBusy',
+  id: sid,
+  reason: { _tag: 'staleSandbox' },
 })
 
-const treeOf = (dir: string) =>
-  Object.fromEntries(
-    readdirSync(dir, { recursive: true, withFileTypes: true })
-      .filter((e) => e.isFile())
-      .map((e) => {
-        const path = join(e.parentPath, e.name)
-        return [relative(dir, path), readFileSync(path, 'utf8')]
-      }),
-  )
+/** 次に始まる Run（`index` 番目）が読んで答え、終わった Session の ID を返す */
+const finishedSession = (kurumi: Host, sandbox: FakeSandbox, index: number, sessionId?: string) =>
+  Effect.gen(function* () {
+    const sent = yield* kurumi.sendMessage({ text: 'hi', sessionId })
+    const agent = yield* sandbox.run(index)
+    agent.read()
+    agent.answer('hello')
+    const run = yield* finishedRun(kurumi, runIdOf(sent))
+    return { sid: sent.sessionId, run }
+  })
 
-const ruleOf = (home: string) => {
-  const path = join(home, 'etc', 'claude-code', '.claude', 'rules', 'kurumi-actions.md')
-  return existsSync(path) ? readFileSync(path, 'utf8') : undefined
-}
-
-const configOf = (home: string): { connections: { name: string; plugin: string }[] } =>
-  JSON.parse(readFileSync(join(home, 'etc', 'codemode', 'config.json'), 'utf8'))
-
-const kurumiOnly = (rule: string | undefined) =>
-  rule?.includes('- kurumi.schedules.list [read] List Schedules\n') === true &&
-  !rule.includes('github.issue.get')
-
-test('Agent Sandbox は Kurumi Instructions と Codemode の設定を Kurumi Home から読み取り専用で重ね、/cfg に rules も settings.json も作らない', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    await finishedOn((await readyClient(h)).ok)()
-    const args = docker.claudeArgs()[0]!.split(' ')
-    const mounts = args.filter((_, i) => args[i - 1] === '-v')
-    expect(mounts).toContain(`${join(h.home, 'etc', 'claude-code')}:/etc/claude-code:ro`)
-    expect(mounts).toContain(`${join(h.home, 'etc', 'codemode')}:/.codemode:ro`)
-    expect(mounts.filter((m) => m.includes('kurumi-actions.md'))).toEqual([])
-    expect(docker.cfgList()).toBe('projects')
-    await until(() => ruleOf(h.home), kurumiOnly)
-    expect(configOf(h.home)).toEqual({ connections: [] })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('Action の案内と Codemode の設定は、Connection の追加・無効化・有効化・削除と Host の起動で、Kurumi Home に 1 組だけ作り直す', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
-    expect(ruleOf(h.home)).toContain('- github.issue.get [read] Get an issue')
-    expect(configOf(h.home).connections).toEqual([
-      expect.objectContaining({ name: 'github', plugin: 'github' }),
-    ])
-    expect(readFileSync(join(h.home, 'etc', 'codemode', 'config.json'), 'utf8')).not.toContain(
-      'github_pat_x',
-    )
-
-    await ok((c) =>
-      c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-    )
-    expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-    expect(configOf(h.home)).toEqual({ connections: [] })
-
-    await h.kill()
-    rmSync(join(h.home, 'etc'), { recursive: true })
-    const disabled = await docker.start(h.home)
-    try {
-      await until(() => ruleOf(h.home), kurumiOnly)
-      expect(configOf(h.home)).toEqual({ connections: [] })
-      const again = await readyClient(disabled)
-      await again.ok((c) =>
-        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
-      )
-      expect(ruleOf(h.home)).toContain('github.issue.get')
-      await disabled.kill()
-      rmSync(join(h.home, 'etc'), { recursive: true })
-      const enabled = await docker.start(h.home)
-      try {
-        await until(
-          () => ruleOf(h.home),
-          (r) => r?.includes('github.issue.get') ?? false,
+test('Session を指定しない Message は新しい Session を作り、異なる Session の Run は同時に動き、同じ Session に送った Message は動いている Run に渡る', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* t.open()
+        const first = yield* kurumi.sendMessage({ text: 'hi' })
+        expect(first.sessionId).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
         )
-        expect(configOf(h.home).connections.map((c) => c.name)).toEqual(['github'])
-        await (
-          await readyClient(enabled)
-        ).ok((c) => c.connections.remove({ params: { name: 'github' } }))
-        expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-        expect(configOf(h.home)).toEqual({ connections: [] })
-      } finally {
-        await enabled.stop()
-      }
-    } finally {
-      await disabled.kill()
-    }
-  } finally {
-    rmSync(h.home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
-
-test('有効な Connection に api.anthropic.com:443 が無い Run は、始めずに断る', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    await ok((c) =>
-      c.connections.setEnabled({ params: { name: 'anthropic' }, payload: { enabled: false } }),
-    )
-    expect(await failure(send())).toMatchObject({
-      _tag: 'MessageRejected',
-      message: 'enable a connection for api.anthropic.com:443 (e.g. anthropic)',
-    })
-    expect(await ok((c) => c.runs.list())).toEqual([])
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('Host を起こすと、Kurumi Home の etc/claude-code は正本と Action の案内になり、利用者が足したものは消える', async () => {
-  const docker = fakeDocker()
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
-  mkdirSync(join(home, 'etc', 'claude-code', '.claude', 'rules'), { recursive: true })
-  writeFileSync(join(home, 'etc', 'claude-code', 'CLAUDE.md'), 'edited by hand')
-  writeFileSync(join(home, 'etc', 'claude-code', '.claude', 'rules', 'mine.md'), 'mine')
-  const h = await docker.start(home)
-  try {
-    await until(() => ruleOf(home), kurumiOnly)
-    const installed = treeOf(join(home, 'etc', 'claude-code'))
-    const { '.claude/rules/kurumi-actions.md': rule, ...rest } = installed
-    expect(rest).toEqual(treeOf(kurumiInstructionsDir))
-    expect(kurumiOnly(rule)).toBe(true)
-    expect(Object.keys(installed)).toContain('CLAUDE.md')
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('Host が作る形でない Session の ID と、知らない欄を持つ Message の送信の要求を断り、パスに使わない', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    const made = await finishedOn(ok)()
-    const outside = join(h.home, 'outside')
-    mkdirSync(outside)
-    for (const id of [
-      made.sessionId.toUpperCase(),
-      crypto.randomUUID(),
-      '../outside',
-      `${made.sessionId}/../../outside`,
-    ]) {
-      expect(await failure(send(id))).toMatchObject({ _tag: 'SessionNotFound', id })
-      expect(await failure((c) => c.sessions.get({ params: { id } }))).toMatchObject({
-        _tag: 'SessionNotFound',
-      })
-      expect(await failure(remove(id))).toMatchObject({ _tag: 'SessionNotFound' })
-    }
-    expect(readdirSync(outside)).toEqual([])
-
-    const response = await fetch(`${h.url}/api/messages`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${h.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        text: 'hi',
-        connectionNames: ['anthropic'],
-        unknown: 'x',
-      }),
-    })
-    expect(response.status).toBe(400)
-    expect(readdirSync(join(h.home, 'sessions'))).toEqual([made.sessionId])
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('Agent Sandbox が Credential Gateway に届かず終了コード 69 で終わると、Run は理由を示して失敗し、後始末が済む', async () => {
-  const docker = fakeDocker()
-  docker.failToReachGateway()
-  const h = await docker.start()
-  try {
-    const run = await finishedOn((await readyClient(h)).ok)()
-    expect(run.status).toEqual({
-      _tag: 'failed',
-      reason:
-        'the agent sandbox could not reach the Credential Gateway through its Unix socket; see the Host log for the cause',
-    })
-    expect(readdirSync(join(h.home, 'tmp', 'runs'))).toEqual([])
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('Session の始め方は会話記録で決まり、リンクに替えられた会話記録は会話記録の消失として Run を失敗させる', async () => {
-  const docker = fakeDocker()
-  docker.failToStart()
-  const h = await docker.start()
-  try {
-    const finished = finishedOn((await readyClient(h)).ok)
-    const first = await finished()
-    const sid = first.sessionId
-    const projects = projectsOf(h.home, sid)
-    expect(first.status._tag).toBe('failed')
-    expect(docker.claudeArgs()[0]).toContain(`--session-id=${sid}`)
-    expect(readdirSync(join(h.home, 'tmp', 'runs'))).toEqual([])
-
-    // 最初の Run が会話記録を書く前に失敗したので、次の Run も新しい会話として始まる
-    expect((await finished(sid)).sessionId).toBe(sid)
-    expect(docker.claudeArgs()[1]).toContain(`--session-id=${sid}`)
-    expect(docker.claudeArgs()[1]).not.toContain('--resume')
-
-    // Message を読んで返事をせずに落ちた Run の会話記録があれば、その続きから始まる
-    docker.failToStart(false)
-    docker.script({ steps: [{ crash: 1 }] })
-    await finished(sid)
-    expect(docker.claudeArgs()[2]).toContain(`--session-id=${sid}`)
-    docker.script({ steps: [{ reply: 'ok' }] })
-    expect((await finished(sid)).status).toEqual({ _tag: 'succeeded' })
-    expect(docker.claudeArgs()[3]).toContain(`--resume=${sid}`)
-
-    const transcript = join(projects, '-work', `${sid}.jsonl`)
-    const elsewhere = join(docker.bin, 'elsewhere')
-    mkdirSync(elsewhere)
-    writeFileSync(join(elsewhere, `${sid}.jsonl`), readFileSync(transcript))
-    rmSync(transcript)
-    symlinkSync(join(elsewhere, `${sid}.jsonl`), transcript)
-    expect((await finished(sid)).status).toMatchObject({
-      _tag: 'failed',
-      reason: expect.stringContaining('transcript is lost'),
-    })
-
-    rmSync(join(projects, '-work'), { recursive: true })
-    symlinkSync(elsewhere, join(projects, '-work'))
-    expect((await finished(sid)).status).toMatchObject({
-      _tag: 'failed',
-      reason: expect.stringContaining('transcript is lost'),
-    })
-    expect(docker.claudeArgs()).toHaveLength(4)
-    expect(readdirSync(elsewhere)).toEqual([`${sid}.jsonl`])
-
-    // 会話記録の消失から抜けるには、新しい Session で始める
-    const fresh = await finished()
-    expect(fresh.sessionId).not.toBe(sid)
-    expect(docker.claudeArgs()[4]).toContain(`--session-id=${fresh.sessionId}`)
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('改行の無い長すぎる行を含む会話記録は、メモリに載せきらずに会話記録の消失として Run を失敗させる', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  const home = h.home
-  try {
-    const first = await begun((await readyClient(h)).ok)
-    const sid = first.sessionId
-    await until(docker.claudeArgs, (lines) => lines.length === 1)
-    await h.kill()
-    const uuid = crypto.randomUUID()
-    rewriteRun(home, first, { uuid })
-    const transcript = join(projectsOf(home, sid), '-work')
-    mkdirSync(transcript, { recursive: true })
-    writeFileSync(
-      join(transcript, `${sid}.jsonl`),
-      `${'x'.repeat(64 * 1024 * 1024)}\n${JSON.stringify({ type: 'assistant', uuid })}\n`,
-    )
-
-    const again = await docker.start(home)
-    try {
-      expect((await finishedOn((await readyClient(again)).ok)(sid)).status).toMatchObject({
-        _tag: 'failed',
-        reason: expect.stringContaining('transcript is lost'),
-      })
-      expect(docker.claudeArgs()).toHaveLength(1)
-    } finally {
-      await again.stop()
-    }
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
-
-test('Host を Run の途中で kill -9 で止めて起こし直すと、Session と記録と作業ファイルは残り、その Run は Tool Call も出来事も無い interrupted（host）になる', async () => {
-  const docker = fakeDocker()
-  docker.hang()
-  const h = await docker.start()
-  const home = h.home
-  try {
-    const run = await begun((await readyClient(h)).ok)
-    await until(docker.claudeArgs, (lines) => lines.length === 1)
-    writeFileSync(join(home, 'work', 'draft.txt'), 'draft')
-    // Session を作る途中で落ちた Host が残すもの
-    mkdirSync(join(home, 'tmp', `session-${crypto.randomUUID()}`, 'projects'), {
-      recursive: true,
-    })
-    readOnlyTree(join(home, 'tmp', 'runs', run.id, 'home'))
-    await h.kill()
-
-    const again = await docker.start(home)
-    try {
-      const { ok } = await readyClient(again)
-      expect(await ok((c) => c.runs.get({ params: { id: run.id } }))).toMatchObject({
-        status: { _tag: 'interrupted', by: 'host' },
-        events: [],
-        toolCalls: [],
-      })
-      expect(await ok((c) => c.sessions.list())).toEqual([
-        { id: run.sessionId, createdAt: run.startedAt },
-      ])
-      expect(readdirSync(join(home, 'tmp'))).toEqual([])
-      expect(readdirSync(join(home, 'sessions'))).toEqual([run.sessionId])
-      expect(readFileSync(join(home, 'work', 'draft.txt'), 'utf8')).toBe('draft')
-      expect(await ok(send(run.sessionId))).toMatchObject({ sessionId: run.sessionId })
-    } finally {
-      await again.stop()
-    }
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
-
-test('動いている Run を止めると、片付けを終えてから interrupted（user）の Run を返し、同じ Session の次の Run を始められる', async () => {
-  const docker = fakeDocker()
-  docker.hang()
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    const run = await begun(ok)
-    await until(docker.claudeArgs, (lines) => lines.length === 1)
-    readOnlyTree(join(h.home, 'tmp', 'runs', run.id, 'home'))
-
-    const cancelled = await ok((c) => c.runs.cancel({ params: { id: run.id } }))
-    expect(cancelled).toMatchObject({
-      id: run.id,
-      status: { _tag: 'interrupted', by: 'user' },
-      finishedAt: expect.any(Number),
-    })
-    expect(readdirSync(join(h.home, 'tmp', 'runs'))).toEqual([])
-    expect(await ok((c) => c.runs.cancel({ params: { id: run.id } }))).toEqual(cancelled)
-    expect(await ok((c) => c.runs.get({ params: { id: run.id } }))).toEqual(cancelled)
-
-    expect(await ok(send(run.sessionId))).toMatchObject({ sessionId: run.sessionId })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('終わった Run を止める要求は何も変えずに今の Run を返し、存在しない Run を止める要求は RunNotFound で断る', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    const run = await finishedOn(ok)()
-    expect(run.status).toEqual({ _tag: 'succeeded' })
-    expect(await ok((c) => c.runs.cancel({ params: { id: run.id } }))).toEqual(run)
-    expect(await failure((c) => c.runs.cancel({ params: { id: '000000000000' } }))).toMatchObject({
-      _tag: 'RunNotFound',
-      id: '000000000000',
-    })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('古い Agent Sandbox が消えたと Docker で確かめられるまで、その Session の Run の開始と削除を断り、別の Session の Run は始め、Host の状態に残った数を出す', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  const home = h.home
-  try {
-    const { ok, failure } = await readyClient(h)
-    const first = await finishedOn(ok)()
-    const sid = first.sessionId
-    const other = await finishedOn(ok)()
-    docker.leftover(sid)
-    const refused = { _tag: 'SessionBusy', id: sid, reason: { _tag: 'staleSandbox' } }
-    expect(await failure(send(sid))).toMatchObject(refused)
-    expect(await failure(remove(sid))).toMatchObject(refused)
-    expect(await ok((c) => c.sessions.get({ params: { id: sid } }))).toMatchObject({
-      staleSandbox: true,
-    })
-    expect(await ok((c) => c.sessions.get({ params: { id: other.sessionId } }))).toMatchObject({
-      staleSandbox: false,
-    })
-    await finishedOn(ok)(other.sessionId)
-    await finishedOn(ok)()
-    expect(await ok((c) => c.status())).toMatchObject({ leftoverSandboxes: 1 })
-    await h.kill()
-
-    // 起動のときの片付けでも消せないが、起動は続く
-    const again = await docker.start(home)
-    try {
-      const after = await readyClient(again)
-      expect(await after.failure(send(sid))).toMatchObject(refused)
-      expect(await after.failure(remove(sid))).toMatchObject(refused)
-      expect(await after.ok((c) => c.status())).toMatchObject({ leftoverSandboxes: 1 })
-      docker.failPs()
-      expect(await after.failure(send(sid))).toMatchObject(refused)
-      expect(await after.failure(remove(sid))).toMatchObject(refused)
-      expect(await after.ok((c) => c.sessions.get({ params: { id: sid } }))).toMatchObject({
-        staleSandbox: true,
-      })
-      expect(await after.ok((c) => c.status())).toMatchObject({ leftoverSandboxes: 'unknown' })
-      docker.failPs(false)
-      docker.allowRemove()
-      const next = await after.ok(send(sid))
-      expect(next).toMatchObject({ sessionId: sid })
-      await finishedRun(after.ok, deliveredRunId(next))
-      expect(await after.ok((c) => c.status())).toMatchObject({ leftoverSandboxes: 0 })
-      await after.ok(remove(sid))
-      expect((await after.ok((c) => c.sessions.list())).map((x) => x.id)).not.toContain(sid)
-    } finally {
-      await again.stop()
-    }
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
-
-test('Kurumi Home を別の綴りで指して起こし直しても、古い Agent Sandbox が消えるまで、その Session の Run の開始と削除を断る', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  const home = h.home
-  const link = `${home}-link`
-  symlinkSync(home, link)
-  try {
-    const { ok } = await readyClient(h)
-    const sid = (await finishedOn(ok)()).sessionId
-    docker.leftover(sid)
-    await h.kill()
-
-    const refused = { _tag: 'SessionBusy', id: sid, reason: { _tag: 'staleSandbox' } }
-    for (const spelling of [`${home}/`, `${home}/./sessions/..`, link]) {
-      const again = await docker.start(spelling)
-      try {
-        const after = await readyClient(again)
-        expect(await after.ok((c) => c.sessions.get({ params: { id: sid } }))).toMatchObject({
-          staleSandbox: true,
+        const firstRun = runIdOf(first)
+        expect(yield* Effect.flip(kurumi.removeSession(first.sessionId))).toMatchObject({
+          _tag: 'SessionBusy',
+          id: first.sessionId,
+          reason: { _tag: 'running', runId: firstRun },
         })
-        expect(await after.failure(send(sid))).toMatchObject(refused)
-        expect(await after.failure(remove(sid))).toMatchObject(refused)
-      } finally {
-        await again.kill()
-      }
-    }
-  } finally {
-    rmSync(link, { force: true })
-    rmSync(home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
+        const agent = yield* t.sandbox.run(0)
+        const queued = yield* kurumi.sendMessage({ text: 'later', sessionId: first.sessionId })
+        expect(queued.status).toEqual({ _tag: 'delivered', runId: firstRun })
 
-test('Session を消すと、会話記録と Run の記録が消え、作業ファイルと Agent が置いたリンクの先は残り、別の Session の Run は動き続ける', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    const run = await finishedOn(ok)()
-    const sid = run.sessionId
-    docker.hang()
-    const other = await begun(ok)
-    const outside = join(docker.bin, 'outside')
-    mkdirSync(outside)
-    writeFileSync(join(outside, 'keep.txt'), 'host')
-    chmodSync(outside, 0o500)
-    const projects = projectsOf(h.home, sid)
-    writeFileSync(join(h.home, 'work', 'kept.txt'), 'kept')
-    rmSync(join(projects, '-work'), { recursive: true })
-    symlinkSync(outside, join(projects, '-work'))
-    symlinkSync(join(outside, 'keep.txt'), join(projects, 'file-link'))
-    readOnlyTree(projects)
+        yield* TestClock.adjust(1)
+        const other = yield* kurumi.sendMessage({ text: 'hi' })
+        expect(other.sessionId).not.toBe(first.sessionId)
+        const otherRun = runIdOf(other)
+        yield* t.sandbox.run(1)
+        expect((yield* kurumi.listRuns).map((r) => [r.id, r.sessionId, r.status._tag])).toEqual([
+          [otherRun, other.sessionId, 'running'],
+          [firstRun, first.sessionId, 'running'],
+        ])
+        expect(yield* kurumi.listSessions).toEqual([
+          { id: other.sessionId, createdAt: other.receivedAt, runningRunId: otherRun },
+          { id: first.sessionId, createdAt: first.receivedAt, runningRunId: firstRun },
+        ])
+        const detail = yield* kurumi.getSession(first.sessionId)
+        expect(detail.session.runningRunId).toBe(firstRun)
+        expect(detail.runs.map((r) => r.id)).toEqual([firstRun])
+        expect(detail.messages.map((m) => [m.text, m.status._tag])).toEqual([
+          ['hi', 'delivered'],
+          ['later', 'delivered'],
+        ])
+        expect(detail.staleSandbox).toBe(false)
 
-    await ok(remove(sid))
-    expect((await ok((c) => c.sessions.list())).map((x) => x.id)).toEqual([other.sessionId])
-    expect(await failure((c) => c.sessions.get({ params: { id: sid } }))).toMatchObject({
-      _tag: 'SessionNotFound',
-    })
-    expect(await failure(send(sid))).toMatchObject({ _tag: 'SessionNotFound', id: sid })
-    expect(await failure((c) => c.runs.get({ params: { id: run.id } }))).toMatchObject({
-      _tag: 'RunNotFound',
-    })
-    expect(readdirSync(join(h.home, 'sessions'))).toEqual([other.sessionId])
-    expect(readdirSync(join(h.home, 'tmp')).filter((n) => n.includes(sid))).toEqual([])
-    expect(readFileSync(join(h.home, 'work', 'kept.txt'), 'utf8')).toBe('kept')
-    expect(readdirSync(outside)).toEqual(['keep.txt'])
-    expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('host')
-    expect(statSync(outside).mode & 0o777).toBe(0o500)
-    chmodSync(outside, 0o700)
-    expect(await ok((c) => c.runs.get({ params: { id: other.id } }))).toMatchObject({
-      status: { _tag: 'running' },
-    })
-    expect(await failure(remove(sid))).toMatchObject({ _tag: 'SessionNotFound', id: sid })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
+        agent.read()
+        yield* kurumi.cancelRun(firstRun)
+        expect((yield* kurumi.getMessage(queued.id)).status).toEqual({
+          _tag: 'unanswered',
+          runId: firstRun,
+        })
+        expect(yield* kurumi.status).toMatchObject({ runningRuns: 1, leftoverSandboxes: 0 })
+        const again = yield* kurumi.sendMessage({ text: 'again', sessionId: first.sessionId })
+        expect(runIdOf(again)).not.toBe(firstRun)
+        expect(yield* kurumi.status).toMatchObject({ runningRuns: 2, leftoverSandboxes: 0 })
+      }),
+    { testClock: true },
+  ))
 
-test('古い Agent Sandbox を確かめている間に Host が落ちると、起こし直した後も Session は全部残っていて、消し直せる', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  const home = h.home
-  try {
-    const { ok } = await readyClient(h)
-    const run = await finishedOn(ok)()
-    const sid = run.sessionId
-    docker.holdPs()
-    const removing = ok(remove(sid)).catch(() => undefined)
-    await until(docker.psHeld, Boolean)
-    await h.kill()
-    await removing
-    docker.holdPs(false)
+test('有効な Connection に api.anthropic.com:443 が無い Run は、始めずに断る', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      yield* kurumi.setConnectionEnabled('anthropic', false)
+      expect(yield* Effect.flip(kurumi.sendMessage({ text: 'hi' }))).toMatchObject({
+        _tag: 'MessageRejected',
+        message: 'enable a connection for api.anthropic.com:443 (e.g. anthropic)',
+      })
+      expect(yield* kurumi.listRuns).toEqual([])
+    }),
+  ))
 
-    const again = await docker.start(home)
-    try {
-      const after = await readyClient(again)
-      const detail = await after.ok((c) => c.sessions.get({ params: { id: sid } }))
+test('Agent Sandbox の準備に失敗すると、Run は理由を示して失敗する', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      const reason = 'the agent sandbox could not reach the Credential Gateway'
+      t.sandbox.failSetup(reason)
+      yield* kurumi.sendMessage({ text: 'hi' })
+      const [run] = yield* until(kurumi.listRuns, (rs) =>
+        rs.some((r) => r.status._tag !== 'running'),
+      )
+      expect(run!.status).toEqual({ _tag: 'failed', reason })
+    }),
+  ))
+
+test('終わった Run を止める要求は何も変えずに今の Run を返し、存在しない Run を止める要求は RunNotFound で断る', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      const { run } = yield* finishedSession(kurumi, t.sandbox, 0)
+      expect(run.status).toEqual({ _tag: 'succeeded' })
+      expect(yield* kurumi.cancelRun(run.id)).toEqual(run)
+      expect(yield* Effect.flip(kurumi.cancelRun('000000000000'))).toMatchObject({
+        _tag: 'RunNotFound',
+        id: '000000000000',
+      })
+    }),
+  ))
+
+test('古い Agent Sandbox が消えたと確かめられるまで、その Session の Run の開始と削除を断り、別の Session の Run は始め、Host の状態に残った数を出す', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const first = yield* t.open()
+        const { kurumi } = first
+        const { sid } = yield* finishedSession(kurumi, t.sandbox, 0)
+        const other = yield* finishedSession(kurumi, t.sandbox, 1)
+        t.sandbox.leftover(sid)
+        const stale = staleRefusal(sid)
+        expect(yield* refused(kurumi, sid)).toMatchObject(stale)
+        expect(yield* Effect.flip(kurumi.removeSession(sid))).toMatchObject(stale)
+        expect((yield* kurumi.getSession(sid)).staleSandbox).toBe(true)
+        expect((yield* kurumi.getSession(other.sid)).staleSandbox).toBe(false)
+        yield* finishedSession(kurumi, t.sandbox, 2, other.sid)
+        yield* finishedSession(kurumi, t.sandbox, 3)
+        expect(yield* kurumi.status).toMatchObject({ leftoverSandboxes: 1 })
+        yield* first.stop
+
+        const again = yield* t.open()
+        const after = again.kurumi
+        expect(yield* refused(after, sid)).toMatchObject(stale)
+        expect(yield* Effect.flip(after.removeSession(sid))).toMatchObject(stale)
+        expect(yield* after.status).toMatchObject({ leftoverSandboxes: 1 })
+        t.sandbox.down()
+        expect(yield* refused(after, sid)).toMatchObject(stale)
+        expect(yield* Effect.flip(after.removeSession(sid))).toMatchObject(stale)
+        expect((yield* after.getSession(sid)).staleSandbox).toBe(true)
+        expect(yield* after.status).toMatchObject({ leftoverSandboxes: 'unknown' })
+        t.sandbox.down(false)
+        t.sandbox.leftover(sid, true)
+        const next = yield* after.sendMessage({ text: 'hi', sessionId: sid })
+        expect(next).toMatchObject({ sessionId: sid })
+        const agent = yield* t.sandbox.run(4)
+        agent.read()
+        agent.answer('hello')
+        yield* finishedRun(after, runIdOf(next))
+        expect(yield* after.status).toMatchObject({ leftoverSandboxes: 0 })
+        yield* after.removeSession(sid)
+        expect((yield* after.listSessions).map((x) => x.id)).not.toContain(sid)
+      }),
+    {
+      expectWarnings: ['could not confirm the old agent sandbox', 'could not remove leftover runs'],
+    },
+  ))
+
+test('古い Agent Sandbox を確かめている間に Host が落ちると、起こし直した後も Session は全部残っていて、消し直せる', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      const { sid, run } = yield* finishedSession(kurumi, t.sandbox, 0)
+      const hold = t.sandbox.holdClear()
+      const removing = yield* Effect.forkChild(kurumi.removeSession(sid))
+      yield* hold.arrived
+      const image = t.crashImage()
+      hold.release()
+      yield* Fiber.await(removing)
+
+      const after = (yield* t.open(image)).kurumi
+      const detail = yield* after.getSession(sid)
       expect(detail.runs.map((r) => r.id)).toEqual([run.id])
-      await after.ok(remove(sid))
-    } finally {
-      await again.stop()
-    }
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
+      yield* after.removeSession(sid)
+      expect(yield* after.listSessions).toEqual([])
+    }),
+  ))
 
-test('Session を消している間に来た Run の開始は削除中という理由で断り、別の Session の Run は始める', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    const sid = (await finishedOn(ok)()).sessionId
-    docker.holdPs()
-    const removing = ok(remove(sid))
-    await until(docker.psHeld, Boolean)
-    const refused = await failure(send(sid))
-    expect(refused).toMatchObject({ _tag: 'SessionBusy', id: sid, reason: { _tag: 'removing' } })
-    // Web は、Host API のクライアントが返す SessionBusy から文を作る
-    expect(refused).toBeInstanceOf(SessionBusy)
-    expect((await ok(send())).sessionId).not.toBe(sid)
-    docker.holdPs(false)
-    await removing
-    expect(await failure(send(sid))).toMatchObject({ _tag: 'SessionNotFound', id: sid })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
+test('Session を消している間に来た Run の開始は削除中という理由で断り、別の Session の Run は始める', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      const { sid } = yield* finishedSession(kurumi, t.sandbox, 0)
+      const hold = t.sandbox.holdClear()
+      const removing = yield* Effect.forkChild(kurumi.removeSession(sid))
+      yield* hold.arrived
+      const busy = yield* refused(kurumi, sid)
+      expect(busy).toMatchObject({ _tag: 'SessionBusy', id: sid, reason: { _tag: 'removing' } })
+      // Web は、Host API のクライアントが返す SessionBusy から文を作る
+      expect(busy).toBeInstanceOf(SessionBusy)
+      expect((yield* kurumi.sendMessage({ text: 'hi' })).sessionId).not.toBe(sid)
+      hold.release()
+      yield* Fiber.join(removing)
+      expect(yield* refused(kurumi, sid)).toMatchObject({ _tag: 'SessionNotFound', id: sid })
+    }),
+  ))
 
-test('Run を始める前に古い Agent Sandbox を確かめている間は、Run の ID を見せず、断った開始は Run を作らない', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    const first = await finishedOn(ok)()
-    const sid = first.sessionId
-    docker.leftover(sid)
-    expect(await failure(send(sid))).toMatchObject({ _tag: 'SessionBusy', id: sid })
-    expect((await ok((c) => c.runs.list())).map((r) => r.id)).toEqual([first.id])
+test('Run を始める前に古い Agent Sandbox を確かめている間は、Run の ID を見せず、断った開始は Run を作らない', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* t.open()
+        const { sid, run } = yield* finishedSession(kurumi, t.sandbox, 0)
+        t.sandbox.leftover(sid)
+        expect(yield* refused(kurumi, sid)).toMatchObject({ _tag: 'SessionBusy', id: sid })
+        expect((yield* kurumi.listRuns).map((r) => r.id)).toEqual([run.id])
 
-    docker.allowRemove()
-    docker.holdPs()
-    const starting = ok(send(sid))
-    await until(docker.psHeld, Boolean)
-    expect((await ok((c) => c.sessions.list())).flatMap((x) => x.runningRunId ?? [])).toEqual([])
-    expect((await ok((c) => c.runs.list())).map((r) => r.id)).toEqual([first.id])
-    docker.holdPs(false)
-    const next = await starting
-    expect(await ok((c) => c.runs.get({ params: { id: deliveredRunId(next) } }))).toMatchObject({
-      sessionId: sid,
-    })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
+        t.sandbox.leftover(sid, true)
+        const hold = t.sandbox.holdClear()
+        const starting = yield* Effect.forkChild(kurumi.sendMessage({ text: 'hi', sessionId: sid }))
+        yield* hold.arrived
+        expect((yield* kurumi.listSessions).flatMap((x) => x.runningRunId ?? [])).toEqual([])
+        expect((yield* kurumi.listRuns).map((r) => r.id)).toEqual([run.id])
+        hold.release()
+        const next = yield* Fiber.join(starting)
+        expect(yield* kurumi.getRun(runIdOf(next))).toMatchObject({ sessionId: sid })
+      }),
+    { expectWarnings: ['could not confirm the old agent sandbox'] },
+  ))
 
-test('途中で切られた要求と、ファイルの操作で失敗した削除は、Session を塞いだままにしない', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    const sid = (await finishedOn(ok)()).sessionId
+test('途中で切られた要求と、ファイルの操作で失敗した削除は、Session を塞いだままにしない', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi, home } = yield* t.open()
+      const { sid } = yield* finishedSession(kurumi, t.sandbox, 0)
 
-    docker.holdPs()
-    const aborted = new AbortController()
-    const request = fetch(`${h.url}/api/sessions/${sid}`, {
-      method: 'DELETE',
-      headers: { authorization: `Bearer ${h.token}` },
-      signal: aborted.signal,
-    }).catch(() => undefined)
-    await until(docker.psHeld, Boolean)
-    aborted.abort()
-    await request
-    docker.holdPs(false)
-    await finishedOn(ok)(sid)
+      const hold = t.sandbox.holdClear()
+      const removing = yield* Effect.forkChild(kurumi.removeSession(sid))
+      yield* hold.arrived
+      yield* Fiber.interrupt(removing)
+      hold.release()
+      yield* finishedSession(kurumi, t.sandbox, 1, sid)
 
-    // root でも書けないよう、Host が消す Session を移す `tmp/` をファイルに替える
-    const tmp = join(h.home, 'tmp')
-    rmSync(tmp, { recursive: true, force: true })
-    writeFileSync(tmp, '')
-    expect(await failure(remove(sid))).not.toMatchObject({ _tag: 'SessionBusy' })
-    rmSync(tmp)
-    expect(await ok(send(sid))).toMatchObject({ sessionId: sid })
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('denied-hosts に名前でない行があると、行番号付きの理由で Run の開始を断り、直せば次の Run から通る', async () => {
-  const docker = fakeDocker()
-  docker.hang()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    const path = h.deniedHosts
-    writeFileSync(path, '# 拒否する名前\n\nexample.test\nnot a host\n')
-    const rejected = await failure(send())
-    expect(rejected).toMatchObject({ _tag: 'MessageRejected' })
-    expect(JSON.stringify(rejected)).toContain(`${path}:4`)
-    writeFileSync(path, 'Example.TEST.\n[::1]\n')
-    await ok(send())
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
-test('denied-hosts が無いと、そのパスを挙げて Run の開始を断り、空のファイルを置けば次の Run から通る', async () => {
-  const docker = fakeDocker()
-  docker.hang()
-  const h = await docker.start()
-  try {
-    const { ok, failure } = await readyClient(h)
-    rmSync(h.deniedHosts)
-    const rejected = await failure(send())
-    expect(rejected).toMatchObject({ _tag: 'MessageRejected' })
-    expect(JSON.stringify(rejected)).toContain(h.deniedHosts)
-    writeFileSync(h.deniedHosts, '')
-    expect((await ok(send())).id).toBeString()
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
+      // root でも書けないよう、Host が消す Session を移す `tmp/` をファイルに替える
+      const tmp = join(home, 'tmp')
+      rmSync(tmp, { recursive: true, force: true })
+      writeFileSync(tmp, '')
+      const failed = yield* Effect.exit(kurumi.removeSession(sid))
+      expect(Exit.isFailure(failed)).toBe(true)
+      expect(JSON.stringify(failed)).not.toContain('SessionBusy')
+      rmSync(tmp)
+      mkdirSync(tmp)
+      expect(yield* kurumi.sendMessage({ text: 'hi', sessionId: sid })).toMatchObject({
+        sessionId: sid,
+      })
+    }),
+  ))

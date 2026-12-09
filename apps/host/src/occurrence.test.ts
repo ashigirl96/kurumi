@@ -1,57 +1,29 @@
-import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
-import { join } from 'node:path'
 
 import { formatInZone, type Occurrence } from '@kurumi/host-api'
+import { Clock, Deferred, Effect, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
 
-import { type HostClient, readyClient, until } from './testing/client.ts'
-import { fakeDocker, startHost } from './testing/harness.ts'
+import type { Kurumi } from './kurumi.ts'
+import type { FakeRun } from './testing/fake-sandbox.ts'
+import { finishedRun, kurumiTest, quiesce, runIdOf, settled, until } from './testing/kurumi.ts'
 
-type Ok = Awaited<ReturnType<typeof readyClient>>['ok']
-
-const withDb = <A>(home: string, use: (db: Database) => A) => {
-  const db = new Database(join(home, 'kurumi.db'))
-  db.run('pragma busy_timeout = 5000')
-  try {
-    return use(db)
-  } finally {
-    db.close()
-  }
-}
-
-const send = (text: string, sessionId: string) => (c: HostClient) =>
-  c.messages.send({ payload: { text, sessionId } })
-
-const answered = (ok: Ok, id: string) =>
-  until(
-    () => ok((c) => c.messages.get({ params: { id } })),
-    (m) => m.status._tag === 'answered' || m.status._tag === 'unanswered',
-  )
+type Host = Kurumi['Service']
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
-const tokyo = 'Asia/Tokyo'
-const hour = 3_600_000
+const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
-const addOnce = (
-  ok: Ok,
-  { name = 'morning check', prompt = 'summarize the inbox', inMs = 2_000 } = {},
-) => {
-  const at = new Date(Date.now() + inMs).toISOString()
-  return ok((c) =>
-    c.schedules.add({
-      payload: {
-        name,
-        prompt,
-        rule: { kind: 'once', at },
-      },
-    }),
-  ).then((schedule) => ({ schedule, at, scheduledAt: Date.parse(at) }))
-}
-
-const detailOf = (ok: Ok, id: string) => ok((c) => c.schedules.get({ params: { id } }))
-
-const occurrencesOf = async (ok: Ok, id: string) => (await detailOf(ok, id)).occurrences
+const addOnce = (kurumi: Host, { name = 'morning check', prompt = 'summarize the inbox' } = {}) =>
+  Effect.gen(function* () {
+    const scheduledAt = (yield* Clock.currentTimeMillis) + 2_000
+    const schedule = yield* kurumi.addSchedule({
+      name,
+      prompt,
+      rule: { kind: 'once', at: new Date(scheduledAt).toISOString() },
+    })
+    return { schedule, scheduledAt }
+  })
 
 const started = (o: Occurrence) => {
   if (o.outcome._tag !== 'started' || o.outcome.run === undefined)
@@ -59,296 +31,241 @@ const started = (o: Occurrence) => {
   return o.outcome.run
 }
 
-const finishedRun = (ok: Ok, id: string) =>
-  until(
-    () => ok((c) => c.runs.get({ params: { id } })),
-    (r) => r.status._tag !== 'running',
-  )
-
-const firstOccurrence = (ok: Ok, id: string) =>
-  until(
-    () => occurrencesOf(ok, id),
-    (o) => o.length === 1,
-  ).then((o) => o[0]!)
-
-test('数秒先の Once の Schedule は、Occurrence を記録し、新しい Session の Run が依頼の文を 1 つの入力として受け取り、最初の result で入力を閉じて Reply を Run に結び、成功で終わる', async () => {
-  const docker = fakeDocker()
-  const h = await startHost('http://localhost:5173', { ...docker.env, TZ: tokyo })
-  try {
-    const { ok } = await readyClient(h)
-    const { schedule, at, scheduledAt } = await addOnce(ok)
-    expect(await occurrencesOf(ok, schedule.id)).toEqual([])
-    expect(await ok((c) => c.sessions.list())).toEqual([])
-
-    const occurrence = await firstOccurrence(ok, schedule.id)
-    expect(occurrence).toMatchObject({
-      scheduleId: schedule.id,
-      scheduledAt,
-      outcome: { _tag: 'started', prompt: 'summarize the inbox' },
-    })
-    expect(occurrence.id).toMatch(uuid)
-    expect(occurrence.recordedAt).toBeGreaterThanOrEqual(scheduledAt)
-    const { id: runId, sessionId } = started(occurrence)
-
-    const run = await finishedRun(ok, runId)
-    expect(run.status).toEqual({ _tag: 'succeeded' })
-    expect(run.occurrence).toEqual({ id: occurrence.id, scheduleId: schedule.id })
-    expect(run.replies).toEqual([
-      expect.objectContaining({ runId, ok: true, messageIds: [], text: expect.any(String) }),
-    ])
-    expect((await ok((c) => c.runs.list())).find((r) => r.id === runId)?.occurrence).toEqual(
-      run.occurrence,
+/** Schedule の時刻を迎えさせ、Occurrence が 1 つ記録されるまで待つ */
+const fire = (kurumi: Host, id: string) =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust(2_000)
+    const [occurrence] = yield* until(
+      Effect.map(kurumi.getSchedule(id), (d) => d.occurrences),
+      (o) => o.length === 1,
     )
-
-    const received = docker.received()
-    expect(received).toHaveLength(1)
-    expect(received[0]!.uuid).toBe(occurrence.id)
-    const [preamble, ...rest] = received[0]!.text.split('\n\n')
-    expect(preamble).toContain('morning check')
-    expect(preamble).toContain(schedule.id)
-    expect(preamble).toContain(formatInZone(scheduledAt, tokyo))
-    expect(rest.join('\n\n')).toBe('summarize the inbox')
-    expect(run.replies[0]!.text).toBe(`reply to: ${received[0]!.text}`)
-    expect(docker.claudeArgs()).toHaveLength(1)
-
-    const detail = await ok((c) => c.sessions.get({ params: { id: sessionId } }))
-    expect(detail.occurrence).toEqual({
-      id: occurrence.id,
-      scheduleId: schedule.id,
-      scheduledAt,
-      prompt: 'summarize the inbox',
-    })
-    expect(detail.messages).toEqual([])
-    expect(detail.replies).toEqual(run.replies)
-    expect(detail.runs.map((r) => r.id)).toEqual([runId])
-    expect(await ok((c) => c.sessions.list())).toEqual([
-      { id: sessionId, createdAt: occurrence.recordedAt },
-    ])
-
-    expect((await detailOf(ok, schedule.id)).schedule).toMatchObject({ status: 'ended', next: [] })
-    expect(new Date(at).getTime()).toBe(scheduledAt)
-
-    await ok((c) => c.schedules.remove({ params: { id: schedule.id } }))
-    const kept = await ok((c) => c.runs.get({ params: { id: runId } }))
-    expect(kept.status).toEqual({ _tag: 'succeeded' })
-    expect(kept.occurrence).toBeUndefined()
-    expect(
-      (await ok((c) => c.sessions.get({ params: { id: sessionId } }))).occurrence,
-    ).toBeUndefined()
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-}, 30_000)
-
-test('Occurrence の行を書いた直後に Host を kill -9 で止めて起こし直すと、Run は中断（host）になり、同じ回の Run は始まらない', async () => {
-  const docker = fakeDocker()
-  const first = await docker.start()
-  try {
-    const { ok } = await readyClient(first)
-    // Action の一覧を読む処理も image inspect を通るので、Connection を足し終えてから止める
-    docker.holdImage()
-    const { schedule, scheduledAt } = await addOnce(ok)
-    await until(docker.imageHeld, Boolean)
-    const before = await firstOccurrence(ok, schedule.id)
-    expect(started(before).status).toEqual({ _tag: 'running' })
-    expect(docker.claudeArgs()).toEqual([])
-    await first.kill()
-    docker.holdImage(false)
-
-    const again = await docker.start(first.home)
-    try {
-      const after = await readyClient(again)
-      const run = await finishedRun(after.ok, started(before).id)
-      expect(run.status).toEqual({ _tag: 'interrupted', by: 'host' })
-      expect(run.occurrence).toEqual({ id: before.id, scheduleId: schedule.id })
-
-      await Bun.sleep(1_000)
-      const [occurrence, ...others] = await occurrencesOf(after.ok, schedule.id)
-      expect(others).toEqual([])
-      expect(occurrence).toMatchObject({ id: before.id, scheduledAt })
-      expect(started(occurrence!).status).toEqual({ _tag: 'interrupted', by: 'host' })
-      expect(await after.ok((c) => c.runs.list())).toHaveLength(1)
-      expect(await after.ok((c) => c.sessions.list())).toHaveLength(1)
-      expect(docker.claudeArgs()).toEqual([])
-      expect(docker.received()).toEqual([])
-    } finally {
-      await again.stop()
-    }
-  } finally {
-    docker.holdImage(false)
-    docker.remove()
-  }
-}, 30_000)
-
-test('Occurrence の Run が動いている間に Session へ送った Message は、その Run に渡らず待ちになり、その Run が成功で終わった後の次の Run が処理する', async () => {
-  const docker = fakeDocker()
-  docker.script({
-    runs: [[{ wait: 'one', reply: 'scheduled answer' }], [{ reply: 'follow-up answer' }]],
+    return occurrence!
   })
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    const { schedule } = await addOnce(ok)
-    await until(() => docker.reached('one'), Boolean)
-    const occurrence = await firstOccurrence(ok, schedule.id)
-    const { id: occurrenceRun, sessionId } = started(occurrence)
 
-    const message = await ok(send('and one more thing', sessionId))
-    expect(message.status).toEqual({ _tag: 'pending', scheduled: true })
-    expect(docker.received().map((m) => m.uuid)).toEqual([occurrence.id])
+const occurrencesOf = (kurumi: Host, id: string) =>
+  Effect.map(kurumi.getSchedule(id), (d) => d.occurrences)
 
-    docker.release('one')
-    const done = await answered(ok, message.id)
-    if (done.status._tag !== 'answered') throw new Error('the message was not answered')
-    expect(done.status.runId).not.toBe(occurrenceRun)
-    expect(done.reply).toMatchObject({ text: 'follow-up answer', messageIds: [message.id] })
-    expect(docker.received().map((m) => m.uuid)).toEqual([occurrence.id, message.id])
+const texts = (run: FakeRun) => run.prompts().read.map((p) => p.text)
 
-    const detail = await ok((c) => c.sessions.get({ params: { id: sessionId } }))
-    expect(detail.runs.map((r) => r.id)).toEqual([done.status.runId, occurrenceRun])
-    const [, first] = detail.runs
-    expect(first!.status).toEqual({ _tag: 'succeeded' })
-    expect(first!.replies).toEqual([
-      expect.objectContaining({ text: 'scheduled answer', messageIds: [] }),
-    ])
-    expect(detail.runs[0]!.occurrence).toBeUndefined()
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-}, 30_000)
+test('数秒先の Once の Schedule の Run は、依頼の文を 1 つの入力として受け取り、最初の Reply で入力を閉じて Reply を Run に結び、成功で終わる。Schedule を消しても Run と Session は残り、Occurrence との結び付きだけが消える', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* t.open()
+        const { schedule, scheduledAt } = yield* addOnce(kurumi)
+        expect(yield* occurrencesOf(kurumi, schedule.id)).toEqual([])
+        expect(yield* kurumi.listSessions).toEqual([])
 
-test('止めた Occurrence の Run は、自動でやり直されず、止める前に送った Message も自分からは始めない。次に Message を送ると、待っていた Message も一緒に処理される', async () => {
-  const docker = fakeDocker()
-  docker.script({ runs: [[{ hang: true }]] })
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    const { schedule } = await addOnce(ok)
-    await until(
-      () => docker.received().length,
-      (n) => n === 1,
-    )
-    const occurrence = await firstOccurrence(ok, schedule.id)
-    const { id: runId, sessionId } = started(occurrence)
-    const waiting = await ok(send('waits for the next run', sessionId))
-    expect(waiting.status).toEqual({ _tag: 'pending', scheduled: true })
+        const occurrence = yield* fire(kurumi, schedule.id)
+        expect(occurrence).toMatchObject({
+          scheduleId: schedule.id,
+          scheduledAt,
+          outcome: { _tag: 'started', prompt: 'summarize the inbox' },
+        })
+        expect(occurrence.id).toMatch(uuid)
+        expect(occurrence.recordedAt).toBeGreaterThanOrEqual(scheduledAt)
+        const { id: runId, sessionId } = started(occurrence)
 
-    const stopped = await ok((c) => c.runs.cancel({ params: { id: runId } }))
-    expect(stopped.status).toEqual({ _tag: 'interrupted', by: 'user' })
-    expect((await ok((c) => c.messages.get({ params: { id: waiting.id } }))).status).toEqual({
-      _tag: 'pending',
-      scheduled: false,
-    })
-    await Bun.sleep(1_000)
-    expect(docker.claudeArgs()).toHaveLength(1)
-    expect(await ok((c) => c.runs.list())).toHaveLength(1)
+        const agent = yield* t.sandbox.run(0)
+        agent.read()
+        expect(agent.prompts().read.map((p) => p.id)).toEqual([occurrence.id])
+        const [preamble, ...rest] = texts(agent)[0]!.split('\n\n')
+        expect(preamble).toContain('morning check')
+        expect(preamble).toContain(schedule.id)
+        expect(preamble).toContain(formatInZone(scheduledAt, hostZone))
+        expect(rest.join('\n\n')).toBe('summarize the inbox')
+        agent.answer('done')
 
-    const next = await ok(send('and now', sessionId))
-    const [first, second] = await Promise.all([answered(ok, waiting.id), answered(ok, next.id)])
-    expect(first.status).toMatchObject({ _tag: 'answered' })
-    expect(second.status).toMatchObject({ _tag: 'answered' })
-    expect(docker.received().map((m) => m.uuid)).toEqual([occurrence.id, waiting.id, next.id])
-    expect(await occurrencesOf(ok, schedule.id)).toHaveLength(1)
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-}, 30_000)
+        const run = yield* finishedRun(kurumi, runId)
+        expect(run.status).toEqual({ _tag: 'succeeded' })
+        expect(run.occurrence).toEqual({ id: occurrence.id, scheduleId: schedule.id })
+        expect(run.replies).toEqual([
+          expect.objectContaining({ runId, ok: true, messageIds: [], text: 'done' }),
+        ])
+        expect((yield* kurumi.listRuns).find((r) => r.id === runId)?.occurrence).toEqual(
+          run.occurrence,
+        )
 
-test('Occurrence の Run を止めている最中に送った Message は、止め終わった後の次の Run が、止める前から待っていた Message と一緒に処理する', async () => {
-  const docker = fakeDocker()
-  docker.script({ ignoreInterrupt: true, runs: [[{ wait: 'one' }]] })
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    const { schedule } = await addOnce(ok)
-    await until(() => docker.reached('one'), Boolean)
-    const { id: runId, sessionId } = started(await firstOccurrence(ok, schedule.id))
-    const before = await ok(send('before the stop', sessionId))
+        const detail = yield* kurumi.getSession(sessionId)
+        expect(detail.occurrence).toEqual({
+          id: occurrence.id,
+          scheduleId: schedule.id,
+          scheduledAt,
+          prompt: 'summarize the inbox',
+        })
+        expect(detail.messages).toEqual([])
+        expect(detail.replies).toEqual(run.replies)
+        expect(detail.runs.map((r) => r.id)).toEqual([runId])
+        expect(yield* kurumi.listSessions).toEqual([
+          { id: sessionId, createdAt: occurrence.recordedAt },
+        ])
+        expect((yield* kurumi.getSchedule(schedule.id)).schedule).toMatchObject({
+          status: 'ended',
+          next: [],
+        })
 
-    const stopping = ok((c) => c.runs.cancel({ params: { id: runId } }))
-    await until(
-      () => docker.interrupts().length,
-      (n) => n === 1,
-    )
-    const during = await ok(send('during the stop', sessionId))
-    expect(during.status).toEqual({ _tag: 'pending', scheduled: true })
+        yield* kurumi.removeSchedule(schedule.id)
+        const kept = yield* kurumi.getRun(runId)
+        expect(kept.status).toEqual({ _tag: 'succeeded' })
+        expect(kept.occurrence).toBeUndefined()
+        expect((yield* kurumi.getSession(sessionId)).occurrence).toBeUndefined()
+      }),
+    { testClock: true },
+  ))
 
-    expect((await stopping).status).toEqual({ _tag: 'interrupted', by: 'user' })
-    const [a, b] = await Promise.all([answered(ok, before.id), answered(ok, during.id)])
-    if (a.status._tag !== 'answered' || b.status._tag !== 'answered')
-      throw new Error('the messages were not answered')
-    expect(a.status.runId).toBe(b.status.runId)
-    expect(a.status.runId).not.toBe(runId)
-    expect(docker.received().map((m) => m.text.slice(-15))).toEqual([
-      'summarize the inbox'.slice(-15),
-      'before the stop',
-      'during the stop',
-    ])
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-}, 30_000)
+test('Occurrence の Run が動いている間に Host を kill -9 で止めて起こし直すと、Run は中断（host）になり、同じ回の Run は始まらない', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const first = yield* t.open()
+        const { schedule, scheduledAt } = yield* addOnce(first.kurumi)
+        const before = yield* fire(first.kurumi, schedule.id)
+        yield* t.sandbox.run(0)
+        const image = t.crashImage()
+        yield* first.stop
 
-test('Agent が途中で落ちた Occurrence の Run は失敗になり、自動でやり直されない', async () => {
-  const docker = fakeDocker()
-  docker.script({ runs: [[{ crash: 1 }]] })
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    const { schedule } = await addOnce(ok)
-    const occurrence = await firstOccurrence(ok, schedule.id)
-    const run = await finishedRun(ok, started(occurrence).id)
-    expect(run.status._tag).toBe('failed')
-    expect(run.occurrence).toEqual({ id: occurrence.id, scheduleId: schedule.id })
+        const again = yield* t.open(image)
+        const run = yield* finishedRun(again.kurumi, started(before).id)
+        expect(run.status).toEqual({ _tag: 'interrupted', by: 'host' })
+        expect(run.occurrence).toEqual({ id: before.id, scheduleId: schedule.id })
 
-    await Bun.sleep(1_000)
-    expect(docker.claudeArgs()).toHaveLength(1)
-    expect(await ok((c) => c.runs.list())).toHaveLength(1)
-    expect(await occurrencesOf(ok, schedule.id)).toHaveLength(1)
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-}, 30_000)
+        yield* TestClock.adjust('1 hour')
+        yield* quiesce
+        const [occurrence, ...others] = yield* occurrencesOf(again.kurumi, schedule.id)
+        expect(others).toEqual([])
+        expect(occurrence).toMatchObject({ id: before.id, scheduledAt })
+        expect(started(occurrence!).status).toEqual({ _tag: 'interrupted', by: 'host' })
+        expect(yield* again.kurumi.listRuns).toHaveLength(1)
+        expect(yield* again.kurumi.listSessions).toHaveLength(1)
+        expect(t.sandbox.runs()).toHaveLength(1)
+      }),
+    { testClock: true },
+  ))
 
-test('DB への書き込みが続けて失敗する Schedule の同じ失敗は 1 度だけログに出て、ほかの Schedule の処理は続く', async () => {
-  const docker = fakeDocker()
-  const h = await startHost('http://localhost:5173', docker.env, undefined, true)
-  try {
-    const { ok } = await readyClient(h)
-    const refused = await addOnce(ok, { name: 'refused' })
-    const fine = await addOnce(ok, { name: 'fine' })
-    const poked = await addOnce(ok, { name: 'poked', inMs: hour })
-    withDb(h.home, (db) =>
-      db.run(
-        `create trigger refuse after insert on occurrences when new.schedule_id = '${refused.schedule.id}' begin select raise(abort, 'the disk is full'); end`,
-      ),
-    )
+test('Occurrence の Run が動いている間に Session へ送った Message は、その Run に渡らず待ちになり、その Run が成功で終わった後の次の Run が処理する', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* t.open()
+        const { schedule } = yield* addOnce(kurumi)
+        const occurrence = yield* fire(kurumi, schedule.id)
+        const { id: occurrenceRun, sessionId } = started(occurrence)
+        const scheduled = yield* t.sandbox.run(0)
 
-    const ran = await firstOccurrence(ok, fine.schedule.id)
-    expect(ran.outcome._tag).toBe('started')
-    for (let i = 0; i < 4; i++) {
-      await ok((c) =>
-        c.schedules.set({ params: { id: poked.schedule.id }, payload: { name: `poked ${i}` } }),
-      )
-      await Bun.sleep(150)
-    }
+        const message = yield* kurumi.sendMessage({ text: 'and one more thing', sessionId })
+        expect(message.status).toEqual({ _tag: 'pending', scheduled: true })
+        expect(scheduled.prompts().unread.map((p) => p.id)).toEqual([occurrence.id])
 
-    expect(await occurrencesOf(ok, refused.schedule.id)).toEqual([])
-    expect(await ok((c) => c.sessions.list())).toHaveLength(1)
-    expect(await ok((c) => c.runs.list())).toHaveLength(1)
-    const failures = h
-      .logs()
-      .split('\n')
-      .filter((line) => line.includes(refused.schedule.id) && line.includes('the disk is full'))
-    expect(failures).toHaveLength(1)
-    expect(h.logs()).not.toContain(fine.schedule.id)
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-}, 30_000)
+        scheduled.read()
+        scheduled.answer('scheduled answer')
+        const next = yield* t.sandbox.run(1)
+        next.read()
+        next.answer('follow-up answer')
+        const done = yield* settled(kurumi, message.id)
+        if (done.status._tag !== 'answered') throw new Error('the message was not answered')
+        expect(done.status.runId).not.toBe(occurrenceRun)
+        expect(done.reply).toMatchObject({ text: 'follow-up answer', messageIds: [message.id] })
+        expect(next.prompts().read.map((p) => p.id)).toEqual([message.id])
+
+        const detail = yield* kurumi.getSession(sessionId)
+        expect(detail.runs.map((r) => r.id)).toEqual([done.status.runId, occurrenceRun])
+        const [, first] = detail.runs
+        expect(first!.status).toEqual({ _tag: 'succeeded' })
+        expect(first!.replies).toEqual([
+          expect.objectContaining({ text: 'scheduled answer', messageIds: [] }),
+        ])
+        expect(detail.runs[0]!.occurrence).toBeUndefined()
+      }),
+    { testClock: true },
+  ))
+
+test('止めた Occurrence の Run は、自動でやり直されず、止める前に送った Message も自分からは始めない。次に Message を送ると、待っていた Message も一緒に処理される', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* t.open()
+        const { schedule } = yield* addOnce(kurumi)
+        const occurrence = yield* fire(kurumi, schedule.id)
+        const { id: runId, sessionId } = started(occurrence)
+        yield* t.sandbox.run(0)
+        const waiting = yield* kurumi.sendMessage({ text: 'waits for the next run', sessionId })
+        expect(waiting.status).toEqual({ _tag: 'pending', scheduled: true })
+
+        const stopped = yield* kurumi.cancelRun(runId)
+        expect(stopped.status).toEqual({ _tag: 'interrupted', by: 'user' })
+        expect((yield* kurumi.getMessage(waiting.id)).status).toEqual({
+          _tag: 'pending',
+          scheduled: false,
+        })
+        yield* TestClock.adjust('1 hour')
+        yield* quiesce
+        expect(t.sandbox.runs()).toHaveLength(1)
+        expect(yield* kurumi.listRuns).toHaveLength(1)
+
+        const next = yield* kurumi.sendMessage({ text: 'and now', sessionId })
+        const agent = yield* t.sandbox.run(1)
+        agent.read()
+        agent.answer('both')
+        const [first, second] = yield* Effect.all([
+          settled(kurumi, waiting.id),
+          settled(kurumi, next.id),
+        ])
+        expect(first.status).toMatchObject({ _tag: 'answered' })
+        expect(second.status).toMatchObject({ _tag: 'answered' })
+        expect(texts(agent)).toEqual(['waits for the next run', 'and now'])
+        expect(yield* occurrencesOf(kurumi, schedule.id)).toHaveLength(1)
+      }),
+    { testClock: true },
+  ))
+
+test('Occurrence の Run を止めている最中に送った Message は、止め終わった後の次の Run が、止める前から待っていた Message と一緒に処理する', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        t.sandbox.interrupts('ignore')
+        const { kurumi } = yield* t.open()
+        const { schedule } = yield* addOnce(kurumi)
+        const { id: runId, sessionId } = started(yield* fire(kurumi, schedule.id))
+        const scheduled = yield* t.sandbox.run(0)
+        const before = yield* kurumi.sendMessage({ text: 'before the stop', sessionId })
+
+        const stopping = yield* Effect.forkChild(kurumi.cancelRun(runId))
+        yield* Deferred.await(scheduled.interrupted)
+        const during = yield* kurumi.sendMessage({ text: 'during the stop', sessionId })
+        expect(during.status).toEqual({ _tag: 'pending', scheduled: true })
+
+        yield* TestClock.adjust('5 seconds')
+        expect((yield* Fiber.join(stopping)).status).toEqual({ _tag: 'interrupted', by: 'user' })
+        const agent = yield* t.sandbox.run(1)
+        agent.read()
+        agent.answer('both')
+        const [a, b] = yield* Effect.all([settled(kurumi, before.id), settled(kurumi, during.id)])
+        expect(runIdOf(a)).toBe(runIdOf(b))
+        expect(runIdOf(a)).not.toBe(runId)
+        expect(texts(agent)).toEqual(['before the stop', 'during the stop'])
+      }),
+    { testClock: true },
+  ))
+
+test('Agent が途中で落ちた Occurrence の Run は失敗になり、自動でやり直されない', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* t.open()
+        const { schedule } = yield* addOnce(kurumi)
+        const occurrence = yield* fire(kurumi, schedule.id)
+        const agent = yield* t.sandbox.run(0)
+        agent.read()
+        agent.crash()
+        const run = yield* finishedRun(kurumi, started(occurrence).id)
+        expect(run.status._tag).toBe('failed')
+        expect(run.occurrence).toEqual({ id: occurrence.id, scheduleId: schedule.id })
+
+        yield* TestClock.adjust('1 hour')
+        yield* quiesce
+        expect(t.sandbox.runs()).toHaveLength(1)
+        expect(yield* kurumi.listRuns).toHaveLength(1)
+        expect(yield* occurrencesOf(kurumi, schedule.id)).toHaveLength(1)
+      }),
+    { testClock: true },
+  ))

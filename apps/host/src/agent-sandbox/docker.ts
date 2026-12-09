@@ -57,7 +57,7 @@ const runDirs = (home: string, id: string) =>
     ({ dir }) => Effect.promise(() => removeTree(dir)),
   )
 
-const replyOf = (result: SDKResultMessage): AgentReply => {
+export const replyOf = (result: SDKResultMessage): AgentReply => {
   const ok = result.subtype === 'success' && !result.is_error
   return {
     ok,
@@ -72,6 +72,25 @@ const replyOf = (result: SDKResultMessage): AgentReply => {
       (result.user_message_uuid === undefined ? [] : [result.user_message_uuid]),
   }
 }
+
+/** 停止で中断された result は、Agent の答えではない */
+export const replyToReport = (result: SDKResultMessage, stopped: boolean): AgentReply | undefined =>
+  stopped && result.subtype === 'error_during_execution' ? undefined : replyOf(result)
+
+/** 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる */
+export const resumeOf = (stopping: boolean, uuid: string | undefined) =>
+  stopping ? undefined : uuid
+
+export const unreadAfter = async (
+  state: { readonly spawned: boolean; readonly sandboxGone: boolean },
+  promptIds: readonly string[],
+  fromTranscript: () => Promise<ReadonlySet<string>>,
+): Promise<ReadonlySet<string>> =>
+  !state.spawned
+    ? new Set(promptIds)
+    : !state.sandboxGone
+      ? new Set<string>()
+      : await fromTranscript()
 
 const unavailable = (cause: unknown) => new SandboxUnavailable({ cause })
 
@@ -182,9 +201,8 @@ const startAgentRun = (
                 report({ _tag: 'ToolCalls', toolCalls: calls })
               }
               if (m.type !== 'result') return
-              // 停止で中断された result は、Agent の答えではない
-              if ((stopping || signal.aborted) && m.subtype === 'error_during_execution') return
-              report({ _tag: 'Reply', reply: replyOf(m) })
+              const reply = replyToReport(m, stopping || signal.aborted)
+              if (reply !== undefined) report({ _tag: 'Reply', reply })
             },
             {
               signal,
@@ -230,13 +248,10 @@ const startAgentRun = (
     }),
     run,
     outcome: Effect.promise(async () => ({
-      // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
-      resume: stopping ? undefined : uuid,
-      unread: !spawned
-        ? new Set(promptIds)
-        : !sandboxGone
-          ? new Set<string>()
-          : await unreadOf(projectsDir(home, sessionId), sessionId, promptIds),
+      resume: resumeOf(stopping, uuid),
+      unread: await unreadAfter({ spawned, sandboxGone }, promptIds, () =>
+        unreadOf(projectsDir(home, sessionId), sessionId, promptIds),
+      ),
     })),
   }
 }
