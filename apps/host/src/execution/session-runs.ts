@@ -14,7 +14,7 @@ import {
   type SessionDetail,
   SessionNotFound,
 } from '@kurumi/host-api'
-import { Cause, Deferred, Duration, Effect, Exit, Fiber, FiberMap, Option } from 'effect'
+import { Cause, Clock, Deferred, Duration, Effect, Exit, Fiber, FiberMap, Option } from 'effect'
 
 import { type KurumiDb, newId, type OccurrenceIds, type StoredMessage } from '../db.ts'
 import { prepareRemoval, projectsDir, removeSessionDir } from '../home.ts'
@@ -89,6 +89,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
   readonly internalUrl: Effect.Effect<string>
   readonly runTags: RunTags
 }) {
+  const clock = yield* Clock.Clock
   // Host が止まると、走っている Run の fiber を中断し、その片付けを待つ
   const fibers = yield* FiberMap.make<string>()
   // Run の記録と fiber の登録の間に止める要求が入らないよう、同期で fork する
@@ -170,7 +171,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     const ok = result.subtype === 'success' && !result.is_error
     db.recordReply({
       runId,
-      createdAt: Date.now(),
+      createdAt: clock.currentTimeMillisUnsafe(),
       ok,
       error: ok
         ? undefined
@@ -221,7 +222,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             db.finishRun({
               runId: id,
               status,
-              finishedAt: Date.now(),
+              finishedAt: clock.currentTimeMillisUnsafe(),
               // 止めたコンテナは、流した発言を会話記録に書き終えていないことがあるので、前の Run の uuid で始め方を決めさせる
               lastUuid: status._tag === 'interrupted' ? null : (l.uuid ?? null),
               detail: { events: l.events, toolCalls: l.toolCalls },
@@ -347,7 +348,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     events: [],
     toolCalls: [],
   })
-  const startRun = (sessionId: string, now = Date.now()) => {
+  const startRun = (sessionId: string, now = clock.currentTimeMillisUnsafe()) => {
     const pending = db.pendingMessages(sessionId)
     if (pending.length === 0)
       throw new Error(`session ${sessionId} has no message to start a run for`)
@@ -443,7 +444,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         const begin = (sessionId: string, newSession: boolean) =>
           Effect.try({
             try: () => {
-              const now = Date.now()
+              const now = clock.currentTimeMillisUnsafe()
               db.acceptMessage({ sessionId, newSession, id, text, now })
               // 保存した Message を断ると、利用者が送り直して 2 つになる。待ちのまま受け付け、次の Message の Run に処理させる
               try {
@@ -484,7 +485,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
                 newSession: false,
                 id,
                 text,
-                now: Date.now(),
+                now: clock.currentTimeMillisUnsafe(),
                 runId: accepting ? held.runId : undefined,
               })
             } catch (e) {

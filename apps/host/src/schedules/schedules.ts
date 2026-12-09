@@ -5,7 +5,7 @@ import {
   ScheduleRejected,
   type ScheduleRuleInput,
 } from '@kurumi/host-api'
-import { Cause, Duration, Effect, Latch } from 'effect'
+import { Cause, Clock, Duration, Effect, Latch } from 'effect'
 
 import { type KurumiDb, newId, type OccurrenceIds, type StoredSchedule } from '../db.ts'
 import { occurrenceInput } from './decision.ts'
@@ -130,7 +130,7 @@ export const makeSchedules = (
   const tick = Effect.gen(function* () {
     wake.closeUnsafe()
     // 次の予定を処理と同じ時刻から数え、周の途中で来た予定はすぐ次の周で拾う
-    const now = Date.now()
+    const now = yield* Clock.currentTimeMillis
     const listed = yield* Effect.try({ try: () => db.schedules(), catch: messageOf })
     for (const s of listed) yield* sweep(s.id, now)
     yield* Effect.sync(() => failures.succeeded('*'))
@@ -146,14 +146,14 @@ export const makeSchedules = (
   )
 
   const operations: ScheduleOperations = {
-    listSchedules: Effect.sync(() => {
-      const now = Date.now()
+    listSchedules: Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
       return db.schedules().map((s) => toSchedule(s, now))
     }),
 
     addSchedule: ({ name, prompt, rule: input, maxLatenessMs }) =>
       Effect.gen(function* () {
-        const now = Date.now()
+        const now = yield* Clock.currentTimeMillis
         const rule = yield* checkedRule(input, now)
         const lateness = yield* checkedLateness(maxLatenessMs ?? defaultMaxLatenessMs(rule))
         const id = newId()
@@ -173,17 +173,16 @@ export const makeSchedules = (
       }),
 
     getSchedule: (id) =>
-      findSchedule(id).pipe(
-        Effect.map((s) => ({
-          schedule: toSchedule(s, Date.now()),
-          occurrences: db.occurrencesOf(id),
-        })),
-      ),
+      Effect.gen(function* () {
+        const s = yield* findSchedule(id)
+        const now = yield* Clock.currentTimeMillis
+        return { schedule: toSchedule(s, now), occurrences: db.occurrencesOf(id) }
+      }),
 
     setSchedule: (id, patch) =>
       Effect.gen(function* () {
         const current = yield* findSchedule(id)
-        const now = Date.now()
+        const now = yield* Clock.currentTimeMillis
         const rule = patch.rule === undefined ? current.rule : yield* checkedRule(patch.rule, now)
         const maxLatenessMs =
           patch.maxLatenessMs === undefined
@@ -206,7 +205,7 @@ export const makeSchedules = (
     pauseSchedule: (id) =>
       Effect.gen(function* () {
         const current = yield* findSchedule(id)
-        const now = Date.now()
+        const now = yield* Clock.currentTimeMillis
         if (!current.paused) db.updateSchedule({ ...current, paused: true, updatedAt: now })
         return savedSchedule(id, now)
       }),
@@ -214,7 +213,7 @@ export const makeSchedules = (
     resumeSchedule: (id) =>
       Effect.gen(function* () {
         const current = yield* findSchedule(id)
-        const now = Date.now()
+        const now = yield* Clock.currentTimeMillis
         if (current.paused)
           db.updateSchedule({ ...current, paused: false, since: now, updatedAt: now })
         yield* poke

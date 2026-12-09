@@ -11,7 +11,7 @@ import {
   type HostStatus,
   type Template,
 } from '@kurumi/host-api'
-import { Context, Deferred, Effect, Layer } from 'effect'
+import { Clock, Context, Deferred, Effect, Layer } from 'effect'
 
 import { makeCodemodeFiles, usableActions } from './codemode.ts'
 import { openKurumiDb } from './db.ts'
@@ -95,7 +95,7 @@ export class Kurumi extends Context.Service<
         )
         const runTags = makeRunTags()
         const internalUrl = yield* Deferred.make<string>()
-        const startedAt = Date.now()
+        const startedAt = yield* Clock.currentTimeMillis
         const settings = Effect.try({
           try: () => {
             const credentials = store.credentials()

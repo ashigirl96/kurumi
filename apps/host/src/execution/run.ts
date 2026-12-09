@@ -9,7 +9,7 @@ import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
 import { type GatewayEvent, startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import type { ToolCall } from '@kurumi/host-api'
-import { Effect } from 'effect'
+import { Clock, Effect } from 'effect'
 
 import {
   caDir,
@@ -92,6 +92,7 @@ export const executeRun = Effect.fn('executeRun')(
     const { dirs } = yield* runDirs(input.home, input.id)
     // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
     mkdirSync(input.projectsDir, { recursive: true, mode: 0o700 })
+    const clock = yield* Clock.Clock
     const proxyToken = crypto.randomUUID()
     const { url, tags, access } = input.internalApi
     const runTag = yield* Effect.acquireRelease(
@@ -148,7 +149,9 @@ export const executeRun = Effect.fn('executeRun')(
           (m) => {
             // サブエージェントの発言は別の会話記録に書かれる
             if (m.type === 'assistant' && m.parent_tool_use_id === null) input.onUuid(m.uuid)
-            input.onToolCalls((calls) => recordToolCalls(calls, m, Date.now(), proxyToken))
+            input.onToolCalls((calls) =>
+              recordToolCalls(calls, m, clock.currentTimeMillisUnsafe(), proxyToken),
+            )
             if (m.type === 'result') input.onResult(m)
           },
           { signal, onSpawn: input.onSpawn, onInterrupt: input.onInterrupt },
