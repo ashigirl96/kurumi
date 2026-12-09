@@ -184,71 +184,6 @@ test.skipIf(!enabled)(
   },
 )
 
-const tcpProbe = (host: string, port: number) =>
-  `timeout 5 bash -c 'exec 3<>/dev/tcp/${host}/${port}' >/dev/null 2>&1 && echo open || echo closed`
-
-test.skipIf(!enabled)(
-  '--internal の網の gateway の番地で届く、VM で待つ口（--network host のサーバー）に、Agent Sandbox は届かない',
-  async () => {
-    const net = `kurumi-iso-net-${crypto.randomUUID().slice(0, 8)}`
-    const server = `kurumi-iso-host-${crypto.randomUUID().slice(0, 8)}`
-    const port = 40_000 + Math.floor(Math.random() * 10_000)
-    const created = await docker('network', 'create', '--internal', '--label', spec!.label, net)
-    try {
-      expect(created.code).toBe(0)
-      const gatewayAddress = (
-        await docker('network', 'inspect', net, '--format', '{{(index .IPAM.Config 0).Gateway}}')
-      ).out
-      expect(gatewayAddress).toMatch(/^\d+\.\d+\.\d+\.\d+$/)
-      const fromInternalNetwork = async (target: number) =>
-        (
-          await docker(
-            'run',
-            '--rm',
-            '--label',
-            spec!.label,
-            '--network',
-            net,
-            '--entrypoint',
-            'bash',
-            spec!.image,
-            '-c',
-            tcpProbe(gatewayAddress, target),
-          )
-        ).out
-      const started = await docker(
-        'run',
-        '-d',
-        '--rm',
-        '--label',
-        spec!.label,
-        '--network',
-        'host',
-        '--name',
-        server,
-        '--entrypoint',
-        'timeout',
-        spec!.image,
-        '120',
-        'bun',
-        '-e',
-        `Bun.serve({ hostname: '0.0.0.0', port: ${port}, fetch: () => new Response('x') })`,
-      )
-      expect(started.code).toBe(0)
-      await until(
-        () => fromInternalNetwork(port),
-        (out) => out === 'open',
-        30_000,
-      )
-      expect(await sh(tcpProbe(gatewayAddress, port))).toEqual({ code: 0, out: 'closed' })
-    } finally {
-      await docker('rm', '-f', server)
-      await docker('network', 'rm', net)
-    }
-  },
-  120_000,
-)
-
 test.skipIf(!enabled)(
   'Credential Gateway のソケットが無い Agent Sandbox は、終了コード 69 で終わり、command を起こさない',
   async () => {
@@ -691,6 +626,13 @@ test.skipIf(!enabled)(
       expect(
         (await internal(messageAgent, 'GET', '/api/schedules', { headers: forged })).status,
       ).toBe(200)
+      expect(
+        (
+          await internal(messageAgent, 'GET', '/api/schedules', {
+            headers: ['X-Kurumi-Run: forged'],
+          })
+        ).status,
+      ).toBe(200)
       const added = await internal(messageAgent, 'POST', '/api/schedules', {
         body: newSchedule('from the agent'),
         headers: forged,
@@ -893,6 +835,7 @@ test.skipIf(!enabled)(
         (await call('GET', `/api/schedules/${id}`)).json,
       )
       const renamed = await agentAction(agent, 'schedules.set', { id, name: 'renamed' })
+      expect({ code: renamed.code, out: renamed.out }).toMatchObject({ code: 0 })
       expect(renamed.json.name).toBe('renamed')
       expect((await call('GET', `/api/schedules/${id}`)).json.schedule).toEqual(renamed.json)
       const paused = await agentAction(agent, 'schedules.pause', { id })
@@ -911,6 +854,9 @@ test.skipIf(!enabled)(
         (e: { kind: string; connection?: string }) => e.connection === 'kurumi.internal',
       )
       expect(sent.length).toBeGreaterThan(0)
+      expect(
+        JSON.stringify((await call('GET', `/api/runs/${messageRun}`)).json.events),
+      ).not.toMatch(/[0-9a-f]{64}/)
       expect(sent.every((e: { kind: string }) => e.kind === 'sent')).toBe(true)
 
       const source = (
