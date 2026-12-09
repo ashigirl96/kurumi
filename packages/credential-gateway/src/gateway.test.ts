@@ -232,9 +232,10 @@ test('Connection に無い公開の宛先への平文の HTTP は、プロキシ
   })
 })
 
-const hostAddress = Object.values(networkInterfaces())
+const ownNonLoopbackAddresses = Object.values(networkInterfaces())
   .flatMap((a) => a ?? [])
-  .find((a) => a.family === 'IPv4')?.address
+  .filter((a) => !a.internal && !a.address.startsWith('fe80:'))
+  .map((a) => (a.family === 'IPv6' ? `[${a.address}]` : a.address))
 
 for (const host of [
   '127.0.0.1',
@@ -242,7 +243,7 @@ for (const host of [
   '[::ffff:127.0.0.1]',
   '2130706433',
   '169.254.169.254',
-  hostAddress ?? '127.0.0.1',
+  ...ownNonLoopbackAddresses,
 ]) {
   test(`内部の番地 ${host} への CONNECT と平文の HTTP は、理由 internal-address で断る`, async () => {
     const connectRefused = await curl(`http://${host}:9/`, { args: ['-p'] })
