@@ -42,7 +42,6 @@ const firstOccurrence = (ok: Ok, id: string) =>
 
 test('数秒先の Once の Schedule は、本物の時計で Occurrence を記録し、その Occurrence の新しい Session に Run を始める', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok } = await readyClient(h)
@@ -80,7 +79,6 @@ test('数秒先の Once の Schedule は、本物の時計で Occurrence を記�
 
 test('DB への書き込みが続けて失敗する Schedule の同じ失敗は 1 度だけログに出て、ほかの Schedule の処理は続く', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await startHost('http://localhost:5173', docker.env, undefined, true)
   try {
     const { ok } = await readyClient(h)

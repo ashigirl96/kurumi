@@ -109,7 +109,6 @@ const holdOccurrenceRun = async (docker: Docker, ok: Ok) => {
 
 const withHost = async (use: (docker: Docker, ok: Ok) => Promise<void>) => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await startHost('http://localhost:5173', docker.env)
   try {
     await use(docker, (await readyClient(h)).ok)

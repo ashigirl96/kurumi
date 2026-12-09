@@ -52,7 +52,6 @@ const projectsOf = (home: string, sid: string) => join(home, 'sessions', sid, 'p
 
 test('Agent Sandbox には Kurumi Home の work と Session の projects を重ね、Kurumi Home の DB は所有者だけが読み書きでき、Run の記録のディレクトリは作らない', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok } = await readyClient(h)
@@ -96,7 +95,6 @@ const kurumiOnly = (rule: string | undefined) =>
 
 test('Agent Sandbox は Kurumi Instructions と Codemode の設定を Kurumi Home から読み取り専用で重ね、/cfg に rules も settings.json も作らない', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     await begun((await readyClient(h)).ok)
@@ -194,7 +192,6 @@ test('Host を起こすと、Kurumi Home の etc/claude-code は正本と Action
 
 test('Host が作る形でない Session の ID と、知らない欄を持つ Message の送信の要求を断り、パスに使わない', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok, failure } = await readyClient(h)
@@ -234,7 +231,6 @@ test('Host が作る形でない Session の ID と、知らない欄を持つ M
 
 test('Host を Run の途中で kill -9 で止めて起こし直すと、Session と記録と作業ファイルは残り、その Run は Tool Call も出来事も無い interrupted（host）になる', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   const home = h.home
   try {
@@ -274,7 +270,6 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
 
 test('動いている Run を止めると、片付けを終えてから interrupted（user）の Run を返し、同じ Session の次の Run を始められる', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok } = await readyClient(h)
@@ -301,7 +296,6 @@ test('動いている Run を止めると、片付けを終えてから interrup
 
 test('Kurumi Home を別の綴りで指して起こし直しても、Agent Sandbox の名札は Kurumi Home の実体のパスから作る', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   const home = h.home
   const link = `${home}-link`
@@ -328,7 +322,6 @@ test('Kurumi Home を別の綴りで指して起こし直しても、Agent Sandb
 
 test('Session を消すと、会話記録と Run の記録が消え、作業ファイルと Agent が置いたリンクの先は残り、別の Session の Run は動き続ける', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok, failure } = await readyClient(h)
@@ -375,7 +368,6 @@ test('Session を消すと、会話記録と Run の記録が消え、作業フ�
 
 test('denied-hosts に名前でない行があると、行番号付きの理由で Run の開始を断り、直せば次の Run から通る', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok, failure } = await readyClient(h)
@@ -394,7 +386,6 @@ test('denied-hosts に名前でない行があると、行番号付きの理由�
 
 test('denied-hosts が無いと、そのパスを挙げて Run の開始を断り、空のファイルを置けば次の Run から通る', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok, failure } = await readyClient(h)

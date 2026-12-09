@@ -157,7 +157,6 @@ const oldestFirst = [
 
 test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り込まれ、Session と Run の一覧と詳細が記録のとおりに見え、JSON は残る', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const home = newHome()
   seed(home, records)
   const before = Object.fromEntries(records.map((r) => [r.id, readFileSync(recordPath(home, r))]))
@@ -363,7 +362,6 @@ const sendAndFinish =
   }
 
 const sessionsFinished = async (docker: ReturnType<typeof fakeDocker>) => {
-  docker.hang()
   const h = await docker.start()
   const ok = hostClient(h).ok
   await ok((c) => c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }))

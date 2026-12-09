@@ -736,7 +736,6 @@ test('Zsh の補完を CLI の定義から作る。Template は CLI が知る名
 
 test('本物の Host と話せる。Connection を足し、Message を送ると受け付けられて 0 で終わり、Host の状態を読める', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const host = await docker.start()
   try {
     expect(

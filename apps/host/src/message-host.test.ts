@@ -14,7 +14,6 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 
 test('Message は保存してから 202 で返り、Session の ID を省くと新しい Session ができる', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok } = await readyClient(h)
@@ -43,7 +42,6 @@ test('Message は保存してから 202 で返り、Session の ID を省くと�
 
 test('Host を kill -9 で止めて起こし直しても、受け付けた Message は残る', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await docker.start()
   try {
     const { ok } = await readyClient(h)
@@ -74,7 +72,6 @@ test('Host を kill -9 で止めて起こし直しても、受け付けた Messa
 
 test('Host の環境に CLAUDE_CODE_RESUME_INTERRUPTED_TURN があっても、Agent Sandbox には渡さない', async () => {
   const docker = fakeDocker()
-  docker.hang()
   const h = await startHost('http://localhost:5173', {
     ...docker.env,
     CLAUDE_CODE_RESUME_INTERRUPTED_TURN: '1',
