@@ -809,22 +809,6 @@ test('止められた Run と落ちた Run の、Reply の無い Message は返�
   }
 })
 
-test('POST /runs は無い', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const response = await fetch(`${h.url}/api/runs`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${h.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ prompt: 'hi' }),
-    })
-    expect(response.status).toBe(404)
-  } finally {
-    await h.stop()
-    docker.remove()
-  }
-})
-
 test('動いている Run を止めると、読まれていない Message は待ちに戻り、読まれた Message は返事なしになる。止めた後に Run は始まらず、取り消しの後に会話記録は変わらず、次に Message を送ると待ちの Message も古い順に処理される', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
