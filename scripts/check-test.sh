@@ -6,10 +6,14 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d /tmp/kurumi-test.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 # 時間に頼る試験が CPU を取り合わないよう、CPU の半分までにする。28 コアの macOS では 12 が最も速かった。
-workers=$(($(getconf _NPROCESSORS_ONLN) / 2))
-[ "$workers" -lt 1 ] && workers=1
-[ "$workers" -gt 12 ] && workers=12
-TMPDIR="$tmp/" bun run test --parallel="$workers" "$@"
+parallel=
+if [ "${KURUMI_TEST_SERIAL:-}" != 1 ]; then
+  workers=$(($(getconf _NPROCESSORS_ONLN) / 2))
+  [ "$workers" -lt 1 ] && workers=1
+  [ "$workers" -gt 12 ] && workers=12
+  parallel=--parallel=$workers
+fi
+TMPDIR="$tmp/" bun run test $parallel "$@"
 rc=$?
 # 試験が消し忘れたものは開発者の $TMPDIR に溜まり、子の bun の起動を遅くするので、残したら落とす。
 left=$(ls -A "$tmp")
