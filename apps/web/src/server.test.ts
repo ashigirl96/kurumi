@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { webTokenHeader } from '@kurumi/host-api'
-import { freePort, startHost } from '@kurumi/host/testing'
+import { fakeDocker, freePort, startHost } from '@kurumi/host/testing'
 
+const docker = fakeDocker()
 let host: Awaited<ReturnType<typeof startHost>>
 let web: Awaited<ReturnType<typeof startWeb>>
 
@@ -38,12 +39,13 @@ const startWeb = async (home: string, hostUrl = host.url) => {
 }
 
 beforeAll(async () => {
-  host = await startHost()
+  host = await docker.start()
   web = await startWeb(host.home)
 })
 afterAll(async () => {
   web.proc.kill()
   await host.stop()
+  docker.remove()
 })
 
 test('入場のトークンを付けた /api だけを、Host のトークンに付け替えて中継する', async () => {
