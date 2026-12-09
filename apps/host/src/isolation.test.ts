@@ -446,8 +446,8 @@ test.skipIf(!enabled)(
   'Kurumi Instructions と Host が作った Action の案内には書けず、案内の中身は読める',
   async () => {
     expect(outcome(await sh('echo x >> /etc/claude-code/CLAUDE.md'))).toBe('failed')
-    expect((await sh('echo x >> /etc/claude-code/.claude/rules/kurumi-actions.md')).code).not.toBe(
-      0,
+    expect(outcome(await sh('echo x >> /etc/claude-code/.claude/rules/kurumi-actions.md'))).toBe(
+      'failed',
     )
     expect(outcome(await sh('echo x >> /.codemode/config.json'))).toBe('failed')
     expect(outcome(await sh('touch /etc/claude-code/.claude/rules/other.md'))).toBe('failed')
