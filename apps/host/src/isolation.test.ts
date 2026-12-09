@@ -15,11 +15,14 @@ import { join } from 'node:path'
 import { ensureImage, kurumiInstructionsDir, kurumiPlugin, readActions } from '@kurumi/agent/image'
 import {
   createSandbox,
+  dockerLabel,
   gatewaySocket,
   labeledContainers,
   labelValues,
   type Sandbox,
   type SandboxSpec,
+  sessionLabel,
+  sessionLabelKey,
 } from '@kurumi/agent/sandbox'
 import { type Credential, type HostPortKey, templates } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
@@ -30,7 +33,6 @@ import {
 } from '@kurumi/credential-gateway/gateway'
 
 import { writeCodemodeFiles } from './codemode.ts'
-import { dockerLabel, sessionLabel, sessionLabelKey } from './execution/run.ts'
 import { codemodeDir, instructionsDir, projectsDir, workDir } from './home.ts'
 import { kurumiPluginOperations } from './kurumi-plugin.ts'
 import { startHost } from './testing/harness.ts'

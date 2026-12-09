@@ -2,15 +2,20 @@ import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { makeInbox, userMessage } from '@kurumi/agent/agent'
-import { Effect, Exit, Fiber } from 'effect'
+import { Effect, Logger } from 'effect'
 
-import { newId } from '../db.ts'
-import { executeRun } from '../execution/run.ts'
-import { projectsDir, recover, removeTree } from '../home.ts'
+import { dockerSandboxLayer } from '../agent-sandbox/docker.ts'
+import { openKurumiDb } from '../db.ts'
+import { makeSessionRuns } from '../execution/session-runs.ts'
+import { recover, removeTree } from '../home.ts'
 import { type Access, makeRunTags } from '../internal-api.ts'
 
 export type Ending = 'finish' | 'interrupt'
+
+const waitFor = (done: () => Effect.Effect<boolean>) =>
+  Effect.gen(function* () {
+    for (let i = 0; i < 200 && !(yield* done()); i++) yield* Effect.promise(() => Bun.sleep(50))
+  })
 
 /** Linux の Bun は、起動した後に変えた PATH を `Bun.spawn` に使わないので、偽の `docker` を PATH に置いた子のプロセスで動かす */
 const main = async () => {
@@ -21,23 +26,16 @@ const main = async () => {
   try {
     await recover(home, new Set())
     const [tags, issued] = [makeRunTags(), [] as string[]]
-    const sessionId = crypto.randomUUID()
-    const inbox = makeInbox()
-    inbox.push(userMessage(crypto.randomUUID(), 'hello'))
-    const fiber = Effect.runFork(
-      executeRun({
-        home,
-        id: newId(),
-        sessionId,
-        inbox,
-        projectsDir: projectsDir(home, sessionId),
-        start: { sessionId },
-        credentials: new Map(),
-        deniedHosts: new Set(),
-        internalApi: {
-          url: 'http://127.0.0.1:1',
-          access,
-          tags: {
+    const db = openKurumiDb(home)
+    try {
+      const program = Effect.gen(function* () {
+        const runs = yield* makeSessionRuns({
+          home,
+          db,
+          settings: Effect.succeed({ credentials: new Map(), deniedHosts: new Set() }),
+          syncCodemode: Effect.void,
+          internalUrl: Effect.succeed('http://127.0.0.1:1'),
+          runTags: {
             ...tags,
             issue: (a) => {
               const tag = tags.issue(a)
@@ -45,26 +43,44 @@ const main = async () => {
               return tag
             },
           },
-        },
-        onEvent: () => {},
-        onToolCalls: () => {},
-        onUuid: () => {},
-        onResult: () => {},
-        onSpawn: () => {},
-        onAgentEnd: () => {},
-        onSandboxGone: () => {},
-        onInterrupt: () => {},
-      }),
-    )
-    for (let i = 0; i < 200 && !existsSync(join(bin, 'hold.reached')); i++) await Bun.sleep(50)
-    const during = tags.accessOf(issued[0])
-    if (ending === 'interrupt') await Effect.runPromise(Fiber.interrupt(fiber))
-    else {
-      writeFileSync(join(bin, 'hold.go'), '')
-      inbox.end()
+        })
+        let runId: string
+        if (access === 'read') {
+          const ids = {
+            occurrenceId: crypto.randomUUID(),
+            sessionId: crypto.randomUUID(),
+            runId: crypto.randomUUID(),
+          }
+          const now = Date.now()
+          db.acceptMessage({
+            sessionId: ids.sessionId,
+            newSession: true,
+            id: crypto.randomUUID(),
+            text: 'hello',
+            now,
+          })
+          db.beginRun({ runId: ids.runId, sessionId: ids.sessionId, sent: [], now })
+          runId = runs.startOccurrenceRun(ids, 'hello')
+        } else {
+          yield* runs.operations.sendMessage({ text: 'hello' })
+          runId = (yield* runs.operations.listRuns)[0]!.id
+        }
+        yield* waitFor(() => Effect.succeed(existsSync(join(bin, 'hold.reached'))))
+        const during = tags.accessOf(issued[0])
+        if (ending === 'interrupt') yield* runs.operations.cancelRun(runId)
+        else writeFileSync(join(bin, 'hold.go'), '')
+        yield* waitFor(() => Effect.map(runs.sandboxes, (s) => s.runningRuns === 0))
+        const status = db.run(runId)?.status._tag
+        console.log(during ?? '-', tags.accessOf(issued[0]) ?? '-', status === 'succeeded')
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(dockerSandboxLayer(home)),
+        Effect.provide(Logger.layer([])),
+      )
+      await Effect.runPromise(program)
+    } finally {
+      db.close()
     }
-    const exit = await Effect.runPromise(Fiber.await(fiber))
-    console.log(during ?? '-', tags.accessOf(issued[0]) ?? '-', Exit.isSuccess(exit))
   } finally {
     await removeTree(home)
   }

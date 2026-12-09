@@ -153,6 +153,13 @@ const dockerClientEnv = () =>
     }),
   )
 
+/** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
+export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
+
+export const sessionLabelKey = 'dev.kurumi.session'
+
+export const sessionLabel = (sessionId: string) => `${sessionLabelKey}=${sessionId}`
+
 const labelFilters = (labels: readonly string[]) =>
   labels.flatMap((l) => ['--filter', `label=${l}`])
 

@@ -1,11 +1,11 @@
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { ensureImage, type ImageAction, kurumiPlugin, readActions } from '@kurumi/agent/image'
+import { type ImageAction, kurumiPlugin } from '@kurumi/agent/image'
 import type { Connection, PluginBinding } from '@kurumi/connections/model'
 import { Effect, Semaphore } from 'effect'
 
-import { RunSetupError } from './execution/run.ts'
+import { RunSetupError } from './agent-sandbox/service.ts'
 import { codemodeDir, instructionsDir, writeAtomically } from './home.ts'
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -65,6 +65,7 @@ export const writeCodemodeFiles = (
 export const makeCodemodeFiles = (
   home: string,
   enabledConnections: () => readonly Connection[],
+  readActions: Effect.Effect<readonly ImageAction[], unknown>,
 ) => {
   // Action の案内と Codemode の設定は Kurumi Home に 1 組で、書き手はこの処理だけ。直列にして、並行の変更の古い読みが新しい読みを上書きしないようにする
   const syncLock = Semaphore.makeUnsafe(1)
@@ -75,10 +76,9 @@ export const makeCodemodeFiles = (
     const seen = changes
     if (written === seen) return
     const enabled = enabledConnections()
-    const actions = yield* Effect.tryPromise({
-      try: async () => readActions(await ensureImage()),
-      catch: (e) => new RunSetupError(`the Action list is unavailable: ${messageOf(e)}`),
-    })
+    const actions = yield* readActions.pipe(
+      Effect.mapError((e) => new RunSetupError(`the Action list is unavailable: ${messageOf(e)}`)),
+    )
     yield* Effect.try({
       try: () => writeCodemodeFiles(home, enabled, actions),
       catch: (e) =>

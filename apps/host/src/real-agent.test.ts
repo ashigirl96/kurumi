@@ -3,18 +3,16 @@ import { mkdtempSync, readFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
-import { makeInbox, userMessage } from '@kurumi/agent/agent'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import type { ToolCall } from '@kurumi/host-api'
 import { Effect, Exit, Fiber } from 'effect'
 
+import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
+import { type AgentReply, AgentSandbox, type Prompt } from './agent-sandbox/service.ts'
+import { unreadOf } from './agent-sandbox/transcript.ts'
 import { writeCodemodeFiles } from './codemode.ts'
 import { newId } from './db.ts'
-import { executeRun } from './execution/run.ts'
 import { projectsDir, recover, removeTree } from './home.ts'
-import { makeRunTags } from './internal-api.ts'
-import { type Start, unreadOf } from './transcript.ts'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
 
@@ -53,41 +51,38 @@ const credentials = new Map<HostPortKey, Credential>([
   ],
 ])
 
-const startAgent = (home: string, sessionId: string, start: Start) => {
-  const inbox = makeInbox()
-  const results: SDKResultMessage[] = []
+const startAgent = async (home: string, sessionId: string, prompts: readonly Prompt[]) => {
+  const replies: AgentReply[] = []
   let calls: readonly ToolCall[] = []
-  let interrupt: (() => Promise<boolean>) | undefined
+  const sandbox = await Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* AgentSandbox
+    }).pipe(Effect.provide(dockerSandboxLayer(home))),
+  )
+  const agent = sandbox.start({
+    runId: newId(),
+    sessionId,
+    prompts,
+    report: (report) => {
+      if (report._tag === 'Reply') replies.push(report.reply)
+      else if (report._tag === 'ToolCalls') calls = report.toolCalls
+    },
+  })
   const fiber = Effect.runFork(
-    executeRun({
-      home,
-      id: newId(),
-      sessionId,
-      inbox,
-      projectsDir: projectsDir(home, sessionId),
-      start,
+    agent.run({
+      resume: undefined,
       credentials,
       deniedHosts: new Set(),
-      internalApi: { url: 'http://127.0.0.1:1', tags: makeRunTags(), access: 'all' },
-      onEvent: () => {},
-      onToolCalls: (update) => {
-        calls = update(calls)
-      },
-      onUuid: () => {},
-      onResult: (result) => results.push(result),
-      onSpawn: () => {},
-      onAgentEnd: () => {},
-      onSandboxGone: () => {},
-      onInterrupt: (i) => {
-        interrupt = i
-      },
+      internalApi: { url: 'http://127.0.0.1:1', tag: crypto.randomUUID() },
+      prepare: Effect.void,
     }),
   )
   return {
-    inbox,
-    results,
+    send: agent.send,
+    end: agent.end,
+    replies,
     toolStarted: () => calls.length > 0,
-    interrupt: () => interrupt!(),
+    interrupt: () => Effect.runPromise(agent.interrupt),
     finished: () => Effect.runPromise(Fiber.await(fiber)),
     close: () => Effect.runPromise(Fiber.interrupt(fiber)),
   }
@@ -110,8 +105,7 @@ const placesOf = (rows: readonly Row[], uuid: string) => ({
 const received = (rows: readonly Row[], uuid: string) =>
   Object.values(placesOf(rows, uuid)).some(Boolean)
 
-const answered = (results: readonly SDKResultMessage[]) =>
-  results.flatMap((r) => r.user_message_uuids ?? [])
+const answered = (replies: readonly AgentReply[]) => replies.flatMap((r) => r.answered)
 
 const sleeps = (seconds: number) =>
   `Run \`sleep ${seconds} && echo slept\` with the Bash tool, then reply with exactly: done`
@@ -130,18 +124,18 @@ test.skipIf(token === undefined)(
     withHome(async (home) => {
       const sessionId = crypto.randomUUID()
       const [first, second] = [crypto.randomUUID(), crypto.randomUUID()]
-      const agent = startAgent(home, sessionId, { sessionId })
-      agent.inbox.push(userMessage(first, `${sleeps(8)}. Put the word first-done in the reply.`))
+      const agent = await startAgent(home, sessionId, [
+        { id: first, text: `${sleeps(8)}. Put the word first-done in the reply.` },
+      ])
       await until(agent.toolStarted)
-      agent.inbox.push(userMessage(second, 'Also put the word second-done in the reply.', 'next'))
-      await until(() => agent.results.length > 0)
-      agent.inbox.end()
+      agent.send({ id: second, text: 'Also put the word second-done in the reply.' })
+      await until(() => agent.replies.length > 0)
+      agent.end()
       expect(Exit.isSuccess(await agent.finished())).toBe(true)
 
-      expect(agent.results).toHaveLength(1)
-      expect(agent.results[0]!.user_message_uuids).toEqual(expect.arrayContaining([first, second]))
-      const reply = agent.results[0]!.subtype === 'success' ? agent.results[0]!.result : ''
-      expect(reply).toContain('second-done')
+      expect(agent.replies).toHaveLength(1)
+      expect(agent.replies[0]!.answered).toEqual(expect.arrayContaining([first, second]))
+      expect(agent.replies[0]!.text).toContain('second-done')
       const rows = transcriptRows(home, sessionId)
       expect(placesOf(rows, first).user).toBe(true)
       expect(placesOf(rows, second).queued).toBe(true)
@@ -150,7 +144,7 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
-  '送った uuid は、会話記録の user の uuid、mergedSendUuids、queued_command の source_uuid に残り、Host の照合は 4 つとも読まれたと数える',
+  '送った uuid は、会話記録の user の uuid と queued_command の source_uuid に残り、Host の照合は 4 つとも読まれたと数える',
   () =>
     withHome(async (home) => {
       const sessionId = crypto.randomUUID()
@@ -160,25 +154,24 @@ test.skipIf(token === undefined)(
         crypto.randomUUID(),
         crypto.randomUUID(),
       ]
-      const agent = startAgent(home, sessionId, { sessionId })
-      agent.inbox.push(userMessage(a, sleeps(6)))
+      // mergedSendUuids は優先度 'later' の Message にだけ付き、口は 'later' を送らないので、ここでは作れない。最初の 2 通の 2 通目と、ツールの間に送る c は queued_command に、d は user になる
+      const agent = await startAgent(home, sessionId, [
+        { id: a, text: sleeps(6) },
+        { id: b, text: 'Also put the word two in the reply.' },
+      ])
       await until(agent.toolStarted)
-      // 'next' はツールの区切りで今のターンに取り込まれ、続けて積んだ 'later' の 2 通は、次の 1 つのターンにまとまる
-      agent.inbox.push(userMessage(b, 'Also put the word two in the reply.', 'next'))
-      agent.inbox.push(userMessage(c, 'Reply with exactly: three', 'later'))
-      agent.inbox.push(userMessage(d, 'Reply with exactly: four', 'later'))
-      await until(() => answered(agent.results).length >= 4)
-      agent.inbox.end()
+      agent.send({ id: c, text: 'Reply with exactly: three' })
+      await until(() => answered(agent.replies).length >= 3)
+      agent.send({ id: d, text: 'Reply with exactly: four' })
+      await until(() => answered(agent.replies).length >= 4)
+      agent.end()
       await agent.finished()
 
-      expect(agent.results.map((r) => r.user_message_uuids)).toEqual([
-        [a, b],
-        [c, d],
-      ])
+      expect(answered(agent.replies)).toEqual(expect.arrayContaining([a, b, c, d]))
       const rows = transcriptRows(home, sessionId)
       expect(placesOf(rows, a).user).toBe(true)
       expect(placesOf(rows, b).queued).toBe(true)
-      expect(placesOf(rows, c).merged).toBe(true)
+      expect(placesOf(rows, c).queued).toBe(true)
       expect(placesOf(rows, d).user).toBe(true)
       expect(await unreadOf(projectsDir(home, sessionId), sessionId, [a, b, c, d])).toEqual(
         new Set(),
@@ -193,15 +186,16 @@ test.skipIf(token === undefined)(
     withHome(async (home) => {
       const sessionId = crypto.randomUUID()
       const [first, second] = [crypto.randomUUID(), crypto.randomUUID()]
-      const agent = startAgent(home, sessionId, { sessionId })
-      agent.inbox.push(userMessage(first, `${sleeps(6)}. Put the word first-done in the reply.`))
+      const agent = await startAgent(home, sessionId, [
+        { id: first, text: `${sleeps(6)}. Put the word first-done in the reply.` },
+      ])
       await until(agent.toolStarted)
-      agent.inbox.push(userMessage(second, 'Put the word second-done in the reply.', 'next'))
-      agent.inbox.end()
+      agent.send({ id: second, text: 'Put the word second-done in the reply.' })
+      agent.end()
       expect(Exit.isSuccess(await agent.finished())).toBe(true)
 
-      expect(answered(agent.results)).toEqual(expect.arrayContaining([first, second]))
-      const reply = agent.results.map((r) => (r.subtype === 'success' ? r.result : '')).join('\n')
+      expect(answered(agent.replies)).toEqual(expect.arrayContaining([first, second]))
+      const reply = agent.replies.map((r) => r.text).join('\n')
       expect(reply).toContain('second-done')
     }),
   600_000,
@@ -210,14 +204,13 @@ test.skipIf(token === undefined)(
 const stoppedMidTool = async (home: string, how: 'interrupt' | 'close') => {
   const sessionId = crypto.randomUUID()
   const [first, second] = [crypto.randomUUID(), crypto.randomUUID()]
-  const agent = startAgent(home, sessionId, { sessionId })
-  agent.inbox.push(userMessage(first, sleeps(90)))
+  const agent = await startAgent(home, sessionId, [{ id: first, text: sleeps(90) }])
   await until(agent.toolStarted)
-  agent.inbox.push(userMessage(second, 'Reply with exactly: queued-two', 'next'))
+  agent.send({ id: second, text: 'Reply with exactly: queued-two' })
   await Bun.sleep(2000)
   if (how === 'interrupt') {
     expect(await agent.interrupt()).toBe(true)
-    agent.inbox.end()
+    agent.end()
     await agent.finished()
   } else await agent.close()
   return { sessionId, first, second, agent }
@@ -228,17 +221,16 @@ const resumedAfterStop = async (
   stopped: Awaited<ReturnType<typeof stoppedMidTool>>,
 ) => {
   const third = crypto.randomUUID()
-  const agent = startAgent(home, stopped.sessionId, { resume: stopped.sessionId })
-  agent.inbox.push(userMessage(third, 'Reply with exactly: three'))
-  await until(() => agent.results.length > 0)
-  agent.inbox.end()
+  const agent = await startAgent(home, stopped.sessionId, [
+    { id: third, text: 'Reply with exactly: three' },
+  ])
+  await until(() => agent.replies.length > 0)
+  agent.end()
   await agent.finished()
   const rows = transcriptRows(home, stopped.sessionId)
-  expect(agent.results).toHaveLength(1)
-  expect(agent.results[0]!.user_message_uuids).toEqual([third])
-  expect(agent.results[0]!.subtype === 'success' ? agent.results[0]!.result : '').not.toContain(
-    'queued-two',
-  )
+  expect(agent.replies).toHaveLength(1)
+  expect(agent.replies[0]!.answered).toEqual([third])
+  expect(agent.replies[0]!.text).not.toContain('queued-two')
   expect(rows.filter((r) => r.type === 'user' && r.uuid === stopped.first)).toHaveLength(1)
   expect(bashCalls(rows, 'sleep 90')).toBe(1)
   expect(JSON.stringify(rows.filter((r) => r.type === 'assistant'))).not.toContain('queued-two')
@@ -252,7 +244,7 @@ test.skipIf(token === undefined)(
       const stopped = await stoppedMidTool(home, 'interrupt')
       const rows = transcriptRows(home, stopped.sessionId)
       expect(received(rows, stopped.second)).toBe(false)
-      expect(answered(stopped.agent.results)).not.toContain(stopped.second)
+      expect(answered(stopped.agent.replies)).not.toContain(stopped.second)
       expect(placesOf(rows, stopped.first).user).toBe(true)
       expect(
         readFileSync(

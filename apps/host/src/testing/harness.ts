@@ -17,6 +17,8 @@ import { hostTokenPath } from '@kurumi/host-api'
 
 import type { Script } from './fake-cli.ts'
 
+export { dockerLabel } from '@kurumi/agent/sandbox'
+
 export const completeLines = (path: string): string[] => {
   for (let i = 0; i < 100; i++) {
     const text = readFileSync(path, 'utf8')
