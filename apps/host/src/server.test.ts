@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -124,16 +132,24 @@ test('許した Web の出自のほかと、自分の番地でない Host ヘッ
   expect(await ok((c) => c.connections.list())).toEqual([])
 })
 
-test('同じ port で起こした 2 つ目の Host は落ち、動いている Host のトークンを替えない', async () => {
-  const second = Bun.spawn(['bun', join(import.meta.dir, 'main.ts')], {
-    env: { ...process.env, KURUMI_HOME: host.home, KURUMI_HOST_PORT: new URL(host.url).port },
-    stdout: 'ignore',
-    stderr: 'ignore',
-  })
-  expect(await second.exited).not.toBe(0)
+test('動いている Host と同じ Kurumi Home で起こした 2 つ目の Host は、錠で落ち、トークンを替えない', async () => {
+  const second = await docker.startThatExits(host.home)
+  expect(second.code).not.toBe(0)
   expect(readFileSync(hostTokenPath(host.home), 'utf8')).toBe(host.token)
-  expect((await ok((c) => c.status())).pid).not.toBe(second.pid)
-})
+  await ok((c) => c.status())
+}, 30_000)
+
+test('動いている Host と同じ port で起こした 2 つ目の Host は、別の Kurumi Home でも落ち、トークンを書かない', async () => {
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
+  try {
+    const second = await docker.startThatExits(other, Number(new URL(host.url).port))
+    expect(second.code).not.toBe(0)
+    expect(existsSync(hostTokenPath(other))).toBe(false)
+    expect(readFileSync(hostTokenPath(host.home), 'utf8')).toBe(host.token)
+  } finally {
+    rmSync(other, { recursive: true, force: true })
+  }
+}, 30_000)
 
 test('Docker が見つからない Host は、Action の一覧だけを断り、ほかの操作は今までどおり動く', async () => {
   const noDocker = await startHost('http://localhost:5173', { PATH: dirname(process.execPath) })

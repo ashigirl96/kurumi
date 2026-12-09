@@ -28,8 +28,10 @@ export type FakeRun = {
   readonly crash: () => void
   /** 止める要求を受けたら終わる */
   readonly interrupted: Deferred.Deferred<void>
-  /** `run` が始まってから読める。Host が発行した名札を含む */
-  readonly internalApi: Effect.Effect<RunSetup['internalApi']>
+  /** `run` が始まってから読める */
+  readonly setup: Effect.Effect<RunSetup>
+  /** Agent が終わるときに残す再開の印。省くと `undefined` */
+  readonly resume: (value: string) => void
 }
 
 export type ContainerHold = {
@@ -71,6 +73,7 @@ export const fakeSandbox = () => {
     const done = Deferred.makeUnsafe<void, Error>()
     const interruptSeen = Deferred.makeUnsafe<void>()
     const setupSeen = Deferred.makeUnsafe<RunSetup>()
+    let left: string | undefined
     let inputEnded = false
     let agentEnded = false
     let ignoring = false
@@ -127,7 +130,8 @@ export const fakeSandbox = () => {
         Deferred.doneUnsafe(done, Effect.fail(new Error('the agent crashed')))
       },
       interrupted: interruptSeen,
-      internalApi: Effect.map(Deferred.await(setupSeen), (s) => s.internalApi),
+      setup: Deferred.await(setupSeen),
+      resume: (value) => void (left = value),
     }
     started.push(fake)
     Deferred.doneUnsafe(waitFor(started.length - 1), Effect.succeed(fake))
@@ -151,7 +155,7 @@ export const fakeSandbox = () => {
       run,
       outcome: Effect.sync(() => ({
         unread: new Set(handed.filter((p) => !read.has(p.id)).map((p) => p.id)),
-        resume: undefined,
+        resume: left,
       })),
     }
   }

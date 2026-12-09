@@ -52,9 +52,10 @@ const spawnHost = (
 const startHostThatExits = async (
   env: Record<string, string>,
   home: string,
+  port?: number,
 ): Promise<{ readonly code: number | null; readonly output: string }> => {
-  const { proc } = spawnHost('http://localhost:5173', env, home, await freePort(), 'pipe')
-  const timer = setTimeout(() => proc.kill('SIGKILL'), 30_000)
+  const { proc } = spawnHost('http://localhost:5173', env, home, port ?? (await freePort()), 'pipe')
+  const timer = setTimeout(() => proc.kill('SIGKILL'), 20_000)
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -72,23 +73,9 @@ export const startHost = async (
   webOrigin = 'http://localhost:5173',
   env: Record<string, string> = {},
   home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-'))),
-  captureLogs = false,
 ) => {
   const port = await freePort()
-  const { proc, deniedHosts } = spawnHost(
-    webOrigin,
-    env,
-    home,
-    port,
-    captureLogs ? 'pipe' : 'ignore',
-  )
-  let logs = ''
-  for (const stream of [proc.stdout, proc.stderr])
-    if (stream instanceof ReadableStream)
-      void (async () => {
-        const decoder = new TextDecoder()
-        for await (const chunk of stream) logs += decoder.decode(chunk, { stream: true })
-      })()
+  const { proc, deniedHosts } = spawnHost(webOrigin, env, home, port, 'ignore')
   const url = `http://127.0.0.1:${port}`
   let token = ''
   for (let i = 0; ; i++) {
@@ -108,7 +95,6 @@ export const startHost = async (
     deniedHosts,
     url,
     token,
-    logs: () => logs,
     stop: async () => {
       proc.kill('SIGINT')
       await proc.exited
@@ -151,7 +137,7 @@ esac
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')
         : [],
     start: (home?: string) => startHost('http://localhost:5173', env, home),
-    startThatExits: (home: string) => startHostThatExits(env, home),
+    startThatExits: (home: string, port?: number) => startHostThatExits(env, home, port),
     remove: () => rmSync(bin, { recursive: true, force: true }),
   }
 }

@@ -24,6 +24,8 @@ export type Harness = {
   readonly open: (home?: string) => Effect.Effect<Host, never, Scope.Scope>
   /** 今の Kurumi Home の中身を、書き込みの途中を挟まずに写す。kill -9 で落ちた Host が残すものと同じ */
   readonly crashImage: (home?: string) => string
+  /** これまでに出た Warn と Error のログ */
+  readonly warnings: () => readonly string[]
 }
 
 const warningText = (message: unknown) =>
@@ -79,7 +81,7 @@ export const kurumiTest = async (
         cpSync(from, image, { recursive: true })
         return image
       }
-      yield* program({ sandbox, home, open, crashImage })
+      yield* program({ sandbox, home, open, crashImage, warnings: () => warnings })
     }).pipe(
       Effect.scoped,
       Effect.provide(

@@ -8,24 +8,7 @@ import { Effect, Logger, type Scope } from 'effect'
 import { TestClock } from 'effect/testing'
 
 import { type OccurrenceIds, openKurumiDb } from '../db.ts'
-import { makeFailureLog, makeSchedules, type ScheduleOperations } from './schedules.ts'
-
-test('a failure is reported once per Schedule and message until that Schedule succeeds', () => {
-  const log = makeFailureLog()
-  expect([
-    log.shouldReport('a', 'disk full'),
-    log.shouldReport('a', 'disk full'),
-    log.shouldReport('b', 'disk full'),
-    log.shouldReport('a', 'locked'),
-    log.shouldReport('a', 'locked'),
-  ]).toEqual([true, false, true, true, false])
-  log.succeeded('a')
-  expect([
-    log.shouldReport('a', 'locked'),
-    log.shouldReport('a', 'locked'),
-    log.shouldReport('b', 'disk full'),
-  ]).toEqual([true, false, false])
-})
+import { makeSchedules, type ScheduleOperations } from './schedules.ts'
 
 const minute = 60_000
 const hour = 60 * minute

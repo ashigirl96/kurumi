@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-import { agentImageDir, agentImageTag } from './image.ts'
+import { agentImageTag } from './image.ts'
 import { containerEnv, dockerRunArgs, type SandboxSpec } from './sandbox.ts'
 
 const spec: SandboxSpec = {
@@ -38,7 +41,26 @@ test('コンテナの環境は、入口が待つ 127.0.0.1 のプロキシと CA
   expect(env['CLAUDE_CODE_OAUTH_TOKEN']).toBe('kurumi-dummy-oauth-token')
 })
 
-test('イメージのタグはコンテキストの中身から決まる', () => {
-  expect(agentImageTag()).toMatch(/^kurumi-agent:[0-9a-f]{12}$/)
-  expect(agentImageTag(agentImageDir)).toBe(agentImageTag())
+test('イメージのタグはコンテキストの中身と名前から決まり、置き場所には依らない', () => {
+  const dirs: string[] = []
+  const context = (top: string, nested: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'kurumi-image-tag-'))
+    dirs.push(dir)
+    mkdirSync(join(dir, 'etc'))
+    writeFileSync(join(dir, 'Dockerfile'), top)
+    writeFileSync(join(dir, 'etc', 'a.json'), nested)
+    return dir
+  }
+  try {
+    const base = context('FROM x', '{}')
+    const tag = agentImageTag(base)
+    expect(tag).toMatch(/^kurumi-agent:[0-9a-f]{12}$/)
+    expect(agentImageTag(context('FROM x', '{}'))).toBe(tag)
+    expect(agentImageTag(context('FROM y', '{}'))).not.toBe(tag)
+    expect(agentImageTag(context('FROM x', '[]'))).not.toBe(tag)
+    renameSync(join(base, 'etc', 'a.json'), join(base, 'etc', 'b.json'))
+    expect(agentImageTag(base)).not.toBe(tag)
+  } finally {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -9,7 +9,7 @@ import { finishedRun, kurumiTest, runIdOf, until } from './testing/kurumi.ts'
 
 const call = (run: FakeRun, method: string, path: string, tag?: string) =>
   Effect.gen(function* () {
-    const api = yield* run.internalApi
+    const api = (yield* run.setup).internalApi
     const response = yield* Effect.promise(() =>
       fetch(`${api.url}${path}`, {
         method,
@@ -69,7 +69,7 @@ test('取り消された Run の名札も外れ、名札が無い・知らない
       const sent = yield* kurumi.sendMessage({ text: 'hi' })
       const agent = yield* t.sandbox.run(0)
       expect(yield* call(agent, 'GET', '/api/schedules', 'unknown')).toBe(403)
-      const api = yield* agent.internalApi
+      const api = (yield* agent.setup).internalApi
       expect((yield* Effect.promise(() => fetch(`${api.url}/api/schedules`))).status).toBe(403)
 
       yield* kurumi.cancelRun(runIdOf(sent))
