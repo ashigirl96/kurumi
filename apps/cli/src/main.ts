@@ -88,11 +88,14 @@ const originText = ({ origin: o }: HostRequest) =>
     : `, from schedule ${o.scheduleName} (${o.scheduleId}) scheduled for ${new Date(o.scheduledAt).toISOString()}${o.scheduleRemoved ? ', which was removed' : ''}`
 
 const messageLine = (m: Message) =>
-  m._tag === 'request'
-    ? `${m.id}\t${statusText(m.status)}${originText(m)}\t${oneLine(m.text)}`
-    : `${m.id}\t${m.ok ? 'reply' : `failed reply (${m.error ?? 'unknown'})`} to ${
-        m.requestIds.length === 0 ? 'no request' : m.requestIds.join(', ')
-      }\t${oneLine(m.text)}`
+  Match.valueTags(m, {
+    request: (r) => `${r.id}\t${statusText(r.status)}${originText(r)}\t${oneLine(r.text)}`,
+    reply: (r) =>
+      `${r.id}\t${r.ok ? 'reply' : `failed reply (${r.error ?? 'unknown'})`} to ${
+        r.requestIds.length === 0 ? 'no request' : r.requestIds.join(', ')
+      }\t${oneLine(r.text)}`,
+    remark: (r) => `${r.id}\tremark from run ${r.runId}\t${oneLine(r.text)}`,
+  })
 
 const runEnd = (status: Run['status']) =>
   status._tag === 'interrupted' ? `interrupted by the ${status.by}` : status._tag

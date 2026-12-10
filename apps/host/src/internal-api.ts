@@ -1,10 +1,17 @@
 import { randomBytes } from 'node:crypto'
 
 import { BunHttpServer } from '@effect/platform-bun'
-import { SchedulesGroup } from '@kurumi/host-api'
-import { Context, Effect, Layer } from 'effect'
+import { Remark, SchedulesGroup } from '@kurumi/host-api'
+import { Context, Effect, Layer, Schema } from 'effect'
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
-import { HttpApi, HttpApiBuilder, OpenApi } from 'effect/http-api'
+import {
+  HttpApi,
+  HttpApiBuilder,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+  OpenApi,
+} from 'effect/http-api'
 
 import type { ScheduleOperations } from './schedules/schedules.ts'
 
@@ -25,8 +32,9 @@ const runOperations: Record<RequestOrigin, readonly string[]> = {
     'schedules.pause',
     'schedules.resume',
     'schedules.remove',
+    'messages.send',
   ],
-  schedule: ['schedules.list', 'schedules.get'],
+  schedule: ['schedules.list', 'schedules.get', 'messages.send'],
 }
 
 export type RunBadge = {
@@ -53,8 +61,36 @@ export const makeRunTags = () => {
 }
 export type RunTags = ReturnType<typeof makeRunTags>
 
+export class RemarkNotRecorded extends Schema.TaggedError<RemarkNotRecorded>()(
+  'RemarkNotRecorded',
+  { message: Schema.String },
+  { httpApiStatus: 500 },
+) {}
+
+export type RemarkOperations = {
+  readonly sendRemark: (
+    badge: Pick<RunBadge, 'runId' | 'sessionId'>,
+    text: string,
+  ) => Effect.Effect<Remark, RemarkNotRecorded>
+}
+
+// 宛先は名札の Session だけなので、宛先らしい欄は黙って捨てずに断る
+class RemarksGroup extends HttpApiGroup.make('messages').add(
+  HttpApiEndpoint.post('send', '/messages', {
+    payload: Schema.Struct({ text: Schema.NonEmptyString }),
+    success: Remark.pipe(HttpApiSchema.status(201)),
+    error: RemarkNotRecorded,
+  })
+    .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
+    .annotate(
+      OpenApi.Description,
+      'Send a Remark: a message the user reads in this Session while you keep working, such as progress on a long task or something you found that they should know before you finish. It answers no request; your final answer still does, so do not repeat in it what you already said in a Remark. Returns the recorded Remark, or fails with the reason if it was not recorded; then decide whether to go on without it.',
+    ),
+) {}
+
 export class InternalApi extends HttpApi.make('kurumi-internal')
   .add(SchedulesGroup)
+  .add(RemarksGroup)
   .prefix('/api') {}
 
 export const scheduleHandlers =
@@ -112,12 +148,23 @@ const guard =
       return yield* app
     })
 
-export const serveInternalApi = (kurumi: ScheduleOperations, tags: RunTags) =>
+export const serveInternalApi = (kurumi: ScheduleOperations & RemarkOperations, tags: RunTags) =>
   Effect.gen(function* () {
     const context = yield* Layer.build(
       HttpRouter.serve(
         HttpApiBuilder.layer(InternalApi).pipe(
           Layer.provide(HttpApiBuilder.group(InternalApi, 'schedules', scheduleHandlers(kurumi))),
+          Layer.provide(
+            HttpApiBuilder.group(InternalApi, 'messages', (handlers) =>
+              handlers.handle('send', ({ payload, request }) => {
+                // 守りを通った後に Run が終わって名札が外れることがある
+                const badge = tags.badgeOf(request.headers[runTagHeader])
+                return badge === undefined
+                  ? Effect.fail(new RemarkNotRecorded({ message: 'The Run tag was revoked.' }))
+                  : kurumi.sendRemark(badge, payload.text)
+              }),
+            ),
+          ),
         ),
         { middleware: guard(tags), disableLogger: true, disableListenLog: true },
       ).pipe(Layer.provideMerge(BunHttpServer.layer({ port: 0, hostname: '127.0.0.1' }))),

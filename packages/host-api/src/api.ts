@@ -88,6 +88,15 @@ export const Reply = Schema.TaggedStruct('reply', {
 })
 export type Reply = typeof Reply.Type
 
+/** Agent が Run の中で利用者に向けて出す途中の発言。どの Request にも答えない */
+export const Remark = Schema.TaggedStruct('remark', {
+  id: Schema.String,
+  runId: Schema.String,
+  createdAt: Schema.Number,
+  text: Schema.String,
+})
+export type Remark = typeof Remark.Type
+
 /** Claude Code が自分で始めたやり取りや、準備の失敗・異常終了の空の結果は、Run に渡したどの Request にも当たらない */
 export const UnansweredResult = Schema.Struct({
   createdAt: Schema.Number,
@@ -107,6 +116,8 @@ export const Run = Schema.Struct({
   occurrence: Schema.optional(Schema.Struct({ id: Schema.String, scheduleId: Schema.String })),
   /** 作った順 */
   replies: Schema.Array(Reply),
+  /** 記録した順 */
+  remarks: Schema.Array(Remark),
   /** 答えた Request の無い処理の結果。作った順 */
   results: Schema.Array(UnansweredResult),
   events: Schema.Array(GatewayEvent),
@@ -149,7 +160,7 @@ export const Request = Schema.TaggedStruct('request', {
 })
 export type Request = typeof Request.Type
 
-export const Message = Schema.Union([Request, Reply])
+export const Message = Schema.Union([Request, Reply, Remark])
 export type Message = typeof Message.Type
 
 export const Session = Schema.Struct({

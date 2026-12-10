@@ -3,14 +3,29 @@ import { expect, test } from 'bun:test'
 import { ScheduleNotFound } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
-import { makeRunTags, runTagHeader, serveInternalApi } from './internal-api.ts'
+import {
+  makeRunTags,
+  RemarkNotRecorded,
+  type RemarkOperations,
+  runTagHeader,
+  serveInternalApi,
+} from './internal-api.ts'
 import type { ScheduleOperations } from './schedules/schedules.ts'
 
 const missing = (id: string) => Effect.fail(new ScheduleNotFound({ id }))
 
 const added: unknown[] = []
 
-const operations: ScheduleOperations = {
+const remarks: unknown[] = []
+
+const operations: ScheduleOperations & RemarkOperations = {
+  sendRemark: (badge, text) =>
+    text === 'fail'
+      ? Effect.fail(new RemarkNotRecorded({ message: 'database is locked' }))
+      : Effect.sync(() => {
+          remarks.push({ runId: badge.runId, sessionId: badge.sessionId, text })
+          return { _tag: 'remark', id: 'rm', runId: badge.runId, createdAt: 0, text } as const
+        }),
   listSchedules: Effect.succeed([]),
   addSchedule: (input) =>
     Effect.sync(() => added.push(input)).pipe(Effect.flatMap(() => Effect.die('not called'))),
@@ -28,7 +43,7 @@ const withInternalApi = (
   use: (
     tags: ReturnType<typeof makeRunTags>,
     call: (method: string, path: string, tag?: string, body?: unknown) => Promise<number>,
-    text: (path: string, init?: { method: string; tag: string }) => Promise<string>,
+    text: (path: string, init?: { method: string; tag: string; body?: unknown }) => Promise<string>,
   ) => Promise<void>,
 ) => {
   const tags = makeRunTags()
@@ -55,6 +70,7 @@ const withInternalApi = (
                 await fetch(`${url}${path}`, {
                   method: init?.method ?? 'GET',
                   headers: init === undefined ? {} : { [runTagHeader]: init.tag },
+                  ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
                 })
               ).text(),
           ),
@@ -108,12 +124,13 @@ test('名札は、Run と Session と、Request の出どころから決まる�
         'schedules.pause',
         'schedules.resume',
         'schedules.remove',
+        'messages.send',
       ],
     })
     expect(tags.badgeOf(tags.issue(schedule))).toEqual({
       runId: 'r2',
       sessionId: 's2',
-      operations: ['schedules.list', 'schedules.get'],
+      operations: ['schedules.list', 'schedules.get', 'messages.send'],
     })
     expect(tags.badgeOf(undefined)).toBeUndefined()
   }))
@@ -132,7 +149,7 @@ test('Occurrence の Run は Schedule の一覧と取得だけを呼べ、ほか
     ] as const)
       expect([method, path, await call(method, path, occurrence)]).toEqual([method, path, 403])
     expect(await text('/api/schedules/x', { method: 'DELETE', tag: occurrence })).toBe(
-      'This Run may not call schedules.remove. It may call schedules.list, schedules.get.',
+      'This Run may not call schedules.remove. It may call schedules.list, schedules.get, messages.send.',
     )
     expect(await call('DELETE', '/api/schedules/x', mine)).toBe(404)
   }))
@@ -149,7 +166,7 @@ test('内部 API に無い操作は一覧に無いので、どの Run にも理�
         ['POST', '/api/runs/x/cancel'],
         ['GET', '/api/sessions'],
         ['GET', '/api/runs'],
-        ['POST', '/api/messages'],
+        ['GET', '/api/messages/x'],
         ['GET', '/api/status'],
         ['GET', '/schedules'],
         ['HEAD', '/api/schedules'],
@@ -160,4 +177,18 @@ test('内部 API に無い操作は一覧に無いので、どの Run にも理�
     expect(await text('/api/connections', { method: 'GET', tag: tags.issue(user) })).toBe(
       'GET /api/connections is not an operation of the Internal API.',
     )
+  }))
+
+test('Remark は名札の Run と Session に宛て、空の文と宛先らしい欄は断り、記録できなければ理由を返す', () =>
+  withInternalApi(async (tags, call, text) => {
+    const tag = tags.issue(schedule)
+    expect(await call('POST', '/api/messages', tag, { text: 'half way' })).toBe(201)
+    expect(remarks).toEqual([{ runId: 'r2', sessionId: 's2', text: 'half way' }])
+    expect(await call('POST', '/api/messages', tag, { text: '' })).toBe(400)
+    expect(await call('POST', '/api/messages', tag, { text: 'x', sessionId: 's1' })).toBe(400)
+    expect(remarks).toHaveLength(1)
+    expect(await call('POST', '/api/messages', tag, { text: 'fail' })).toBe(500)
+    expect(
+      JSON.parse(await text('/api/messages', { method: 'POST', tag, body: { text: 'fail' } })),
+    ).toEqual({ _tag: 'RemarkNotRecorded', message: 'database is locked' })
   }))

@@ -5,6 +5,7 @@ import type {
   Connection,
   Message,
   Occurrence,
+  Remark,
   Reply,
   Request as HostRequest,
   Run,
@@ -94,6 +95,7 @@ const runs: Run[] = [
     startedAt: now - 5000,
     status: { _tag: 'running' },
     replies: [],
+    remarks: [],
     results: [],
     events: [],
     toolCalls: [],
@@ -115,6 +117,7 @@ const runs: Run[] = [
         requestIds: ['m-1'],
       },
     ],
+    remarks: [],
     results: [],
     events: [
       {
@@ -136,6 +139,7 @@ const runs: Run[] = [
     finishedAt: now - 3_500_000,
     status: { _tag: 'failed', reason: 'boom' },
     replies: [],
+    remarks: [],
     results: [],
     events: [{ kind: 'refused', status: 403, host: 'evil.test', port: 443 }],
     toolCalls: [],
@@ -558,6 +562,50 @@ test('Session の詳細は、Reply を記録した位置に置き、答えた Re
   )
   within(items[2]!).getByText('answers 1 request: “A”')
   within(items[4]!).getByText('answers 2 requests: “B with a line break”, “C”')
+})
+
+test('Session の詳細は、Remark を記録した位置に Reply と見分けられる形で置き、どの Request にも答えたと示さない', () => {
+  const remark = (id: string, text: string): Remark => ({
+    _tag: 'remark',
+    id,
+    runId: 'run-2',
+    createdAt: now - 2500,
+    text,
+  })
+  const items = conversation([
+    message('m-1', 'A', 3000, answered('1')),
+    remark('rm-1', 'looked at 3 of 10 files'),
+    message('m-2', 'B', 2000, answered('1')),
+    remark('rm-2', 'found the bug'),
+    reply('1', ['m-1', 'm-2'], now - 1000),
+  ])
+  const texts = ['A', 'looked at 3 of 10 files', 'B', 'found the bug', 'reply 1']
+  texts.forEach((text, i) => within(items[i]!).getByText(text, { selector: 'pre' }))
+  for (const i of [1, 3]) {
+    within(items[i]!).getByText('Remark')
+    within(items[i]!).getByText(/from run run-2/)
+    expect(within(items[i]!).queryByText(/Reply|answers/)).toBeNull()
+  }
+  within(items[4]!).getByText('Reply')
+})
+
+test('Run は、その Run の Remark を記録した順に Reply と分けて出す', () => {
+  const run: Run = {
+    ...runs[1]!,
+    remarks: [
+      { _tag: 'remark', id: 'rm-1', runId: 'run-2', createdAt: now - 50_000, text: 'step 1 done' },
+      { _tag: 'remark', id: 'rm-2', runId: 'run-2', createdAt: now - 40_000, text: 'step 2 done' },
+    ],
+  }
+  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  fireEvent.click(screen.getByText('run-2'))
+  const remarks = screen.getByRole('region', { name: 'Remarks' })
+  expect(
+    within(remarks)
+      .getAllByText(/step \d done/, { selector: 'pre' })
+      .map((e) => e.textContent),
+  ).toEqual(['step 1 done', 'step 2 done'])
+  expect(within(remarks).queryByText('opened pull request 7')).toBeNull()
 })
 
 test('Session の詳細から、その Session に Message を送れ、送り先の Session を選ぶ欄は出さない', async () => {

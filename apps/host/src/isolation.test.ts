@@ -618,7 +618,7 @@ const newSchedule = (name: string) => ({
 })
 
 test.skipIf(!enabled)(
-  '内部 API は、コンテナの中の curl からも、kurumi.internal で Schedule を操作でき、名札は上書きされ、Occurrence の Run は書けず、ほかの操作には届かない',
+  '内部 API は、コンテナの中の curl からも、kurumi.internal で Schedule を操作して Remark を出せ、名札は上書きされ、Occurrence の Run は Schedule を書けず、ほかの操作には届かない',
   async () => {
     const holding = holdingDocker()
     const host = await startHost('http://localhost:5173', {
@@ -671,7 +671,7 @@ test.skipIf(!enabled)(
         ['GET', '/api/sessions'],
         ['GET', '/api/runs'],
         ['POST', `/api/runs/${messageRun}/cancel`],
-        ['POST', '/api/messages', { text: 'x' }],
+        ['GET', `/api/messages/${message.id}`],
         ['GET', '/api/status'],
       ] as const)
         expect([
@@ -707,6 +707,17 @@ test.skipIf(!enabled)(
         ).code,
       ).not.toBe(0)
       expect((await call('GET', '/api/schedules')).json).toHaveLength(1)
+
+      const remark = await internal(messageAgent, 'POST', '/api/messages', {
+        body: { text: 'from the agent' },
+        headers: forged,
+      })
+      expect(remark.status).toBe(201)
+      expect(remark.json).toMatchObject({ _tag: 'remark', runId: messageRun })
+      expect((await call('GET', `/api/sessions/${message.sessionId}`)).json.messages).toEqual([
+        expect.objectContaining({ _tag: 'request', id: message.id }),
+        remark.json,
+      ])
 
       const source = (
         await call('POST', '/api/schedules', {
@@ -745,6 +756,16 @@ test.skipIf(!enabled)(
         ].map((r) => r.status)
       expect(await writes()).toEqual([403, 403, 403, 403, 403])
       expect((await call('GET', '/api/schedules')).json).toEqual(before)
+      const occurrenceRemark = await internal(occurrenceAgent, 'POST', '/api/messages', {
+        body: { text: 'from the occurrence' },
+      })
+      expect(occurrenceRemark.json).toMatchObject({ _tag: 'remark', runId: occurrenceRun })
+      expect(
+        (await call('GET', `/api/runs/${occurrenceRun}`)).json.remarks.map(
+          (r: { text: string }) => r.text,
+        ),
+      ).toEqual(['from the occurrence'])
+      expect((await call('GET', `/api/runs/${messageRun}`)).json.remarks).toEqual([remark.json])
 
       expect((await call('DELETE', `/api/schedules/${source.id}`)).status).toBe(204)
       expect((await internal(occurrenceAgent, 'GET', `/api/schedules/${source.id}`)).status).toBe(

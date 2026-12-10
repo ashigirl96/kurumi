@@ -107,6 +107,7 @@ const run = (over: Partial<Run> = {}): Run => ({
   startedAt: at,
   status: { _tag: 'succeeded' },
   replies: [],
+  remarks: [],
   results: [],
   events: [],
   toolCalls: [],
@@ -289,7 +290,7 @@ test('session list は、動いている Run があればその id を、無け�
   expect((await kurumi(['session', 'list'], host)).out).toBe(`s-2\t${iso}\trun-2\ns-1\t${iso}\t-\n`)
 })
 
-test('session show は、Request と Reply を記録の順に、Schedule の Request はその出どころと一緒に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
+test('session show は、Request・Reply・Remark を記録の順に、Schedule の Request はその出どころと一緒に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
   const scheduled = reply({ id: 'rp-0', requestIds: ['q-0'], text: 'scheduled\n answer' })
   const fromSchedule = (scheduleRemoved: boolean) =>
     message(
@@ -319,6 +320,7 @@ test('session show は、Request と Reply を記録の順に、Schedule の Req
       fromSchedule(false),
       scheduled,
       message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-1' }, { reply: answered }),
+      { _tag: 'remark', id: 'rm-1', runId: 'run-1', createdAt: at, text: 'looking\n into it' },
       message(
         { _tag: 'answered', runId: 'run-1', replyId: 'rp-1' },
         { id: 'm-2', text: 'second', reply: answered },
@@ -356,6 +358,7 @@ test('session show は、Request と Reply を記録の順に、Schedule の Req
       `q-0\tanswered by reply rp-0, from schedule morning (sch-1) scheduled for ${iso}\tsay hi`,
       'rp-0\treply to q-0\tscheduled answer',
       'm-1\tanswered by reply rp-1\thello',
+      'rm-1\tremark from run run-1\tlooking into it',
       'm-2\tanswered by reply rp-1\tsecond',
       'rp-1\treply to m-1, m-2\tthe answer',
       'm-3\tanswered by reply rp-2\tthird',

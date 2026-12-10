@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { Request, Run, ToolCall } from '@kurumi/host-api'
+import type { Request, Run, SessionDetail, ToolCall } from '@kurumi/host-api'
 import { dockerLabel, startHost } from '@kurumi/host/testing'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
@@ -235,6 +235,44 @@ test.skipIf(token === undefined)(
     } finally {
       if (added !== undefined) await apiJson(`/schedules/${added.id}`, 'DELETE').catch(() => {})
     }
+  },
+  300_000,
+)
+
+test.skipIf(token === undefined)(
+  'Agent が kurumi Plugin の messages.send で出した Remark が、Credential Gateway と Internal API を通って、その Run の Session に Reply より前に記録される',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const marker = `kurumi-remark-${crypto.randomUUID().slice(0, 8)}`
+    const r = await start(
+      `Using only the Actions listed in your rules, send a Remark whose text is exactly ${marker}. Then reply with exactly: done`,
+    )
+    expect(r.code).toBe(0)
+    const detail: SessionDetail = await apiJson(`/sessions/${r.session}`)
+    expect(detail.messages.map((m) => [m._tag, m._tag === 'remark' ? m.runId : m.text])).toEqual([
+      ['request', expect.stringContaining(marker)],
+      ['remark', r.run],
+      ['reply', expect.any(String)],
+    ])
+    const remark = detail.messages[1]!
+    expect(remark.text).toContain(marker)
+    const run: Run = JSON.parse((await kurumi(['run', 'show', r.run])).out)
+    expect(run.remarks).toEqual(detail.messages.filter((m) => m._tag === 'remark'))
+    expect(run.toolCalls).toContainEqual(
+      expect.objectContaining({
+        name: 'Bash',
+        input: expect.objectContaining({ command: expect.stringContaining('kurumi.messages') }),
+      }),
+    )
+    expect(run.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'sent',
+        connection: 'kurumi.internal',
+        method: 'POST',
+        path: '/api/messages',
+        status: 201,
+      }),
+    )
   },
   300_000,
 )

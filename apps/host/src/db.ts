@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 
 import type {
   Occurrence,
+  Remark,
   Reply,
   Request,
   RequestStatus,
@@ -36,7 +37,7 @@ export type StoredRequest = Omit<Request, 'status'> & {
   readonly outcome?: Extract<RequestStatus, { readonly _tag: 'answered' | 'unanswered' }>
 }
 
-export type StoredMessage = StoredRequest | Reply
+export type StoredMessage = StoredRequest | Reply | Remark
 
 export type StoredSchedule = {
   readonly id: string
@@ -94,7 +95,7 @@ type MessageRow = {
   seq: number
   id: string
   session_id: string
-  kind: 'request' | 'reply'
+  kind: 'request' | 'reply' | 'remark'
   text: string
   created_at: number
   outcome: 'answered' | 'read' | null
@@ -123,7 +124,11 @@ const statusOf = (r: Pick<RunRow, 'status' | 'reason' | 'interrupted_by'>): RunS
         : { _tag: 'running' }
 
 /** 動いている Run の `events`・`toolCalls` は終えるまで DB に無いので、空で返し、Host のメモリが埋める */
-const toRun = (r: RunRow, replies: readonly Reply[], results: readonly UnansweredResult[]): Run => {
+const toRun = (
+  r: RunRow,
+  said: readonly (Reply | Remark)[],
+  results: readonly UnansweredResult[],
+): Run => {
   const detail: Detail = JSON.parse(r.detail)
   return {
     id: r.id,
@@ -131,7 +136,8 @@ const toRun = (r: RunRow, replies: readonly Reply[], results: readonly Unanswere
     startedAt: r.started_at,
     ...(r.finished_at === null ? {} : { finishedAt: r.finished_at }),
     status: statusOf(r),
-    replies,
+    replies: said.filter((m) => m._tag === 'reply'),
+    remarks: said.filter((m) => m._tag === 'remark'),
     results,
     ...(r.occurrence_id === null
       ? {}
@@ -183,13 +189,13 @@ const toResult = (r: ResultRow): UnansweredResult => ({
 
 const toRuns = (
   rows: readonly RunRow[],
-  replies: readonly Reply[],
+  said: readonly (Reply | Remark)[],
   results: readonly ResultRow[],
 ) => {
-  const repliesOf = Map.groupBy(replies, (r) => r.runId)
+  const saidBy = Map.groupBy(said, (m) => m.runId)
   const resultsOf = Map.groupBy(results, (r) => r.run_id)
   return rows.map((r) =>
-    toRun(r, repliesOf.get(r.id) ?? [], (resultsOf.get(r.id) ?? []).map(toResult)),
+    toRun(r, saidBy.get(r.id) ?? [], (resultsOf.get(r.id) ?? []).map(toResult)),
   )
 }
 
@@ -203,6 +209,16 @@ const toReply = (r: MessageRow): Reply => ({
   text: r.text,
   requestIds: JSON.parse(r.request_ids!),
 })
+
+const toRemark = (r: MessageRow): Remark => ({
+  _tag: 'remark',
+  id: r.id,
+  runId: r.run_id!,
+  createdAt: r.created_at,
+  text: r.text,
+})
+
+const toSaid = (r: MessageRow) => (r.kind === 'reply' ? toReply(r) : toRemark(r))
 
 const toRequest = (m: MessageRow, reply: Reply | undefined): StoredRequest => ({
   _tag: 'request',
@@ -671,8 +687,9 @@ export const openKurumiDb = (home: string) => {
       .query<MessageRow, (string | number)[]>(`${messageSelect} ${where} order by m.seq`)
       .all(...params)
 
-  const replies = (where: string, ...params: string[]) =>
-    messageRows(`where m.kind = 'reply' and ${where}`, ...params).map(toReply)
+  /** Agent が出した Reply と Remark */
+  const said = (where: string, ...params: string[]) =>
+    messageRows(`where m.kind in ('reply', 'remark') and ${where}`, ...params).map(toSaid)
 
   const results = (where: string, ...params: string[]) =>
     db
@@ -892,19 +909,15 @@ export const openKurumiDb = (home: string) => {
     }),
 
     /** 新しい順 */
-    runs: () => toRuns(runRows(''), replies('true'), results('true')),
+    runs: () => toRuns(runRows(''), said('true'), results('true')),
     runsOfSession: (sessionId: string) =>
       toRuns(
         runRows('where r.session_id = ?', sessionId),
-        replies('m.session_id = ?', sessionId),
+        said('m.session_id = ?', sessionId),
         results('run_id in (select id from runs where session_id = ?)', sessionId),
       ),
     run: (id: string) =>
-      toRuns(
-        runRows('where r.id = ?', id),
-        replies('m.run_id = ?', id),
-        results('run_id = ?', id),
-      )[0],
+      toRuns(runRows('where r.id = ?', id), said('m.run_id = ?', id), results('run_id = ?', id))[0],
 
     /** 記録した順 */
     messagesOfSession: (sessionId: string): StoredMessage[] => {
@@ -913,7 +926,9 @@ export const openKurumiDb = (home: string) => {
       return rows.map((m) =>
         m.kind === 'reply'
           ? bySeq.get(m.seq)!
-          : toRequest(m, m.reply_seq === null ? undefined : bySeq.get(m.reply_seq)),
+          : m.kind === 'remark'
+            ? toRemark(m)
+            : toRequest(m, m.reply_seq === null ? undefined : bySeq.get(m.reply_seq)),
       )
     },
     request: (id: string) => {
@@ -969,6 +984,19 @@ export const openKurumiDb = (home: string) => {
       ),
 
     acceptMessage,
+    /** 名札の Run と Session に記録する。Run と Session が食い違えば外部キーで断る */
+    recordRemark: (r: {
+      readonly runId: string
+      readonly sessionId: string
+      readonly text: string
+      readonly now: number
+    }): Remark => {
+      const id = crypto.randomUUID()
+      db.query(
+        "insert into messages (id, session_id, kind, text, created_at, run_id) values (?, ?, 'remark', ?, ?, ?)",
+      ).run(id, r.sessionId, r.text, r.now, r.runId)
+      return { _tag: 'remark', id, runId: r.runId, createdAt: r.now, text: r.text }
+    },
     beginRun,
     recordResult,
     finishRun,

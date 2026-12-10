@@ -111,7 +111,7 @@ mutate I14-client-run-tag "$gateway" "s/(if \(a\.kind === \x27header\x27\) heade
   '内部 API は、コンテナの中の curl'
 internal_api_tests='内部 API は、コンテナの中の curl|コンテナの中の codemode から kurumi Plugin'
 mutate I14-occurrence-user-origin "$runs" "s/(\x27prompted\x27,\n\s+)\x27schedule\x27/\$1\x27user\x27/" "$internal_api_tests"
-mutate I14-schedule-operations "$internal_api" "s/(schedule: \[\x27schedules\.list\x27, \x27schedules\.get\x27)\]/\$1, \x27schedules.remove\x27]/" \
+mutate I14-schedule-operations "$internal_api" "s/(schedule: \[\x27schedules\.list\x27, \x27schedules\.get\x27)/\$1, \x27schedules.remove\x27/" \
   "$internal_api_tests"
 mutate I14-operation-check "$internal_api" 's/if \(!badge\.operations\.includes\(operation\)\)/if (false)/' "$internal_api_tests"
 mutate I14-unknown-operation "$internal_api" 's/if \(operation === undefined\)/if (operation === undefined) return yield* app\n      if (false)/' \

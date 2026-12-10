@@ -49,7 +49,7 @@ const call = {
   result: { isError: false, output: 'a.txt', finishedAt: 1_600 },
 }
 
-type LegacyRecord = Omit<Run, 'status' | 'replies' | 'results'> & {
+type LegacyRecord = Omit<Run, 'status' | 'replies' | 'remarks' | 'results'> & {
   readonly prompt: string
   readonly status:
     | { readonly _tag: 'running' }
@@ -141,6 +141,7 @@ const shown = (r: LegacyRecord): Run => {
   return {
     ...rest,
     replies,
+    remarks: [],
     results: [],
     status:
       status._tag === 'running'
@@ -469,7 +470,9 @@ const runOf = (o: Occurrence) =>
 const shape = (x: SessionDetail['messages'][number]) =>
   x._tag === 'request'
     ? `${x.text} ${x.status._tag}${x.status._tag === 'answered' ? ` by ${x.reply?.text}` : ''}`
-    : `${x.text} <- [${x.requestIds.join(',')}]`
+    : x._tag === 'reply'
+      ? `${x.text} <- [${x.requestIds.join(',')}]`
+      : `${x.text} (remark)`
 
 test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対応を保って 1 本の会話に移り、答えた Request の無い Reply は Run の記録に移り、その後の Request と Reply も続けて記録される', () =>
   kurumiTest((t) =>

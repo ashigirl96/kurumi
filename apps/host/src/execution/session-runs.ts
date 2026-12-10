@@ -30,7 +30,12 @@ import {
   type StoredRequest,
 } from '../db.ts'
 import { prepareRemoval, removeSessionDir } from '../home.ts'
-import type { RequestOrigin, RunTags } from '../internal-api.ts'
+import {
+  type RemarkOperations,
+  RemarkNotRecorded,
+  type RequestOrigin,
+  type RunTags,
+} from '../internal-api.ts'
 
 type RunSettings = Pick<RunSetup, 'credentials' | 'deniedHosts'>
 
@@ -57,7 +62,7 @@ type Live = {
   toolCalls: Run['toolCalls']
 }
 
-export type SessionRunOperations = {
+export type SessionRunOperations = RemarkOperations & {
   readonly listRuns: Effect.Effect<readonly Run[]>
   readonly getRun: (id: string) => Effect.Effect<Run, RunNotFound>
   readonly cancelRun: (id: string) => Effect.Effect<Run, RunNotFound>
@@ -118,7 +123,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     ...m,
     status: outcome ?? waiting(m),
   })
-  const toMessage = (m: StoredMessage): Message => (m._tag === 'reply' ? m : toRequest(m))
+  const toMessage = (m: StoredMessage): Message => (m._tag === 'request' ? toRequest(m) : m)
   const sessionOf = (id: string): Session | undefined => {
     const stored = db.session(id)
     if (stored === undefined) return undefined
@@ -444,6 +449,13 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         if (requested === undefined) yield* begin(crypto.randomUUID(), true)
         else yield* dispatch(requested)
         return toRequest(db.request(id)!)
+      }),
+
+    sendRemark: ({ runId, sessionId }, text) =>
+      Effect.try({
+        try: () =>
+          db.recordRemark({ runId, sessionId, text, now: clock.currentTimeMillisUnsafe() }),
+        catch: (e) => new RemarkNotRecorded({ message: messageOf(e) }),
       }),
 
     getMessage: (id) =>

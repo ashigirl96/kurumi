@@ -4,6 +4,7 @@ import {
   type HostStatus,
   type Message,
   type Occurrence,
+  type Remark,
   type Reply,
   type Request,
   type RequestStatus,
@@ -150,6 +151,19 @@ const ReplyView = ({
   </div>
 )
 
+/** 途中の発言なので、Reply の成否の色を付けない */
+const RemarkView = ({ remark }: { remark: Remark }) => (
+  <div className="stack">
+    <p>
+      <span className="badge">Remark</span>{' '}
+      <span className="muted">
+        from run {remark.runId} <Time ms={remark.createdAt} />
+      </span>
+    </p>
+    <pre>{remark.text}</pre>
+  </div>
+)
+
 const Origin = ({ request }: { request: Request }) => {
   const navigate = useContext(Navigate)
   const o = request.origin
@@ -197,14 +211,16 @@ const Conversation = ({ messages }: { messages: readonly Message[] }) => {
     <ol className="stack conversation">
       {messages.map((m) => (
         <li key={`${m._tag}-${m.id}`}>
-          {m._tag === 'request' ? (
-            <RequestView request={m} />
-          ) : (
-            <ReplyView
-              reply={m}
-              answeredTexts={m.requestIds.flatMap((id) => textOf.get(id) ?? [])}
-            />
-          )}
+          {Match.valueTags(m, {
+            request: (r) => <RequestView request={r} />,
+            reply: (r) => (
+              <ReplyView
+                reply={r}
+                answeredTexts={r.requestIds.flatMap((id) => textOf.get(id) ?? [])}
+              />
+            ),
+            remark: (r) => <RemarkView remark={r} />,
+          })}
         </li>
       ))}
     </ol>
@@ -688,6 +704,16 @@ const RunItem = ({ run, focused = false }: { run: Run; focused?: boolean }) => {
               </div>
             )}
           </div>
+          {run.remarks.length === 0 ? null : (
+            <section aria-labelledby={`${elementId}-remarks`}>
+              <h3 id={`${elementId}-remarks`}>Remarks</h3>
+              <div className="stack">
+                {run.remarks.map((r) => (
+                  <RemarkView key={r.id} remark={r} />
+                ))}
+              </div>
+            </section>
+          )}
           {run.results.length === 0 ? null : (
             <section aria-labelledby={`${elementId}-results`}>
               <h3 id={`${elementId}-results`}>Results that answer no request</h3>

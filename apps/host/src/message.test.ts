@@ -129,9 +129,7 @@ test('Session の詳細は Request と Reply を記録した順で返し、Reply
 
       const { messages } = yield* kurumi.getSession(a.sessionId)
       expect(
-        messages.map((m) =>
-          m._tag === 'request' ? m.text : `${m.text} <- ${m.requestIds.join()}`,
-        ),
+        messages.map((m) => (m._tag === 'reply' ? `${m.text} <- ${m.requestIds.join()}` : m.text)),
       ).toEqual(['A', 'B', `one <- ${a.id}`, 'C', `b <- ${b.id}`, `c <- ${c.id}`])
       for (const m of messages) if (m._tag === 'request') expect(m.status._tag).toBe('answered')
     }),
