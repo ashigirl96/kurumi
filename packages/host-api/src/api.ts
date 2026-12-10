@@ -88,6 +88,15 @@ export const Reply = Schema.TaggedStruct('reply', {
 })
 export type Reply = typeof Reply.Type
 
+/** Claude Code が自分で始めたやり取りや、準備の失敗・異常終了の空の結果は、Run に渡したどの Request にも当たらない */
+export const UnansweredResult = Schema.Struct({
+  createdAt: Schema.Number,
+  ok: Schema.Boolean,
+  error: Schema.optional(Schema.String),
+  text: Schema.String,
+})
+export type UnansweredResult = typeof UnansweredResult.Type
+
 export const Run = Schema.Struct({
   id: Schema.String,
   sessionId: Schema.String,
@@ -98,6 +107,8 @@ export const Run = Schema.Struct({
   occurrence: Schema.optional(Schema.Struct({ id: Schema.String, scheduleId: Schema.String })),
   /** 作った順 */
   replies: Schema.Array(Reply),
+  /** 答えた Request の無い処理の結果。作った順 */
+  results: Schema.Array(UnansweredResult),
   events: Schema.Array(GatewayEvent),
   toolCalls: Schema.Array(ToolCall),
 })

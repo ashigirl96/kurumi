@@ -94,6 +94,7 @@ const runs: Run[] = [
     startedAt: now - 5000,
     status: { _tag: 'running' },
     replies: [],
+    results: [],
     events: [],
     toolCalls: [],
   },
@@ -114,6 +115,7 @@ const runs: Run[] = [
         requestIds: ['m-1'],
       },
     ],
+    results: [],
     events: [
       {
         kind: 'sent',
@@ -134,6 +136,7 @@ const runs: Run[] = [
     finishedAt: now - 3_500_000,
     status: { _tag: 'failed', reason: 'boom' },
     replies: [],
+    results: [],
     events: [{ kind: 'refused', status: 403, host: 'evil.test', port: 443 }],
     toolCalls: [],
   },
@@ -449,6 +452,26 @@ test('Run は、その Run の Reply を成功か失敗かと一緒に出す', (
   expect(screen.getByText('Reply failed: error_max_turns')).toBeTruthy()
   expect(screen.getByText(/answers 2 requests/)).toBeTruthy()
   expect(screen.queryByText('Result')).toBeNull()
+})
+
+test('Run は、答えた Request の無い処理の結果を、成功か失敗かと失敗の種類と一緒に Reply と分けて出す', () => {
+  const run: Run = {
+    ...runs[1]!,
+    results: [
+      { createdAt: now - 40_000, ok: true, text: 'background task finished' },
+      { createdAt: now - 35_000, ok: false, error: 'error_during_execution', text: '' },
+    ],
+  }
+  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  expect(
+    within(screen.getByRole('button', { name: /run-2/ })).getByText('opened pull request 7'),
+  ).toBeTruthy()
+  fireEvent.click(screen.getByText('run-2'))
+  const results = screen.getByRole('region', { name: 'Results that answer no request' })
+  expect(within(results).getByText('background task finished', { selector: 'pre' })).toBeTruthy()
+  expect(within(results).getByText('Result')).toBeTruthy()
+  expect(within(results).getByText('Result failed: error_during_execution')).toBeTruthy()
+  expect(within(results).queryByText(/answers/)).toBeNull()
 })
 
 const message = (

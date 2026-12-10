@@ -688,6 +688,31 @@ const RunItem = ({ run, focused = false }: { run: Run; focused?: boolean }) => {
               </div>
             )}
           </div>
+          {run.results.length === 0 ? null : (
+            <section aria-labelledby={`${elementId}-results`}>
+              <h3 id={`${elementId}-results`}>Results that answer no request</h3>
+              <p className="muted">
+                Claude Code ended these turns without answering a request: turns it started on its
+                own, such as after a background task, and empty results when it failed to start or
+                stopped abnormally.
+              </p>
+              <div className="stack">
+                {run.results.map((r, i) => (
+                  <div key={i} className="stack">
+                    <p>
+                      <span className="badge" data-state={r.ok ? 'succeeded' : 'failed'}>
+                        {r.ok ? 'Result' : `Result failed: ${r.error ?? 'unknown'}`}
+                      </span>{' '}
+                      <span className="muted">
+                        <Time ms={r.createdAt} />
+                      </span>
+                    </p>
+                    <pre className={r.ok ? undefined : 'error'}>{r.text}</pre>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
           {run.status._tag === 'failed' ? (
             <div>
               <h3>Failure reason</h3>

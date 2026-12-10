@@ -173,7 +173,8 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       l.toolCalls = report.toolCalls
       return
     }
-    db.recordReply({ runId, createdAt: clock.currentTimeMillisUnsafe(), ...report.reply })
+    if (!db.recordResult({ runId, createdAt: clock.currentTimeMillisUnsafe(), ...report.reply }))
+      return
     // 渡した Message に返事が無ければ、それも Session の待ちの Message に数える
     if (
       l.phase === 'prompted' ||

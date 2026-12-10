@@ -107,6 +107,7 @@ const run = (over: Partial<Run> = {}): Run => ({
   startedAt: at,
   status: { _tag: 'succeeded' },
   replies: [],
+  results: [],
   events: [],
   toolCalls: [],
   ...over,

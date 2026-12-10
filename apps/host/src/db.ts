@@ -11,6 +11,7 @@ import type {
   RunStatus,
   ScheduleRule,
   Session,
+  UnansweredResult,
 } from '@kurumi/host-api'
 
 import { kurumiDbPath } from './home.ts'
@@ -122,7 +123,7 @@ const statusOf = (r: Pick<RunRow, 'status' | 'reason' | 'interrupted_by'>): RunS
         : { _tag: 'running' }
 
 /** 動いている Run の `events`・`toolCalls` は終えるまで DB に無いので、空で返し、Host のメモリが埋める */
-const toRun = (r: RunRow, replies: readonly Reply[]): Run => {
+const toRun = (r: RunRow, replies: readonly Reply[], results: readonly UnansweredResult[]): Run => {
   const detail: Detail = JSON.parse(r.detail)
   return {
     id: r.id,
@@ -131,6 +132,7 @@ const toRun = (r: RunRow, replies: readonly Reply[]): Run => {
     ...(r.finished_at === null ? {} : { finishedAt: r.finished_at }),
     status: statusOf(r),
     replies,
+    results,
     ...(r.occurrence_id === null
       ? {}
       : { occurrence: { id: r.occurrence_id, scheduleId: r.occurrence_schedule_id! } }),
@@ -164,9 +166,31 @@ const toOccurrence = (r: OccurrenceRow): Occurrence => ({
         },
 })
 
-const withReplies = (rows: readonly RunRow[], all: readonly Reply[]) => {
-  const byRun = Map.groupBy(all, (r) => r.runId)
-  return rows.map((r) => toRun(r, byRun.get(r.id) ?? []))
+type ResultRow = {
+  run_id: string
+  created_at: number
+  ok: number
+  error: string | null
+  text: string
+}
+
+const toResult = (r: ResultRow): UnansweredResult => ({
+  createdAt: r.created_at,
+  ok: r.ok === 1,
+  ...(r.error === null ? {} : { error: r.error }),
+  text: r.text,
+})
+
+const toRuns = (
+  rows: readonly RunRow[],
+  replies: readonly Reply[],
+  results: readonly ResultRow[],
+) => {
+  const repliesOf = Map.groupBy(replies, (r) => r.runId)
+  const resultsOf = Map.groupBy(results, (r) => r.run_id)
+  return rows.map((r) =>
+    toRun(r, repliesOf.get(r.id) ?? [], (resultsOf.get(r.id) ?? []).map(toResult)),
+  )
 }
 
 const toReply = (r: MessageRow): Reply => ({
@@ -589,6 +613,24 @@ const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] =
         where id in (select id from run_occurrences);
       drop table run_occurrences;`)
   },
+  // 答えた Request の無い処理の結果を、Reply でなく Run の記録に置く
+  (db) =>
+    db.run(`
+      create table run_results (
+        seq integer primary key,
+        run_id text not null references runs(id) on delete cascade,
+        created_at integer not null,
+        ok integer not null check (ok in (0, 1)),
+        error text,
+        text text not null
+      ) strict;
+      create index run_results_by_run on run_results (run_id);
+      create temp table unanswered as
+        select seq from messages r where kind = 'reply' and not exists (select 1 from messages q where q.reply_seq = r.seq);
+      insert into run_results (run_id, created_at, ok, error, text)
+        select run_id, created_at, ok, error, text from messages where seq in (select seq from unanswered) order by seq;
+      delete from messages where seq in (select seq from unanswered);
+      drop table unanswered;`),
 ]
 
 const migrate = (db: Database, home: string) => {
@@ -631,6 +673,13 @@ export const openKurumiDb = (home: string) => {
 
   const replies = (where: string, ...params: string[]) =>
     messageRows(`where m.kind = 'reply' and ${where}`, ...params).map(toReply)
+
+  const results = (where: string, ...params: string[]) =>
+    db
+      .query<ResultRow, string[]>(
+        `select run_id, created_at, ok, error, text from run_results where ${where} order by seq`,
+      )
+      .all(...params)
 
   const runRows = (where: string, ...params: string[]) =>
     db.query<RunRow, string[]>(`${runSelect} ${where} order by r.seq desc`).all(...params)
@@ -681,7 +730,8 @@ export const openKurumiDb = (home: string) => {
     },
   )
 
-  const recordReply = db.transaction(
+  /** Run に渡した Request に 1 つも当たらない結果は Reply にせず Run の記録に置き、false を返す */
+  const recordResult = db.transaction(
     (r: {
       readonly runId: string
       readonly createdAt: number
@@ -689,7 +739,22 @@ export const openKurumiDb = (home: string) => {
       readonly error: string | undefined
       readonly text: string
       readonly answered: readonly string[]
-    }) => {
+    }): boolean => {
+      const answered = db
+        .query<{ id: string }, [string, string]>(
+          `select m.id from messages m join runs u on u.id = ?1 and u.session_id = m.session_id
+           where m.kind = 'request' and m.outcome is null
+             and m.id in (select value from json_each(u.sent))
+             and m.id in (select value from json_each(?2))`,
+        )
+        .all(r.runId, JSON.stringify(r.answered))
+        .map((m) => m.id)
+      if (answered.length === 0) {
+        db.query(
+          'insert into run_results (run_id, created_at, ok, error, text) values (?, ?, ?, ?, ?)',
+        ).run(r.runId, r.createdAt, r.ok ? 1 : 0, r.error ?? null, r.text)
+        return false
+      }
       const { seq } = db
         .query<{ seq: number }, [string, string, number, string, number, string | null]>(
           `insert into messages (id, session_id, kind, text, created_at, run_id, ok, error)
@@ -698,10 +763,9 @@ export const openKurumiDb = (home: string) => {
         .get(crypto.randomUUID(), r.runId, r.createdAt, r.text, r.ok ? 1 : 0, r.error ?? null)!
       db.query(
         `update messages set outcome = 'answered', run_id = ?1, reply_seq = ?2, reply_kind = 'reply'
-         where kind = 'request' and outcome is null
-           and session_id = (select session_id from runs where id = ?1)
-           and id in (select value from json_each(?3))`,
-      ).run(r.runId, seq, JSON.stringify(r.answered))
+         where id in (select value from json_each(?3))`,
+      ).run(r.runId, seq, JSON.stringify(answered))
+      return true
     },
   )
 
@@ -828,13 +892,19 @@ export const openKurumiDb = (home: string) => {
     }),
 
     /** 新しい順 */
-    runs: () => withReplies(runRows(''), replies('true')),
+    runs: () => toRuns(runRows(''), replies('true'), results('true')),
     runsOfSession: (sessionId: string) =>
-      withReplies(
+      toRuns(
         runRows('where r.session_id = ?', sessionId),
         replies('m.session_id = ?', sessionId),
+        results('run_id in (select id from runs where session_id = ?)', sessionId),
       ),
-    run: (id: string) => withReplies(runRows('where r.id = ?', id), replies('m.run_id = ?', id))[0],
+    run: (id: string) =>
+      toRuns(
+        runRows('where r.id = ?', id),
+        replies('m.run_id = ?', id),
+        results('run_id = ?', id),
+      )[0],
 
     /** 記録した順 */
     messagesOfSession: (sessionId: string): StoredMessage[] => {
@@ -900,7 +970,7 @@ export const openKurumiDb = (home: string) => {
 
     acceptMessage,
     beginRun,
-    recordReply,
+    recordResult,
     finishRun,
     interruptRunning,
     deleteSession: (id: string) => db.query('delete from sessions where id = ?').run(id),

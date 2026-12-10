@@ -592,6 +592,48 @@ test('error の Reply があっても、Run は渡した Message のすべてに
     }),
   ))
 
+test('どの Request も示さない処理の結果は、Message にならず、Run が文・成否・失敗の種類・時刻とともに返し、Run を締め切らない', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* hosts(t)
+        const sent = yield* kurumi.sendMessage({ text: 'ping' })
+        const agent = yield* t.sandbox.run(0)
+        agent.read()
+        yield* TestClock.adjust('1 second')
+        agent.answer('background task finished', { ids: [] })
+        yield* TestClock.adjust('1 second')
+        agent.answer('', { ids: [], error: 'error_during_execution' })
+        const running = yield* kurumi.getRun(runIdOf(sent))
+        expect(running.results).toEqual([
+          { createdAt: running.startedAt + 1_000, ok: true, text: 'background task finished' },
+          {
+            createdAt: running.startedAt + 2_000,
+            ok: false,
+            error: 'error_during_execution',
+            text: '',
+          },
+        ])
+        expect(running.replies).toEqual([])
+        expect(yield* statusOf(kurumi, sent.id)).toEqual({
+          _tag: 'delivered',
+          runId: runIdOf(sent),
+        })
+
+        agent.answer('pong')
+        const run = yield* finishedRun(kurumi, runIdOf(sent))
+        expect(run.status).toEqual({ _tag: 'succeeded' })
+        expect(run.results).toHaveLength(2)
+        expect(run.replies.map((r) => r.text)).toEqual(['pong'])
+        const detail = yield* kurumi.getSession(sent.sessionId)
+        expect(detail.messages.map((m) => [m._tag, m.text])).toEqual([
+          ['request', 'ping'],
+          ['reply', 'pong'],
+        ])
+      }),
+    { testClock: true },
+  ))
+
 test('止められた Run と落ちた Run の、Reply の無い Message は返事なしになり、次の Run に渡らない', () =>
   kurumiTest((t) =>
     Effect.gen(function* () {

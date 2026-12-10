@@ -298,6 +298,31 @@ test('Agent が途中で落ちた Occurrence の Run は失敗になり、自動
     { testClock: true },
   ))
 
+test('Occurrence の Run は、どの Request も示さない処理の結果では締め切らず、その後の Reply で Schedule の Request に答えて成功で終わる', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* t.open()
+        const { schedule } = yield* addOnce(kurumi)
+        const { id: runId, sessionId } = started(yield* fire(kurumi, schedule.id))
+        const agent = yield* t.sandbox.run(0)
+        agent.read()
+        agent.answer('background task finished', { ids: [] })
+        yield* quiesce
+        expect((yield* kurumi.getRun(runId)).status._tag).toBe('running')
+
+        agent.answer('done')
+        const run = yield* finishedRun(kurumi, runId)
+        expect(run.status).toEqual({ _tag: 'succeeded' })
+        expect(run.results.map((r) => r.text)).toEqual(['background task finished'])
+        expect((yield* kurumi.getSession(sessionId)).messages.map((m) => m._tag)).toEqual([
+          'request',
+          'reply',
+        ])
+      }),
+    { testClock: true },
+  ))
+
 const scheduleRequestOf = (kurumi: Host, sessionId: string) =>
   Effect.map(kurumi.getSession(sessionId), (d) => {
     const [request] = d.messages

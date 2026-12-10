@@ -49,7 +49,7 @@ const call = {
   result: { isError: false, output: 'a.txt', finishedAt: 1_600 },
 }
 
-type LegacyRecord = Omit<Run, 'status' | 'replies'> & {
+type LegacyRecord = Omit<Run, 'status' | 'replies' | 'results'> & {
   readonly prompt: string
   readonly status:
     | { readonly _tag: 'running' }
@@ -141,6 +141,7 @@ const shown = (r: LegacyRecord): Run => {
   return {
     ...rest,
     replies,
+    results: [],
     status:
       status._tag === 'running'
         ? { _tag: 'interrupted', by: 'host' }
@@ -470,7 +471,7 @@ const shape = (x: SessionDetail['messages'][number]) =>
     ? `${x.text} ${x.status._tag}${x.status._tag === 'answered' ? ` by ${x.reply?.text}` : ''}`
     : `${x.text} <- [${x.requestIds.join(',')}]`
 
-test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対応を保って 1 本の会話に移り、その後の Request と Reply も続けて記録される', () =>
+test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対応を保って 1 本の会話に移り、答えた Request の無い Reply は Run の記録に移り、その後の Request と Reply も続けて記録される', () =>
   kurumiTest((t) =>
     Effect.gen(function* () {
       writeVersion4(t.home)
@@ -484,17 +485,16 @@ test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対
         'C answered by c',
         `b <- [${mid(2)}]`,
         `c <- [${mid(3)}]`,
-        'gave up <- []',
         'D unanswered',
         'E pending',
       ])
       for (const r of one.messages)
         if (r._tag === 'request' && r.status._tag === 'answered')
           expect(r.status.replyId).toBe(r.reply!.id)
-      expect(one.runs.map((r) => r.replies.map((p) => p.text))).toEqual([
-        ['one', 'b', 'c', 'gave up'],
+      expect(one.runs.map((r) => r.replies.map((p) => p.text))).toEqual([['one', 'b', 'c']])
+      expect(one.runs[0]!.results).toEqual([
+        { createdAt: 155, ok: false, error: 'error_max_turns', text: 'gave up' },
       ])
-      expect(one.runs[0]!.replies[3]).toMatchObject({ ok: false, error: 'error_max_turns' })
 
       const two = yield* kurumi.getSession(sid.two)
       const [scheduled] = two.messages
@@ -531,7 +531,11 @@ test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対
         origin: { occurrenceId: 'occ-2', scheduledAt: 390 },
         status: { _tag: 'unanswered', runId: 'run-4' },
       })
-      expect((yield* kurumi.getSession(sid.four)).messages.map(shape)).toEqual(['orphan <- []'])
+      const orphan = yield* kurumi.getSession(sid.four)
+      expect(orphan.messages).toEqual([])
+      expect(orphan.runs.map((r) => r.results)).toEqual([
+        [{ createdAt: 510, ok: true, text: 'orphan' }],
+      ])
       const crashed = yield* kurumi.getSession(sid.five)
       expect(crashed.runs[0]!.status).toEqual({ _tag: 'interrupted', by: 'host' })
       expect(crashed.messages).toEqual([
