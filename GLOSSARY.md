@@ -12,6 +12,10 @@ _Avoid_: backend、daemon
 CLI と Web が Host を操作し状態を読むための、ただ 1 つの操作の契約。操作の名前・入力・出力・エラーを型で決め、CLI と Web は同じ定義から作ったクライアントで呼ぶ。秘密を応答に入れない。
 _Avoid_: backend API、REST API
 
+**Internal API（内部 API）**:
+Agent が Run の中から Host の操作を呼ぶための、Host API とは別の操作の契約。今は Schedule の操作だけを持ち、その定義は Host API と同じものを使う。Agent は Codemode の `kurumi` Plugin から `kurumi.internal` に送り、Credential Gateway がそれを Host に繋いで、Run ごとの名札を付ける。Agent が付けた名札は上書きされる。名札は、その Run の Agent Sandbox が動いている間だけ有効で、Message を処理する Run にはすべての操作を、Occurrence の Run には読むことだけを許す。許す操作は Run を始めたときに決まる。
+_Avoid_: agent API、private API
+
 **CLI（コマンドライン）**:
 Host API を呼ぶ端末の入口。引数と標準入出力だけを受け持ち、ドメインの処理も状態も持たない。
 _Avoid_: client、tool
