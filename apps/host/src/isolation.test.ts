@@ -361,9 +361,21 @@ test.skipIf(!enabled)(
   'HOME は Agent Home で、cwd は ~/workspace である',
   async () => {
     expect((await sh('echo $HOME; pwd')).out).toBe('/home/kurumi\n/home/kurumi/workspace')
-    expect((await sh('npm config get prefix')).out).toBe('/home/kurumi/.local')
   },
   60_000,
+)
+
+test.skipIf(!enabled)(
+  'npm -g と pip install --user は Credential Gateway を通して入り、同じ Agent Home の新しい Agent Sandbox で使える',
+  async () => {
+    expect((await sh('npm i -g json@11.0.0')).code).toBe(0)
+    expect((await sh('pip install --user six==1.17.0')).code).toBe(0)
+    await withFreshSandbox('installed', async (next) => {
+      expect(await sh('json --version', next)).toMatchObject({ code: 0 })
+      expect(await sh('python3 -c "import six"', next)).toMatchObject({ code: 0 })
+    })
+  },
+  120_000,
 )
 
 test.skipIf(!enabled)(
