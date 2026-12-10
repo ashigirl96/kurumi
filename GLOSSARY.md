@@ -88,6 +88,10 @@ _Avoid_: rule、permission、ACL
 
 ## 機能
 
+**Codemode（コードモード）**:
+Agent が Agent Sandbox の中で JavaScript を書いて動かし、Plugin の Action を 1 つのコードで組み合わせて呼ぶ仕組み。Kurumi が作ったものではなく、Agent Sandbox のイメージに入れた外部の部品で、Agent は Bash から `codemode exec` で呼ぶ。Kurumi 自身の Plugin（`kurumi`）と、有効な Connection の Plugin だけを読み込む。設定は Host が Kurumi Home に作り、Credential の代わりに偽の値を持つ。Codemode は認可をせず、Action が外部へ送る要求に Credential を付けるか断るかは Credential Gateway が決める。
+_Avoid_: MCP、tool server、script runner
+
 **Action（アクション）**:
 Agent がコードから呼び出せる、名前付きの操作。名前・説明・入力の形・読み書きの別を持つ。
 _Avoid_: tool、command、operation
