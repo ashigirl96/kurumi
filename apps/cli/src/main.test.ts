@@ -8,6 +8,7 @@ import type {
   Action,
   Connection,
   Occurrence,
+  Remark,
   Reply,
   Request,
   RequestStatus,
@@ -662,6 +663,13 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
 const accepted = message({ _tag: 'pending', scheduled: true })
 const answeredWith = (over: Partial<Reply> = {}) =>
   message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-1' }, { reply: reply(over) })
+const detail = (...messages: SessionDetail['messages']): SessionDetail => ({
+  session: { id: 's-1', createdAt: at },
+  messages,
+  runs: [],
+  staleSandbox: false,
+})
+const noRemarks = { 'GET /api/sessions/s-1': { body: detail() } }
 
 test('kurumi send は、受け付けた Message の id を標準エラーに出し、返事済みになるまで待って、Reply の文を標準出力に出して 0 で終わる', async () => {
   await using host = fakeHost({
@@ -671,6 +679,7 @@ test('kurumi send は、受け付けた Message の id を標準エラーに出�
       { body: message({ _tag: 'delivered', runId: 'run-1' }) },
       { body: answeredWith({ text: 'reply to: hello' }) },
     ),
+    ...noRemarks,
   })
   expect(await kurumi(['send', 'hello'], host)).toEqual({
     code: 0,
@@ -680,12 +689,51 @@ test('kurumi send は、受け付けた Message の id を標準エラーに出�
   expect(host.requests[0]).toEqual({ route: 'POST /api/messages', body: { text: 'hello' } })
 })
 
+const remark = (id: string, text: string): Remark => ({
+  _tag: 'remark',
+  id,
+  runId: 'run-1',
+  createdAt: at,
+  text,
+})
+
+test('kurumi send は、Reply を待つ間に、Request を処理する Run の Remark を記録の順に 1 度ずつ標準エラーへ出し、Reply の直前の Remark も出し切ってから Reply を出す', async () => {
+  const before = remark('rm-0', 'for an earlier request')
+  const request = message({ _tag: 'delivered', runId: 'run-1' })
+  const [first, second, last, after] = [
+    remark('rm-1', 'reading the inbox'),
+    remark('rm-2', 'found 3 threads\nsummarizing'),
+    remark('rm-3', 'almost done'),
+    remark('rm-4', 'for a later request'),
+  ]
+  await using host = fakeHost({
+    'POST /api/messages': { status: 202, body: accepted },
+    'GET /api/messages/m-1': inOrder(
+      { body: accepted },
+      { body: request },
+      { body: request },
+      { body: answeredWith({ text: 'reply to: hello' }) },
+    ),
+    'GET /api/sessions/s-1': inOrder(
+      { body: detail(before, request, first) },
+      { body: detail(before, request, first, second) },
+      { body: detail(before, request, first, second, last, reply(), after) },
+    ),
+  })
+  expect(await kurumi(['send', 'hello'], host)).toEqual({
+    code: 0,
+    out: 'reply to: hello\n',
+    err: 'kurumi: message m-1, session s-1\nreading the inbox\nfound 3 threads\nsummarizing\nalmost done\n',
+  })
+})
+
 test('kurumi send は、失敗の Reply なら文を標準出力に、失敗の種類を標準エラーに出して 1 で終わる', async () => {
   await using host = fakeHost({
     'POST /api/messages': { status: 202, body: accepted },
     'GET /api/messages/m-1': {
       body: answeredWith({ ok: false, error: 'error_max_turns', text: 'turn limit' }),
     },
+    ...noRemarks,
   })
   const r = await kurumi(['send', 'hello'], host)
   expect(r.code).toBe(1)
@@ -705,6 +753,7 @@ for (const [title, status, end] of unansweredEnds) {
       'POST /api/messages': { status: 202, body: accepted },
       'GET /api/messages/m-1': { body: message({ _tag: 'unanswered', runId: 'run-1' }) },
       'GET /api/runs/run-1': { body: run({ status }) },
+      ...noRemarks,
     })
     const r = await kurumi(['send', 'hello'], host)
     expect(r).toMatchObject({ code: 1, out: '' })
@@ -724,6 +773,7 @@ test('kurumi send は、待ちに戻って Run の予定が無いとき、次に
     'POST /api/messages': { status: 202, body: message({ _tag: 'delivered', runId: 'run-1' }) },
     'GET /api/messages/m-1': { body: idle },
     'GET /api/runs/run-1': { body: stopped },
+    ...noRemarks,
   })
   await using handedLater = fakeHost({
     'POST /api/messages': { status: 202, body: accepted },
@@ -732,6 +782,7 @@ test('kurumi send は、待ちに戻って Run の予定が無いとき、次に
       { body: idle },
     ),
     'GET /api/runs/run-1': { body: stopped },
+    ...noRemarks,
   })
   await using neverHanded = fakeHost({
     'POST /api/messages': { status: 202, body: accepted },

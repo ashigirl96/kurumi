@@ -363,12 +363,27 @@ const send = Command.make(
     yield* Console.error(`kurumi: message ${sent.id}, session ${sent.sessionId}`)
     if (detach) return
     let handedTo = sent.status._tag === 'delivered' ? sent.status.runId : undefined
+    const handling = new Set(handedTo === undefined ? [] : [handedTo])
+    const shown = new Set<string>()
+    const showRemarks = Effect.fn(function* () {
+      if (handling.size === 0) return
+      const { messages } = yield* host.sessions.get({ params: { id: sent.sessionId } })
+      const from = messages.findIndex((m) => m.id === sent.id) + 1
+      const to = messages.findIndex((m) => m._tag === 'reply' && m.requestIds.includes(sent.id))
+      for (const m of messages.slice(from, to === -1 ? undefined : to))
+        if (m._tag === 'remark' && handling.has(m.runId) && !shown.has(m.id)) {
+          shown.add(m.id)
+          yield* Console.error(m.text)
+        }
+    })
     const { status: outcome, reply } = yield* host.messages.get({ params: { id: sent.id } }).pipe(
       Effect.tap((m) =>
         Effect.sync(() => {
           if (m.status._tag === 'delivered') handedTo = m.status.runId
+          if ('runId' in m.status) handling.add(m.status.runId)
         }),
       ),
+      Effect.tap(showRemarks),
       Effect.repeat({
         schedule: Schedule.spaced('200 millis'),
         until: (m) =>
