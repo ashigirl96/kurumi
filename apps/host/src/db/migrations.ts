@@ -2,7 +2,6 @@ import type { Database } from 'bun:sqlite'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { Run } from '@kurumi/host-api'
 import { Schema } from 'effect'
 
 import { entries, kurumiDbPath, listSessionIds, sessionDir } from '../home.ts'
@@ -16,15 +15,45 @@ const LegacyStatus = Schema.Union([
   Schema.TaggedStruct('interrupted', { by: Schema.Literals(['user', 'host']) }),
 ])
 
+const LegacyGatewayEvent = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('refused'),
+    status: Schema.Literals([400, 403, 407]),
+    host: Schema.optional(Schema.String),
+    port: Schema.optional(Schema.Number),
+    reason: Schema.optional(Schema.Literals(['denied-host', 'internal-address'])),
+  }),
+  Schema.Struct({ kind: Schema.Literal('tunneled'), host: Schema.String, port: Schema.Number }),
+  Schema.Struct({
+    kind: Schema.Literals(['sent', 'failed']),
+    connection: Schema.optional(Schema.String),
+    host: Schema.String,
+    port: Schema.Number,
+    method: Schema.String,
+    path: Schema.String,
+    status: Schema.optional(Schema.Number),
+  }),
+])
+
+const LegacyToolCall = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  input: Schema.Record(Schema.String, Schema.String),
+  startedAt: Schema.Number,
+  result: Schema.optional(
+    Schema.Struct({ isError: Schema.Boolean, output: Schema.String, finishedAt: Schema.Number }),
+  ),
+})
+
 const LegacyRun = Schema.Struct({
-  id: Run.fields.id,
+  id: Schema.String,
   prompt: Schema.String,
-  sessionId: Run.fields.sessionId,
-  startedAt: Run.fields.startedAt,
-  finishedAt: Run.fields.finishedAt,
+  sessionId: Schema.String,
+  startedAt: Schema.Number,
+  finishedAt: Schema.optional(Schema.Number),
   status: LegacyStatus,
-  events: Run.fields.events,
-  toolCalls: Run.fields.toolCalls,
+  events: Schema.Array(LegacyGatewayEvent),
+  toolCalls: Schema.Array(LegacyToolCall),
   uuid: Schema.optional(Schema.String),
   seq: Schema.optional(Schema.Number),
 })
