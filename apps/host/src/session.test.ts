@@ -276,7 +276,7 @@ test('途中で切られた要求と、ファイルの操作で失敗した削�
     }),
   ))
 
-test('前の Run が残した resume は、同じ Session の次の Run の準備に渡り、最初の Run には渡らない', () =>
+test('前の Run が残した resume は、同じ Session の次の Run の準備に渡り、最初の Run と別の Session の Run には渡らない', () =>
   kurumiTest((t) =>
     Effect.gen(function* () {
       const { kurumi } = yield* t.open()
@@ -294,5 +294,13 @@ test('前の Run が残した resume は、同じ Session の次の Run の準�
       secondAgent.read()
       secondAgent.answer('hello')
       yield* finishedRun(kurumi, runIdOf(second))
+
+      const other = yield* kurumi.sendMessage({ text: 'elsewhere' })
+      expect(other.sessionId).not.toBe(first.sessionId)
+      const otherAgent = yield* t.sandbox.run(2)
+      expect((yield* otherAgent.setup).resume).toBeUndefined()
+      otherAgent.read()
+      otherAgent.answer('hello')
+      yield* finishedRun(kurumi, runIdOf(other))
     }),
   ))
