@@ -359,5 +359,26 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "action": "messages.send",
+    "method": "POST",
+    "path": "/api/messages",
+    "access": "write",
+    "description": "Send a Remark: a message the user reads in this Session while you keep working, such as progress on a long task or something you found that they should know before you finish. It answers no request; your final answer still does, so do not repeat in it what you already said in a Remark. Returns the recorded Remark, or fails with the reason if it was not recorded; then decide whether to go on without it.",
+    "body": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

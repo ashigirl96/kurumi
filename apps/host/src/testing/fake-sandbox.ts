@@ -9,6 +9,7 @@ import {
   RunSetupError,
   SandboxUnavailable,
 } from '../agent-sandbox/service.ts'
+import { runTagHeader } from '../internal-api.ts'
 
 type Interrupts = 'answer' | 'ignore' | 'cannot'
 
@@ -32,6 +33,9 @@ export type FakeRun = {
   readonly setup: Effect.Effect<RunSetup>
   /** Agent が終わるときに残す再開の印。省くと `undefined` */
   readonly resume: (value: string) => void
+  readonly remark: (
+    text: string,
+  ) => Effect.Effect<{ readonly status: number; readonly body: string }>
 }
 
 export type ContainerHold = {
@@ -132,6 +136,18 @@ export const fakeSandbox = () => {
       interrupted: interruptSeen,
       setup: Deferred.await(setupSeen),
       resume: (value) => void (left = value),
+      remark: (text) =>
+        Effect.gen(function* () {
+          const api = (yield* Deferred.await(setupSeen)).internalApi
+          return yield* Effect.promise(async () => {
+            const response = await fetch(`${api.url}/api/messages`, {
+              method: 'POST',
+              headers: { [runTagHeader]: api.tag, 'content-type': 'application/json' },
+              body: JSON.stringify({ text }),
+            })
+            return { status: response.status, body: await response.text() }
+          })
+        }),
     }
     started.push(fake)
     Deferred.doneUnsafe(waitFor(started.length - 1), Effect.succeed(fake))

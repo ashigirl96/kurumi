@@ -10,8 +10,10 @@ import {
   HostApi,
   hostTokenPath,
   kurumiHome,
-  type MessageStatus,
+  type Message,
   type Occurrence,
+  type Request as HostRequest,
+  type RequestStatus,
   type Run,
   type Schedule as HostSchedule,
   type ScheduleRuleInput,
@@ -72,12 +74,25 @@ const printRun = (run: Run) =>
 
 const oneLine = (text: string) => text.replaceAll(/\s+/g, ' ')
 
-const statusText = (status: MessageStatus) =>
+const statusText = (status: RequestStatus) =>
   Match.valueTags(status, {
     pending: (s) => (s.scheduled ? 'pending' : 'pending (no run is scheduled)'),
     delivered: (s) => `handed to run ${s.runId} (the agent may not have read it yet)`,
     answered: (s) => `answered by reply ${s.replyId}`,
     unanswered: () => 'unanswered',
+  })
+
+const originText = ({ origin: o }: HostRequest) =>
+  o._tag === 'user'
+    ? ''
+    : `, from schedule ${o.scheduleName} (${o.scheduleId}) scheduled for ${new Date(o.scheduledAt).toISOString()}${o.scheduleRemoved ? ', which was removed' : ''}`
+
+const messageLine = (m: Message) =>
+  Match.valueTags(m, {
+    request: (r) => `${r.id}\t${statusText(r.status)}${originText(r)}\t${oneLine(r.text)}`,
+    reply: (r) =>
+      `${r.id}\t${r.ok ? 'reply' : `failed reply (${r.error ?? 'unknown'})`} to ${r.requestIds.join(', ')}\t${oneLine(r.text)}`,
+    remark: (r) => `${r.id}\tremark from run ${r.runId}\t${oneLine(r.text)}`,
   })
 
 const runEnd = (status: Run['status']) =>
@@ -346,12 +361,27 @@ const send = Command.make(
     yield* Console.error(`kurumi: message ${sent.id}, session ${sent.sessionId}`)
     if (detach) return
     let handedTo = sent.status._tag === 'delivered' ? sent.status.runId : undefined
+    const handling = new Set(handedTo === undefined ? [] : [handedTo])
+    const shown = new Set<string>()
+    const showRemarks = Effect.fn(function* () {
+      if (handling.size === 0) return
+      const { messages } = yield* host.sessions.get({ params: { id: sent.sessionId } })
+      const from = messages.findIndex((m) => m.id === sent.id) + 1
+      const to = messages.findIndex((m) => m._tag === 'reply' && m.requestIds.includes(sent.id))
+      for (const m of messages.slice(from, to === -1 ? undefined : to))
+        if (m._tag === 'remark' && handling.has(m.runId) && !shown.has(m.id)) {
+          shown.add(m.id)
+          yield* Console.error(m.text)
+        }
+    })
     const { status: outcome, reply } = yield* host.messages.get({ params: { id: sent.id } }).pipe(
       Effect.tap((m) =>
         Effect.sync(() => {
           if (m.status._tag === 'delivered') handedTo = m.status.runId
+          if ('runId' in m.status) handling.add(m.status.runId)
         }),
       ),
+      Effect.tap(showRemarks),
       Effect.repeat({
         schedule: Schedule.spaced('200 millis'),
         until: (m) =>
@@ -462,9 +492,7 @@ const session = Command.make('session').pipe(
       Effect.fn(function* ({ id }) {
         const {
           session: s,
-          occurrence,
           messages,
-          replies,
           runs,
           staleSandbox,
         } = yield* (yield* Host).sessions.get({ params: { id } })
@@ -473,24 +501,13 @@ const session = Command.make('session').pipe(
         yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
         yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
         yield* Console.log('')
-        if (occurrence) {
-          const reply = replies.find(
-            (r) => r.runId === runs.find((x) => x.occurrence?.id === occurrence.id)?.id,
-          )
-          yield* Console.log(
-            `${occurrence.id}\tscheduled by schedule ${occurrence.scheduleId}\t${oneLine(occurrence.prompt)}${reply ? `\t${oneLine(reply.text)}` : ''}`,
-          )
-        }
-        for (const m of messages)
-          yield* Console.log(
-            `${m.id}\t${statusText(m.status)}\t${oneLine(m.text)}${m.reply ? `\t${oneLine(m.reply.text)}` : ''}`,
-          )
-        if (occurrence || messages.length > 0) yield* Console.log('')
+        for (const m of messages) yield* Console.log(messageLine(m))
+        if (messages.length > 0) yield* Console.log('')
         for (const r of runs) yield* printRun(r)
       }),
     ).pipe(
       Command.withDescription(
-        'Show a Session with its Messages and Runs, led by the request of the Occurrence that started it',
+        'Show a Session with its Requests, Replies and Remarks in the order they were recorded, then its Runs',
       ),
     ),
     Command.make(
@@ -633,7 +650,7 @@ Command.make('kurumi').pipe(
     ActionsUnavailable: (e) => fail(`the Action list is unavailable: ${e.message}`),
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
     MessageRejected: (e) => fail(e.message),
-    MessageNotFound: (e) => fail(`no message ${e.id}`),
+    RequestNotFound: (e) => fail(`no message ${e.id}`),
     RunNotFound: (e) => fail(`no run ${e.id}`),
     SessionNotFound: (e) => fail(`no session ${e.id}`),
     SessionBusy: (e) => fail(sessionBusyMessage(e)),

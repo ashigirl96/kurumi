@@ -1,8 +1,9 @@
 import {
   type Message,
-  MessageNotFound,
+  RequestNotFound,
   MessageRejected,
-  type MessageStatus,
+  type Request,
+  type RequestStatus,
   type Run,
   RunNotFound,
   type RunStatus,
@@ -21,9 +22,20 @@ import {
   RunSetupError,
   type RunSetup,
 } from '../agent-sandbox/service.ts'
-import { type KurumiDb, newId, type OccurrenceIds, type StoredMessage } from '../db.ts'
+import {
+  type KurumiDb,
+  newId,
+  type OccurrenceIds,
+  type StoredMessage,
+  type StoredRequest,
+} from '../db.ts'
 import { prepareRemoval, removeSessionDir } from '../home.ts'
-import type { Access, RunTags } from '../internal-api.ts'
+import {
+  type RemarkOperations,
+  RemarkNotRecorded,
+  type RequestOrigin,
+  type RunTags,
+} from '../internal-api.ts'
 
 type RunSettings = Pick<RunSetup, 'credentials' | 'deniedHosts'>
 
@@ -42,7 +54,7 @@ const started = (id: string) => Effect.logInfo(`run ${id} started`)
 
 type Live = {
   readonly sessionId: string
-  readonly access: Access
+  readonly origin: RequestOrigin
   phase: 'prompted' | 'accepting' | 'closing' | 'stopping'
   readonly sent: Set<string>
   readonly agent: AgentRun
@@ -50,15 +62,15 @@ type Live = {
   toolCalls: Run['toolCalls']
 }
 
-export type SessionRunOperations = {
+export type SessionRunOperations = RemarkOperations & {
   readonly listRuns: Effect.Effect<readonly Run[]>
   readonly getRun: (id: string) => Effect.Effect<Run, RunNotFound>
   readonly cancelRun: (id: string) => Effect.Effect<Run, RunNotFound>
   readonly sendMessage: (input: {
     readonly text: string
     readonly sessionId?: string | undefined
-  }) => Effect.Effect<Message, MessageRejected | SessionNotFound | SessionBusy>
-  readonly getMessage: (id: string) => Effect.Effect<Message, MessageNotFound>
+  }) => Effect.Effect<Request, MessageRejected | SessionNotFound | SessionBusy>
+  readonly getRequest: (id: string) => Effect.Effect<Request, RequestNotFound>
   readonly listSessions: Effect.Effect<readonly Session[]>
   readonly getSession: (id: string) => Effect.Effect<SessionDetail, SessionNotFound>
   readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
@@ -101,16 +113,17 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     const l = live.get(r.id)
     return l === undefined ? r : { ...r, events: l.events, toolCalls: l.toolCalls }
   }
-  const waiting = (m: Pick<Message, 'id' | 'sessionId'>): MessageStatus => {
+  const waiting = (m: Pick<Request, 'id' | 'sessionId'>): RequestStatus => {
     const held = busy.get(m.sessionId)
     return held?._tag === 'running' && live.get(held.runId)?.sent.has(m.id)
       ? { _tag: 'delivered', runId: held.runId }
       : { _tag: 'pending', scheduled: held !== undefined || nextRun.has(m.sessionId) }
   }
-  const toMessage = ({ outcome, ...m }: StoredMessage): Message => ({
+  const toRequest = ({ outcome, ...m }: StoredRequest): Request => ({
     ...m,
     status: outcome ?? waiting(m),
   })
+  const toMessage = (m: StoredMessage): Message => (m._tag === 'request' ? toRequest(m) : m)
   const sessionOf = (id: string): Session | undefined => {
     const stored = db.session(id)
     if (stored === undefined) return undefined
@@ -165,7 +178,12 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       l.toolCalls = report.toolCalls
       return
     }
-    db.recordReply({ runId, createdAt: clock.currentTimeMillisUnsafe(), ...report.reply })
+    const recorded = db.recordResult({
+      runId,
+      createdAt: clock.currentTimeMillisUnsafe(),
+      ...report.reply,
+    })
+    if (recorded === 'unmatched') return
     // 渡した Message に返事が無ければ、それも Session の待ちの Message に数える
     if (
       l.phase === 'prompted' ||
@@ -233,7 +251,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       const { credentials, deniedHosts } = yield* settings
       const url = yield* internalUrl
       yield* Effect.acquireUseRelease(
-        Effect.sync(() => runTags.issue(l.access)),
+        Effect.sync(() => runTags.issue({ runId: id, sessionId, origin: l.origin })),
         (tag) =>
           l.agent.run({
             resume: db.latestUuid(sessionId),
@@ -271,13 +289,13 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     id: string,
     sessionId: string,
     phase: Live['phase'],
-    access: Access,
+    origin: RequestOrigin,
     prompts: readonly Prompt[],
     sent: Iterable<string>,
   ) => {
     const l: Live = {
       sessionId,
-      access,
+      origin,
       phase,
       sent: new Set(sent),
       agent: sandbox.start({
@@ -302,16 +320,16 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     const sent = pending.map((m) => m.id)
     // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
     db.beginRun({ runId: id, sessionId, sent, now })
-    return makeLive(id, sessionId, 'accepting', 'all', pending, sent)
+    return makeLive(id, sessionId, 'accepting', 'user', pending, sent)
   }
   const startOccurrenceRun = (ids: OccurrenceIds, input: string) =>
     makeLive(
       ids.runId,
       ids.sessionId,
       'prompted',
-      'read',
-      [{ id: ids.occurrenceId, text: input }],
-      [],
+      'occurrence',
+      [{ id: ids.requestId, text: input }],
+      [ids.requestId],
     )
   const operations: SessionRunOperations = {
     listRuns: Effect.sync(() => db.runs().map(toRun)),
@@ -346,12 +364,9 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
                 Effect.map((ids) => ids.includes(id)),
                 Effect.orElseSucceed(() => true),
               )
-        const occurrence = db.occurrenceOfSession(id)
         return {
           session,
-          ...(occurrence === undefined ? {} : { occurrence }),
           messages: db.messagesOfSession(id).map(toMessage),
-          replies: db.repliesOfSession(id),
           runs: db.runsOfSession(id).map(toRun),
           staleSandbox,
         }
@@ -437,15 +452,22 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
           })
         if (requested === undefined) yield* begin(crypto.randomUUID(), true)
         else yield* dispatch(requested)
-        return toMessage(db.message(id)!)
+        return toRequest(db.request(id)!)
       }),
 
-    getMessage: (id) =>
+    sendRemark: ({ runId, sessionId }, text) =>
+      Effect.try({
+        try: () =>
+          db.recordRemark({ runId, sessionId, text, now: clock.currentTimeMillisUnsafe() }),
+        catch: (e) => new RemarkNotRecorded({ message: messageOf(e) }),
+      }),
+
+    getRequest: (id) =>
       Effect.suspend(() => {
-        const message = db.message(id)
-        return message
-          ? Effect.succeed(toMessage(message))
-          : Effect.fail(new MessageNotFound({ id }))
+        const request = db.request(id)
+        return request
+          ? Effect.succeed(toRequest(request))
+          : Effect.fail(new RequestNotFound({ id }))
       }),
   }
   const sandboxes = Effect.gen(function* () {

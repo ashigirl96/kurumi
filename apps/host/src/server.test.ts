@@ -119,7 +119,7 @@ test('断るときは、型の付いたエラーを返す', async () => {
     _tag: 'MessageRejected',
   })
   expect(await failure((c) => c.messages.get({ params: { id: 'nope' } }))).toMatchObject({
-    _tag: 'MessageNotFound',
+    _tag: 'RequestNotFound',
   })
   expect(await failure((c) => c.runs.get({ params: { id: 'nope' } }))).toMatchObject({
     _tag: 'RunNotFound',

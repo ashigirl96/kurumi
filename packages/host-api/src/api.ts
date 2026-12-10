@@ -76,16 +76,35 @@ export type ToolCall = typeof ToolCall.Type
 export const toolCallLimits = { callsPerRun: 200, charactersPerText: 4_000 } as const
 
 /** 成功した Run の中にも失敗の Reply がある */
-export const Reply = Schema.Struct({
+export const Reply = Schema.TaggedStruct('reply', {
   id: Schema.String,
   runId: Schema.String,
   createdAt: Schema.Number,
   ok: Schema.Boolean,
   error: Schema.optional(Schema.String),
   text: Schema.String,
-  messageIds: Schema.Array(Schema.String),
+  /** 答えた Request。どれもこの Reply より前に記録されている */
+  requestIds: Schema.Array(Schema.String),
 })
 export type Reply = typeof Reply.Type
+
+/** Agent が Run の中で利用者に向けて出す途中の発言。どの Request にも答えない */
+export const Remark = Schema.TaggedStruct('remark', {
+  id: Schema.String,
+  runId: Schema.String,
+  createdAt: Schema.Number,
+  text: Schema.String,
+})
+export type Remark = typeof Remark.Type
+
+/** Claude Code が自分で始めたやり取りや、準備の失敗・異常終了の空の結果は、Run に渡したどの Request にも当たらない */
+export const UnmatchedResult = Schema.Struct({
+  createdAt: Schema.Number,
+  ok: Schema.Boolean,
+  error: Schema.optional(Schema.String),
+  text: Schema.String,
+})
+export type UnmatchedResult = typeof UnmatchedResult.Type
 
 export const Run = Schema.Struct({
   id: Schema.String,
@@ -97,12 +116,16 @@ export const Run = Schema.Struct({
   occurrence: Schema.optional(Schema.Struct({ id: Schema.String, scheduleId: Schema.String })),
   /** 作った順 */
   replies: Schema.Array(Reply),
+  /** 記録した順 */
+  remarks: Schema.Array(Remark),
+  /** 答えた Request の無い処理の結果。作った順 */
+  results: Schema.Array(UnmatchedResult),
   events: Schema.Array(GatewayEvent),
   toolCalls: Schema.Array(ToolCall),
 })
 export type Run = typeof Run.Type
 
-export const MessageStatus = Schema.Union([
+export const RequestStatus = Schema.Union([
   /** `scheduled` は、その Session に動いている Run があるか、その Run が終わったら次の Run を始める要求が立っているか */
   Schema.TaggedStruct('pending', { scheduled: Schema.Boolean }),
   /** Agent が読んだとは限らない */
@@ -111,16 +134,32 @@ export const MessageStatus = Schema.Union([
   /** Agent が読んだかもしれないので、渡し直さない */
   Schema.TaggedStruct('unanswered', { runId: Schema.String }),
 ])
-export type MessageStatus = typeof MessageStatus.Type
+export type RequestStatus = typeof RequestStatus.Type
 
-export const Message = Schema.Struct({
+/** Request の送り手。Schedule の欄は書いた時点の値で、Schedule を消しても残る */
+const RequestOrigin = Schema.Union([
+  Schema.TaggedStruct('user', {}),
+  Schema.TaggedStruct('occurrence', {
+    scheduleId: Schema.String,
+    scheduleName: Schema.String,
+    scheduledAt: Schema.Number,
+    occurrenceId: Schema.String,
+    scheduleRemoved: Schema.Boolean,
+  }),
+])
+
+export const Request = Schema.TaggedStruct('request', {
   id: Schema.String,
   sessionId: Schema.String,
+  origin: RequestOrigin,
   text: Schema.String,
   receivedAt: Schema.Number,
-  status: MessageStatus,
+  status: RequestStatus,
   reply: Schema.optional(Reply),
 })
+export type Request = typeof Request.Type
+
+export const Message = Schema.Union([Request, Reply, Remark])
 export type Message = typeof Message.Type
 
 export const Session = Schema.Struct({
@@ -132,19 +171,8 @@ export type Session = typeof Session.Type
 
 export const SessionDetail = Schema.Struct({
   session: Session,
-  /** Occurrence が始めた Session のとき、Agent に渡した依頼の文。会話の最初の項目として見せる */
-  occurrence: Schema.optional(
-    Schema.Struct({
-      id: Schema.String,
-      scheduleId: Schema.String,
-      scheduledAt: Schema.Number,
-      prompt: Schema.String,
-    }),
-  ),
-  /** 受け付けた順 */
+  /** 記録した順 */
   messages: Schema.Array(Message),
-  /** 作った順 */
-  replies: Schema.Array(Reply),
   /** 新しい順 */
   runs: Schema.Array(Run),
   /** 前の Run の Agent のコンテナが残っているか。Docker に問い合わせられないときも true */
@@ -235,9 +263,8 @@ export const Occurrence = Schema.Struct({
   scheduledAt: Schema.Number,
   recordedAt: Schema.Number,
   outcome: Schema.Union([
+    /** 依頼の文は、Run の Session の Occurrence の Request が持つ */
     Schema.TaggedStruct('started', {
-      /** Run を始めたときの依頼の文 */
-      prompt: Schema.String,
       /** その Session を消すと、Run も無くなる */
       run: Schema.optional(
         Schema.Struct({ id: Schema.String, sessionId: Schema.String, status: RunStatus }),
@@ -319,8 +346,8 @@ export class MessageRejected extends Schema.TaggedError<MessageRejected>()(
   { httpApiStatus: 400 },
 ) {}
 
-export class MessageNotFound extends Schema.TaggedError<MessageNotFound>()(
-  'MessageNotFound',
+export class RequestNotFound extends Schema.TaggedError<RequestNotFound>()(
+  'RequestNotFound',
   { id: Schema.String },
   { httpApiStatus: 404 },
 ) {}
@@ -446,13 +473,13 @@ class MessagesGroup extends HttpApiGroup.make('messages').add(
       /** 省くと新しい Session ができる */
       sessionId: Schema.optional(Schema.String),
     }),
-    success: Message.pipe(HttpApiSchema.status(202)),
+    success: Request.pipe(HttpApiSchema.status(202)),
     error: [MessageRejected, SessionNotFound, SessionBusy],
   }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
   HttpApiEndpoint.get('get', '/messages/:id', {
     params: { id: Schema.String },
-    success: Message,
-    error: MessageNotFound,
+    success: Request,
+    error: RequestNotFound,
   }),
 ) {}
 

@@ -17,7 +17,7 @@ import { dirname, join, relative } from 'node:path'
 
 import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { transcriptDirName } from '@kurumi/agent/sandbox'
-import { type Message } from '@kurumi/host-api'
+import { type Request } from '@kurumi/host-api'
 
 import { type HostClient, readyClient, until } from './testing/client.ts'
 import { fakeDocker } from './testing/harness.ts'
@@ -29,7 +29,7 @@ const send =
   (c: HostClient) =>
     c.messages.send({ payload: { text, sessionId } })
 
-const deliveredRunId = (m: Message) => {
+const deliveredRunId = (m: Request) => {
   if (m.status._tag !== 'delivered') throw new Error(`not delivered: ${JSON.stringify(m.status)}`)
   return m.status.runId
 }

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { Message, Run, ToolCall } from '@kurumi/host-api'
+import type { Request, Run, SessionDetail, ToolCall } from '@kurumi/host-api'
 import { dockerLabel, startHost } from '@kurumi/host/testing'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
@@ -59,12 +59,12 @@ const apiJson = async (path: string, method = 'GET') =>
 const api = (path: string, method = 'GET'): Promise<Run> => apiJson(path, method)
 
 const runOf = async (message: string) => {
-  const { status }: Message = await apiJson(`/messages/${message}`)
+  const { status }: Request = await apiJson(`/messages/${message}`)
   return status._tag === 'pending' ? '' : status.runId
 }
 
 const statusOf = async (message: string) => {
-  const m: Message = await apiJson(`/messages/${message}`)
+  const m: Request = await apiJson(`/messages/${message}`)
   return m.status
 }
 
@@ -237,6 +237,44 @@ test.skipIf(token === undefined)(
     } finally {
       if (added !== undefined) await apiJson(`/schedules/${added.id}`, 'DELETE').catch(() => {})
     }
+  },
+  300_000,
+)
+
+test.skipIf(token === undefined)(
+  'Agent が kurumi Plugin の messages.send で出した Remark が、Credential Gateway と Internal API を通って、その Run の Session に Reply より前に記録される',
+  async () => {
+    await kurumi(['connection', 'add', 'anthropic'], token)
+    const marker = `kurumi-remark-${crypto.randomUUID().slice(0, 8)}`
+    const r = await start(
+      `Using only the Actions listed in your rules, send a Remark whose text is exactly ${marker}. Then reply with exactly: done`,
+    )
+    expect(r.code).toBe(0)
+    const detail: SessionDetail = await apiJson(`/sessions/${r.session}`)
+    expect(detail.messages.map((m) => [m._tag, m._tag === 'remark' ? m.runId : m.text])).toEqual([
+      ['request', expect.stringContaining(marker)],
+      ['remark', r.run],
+      ['reply', expect.any(String)],
+    ])
+    const remark = detail.messages[1]!
+    expect(remark.text).toContain(marker)
+    const run: Run = JSON.parse((await kurumi(['run', 'show', r.run])).out)
+    expect(run.remarks).toEqual(detail.messages.filter((m) => m._tag === 'remark'))
+    expect(run.toolCalls).toContainEqual(
+      expect.objectContaining({
+        name: 'Bash',
+        input: expect.objectContaining({ command: expect.stringContaining('kurumi.messages') }),
+      }),
+    )
+    expect(run.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'sent',
+        connection: 'kurumi.internal',
+        method: 'POST',
+        path: '/api/messages',
+        status: 201,
+      }),
+    )
   },
   300_000,
 )
@@ -488,7 +526,7 @@ test.skipIf(token === undefined)(
     const [, message = ''] = /message ([\w-]+), session/.exec(added.err) ?? []
     expect(await runCount()).toBe(before)
     for (const id of [first.message, message]) {
-      const m: Message = await apiJson(`/messages/${id}`)
+      const m: Request = await apiJson(`/messages/${id}`)
       expect(m.status).toMatchObject({ _tag: 'answered', runId: first.run })
     }
     for (let i = 0; (await api(`/runs/${first.run}`)).status._tag === 'running'; i++) {
@@ -497,7 +535,7 @@ test.skipIf(token === undefined)(
     }
     const run = await api(`/runs/${first.run}`)
     expect(run.status).toEqual({ _tag: 'succeeded' })
-    expect(run.replies.flatMap((r) => r.messageIds)).toEqual(
+    expect(run.replies.flatMap((r) => r.requestIds)).toEqual(
       expect.arrayContaining([first.message, message]),
     )
   },

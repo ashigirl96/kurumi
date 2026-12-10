@@ -5,7 +5,9 @@ import type {
   Connection,
   Message,
   Occurrence,
+  Remark,
   Reply,
+  Request as HostRequest,
   Run,
   Schedule,
   ScheduleDetail,
@@ -93,6 +95,8 @@ const runs: Run[] = [
     startedAt: now - 5000,
     status: { _tag: 'running' },
     replies: [],
+    remarks: [],
+    results: [],
     events: [],
     toolCalls: [],
   },
@@ -104,14 +108,17 @@ const runs: Run[] = [
     status: { _tag: 'succeeded' },
     replies: [
       {
+        _tag: 'reply',
         id: '1',
         runId: 'run-2',
         createdAt: now - 30_000,
         ok: true,
         text: 'opened pull request 7',
-        messageIds: ['m-1'],
+        requestIds: ['m-1'],
       },
     ],
+    remarks: [],
+    results: [],
     events: [
       {
         kind: 'sent',
@@ -132,6 +139,8 @@ const runs: Run[] = [
     finishedAt: now - 3_500_000,
     status: { _tag: 'failed', reason: 'boom' },
     replies: [],
+    remarks: [],
+    results: [],
     events: [{ kind: 'refused', status: 403, host: 'evil.test', port: 443 }],
     toolCalls: [],
   },
@@ -363,7 +372,6 @@ test('Session の一覧から詳細を開き、その Session の Run を見せ�
       detail={{
         session: sessions[0]!,
         messages: [],
-        replies: [],
         runs: runs.slice(0, 2),
         staleSandbox: true,
       }}
@@ -413,7 +421,6 @@ test('Session の詳細に削除の操作を置き、Agent は確かめずに消
       detail={{
         session: sessions[1]!,
         messages: [],
-        replies: [],
         runs: [],
         staleSandbox: false,
       }}
@@ -432,13 +439,14 @@ test('Session の詳細に削除の操作を置き、Agent は確かめずに消
 
 test('Run は、その Run の Reply を成功か失敗かと一緒に出す', () => {
   const failed: Reply = {
+    _tag: 'reply',
     id: '2',
     runId: 'run-2',
     createdAt: now,
     ok: false,
     error: 'error_max_turns',
     text: 'turn limit',
-    messageIds: ['m-1', 'm-2'],
+    requestIds: ['m-1', 'm-2'],
   }
   const run: Run = { ...runs[1]!, replies: [...runs[1]!.replies, failed] }
   render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
@@ -446,23 +454,50 @@ test('Run は、その Run の Reply を成功か失敗かと一緒に出す', (
   fireEvent.click(screen.getByText('run-2'))
   expect(screen.getByText('opened pull request 7', { selector: 'pre' })).toBeTruthy()
   expect(screen.getByText('Reply failed: error_max_turns')).toBeTruthy()
-  expect(screen.getByText(/answers 2 messages/)).toBeTruthy()
+  expect(screen.getByText(/answers 2 requests/)).toBeTruthy()
   expect(screen.queryByText('Result')).toBeNull()
 })
 
-const message = (id: string, text: string, ago: number, status: Message['status']): Message => ({
+test('Run は、答えた Request の無い処理の結果を、成功か失敗かと失敗の種類と一緒に Reply と分けて出す', () => {
+  const run: Run = {
+    ...runs[1]!,
+    results: [
+      { createdAt: now - 40_000, ok: true, text: 'background task finished' },
+      { createdAt: now - 35_000, ok: false, error: 'error_during_execution', text: '' },
+    ],
+  }
+  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  expect(
+    within(screen.getByRole('button', { name: /run-2/ })).getByText('opened pull request 7'),
+  ).toBeTruthy()
+  fireEvent.click(screen.getByText('run-2'))
+  const results = screen.getByRole('region', { name: 'Results that answer no request' })
+  expect(within(results).getByText('background task finished', { selector: 'pre' })).toBeTruthy()
+  expect(within(results).getByText('Result')).toBeTruthy()
+  expect(within(results).getByText('Result failed: error_during_execution')).toBeTruthy()
+  expect(within(results).queryByText(/answers/)).toBeNull()
+})
+
+const message = (
+  id: string,
+  text: string,
+  ago: number,
+  status: HostRequest['status'],
+): HostRequest => ({
+  _tag: 'request',
   id,
   sessionId: 's-new',
+  origin: { _tag: 'user' },
   text,
   receivedAt: now - ago,
   status,
 })
 
-const conversation = (messages: Message[], replies: Reply[]) => {
+const conversation = (messages: Message[]) => {
   render(
     <SessionsPanel
       sessions={sessions}
-      detail={{ session: sessions[0]!, messages, replies, runs: [], staleSandbox: false }}
+      detail={{ session: sessions[0]!, messages, runs: [], staleSandbox: false }}
       select={() => {}}
       refresh={refresh}
     />,
@@ -470,30 +505,39 @@ const conversation = (messages: Message[], replies: Reply[]) => {
   return screen.getAllByRole('listitem')
 }
 
-test('Session の詳細は、Message と Reply を API の受け付けた順に並べ、時計が戻っても入れ替えず、Message の状態と、処理中が Run に渡したことだけを指すことを出す', () => {
-  const messages: Message[] = [
-    message('m-1', 'first', 5000, { _tag: 'answered', runId: 'run-2', replyId: '1' }),
+const answered = (replyId: string): HostRequest['status'] => ({
+  _tag: 'answered',
+  runId: 'run-2',
+  replyId,
+})
+const reply = (id: string, requestIds: string[], createdAt: number): Reply => ({
+  _tag: 'reply',
+  id,
+  runId: 'run-2',
+  createdAt,
+  ok: true,
+  text: `reply ${id}`,
+  requestIds,
+})
+
+test('Session の詳細は、Request と Reply を API の記録した順に並べ、時計が戻っても入れ替えず、Request の状態と、処理中が Run に渡したことだけを指すことを出す', () => {
+  const items = conversation([
+    message('m-1', 'first', 5000, answered('1')),
+    {
+      ...reply('1', ['m-1'], now - 9000),
+      ok: false,
+      error: 'error_max_turns',
+      text: 'turn limit',
+    },
     message('m-2', 'twice', 3000, { _tag: 'unanswered', runId: 'run-2' }),
     message('m-3', 'third', 2000, { _tag: 'delivered', runId: 'run-1' }),
     message('m-4', 'fourth', 1000, { _tag: 'pending', scheduled: true }),
     message('m-5', 'fifth', 500, { _tag: 'pending', scheduled: false }),
-  ]
-  const replies: Reply[] = [
-    {
-      id: '1',
-      runId: 'run-2',
-      createdAt: now - 9000,
-      ok: false,
-      error: 'error_max_turns',
-      text: 'turn limit',
-      messageIds: ['m-1'],
-    },
-  ]
-  const items = conversation(messages, replies)
+  ])
   expect(items).toHaveLength(6)
   const expected = [
     ['Answered', 'first'],
-    ['Reply failed: error_max_turns', 'answers 1 message: “first”', 'turn limit'],
+    ['Reply failed: error_max_turns', 'answers 1 request: “first”', 'turn limit'],
     ['No reply', 'twice', 'may have read it, so it is not sent again'],
     ['Handed to run run-1', 'third', 'may not have read it yet'],
     ['Waiting', 'fourth', 'The next run handles it'],
@@ -504,35 +548,64 @@ test('Session の詳細は、Message と Reply を API の受け付けた順に�
   })
 })
 
-const answered = (replyId: string): Message['status'] => ({
-  _tag: 'answered',
-  runId: 'run-2',
-  replyId,
-})
-const reply = (id: string, messageIds: string[], createdAt: number): Reply => ({
-  id,
-  runId: 'run-2',
-  createdAt,
-  ok: true,
-  text: `reply ${id}`,
-  messageIds,
-})
-
-test('Session の詳細は、1 つの Reply が答えた Message を挙げ、その Reply を答えた最後の Message の後に置く', () => {
-  const items = conversation(
-    [
-      message('m-1', 'A', 3000, answered('1')),
-      message('m-2', 'B\nwith a line break', 2000, answered('1')),
-      message('m-3', 'C', 1000, answered('2')),
-    ],
-    [reply('2', ['m-3'], now - 5000), reply('1', ['m-1', 'm-2'], now - 4000)],
-  )
+test('Session の詳細は、Reply を記録した位置に置き、答えた Request を参照で挙げる', () => {
+  const items = conversation([
+    message('m-1', 'A', 3000, answered('1')),
+    message('m-2', 'B\nwith a line break', 2000, answered('2')),
+    reply('1', ['m-1'], now - 1500),
+    message('m-3', 'C', 1000, answered('2')),
+    reply('2', ['m-2', 'm-3'], now - 500),
+  ])
   const texts = ['A', 'B\nwith a line break', 'reply 1', 'C', 'reply 2']
   texts.forEach((text, i) =>
     within(items[i]!).getByText(text, { selector: 'pre', normalizer: (x) => x }),
   )
-  within(items[2]!).getByText('answers 2 messages: “A”, “B with a line break”')
-  within(items[4]!).getByText('answers 1 message: “C”')
+  within(items[2]!).getByText('answers 1 request: “A”')
+  within(items[4]!).getByText('answers 2 requests: “B with a line break”, “C”')
+})
+
+test('Session の詳細は、Remark を記録した位置に Reply と見分けられる形で置き、どの Request にも答えたと示さない', () => {
+  const remark = (id: string, text: string): Remark => ({
+    _tag: 'remark',
+    id,
+    runId: 'run-2',
+    createdAt: now - 2500,
+    text,
+  })
+  const items = conversation([
+    message('m-1', 'A', 3000, answered('1')),
+    remark('rm-1', 'looked at 3 of 10 files'),
+    message('m-2', 'B', 2000, answered('1')),
+    remark('rm-2', 'found the bug'),
+    reply('1', ['m-1', 'm-2'], now - 1000),
+  ])
+  const texts = ['A', 'looked at 3 of 10 files', 'B', 'found the bug', 'reply 1']
+  texts.forEach((text, i) => within(items[i]!).getByText(text, { selector: 'pre' }))
+  for (const i of [1, 3]) {
+    within(items[i]!).getByText('Remark')
+    within(items[i]!).getByText(/from run run-2/)
+    expect(within(items[i]!).queryByText(/Reply|answers/)).toBeNull()
+  }
+  within(items[4]!).getByText('Reply')
+})
+
+test('Run は、その Run の Remark を記録した順に Reply と分けて出す', () => {
+  const run: Run = {
+    ...runs[1]!,
+    remarks: [
+      { _tag: 'remark', id: 'rm-1', runId: 'run-2', createdAt: now - 50_000, text: 'step 1 done' },
+      { _tag: 'remark', id: 'rm-2', runId: 'run-2', createdAt: now - 40_000, text: 'step 2 done' },
+    ],
+  }
+  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  fireEvent.click(screen.getByText('run-2'))
+  const remarks = screen.getByRole('region', { name: 'Remarks' })
+  expect(
+    within(remarks)
+      .getAllByText(/step \d done/, { selector: 'pre' })
+      .map((e) => e.textContent),
+  ).toEqual(['step 1 done', 'step 2 done'])
+  expect(within(remarks).queryByText('opened pull request 7')).toBeNull()
 })
 
 test('Session の詳細から、その Session に Message を送れ、送り先の Session を選ぶ欄は出さない', async () => {
@@ -541,7 +614,7 @@ test('Session の詳細から、その Session に Message を送れ、送り先
   render(
     <SessionsPanel
       sessions={sessions}
-      detail={{ session: sessions[0]!, messages: [], replies: [], runs: [], staleSandbox: false }}
+      detail={{ session: sessions[0]!, messages: [], runs: [], staleSandbox: false }}
       select={() => {}}
       refresh={refresh}
     />,
@@ -845,7 +918,6 @@ const occurrences: Occurrence[] = [
     recordedAt: now - 2_000,
     outcome: {
       _tag: 'started',
-      prompt: 'check the inbox',
       run: { id: 'run-2', sessionId: 's-old', status: { _tag: 'succeeded' } },
     },
   },
@@ -861,7 +933,7 @@ const occurrences: Occurrence[] = [
     scheduleId: 'sch-1',
     scheduledAt: Date.parse('2026-12-05T00:00:00Z'),
     recordedAt: now - 4_000,
-    outcome: { _tag: 'started', prompt: 'check the inbox' },
+    outcome: { _tag: 'started' },
   },
 ]
 
@@ -950,24 +1022,33 @@ test('Run の詳細は、Occurrence の Run だけ Occurrence と Schedule を�
   expect(screen.getByRole('button', { name: /run-o/, expanded: true })).toBeTruthy()
 })
 
-test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run の Reply を会話の最初に置き、Schedule を開ける', () => {
+const scheduleRequest = (scheduleRemoved: boolean): HostRequest => ({
+  _tag: 'request',
+  id: 'q-o',
+  sessionId: 's-1',
+  origin: {
+    _tag: 'occurrence',
+    scheduleId: 'sch-1',
+    scheduleName: 'morning check',
+    scheduledAt: now - 2_000,
+    occurrenceId: 'o-7',
+    scheduleRemoved,
+  },
+  text: 'check the inbox',
+  receivedAt: now - 1_000,
+  status: { _tag: 'answered', runId: 'run-o', replyId: '9' },
+})
+
+test('Occurrence の Session の会話は、Occurrence の Request を記録の順に置き、Schedule の名前と予定の時刻を示して Schedule を開ける。Reply はその Request を参照で示す', () => {
   const opened: string[] = []
   const requestReply: Reply = {
+    _tag: 'reply',
     id: '9',
     runId: 'run-o',
     createdAt: now - 500,
     ok: true,
     text: 'nothing new in the inbox',
-    messageIds: [],
-  }
-  const laterUnbound: Reply = {
-    id: '10',
-    runId: 'run-m',
-    createdAt: now - 100,
-    ok: false,
-    error: 'error_during_execution',
-    text: 'the later run failed',
-    messageIds: [],
+    requestIds: ['q-o'],
   }
   const followUp = message('m-1', 'and the calendar?', 100, { _tag: 'pending', scheduled: true })
   render(
@@ -978,18 +1059,8 @@ test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run �
         sessions={sessions}
         detail={{
           session: sessions[0]!,
-          occurrence: {
-            id: 'o-7',
-            scheduleId: 'sch-1',
-            scheduledAt: now - 2_000,
-            prompt: 'check the inbox',
-          },
-          messages: [followUp],
-          replies: [requestReply, laterUnbound],
-          runs: [
-            run('run-m', 's-1'),
-            { ...run('run-o', 's-1'), occurrence: { id: 'o-7', scheduleId: 'sch-1' } },
-          ],
+          messages: [scheduleRequest(false), requestReply, followUp],
+          runs: [{ ...run('run-o', 's-1'), occurrence: { id: 'o-7', scheduleId: 'sch-1' } }],
           staleSandbox: false,
         }}
         select={() => {}}
@@ -998,12 +1069,44 @@ test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run �
     </Navigate.Provider>,
   )
   const items = screen.getAllByRole('listitem')
-  expect(items).toHaveLength(4)
-  within(items[0]!).getByText('Request from a schedule')
+  expect(items).toHaveLength(3)
+  within(items[0]!).getByText(/Request from schedule morning check/)
+  expect(
+    within(items[0]!)
+      .getAllByRole('time', { hidden: true })
+      .map((t) => t.getAttribute('datetime')),
+  ).toContain(new Date(now - 2_000).toISOString())
   within(items[0]!).getByText('check the inbox', { selector: 'pre' })
+  within(items[0]!).getByText('Answered')
   within(items[1]!).getByText('nothing new in the inbox')
+  within(items[1]!).getByText(/answers 1 request: “check the inbox”/)
   within(items[2]!).getByText('and the calendar?', { selector: 'pre' })
-  within(items[3]!).getByText('the later run failed')
+  expect(within(items[0]!).queryByText(/was removed/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Show schedule sch-1' }))
   expect(opened).toEqual(['sch-1'])
+})
+
+test('Schedule を消した後の Occurrence の Request は、Schedule の名前と予定の時刻を示したまま、Schedule を消したことを示し、Schedule を開くボタンを出さない', () => {
+  render(
+    <SessionsPanel
+      sessions={sessions}
+      detail={{
+        session: sessions[0]!,
+        messages: [scheduleRequest(true)],
+        runs: [],
+        staleSandbox: false,
+      }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  const [item] = screen.getAllByRole('listitem')
+  within(item!).getByText(/Request from schedule morning check/)
+  within(item!).getByText(/The schedule was removed/)
+  expect(
+    within(item!)
+      .getAllByRole('time', { hidden: true })
+      .map((t) => t.getAttribute('datetime')),
+  ).toContain(new Date(now - 2_000).toISOString())
+  expect(screen.queryByRole('button', { name: 'Show schedule sch-1' })).toBeNull()
 })

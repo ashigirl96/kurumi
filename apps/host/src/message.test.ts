@@ -22,7 +22,7 @@ type Host = Kurumi['Service']
 const texts = (run: FakeRun, side: 'read' | 'unread' = 'read') =>
   run.prompts()[side].map((p) => p.text)
 
-const statusOf = (kurumi: Host, id: string) => Effect.map(kurumi.getMessage(id), (m) => m.status)
+const statusOf = (kurumi: Host, id: string) => Effect.map(kurumi.getRequest(id), (m) => m.status)
 
 const refused = (kurumi: Host, text: string, sessionId: string) =>
   Effect.flip(kurumi.sendMessage({ text, sessionId }))
@@ -83,8 +83,9 @@ test('Reply は答えた Message と一緒に返り、Session の詳細は Messa
         runId: runIdOf(sent),
         createdAt: expect.any(Number),
         ok: true,
+        _tag: 'reply',
         text: 'pong',
-        messageIds: [sent.id],
+        requestIds: [sent.id],
       })
 
       const run = yield* finishedRun(kurumi, runIdOf(sent))
@@ -98,12 +99,39 @@ test('Reply は答えた Message と一緒に返り、Session の詳細は Messa
       second.answer('pong')
       yield* settled(kurumi, next.id)
       const detail = yield* kurumi.getSession(sent.sessionId)
-      expect(detail.messages.map((m) => [m.text, m.status._tag, m.reply?.text])).toEqual([
-        ['ping', 'answered', 'pong'],
-        ['again', 'answered', 'pong'],
+      expect(detail.messages.map((m) => [m._tag, m.text])).toEqual([
+        ['request', 'ping'],
+        ['reply', 'pong'],
+        ['request', 'again'],
+        ['reply', 'pong'],
       ])
-      expect(detail.replies.map((r) => r.messageIds)).toEqual([[sent.id], [next.id]])
+      expect(detail).not.toHaveProperty('replies')
       expect(detail.runs.map((r) => r.replies.length)).toEqual([1, 1])
+    }),
+  ))
+
+test('Session の詳細は Request と Reply を記録した順で返し、Reply は答えた Request を参照で示す', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* hosts(t)
+      const a = yield* kurumi.sendMessage({ text: 'A' })
+      const agent = yield* t.sandbox.run(0)
+      agent.read()
+      const b = yield* kurumi.sendMessage({ text: 'B', sessionId: a.sessionId })
+      agent.answer('one')
+      yield* settled(kurumi, a.id)
+      const c = yield* kurumi.sendMessage({ text: 'C', sessionId: a.sessionId })
+      agent.read(1)
+      agent.answer('b')
+      agent.read()
+      agent.answer('c')
+      yield* finishedRun(kurumi, runIdOf(a))
+
+      const { messages } = yield* kurumi.getSession(a.sessionId)
+      expect(
+        messages.map((m) => (m._tag === 'reply' ? `${m.text} <- ${m.requestIds.join()}` : m.text)),
+      ).toEqual(['A', 'B', `one <- ${a.id}`, 'C', `b <- ${b.id}`, `c <- ${c.id}`])
+      for (const m of messages) if (m._tag === 'request') expect(m.status._tag).toBe('answered')
     }),
   ))
 
@@ -127,7 +155,7 @@ test('存在しない Session と、削除中と古い Agent Sandbox の停止�
           reason: { _tag: 'staleSandbox' },
         })
         const detail = yield* kurumi.getSession(sid)
-        expect(detail.messages.map((m) => m.text)).toEqual(['hi'])
+        expect(detail.messages.map((m) => m.text)).toEqual(['hi', 'hello'])
 
         t.sandbox.leftover(sid, true)
         const hold = t.sandbox.holdClear()
@@ -161,10 +189,10 @@ for (const target of ['新しい Session', '動いていない既存の Session'
           )
           const a = yield* kurumi.sendMessage({ text: 'A', sessionId: sid })
           expect(a.status).toEqual({ _tag: 'pending', scheduled: false })
-          expect(yield* kurumi.getMessage(a.id)).toEqual(a)
+          expect(yield* kurumi.getRequest(a.id)).toEqual(a)
           const stored = yield* kurumi.getSession(a.sessionId)
           expect(stored.session.runningRunId).toBeUndefined()
-          expect(stored.messages.map((m) => m.text)).toEqual([...(sid ? ['hi'] : []), 'A'])
+          expect(stored.messages.map((m) => m.text)).toEqual([...(sid ? ['hi', 'hello'] : []), 'A'])
           expect(t.sandbox.runs()).toHaveLength(started)
 
           db.run('drop trigger runs_full')
@@ -247,7 +275,7 @@ test('古い Agent Sandbox の確認が失敗すると、待っていた Message
           })
 
         t.sandbox.down(false)
-        expect((yield* kurumi.getSession(sid)).messages.map((m) => m.text)).toEqual(['hi'])
+        expect((yield* kurumi.getSession(sid)).messages.map((m) => m.text)).toEqual(['hi', 'hello'])
         const d = yield* kurumi.sendMessage({ text: 'D', sessionId: sid })
         const agent = yield* t.sandbox.run(1)
         agent.read()
@@ -267,7 +295,7 @@ test('Run が動いている Session に送った Message は、待ちになら�
       agent.read()
       const b = yield* kurumi.sendMessage({ text: 'B', sessionId: a.sessionId })
       expect(b.status).toEqual({ _tag: 'delivered', runId: runIdOf(a) })
-      expect((yield* kurumi.getMessage(b.id)).status).toEqual({
+      expect((yield* kurumi.getRequest(b.id)).status).toEqual({
         _tag: 'delivered',
         runId: runIdOf(a),
       })
@@ -278,8 +306,8 @@ test('Run が動いている Session に送った Message は、待ちになら�
       agent.answer('two')
       const [afterA, afterB] = yield* Effect.all([settled(kurumi, a.id), settled(kurumi, b.id)])
       expect(runIdOf(afterB)).toBe(runIdOf(a))
-      expect(afterA.reply).toMatchObject({ text: 'one', messageIds: [a.id] })
-      expect(afterB.reply).toMatchObject({ text: 'two', messageIds: [b.id] })
+      expect(afterA.reply).toMatchObject({ text: 'one', requestIds: [a.id] })
+      expect(afterB.reply).toMatchObject({ text: 'two', requestIds: [b.id] })
       const run = yield* finishedRun(kurumi, runIdOf(a))
       expect(run.status).toEqual({ _tag: 'succeeded' })
       expect(run.replies.map((r) => r.text)).toEqual(['one', 'two'])
@@ -306,13 +334,17 @@ test('Agent が途中で渡された Message を前の Message と一緒に答�
           runId: runIdOf(a),
           replyId: expect.any(String),
         })
-        expect(m.reply).toMatchObject({ ok: true, text: 'both', messageIds: [a.id, b.id] })
+        expect(m.reply).toMatchObject({ ok: true, text: 'both', requestIds: [a.id, b.id] })
       }
       expect(afterA.reply).toEqual(afterB.reply)
       const run = yield* finishedRun(kurumi, runIdOf(a))
       expect(run.status).toEqual({ _tag: 'succeeded' })
       expect(run.replies).toEqual([afterA.reply!])
-      expect((yield* kurumi.getSession(a.sessionId)).replies).toEqual([afterA.reply!])
+      expect((yield* kurumi.getSession(a.sessionId)).messages).toEqual([
+        expect.objectContaining({ id: a.id }),
+        expect.objectContaining({ id: b.id }),
+        afterA.reply!,
+      ])
       expect(t.sandbox.runs()).toHaveLength(1)
     }),
   ))
@@ -363,7 +395,7 @@ test('入力を締め切った後、Run が片付き終わる前に受け付け�
       next.answer('two')
       const afterB = yield* settled(kurumi, b.id)
       expect(runIdOf(afterB)).not.toBe(runIdOf(a))
-      expect(afterB.reply).toMatchObject({ messageIds: [b.id] })
+      expect(afterB.reply).toMatchObject({ requestIds: [b.id] })
       expect((yield* finishedRun(kurumi, runIdOf(a))).status).toEqual({ _tag: 'succeeded' })
       expect((yield* finishedRun(kurumi, runIdOf(afterB))).status).toEqual({ _tag: 'succeeded' })
       expect([texts(agent), texts(next)]).toEqual([['A'], ['B']])
@@ -404,7 +436,7 @@ test('Run の途中で渡した Message も、Host を kill -9 で止めて起�
         const { a, b, c, run } = yield* readingBWithCQueued(kurumi, t.sandbox)
         const again = yield* t.open(t.crashImage())
 
-        expect((yield* again.kurumi.getMessage(a.id)).status._tag).toBe('answered')
+        expect((yield* again.kurumi.getRequest(a.id)).status._tag).toBe('answered')
         expect(yield* statusOf(again.kurumi, b.id)).toEqual({ _tag: 'unanswered', runId: run })
         expect(yield* statusOf(again.kurumi, c.id)).toEqual({ _tag: 'pending', scheduled: false })
         yield* TestClock.adjust('1 hour')
@@ -448,7 +480,7 @@ test('Host を kill -9 で止めて起こし直したとき、待ちの Message 
         expect([texts(first), texts(next)]).toEqual([['A'], ['B', 'C']])
         const run = yield* finishedRun(again.kurumi, runIdOf(c))
         expect(run.status).toEqual({ _tag: 'succeeded' })
-        expect(run.replies.map((r) => r.messageIds)).toEqual([[b.id], [c.id]])
+        expect(run.replies.map((r) => r.requestIds)).toEqual([[b.id], [c.id]])
       }),
     { testClock: true },
   ))
@@ -515,13 +547,13 @@ test('Reply の直後に Host を kill -9 で止めても、Reply があるの�
         const last = yield* t.open(t.crashImage(second.home))
 
         const detail = yield* last.kurumi.getSession(a.sessionId)
-        const answered = detail.messages.filter((m) => m.status._tag === 'answered')
+        const requests = detail.messages.flatMap((m) => (m._tag === 'request' ? [m] : []))
+        const replies = detail.messages.filter((m) => m._tag === 'reply')
+        const answered = requests.filter((m) => m.status._tag === 'answered')
         expect(answered.map((m) => m.id)).toEqual([b.id])
-        expect(detail.replies).toEqual([
-          expect.objectContaining({ text: 'one', messageIds: [b.id] }),
-        ])
-        for (const m of answered) expect(m.reply).toEqual(detail.replies[0])
-        expect(detail.messages.filter((m) => m.status._tag === 'pending')).toEqual([])
+        expect(replies).toEqual([expect.objectContaining({ text: 'one', requestIds: [b.id] })])
+        for (const m of answered) expect(m.reply).toEqual(replies[0])
+        expect(requests.filter((m) => m.status._tag === 'pending')).toEqual([])
         expect((yield* statusOf(last.kurumi, c.id))._tag).toBe('unanswered')
         expect((yield* statusOf(last.kurumi, a.id))._tag).toBe('unanswered')
       }),
@@ -556,6 +588,48 @@ test('error の Reply があっても、Run は渡した Message のすべてに
       })
       expect((yield* finishedRun(kurumi, runIdOf(failed))).status).toEqual({ _tag: 'succeeded' })
     }),
+  ))
+
+test('どの Request も示さない処理の結果は、Message にならず、Run が文・成否・失敗の種類・時刻とともに返し、Run を締め切らない', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* hosts(t)
+        const sent = yield* kurumi.sendMessage({ text: 'ping' })
+        const agent = yield* t.sandbox.run(0)
+        agent.read()
+        yield* TestClock.adjust('1 second')
+        agent.answer('background task finished', { ids: [] })
+        yield* TestClock.adjust('1 second')
+        agent.answer('', { ids: [], error: 'error_during_execution' })
+        const running = yield* kurumi.getRun(runIdOf(sent))
+        expect(running.results).toEqual([
+          { createdAt: running.startedAt + 1_000, ok: true, text: 'background task finished' },
+          {
+            createdAt: running.startedAt + 2_000,
+            ok: false,
+            error: 'error_during_execution',
+            text: '',
+          },
+        ])
+        expect(running.replies).toEqual([])
+        expect(yield* statusOf(kurumi, sent.id)).toEqual({
+          _tag: 'delivered',
+          runId: runIdOf(sent),
+        })
+
+        agent.answer('pong')
+        const run = yield* finishedRun(kurumi, runIdOf(sent))
+        expect(run.status).toEqual({ _tag: 'succeeded' })
+        expect(run.results).toHaveLength(2)
+        expect(run.replies.map((r) => r.text)).toEqual(['pong'])
+        const detail = yield* kurumi.getSession(sent.sessionId)
+        expect(detail.messages.map((m) => [m._tag, m.text])).toEqual([
+          ['request', 'ping'],
+          ['reply', 'pong'],
+        ])
+      }),
+    { testClock: true },
   ))
 
 test('止められた Run と落ちた Run の、Reply の無い Message は返事なしになり、次の Run に渡らない', () =>
@@ -599,7 +673,7 @@ test('動いている Run を止めると、読まれていない Message は待
       const stopped = yield* kurumi.cancelRun(run)
       expect(stopped.status).toEqual({ _tag: 'interrupted', by: 'user' })
       expect(stopped.replies).toEqual([
-        expect.objectContaining({ text: 'one', messageIds: [a.id] }),
+        expect.objectContaining({ text: 'one', requestIds: [a.id] }),
       ])
       expect(yield* interrupted(agent)).toBe(true)
       expect(yield* statusOf(kurumi, b.id)).toEqual({ _tag: 'unanswered', runId: run })
@@ -617,8 +691,8 @@ test('動いている Run を止めると、読まれていない Message は待
       const [afterC, afterD] = yield* Effect.all([settled(kurumi, c.id), settled(kurumi, d.id)])
       expect(runIdOf(afterC)).toBe(runIdOf(afterD))
       expect(runIdOf(afterC)).not.toBe(run)
-      expect(afterC.reply?.messageIds).toEqual([c.id])
-      expect(afterD.reply?.messageIds).toEqual([d.id])
+      expect(afterC.reply?.requestIds).toEqual([c.id])
+      expect(afterD.reply?.requestIds).toEqual([d.id])
       expect([texts(agent), texts(next)]).toEqual([
         ['A', 'B'],
         ['C', 'D'],

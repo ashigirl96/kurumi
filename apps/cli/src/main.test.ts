@@ -7,10 +7,11 @@ import { templates } from '@kurumi/connections/model'
 import type {
   Action,
   Connection,
-  Message,
-  MessageStatus,
   Occurrence,
+  Remark,
   Reply,
+  Request,
+  RequestStatus,
   Run,
   Schedule,
   ScheduleDetail,
@@ -91,12 +92,13 @@ const at = Date.parse('2026-12-01T00:00:00Z')
 const iso = '2026-12-01T00:00:00.000Z'
 
 const reply = (over: Partial<Reply> = {}): Reply => ({
+  _tag: 'reply',
   id: 'rp-1',
   runId: 'run-1',
   createdAt: at,
   ok: true,
   text: 'the answer',
-  messageIds: ['m-1'],
+  requestIds: ['m-1'],
   ...over,
 })
 
@@ -106,14 +108,18 @@ const run = (over: Partial<Run> = {}): Run => ({
   startedAt: at,
   status: { _tag: 'succeeded' },
   replies: [],
+  remarks: [],
+  results: [],
   events: [],
   toolCalls: [],
   ...over,
 })
 
-const message = (status: MessageStatus, over: Partial<Message> = {}): Message => ({
+const message = (status: RequestStatus, over: Partial<Request> = {}): Request => ({
+  _tag: 'request',
   id: 'm-1',
   sessionId: 's-1',
+  origin: { _tag: 'user' },
   text: 'hello',
   receivedAt: at,
   status,
@@ -285,23 +291,50 @@ test('session list は、動いている Run があればその id を、無け�
   expect((await kurumi(['session', 'list'], host)).out).toBe(`s-2\t${iso}\trun-2\ns-1\t${iso}\t-\n`)
 })
 
-test('session show は、Occurrence の依頼を先頭に、Message の状態と Reply、Run の順に出し、古い Agent Sandbox を出す', async () => {
-  const answered = reply({ messageIds: ['m-1'] })
+test('session show は、Request・Reply・Remark を記録の順に、Occurrence の Request はその出どころと一緒に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
+  const scheduled = reply({ id: 'rp-0', requestIds: ['q-0'], text: 'scheduled\n answer' })
+  const fromSchedule = (scheduleRemoved: boolean) =>
+    message(
+      { _tag: 'answered', runId: 'run-1', replyId: 'rp-0' },
+      {
+        id: scheduleRemoved ? 'q-9' : 'q-0',
+        text: 'say\n  hi',
+        origin: {
+          _tag: 'occurrence',
+          scheduleId: 'sch-1',
+          scheduleName: 'morning',
+          scheduledAt: at,
+          occurrenceId: 'occ-1',
+          scheduleRemoved,
+        },
+      },
+    )
+  const answered = reply({ requestIds: ['m-1', 'm-2'] })
+  const failed = reply({ id: 'rp-2', requestIds: ['m-3'], ok: false, error: 'error_max_turns' })
   const occurrenceRun = run({
     occurrence: { id: 'occ-1', scheduleId: 'sch-1' },
-    replies: [answered],
+    replies: [scheduled],
   })
   const detail: SessionDetail = {
     session: { id: 's-1', createdAt: at },
-    occurrence: { id: 'occ-1', scheduleId: 'sch-1', scheduledAt: at, prompt: 'say\n  hi' },
     messages: [
+      fromSchedule(false),
+      scheduled,
       message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-1' }, { reply: answered }),
-      message({ _tag: 'delivered', runId: 'run-2' }, { id: 'm-2', text: 'second' }),
-      message({ _tag: 'pending', scheduled: true }, { id: 'm-3', text: 'third' }),
-      message({ _tag: 'pending', scheduled: false }, { id: 'm-4', text: 'fourth' }),
-      message({ _tag: 'unanswered', runId: 'run-2' }, { id: 'm-5', text: 'fifth' }),
+      { _tag: 'remark', id: 'rm-1', runId: 'run-1', createdAt: at, text: 'looking\n into it' },
+      message(
+        { _tag: 'answered', runId: 'run-1', replyId: 'rp-1' },
+        { id: 'm-2', text: 'second', reply: answered },
+      ),
+      answered,
+      message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-2' }, { id: 'm-3', text: 'third' }),
+      failed,
+      message({ _tag: 'delivered', runId: 'run-2' }, { id: 'm-4', text: 'fourth' }),
+      message({ _tag: 'pending', scheduled: true }, { id: 'm-5', text: 'fifth' }),
+      message({ _tag: 'pending', scheduled: false }, { id: 'm-6', text: 'sixth' }),
+      message({ _tag: 'unanswered', runId: 'run-2' }, { id: 'm-7', text: 'seventh' }),
+      fromSchedule(true),
     ],
-    replies: [answered],
     runs: [occurrenceRun],
     staleSandbox: true,
   }
@@ -311,7 +344,6 @@ test('session show は、Occurrence の依頼を先頭に、Message の状態と
       body: {
         session: { id: 's-2', createdAt: at, runningRunId: 'run-9' },
         messages: [],
-        replies: [],
         runs: [],
         staleSandbox: false,
       } satisfies SessionDetail,
@@ -324,12 +356,19 @@ test('session show は、Occurrence の依頼を先頭に、Message の状態と
       'stale sandbox\tyes',
       `created\t${iso}`,
       '',
-      'occ-1\tscheduled by schedule sch-1\tsay hi\tthe answer',
-      'm-1\tanswered by reply rp-1\thello\tthe answer',
-      'm-2\thanded to run run-2 (the agent may not have read it yet)\tsecond',
-      'm-3\tpending\tthird',
-      'm-4\tpending (no run is scheduled)\tfourth',
-      'm-5\tunanswered\tfifth',
+      `q-0\tanswered by reply rp-0, from schedule morning (sch-1) scheduled for ${iso}\tsay hi`,
+      'rp-0\treply to q-0\tscheduled answer',
+      'm-1\tanswered by reply rp-1\thello',
+      'rm-1\tremark from run run-1\tlooking into it',
+      'm-2\tanswered by reply rp-1\tsecond',
+      'rp-1\treply to m-1, m-2\tthe answer',
+      'm-3\tanswered by reply rp-2\tthird',
+      'rp-2\tfailed reply (error_max_turns) to m-3\tthe answer',
+      'm-4\thanded to run run-2 (the agent may not have read it yet)\tfourth',
+      'm-5\tpending\tfifth',
+      'm-6\tpending (no run is scheduled)\tsixth',
+      'm-7\tunanswered\tseventh',
+      `q-9\tanswered by reply rp-0, from schedule morning (sch-1) scheduled for ${iso}, which was removed\tsay hi`,
       '',
       `run-1\tsucceeded\t${iso}\t1 replies\toccurrence occ-1 of schedule sch-1`,
       '',
@@ -498,7 +537,6 @@ test('schedule show は、Schedule に続けて Occurrence を、始めた Run �
     recordedAt: at,
     outcome: {
       _tag: 'started',
-      prompt: 'p',
       run: { id: 'run-3', sessionId: 's-3', status: { _tag: 'interrupted', by: 'user' } },
     },
   }
@@ -506,7 +544,7 @@ test('schedule show は、Schedule に続けて Occurrence を、始めた Run �
     schedule: morning,
     occurrences: [
       started,
-      { ...started, id: 'occ-2', outcome: { _tag: 'started', prompt: 'p' } },
+      { ...started, id: 'occ-2', outcome: { _tag: 'started' } },
       { ...started, id: 'occ-1', outcome: { _tag: 'skipped', reason: 'previousRunning' } },
     ],
   }
@@ -594,7 +632,7 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
     'DELETE /api/connections/nope': refusal(404, { _tag: 'ConnectionNotFound', name: 'nope' }),
     'GET /api/actions': refusal(503, { _tag: 'ActionsUnavailable', message: 'docker is missing' }),
     'POST /api/messages': refusal(400, { _tag: 'MessageRejected', message: 'enable a connection' }),
-    'GET /api/messages/nope': refusal(404, { _tag: 'MessageNotFound', id: 'nope' }),
+    'GET /api/messages/nope': refusal(404, { _tag: 'RequestNotFound', id: 'nope' }),
     'POST /api/runs/nope/cancel': refusal(404, { _tag: 'RunNotFound', id: 'nope' }),
     'GET /api/sessions/nope': refusal(404, { _tag: 'SessionNotFound', id: 'nope' }),
     'DELETE /api/sessions/s-1': refusal(409, {
@@ -625,6 +663,13 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
 const accepted = message({ _tag: 'pending', scheduled: true })
 const answeredWith = (over: Partial<Reply> = {}) =>
   message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-1' }, { reply: reply(over) })
+const detail = (...messages: SessionDetail['messages']): SessionDetail => ({
+  session: { id: 's-1', createdAt: at },
+  messages,
+  runs: [],
+  staleSandbox: false,
+})
+const noRemarks = { 'GET /api/sessions/s-1': { body: detail() } }
 
 test('kurumi send は、受け付けた Message の id を標準エラーに出し、返事済みになるまで待って、Reply の文を標準出力に出して 0 で終わる', async () => {
   await using host = fakeHost({
@@ -634,6 +679,7 @@ test('kurumi send は、受け付けた Message の id を標準エラーに出�
       { body: message({ _tag: 'delivered', runId: 'run-1' }) },
       { body: answeredWith({ text: 'reply to: hello' }) },
     ),
+    ...noRemarks,
   })
   expect(await kurumi(['send', 'hello'], host)).toEqual({
     code: 0,
@@ -643,12 +689,51 @@ test('kurumi send は、受け付けた Message の id を標準エラーに出�
   expect(host.requests[0]).toEqual({ route: 'POST /api/messages', body: { text: 'hello' } })
 })
 
+const remark = (id: string, text: string): Remark => ({
+  _tag: 'remark',
+  id,
+  runId: 'run-1',
+  createdAt: at,
+  text,
+})
+
+test('kurumi send は、Reply を待つ間に、Request を処理する Run の Remark を記録の順に 1 度ずつ標準エラーへ出し、Reply の直前の Remark も出し切ってから Reply を出す', async () => {
+  const before = remark('rm-0', 'for an earlier request')
+  const request = message({ _tag: 'delivered', runId: 'run-1' })
+  const [first, second, last, after] = [
+    remark('rm-1', 'reading the inbox'),
+    remark('rm-2', 'found 3 threads\nsummarizing'),
+    remark('rm-3', 'almost done'),
+    remark('rm-4', 'for a later request'),
+  ]
+  await using host = fakeHost({
+    'POST /api/messages': { status: 202, body: accepted },
+    'GET /api/messages/m-1': inOrder(
+      { body: accepted },
+      { body: request },
+      { body: request },
+      { body: answeredWith({ text: 'reply to: hello' }) },
+    ),
+    'GET /api/sessions/s-1': inOrder(
+      { body: detail(before, request, first) },
+      { body: detail(before, request, first, second) },
+      { body: detail(before, request, first, second, last, reply(), after) },
+    ),
+  })
+  expect(await kurumi(['send', 'hello'], host)).toEqual({
+    code: 0,
+    out: 'reply to: hello\n',
+    err: 'kurumi: message m-1, session s-1\nreading the inbox\nfound 3 threads\nsummarizing\nalmost done\n',
+  })
+})
+
 test('kurumi send は、失敗の Reply なら文を標準出力に、失敗の種類を標準エラーに出して 1 で終わる', async () => {
   await using host = fakeHost({
     'POST /api/messages': { status: 202, body: accepted },
     'GET /api/messages/m-1': {
       body: answeredWith({ ok: false, error: 'error_max_turns', text: 'turn limit' }),
     },
+    ...noRemarks,
   })
   const r = await kurumi(['send', 'hello'], host)
   expect(r.code).toBe(1)
@@ -668,6 +753,7 @@ for (const [title, status, end] of unansweredEnds) {
       'POST /api/messages': { status: 202, body: accepted },
       'GET /api/messages/m-1': { body: message({ _tag: 'unanswered', runId: 'run-1' }) },
       'GET /api/runs/run-1': { body: run({ status }) },
+      ...noRemarks,
     })
     const r = await kurumi(['send', 'hello'], host)
     expect(r).toMatchObject({ code: 1, out: '' })
@@ -687,6 +773,7 @@ test('kurumi send は、待ちに戻って Run の予定が無いとき、次に
     'POST /api/messages': { status: 202, body: message({ _tag: 'delivered', runId: 'run-1' }) },
     'GET /api/messages/m-1': { body: idle },
     'GET /api/runs/run-1': { body: stopped },
+    ...noRemarks,
   })
   await using handedLater = fakeHost({
     'POST /api/messages': { status: 202, body: accepted },
@@ -695,6 +782,7 @@ test('kurumi send は、待ちに戻って Run の予定が無いとき、次に
       { body: idle },
     ),
     'GET /api/runs/run-1': { body: stopped },
+    ...noRemarks,
   })
   await using neverHanded = fakeHost({
     'POST /api/messages': { status: 202, body: accepted },

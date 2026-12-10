@@ -10,6 +10,7 @@ sandbox=packages/agent/src/sandbox.ts
 entry=packages/agent/images/agent-sandbox/kurumi-entry
 gateway=packages/credential-gateway/src/gateway.ts
 runs=apps/host/src/execution/session-runs.ts
+internal_api=apps/host/src/internal-api.ts
 docker_sandbox=apps/host/src/agent-sandbox/docker.ts
 net=kurumi-mutation-net
 
@@ -110,8 +111,13 @@ mutate I12-sessions-mount "$sandbox" 's/`\$\{spec\.projectsDir\}:\/cfg\/projects
 
 mutate I14-client-run-tag "$gateway" "s/(if \(a\.kind === \x27header\x27\) headers\[a\.header\]) = /\$1 ??= /" \
   '内部 API は、コンテナの中の curl'
-mutate I14-occurrence-all-access "$runs" "s/(\x27prompted\x27,\n\s+)\x27read\x27/\$1\x27all\x27/" \
-  '内部 API は、コンテナの中の curl|コンテナの中の codemode から kurumi Plugin'
+internal_api_tests='内部 API は、コンテナの中の curl|コンテナの中の codemode から kurumi Plugin'
+mutate I14-occurrence-user-origin "$runs" "s/(\x27prompted\x27,\n\s+)\x27occurrence\x27/\$1\x27user\x27/" "$internal_api_tests"
+mutate I14-occurrence-operations "$internal_api" "s/(occurrence: \[\x27schedules\.list\x27, \x27schedules\.get\x27)/\$1, \x27schedules.remove\x27/" \
+  "$internal_api_tests"
+mutate I14-operation-check "$internal_api" 's/if \(!access\.operations\.includes\(operation\)\)/if (false)/' "$internal_api_tests"
+mutate I14-unknown-operation "$internal_api" 's/if \(operation === undefined\)/if (operation === undefined) return yield* app\n      if (false)/' \
+  '内部 API は、コンテナの中の curl'
 
 mutate contract-session-label "$sandbox" "s/  \x27--label\x27,\n  spec\.sessionLabel,\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-entrypoint "$sandbox" "s/  \x27--entrypoint\x27,\n  \x27\/usr\/local\/bin\/kurumi-entry\x27,\n//" \

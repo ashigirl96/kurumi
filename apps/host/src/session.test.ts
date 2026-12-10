@@ -66,15 +66,17 @@ test('Session を指定しない Message は新しい Session を作り、異な
         const detail = yield* kurumi.getSession(first.sessionId)
         expect(detail.session.runningRunId).toBe(firstRun)
         expect(detail.runs.map((r) => r.id)).toEqual([firstRun])
-        expect(detail.messages.map((m) => [m.text, m.status._tag])).toEqual([
-          ['hi', 'delivered'],
-          ['later', 'delivered'],
-        ])
+        expect(detail.messages.map((m) => [m.text, m._tag === 'request' && m.status._tag])).toEqual(
+          [
+            ['hi', 'delivered'],
+            ['later', 'delivered'],
+          ],
+        )
         expect(detail.staleSandbox).toBe(false)
 
         agent.read()
         yield* kurumi.cancelRun(firstRun)
-        expect((yield* kurumi.getMessage(queued.id)).status).toEqual({
+        expect((yield* kurumi.getRequest(queued.id)).status).toEqual({
           _tag: 'unanswered',
           runId: firstRun,
         })

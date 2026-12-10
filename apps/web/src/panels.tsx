@@ -3,9 +3,11 @@ import {
   type Connection,
   type HostStatus,
   type Message,
-  type MessageStatus,
   type Occurrence,
+  type Remark,
   type Reply,
+  type Request,
+  type RequestStatus,
   type Run,
   type Schedule,
   type ScheduleDetail,
@@ -96,14 +98,14 @@ const StatusBadge = ({ status }: { status: Run['status']['_tag'] }) => (
   </span>
 )
 
-const messageState = {
+const requestState = {
   pending: 'running',
   delivered: 'running',
   answered: 'succeeded',
   unanswered: 'failed',
 } as const
 
-const messageLabel = (status: MessageStatus) =>
+const requestLabel = (status: RequestStatus) =>
   Match.valueTags(status, {
     pending: (s) => (s.scheduled ? 'Waiting' : 'Waiting, no run is scheduled'),
     delivered: (s) => `Handed to run ${s.runId}`,
@@ -111,7 +113,7 @@ const messageLabel = (status: MessageStatus) =>
     unanswered: () => 'No reply',
   })
 
-const messageNote = (status: MessageStatus) =>
+const requestNote = (status: RequestStatus) =>
   Match.valueTags(status, {
     pending: (s) =>
       s.scheduled
@@ -140,7 +142,7 @@ const ReplyView = ({
         {reply.ok ? 'Reply' : `Reply failed: ${reply.error ?? 'unknown'}`}
       </span>{' '}
       <span className="muted">
-        answers {reply.messageIds.length} {reply.messageIds.length === 1 ? 'message' : 'messages'}
+        answers {reply.requestIds.length} {reply.requestIds.length === 1 ? 'request' : 'requests'}
         {answeredTexts === undefined ? '' : `: ${answeredTexts.map(excerpt).join(', ')}`}{' '}
         <Time ms={reply.createdAt} />
       </span>
@@ -149,94 +151,76 @@ const ReplyView = ({
   </div>
 )
 
-const OccurrenceRequest = ({ request }: { request: NonNullable<SessionDetail['occurrence']> }) => {
+/** 途中の発言なので、Reply の成否の色を付けない */
+const RemarkView = ({ remark }: { remark: Remark }) => (
+  <div className="stack">
+    <p>
+      <span className="badge">Remark</span>{' '}
+      <span className="muted">
+        from run {remark.runId} <Time ms={remark.createdAt} />
+      </span>
+    </p>
+    <pre>{remark.text}</pre>
+  </div>
+)
+
+const Origin = ({ request }: { request: Request }) => {
   const navigate = useContext(Navigate)
-  return (
-    <div className="card stack">
-      <p>
-        <span className="badge" data-state="active">
-          Request from a schedule
-        </span>{' '}
-        <span className="muted">
-          scheduled for <Time ms={request.scheduledAt} />
-        </span>{' '}
+  const o = request.origin
+  return o._tag === 'user' ? (
+    <span className="muted">
+      Request <Time ms={request.receivedAt} />
+    </span>
+  ) : (
+    <>
+      <span className="muted">
+        Request from schedule {o.scheduleName}, scheduled for <Time ms={o.scheduledAt} />
+        {o.scheduleRemoved ? '. The schedule was removed.' : ''}
+      </span>{' '}
+      {o.scheduleRemoved ? null : (
         <Button
-          aria-label={`Show schedule ${request.scheduleId}`}
-          onClick={() => navigate.schedule(request.scheduleId)}
+          aria-label={`Show schedule ${o.scheduleId}`}
+          onClick={() => navigate.schedule(o.scheduleId)}
         >
           Show schedule
         </Button>
-      </p>
-      <pre>{request.prompt}</pre>
-    </div>
+      )}
+    </>
   )
 }
 
-const Conversation = ({
-  request,
-  runs,
-  messages,
-  replies,
-}: {
-  request?: SessionDetail['occurrence']
-  runs: readonly Run[]
-  messages: readonly Message[]
-  replies: readonly Reply[]
-}) => {
-  // 時計は戻りうるので、API の受け付けた順に並べる
-  const position = new Map(messages.map((m, i) => [m.id, i]))
+const RequestView = ({ request }: { request: Request }) => (
+  <div className="card stack">
+    <p>
+      <span className="badge" data-state={requestState[request.status._tag]}>
+        {requestLabel(request.status)}
+      </span>{' '}
+      <Origin request={request} />
+    </p>
+    <pre>{request.text}</pre>
+    {requestNote(request.status) ? <p className="muted">{requestNote(request.status)}</p> : null}
+  </div>
+)
+
+/** Host の記録した順だけで並べる。時計は戻りうるので、時刻では並べ替えない */
+const Conversation = ({ messages }: { messages: readonly Message[] }) => {
   const textOf = new Map(messages.map((m) => [m.id, m.text]))
-  const lastAnswered = (r: Reply) =>
-    Math.max(-1, ...r.messageIds.map((id) => position.get(id) ?? -1))
-  const requestRun = runs.find((r) => request !== undefined && r.occurrence?.id === request.id)
-  const requestReplies = replies.filter((r) => r.runId === requestRun?.id)
-  const entries = [
-    ...(request ? [{ request }, ...requestReplies.map((reply) => ({ reply }))] : []),
-    ...messages.flatMap((message, i) => [
-      { message },
-      ...replies.filter((r) => lastAnswered(r) === i).map((reply) => ({ reply })),
-    ]),
-    ...replies
-      .filter((r) => lastAnswered(r) === -1 && !requestReplies.includes(r))
-      .map((reply) => ({ reply })),
-  ]
-  return entries.length === 0 ? (
+  return messages.length === 0 ? (
     <Empty>No messages in this session yet.</Empty>
   ) : (
     <ol className="stack conversation">
-      {entries.map((e) => (
-        <li
-          key={
-            'request' in e
-              ? `request-${e.request.id}`
-              : 'message' in e
-                ? `message-${e.message.id}`
-                : `reply-${e.reply.id}`
-          }
-        >
-          {'request' in e ? (
-            <OccurrenceRequest request={e.request} />
-          ) : 'message' in e ? (
-            <div className="card stack">
-              <p>
-                <span className="badge" data-state={messageState[e.message.status._tag]}>
-                  {messageLabel(e.message.status)}
-                </span>{' '}
-                <span className="muted">
-                  Message <Time ms={e.message.receivedAt} />
-                </span>
-              </p>
-              <pre>{e.message.text}</pre>
-              {messageNote(e.message.status) ? (
-                <p className="muted">{messageNote(e.message.status)}</p>
-              ) : null}
-            </div>
-          ) : (
-            <ReplyView
-              reply={e.reply}
-              answeredTexts={e.reply.messageIds.flatMap((id) => textOf.get(id) ?? [])}
-            />
-          )}
+      {messages.map((m) => (
+        <li key={`${m._tag}-${m.id}`}>
+          {Match.valueTags(m, {
+            request: (r) => <RequestView request={r} />,
+            reply: (r) => (
+              <ReplyView
+                reply={r}
+                answeredTexts={r.requestIds.flatMap((id) => textOf.get(id) ?? [])}
+              />
+            ),
+            remark: (r) => <RemarkView remark={r} />,
+          })}
         </li>
       ))}
     </ol>
@@ -720,6 +704,41 @@ const RunItem = ({ run, focused = false }: { run: Run; focused?: boolean }) => {
               </div>
             )}
           </div>
+          {run.remarks.length === 0 ? null : (
+            <section aria-labelledby={`${elementId}-remarks`}>
+              <h3 id={`${elementId}-remarks`}>Remarks</h3>
+              <div className="stack">
+                {run.remarks.map((r) => (
+                  <RemarkView key={r.id} remark={r} />
+                ))}
+              </div>
+            </section>
+          )}
+          {run.results.length === 0 ? null : (
+            <section aria-labelledby={`${elementId}-results`}>
+              <h3 id={`${elementId}-results`}>Results that answer no request</h3>
+              <p className="muted">
+                Claude Code ended these turns without answering a request: turns it started on its
+                own, such as after a background task, and empty results when it failed to start or
+                stopped abnormally.
+              </p>
+              <div className="stack">
+                {run.results.map((r, i) => (
+                  <div key={i} className="stack">
+                    <p>
+                      <span className="badge" data-state={r.ok ? 'succeeded' : 'failed'}>
+                        {r.ok ? 'Result' : `Result failed: ${r.error ?? 'unknown'}`}
+                      </span>{' '}
+                      <span className="muted">
+                        <Time ms={r.createdAt} />
+                      </span>
+                    </p>
+                    <pre className={r.ok ? undefined : 'error'}>{r.text}</pre>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
           {run.status._tag === 'failed' ? (
             <div>
               <h3>Failure reason</h3>
@@ -864,7 +883,7 @@ export const RunsPanel = ({
 )
 
 const SessionView = ({
-  detail: { session: s, occurrence, messages, replies, runs, staleSandbox },
+  detail: { session: s, messages, runs, staleSandbox },
   removed,
   refresh,
 }: {
@@ -930,8 +949,8 @@ const SessionView = ({
         </AlertDialog>
       </div>
       <InlineError message={message} />
-      <h3>Messages and replies</h3>
-      <Conversation request={occurrence} runs={runs} messages={messages} replies={replies} />
+      <h3>Conversation</h3>
+      <Conversation messages={messages} />
       <SendMessage sessionId={s.id} refresh={refresh} />
       <h3>Runs</h3>
       {runs.length === 0 ? (

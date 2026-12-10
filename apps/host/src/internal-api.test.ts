@@ -3,14 +3,29 @@ import { expect, test } from 'bun:test'
 import { ScheduleNotFound } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
-import { makeRunTags, runTagHeader, serveInternalApi } from './internal-api.ts'
+import {
+  makeRunTags,
+  RemarkNotRecorded,
+  type RemarkOperations,
+  runTagHeader,
+  serveInternalApi,
+} from './internal-api.ts'
 import type { ScheduleOperations } from './schedules/schedules.ts'
 
 const missing = (id: string) => Effect.fail(new ScheduleNotFound({ id }))
 
 const added: unknown[] = []
 
-const operations: ScheduleOperations = {
+const remarks: unknown[] = []
+
+const operations: ScheduleOperations & RemarkOperations = {
+  sendRemark: (access, text) =>
+    text === 'fail'
+      ? Effect.fail(new RemarkNotRecorded({ message: 'database is locked' }))
+      : Effect.sync(() => {
+          remarks.push({ runId: access.runId, sessionId: access.sessionId, text })
+          return { _tag: 'remark', id: 'rm', runId: access.runId, createdAt: 0, text } as const
+        }),
   listSchedules: Effect.succeed([]),
   addSchedule: (input) =>
     Effect.sync(() => added.push(input)).pipe(Effect.flatMap(() => Effect.die('not called'))),
@@ -21,11 +36,14 @@ const operations: ScheduleOperations = {
   removeSchedule: missing,
 }
 
+const user = { runId: 'r1', sessionId: 's1', origin: 'user' } as const
+const occurrenceRun = { runId: 'r2', sessionId: 's2', origin: 'occurrence' } as const
+
 const withInternalApi = (
   use: (
     tags: ReturnType<typeof makeRunTags>,
     call: (method: string, path: string, tag?: string, body?: unknown) => Promise<number>,
-    text: (path: string) => Promise<string>,
+    text: (path: string, init?: { method: string; tag: string; body?: unknown }) => Promise<string>,
   ) => Promise<void>,
 ) => {
   const tags = makeRunTags()
@@ -47,7 +65,14 @@ const withInternalApi = (
                   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
                 })
               ).status,
-            async (path) => (await fetch(`${url}${path}`)).text(),
+            async (path, init) =>
+              (
+                await fetch(`${url}${path}`, {
+                  method: init?.method ?? 'GET',
+                  headers: init === undefined ? {} : { [runTagHeader]: init.tag },
+                  ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+                })
+              ).text(),
           ),
         )
       }),
@@ -57,9 +82,9 @@ const withInternalApi = (
 
 test('名札が無い・知らない・取り消した後の要求は 403 で断る', () =>
   withInternalApi(async (tags, call) => {
-    const tag = tags.issue('all')
+    const tag = tags.issue(user)
     expect(tag).toMatch(/^[0-9a-f]{64}$/)
-    expect(tags.issue('all')).not.toBe(tag)
+    expect(tags.issue(user)).not.toBe(tag)
 
     expect(await call('GET', '/api/schedules', tag)).toBe(200)
     tags.revoke(tag)
@@ -76,49 +101,94 @@ test('名札を付けない要求には、名札が無いことを理由に答�
 
 test('cron と maxLatenessMs を持つ Schedule の登録は、そのまま Schedule の操作に届く', () =>
   withInternalApi(async (tags, call) => {
-    const schedule = {
+    const weekly = {
       name: 'weekly',
       prompt: 'check the pull requests',
       rule: { kind: 'cron', expression: '0 9 * * 1', timeZone: 'Asia/Tokyo' },
       maxLatenessMs: 600_000,
     }
-    await call('POST', '/api/schedules', tags.issue('all'), schedule)
-    expect(added).toEqual([schedule])
+    await call('POST', '/api/schedules', tags.issue(user), weekly)
+    expect(added).toEqual([weekly])
   }))
 
-test('read の名札は GET だけを通し、all の名札は Schedule の操作の処理まで届く', () =>
-  withInternalApi(async (tags, call) => {
-    const [read, all] = [tags.issue('read'), tags.issue('all')]
-    expect(await call('GET', '/api/schedules', read)).toBe(200)
-    expect(await call('GET', '/api/schedules/x', read)).toBe(404)
+test('名札は、Run と Session と、Request の出どころから決まる許す操作の一覧を持つ', () =>
+  withInternalApi(async (tags) => {
+    expect(tags.accessOf(tags.issue(user))).toEqual({
+      runId: 'r1',
+      sessionId: 's1',
+      operations: [
+        'schedules.list',
+        'schedules.add',
+        'schedules.get',
+        'schedules.set',
+        'schedules.pause',
+        'schedules.resume',
+        'schedules.remove',
+        'messages.send',
+      ],
+    })
+    expect(tags.accessOf(tags.issue(occurrenceRun))).toEqual({
+      runId: 'r2',
+      sessionId: 's2',
+      operations: ['schedules.list', 'schedules.get', 'messages.send'],
+    })
+    expect(tags.accessOf(undefined)).toBeUndefined()
+  }))
+
+test('Occurrence の Run は Schedule の一覧と取得だけを呼べ、ほかの Schedule の操作は理由を付けて 403 で断る', () =>
+  withInternalApi(async (tags, call, text) => {
+    const [occurrence, mine] = [tags.issue(occurrenceRun), tags.issue(user)]
+    expect(await call('GET', '/api/schedules', occurrence)).toBe(200)
+    expect(await call('GET', '/api/schedules/x', occurrence)).toBe(404)
     for (const [method, path] of [
       ['POST', '/api/schedules'],
       ['PATCH', '/api/schedules/x'],
       ['POST', '/api/schedules/x/pause'],
       ['POST', '/api/schedules/x/resume'],
       ['DELETE', '/api/schedules/x'],
-      ['HEAD', '/api/schedules'],
-      ['PUT', '/api/schedules/x'],
     ] as const)
-      expect([method, path, await call(method, path, read)]).toEqual([method, path, 403])
-    expect(await call('DELETE', '/api/schedules/x', all)).toBe(404)
+      expect([method, path, await call(method, path, occurrence)]).toEqual([method, path, 403])
+    expect(await text('/api/schedules/x', { method: 'DELETE', tag: occurrence })).toBe(
+      'This Run may not call schedules.remove. It may call schedules.list, schedules.get, messages.send.',
+    )
+    expect(await call('DELETE', '/api/schedules/x', mine)).toBe(404)
   }))
 
-test('内部 API には Schedule の操作しか無く、all の名札でも、ほかの操作には届かない', () =>
-  withInternalApi(async (tags, call) => {
-    const all = tags.issue('all')
-    for (const [method, path] of [
-      ['GET', '/api/connections'],
-      ['POST', '/api/connections'],
-      ['DELETE', '/api/connections/anthropic'],
-      ['GET', '/api/actions'],
-      ['DELETE', '/api/sessions/x'],
-      ['POST', '/api/runs/x/cancel'],
-      ['GET', '/api/sessions'],
-      ['GET', '/api/runs'],
-      ['POST', '/api/messages'],
-      ['GET', '/api/status'],
-      ['GET', '/schedules'],
-    ] as const)
-      expect([method, path, await call(method, path, all)]).toEqual([method, path, 404])
+test('内部 API に無い操作は一覧に無いので、どの Run にも理由を付けて 403 で断る', () =>
+  withInternalApi(async (tags, call, text) => {
+    for (const tag of [tags.issue(user), tags.issue(occurrenceRun)])
+      for (const [method, path] of [
+        ['GET', '/api/connections'],
+        ['POST', '/api/connections'],
+        ['DELETE', '/api/connections/anthropic'],
+        ['GET', '/api/actions'],
+        ['DELETE', '/api/sessions/x'],
+        ['POST', '/api/runs/x/cancel'],
+        ['GET', '/api/sessions'],
+        ['GET', '/api/runs'],
+        ['GET', '/api/messages/x'],
+        ['GET', '/api/status'],
+        ['GET', '/schedules'],
+        ['HEAD', '/api/schedules'],
+        ['PUT', '/api/schedules/x'],
+        ['GET', '/api/schedules/x/y'],
+      ] as const)
+        expect([method, path, await call(method, path, tag)]).toEqual([method, path, 403])
+    expect(await text('/api/connections', { method: 'GET', tag: tags.issue(user) })).toBe(
+      'GET /api/connections is not an operation of the Internal API.',
+    )
+  }))
+
+test('Remark は名札の Run と Session に宛て、空の文と宛先らしい欄は断り、記録できなければ理由を返す', () =>
+  withInternalApi(async (tags, call, text) => {
+    const tag = tags.issue(occurrenceRun)
+    expect(await call('POST', '/api/messages', tag, { text: 'half way' })).toBe(201)
+    expect(remarks).toEqual([{ runId: 'r2', sessionId: 's2', text: 'half way' }])
+    expect(await call('POST', '/api/messages', tag, { text: '' })).toBe(400)
+    expect(await call('POST', '/api/messages', tag, { text: 'x', sessionId: 's1' })).toBe(400)
+    expect(remarks).toHaveLength(1)
+    expect(await call('POST', '/api/messages', tag, { text: 'fail' })).toBe(500)
+    expect(
+      JSON.parse(await text('/api/messages', { method: 'POST', tag, body: { text: 'fail' } })),
+    ).toEqual({ _tag: 'RemarkNotRecorded', message: 'database is locked' })
   }))
