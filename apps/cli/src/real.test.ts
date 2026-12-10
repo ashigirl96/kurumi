@@ -610,6 +610,32 @@ test.skipIf(token === undefined)(
   600_000,
 )
 
+test.skipIf(token === undefined || githubPat === undefined)(
+  'github の Connection が有効なまま Plugin を無効にすると、Agent は Bash の gh と git で kurumi-sandbox に届くが、codemode に github は無い',
+  async () => {
+    await addConnections()
+    try {
+      expect((await kurumi(['connection', 'plugin', 'disable', 'github'])).code).toBe(0)
+      const r = await start(
+        `With Bash, run these three commands one at a time, and reply with their outputs, one per line, and nothing else: gh api repos/${sandboxRepo} --jq .private ; git ls-remote https://github.com/${sandboxRepo} HEAD ; codemode exec 'return typeof github'`,
+      )
+      expect(r.code).toBe(0)
+      // 非公開のリポジトリは、認証が付いたときだけ読める
+      expect(r.out).toContain('true')
+      expect(r.out).toMatch(/\b[0-9a-f]{40}\b/)
+      expect(r.out).toContain('undefined')
+      const run: { events: { kind: string; host?: string }[] } = JSON.parse(
+        (await kurumi(['run', 'show', r.run])).out,
+      )
+      for (const h of ['api.github.com', 'github.com'])
+        expect(run.events).toContainEqual(expect.objectContaining({ kind: 'sent', host: h }))
+    } finally {
+      await kurumi(['connection', 'plugin', 'enable', 'github'])
+    }
+  },
+  300_000,
+)
+
 // Host を起こし直すので、最後に置く
 test.skipIf(token === undefined)(
   'Host を Run の途中で kill -9 で止めて起こし直すと、残ったコンテナが消えた後、同じ Session の次の Run が前の会話を覚えている',
