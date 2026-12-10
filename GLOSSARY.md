@@ -25,7 +25,7 @@ Host API を呼ぶ、開発者が Host の状態を見て操作する画面。CL
 _Avoid_: dashboard、frontend、UI
 
 **Session（セッション）**:
-エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぎ、ほかの Session の会話は見えない。Session を指定せずに Message を送ったときと、Occurrence が Run を始めるときに新しい Session ができ、利用者が消すまで残る。消すと、その会話と、Run・Message・Reply の記録が消える。Agent に渡す会話の文脈は Claude Agent SDK の Session の会話記録だけで、Kurumi は文脈を独自に組み立てない。Message と Reply の記録は、表示とキューのためにある。
+エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぎ、ほかの Session の会話は見えない。Session を指定せずに Message を送ったときと、Occurrence が Run を始めるときに新しい Session ができ、利用者が消すまで残る。消すと、その会話と、Run・Message・Reply の記録と、Session Workspace が消える。Agent に渡す会話の文脈は Claude Agent SDK の Session の会話記録だけで、Kurumi は文脈を独自に組み立てない。Message と Reply の記録は、表示とキューのためにある。
 _Avoid_: conversation、thread、chat、turn
 
 **Run（実行）**:
@@ -63,6 +63,18 @@ _Avoid_: Action、tool use、audit log
 **Agent Sandbox（エージェントの実行環境）**:
 エージェントの CLI と、モデルが書いたコードが動く、Run ごとの隔離された環境。ネットワークのインターフェースは loopback だけで、Credential を持たず、外への通信はすべて、Host が mount した Unix ソケットを経て Credential Gateway を通る。
 _Avoid_: container、agent container
+
+**Agent Home（エージェントのホーム）**:
+Agent の HOME で、Agent 自身の環境を置く、すべての Session で共通の永続の置き場。User Instructions、Agent が入れた道具、その設定とキャッシュを持ち、Run と Agent Sandbox が終わっても残る。作業のファイルは置かず、Workspace を中に持ち、Run の間はその Session の Session Workspace を中に見せる。Claude Code の会話記録と実行時の状態は持たない。
+_Avoid_: home directory、profile、agent dir
+
+**Workspace（作業場所）**:
+Agent Home の中の、すべての Session で共通の作業の置き場で、Agent の Run の cwd。Session をまたいで残す成果物や repo を置き、別の Session の Run が同時に読み書きすることがある。かつての、ID を持ち Session ごとに選んだ Workspace とは別のものである。
+_Avoid_: work dir、shared folder、project
+
+**Session Workspace（Session の作業場所）**:
+1 つの Session だけの作業の置き場。その Session の Run だけに見え、Run をまたいで残り、Session を消すと一緒に消える。調べるための clone や途中の成果物を置く。
+_Avoid_: scratch、session dir、temp
 
 ## 境界
 
@@ -115,11 +127,11 @@ Kurumi が提供し、Agent が Run の始めに読む指示・rules・Skill。�
 _Avoid_: system prompt、built-in rules、managed instructions
 
 **User Instructions（利用者の指示）**:
-`/work` の `CLAUDE.md` と `.claude/`（指示・rules・Skill・サブエージェント・設定）。利用者と Agent が書き、Agent が Run の始めに読み、すべての Session の Run に効く。Kurumi は中身を扱わず、変更を記録しない。`/work` の下の repo が持つ指示は、その repo のものであり、User Instructions に含めない。
+Agent Home の `CLAUDE.md` と `.claude/`（指示・rules・Skill・サブエージェント・設定）。利用者と Agent が書き、Agent が Run の始めに読み、すべての Session の Run に効く。Kurumi は中身を扱わず、変更を記録しない。Workspace と Session Workspace の下の repo が持つ指示は、その repo のものであり、User Instructions に含めない。
 _Avoid_: memory、profile、persona、custom instructions
 
 ## 運用
 
 **Kurumi Home（Kurumi ホーム）**:
-Host が使う置き場所。Connection の保管、CA、Kurumi Instructions の写し、Codemode の設定、すべての Session が `/work` で共有する作業ファイル（User Instructions を含む）、Session を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
+Host が使う置き場所。Connection の保管、CA、Kurumi Instructions の写し、Codemode の設定、Agent Home、Session と Session Workspace を持つ。既定は `~/.kurumi` で、`KURUMI_HOME` で変える。
 _Avoid_: data dir、environment、profile
