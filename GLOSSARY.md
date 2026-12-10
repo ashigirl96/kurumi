@@ -13,7 +13,7 @@ CLI と Web が Host を操作し状態を読むための、ただ 1 つの操�
 _Avoid_: backend API、REST API
 
 **Internal API（内部 API）**:
-Agent が Run の中から Host の操作を呼ぶための、Host API とは別の操作の契約。今は Schedule の操作だけを持ち、その定義は Host API と同じものを使う。Agent は Codemode の `kurumi` Plugin から `kurumi.internal` に送り、Credential Gateway がそれを Host に繋いで、Run ごとの名札を付ける。Agent が付けた名札は上書きされる。名札は、その Run の Agent Sandbox が動いている間だけ有効で、Message を処理する Run にはすべての操作を、Occurrence の Run には読むことだけを許す。許す操作は Run を始めたときに決まる。
+Agent が Run の中から Host の操作を呼ぶための、Host API とは別の操作の契約。Schedule の操作と Remark を出す操作を持ち、Schedule の操作の定義は Host API と同じものを使う。Agent は Codemode の `kurumi` Plugin から `kurumi.internal` に送り、Credential Gateway がそれを Host に繋いで、Run ごとの名札を付ける。Agent が付けた名札は上書きされる。名札は、その Run の Agent Sandbox が動いている間だけ有効で、Host は名札から、どの Run とどの Session の要求かと、許す操作の一覧を知る。許す操作は、Run を始めたときに、その Run が処理する Request の送り手から決まる。利用者の Request を処理する Run には Schedule のすべての操作と Remark を、Occurrence の Run には Schedule を見ることと Remark だけを許す。一覧に無い操作は、どの Run にも許さない。
 _Avoid_: agent API、private API
 
 **CLI（コマンドライン）**:
@@ -25,35 +25,43 @@ Host API を呼ぶ、開発者が Host の状態を見て操作する画面。CL
 _Avoid_: dashboard、frontend、UI
 
 **Session（セッション）**:
-エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぎ、ほかの Session の会話は見えない。Session を指定せずに Message を送ったときと、Occurrence が Run を始めるときに新しい Session ができ、利用者が消すまで残る。消すと、その会話と、Run・Message・Reply の記録と、Session Workspace が消える。Agent に渡す会話の文脈は Claude Agent SDK の Session の会話記録だけで、Kurumi は文脈を独自に組み立てない。Message と Reply の記録は、表示とキューのためにある。
+エージェントとの 1 つの会話。Run をまたいで会話の文脈を引き継ぎ、ほかの Session の会話は見えない。Session を指定せずに Request を送ったときと、Occurrence が Run を始めるときに新しい Session ができ、利用者が消すまで残る。消すと、その Message と Run の記録と、Session Workspace が消える。Agent に渡す会話の文脈は Claude Agent SDK の Session の会話記録だけで、Kurumi は文脈を独自に組み立てない。Message の記録は、表示とキューのためにある。
 _Avoid_: conversation、thread、chat、turn
 
 **Run（実行）**:
-1 つの Session の中で、1 つの Agent Sandbox の寿命の間に、エージェントが Session の Message を 1 つ以上、または 1 つの Occurrence の依頼の文を処理する 1 回。Message を処理する Run は、動いている間に Session に届いた Message も処理する。Occurrence の Run は、その依頼の文だけを処理し、動いている間に届いた Message は引き受けず、終わった後の次の Run に回す。状態は実行中・成功・失敗・中断のいずれかで、Run の終わり方を表す。成功は、その Run が引き受けた Message か依頼の文のすべてに Reply が付いて終わったときで、次の Run に持ち越す Message は数えない。失敗は、準備で止まったか Agent が途中で落ちたとき、中断は利用者が止めたか Host が止まったときである。止めるのは Run であり、まだ処理していない Message は取り消さず、次の Run が処理する。同じ Session で同時に動く Run は 1 つまでで、異なる Session の Run は並行に動く。中断・失敗した Run を自動で再実行しない。Run を始めるきっかけは、Message の受け付けと、Run を始める Occurrence だけである。止めている最中に受け付けた Message は、止め終わってから次の Run で処理する。止まった後と Host の起動の後に、そのどちらも無しで Run を始めない。
+1 つの Session の中で、1 つの Agent Sandbox の寿命の間に、エージェントが Session の利用者の Request を 1 つ以上、または 1 つの Occurrence の Request を処理する 1 回。利用者の Request を処理する Run は、動いている間に Session に届いた利用者の Request も処理する。Occurrence の Run は、その Request だけを処理し、動いている間に届いた利用者の Request は引き受けず、終わった後の次の Run に回す。状態は実行中・成功・失敗・中断のいずれかで、Run の終わり方を表す。成功は、その Run が引き受けた Request のすべてに Reply が付いて終わったときで、次の Run に持ち越す Request は数えない。失敗は、準備で止まったか Agent が途中で落ちたとき、中断は利用者が止めたか Host が止まったときである。止めるのは Run であり、まだ処理していない Request は取り消さず、次の Run が処理する。同じ Session で同時に動く Run は 1 つまでで、異なる Session の Run は並行に動く。中断・失敗した Run を自動で再実行しない。Run を始めるきっかけは、利用者の Request の受け付けと、Run を始める Occurrence だけである。止めている最中に受け付けた Request は、止め終わってから次の Run で処理する。止まった後と Host の起動の後に、そのどちらも無しで Run を始めない。
 _Avoid_: turn、job
 
 **Run Phase（Run の段階）**:
-実行中の Run が、届いた Message をどう扱うかを決める段階。受け付け中・依頼の処理中・締め切り後・停止中のいずれかである。Message を処理する Run は受け付け中で、Occurrence の Run は依頼の処理中で始まる。受け付け中の Run だけが、届いた Message を引き受ける。受け付け中の Run は、引き受けた Message のすべてに Reply が付き Session に待ちの Message が無くなったとき、依頼の処理中の Run は依頼の文に Reply が付いたときに、締め切り後になって入力を終える。利用者か Host が止めると、どの段階からでも停止中になる。引き受けなかった Message は待ちのまま、Run が終わった後の次の Run に回す。止めると、停止中になる前に回した分の次の Run は始めない。Run が終わったときの段階が、Run の状態を決める。締め切り後なら成功、停止中なら中断、それ以外なら失敗である。段階は Host のメモリにだけあり、記録せず、Host API にも出さない。
+実行中の Run が、届いた利用者の Request をどう扱うかを決める段階。受け付け中・依頼の処理中・締め切り後・停止中のいずれかである。利用者の Request を処理する Run は受け付け中で、Occurrence の Run は依頼の処理中で始まる。受け付け中の Run だけが、届いた利用者の Request を引き受ける。受け付け中の Run は、引き受けた Request のすべてに Reply が付き Session に待ちの Request が無くなったとき、依頼の処理中の Run は Occurrence の Request に Reply が付いたときに、締め切り後になって入力を終える。利用者か Host が止めると、どの段階からでも停止中になる。引き受けなかった Request は待ちのまま、Run が終わった後の次の Run に回す。止めると、停止中になる前に回した分の次の Run は始めない。Run が終わったときの段階が、Run の状態を決める。締め切り後なら成功、停止中なら中断、それ以外なら失敗である。段階は Host のメモリにだけあり、記録せず、Host API にも出さない。
 _Avoid_: status、state
 
 **Message（メッセージ）**:
-利用者が Web・CLI などから Session に送る 1 つの指示。Host が保存してから受け付けたと返し、届いた順に処理する。Message を処理する Run が動いていればその Run が、Run が無いか Occurrence の Run が動いていれば、その後の新しい Run が処理する。状態は、まだどの Run にも渡していない待ち、動いている Run に渡したがまだ Reply が無い処理中、Reply が付いた返事済み、渡した Run が Reply を出さずに終わり Agent が読んだかもしれない返事なしのいずれかである。処理中は Agent が読んだことではなく、Run に渡したことを指す。Reply を出さずに終わった Run に渡した Message は、Agent が読んでいないと分かれば待ちに戻り、そうでなければ返事なしになって、次の Run に渡し直さない。
-_Avoid_: prompt、input、turn
+Session の会話を形づくる 1 つの項目。Request・Reply・Remark のいずれかで、ほかの種類は無い。Session の中では Host が記録した順に並ぶ。この順は、Agent が実際に読んだ順でも、どの Reply がどの Request に答えたかでもない。送り手は、利用者が Web・CLI から送ったか、Occurrence が書いたか、Agent が Run の中から出したかで決まり、Message の中身では決まらない。Run・Occurrence・Tool Call のような実行の事実は Message にしない。
+_Avoid_: event、entry、item、turn
+
+**Request（依頼）**:
+Agent に処理を求める Message。利用者が Web・CLI などから Session に送るか、Run を始める Occurrence が新しい Session に書く。Occurrence の Request は、Schedule が消えた後も、どの Schedule のどの予定の時刻からの依頼かを持ち続ける。Host が保存してから受け付けたと返し、届いた順に処理する。利用者の Request は、利用者の Request を処理する Run が動いていればその Run が、Run が無いか Occurrence の Run が動いていれば、その後の新しい Run が処理する。状態は、まだどの Run にも渡していない待ち、動いている Run に渡したがまだ Reply が無い処理中、Reply が付いた返事済み、渡した Run が Reply を出さずに終わり Agent が読んだかもしれない返事なしのいずれかである。処理中は Agent が読んだことではなく、Run に渡したことを指す。Reply を出さずに終わった Run に渡した利用者の Request は、Agent が読んでいないと分かれば待ちに戻り、そうでなければ返事なしになって、次の Run に渡し直さない。Occurrence の Request は、その Occurrence の Run だけが処理し、その Run が Reply を出さずに終わると、Agent が読んだかにかかわらず返事なしになる。
+_Avoid_: prompt、input、instruction、command
 
 **Reply（返事）**:
-Agent が 1 つ以上の Message、または 1 つの Occurrence の依頼の文に答えて出す 1 つの応答。動いている Run に途中で届いた Message は、処理中の Message と同じ Reply で答えられることがある。1 つの Message に答える Reply は多くて 1 つである。Reply は成功か失敗かを自分で持ち、成功した Run の中にも失敗の Reply がありうる。
-_Avoid_: result、response、answer
+Agent が 1 つ以上の Request に答えて出す Message で、その Request の処理が終わったことを表す。動いている Run に途中で届いた Request は、処理中の Request と同じ Reply で答えられることがある。1 つの Request に答える Reply は多くて 1 つで、Reply は答える Request より後に記録される。どの Request に答えたかは、Agent が書く中身ではなく、Agent が処理を終えたことから Host が決める。Agent が処理を終えても、答えた Request が無ければ Reply にせず、その結果は Run の記録に残す。Reply は成功か失敗かを自分で持ち、成功した Run の中にも失敗の Reply がありうる。
+_Avoid_: result、response、answer、final answer
+
+**Remark（途中の発言）**:
+Agent が Run の中で、任意のときに利用者に向けて出す Message。どの Request にも答えず、Request の処理が終わったことを表さない。それを出した Run と、その Run の Session に属し、Agent は届け先を選べない。Host が記録したときに出したことになり、利用者に届いたかは含まない。Agent が Run の中で書く文のうち、Remark になるのは Agent が Remark を出す操作を呼んだものだけである。
+_Avoid_: progress、update、notification、interim reply
 
 **Schedule（予定）**:
 決めた時刻に Run を始めるための、時刻の規則、依頼の文、遅れの上限の組。時刻の規則は、一度限りの日時（Once）、cron の式（Cron）、起点の日からの日数か週数の間隔（Every）のいずれかである。遅れの上限の既定は、一度限りで 24 時間、繰り返しで 1 時間である。利用者は Web と CLI から、Agent は Run の中から Codemode の `kurumi` Plugin を通して、登録・変更・一時停止・再開・削除をする。Occurrence の Run の Agent は、Schedule を見られるが変えられない。正本は Host が持つ。登録・再開・時刻の規則の変更より前の時刻では、Run を始めない。一度限りの Schedule は、Occurrence を 1 つ記録したら終わる。
 _Avoid_: job、cron、routine、task
 
 **Occurrence（予定の回）**:
-1 つの Schedule の、1 つの予定の時刻を処理した結果の記録。Run を始めたか、理由を付けて見送ったかのどちらかで、結果が決まったときに 1 度だけ書く。見送る理由は、遅れの上限を過ぎた、同じ Schedule の前の Occurrence の Run がまだ動いている、のどちらかである。同じ Schedule の同じ時刻の Occurrence は 1 つまでで、過ぎた予定の時刻が複数あっても、最新の 1 つだけを処理する。Run を始める Occurrence は、新しい Session を作り、そこで依頼の文だけを処理する Run を始める。その Run が中断・失敗しても、やり直さない。
+1 つの Schedule の、1 つの予定の時刻を処理した結果の記録。Run を始めたか、理由を付けて見送ったかのどちらかで、結果が決まったときに 1 度だけ書く。見送る理由は、遅れの上限を過ぎた、同じ Schedule の前の Occurrence の Run がまだ動いている、のどちらかである。同じ Schedule の同じ時刻の Occurrence は 1 つまでで、過ぎた予定の時刻が複数あっても、最新の 1 つだけを処理する。Run を始める Occurrence は、新しい Session を作り、Schedule の依頼の文を Request として書き、その Request だけを処理する Run を始める。その Run が中断・失敗しても、やり直さない。
 _Avoid_: execution、fire、tick、job run
 
 **Agent（エージェント）**:
-Run の中で、Agent Sandbox の Claude Code CLI として動き、Message と Occurrence の依頼の文を処理する主体。Claude Agent SDK はホストに残り、CLI だけがコンテナで動く。
+Run の中で、Agent Sandbox の Claude Code CLI として動き、Request を処理して Reply と Remark を出す主体。Claude Agent SDK はホストに残り、CLI だけがコンテナで動く。
 _Avoid_: bot
 
 **Tool Call（ツール呼び出し）**:
