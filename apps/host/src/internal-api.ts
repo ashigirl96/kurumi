@@ -4,7 +4,7 @@ import { BunHttpServer } from '@effect/platform-bun'
 import { SchedulesGroup } from '@kurumi/host-api'
 import { Context, Effect, Layer } from 'effect'
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
-import { HttpApi, HttpApiBuilder } from 'effect/http-api'
+import { HttpApi, HttpApiBuilder, OpenApi } from 'effect/http-api'
 
 import type { ScheduleOperations } from './schedules/schedules.ts'
 
@@ -14,18 +14,41 @@ export const runTagHeader = 'x-kurumi-run'
 
 export const internalConnection = 'kurumi.internal'
 
-export type Access = 'all' | 'read'
+export type RequestOrigin = 'user' | 'schedule'
+
+const runOperations: Record<RequestOrigin, readonly string[]> = {
+  user: [
+    'schedules.list',
+    'schedules.add',
+    'schedules.get',
+    'schedules.set',
+    'schedules.pause',
+    'schedules.resume',
+    'schedules.remove',
+  ],
+  schedule: ['schedules.list', 'schedules.get'],
+}
+
+export type RunBadge = {
+  readonly runId: string
+  readonly sessionId: string
+  readonly operations: readonly string[]
+}
 
 export const makeRunTags = () => {
-  const tags = new Map<string, Access>()
+  const badges = new Map<string, RunBadge>()
   return {
-    issue: (access: Access) => {
+    issue: (run: { runId: string; sessionId: string; origin: RequestOrigin }) => {
       const tag = randomBytes(32).toString('hex')
-      tags.set(tag, access)
+      badges.set(tag, {
+        runId: run.runId,
+        sessionId: run.sessionId,
+        operations: runOperations[run.origin],
+      })
       return tag
     },
-    revoke: (tag: string) => void tags.delete(tag),
-    accessOf: (tag: string | undefined) => (tag === undefined ? undefined : tags.get(tag)),
+    revoke: (tag: string) => void badges.delete(tag),
+    badgeOf: (tag: string | undefined) => (tag === undefined ? undefined : badges.get(tag)),
   }
 }
 export type RunTags = ReturnType<typeof makeRunTags>
@@ -47,17 +70,43 @@ export const scheduleHandlers =
       remove: ({ params }) => kurumi.removeSchedule(params.id),
     })
 
+// ほかの method の操作は一覧から引けないので、通さずに断る
+const operations = Object.entries(OpenApi.fromApi(InternalApi).paths).flatMap(([path, item]) =>
+  (['get', 'post', 'patch', 'delete'] as const).flatMap((method) => {
+    const op = item[method]
+    return op === undefined
+      ? []
+      : [
+          {
+            method: method.toUpperCase(),
+            path: new RegExp(`^${path.replace(/\{[^}]+\}/g, '[^/]+')}$`),
+            name: op.operationId,
+          },
+        ]
+  }),
+)
+
+const operationOf = (method: string, path: string) =>
+  operations.find((o) => o.method === method && o.path.test(path))?.name
+
 const guard =
   (tags: RunTags) =>
   <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
-      const access = tags.accessOf(request.headers[runTagHeader])
-      if (access === undefined)
+      const badge = tags.badgeOf(request.headers[runTagHeader])
+      if (badge === undefined)
         return HttpServerResponse.text('The request carries no Run tag.', { status: 403 })
-      if (access === 'read' && request.method !== 'GET')
+      const path = new URL(request.url, 'http://kurumi.internal').pathname
+      const operation = operationOf(request.method, path)
+      if (operation === undefined)
         return HttpServerResponse.text(
-          'A Run started by a Schedule can only read Schedules. Tell the user to change the Schedule instead.',
+          `${request.method} ${path} is not an operation of the Internal API.`,
+          { status: 403 },
+        )
+      if (!badge.operations.includes(operation))
+        return HttpServerResponse.text(
+          `This Run may not call ${operation}. It may call ${badge.operations.join(', ')}.`,
           { status: 403 },
         )
       return yield* app

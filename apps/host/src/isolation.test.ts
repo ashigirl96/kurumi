@@ -678,7 +678,7 @@ test.skipIf(!enabled)(
           method,
           path,
           (await internal(messageAgent, method, path, body === undefined ? {} : { body })).status,
-        ]).toEqual([method, path, 404])
+        ]).toEqual([method, path, 403])
       expect((await call('GET', '/api/connections')).json).toEqual(connections)
       expect(
         (
@@ -948,7 +948,7 @@ test.skipIf(!enabled)(
         const r = await agentAction(occurrenceAgent, action, input)
         expect([action, r.code === 0]).toEqual([action, false])
         expect(r.out).toContain('403')
-        expect(r.out).toContain('can only read Schedules')
+        expect(r.out).toContain(`This Run may not call ${action}.`)
       }
       expect((await call('GET', '/api/schedules')).json).toEqual(before)
 

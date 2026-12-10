@@ -30,7 +30,7 @@ import {
   type StoredRequest,
 } from '../db.ts'
 import { prepareRemoval, removeSessionDir } from '../home.ts'
-import type { Access, RunTags } from '../internal-api.ts'
+import type { RequestOrigin, RunTags } from '../internal-api.ts'
 
 type RunSettings = Pick<RunSetup, 'credentials' | 'deniedHosts'>
 
@@ -49,7 +49,7 @@ const started = (id: string) => Effect.logInfo(`run ${id} started`)
 
 type Live = {
   readonly sessionId: string
-  readonly access: Access
+  readonly origin: RequestOrigin
   phase: 'prompted' | 'accepting' | 'closing' | 'stopping'
   readonly sent: Set<string>
   readonly agent: AgentRun
@@ -241,7 +241,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       const { credentials, deniedHosts } = yield* settings
       const url = yield* internalUrl
       yield* Effect.acquireUseRelease(
-        Effect.sync(() => runTags.issue(l.access)),
+        Effect.sync(() => runTags.issue({ runId: id, sessionId, origin: l.origin })),
         (tag) =>
           l.agent.run({
             resume: db.latestUuid(sessionId),
@@ -279,13 +279,13 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     id: string,
     sessionId: string,
     phase: Live['phase'],
-    access: Access,
+    origin: RequestOrigin,
     prompts: readonly Prompt[],
     sent: Iterable<string>,
   ) => {
     const l: Live = {
       sessionId,
-      access,
+      origin,
       phase,
       sent: new Set(sent),
       agent: sandbox.start({
@@ -310,14 +310,14 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     const sent = pending.map((m) => m.id)
     // Agent Sandbox を作る前に書くので、落ちた Host が残したコンテナには必ず Run の記録がある
     db.beginRun({ runId: id, sessionId, sent, now })
-    return makeLive(id, sessionId, 'accepting', 'all', pending, sent)
+    return makeLive(id, sessionId, 'accepting', 'user', pending, sent)
   }
   const startOccurrenceRun = (ids: OccurrenceIds, input: string) =>
     makeLive(
       ids.runId,
       ids.sessionId,
       'prompted',
-      'read',
+      'schedule',
       [{ id: ids.occurrenceId, text: input }],
       [],
     )
