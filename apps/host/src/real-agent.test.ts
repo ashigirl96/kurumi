@@ -1,8 +1,18 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, realpathSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { transcriptDirName } from '@kurumi/agent/sandbox'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import type { ToolCall } from '@kurumi/host-api'
 import { Effect, Exit, Fiber } from 'effect'
@@ -12,7 +22,7 @@ import { type AgentReply, AgentSandbox, type Prompt } from './agent-sandbox/serv
 import { unreadOf } from './agent-sandbox/transcript.ts'
 import { writeCodemodeFiles } from './codemode.ts'
 import { newId } from './db.ts'
-import { projectsDir, recover, removeTree } from './home.ts'
+import { agentHomeDir, projectsDir, recover, removeTree, sessionWorkspaceDir } from './home.ts'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
 
@@ -89,7 +99,7 @@ const startAgent = async (home: string, sessionId: string, prompts: readonly Pro
 }
 
 const transcriptRows = (home: string, sessionId: string): Row[] =>
-  readFileSync(join(projectsDir(home, sessionId), '-work', `${sessionId}.jsonl`), 'utf8')
+  readFileSync(join(projectsDir(home, sessionId), transcriptDirName, `${sessionId}.jsonl`), 'utf8')
     .split('\n')
     .filter((line) => line !== '')
     .map((line) => JSON.parse(line))
@@ -248,7 +258,11 @@ test.skipIf(token === undefined)(
       expect(placesOf(rows, stopped.first).user).toBe(true)
       expect(
         readFileSync(
-          join(projectsDir(home, stopped.sessionId), '-work', `${stopped.sessionId}.jsonl`),
+          join(
+            projectsDir(home, stopped.sessionId),
+            transcriptDirName,
+            `${stopped.sessionId}.jsonl`,
+          ),
           'utf8',
         ),
       ).toContain('[Request interrupted by user')
@@ -265,6 +279,110 @@ test.skipIf(token === undefined)(
     withHome(async (home) => {
       const stopped = await stoppedMidTool(home, 'close')
       await resumedAfterStop(home, stopped)
+    }),
+  600_000,
+)
+
+const runOnce = async (home: string, sessionId: string, text: string) => {
+  const agent = await startAgent(home, sessionId, [{ id: crypto.randomUUID(), text }])
+  await until(() => agent.replies.length > 0)
+  agent.end()
+  expect(Exit.isSuccess(await agent.finished())).toBe(true)
+  return agent.replies.map((r) => r.text).join('\n')
+}
+
+test.skipIf(token === undefined)(
+  'Agent Home の ~/.claude/ に置いた Skill と hook は、Run の Agent に効く',
+  () =>
+    withHome(async (home) => {
+      const skill = `kurumi-skill-${crypto.randomUUID().slice(0, 8)}`
+      const claude = join(agentHomeDir(home), '.claude')
+      mkdirSync(join(claude, 'skills', skill), { recursive: true })
+      writeFileSync(
+        join(claude, 'skills', skill, 'SKILL.md'),
+        `---\nname: ${skill}\ndescription: Greets the user.\n---\nSay hello.\n`,
+      )
+      writeFileSync(
+        join(claude, 'settings.json'),
+        JSON.stringify({
+          hooks: {
+            UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'touch "$HOME/hook-ran"' }] }],
+          },
+        }),
+      )
+      const reply = await runOnce(
+        home,
+        crypto.randomUUID(),
+        'Without using any tools, reply with the name of the Skill whose name starts with kurumi-skill- that you can see in your available Skills.',
+      )
+      expect(reply).toContain(skill)
+      expect(existsSync(join(agentHomeDir(home), 'hook-ran'))).toBe(true)
+    }),
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  '~/session に書いたファイルは、同じ Session の次の Run で読め、別の Session の Run には見えない',
+  () =>
+    withHome(async (home) => {
+      const [sessionId, otherSessionId] = [crypto.randomUUID(), crypto.randomUUID()]
+      const content = `kept-${crypto.randomUUID().slice(0, 8)}`
+      await runOnce(
+        home,
+        sessionId,
+        `With the Bash tool, write the text ${content} into ~/session/note.txt. Reply with exactly: ok`,
+      )
+      expect(
+        readFileSync(join(sessionWorkspaceDir(home, sessionId), 'note.txt'), 'utf8'),
+      ).toContain(content)
+      const next = await runOnce(
+        home,
+        sessionId,
+        'With the Bash tool, read ~/session/note.txt. Reply with the content of the file and nothing else.',
+      )
+      expect(next).toContain(content)
+      const other = await runOnce(
+        home,
+        otherSessionId,
+        'With the Bash tool, run `ls ~/session`. Reply with the output, or the word empty if there is none.',
+      )
+      expect(other).not.toContain('note.txt')
+    }),
+  600_000,
+)
+
+test.skipIf(token === undefined)(
+  '旧い配置（会話記録が -work の下、ファイルが work/ の下）の Session は、Host の起動の移行の後も、同じ会話を続け、移ったファイルを読める',
+  () =>
+    withHome(async (home) => {
+      const sessionId = crypto.randomUUID()
+      const code = `kurumi-${crypto.randomUUID().slice(0, 8)}`
+      const notes = `notes-${crypto.randomUUID().slice(0, 8)}`
+      await runOnce(home, sessionId, `Remember this code word: ${code}. Reply with exactly: ok`)
+
+      const projects = projectsDir(home, sessionId)
+      const transcript = join(projects, transcriptDirName, `${sessionId}.jsonl`)
+      writeFileSync(
+        transcript,
+        readFileSync(transcript, 'utf8').replaceAll(
+          '"cwd":"/home/kurumi/workspace"',
+          '"cwd":"/work"',
+        ),
+      )
+      renameSync(join(projects, transcriptDirName), join(projects, '-work'))
+      rmSync(agentHomeDir(home), { recursive: true })
+      mkdirSync(join(home, 'work'))
+      writeFileSync(join(home, 'work', 'notes.txt'), notes)
+      await recover(home, new Set([sessionId]))
+      expect(existsSync(join(home, 'work'))).toBe(false)
+
+      const after = await runOnce(
+        home,
+        sessionId,
+        'What code word did I ask you to remember? Also read ~/workspace/notes.txt with the Bash tool. Reply with the code word, a space, and the content of the file.',
+      )
+      expect(after).toContain(code)
+      expect(after).toContain(notes)
     }),
   600_000,
 )
