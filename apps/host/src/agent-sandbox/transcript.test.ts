@@ -3,17 +3,19 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { transcriptDirName } from '@kurumi/agent/sandbox'
+
 import { startOf, unreadOf } from './transcript.ts'
 
 const sessionId = crypto.randomUUID()
 const [a, b, c] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
 
 let projects: string
-const transcript = () => join(projects, '-work', `${sessionId}.jsonl`)
+const transcript = () => join(projects, transcriptDirName, `${sessionId}.jsonl`)
 
 beforeEach(() => {
   projects = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-transcript-')))
-  mkdirSync(join(projects, '-work'))
+  mkdirSync(join(projects, transcriptDirName))
 })
 afterEach(() => rmSync(projects, { recursive: true, force: true }))
 
@@ -96,9 +98,9 @@ test('会話記録が無い・通常のファイルでない・1 行が上限を
   writeFileSync(transcript(), `{"a":"${'x'.repeat(33 * 1024 * 1024)}"}\n`)
   expect(await unread(a)).toEqual([])
 
-  rmSync(join(projects, '-work'), { recursive: true })
+  rmSync(join(projects, transcriptDirName), { recursive: true })
   expect(await unread(a)).toEqual([])
-  writeFileSync(join(projects, '-work'), '')
+  writeFileSync(join(projects, transcriptDirName), '')
   expect(await unread(a)).toEqual([])
 })
 
@@ -131,8 +133,8 @@ test('リンクに替えられた会話記録と -work は、会話記録の消�
   expect(await start(a)).toBeUndefined()
   rmSync(transcript())
 
-  rmSync(join(projects, '-work'), { recursive: true })
-  symlinkSync(elsewhere, join(projects, '-work'))
+  rmSync(join(projects, transcriptDirName), { recursive: true })
+  symlinkSync(elsewhere, join(projects, transcriptDirName))
   expect(await start()).toBeUndefined()
   expect(await start(a)).toBeUndefined()
 })

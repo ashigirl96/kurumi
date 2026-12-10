@@ -912,7 +912,8 @@ const SessionView = ({
             <div data-slot="stack">
               <AlertDialogTitle>Remove session {s.id}?</AlertDialogTitle>
               <AlertDialogDescription>
-                Its conversation transcript and run records are deleted. The files in /work stay.
+                Its conversation transcript, session workspace and run records are deleted. The
+                agent home and the workspace stay.
               </AlertDialogDescription>
             </div>
             <div data-slot="row">
@@ -956,7 +957,7 @@ export const SessionsPanel = ({
   <section aria-label="Sessions" className="stack">
     <PanelHead title="Sessions">
       A session is one conversation with the agent. Every session reads and writes the same files in
-      /work.
+      ~/workspace, and each session has its own files in ~/session.
     </PanelHead>
     {sessions === undefined ? (
       <Empty>Loading sessions…</Empty>

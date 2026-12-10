@@ -502,7 +502,7 @@ const session = Command.make('session').pipe(
       }),
     ).pipe(
       Command.withDescription(
-        'Remove a Session with its transcript and Run records; the files in /work stay',
+        'Remove a Session with its transcript, Session Workspace and Run records; the Agent Home and Workspace stay',
       ),
     ),
   ]),

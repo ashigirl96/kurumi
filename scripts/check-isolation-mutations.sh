@@ -99,7 +99,9 @@ mutate I10-user "$sandbox" "s/  \x27--user\x27,\n  spec\.user,\n//" 'capability 
 mutate I10-read-only "$sandbox" "s/  \x27--read-only\x27,\n//" 'capability をすべて落とし'
 
 mutate I11-run-kurumi-ro "$sandbox" 's/(\$\{containerGatewayDir\}):ro/$1/' 'ソケットの置き場と CA の束には'
-mutate I11-codemode-ro "$sandbox" 's#/\.codemode:ro#/.codemode#' 'Kurumi Instructions と Host が作った Action の案内には'
+mutate I11-codemode-ro "$sandbox" 's/(\$\{containerCodemodeDir\}):ro/$1/' 'Kurumi Instructions と Host が作った Action の案内には'
+mutate I11-root-codemode-ro "$sandbox" 's#:/\.codemode:ro#:/.codemode#' 'Kurumi Instructions と Host が作った Action の案内には'
+mutate contract-root-codemode-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.codemodeDir\}:\/\.codemode:ro`,\n//' 'HOME の外の cwd からも'
 mutate I11-claude-code-ro "$sandbox" 's#/etc/claude-code:ro#/etc/claude-code#' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate I11-ca-pem-ro "$sandbox" 's/(\$\{containerCaBundle\}):ro/$1/' 'ソケットの置き場と CA の束には'
 
@@ -120,14 +122,23 @@ mutate contract-home-label "$sandbox" "s/  \x27--label\x27,\n  spec\.label,\n//"
 mutate contract-ca-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.caBundlePath\}[^\n]*\n//' 'Connection の宛先には、コンテナが持たない秘密'
 mutate contract-codemode-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.codemodeDir\}[^\n]*\n//' 'Plugin の Action は偽の上流に届き'
 mutate contract-instructions-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.instructionsDir\}[^\n]*\n//' 'Kurumi Instructions と Host が作った Action の案内には'
-mutate contract-work-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.workDir\}[^\n]*\n//' 'capability をすべて落とし'
+mutate contract-agent-home-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.agentHomeDir\}[^\n]*\n//' \
+  'HOME は Agent Home で|capability をすべて落とし|~/.local/bin に置いた'
+mutate contract-session-workspace-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.sessionWorkspaceDir\}[^\n]*\n//' \
+  '~/session に書いたファイルは'
+mutate contract-session-workspace-shared "$sandbox" 's/`\$\{spec\.sessionWorkspaceDir\}:/`\${spec.agentHomeDir}\/session:/' \
+  '~/session に書いたファイルは'
+mutate contract-workspace-cwd "$sandbox" 's/(  \x27-w\x27,\n  )containerWorkspace/$1containerHome/' 'HOME は Agent Home で'
+mutate contract-config-links "$sandbox" 's/\$\{containerHome\}\/\.claude\/\$\{name\}/\${containerHome}\/\${name}/' \
+  '/cfg の settings.json・skills・agents は'
 mutate contract-projects-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.projectsDir\}[^\n]*\n//' '会話記録の置き場の'
 
 host_run='Host が始めた Run の Agent Sandbox'
 mutate host-denied-hosts "$docker_sandbox" 's/deniedHosts: setup\.deniedHosts,/deniedHosts: new Set(),/' "$host_run"
 mutate host-run-denied-hosts "$runs" 's/( +)deniedHosts,\n( +internalApi)/$1deniedHosts: new Set(),\n$2/' "$host_run"
 mutate host-user-credentials "$docker_sandbox" 's/new Map\(setup\.credentials\)/new Map()/' "$host_run"
-mutate host-work-dir "$docker_sandbox" "s/workDir: workDir\(home\),/workDir: join(home, \x27elsewhere\x27),/" "$host_run"
+mutate host-agent-home-dir "$docker_sandbox" "s/agentHomeDir: agentHomeDir\(home\),/agentHomeDir: join(home, \x27elsewhere\x27),/" "$host_run"
+mutate host-session-workspace-dir "$docker_sandbox" "s/sessionWorkspaceDir: sessionWorkspaceDir\(home, sessionId\),/sessionWorkspaceDir: join(home, \x27elsewhere\x27),/" "$host_run"
 mutate host-projects-dir "$docker_sandbox" "s/projectsDir: projects,/projectsDir: join(projects, \x27..\x27),/" "$host_run"
 
 mutate I13-command-before-69 "$entry" \
