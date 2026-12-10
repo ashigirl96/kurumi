@@ -1,5 +1,5 @@
 import { type ChildProcessByStdio, execFile, spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { promisify } from 'node:util'
@@ -17,10 +17,12 @@ export type SandboxSpec = {
   readonly configDir: string
   readonly codemodeDir: string
   readonly instructionsDir: string
-  readonly workDir: string
+  /** Agent の HOME。全 Session で共通で、Run をまたいで残る */
+  readonly agentHomeDir: string
+  /** その Session の Run にだけ、Agent Home の `session/` に重ねて見せる */
+  readonly sessionWorkspaceDir: string
   /** Session の会話記録の置き場。/cfg の残りは Run ごとに新しい */
   readonly projectsDir: string
-  readonly homeDir: string
   readonly caBundlePath: string
   readonly gatewaySocketDir: string
   readonly proxyToken: string
@@ -40,6 +42,12 @@ export type Sandbox = {
 const proxyPort = 3128
 const containerCaBundle = '/etc/kurumi/ca.pem'
 const containerHome = '/home/kurumi'
+export const containerWorkspace = `${containerHome}/workspace`
+const containerSessionWorkspace = `${containerHome}/session`
+/** cwd に依らず、会話記録をこの名前のディレクトリの下に置かせる */
+export const transcriptDirName = 'kurumi'
+/** Codemode は cwd から上へ最も近い .codemode を設定に使う。HOME の .codemode は cwd の祖先になり、/.codemode は HOME の外の cwd から見つかるので、両方に置く */
+const containerCodemodeDir = `${containerHome}/.codemode`
 const kurumiPluginsSubpath = 'home/kurumi/.codemode/plugins'
 const containerGatewayDir = '/run/kurumi'
 
@@ -48,11 +56,15 @@ export const gatewaySocket = (gatewaySocketDir: string) => join(gatewaySocketDir
 
 const gatewayUnreachableExitCode = 69
 
+/** Claude Code のユーザーの範囲を、Run ごとの /cfg から Agent Home の `.claude/` に読ませる */
+const configLinks = ['settings.json', 'skills', 'agents'] as const
+
 /** CLI と gh は資格情報が無いと要求を送らないので、偽の値を渡す */
 export const containerEnv = (spec: SandboxSpec): Record<string, string> => {
   const proxy = `http://kurumi:${spec.proxyToken}@127.0.0.1:${proxyPort}`
   return {
     CLAUDE_CONFIG_DIR: '/cfg',
+    CLAUDE_CODE_PROJECT_DIR_NAME: transcriptDirName,
     CLAUDE_CODE_OAUTH_TOKEN: 'kurumi-dummy-oauth-token',
     GH_TOKEN: 'kurumi-dummy-github-token',
     // curl は小文字の http_proxy しか読まない
@@ -116,20 +128,22 @@ export const dockerRunArgs = (
   '-v',
   `${spec.projectsDir}:/cfg/projects`,
   '-v',
+  `${spec.codemodeDir}:${containerCodemodeDir}:ro`,
+  '-v',
   `${spec.codemodeDir}:/.codemode:ro`,
   '-v',
   `${spec.instructionsDir}:/etc/claude-code:ro`,
   '-v',
-  `${spec.workDir}:/work`,
+  `${spec.agentHomeDir}:${containerHome}`,
   '-v',
-  `${spec.homeDir}:${containerHome}`,
-  // Run ごとの書き込める HOME がイメージの中身を隠すので、Plugin のディレクトリだけを読み取り専用で重ねる
+  `${spec.sessionWorkspaceDir}:${containerSessionWorkspace}`,
+  // 書き込める HOME がイメージの中身を隠すので、Plugin のディレクトリだけを読み取り専用で重ねる
   '--mount',
-  `type=image,source=${spec.image},image-subpath=${kurumiPluginsSubpath},target=${containerHome}/.codemode/plugins`,
+  `type=image,source=${spec.image},image-subpath=${kurumiPluginsSubpath},target=${containerCodemodeDir}/plugins`,
   '-v',
   `${spec.caBundlePath}:${containerCaBundle}:ro`,
   '-w',
-  '/work',
+  containerWorkspace,
   '-v',
   `${spec.gatewaySocketDir}:${containerGatewayDir}:ro`,
   '--network',
@@ -185,11 +199,13 @@ export const createSandbox = (spec: SandboxSpec): Sandbox => {
   return {
     spawn: (command, options = {}) => {
       // Linux の Docker は、bind mount の中に無い入れ子の mount 先を root の持ち物で作り、Host が Run の後に消せなくなる
-      for (const target of [
-        join(spec.configDir, 'projects'),
-        join(spec.homeDir, '.codemode', 'plugins'),
-      ])
-        mkdirSync(target, { recursive: true, mode: 0o700 })
+      mkdirSync(join(spec.configDir, 'projects'), { recursive: true, mode: 0o700 })
+      for (const name of configLinks)
+        try {
+          symlinkSync(`${containerHome}/.claude/${name}`, join(spec.configDir, name))
+        } catch (e) {
+          if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST')) throw e
+        }
       const env = { ...containerEnv(spec), ...options.env }
       const child = spawn('docker', dockerRunArgs(spec, command, Object.keys(env)), {
         env: { ...dockerClientEnv(), ...env },

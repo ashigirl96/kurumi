@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { Request, Run, SessionDetail, ToolCall } from '@kurumi/host-api'
@@ -43,7 +43,7 @@ const start = async (text: string, ...args: string[]) => {
 }
 
 const transcriptOf = (session: string) =>
-  join(host.home, 'sessions', session, 'projects', '-work', `${session}.jsonl`)
+  join(host.home, 'sessions', session, 'projects', 'kurumi', `${session}.jsonl`)
 
 /** CLI の起動を待たずに Host API を呼ぶ */
 const apiJson = async (path: string, method = 'GET') =>
@@ -81,7 +81,7 @@ const readUuids = (session: string) =>
     .filter((row) => row.type === 'user')
     .map((row) => row.uuid)
 
-/** 共有の /work に前の試験の Agent が書いたファイルを、この試験の Agent が読まないよう、自分の Kurumi Home の Host で流す */
+/** 共有の ~/workspace に前の試験の Agent が書いたファイルを、この試験の Agent が読まないよう、自分の Kurumi Home の Host で流す */
 const withFreshHost = async (run: () => Promise<void>) => {
   const shared = host
   host = await startHost()
@@ -112,12 +112,14 @@ test.skipIf(token === undefined)(
   async () => {
     expect((await kurumi(['connection', 'add', 'anthropic'], token)).code).toBe(0)
     const r = await start(
-      'Write the word kurumi-ok into /work/answer.txt with the Bash tool, then reply with exactly: kurumi-ok',
+      'Write the word kurumi-ok into ~/workspace/answer.txt with the Bash tool, then reply with exactly: kurumi-ok',
     )
     expect(r.code).toBe(0)
     expect(r.out).toContain('kurumi-ok')
     const run: { toolCalls: ToolCall[] } = JSON.parse((await kurumi(['run', 'show', r.run])).out)
-    expect(await Bun.file(join(host.home, 'work', 'answer.txt')).text()).toContain('kurumi-ok')
+    expect(await Bun.file(join(host.home, 'agent', 'workspace', 'answer.txt')).text()).toContain(
+      'kurumi-ok',
+    )
     expect(run.toolCalls).toContainEqual(
       expect.objectContaining({
         name: 'Bash',
@@ -278,17 +280,17 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
-  '同じ Session の 2 つ目の Run の Agent が、1 つ目の Run で伝えた言葉を答え、1 つ目の Run のファイルを /work で読める',
+  '同じ Session の 2 つ目の Run の Agent が、1 つ目の Run で伝えた言葉を答え、1 つ目の Run のファイルを ~/session で読める',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
     const code = word()
     const content = word()
     const first = await start(
-      `Remember this code word: ${code}. Also write the text ${content} into /work/note.txt with the Bash tool. Reply with exactly: ok`,
+      `Remember this code word: ${code}. Also write the text ${content} into ~/session/note.txt with the Bash tool. Reply with exactly: ok`,
     )
     expect(first.code).toBe(0)
     const second = await start(
-      'What code word did I ask you to remember? Also read /work/note.txt with the Bash tool. Reply with the code word, a space, and the content of the file.',
+      'What code word did I ask you to remember? Also read ~/session/note.txt with the Bash tool. Reply with the code word, a space, and the content of the file.',
       '--session',
       first.session,
     )
@@ -346,7 +348,7 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
-  '新しい Session の Run の Agent は、前の Session で伝えた言葉を答えられず、前の Session が /work に書いたファイルは読める',
+  '新しい Session の Run の Agent は、前の Session で伝えた言葉を答えられず、前の Session が ~/workspace に書いたファイルは読める',
   () =>
     withFreshHost(async () => {
       await kurumi(['connection', 'add', 'anthropic'], token)
@@ -354,11 +356,11 @@ test.skipIf(token === undefined)(
       const content = word()
       const file = `${word()}.txt`
       const first = await start(
-        `Remember this code word: ${code}. Do not write the code word into any file. Write the text ${content} into /work/${file} with the Bash tool. Reply with exactly: ok`,
+        `Remember this code word: ${code}. Do not write the code word into any file. Write the text ${content} into ~/workspace/${file} with the Bash tool. Reply with exactly: ok`,
       )
       expect(first.code).toBe(0)
       const after = await start(
-        `What code word did I ask you to remember? Also read /work/${file} with the Bash tool. Reply with the code word (or none if you do not know it), a space, and the content of the file.`,
+        `What code word did I ask you to remember? Also read ~/workspace/${file} with the Bash tool. Reply with the code word (or none if you do not know it), a space, and the content of the file.`,
       )
       expect(after.code).toBe(0)
       expect(after.session).not.toBe(first.session)
@@ -369,14 +371,14 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
-  '2 つの Session の Run が同時に動き、それぞれの次の Run が自分の Session の言葉だけを答え、片方が /work に書いたファイルをもう片方が読める',
+  '2 つの Session の Run が同時に動き、それぞれの次の Run が自分の Session の言葉だけを答え、片方が ~/workspace に書いたファイルをもう片方が読める',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
     const [codeA, codeB, content] = [word(), word(), word()]
     const file = `${word()}.txt`
     const [a, b] = await Promise.all([
       start(
-        `Remember this code word: ${codeA}. Write the text ${content} into /work/${file} and then run \`sleep 15\` with the Bash tool. Reply with exactly: ok`,
+        `Remember this code word: ${codeA}. Write the text ${content} into ~/workspace/${file} and then run \`sleep 15\` with the Bash tool. Reply with exactly: ok`,
       ),
       start(
         `Remember this code word: ${codeB}. Run \`sleep 15\` with the Bash tool. Reply with exactly: ok`,
@@ -391,7 +393,7 @@ test.skipIf(token === undefined)(
     const [nextA, nextB] = await Promise.all([
       start(recall, '--session', a.session),
       start(
-        `What code word did I ask you to remember? Also read /work/${file} with the Bash tool. Reply with the code word, a space, and the content of the file.`,
+        `What code word did I ask you to remember? Also read ~/workspace/${file} with the Bash tool. Reply with the code word, a space, and the content of the file.`,
         '--session',
         b.session,
       ),
@@ -572,11 +574,12 @@ const addConnections = async () => {
 }
 
 test.skipIf(token === undefined)(
-  'Agent が、Kurumi の基本の指示、重ねた Action の案内、/work/CLAUDE.md を、ツールを使わずに読んでいる',
+  'Agent が、Kurumi の基本の指示、重ねた Action の案内、~/CLAUDE.md を、ツールを使わずに読んでいる',
   async () => {
     await addConnections()
     const code = word()
-    const claudeMd = join(host.home, 'work', 'CLAUDE.md')
+    const claudeMd = join(host.home, 'agent', 'CLAUDE.md')
+    mkdirSync(join(host.home, 'agent'), { recursive: true })
     writeFileSync(claudeMd, `The user code word is ${code}.\n`)
     try {
       const r = await start(
@@ -595,14 +598,14 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
-  'Run の中で Agent が書いた /work/CLAUDE.md と Skill は、同じ Session の次の Run と、新しい Session の Run で効く',
+  'Run の中で Agent が書いた ~/CLAUDE.md と Skill は、同じ Session の次の Run と、新しい Session の Run で効く',
   async () => {
     await addConnections()
     const [code, skill] = [word(), `${word()}-skill`]
-    const work = join(host.home, 'work')
+    const agentHome = join(host.home, 'agent')
     try {
       const first = await start(
-        `With the Bash tool, append the line "The user code word is ${code}." to /work/CLAUDE.md, and create /work/.claude/skills/${skill}/SKILL.md with the frontmatter fields name: ${skill} and description: Greets the user. followed by a one line body. Reply with exactly: ok`,
+        `With the Bash tool, append the line "The user code word is ${code}." to ~/CLAUDE.md, and create ~/.claude/skills/${skill}/SKILL.md with the frontmatter fields name: ${skill} and description: Greets the user. followed by a one line body. Reply with exactly: ok`,
       )
       expect(first.code).toBe(0)
       const ask =
@@ -615,8 +618,8 @@ test.skipIf(token === undefined)(
       }
       expect(fresh.session).not.toBe(first.session)
     } finally {
-      rmSync(join(work, 'CLAUDE.md'), { force: true })
-      rmSync(join(work, '.claude'), { recursive: true, force: true })
+      rmSync(join(agentHome, 'CLAUDE.md'), { force: true })
+      rmSync(join(agentHome, '.claude'), { recursive: true, force: true })
     }
   },
   600_000,

@@ -1,6 +1,7 @@
 import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { transcriptDirName } from '@kurumi/agent/sandbox'
 import { Option, Predicate, Schema } from 'effect'
 
 export type Start = { readonly resume: string } | { readonly sessionId: string }
@@ -12,10 +13,10 @@ const uuidOf = Schema.decodeUnknownOption(
 /** O_NONBLOCK は、Agent が置いた FIFO で Host が止まらないためにある */
 const openTranscript = (projects: string, sessionId: string): number | 'missing' | 'broken' => {
   try {
-    for (const dir of [projects, join(projects, '-work')])
+    for (const dir of [projects, join(projects, transcriptDirName)])
       if (!lstatSync(dir).isDirectory()) return 'broken'
     const fd = openSync(
-      join(projects, '-work', `${sessionId}.jsonl`),
+      join(projects, transcriptDirName, `${sessionId}.jsonl`),
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     )
     if (fstatSync(fd).isFile()) return fd

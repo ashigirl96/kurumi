@@ -348,11 +348,11 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
         startedAt: now,
         result: { isError: false, output: 'issue body', finishedAt: now },
       },
-      { id: 't2', name: 'Read', input: { file_path: '/work/a.ts' }, startedAt: now },
+      { id: 't2', name: 'Read', input: { file_path: '/tmp/a.ts' }, startedAt: now },
     ],
   }
   render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
-  expect(screen.queryByText('/work/a.ts', { selector: 'pre' })).toBeNull()
+  expect(screen.queryByText('/tmp/a.ts', { selector: 'pre' })).toBeNull()
   expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
     'running',
   )
@@ -434,7 +434,7 @@ test('Session の詳細に削除の操作を置き、Agent は確かめずに消
   })
   expect(remove.ok).toBe(false)
   fireEvent.click(screen.getByRole('button', { name: 'Remove session s-b' }))
-  expect(screen.getByText(/The files in \/work stay/)).toBeTruthy()
+  expect(screen.getByText(/The agent home and the workspace stay/)).toBeTruthy()
 })
 
 test('Run は、その Run の Reply を成功か失敗かと一緒に出す', () => {
