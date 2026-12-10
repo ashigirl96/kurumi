@@ -3,10 +3,10 @@ import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 
 import type {
-  Message,
-  MessageStatus,
   Occurrence,
   Reply,
+  Request,
+  RequestStatus,
   Run,
   RunStatus,
   ScheduleRule,
@@ -31,9 +31,11 @@ export type OccurrenceIds = {
 type Detail = Pick<Run, 'events' | 'toolCalls'>
 
 /** 処理中と待ちは Host のメモリから導くので、記録に残る返事済みと返事なしだけを持つ */
-export type StoredMessage = Omit<Message, 'status'> & {
-  readonly outcome?: Extract<MessageStatus, { readonly _tag: 'answered' | 'unanswered' }>
+export type StoredRequest = Omit<Request, 'status'> & {
+  readonly outcome?: Extract<RequestStatus, { readonly _tag: 'answered' | 'unanswered' }>
 }
+
+export type StoredMessage = StoredRequest | Reply
 
 export type StoredSchedule = {
   readonly id: string
@@ -88,24 +90,20 @@ type OccurrenceRow = {
   interrupted_by: 'user' | 'host' | null
 }
 
-type ReplyRow = {
-  seq: number
-  run_id: string
-  created_at: number
-  ok: number
-  error: string | null
-  text: string
-  message_ids: string
-}
-
 type MessageRow = {
+  seq: number
   id: string
   session_id: string
+  kind: 'request' | 'reply'
   text: string
-  received_at: number
+  created_at: number
   outcome: 'answered' | 'read' | null
   run_id: string | null
   reply_seq: number | null
+  reply_id: string | null
+  ok: number | null
+  error: string | null
+  request_ids: string | null
 }
 
 const emptyDetail: Detail = { events: [], toolCalls: [] }
@@ -168,24 +166,26 @@ const withReplies = (rows: readonly RunRow[], all: readonly Reply[]) => {
   return rows.map((r) => toRun(r, byRun.get(r.id) ?? []))
 }
 
-const toReply = (r: ReplyRow): Reply => ({
-  id: String(r.seq),
-  runId: r.run_id,
+const toReply = (r: MessageRow): Reply => ({
+  _tag: 'reply',
+  id: r.id,
+  runId: r.run_id!,
   createdAt: r.created_at,
   ok: r.ok === 1,
   ...(r.error === null ? {} : { error: r.error }),
   text: r.text,
-  messageIds: JSON.parse(r.message_ids),
+  requestIds: JSON.parse(r.request_ids!),
 })
 
-const toMessage = (m: MessageRow, reply: Reply | undefined): StoredMessage => ({
+const toRequest = (m: MessageRow, reply: Reply | undefined): StoredRequest => ({
+  _tag: 'request',
   id: m.id,
   sessionId: m.session_id,
   text: m.text,
-  receivedAt: m.received_at,
+  receivedAt: m.created_at,
   ...(reply === undefined ? {} : { reply }),
   ...(m.outcome === 'answered'
-    ? { outcome: { _tag: 'answered', runId: m.run_id!, replyId: String(m.reply_seq) } }
+    ? { outcome: { _tag: 'answered', runId: m.run_id!, replyId: m.reply_id! } }
     : m.outcome === 'read'
       ? { outcome: { _tag: 'unanswered', runId: m.run_id! } }
       : {}),
@@ -216,14 +216,13 @@ const runSelect = `
     r.occurrence_id, o.schedule_id as occurrence_schedule_id
   from runs r left join occurrences o on o.id = r.occurrence_id`
 
-const replySelect = `
-  select r.seq, r.run_id, r.created_at, r.ok, r.error, r.text,
-    (select json_group_array(id) from (select id from messages where reply_seq = r.seq order by seq)) as message_ids
-  from replies r`
-
 const messageSelect = `
-  select m.id, m.session_id, m.text, m.received_at, m.outcome, m.run_id, m.reply_seq
-  from messages m`
+  select m.seq, m.id, m.session_id, m.kind, m.text, m.created_at, m.outcome, m.run_id, m.reply_seq,
+    m.ok, m.error, a.id as reply_id,
+    case m.kind when 'reply' then
+      (select json_group_array(id) from (select q.id from messages q where q.reply_seq = m.seq order by q.seq))
+    end as request_ids
+  from messages m left join messages a on a.seq = m.reply_seq`
 
 const scheduleSelect = `
   select s.id, s.name, s.prompt, s.rule, s.max_lateness_ms, s.paused, s.since, s.created_at, s.updated_at,
@@ -312,6 +311,132 @@ const schema = `
   create index messages_by_session on messages (session_id);
   create index messages_by_run on messages (run_id);`
 
+type OldMessage = {
+  seq: number
+  id: string
+  session_id: string
+  text: string
+  received_at: number
+  outcome: 'answered' | 'read' | null
+  run_id: string | null
+  reply_seq: number | null
+}
+
+type OldReply = {
+  seq: number
+  session_id: string
+  run_id: string
+  created_at: number
+  ok: number
+  error: string | null
+  text: string
+  last_answered: number | null
+}
+
+const conversationLog = `
+  create unique index runs_by_id_session on runs (id, session_id);
+  create table conversation (
+    seq integer primary key,
+    id text not null unique,
+    session_id text not null references sessions(id) on delete cascade,
+    kind text not null check (kind in ('request', 'reply', 'remark')),
+    text text not null,
+    created_at integer not null,
+    outcome text check (outcome in ('answered', 'read')),
+    reply_seq integer check (reply_seq > seq),
+    reply_kind text check (reply_kind = 'reply'),
+    run_id text,
+    ok integer check (ok in (0, 1)),
+    error text,
+    unique (seq, kind, session_id, run_id),
+    foreign key (run_id, session_id) references runs(id, session_id),
+    foreign key (reply_seq, reply_kind, session_id, run_id) references conversation(seq, kind, session_id, run_id),
+    check ((reply_seq is null) = (reply_kind is null)),
+    check (kind = 'request' or (outcome is null and reply_seq is null and run_id is not null)),
+    check (kind <> 'request' or ((outcome is null) = (run_id is null) and (outcome is 'answered') = (reply_seq is not null))),
+    check ((kind = 'reply') = (ok is not null)),
+    check (kind = 'reply' or error is null)
+  ) strict;`
+
+/**
+ * 今の Message と Reply の 2 つの `seq` の順をそれぞれ保ったまま 1 本に縒る。
+ * Reply は、答えた Message をすべて置いた後で、次の Message より先に作られていればその前に置く
+ */
+const mergeConversation = (db: Database) => {
+  const messages = db
+    .query<OldMessage, []>(
+      'select seq, id, session_id, text, received_at, outcome, run_id, reply_seq from messages order by seq',
+    )
+    .all()
+  const replies = db
+    .query<OldReply, []>(
+      `select r.seq, u.session_id, r.run_id, r.created_at, r.ok, r.error, r.text,
+         (select max(m.seq) from messages m where m.reply_seq = r.seq) as last_answered
+       from replies r join runs u on u.id = r.run_id order by r.seq`,
+    )
+    .all()
+  const messagesOf = Map.groupBy(messages, (m) => m.session_id)
+  const repliesOf = Map.groupBy(replies, (r) => r.session_id)
+  const replySeq = new Map<number, number>()
+  const order: (OldMessage | OldReply)[] = []
+  for (const session of new Set([...messagesOf.keys(), ...repliesOf.keys()])) {
+    const ms = messagesOf.get(session) ?? []
+    const rs = repliesOf.get(session) ?? []
+    let i = 0
+    let j = 0
+    while (i < ms.length || j < rs.length) {
+      const m = ms[i]
+      const r = rs[j]
+      if (
+        r !== undefined &&
+        (m === undefined ||
+          ((r.last_answered === null || r.last_answered < m.seq) && r.created_at < m.received_at))
+      ) {
+        replySeq.set(r.seq, order.length + 1)
+        order.push(r)
+        j++
+      } else {
+        order.push(m!)
+        i++
+      }
+    }
+  }
+  const addReply = db.query(
+    "insert into conversation (seq, id, session_id, kind, text, created_at, run_id, ok, error) values (?, ?, ?, 'reply', ?, ?, ?, ?, ?)",
+  )
+  const addRequest = db.query(
+    "insert into conversation (seq, id, session_id, kind, text, created_at, outcome, run_id, reply_seq, reply_kind) values (?, ?, ?, 'request', ?, ?, ?, ?, ?, ?)",
+  )
+  // 答えた Reply を先に入れ、Request の外部キーがすでにある行を指すようにする
+  order.forEach((e, k) => {
+    if ('ok' in e)
+      addReply.run(
+        k + 1,
+        String(e.seq),
+        e.session_id,
+        e.text,
+        e.created_at,
+        e.run_id,
+        e.ok,
+        e.error,
+      )
+  })
+  order.forEach((e, k) => {
+    if ('received_at' in e)
+      addRequest.run(
+        k + 1,
+        e.id,
+        e.session_id,
+        e.text,
+        e.received_at,
+        e.outcome,
+        e.run_id,
+        e.reply_seq === null ? null : replySeq.get(e.reply_seq)!,
+        e.reply_seq === null ? null : 'reply',
+      )
+  })
+}
+
 /** 順に並べた、スキーマを進める手順。`user_version` が手順の数と同じなら当て終えている。足すだけで、並べ替えと書き換えはしない */
 const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] = [
   (db, legacy) => {
@@ -347,6 +472,18 @@ const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] =
     db.run(`
       alter table runs add column occurrence_id text references occurrences(id) on delete set null;
       create index runs_by_occurrence on runs (occurrence_id);`),
+  // Session の会話を、記録の順を持つ 1 本の Message の表にする
+  (db) => {
+    db.run(conversationLog)
+    mergeConversation(db)
+    db.run(`
+      drop table messages;
+      drop table replies;
+      alter table conversation rename to messages;
+      create index messages_by_session on messages (session_id);
+      create index messages_by_run on messages (run_id);
+      create index messages_by_reply on messages (reply_seq);`)
+  },
 ]
 
 const migrate = (db: Database, home: string) => {
@@ -382,17 +519,16 @@ export const openKurumiDb = (home: string) => {
     throw e
   }
 
-  const replies = (where: string, ...params: string[]) =>
+  const messageRows = (where: string, ...params: (string | number)[]) =>
     db
-      .query<ReplyRow, string[]>(`${replySelect} ${where} order by r.seq`)
+      .query<MessageRow, (string | number)[]>(`${messageSelect} ${where} order by m.seq`)
       .all(...params)
-      .map(toReply)
+
+  const replies = (where: string, ...params: string[]) =>
+    messageRows(`where m.kind = 'reply' and ${where}`, ...params).map(toReply)
 
   const runRows = (where: string, ...params: string[]) =>
     db.query<RunRow, string[]>(`${runSelect} ${where} order by r.seq desc`).all(...params)
-
-  const messageRows = (where: string, ...params: string[]) =>
-    db.query<MessageRow, string[]>(`${messageSelect} ${where} order by m.seq`).all(...params)
 
   const sessions = (clause: string, ...params: string[]) =>
     db
@@ -413,12 +549,9 @@ export const openKurumiDb = (home: string) => {
     }) => {
       if (m.newSession)
         db.query('insert into sessions (id, created_at) values (?, ?)').run(m.sessionId, m.now)
-      db.query('insert into messages (id, session_id, text, received_at) values (?, ?, ?, ?)').run(
-        m.id,
-        m.sessionId,
-        m.text,
-        m.now,
-      )
+      db.query(
+        "insert into messages (id, session_id, kind, text, created_at) values (?, ?, 'request', ?, ?)",
+      ).run(m.id, m.sessionId, m.text, m.now)
       if (m.runId === undefined) return
       // 渡したのに `sent` に無い Message は、落ちた後の照合の対象から外れて、読まれたのに待ちのまま残る
       const { changes } = db
@@ -453,13 +586,14 @@ export const openKurumiDb = (home: string) => {
       readonly answered: readonly string[]
     }) => {
       const { seq } = db
-        .query<{ seq: number }, [string, number, number, string | null, string]>(
-          'insert into replies (run_id, created_at, ok, error, text) values (?, ?, ?, ?, ?) returning seq',
+        .query<{ seq: number }, [string, string, number, string, number, string | null]>(
+          `insert into messages (id, session_id, kind, text, created_at, run_id, ok, error)
+           select ?1, session_id, 'reply', ?4, ?3, id, ?5, ?6 from runs where id = ?2 returning seq`,
         )
-        .get(r.runId, r.createdAt, r.ok ? 1 : 0, r.error ?? null, r.text)!
+        .get(crypto.randomUUID(), r.runId, r.createdAt, r.text, r.ok ? 1 : 0, r.error ?? null)!
       db.query(
-        `update messages set outcome = 'answered', run_id = ?1, reply_seq = ?2
-         where outcome is null
+        `update messages set outcome = 'answered', run_id = ?1, reply_seq = ?2, reply_kind = 'reply'
+         where kind = 'request' and outcome is null
            and session_id = (select session_id from runs where id = ?1)
            and id in (select value from json_each(?3))`,
       ).run(r.runId, seq, JSON.stringify(r.answered))
@@ -569,36 +703,38 @@ export const openKurumiDb = (home: string) => {
     }),
 
     /** 新しい順 */
-    runs: () => withReplies(runRows(''), replies('')),
+    runs: () => withReplies(runRows(''), replies('true')),
     runsOfSession: (sessionId: string) =>
       withReplies(
         runRows('where r.session_id = ?', sessionId),
-        replies('where r.run_id in (select id from runs where session_id = ?)', sessionId),
+        replies('m.session_id = ?', sessionId),
       ),
-    run: (id: string) =>
-      withReplies(runRows('where r.id = ?', id), replies('where r.run_id = ?', id))[0],
+    run: (id: string) => withReplies(runRows('where r.id = ?', id), replies('m.run_id = ?', id))[0],
 
-    messagesOfSession: (sessionId: string) => {
-      const all = replies('where r.run_id in (select id from runs where session_id = ?)', sessionId)
-      const bySeq = new Map(all.map((r) => [r.id, r]))
-      return messageRows('where m.session_id = ?', sessionId).map((m) =>
-        toMessage(m, m.reply_seq === null ? undefined : bySeq.get(String(m.reply_seq))),
+    /** 記録した順 */
+    messagesOfSession: (sessionId: string): StoredMessage[] => {
+      const rows = messageRows('where m.session_id = ?', sessionId)
+      const bySeq = new Map(rows.filter((m) => m.kind === 'reply').map((m) => [m.seq, toReply(m)]))
+      return rows.map((m) =>
+        m.kind === 'reply'
+          ? bySeq.get(m.seq)!
+          : toRequest(m, m.reply_seq === null ? undefined : bySeq.get(m.reply_seq)),
       )
     },
-    message: (id: string) => {
-      const m = messageRows('where m.id = ?', id)[0]
+    request: (id: string) => {
+      const m = messageRows("where m.id = ? and m.kind = 'request'", id)[0]
       if (m === undefined) return undefined
-      return toMessage(
+      return toRequest(
         m,
-        m.reply_seq === null ? undefined : replies('where r.seq = ?', String(m.reply_seq))[0],
+        m.reply_seq === null
+          ? undefined
+          : messageRows('where m.seq = ?', m.reply_seq).map(toReply)[0],
       )
     },
-    repliesOfSession: (sessionId: string) =>
-      replies('where r.run_id in (select id from runs where session_id = ?)', sessionId),
     pendingMessages: (sessionId: string) =>
       db
         .query<{ id: string; text: string }, [string]>(
-          'select id, text from messages where session_id = ? and outcome is null order by seq',
+          "select id, text from messages where session_id = ? and kind = 'request' and outcome is null order by seq",
         )
         .all(sessionId),
     pendingAmong: (ids: readonly string[]) =>

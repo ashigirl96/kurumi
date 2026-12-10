@@ -10,8 +10,9 @@ import {
   HostApi,
   hostTokenPath,
   kurumiHome,
-  type MessageStatus,
+  type Message,
   type Occurrence,
+  type RequestStatus,
   type Run,
   type Schedule as HostSchedule,
   type ScheduleRuleInput,
@@ -72,13 +73,20 @@ const printRun = (run: Run) =>
 
 const oneLine = (text: string) => text.replaceAll(/\s+/g, ' ')
 
-const statusText = (status: MessageStatus) =>
+const statusText = (status: RequestStatus) =>
   Match.valueTags(status, {
     pending: (s) => (s.scheduled ? 'pending' : 'pending (no run is scheduled)'),
     delivered: (s) => `handed to run ${s.runId} (the agent may not have read it yet)`,
     answered: (s) => `answered by reply ${s.replyId}`,
     unanswered: () => 'unanswered',
   })
+
+const messageLine = (m: Message) =>
+  m._tag === 'request'
+    ? `${m.id}\t${statusText(m.status)}\t${oneLine(m.text)}`
+    : `${m.id}\t${m.ok ? 'reply' : `failed reply (${m.error ?? 'unknown'})`} to ${
+        m.requestIds.length === 0 ? 'no request' : m.requestIds.join(', ')
+      }\t${oneLine(m.text)}`
 
 const runEnd = (status: Run['status']) =>
   status._tag === 'interrupted' ? `interrupted by the ${status.by}` : status._tag
@@ -464,7 +472,6 @@ const session = Command.make('session').pipe(
           session: s,
           occurrence,
           messages,
-          replies,
           runs,
           staleSandbox,
         } = yield* (yield* Host).sessions.get({ params: { id } })
@@ -473,24 +480,17 @@ const session = Command.make('session').pipe(
         yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
         yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
         yield* Console.log('')
-        if (occurrence) {
-          const reply = replies.find(
-            (r) => r.runId === runs.find((x) => x.occurrence?.id === occurrence.id)?.id,
-          )
+        if (occurrence)
           yield* Console.log(
-            `${occurrence.id}\tscheduled by schedule ${occurrence.scheduleId}\t${oneLine(occurrence.prompt)}${reply ? `\t${oneLine(reply.text)}` : ''}`,
+            `${occurrence.id}\tscheduled by schedule ${occurrence.scheduleId}\t${oneLine(occurrence.prompt)}`,
           )
-        }
-        for (const m of messages)
-          yield* Console.log(
-            `${m.id}\t${statusText(m.status)}\t${oneLine(m.text)}${m.reply ? `\t${oneLine(m.reply.text)}` : ''}`,
-          )
+        for (const m of messages) yield* Console.log(messageLine(m))
         if (occurrence || messages.length > 0) yield* Console.log('')
         for (const r of runs) yield* printRun(r)
       }),
     ).pipe(
       Command.withDescription(
-        'Show a Session with its Messages and Runs, led by the request of the Occurrence that started it',
+        'Show a Session with its Requests and Replies in the order they were recorded, then its Runs, led by the request of the Occurrence that started it',
       ),
     ),
     Command.make(

@@ -3,9 +3,10 @@ import {
   type Connection,
   type HostStatus,
   type Message,
-  type MessageStatus,
   type Occurrence,
   type Reply,
+  type Request,
+  type RequestStatus,
   type Run,
   type Schedule,
   type ScheduleDetail,
@@ -103,7 +104,7 @@ const messageState = {
   unanswered: 'failed',
 } as const
 
-const messageLabel = (status: MessageStatus) =>
+const requestLabel = (status: RequestStatus) =>
   Match.valueTags(status, {
     pending: (s) => (s.scheduled ? 'Waiting' : 'Waiting, no run is scheduled'),
     delivered: (s) => `Handed to run ${s.runId}`,
@@ -111,7 +112,7 @@ const messageLabel = (status: MessageStatus) =>
     unanswered: () => 'No reply',
   })
 
-const messageNote = (status: MessageStatus) =>
+const requestNote = (status: RequestStatus) =>
   Match.valueTags(status, {
     pending: (s) =>
       s.scheduled
@@ -140,7 +141,7 @@ const ReplyView = ({
         {reply.ok ? 'Reply' : `Reply failed: ${reply.error ?? 'unknown'}`}
       </span>{' '}
       <span className="muted">
-        answers {reply.messageIds.length} {reply.messageIds.length === 1 ? 'message' : 'messages'}
+        answers {reply.requestIds.length} {reply.requestIds.length === 1 ? 'request' : 'requests'}
         {answeredTexts === undefined ? '' : `: ${answeredTexts.map(excerpt).join(', ')}`}{' '}
         <Time ms={reply.createdAt} />
       </span>
@@ -172,69 +173,47 @@ const OccurrenceRequest = ({ request }: { request: NonNullable<SessionDetail['oc
   )
 }
 
+const RequestView = ({ request }: { request: Request }) => (
+  <div className="card stack">
+    <p>
+      <span className="badge" data-state={messageState[request.status._tag]}>
+        {requestLabel(request.status)}
+      </span>{' '}
+      <span className="muted">
+        Message <Time ms={request.receivedAt} />
+      </span>
+    </p>
+    <pre>{request.text}</pre>
+    {requestNote(request.status) ? <p className="muted">{requestNote(request.status)}</p> : null}
+  </div>
+)
+
+/** Host の記録した順だけで並べる。時計は戻りうるので、時刻では並べ替えない */
 const Conversation = ({
   request,
-  runs,
   messages,
-  replies,
 }: {
   request?: SessionDetail['occurrence']
-  runs: readonly Run[]
   messages: readonly Message[]
-  replies: readonly Reply[]
 }) => {
-  // 時計は戻りうるので、API の受け付けた順に並べる
-  const position = new Map(messages.map((m, i) => [m.id, i]))
   const textOf = new Map(messages.map((m) => [m.id, m.text]))
-  const lastAnswered = (r: Reply) =>
-    Math.max(-1, ...r.messageIds.map((id) => position.get(id) ?? -1))
-  const requestRun = runs.find((r) => request !== undefined && r.occurrence?.id === request.id)
-  const requestReplies = replies.filter((r) => r.runId === requestRun?.id)
-  const entries = [
-    ...(request ? [{ request }, ...requestReplies.map((reply) => ({ reply }))] : []),
-    ...messages.flatMap((message, i) => [
-      { message },
-      ...replies.filter((r) => lastAnswered(r) === i).map((reply) => ({ reply })),
-    ]),
-    ...replies
-      .filter((r) => lastAnswered(r) === -1 && !requestReplies.includes(r))
-      .map((reply) => ({ reply })),
-  ]
-  return entries.length === 0 ? (
+  return request === undefined && messages.length === 0 ? (
     <Empty>No messages in this session yet.</Empty>
   ) : (
     <ol className="stack conversation">
-      {entries.map((e) => (
-        <li
-          key={
-            'request' in e
-              ? `request-${e.request.id}`
-              : 'message' in e
-                ? `message-${e.message.id}`
-                : `reply-${e.reply.id}`
-          }
-        >
-          {'request' in e ? (
-            <OccurrenceRequest request={e.request} />
-          ) : 'message' in e ? (
-            <div className="card stack">
-              <p>
-                <span className="badge" data-state={messageState[e.message.status._tag]}>
-                  {messageLabel(e.message.status)}
-                </span>{' '}
-                <span className="muted">
-                  Message <Time ms={e.message.receivedAt} />
-                </span>
-              </p>
-              <pre>{e.message.text}</pre>
-              {messageNote(e.message.status) ? (
-                <p className="muted">{messageNote(e.message.status)}</p>
-              ) : null}
-            </div>
+      {request ? (
+        <li>
+          <OccurrenceRequest request={request} />
+        </li>
+      ) : null}
+      {messages.map((m) => (
+        <li key={`${m._tag}-${m.id}`}>
+          {m._tag === 'request' ? (
+            <RequestView request={m} />
           ) : (
             <ReplyView
-              reply={e.reply}
-              answeredTexts={e.reply.messageIds.flatMap((id) => textOf.get(id) ?? [])}
+              reply={m}
+              answeredTexts={m.requestIds.flatMap((id) => textOf.get(id) ?? [])}
             />
           )}
         </li>
@@ -864,7 +843,7 @@ export const RunsPanel = ({
 )
 
 const SessionView = ({
-  detail: { session: s, occurrence, messages, replies, runs, staleSandbox },
+  detail: { session: s, occurrence, messages, runs, staleSandbox },
   removed,
   refresh,
 }: {
@@ -930,7 +909,7 @@ const SessionView = ({
       </div>
       <InlineError message={message} />
       <h3>Messages and replies</h3>
-      <Conversation request={occurrence} runs={runs} messages={messages} replies={replies} />
+      <Conversation request={occurrence} messages={messages} />
       <SendMessage sessionId={s.id} refresh={refresh} />
       <h3>Runs</h3>
       {runs.length === 0 ? (

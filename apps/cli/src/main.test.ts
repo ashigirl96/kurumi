@@ -7,10 +7,10 @@ import { templates } from '@kurumi/connections/model'
 import type {
   Action,
   Connection,
-  Message,
-  MessageStatus,
   Occurrence,
   Reply,
+  Request,
+  RequestStatus,
   Run,
   Schedule,
   ScheduleDetail,
@@ -91,12 +91,13 @@ const at = Date.parse('2026-12-01T00:00:00Z')
 const iso = '2026-12-01T00:00:00.000Z'
 
 const reply = (over: Partial<Reply> = {}): Reply => ({
+  _tag: 'reply',
   id: 'rp-1',
   runId: 'run-1',
   createdAt: at,
   ok: true,
   text: 'the answer',
-  messageIds: ['m-1'],
+  requestIds: ['m-1'],
   ...over,
 })
 
@@ -111,7 +112,8 @@ const run = (over: Partial<Run> = {}): Run => ({
   ...over,
 })
 
-const message = (status: MessageStatus, over: Partial<Message> = {}): Message => ({
+const message = (status: RequestStatus, over: Partial<Request> = {}): Request => ({
+  _tag: 'request',
   id: 'm-1',
   sessionId: 's-1',
   text: 'hello',
@@ -285,23 +287,32 @@ test('session list は、動いている Run があればその id を、無け�
   expect((await kurumi(['session', 'list'], host)).out).toBe(`s-2\t${iso}\trun-2\ns-1\t${iso}\t-\n`)
 })
 
-test('session show は、Occurrence の依頼を先頭に、Message の状態と Reply、Run の順に出し、古い Agent Sandbox を出す', async () => {
-  const answered = reply({ messageIds: ['m-1'] })
+test('session show は、Occurrence の依頼を先頭に、Request と Reply を記録の順に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
+  const scheduled = reply({ id: 'rp-0', requestIds: [], text: 'scheduled\n answer' })
+  const answered = reply({ requestIds: ['m-1', 'm-2'] })
+  const failed = reply({ id: 'rp-2', requestIds: ['m-3'], ok: false, error: 'error_max_turns' })
   const occurrenceRun = run({
     occurrence: { id: 'occ-1', scheduleId: 'sch-1' },
-    replies: [answered],
+    replies: [scheduled],
   })
   const detail: SessionDetail = {
     session: { id: 's-1', createdAt: at },
     occurrence: { id: 'occ-1', scheduleId: 'sch-1', scheduledAt: at, prompt: 'say\n  hi' },
     messages: [
+      scheduled,
       message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-1' }, { reply: answered }),
-      message({ _tag: 'delivered', runId: 'run-2' }, { id: 'm-2', text: 'second' }),
-      message({ _tag: 'pending', scheduled: true }, { id: 'm-3', text: 'third' }),
-      message({ _tag: 'pending', scheduled: false }, { id: 'm-4', text: 'fourth' }),
-      message({ _tag: 'unanswered', runId: 'run-2' }, { id: 'm-5', text: 'fifth' }),
+      message(
+        { _tag: 'answered', runId: 'run-1', replyId: 'rp-1' },
+        { id: 'm-2', text: 'second', reply: answered },
+      ),
+      answered,
+      message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-2' }, { id: 'm-3', text: 'third' }),
+      failed,
+      message({ _tag: 'delivered', runId: 'run-2' }, { id: 'm-4', text: 'fourth' }),
+      message({ _tag: 'pending', scheduled: true }, { id: 'm-5', text: 'fifth' }),
+      message({ _tag: 'pending', scheduled: false }, { id: 'm-6', text: 'sixth' }),
+      message({ _tag: 'unanswered', runId: 'run-2' }, { id: 'm-7', text: 'seventh' }),
     ],
-    replies: [answered],
     runs: [occurrenceRun],
     staleSandbox: true,
   }
@@ -311,7 +322,6 @@ test('session show は、Occurrence の依頼を先頭に、Message の状態と
       body: {
         session: { id: 's-2', createdAt: at, runningRunId: 'run-9' },
         messages: [],
-        replies: [],
         runs: [],
         staleSandbox: false,
       } satisfies SessionDetail,
@@ -324,12 +334,17 @@ test('session show は、Occurrence の依頼を先頭に、Message の状態と
       'stale sandbox\tyes',
       `created\t${iso}`,
       '',
-      'occ-1\tscheduled by schedule sch-1\tsay hi\tthe answer',
-      'm-1\tanswered by reply rp-1\thello\tthe answer',
-      'm-2\thanded to run run-2 (the agent may not have read it yet)\tsecond',
-      'm-3\tpending\tthird',
-      'm-4\tpending (no run is scheduled)\tfourth',
-      'm-5\tunanswered\tfifth',
+      'occ-1\tscheduled by schedule sch-1\tsay hi',
+      'rp-0\treply to no request\tscheduled answer',
+      'm-1\tanswered by reply rp-1\thello',
+      'm-2\tanswered by reply rp-1\tsecond',
+      'rp-1\treply to m-1, m-2\tthe answer',
+      'm-3\tanswered by reply rp-2\tthird',
+      'rp-2\tfailed reply (error_max_turns) to m-3\tthe answer',
+      'm-4\thanded to run run-2 (the agent may not have read it yet)\tfourth',
+      'm-5\tpending\tfifth',
+      'm-6\tpending (no run is scheduled)\tsixth',
+      'm-7\tunanswered\tseventh',
       '',
       `run-1\tsucceeded\t${iso}\t1 replies\toccurrence occ-1 of schedule sch-1`,
       '',

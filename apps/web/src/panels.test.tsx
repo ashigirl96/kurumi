@@ -6,6 +6,7 @@ import type {
   Message,
   Occurrence,
   Reply,
+  Request as HostRequest,
   Run,
   Schedule,
   ScheduleDetail,
@@ -104,12 +105,13 @@ const runs: Run[] = [
     status: { _tag: 'succeeded' },
     replies: [
       {
+        _tag: 'reply',
         id: '1',
         runId: 'run-2',
         createdAt: now - 30_000,
         ok: true,
         text: 'opened pull request 7',
-        messageIds: ['m-1'],
+        requestIds: ['m-1'],
       },
     ],
     events: [
@@ -363,7 +365,6 @@ test('Session の一覧から詳細を開き、その Session の Run を見せ�
       detail={{
         session: sessions[0]!,
         messages: [],
-        replies: [],
         runs: runs.slice(0, 2),
         staleSandbox: true,
       }}
@@ -413,7 +414,6 @@ test('Session の詳細に削除の操作を置き、Agent は確かめずに消
       detail={{
         session: sessions[1]!,
         messages: [],
-        replies: [],
         runs: [],
         staleSandbox: false,
       }}
@@ -432,13 +432,14 @@ test('Session の詳細に削除の操作を置き、Agent は確かめずに消
 
 test('Run は、その Run の Reply を成功か失敗かと一緒に出す', () => {
   const failed: Reply = {
+    _tag: 'reply',
     id: '2',
     runId: 'run-2',
     createdAt: now,
     ok: false,
     error: 'error_max_turns',
     text: 'turn limit',
-    messageIds: ['m-1', 'm-2'],
+    requestIds: ['m-1', 'm-2'],
   }
   const run: Run = { ...runs[1]!, replies: [...runs[1]!.replies, failed] }
   render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
@@ -446,11 +447,17 @@ test('Run は、その Run の Reply を成功か失敗かと一緒に出す', (
   fireEvent.click(screen.getByText('run-2'))
   expect(screen.getByText('opened pull request 7', { selector: 'pre' })).toBeTruthy()
   expect(screen.getByText('Reply failed: error_max_turns')).toBeTruthy()
-  expect(screen.getByText(/answers 2 messages/)).toBeTruthy()
+  expect(screen.getByText(/answers 2 requests/)).toBeTruthy()
   expect(screen.queryByText('Result')).toBeNull()
 })
 
-const message = (id: string, text: string, ago: number, status: Message['status']): Message => ({
+const message = (
+  id: string,
+  text: string,
+  ago: number,
+  status: HostRequest['status'],
+): HostRequest => ({
+  _tag: 'request',
   id,
   sessionId: 's-new',
   text,
@@ -458,11 +465,11 @@ const message = (id: string, text: string, ago: number, status: Message['status'
   status,
 })
 
-const conversation = (messages: Message[], replies: Reply[]) => {
+const conversation = (messages: Message[]) => {
   render(
     <SessionsPanel
       sessions={sessions}
-      detail={{ session: sessions[0]!, messages, replies, runs: [], staleSandbox: false }}
+      detail={{ session: sessions[0]!, messages, runs: [], staleSandbox: false }}
       select={() => {}}
       refresh={refresh}
     />,
@@ -470,30 +477,39 @@ const conversation = (messages: Message[], replies: Reply[]) => {
   return screen.getAllByRole('listitem')
 }
 
-test('Session の詳細は、Message と Reply を API の受け付けた順に並べ、時計が戻っても入れ替えず、Message の状態と、処理中が Run に渡したことだけを指すことを出す', () => {
-  const messages: Message[] = [
-    message('m-1', 'first', 5000, { _tag: 'answered', runId: 'run-2', replyId: '1' }),
+const answered = (replyId: string): HostRequest['status'] => ({
+  _tag: 'answered',
+  runId: 'run-2',
+  replyId,
+})
+const reply = (id: string, requestIds: string[], createdAt: number): Reply => ({
+  _tag: 'reply',
+  id,
+  runId: 'run-2',
+  createdAt,
+  ok: true,
+  text: `reply ${id}`,
+  requestIds,
+})
+
+test('Session の詳細は、Request と Reply を API の記録した順に並べ、時計が戻っても入れ替えず、Request の状態と、処理中が Run に渡したことだけを指すことを出す', () => {
+  const items = conversation([
+    message('m-1', 'first', 5000, answered('1')),
+    {
+      ...reply('1', ['m-1'], now - 9000),
+      ok: false,
+      error: 'error_max_turns',
+      text: 'turn limit',
+    },
     message('m-2', 'twice', 3000, { _tag: 'unanswered', runId: 'run-2' }),
     message('m-3', 'third', 2000, { _tag: 'delivered', runId: 'run-1' }),
     message('m-4', 'fourth', 1000, { _tag: 'pending', scheduled: true }),
     message('m-5', 'fifth', 500, { _tag: 'pending', scheduled: false }),
-  ]
-  const replies: Reply[] = [
-    {
-      id: '1',
-      runId: 'run-2',
-      createdAt: now - 9000,
-      ok: false,
-      error: 'error_max_turns',
-      text: 'turn limit',
-      messageIds: ['m-1'],
-    },
-  ]
-  const items = conversation(messages, replies)
+  ])
   expect(items).toHaveLength(6)
   const expected = [
     ['Answered', 'first'],
-    ['Reply failed: error_max_turns', 'answers 1 message: “first”', 'turn limit'],
+    ['Reply failed: error_max_turns', 'answers 1 request: “first”', 'turn limit'],
     ['No reply', 'twice', 'may have read it, so it is not sent again'],
     ['Handed to run run-1', 'third', 'may not have read it yet'],
     ['Waiting', 'fourth', 'The next run handles it'],
@@ -504,35 +520,20 @@ test('Session の詳細は、Message と Reply を API の受け付けた順に�
   })
 })
 
-const answered = (replyId: string): Message['status'] => ({
-  _tag: 'answered',
-  runId: 'run-2',
-  replyId,
-})
-const reply = (id: string, messageIds: string[], createdAt: number): Reply => ({
-  id,
-  runId: 'run-2',
-  createdAt,
-  ok: true,
-  text: `reply ${id}`,
-  messageIds,
-})
-
-test('Session の詳細は、1 つの Reply が答えた Message を挙げ、その Reply を答えた最後の Message の後に置く', () => {
-  const items = conversation(
-    [
-      message('m-1', 'A', 3000, answered('1')),
-      message('m-2', 'B\nwith a line break', 2000, answered('1')),
-      message('m-3', 'C', 1000, answered('2')),
-    ],
-    [reply('2', ['m-3'], now - 5000), reply('1', ['m-1', 'm-2'], now - 4000)],
-  )
+test('Session の詳細は、Reply を記録した位置に置き、答えた Request を参照で挙げる', () => {
+  const items = conversation([
+    message('m-1', 'A', 3000, answered('1')),
+    message('m-2', 'B\nwith a line break', 2000, answered('2')),
+    reply('1', ['m-1'], now - 1500),
+    message('m-3', 'C', 1000, answered('2')),
+    reply('2', ['m-2', 'm-3'], now - 500),
+  ])
   const texts = ['A', 'B\nwith a line break', 'reply 1', 'C', 'reply 2']
   texts.forEach((text, i) =>
     within(items[i]!).getByText(text, { selector: 'pre', normalizer: (x) => x }),
   )
-  within(items[2]!).getByText('answers 2 messages: “A”, “B with a line break”')
-  within(items[4]!).getByText('answers 1 message: “C”')
+  within(items[2]!).getByText('answers 1 request: “A”')
+  within(items[4]!).getByText('answers 2 requests: “B with a line break”, “C”')
 })
 
 test('Session の詳細から、その Session に Message を送れ、送り先の Session を選ぶ欄は出さない', async () => {
@@ -541,7 +542,7 @@ test('Session の詳細から、その Session に Message を送れ、送り先
   render(
     <SessionsPanel
       sessions={sessions}
-      detail={{ session: sessions[0]!, messages: [], replies: [], runs: [], staleSandbox: false }}
+      detail={{ session: sessions[0]!, messages: [], runs: [], staleSandbox: false }}
       select={() => {}}
       refresh={refresh}
     />,
@@ -953,21 +954,23 @@ test('Run の詳細は、Occurrence の Run だけ Occurrence と Schedule を�
 test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run の Reply を会話の最初に置き、Schedule を開ける', () => {
   const opened: string[] = []
   const requestReply: Reply = {
+    _tag: 'reply',
     id: '9',
     runId: 'run-o',
     createdAt: now - 500,
     ok: true,
     text: 'nothing new in the inbox',
-    messageIds: [],
+    requestIds: [],
   }
   const laterUnbound: Reply = {
+    _tag: 'reply',
     id: '10',
     runId: 'run-m',
     createdAt: now - 100,
     ok: false,
     error: 'error_during_execution',
     text: 'the later run failed',
-    messageIds: [],
+    requestIds: [],
   }
   const followUp = message('m-1', 'and the calendar?', 100, { _tag: 'pending', scheduled: true })
   render(
@@ -984,8 +987,7 @@ test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run �
             scheduledAt: now - 2_000,
             prompt: 'check the inbox',
           },
-          messages: [followUp],
-          replies: [requestReply, laterUnbound],
+          messages: [requestReply, followUp, laterUnbound],
           runs: [
             run('run-m', 's-1'),
             { ...run('run-o', 's-1'), occurrence: { id: 'o-7', scheduleId: 'sch-1' } },

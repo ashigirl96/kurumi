@@ -76,14 +76,15 @@ export type ToolCall = typeof ToolCall.Type
 export const toolCallLimits = { callsPerRun: 200, charactersPerText: 4_000 } as const
 
 /** 成功した Run の中にも失敗の Reply がある */
-export const Reply = Schema.Struct({
+export const Reply = Schema.TaggedStruct('reply', {
   id: Schema.String,
   runId: Schema.String,
   createdAt: Schema.Number,
   ok: Schema.Boolean,
   error: Schema.optional(Schema.String),
   text: Schema.String,
-  messageIds: Schema.Array(Schema.String),
+  /** 答えた Request。どれもこの Reply より前に記録されている */
+  requestIds: Schema.Array(Schema.String),
 })
 export type Reply = typeof Reply.Type
 
@@ -102,7 +103,7 @@ export const Run = Schema.Struct({
 })
 export type Run = typeof Run.Type
 
-export const MessageStatus = Schema.Union([
+export const RequestStatus = Schema.Union([
   /** `scheduled` は、その Session に動いている Run があるか、その Run が終わったら次の Run を始める要求が立っているか */
   Schema.TaggedStruct('pending', { scheduled: Schema.Boolean }),
   /** Agent が読んだとは限らない */
@@ -111,16 +112,19 @@ export const MessageStatus = Schema.Union([
   /** Agent が読んだかもしれないので、渡し直さない */
   Schema.TaggedStruct('unanswered', { runId: Schema.String }),
 ])
-export type MessageStatus = typeof MessageStatus.Type
+export type RequestStatus = typeof RequestStatus.Type
 
-export const Message = Schema.Struct({
+export const Request = Schema.TaggedStruct('request', {
   id: Schema.String,
   sessionId: Schema.String,
   text: Schema.String,
   receivedAt: Schema.Number,
-  status: MessageStatus,
+  status: RequestStatus,
   reply: Schema.optional(Reply),
 })
+export type Request = typeof Request.Type
+
+export const Message = Schema.Union([Request, Reply])
 export type Message = typeof Message.Type
 
 export const Session = Schema.Struct({
@@ -141,10 +145,8 @@ export const SessionDetail = Schema.Struct({
       prompt: Schema.String,
     }),
   ),
-  /** 受け付けた順 */
+  /** 記録した順 */
   messages: Schema.Array(Message),
-  /** 作った順 */
-  replies: Schema.Array(Reply),
   /** 新しい順 */
   runs: Schema.Array(Run),
   /** 前の Run の Agent のコンテナが残っているか。Docker に問い合わせられないときも true */
@@ -446,12 +448,13 @@ class MessagesGroup extends HttpApiGroup.make('messages').add(
       /** 省くと新しい Session ができる */
       sessionId: Schema.optional(Schema.String),
     }),
-    success: Message.pipe(HttpApiSchema.status(202)),
+    success: Request.pipe(HttpApiSchema.status(202)),
     error: [MessageRejected, SessionNotFound, SessionBusy],
   }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
+  /** Request だけを返す */
   HttpApiEndpoint.get('get', '/messages/:id', {
     params: { id: Schema.String },
-    success: Message,
+    success: Request,
     error: MessageNotFound,
   }),
 ) {}

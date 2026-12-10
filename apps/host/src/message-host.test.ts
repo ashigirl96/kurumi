@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { rmSync } from 'node:fs'
 
-import { Message } from '@kurumi/host-api'
+import { Request } from '@kurumi/host-api'
 import { Schema } from 'effect'
 
 import { type HostClient, readyClient, until } from './testing/client.ts'
@@ -23,7 +23,7 @@ test('Message は保存してから 202 で返り、Session の ID を省くと�
       body: JSON.stringify({ text: 'hello' }),
     })
     expect(response.status).toBe(202)
-    const accepted = Schema.decodeUnknownSync(Message)(await response.json())
+    const accepted = Schema.decodeUnknownSync(Request)(await response.json())
     expect(accepted).toMatchObject({ text: 'hello', status: { _tag: 'delivered' } })
     expect(accepted.sessionId).toMatch(uuid)
     expect(await ok((c) => c.sessions.list())).toEqual([

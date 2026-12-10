@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { Message } from '@kurumi/host-api'
+import type { Request } from '@kurumi/host-api'
 import { Context, Effect, Exit, Layer, Logger, Scope } from 'effect'
 import { TestClock } from 'effect/testing'
 
@@ -109,7 +109,7 @@ export const until = <A, E>(read: Effect.Effect<A, E>, done: (a: A) => boolean) 
     return yield* Effect.die(new Error('the Host never reached the expected state'))
   })
 
-export const runIdOf = (m: Message) => {
+export const runIdOf = (m: Request) => {
   if (m.status._tag === 'pending') throw new Error('the message was not handed to a run')
   return m.status.runId
 }

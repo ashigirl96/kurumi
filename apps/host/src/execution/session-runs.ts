@@ -2,7 +2,8 @@ import {
   type Message,
   MessageNotFound,
   MessageRejected,
-  type MessageStatus,
+  type Request,
+  type RequestStatus,
   type Run,
   RunNotFound,
   type RunStatus,
@@ -21,7 +22,13 @@ import {
   RunSetupError,
   type RunSetup,
 } from '../agent-sandbox/service.ts'
-import { type KurumiDb, newId, type OccurrenceIds, type StoredMessage } from '../db.ts'
+import {
+  type KurumiDb,
+  newId,
+  type OccurrenceIds,
+  type StoredMessage,
+  type StoredRequest,
+} from '../db.ts'
 import { prepareRemoval, removeSessionDir } from '../home.ts'
 import type { Access, RunTags } from '../internal-api.ts'
 
@@ -57,8 +64,8 @@ export type SessionRunOperations = {
   readonly sendMessage: (input: {
     readonly text: string
     readonly sessionId?: string | undefined
-  }) => Effect.Effect<Message, MessageRejected | SessionNotFound | SessionBusy>
-  readonly getMessage: (id: string) => Effect.Effect<Message, MessageNotFound>
+  }) => Effect.Effect<Request, MessageRejected | SessionNotFound | SessionBusy>
+  readonly getMessage: (id: string) => Effect.Effect<Request, MessageNotFound>
   readonly listSessions: Effect.Effect<readonly Session[]>
   readonly getSession: (id: string) => Effect.Effect<SessionDetail, SessionNotFound>
   readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
@@ -101,16 +108,17 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     const l = live.get(r.id)
     return l === undefined ? r : { ...r, events: l.events, toolCalls: l.toolCalls }
   }
-  const waiting = (m: Pick<Message, 'id' | 'sessionId'>): MessageStatus => {
+  const waiting = (m: Pick<Request, 'id' | 'sessionId'>): RequestStatus => {
     const held = busy.get(m.sessionId)
     return held?._tag === 'running' && live.get(held.runId)?.sent.has(m.id)
       ? { _tag: 'delivered', runId: held.runId }
       : { _tag: 'pending', scheduled: held !== undefined || nextRun.has(m.sessionId) }
   }
-  const toMessage = ({ outcome, ...m }: StoredMessage): Message => ({
+  const toRequest = ({ outcome, ...m }: StoredRequest): Request => ({
     ...m,
     status: outcome ?? waiting(m),
   })
+  const toMessage = (m: StoredMessage): Message => (m._tag === 'reply' ? m : toRequest(m))
   const sessionOf = (id: string): Session | undefined => {
     const stored = db.session(id)
     if (stored === undefined) return undefined
@@ -351,7 +359,6 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
           session,
           ...(occurrence === undefined ? {} : { occurrence }),
           messages: db.messagesOfSession(id).map(toMessage),
-          replies: db.repliesOfSession(id),
           runs: db.runsOfSession(id).map(toRun),
           staleSandbox,
         }
@@ -437,14 +444,14 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
           })
         if (requested === undefined) yield* begin(crypto.randomUUID(), true)
         else yield* dispatch(requested)
-        return toMessage(db.message(id)!)
+        return toRequest(db.request(id)!)
       }),
 
     getMessage: (id) =>
       Effect.suspend(() => {
-        const message = db.message(id)
-        return message
-          ? Effect.succeed(toMessage(message))
+        const request = db.request(id)
+        return request
+          ? Effect.succeed(toRequest(request))
           : Effect.fail(new MessageNotFound({ id }))
       }),
   }

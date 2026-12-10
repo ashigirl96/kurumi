@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { Message, Run, ToolCall } from '@kurumi/host-api'
+import type { Request, Run, ToolCall } from '@kurumi/host-api'
 import { dockerLabel, startHost } from '@kurumi/host/testing'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
@@ -59,12 +59,12 @@ const apiJson = async (path: string, method = 'GET') =>
 const api = (path: string, method = 'GET'): Promise<Run> => apiJson(path, method)
 
 const runOf = async (message: string) => {
-  const { status }: Message = await apiJson(`/messages/${message}`)
+  const { status }: Request = await apiJson(`/messages/${message}`)
   return status._tag === 'pending' ? '' : status.runId
 }
 
 const statusOf = async (message: string) => {
-  const m: Message = await apiJson(`/messages/${message}`)
+  const m: Request = await apiJson(`/messages/${message}`)
   return m.status
 }
 
@@ -486,7 +486,7 @@ test.skipIf(token === undefined)(
     const [, message = ''] = /message ([\w-]+), session/.exec(added.err) ?? []
     expect(await runCount()).toBe(before)
     for (const id of [first.message, message]) {
-      const m: Message = await apiJson(`/messages/${id}`)
+      const m: Request = await apiJson(`/messages/${id}`)
       expect(m.status).toMatchObject({ _tag: 'answered', runId: first.run })
     }
     for (let i = 0; (await api(`/runs/${first.run}`)).status._tag === 'running'; i++) {
@@ -495,7 +495,7 @@ test.skipIf(token === undefined)(
     }
     const run = await api(`/runs/${first.run}`)
     expect(run.status).toEqual({ _tag: 'succeeded' })
-    expect(run.replies.flatMap((r) => r.messageIds)).toEqual(
+    expect(run.replies.flatMap((r) => r.requestIds)).toEqual(
       expect.arrayContaining([first.message, message]),
     )
   },

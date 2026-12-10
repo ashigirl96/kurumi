@@ -14,10 +14,12 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { type Message, type Run } from '@kurumi/host-api'
+import { type Request, type Run, type SessionDetail } from '@kurumi/host-api'
+import { Effect } from 'effect'
 
 import { hostClient, until } from './testing/client.ts'
 import { fakeDocker } from './testing/harness.ts'
+import { kurumiTest, settled } from './testing/kurumi.ts'
 
 const newHome = () => realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
 
@@ -124,12 +126,13 @@ const shown = (r: LegacyRecord): Run => {
     status._tag === 'succeeded'
       ? [
           {
+            _tag: 'reply',
             id: expect.any(String),
             runId: r.id,
             createdAt: r.finishedAt ?? r.startedAt,
             ok: true,
             text: status.result,
-            messageIds: [expect.any(String)],
+            requestIds: [expect.any(String)],
           },
         ]
       : []
@@ -194,12 +197,13 @@ test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り
 
     const db = new Database(join(home, 'kurumi.db'))
     try {
-      expect(db.query('select count(*) as n from messages where outcome is null').get()).toEqual({
+      const requests = "from messages where kind = 'request'"
+      expect(db.query(`select count(*) as n ${requests} and outcome is null`).get()).toEqual({
         n: 0,
       })
       expect(
         db
-          .query('select outcome, count(*) as n from messages group by outcome order by outcome')
+          .query(`select outcome, count(*) as n ${requests} group by outcome order by outcome`)
           .all(),
       ).toEqual([
         { outcome: 'answered', n: 1 },
@@ -343,10 +347,168 @@ test('kurumi.db のスキーマの版が Host の知る版より新しいと、H
   }
 })
 
+/** スキーマの手順 4 までを当てた `kurumi.db` */
+const version4 = `
+  create table sessions (id text primary key, created_at integer not null) strict;
+  create table runs (
+    seq integer primary key,
+    id text not null unique,
+    session_id text not null references sessions(id) on delete cascade,
+    started_at integer not null,
+    finished_at integer,
+    status text not null check (status in ('running', 'succeeded', 'failed', 'interrupted')),
+    reason text,
+    interrupted_by text check (interrupted_by in ('user', 'host')),
+    last_uuid text,
+    detail text not null,
+    sent text not null default '[]',
+    occurrence_id text references occurrences(id) on delete set null,
+    check ((status = 'failed') = (reason is not null)),
+    check ((status = 'interrupted') = (interrupted_by is not null))
+  ) strict;
+  create index runs_by_session on runs (session_id);
+  create index runs_by_occurrence on runs (occurrence_id);
+  create table replies (
+    seq integer primary key,
+    run_id text not null references runs(id) on delete cascade,
+    created_at integer not null,
+    ok integer not null,
+    error text,
+    text text not null
+  ) strict;
+  create index replies_by_run on replies (run_id);
+  create table messages (
+    seq integer primary key,
+    id text not null unique,
+    session_id text not null references sessions(id) on delete cascade,
+    text text not null,
+    received_at integer not null,
+    outcome text check (outcome in ('answered', 'read')),
+    run_id text references runs(id),
+    reply_seq integer references replies(seq),
+    check ((outcome is null) = (run_id is null)),
+    check ((outcome = 'answered') = (reply_seq is not null))
+  ) strict;
+  create index messages_by_session on messages (session_id);
+  create index messages_by_run on messages (run_id);
+  create table schedules (
+    id text primary key,
+    name text not null,
+    prompt text not null,
+    rule text not null,
+    max_lateness_ms integer not null,
+    paused integer not null,
+    since integer not null,
+    created_at integer not null,
+    updated_at integer not null
+  ) strict;
+  create table occurrences (
+    id text primary key,
+    schedule_id text not null references schedules(id) on delete cascade,
+    scheduled_at integer not null,
+    recorded_at integer not null,
+    prompt text,
+    skipped text check (skipped in ('late', 'previousRunning')),
+    check ((prompt is null) = (skipped is not null)),
+    unique (schedule_id, scheduled_at)
+  ) strict;
+  pragma user_version = 4;`
+
+const mid = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
+
+/**
+ * Session one: A を受けた Run に B が途中で渡り、A の Reply の後に C が届き、B と C に別々に答えた。どれにも答えない失敗の
+ * Reply があり、D は返事なし、E は待ち。Session two: Occurrence の Run の Reply の後に、利用者の F に答えた
+ */
+const writeVersion4 = (home: string) => {
+  const db = new Database(join(home, 'kurumi.db'), { create: true, strict: true })
+  db.run(version4)
+  db.run(`
+    insert into sessions values ('${sid.one}', 100), ('${sid.two}', 200);
+    insert into schedules values ('sch-1', 'daily', 'summarize', '{"kind":"once","at":"2026-01-01T00:00"}', 1, 0, 0, 0, 0);
+    insert into occurrences values ('occ-1', 'sch-1', 190, 200, 'summarize', null);
+    insert into runs (id, session_id, started_at, finished_at, status, detail, sent) values
+      ('run-1', '${sid.one}', 100, 180, 'succeeded', '{"events":[],"toolCalls":[]}', '[]');
+    insert into runs (id, session_id, started_at, finished_at, status, detail, occurrence_id) values
+      ('run-2', '${sid.two}', 200, 220, 'succeeded', '{"events":[],"toolCalls":[]}', 'occ-1'),
+      ('run-3', '${sid.two}', 300, 320, 'succeeded', '{"events":[],"toolCalls":[]}', null);
+    insert into replies (seq, run_id, created_at, ok, error, text) values
+      (1, 'run-1', 120, 1, null, 'one'),
+      (2, 'run-2', 210, 1, null, 'scheduled answer'),
+      (3, 'run-1', 140, 1, null, 'b'),
+      (4, 'run-1', 150, 1, null, 'c'),
+      (5, 'run-1', 155, 0, 'error_max_turns', 'gave up'),
+      (6, 'run-3', 310, 1, null, 'f');
+    insert into messages (seq, id, session_id, text, received_at, outcome, run_id, reply_seq) values
+      (1, '${mid(1)}', '${sid.one}', 'A', 100, 'answered', 'run-1', 1),
+      (2, '${mid(2)}', '${sid.one}', 'B', 110, 'answered', 'run-1', 3),
+      (3, '${mid(3)}', '${sid.one}', 'C', 130, 'answered', 'run-1', 4),
+      (4, '${mid(6)}', '${sid.two}', 'F', 300, 'answered', 'run-3', 6),
+      (5, '${mid(4)}', '${sid.one}', 'D', 160, 'read', 'run-1', null),
+      (6, '${mid(5)}', '${sid.one}', 'E', 170, null, null, null);`)
+  db.close()
+}
+
+const shape = (x: SessionDetail['messages'][number]) =>
+  x._tag === 'request'
+    ? `${x.text} ${x.status._tag}${x.status._tag === 'answered' ? ` by ${x.reply?.text}` : ''}`
+    : `${x.text} <- [${x.requestIds.join(',')}]`
+
+test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対応を保って 1 本の会話に移り、その後の Request と Reply も続けて記録される', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      writeVersion4(t.home)
+      const { kurumi } = yield* t.open()
+
+      const one = yield* kurumi.getSession(sid.one)
+      expect(one.messages.map(shape)).toEqual([
+        'A answered by one',
+        'B answered by b',
+        `one <- [${mid(1)}]`,
+        'C answered by c',
+        `b <- [${mid(2)}]`,
+        `c <- [${mid(3)}]`,
+        'gave up <- []',
+        'D unanswered',
+        'E pending',
+      ])
+      for (const r of one.messages)
+        if (r._tag === 'request' && r.status._tag === 'answered')
+          expect(r.status.replyId).toBe(r.reply!.id)
+      expect(one.runs.map((r) => r.replies.map((p) => p.text))).toEqual([
+        ['one', 'b', 'c', 'gave up'],
+      ])
+      expect(one.runs[0]!.replies[3]).toMatchObject({ ok: false, error: 'error_max_turns' })
+
+      const two = yield* kurumi.getSession(sid.two)
+      expect(two.occurrence).toEqual({
+        id: 'occ-1',
+        scheduleId: 'sch-1',
+        scheduledAt: 190,
+        prompt: 'summarize',
+      })
+      expect(two.messages.map(shape)).toEqual([
+        'scheduled answer <- []',
+        'F answered by f',
+        `f <- [${mid(6)}]`,
+      ])
+
+      const g = yield* kurumi.sendMessage({ text: 'G', sessionId: sid.two })
+      const agent = yield* t.sandbox.run(0)
+      agent.read()
+      agent.answer('g')
+      yield* settled(kurumi, g.id)
+      expect((yield* kurumi.getSession(sid.two)).messages.slice(3).map(shape)).toEqual([
+        'G answered by g',
+        `g <- [${g.id}]`,
+      ])
+    }),
+  ))
+
 const sendAndFinish =
   (docker: ReturnType<typeof fakeDocker>, ok: ReturnType<typeof hostClient>['ok']) => async () => {
     const startedBefore = docker.claudeArgs().length
-    const message: Message = await ok((c) => c.messages.send({ payload: { text: 'hi' } }))
+    const message: Request = await ok((c) => c.messages.send({ payload: { text: 'hi' } }))
     if (message.status._tag !== 'delivered') throw new Error('the message was not handed to a run')
     const { runId } = message.status
     await until(

@@ -81,7 +81,7 @@ test('数秒先の Once の Schedule の Run は、依頼の文を 1 つの入�
         expect(run.status).toEqual({ _tag: 'succeeded' })
         expect(run.occurrence).toEqual({ id: occurrence.id, scheduleId: schedule.id })
         expect(run.replies).toEqual([
-          expect.objectContaining({ runId, ok: true, messageIds: [], text: 'done' }),
+          expect.objectContaining({ runId, ok: true, requestIds: [], text: 'done' }),
         ])
         expect((yield* kurumi.listRuns).find((r) => r.id === runId)?.occurrence).toEqual(
           run.occurrence,
@@ -94,8 +94,7 @@ test('数秒先の Once の Schedule の Run は、依頼の文を 1 つの入�
           scheduledAt,
           prompt: 'summarize the inbox',
         })
-        expect(detail.messages).toEqual([])
-        expect(detail.replies).toEqual(run.replies)
+        expect(detail.messages).toEqual(run.replies)
         expect(detail.runs.map((r) => r.id)).toEqual([runId])
         expect(yield* kurumi.listSessions).toEqual([
           { id: sessionId, createdAt: occurrence.recordedAt },
@@ -165,7 +164,7 @@ test('Occurrence の Run が動いている間に Session へ送った Message �
         const done = yield* settled(kurumi, message.id)
         if (done.status._tag !== 'answered') throw new Error('the message was not answered')
         expect(done.status.runId).not.toBe(occurrenceRun)
-        expect(done.reply).toMatchObject({ text: 'follow-up answer', messageIds: [message.id] })
+        expect(done.reply).toMatchObject({ text: 'follow-up answer', requestIds: [message.id] })
         expect(next.prompts().read.map((p) => p.id)).toEqual([message.id])
 
         const detail = yield* kurumi.getSession(sessionId)
@@ -173,7 +172,7 @@ test('Occurrence の Run が動いている間に Session へ送った Message �
         const [, first] = detail.runs
         expect(first!.status).toEqual({ _tag: 'succeeded' })
         expect(first!.replies).toEqual([
-          expect.objectContaining({ text: 'scheduled answer', messageIds: [] }),
+          expect.objectContaining({ text: 'scheduled answer', requestIds: [] }),
         ])
         expect(detail.runs[0]!.occurrence).toBeUndefined()
       }),
