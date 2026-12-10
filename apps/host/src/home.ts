@@ -17,16 +17,20 @@ import { join } from 'node:path'
 import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { Predicate } from 'effect'
 
+import { ensureRealDir } from './real-dir.ts'
+
 const isSessionId = (id: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
 
 export const tmpDir = (home: string) => join(home, 'tmp')
-export const workDir = (home: string) => join(home, 'work')
+export const agentHomeDir = (home: string) => join(home, 'agent')
 export const instructionsDir = (home: string) => join(home, 'etc', 'claude-code')
 export const codemodeDir = (home: string) => join(home, 'etc', 'codemode')
 const sessionsDir = (home: string) => join(home, 'sessions')
 export const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
 export const projectsDir = (home: string, id: string) => join(sessionDir(home, id), 'projects')
+export const sessionWorkspaceDir = (home: string, id: string) =>
+  join(sessionDir(home, id), 'workspace')
 export const runTmpDir = (home: string, runId: string) => join(tmpDir(home), 'runs', runId)
 export const caDir = (home: string) => join(home, 'ca')
 export const kurumiDbPath = (home: string) => join(home, 'kurumi.db')
@@ -102,5 +106,19 @@ export const recover = async (home: string, knownSessions: ReadonlySet<string>) 
   )
   await removeTree(instructionsDir(home))
   cpSync(kurumiInstructionsDir, instructionsDir(home), { recursive: true })
-  mkdirSync(workDir(home), { recursive: true, mode: 0o700 })
+}
+
+/** Run を始めるたびに呼ぶ。`.claude/` が無いと Agent はエラーを出さずにユーザーの設定を読まないので、Host が必ず作る */
+export const prepareAgentHome = (home: string, sessionId: string) => {
+  const agent = agentHomeDir(home)
+  mkdirSync(sessionDir(home, sessionId), { recursive: true, mode: 0o700 })
+  for (const path of [
+    agent,
+    join(agent, '.claude'),
+    join(agent, 'workspace'),
+    join(agent, 'session'),
+    join(agent, '.codemode'),
+    sessionWorkspaceDir(home, sessionId),
+  ])
+    ensureRealDir(path)
 }

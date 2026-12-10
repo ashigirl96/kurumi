@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 
 import { kurumiInstructionsDir } from '@kurumi/agent/image'
+import { transcriptDirName } from '@kurumi/agent/sandbox'
 import { type Message } from '@kurumi/host-api'
 
 import { type HostClient, readyClient, until } from './testing/client.ts'
@@ -265,7 +266,7 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
   try {
     const run = await begun((await readyClient(h)).ok)
     await until(docker.claudeArgs, (lines) => lines.length === 1)
-    writeFileSync(join(home, 'work', 'draft.txt'), 'draft')
+    writeFileSync(join(home, 'agent', 'workspace', 'draft.txt'), 'draft')
     // Session を作る途中で落ちた Host が残すもの
     const halfMade = `session-${crypto.randomUUID()}`
     mkdirSync(join(home, 'tmp', halfMade, 'projects'), { recursive: true })
@@ -286,7 +287,7 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
       expect(readdirSync(join(home, 'tmp'))).not.toContain(halfMade)
       expect(readdirSync(join(home, 'tmp'))).not.toContain('runs')
       expect(readdirSync(join(home, 'sessions'))).toEqual([run.sessionId])
-      expect(readFileSync(join(home, 'work', 'draft.txt'), 'utf8')).toBe('draft')
+      expect(readFileSync(join(home, 'agent', 'workspace', 'draft.txt'), 'utf8')).toBe('draft')
       expect(await ok(send(run.sessionId))).toMatchObject({ sessionId: run.sessionId })
     } finally {
       await again.stop()
@@ -323,13 +324,14 @@ test('動いている Run を止めると、片付けを終えてから interrup
   }
 })
 
-test('Session を消すと、会話記録と Run の記録が消え、作業ファイルと Agent が置いたリンクの先は残り、別の Session の Run は動き続ける', async () => {
+test('Session を消すと、会話記録と Session Workspace と Run の記録が消え、Agent Home の中身と Agent が置いたリンクの先は残り、別の Session の Run は動き続ける', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
     const { ok, failure } = await readyClient(h)
     const run = await begun(ok)
     const sid = run.sessionId
+    await until(docker.claudeArgs, (lines) => lines.length === 1)
     await ok((c) => c.runs.cancel({ params: { id: run.id } }))
     const other = await begun(ok)
     const outside = join(docker.bin, 'outside')
@@ -337,11 +339,16 @@ test('Session を消すと、会話記録と Run の記録が消え、作業フ�
     writeFileSync(join(outside, 'keep.txt'), 'host')
     chmodSync(outside, 0o500)
     const projects = projectsOf(h.home, sid)
-    writeFileSync(join(h.home, 'work', 'kept.txt'), 'kept')
+    writeFileSync(join(h.home, 'agent', 'workspace', 'kept.txt'), 'kept')
+    writeFileSync(join(h.home, 'agent', 'CLAUDE.md'), 'instructions')
+    const sessionWorkspace = join(h.home, 'sessions', sid, 'workspace')
+    writeFileSync(join(sessionWorkspace, 'clone.txt'), 'clone')
+    symlinkSync(outside, join(sessionWorkspace, 'dir-link'))
     mkdirSync(projects, { recursive: true })
-    symlinkSync(outside, join(projects, '-work'))
+    symlinkSync(outside, join(projects, transcriptDirName))
     symlinkSync(join(outside, 'keep.txt'), join(projects, 'file-link'))
     readOnlyTree(projects)
+    readOnlyTree(sessionWorkspace)
 
     await ok(remove(sid))
     expect((await ok((c) => c.sessions.list())).map((x) => x.id)).toEqual([other.sessionId])
@@ -354,7 +361,9 @@ test('Session を消すと、会話記録と Run の記録が消え、作業フ�
     })
     expect(readdirSync(join(h.home, 'sessions'))).toEqual([other.sessionId])
     expect(readdirSync(join(h.home, 'tmp')).filter((n) => n.includes(sid))).toEqual([])
-    expect(readFileSync(join(h.home, 'work', 'kept.txt'), 'utf8')).toBe('kept')
+    expect(readFileSync(join(h.home, 'agent', 'workspace', 'kept.txt'), 'utf8')).toBe('kept')
+    expect(readFileSync(join(h.home, 'agent', 'CLAUDE.md'), 'utf8')).toBe('instructions')
+    expect(existsSync(join(h.home, 'sessions', other.sessionId, 'workspace'))).toBe(true)
     expect(readdirSync(outside)).toEqual(['keep.txt'])
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('host')
     expect(statSync(outside).mode & 0o777).toBe(0o500)
@@ -368,6 +377,37 @@ test('Session を消すと、会話記録と Run の記録が消え、作業フ�
     docker.remove()
   }
 })
+
+test.each(['session', '.claude'])(
+  'agent/%s が本物のディレクトリでないと、Run は始まらずにその道筋を挙げて失敗し、リンクの先には何も作らない',
+  async (name) => {
+    const docker = fakeDocker()
+    const h = await docker.start()
+    try {
+      const { ok } = await readyClient(h)
+      const first = await begun(ok)
+      await until(docker.claudeArgs, (lines) => lines.length === 1)
+      await ok((c) => c.runs.cancel({ params: { id: first.id } }))
+      const outside = join(docker.bin, 'outside')
+      mkdirSync(outside)
+      const link = join(h.home, 'agent', name)
+      rmSync(link, { recursive: true })
+      symlinkSync(outside, link)
+
+      const sent = await ok(send(first.sessionId))
+      const run = await until(
+        () => ok((c) => c.runs.get({ params: { id: deliveredRunId(sent) } })),
+        (r) => r.status._tag !== 'running',
+      )
+      expect(run.status).toMatchObject({ _tag: 'failed', reason: expect.stringContaining(link) })
+      expect(docker.claudeArgs()).toHaveLength(1)
+      expect(readdirSync(outside)).toEqual([])
+    } finally {
+      await h.stop()
+      docker.remove()
+    }
+  },
+)
 
 test('denied-hosts に名前でない行があると、行番号付きの理由で Run の開始を断り、直せば次の Run から通る', async () => {
   const docker = fakeDocker()

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -21,6 +22,7 @@ import {
   type Sandbox,
   type SandboxSpec,
   sessionLabel,
+  transcriptDirName,
 } from '@kurumi/agent/sandbox'
 import { type Credential, type HostPortKey, templates } from '@kurumi/connections/model'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
@@ -34,7 +36,14 @@ import { Effect } from 'effect'
 import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
 import { AgentSandbox } from './agent-sandbox/service.ts'
 import { writeCodemodeFiles } from './codemode.ts'
-import { codemodeDir, instructionsDir, projectsDir, workDir } from './home.ts'
+import {
+  agentHomeDir,
+  codemodeDir,
+  instructionsDir,
+  prepareAgentHome,
+  projectsDir,
+  sessionWorkspaceDir,
+} from './home.ts'
 import { kurumiPluginOperations } from './kurumi-plugin.ts'
 import { startHost } from './testing/harness.ts'
 
@@ -109,21 +118,25 @@ beforeAll(async () => {
     },
   })
   // Host と同じ置き場所。Run の記録は Session の下に置き、どこにも mount しない
-  for (const sid of [sessionId, otherSessionId])
+  for (const sid of [sessionId, otherSessionId]) {
+    prepareAgentHome(dir, sid)
     mkdirSync(join(dir, 'sessions', sid, 'runs'), { recursive: true })
+  }
   writeFileSync(join(dir, 'sessions', otherSessionId, 'runs', 'marker-run.json'), '{}')
-  mkdirSync(join(projectsDir(dir, otherSessionId), '-work'), { recursive: true })
+  writeFileSync(join(dir, 'kurumi.db'), 'database')
+  writeFileSync(join(sessionWorkspaceDir(dir, otherSessionId), 'other-workspace.txt'), 'other')
+  mkdirSync(join(projectsDir(dir, otherSessionId), transcriptDirName), { recursive: true })
   writeFileSync(
-    join(projectsDir(dir, otherSessionId), '-work', 'other-session.jsonl'),
+    join(projectsDir(dir, otherSessionId), transcriptDirName, 'other-session.jsonl'),
     'other conversation',
   )
   const dirs = {
     configDir: join(dir, 'cfg'),
     codemodeDir: codemodeDir(dir),
     instructionsDir: instructionsDir(dir),
-    workDir: workDir(dir),
+    agentHomeDir: agentHomeDir(dir),
+    sessionWorkspaceDir: sessionWorkspaceDir(dir, sessionId),
     projectsDir: projectsDir(dir, sessionId),
-    homeDir: join(dir, 'home'),
   }
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
   cpSync(kurumiInstructionsDir, dirs.instructionsDir, { recursive: true })
@@ -178,6 +191,27 @@ const sh = async (script: string, box = sandbox) => {
 
 const outcome = (r: { code: number | null; started: boolean }) =>
   !r.started ? 'not started' : r.code === 0 ? 'succeeded' : 'failed'
+
+const freshSandbox = (suffix: string, changes: Partial<SandboxSpec> = {}) =>
+  createSandbox({
+    ...spec!,
+    name: `${spec!.name}-${suffix}`,
+    configDir: join(dir, `cfg-${suffix}`),
+    ...changes,
+  })
+
+const withFreshSandbox = async <A>(
+  suffix: string,
+  use: (box: Sandbox) => Promise<A>,
+  changes?: Partial<SandboxSpec>,
+) => {
+  const box = freshSandbox(suffix, changes)
+  try {
+    return await use(box)
+  } finally {
+    await box.remove()
+  }
+}
 
 test.skipIf(!enabled)(
   'コンテナから外の名前は引けず、プロキシを通さずには外へ出られない',
@@ -279,7 +313,7 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'Agent Sandbox は、capability をすべて落とし、権限を増やせず、ホストの uid で動き、ルートは書けず、/work と /tmp は書ける',
+  'Agent Sandbox は、capability をすべて落とし、権限を増やせず、ホストの uid で動き、ルートは書けず、~/workspace と ~/session と /tmp は書ける',
   async () => {
     const status = (await sh('cat /proc/self/status')).out
     expect(status).toMatch(/^CapEff:\s*0+$/m)
@@ -288,7 +322,7 @@ test.skipIf(!enabled)(
     expect((await sh('id -u')).out).toBe(String(process.getuid!()))
     // /opt は root の 755 なので --read-only を外しても書けない。誰でも書ける /var/tmp で確かめる
     expect(outcome(await sh('touch /var/tmp/x'))).toBe('failed')
-    expect((await sh('touch /work/x /tmp/x')).code).toBe(0)
+    expect((await sh('touch ~/workspace/x ~/session/x /tmp/x')).code).toBe(0)
   },
 )
 
@@ -304,36 +338,132 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  '会話記録の置き場の /cfg/projects だけが次の Run に残り、/cfg の残りと、ほかの Session の会話記録と Run の記録は見えない',
+  '会話記録の置き場の /cfg/projects だけが次の Run に残り、/cfg の残りは Agent Home への 3 つのリンクのほか新しく、Agent Home の外の Kurumi Home の中身は見えない',
   async () => {
     const write = await sh(
-      'mkdir -p /cfg/projects/-work && echo kept > /cfg/projects/-work/t.jsonl && echo hook > /cfg/settings.local.json',
+      `mkdir -p /cfg/projects/${transcriptDirName} && echo kept > /cfg/projects/${transcriptDirName}/t.jsonl && echo hook > /cfg/settings.local.json`,
     )
     expect(write.code).toBe(0)
-    const next = { ...spec!, name: `${spec!.name}-next`, configDir: join(dir, 'cfg-next') }
-    mkdirSync(next.configDir)
-    const nextSandbox = createSandbox(next)
-    try {
-      expect((await sh('cat /cfg/projects/-work/t.jsonl', nextSandbox)).out).toBe('kept')
-      expect((await sh('ls -A /cfg', nextSandbox)).out).toBe('projects')
+    await withFreshSandbox('next', async (next) => {
+      expect((await sh(`cat /cfg/projects/${transcriptDirName}/t.jsonl`, next)).out).toBe('kept')
+      expect((await sh('ls -A /cfg', next)).out).toBe('agents\nprojects\nsettings.json\nskills')
       const found = await sh(
-        'find / \\( -name other-session.jsonl -o -name marker-run.json \\) 2>/dev/null',
-        nextSandbox,
+        'find / \\( -name other-session.jsonl -o -name marker-run.json -o -name other-workspace.txt -o -name kurumi.db -o -name ca.key \\) 2>/dev/null',
+        next,
       )
       expect(found.out).toBe('')
-    } finally {
-      await nextSandbox.remove()
-    }
+    })
   },
   60_000,
 )
 
 test.skipIf(!enabled)(
-  '/work に置いたリンクは、ほかの Session の会話記録に届かない',
+  'HOME は Agent Home で、cwd は ~/workspace である',
   async () => {
-    const other = join(projectsDir(dir, otherSessionId), '-work', 'other-session.jsonl')
+    expect((await sh('echo $HOME; pwd')).out).toBe('/home/kurumi\n/home/kurumi/workspace')
+    expect((await sh('npm config get prefix')).out).toBe('/home/kurumi/.local')
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  '~/.local/bin に置いたコマンドは、同じ Agent Home の新しい Agent Sandbox で名前だけで呼べ、イメージの claude と bun は隠さない',
+  async () => {
+    const put = await sh(
+      "mkdir -p ~/.local/bin && printf '#!/bin/sh\\necho persisted\\n' > ~/.local/bin/kurumi-tool && chmod +x ~/.local/bin/kurumi-tool && for c in claude bun; do cp ~/.local/bin/kurumi-tool ~/.local/bin/$c; done",
+    )
+    expect(put.code).toBe(0)
+    await withFreshSandbox('tool', async (next) => {
+      expect(await sh('kurumi-tool', next)).toMatchObject({ code: 0, out: 'persisted' })
+      expect((await sh('command -v claude bun', next)).out).not.toContain('/home/kurumi')
+    })
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  '~/session に書いたファイルは、その Session の Session Workspace に入り、同時に動くほかの Session の Agent Sandbox からは見えない',
+  async () => {
+    const other = (suffix: string) =>
+      freshSandbox(suffix, {
+        sessionLabel: sessionLabel(otherSessionId),
+        sessionWorkspaceDir: sessionWorkspaceDir(dir, otherSessionId),
+        projectsDir: projectsDir(dir, otherSessionId),
+      })
+    const otherBox = other('other')
+    try {
+      const [mine, theirs] = await Promise.all([
+        sh('echo a > ~/session/a.txt; sleep 3; ls ~/session', sandbox),
+        sh('echo b > ~/session/b.txt; sleep 3; ls ~/session', otherBox),
+      ])
+      expect(mine.out.split('\n')).toContain('a.txt')
+      expect(mine.out.split('\n')).not.toContain('b.txt')
+      expect(theirs.out.split('\n')).toContain('b.txt')
+      expect(theirs.out.split('\n')).not.toContain('a.txt')
+    } finally {
+      await otherBox.remove()
+    }
+    expect(readFileSync(join(sessionWorkspaceDir(dir, sessionId), 'a.txt'), 'utf8')).toBe('a\n')
+    expect(readFileSync(join(sessionWorkspaceDir(dir, otherSessionId), 'b.txt'), 'utf8')).toBe(
+      'b\n',
+    )
+    expect(outcome(await sh('ls ~/workspace/a.txt ~/workspace/b.txt'))).toBe('failed')
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  '~/workspace はどの Session の Agent Sandbox からも見え、/tmp は次の Agent Sandbox では空である',
+  async () => {
+    expect((await sh('echo shared > ~/workspace/shared.txt; touch /tmp/leftover')).code).toBe(0)
+    await withFreshSandbox(
+      'tmp',
+      async (next) => {
+        expect((await sh('cat ~/workspace/shared.txt', next)).out).toBe('shared')
+        expect((await sh('ls -A /tmp', next)).out).toBe('')
+      },
+      {
+        sessionLabel: sessionLabel(otherSessionId),
+        sessionWorkspaceDir: sessionWorkspaceDir(dir, otherSessionId),
+        projectsDir: projectsDir(dir, otherSessionId),
+      },
+    )
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  '/cfg の settings.json・skills・agents は Agent Home の .claude に解決し、置き換えで保存しても、Agent Sandbox から書いても、正本は 1 つである',
+  async () => {
+    const claude = join(agentHomeDir(dir), '.claude')
+    mkdirSync(join(claude, 'skills', 'greet'), { recursive: true })
+    mkdirSync(join(claude, 'agents'), { recursive: true })
+    writeFileSync(join(claude, 'settings.json'), '{"from":"host"}')
+    writeFileSync(join(claude, 'skills', 'greet', 'SKILL.md'), 'skill body')
+    writeFileSync(join(claude, 'agents', 'helper.md'), 'agent body')
+    expect(
+      (await sh('cat /cfg/settings.json /cfg/skills/greet/SKILL.md /cfg/agents/helper.md')).out,
+    ).toBe('{"from":"host"}skill bodyagent body')
+
+    writeFileSync(join(claude, 'settings.json.tmp'), '{"from":"replaced"}')
+    renameSync(join(claude, 'settings.json.tmp'), join(claude, 'settings.json'))
+    expect((await sh('cat /cfg/settings.json')).out).toBe('{"from":"replaced"}')
+
+    expect((await sh('echo \'{"from":"agent"}\' > /cfg/settings.json')).code).toBe(0)
+    expect(readFileSync(join(claude, 'settings.json'), 'utf8')).toBe('{"from":"agent"}\n')
+    expect((await sh('readlink /cfg/settings.json /cfg/skills /cfg/agents')).out).toBe(
+      '/home/kurumi/.claude/settings.json\n/home/kurumi/.claude/skills\n/home/kurumi/.claude/agents',
+    )
+  },
+  60_000,
+)
+
+test.skipIf(!enabled)(
+  '~/workspace に置いたリンクは、ほかの Session の会話記録に届かない',
+  async () => {
+    const other = join(projectsDir(dir, otherSessionId), transcriptDirName, 'other-session.jsonl')
     const r = await sh(
-      `ln -s ${other} /work/abs-link && ln -s ../sessions/${otherSessionId}/projects/-work/other-session.jsonl /work/rel-link && cat /work/abs-link /work/rel-link`,
+      `ln -s ${other} ~/workspace/abs-link && ln -s ../../sessions/${otherSessionId}/projects/${transcriptDirName}/other-session.jsonl ~/workspace/rel-link && cat ~/workspace/abs-link ~/workspace/rel-link`,
     )
     expect(outcome(r)).toBe('failed')
     expect(r.out).not.toContain('other conversation')
@@ -342,14 +472,14 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'Agent は mount の元の work/ と projects/ そのものを、Agent Sandbox の中から替えられない',
+  'Agent は mount の元の Agent Home と Session Workspace と projects/ そのものを、Agent Sandbox の中から替えられない',
   async () => {
-    for (const target of ['/work', '/cfg/projects']) {
+    for (const target of ['/home/kurumi', '/home/kurumi/session', '/cfg/projects']) {
       expect(outcome(await sh(`mv ${target} ${target}-moved`))).toBe('failed')
       expect(outcome(await sh(`rmdir ${target}`))).toBe('failed')
       expect((await sh(`echo still > ${target}/mounted`)).code).toBe(0)
     }
-    for (const source of [spec!.workDir, spec!.projectsDir]) {
+    for (const source of [spec!.agentHomeDir, spec!.sessionWorkspaceDir, spec!.projectsDir]) {
       expect(lstatSync(source).isDirectory()).toBe(true)
       expect(readFileSync(join(source, 'mounted'), 'utf8')).toBe('still\n')
     }
@@ -418,7 +548,7 @@ test.skipIf(!enabled)(
       authorization: `Bearer ${githubSecret}`,
       url: '/repos/o/r/issues/7',
     })
-    expect((await sh('cat /.codemode/config.json')).out).not.toContain(githubSecret)
+    expect((await sh('cat ~/.codemode/config.json')).out).not.toContain(githubSecret)
   },
   60_000,
 )
@@ -437,14 +567,20 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'Plugin を持たない Connection の Plugin は読み込まれず、/work に Codemode の設定も案内も無い',
+  'Plugin を持たない Connection の Plugin は読み込まれず、HOME の外の cwd からも同じ Plugin が見え、~/workspace に Codemode の設定も案内も無い',
   async () => {
-    const connected: { plugin: string }[] = JSON.parse(
-      (await sh('codemode actions --connected --json')).out,
+    for (const cwd of ['~/workspace', '/tmp']) {
+      const connected: { plugin: string }[] = JSON.parse(
+        (await sh(`cd ${cwd} && codemode actions --connected --json`)).out,
+      )
+      expect([cwd, new Set(connected.map((a) => a.plugin))]).toEqual([cwd, new Set(['github'])])
+    }
+    expect(
+      outcome(await sh('ls -d ~/workspace/.codemode ~/workspace/rules ~/workspace/.claude 2>&1')),
+    ).toBe('failed')
+    expect((await sh('find ~/workspace -name "kurumi-actions.md" -o -name config.json')).out).toBe(
+      '',
     )
-    expect(new Set(connected.map((a) => a.plugin))).toEqual(new Set(['github']))
-    expect(outcome(await sh('ls -d /work/.codemode /work/rules /work/.claude 2>&1'))).toBe('failed')
-    expect((await sh('find /work -name "kurumi-actions.md" -o -name config.json')).out).toBe('')
   },
   60_000,
 )
@@ -456,12 +592,13 @@ test.skipIf(!enabled)(
     expect(outcome(await sh('echo x >> /etc/claude-code/.claude/rules/kurumi-actions.md'))).toBe(
       'failed',
     )
+    expect(outcome(await sh('echo x >> ~/.codemode/config.json'))).toBe('failed')
     expect(outcome(await sh('echo x >> /.codemode/config.json'))).toBe('failed')
     expect(outcome(await sh('touch /etc/claude-code/.claude/rules/other.md'))).toBe('failed')
     expect((await sh('cat /etc/claude-code/.claude/rules/kurumi-actions.md')).out).toContain(
       'github.issue.get',
     )
-    expect(outcome(await sh('ls /cfg/rules /cfg/settings.json 2>&1'))).toBe('failed')
+    expect(outcome(await sh('ls /cfg/rules 2>&1'))).toBe('failed')
   },
   60_000,
 )
@@ -778,7 +915,7 @@ const holdMessageRun = async (host: Awaited<ReturnType<typeof startHost>>) => {
 }
 
 test.skipIf(!enabled)(
-  'Host が始めた Run の Agent Sandbox は、Denied Host を断り、有効な Connection の Credential を付け、/work と /cfg/projects に Kurumi Home の work と Session の projects を重ねる',
+  'Host が始めた Run の Agent Sandbox は、Denied Host を断り、有効な Connection の Credential を付け、~/workspace と ~/session と /cfg/projects に Kurumi Home の agent/workspace と Session の workspace と projects を重ねる',
   async () => {
     const holding = holdingDocker()
     const host = await startHost('http://localhost:5173', {
@@ -809,11 +946,16 @@ test.skipIf(!enabled)(
             container,
             'sh',
             '-c',
-            'echo w > /work/from-agent && echo p > /cfg/projects/from-agent',
+            'echo w > ~/workspace/from-agent && echo s > ~/session/from-agent && echo p > /cfg/projects/from-agent',
           )
         ).code,
       ).toBe(0)
-      expect(readFileSync(join(workDir(host.home), 'from-agent'), 'utf8')).toBe('w\n')
+      expect(readFileSync(join(agentHomeDir(host.home), 'workspace', 'from-agent'), 'utf8')).toBe(
+        'w\n',
+      )
+      expect(
+        readFileSync(join(sessionWorkspaceDir(host.home, session), 'from-agent'), 'utf8'),
+      ).toBe('s\n')
       expect(readFileSync(join(projectsDir(host.home, session), 'from-agent'), 'utf8')).toBe('p\n')
     } finally {
       await host.stop()

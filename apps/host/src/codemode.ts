@@ -62,6 +62,8 @@ export const writeCodemodeFiles = (
     mkdirSync(dirname(path), { recursive: true })
     writeAtomically(home, path, data)
   }
+  // 読み取り専用の mount の中に、イメージの Plugin を重ねる先を Docker に作らせない
+  mkdirSync(join(codemodeDir(home), 'plugins'), { recursive: true })
 }
 
 export const makeCodemodeFiles = (

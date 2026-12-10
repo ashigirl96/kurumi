@@ -7,7 +7,7 @@ import {
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
 
-import type { Sandbox } from './sandbox.ts'
+import { containerWorkspace, type Sandbox } from './sandbox.ts'
 
 /** Streaming Input の入力。`end` で入力を終えると、CLI は列に残った Message を処理しきってから終わる */
 export type Inbox = AsyncIterable<SDKUserMessage> & {
@@ -92,7 +92,7 @@ export const runAgent = async (
     prompt: input,
     options: {
       ...start,
-      cwd: '/work',
+      cwd: containerWorkspace,
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       // 'local' を外すと、settings.local.json に加えて CLAUDE.local.md も読まれない
       settingSources: ['user', 'project'],

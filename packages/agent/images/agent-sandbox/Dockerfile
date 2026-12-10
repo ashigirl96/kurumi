@@ -13,4 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends procps git gh c
 # Run の HOME と同じ HOME で一覧を作り、ビルドの時と実行の時の Plugin の発見を揃える
 COPY codemode-plugins /home/kurumi/.codemode/plugins
 RUN mkdir -p /opt/kurumi && HOME=/home/kurumi codemode actions --json > /opt/kurumi/actions.json
+# ルートは読み取り専用なので、npm -g と pip install --user は Agent Home の ~/.local に入れる。Debian の pip は最後の変数が無いと --user を断る
+# ~/.local/bin を後ろに置き、Agent が入れた claude や bun が Kurumi の固定した版を隠さないようにする
+ENV PATH=$PATH:/home/kurumi/.local/bin NPM_CONFIG_PREFIX=/home/kurumi/.local PIP_BREAK_SYSTEM_PACKAGES=1
 COPY --chmod=755 kurumi-entry /usr/local/bin/kurumi-entry

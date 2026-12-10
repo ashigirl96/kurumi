@@ -20,14 +20,16 @@ import type { ToolCall } from '@kurumi/host-api'
 import { Clock, Effect, Layer } from 'effect'
 
 import {
+  agentHomeDir,
   caDir,
   codemodeDir,
   instructionsDir,
+  prepareAgentHome,
   projectsDir,
   removeTree,
   runTmpDir,
+  sessionWorkspaceDir,
   tmpDir,
-  workDir,
 } from '../home.ts'
 import { internalConnection, internalHost, runTagHeader } from '../internal-api.ts'
 import {
@@ -47,7 +49,6 @@ const runDirs = (home: string, id: string) =>
       const dir = runTmpDir(home, id)
       const dirs = {
         configDir: join(dir, 'cfg'),
-        homeDir: join(dir, 'home'),
         gatewaySocketDir: join(dir, 'gateway'),
       }
       for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 })
@@ -138,6 +139,10 @@ const startAgentRun = (
       const { dirs } = yield* runDirs(home, runId)
       // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
       mkdirSync(projects, { recursive: true, mode: 0o700 })
+      yield* Effect.try({
+        try: () => prepareAgentHome(home, sessionId),
+        catch: (e) => new RunSetupError(e instanceof Error ? e.message : String(e)),
+      })
       const clock = yield* Clock.Clock
       const proxyToken = crypto.randomUUID()
       const { url, tag } = setup.internalApi
@@ -170,7 +175,8 @@ const startAgentRun = (
         ...dirs,
         codemodeDir: codemodeDir(home),
         instructionsDir: instructionsDir(home),
-        workDir: workDir(home),
+        agentHomeDir: agentHomeDir(home),
+        sessionWorkspaceDir: sessionWorkspaceDir(home, sessionId),
         projectsDir: projects,
         caBundlePath: ca.bundlePath,
         proxyToken,
