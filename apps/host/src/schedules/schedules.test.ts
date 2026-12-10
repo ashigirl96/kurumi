@@ -7,7 +7,7 @@ import type { ScheduleRuleInput } from '@kurumi/host-api'
 import { Effect, Logger, type Scope } from 'effect'
 import { TestClock } from 'effect/testing'
 
-import { type OccurrenceIds, openKurumiDb } from '../db.ts'
+import { type OccurrenceIds, openKurumiDb } from '../db/kurumi-db.ts'
 import { makeSchedules, type ScheduleOperations } from './schedules.ts'
 
 const minute = 60_000

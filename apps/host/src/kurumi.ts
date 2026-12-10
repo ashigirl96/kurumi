@@ -13,7 +13,7 @@ import { Clock, Context, Deferred, Effect, Layer } from 'effect'
 
 import { AgentSandbox, RunSetupError } from './agent-sandbox/service.ts'
 import { makeCodemodeFiles, usableActions } from './codemode.ts'
-import { openKurumiDb } from './db.ts'
+import { openKurumiDb } from './db/kurumi-db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { makeSessionRuns, type SessionRunOperations } from './execution/session-runs.ts'
 import { recover } from './home.ts'

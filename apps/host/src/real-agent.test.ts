@@ -21,7 +21,7 @@ import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
 import { type AgentReply, AgentSandbox, type Prompt } from './agent-sandbox/service.ts'
 import { unreadOf } from './agent-sandbox/transcript.ts'
 import { writeCodemodeFiles } from './codemode.ts'
-import { newId } from './db.ts'
+import { newId } from './db/kurumi-db.ts'
 import { agentHomeDir, projectsDir, recover, removeTree, sessionWorkspaceDir } from './home.ts'
 
 const token = process.env['CLAUDE_REAL_TOKEN']

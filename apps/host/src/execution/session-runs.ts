@@ -28,7 +28,7 @@ import {
   type OccurrenceIds,
   type StoredMessage,
   type StoredRequest,
-} from '../db.ts'
+} from '../db/kurumi-db.ts'
 import { prepareRemoval, removeSessionDir } from '../home.ts'
 import {
   type RemarkOperations,
