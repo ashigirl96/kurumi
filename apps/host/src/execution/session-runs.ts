@@ -1,6 +1,6 @@
 import {
   type Message,
-  MessageNotFound,
+  RequestNotFound,
   MessageRejected,
   type Request,
   type RequestStatus,
@@ -70,7 +70,7 @@ export type SessionRunOperations = RemarkOperations & {
     readonly text: string
     readonly sessionId?: string | undefined
   }) => Effect.Effect<Request, MessageRejected | SessionNotFound | SessionBusy>
-  readonly getMessage: (id: string) => Effect.Effect<Request, MessageNotFound>
+  readonly getRequest: (id: string) => Effect.Effect<Request, RequestNotFound>
   readonly listSessions: Effect.Effect<readonly Session[]>
   readonly getSession: (id: string) => Effect.Effect<SessionDetail, SessionNotFound>
   readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
@@ -178,8 +178,12 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       l.toolCalls = report.toolCalls
       return
     }
-    if (!db.recordResult({ runId, createdAt: clock.currentTimeMillisUnsafe(), ...report.reply }))
-      return
+    const recorded = db.recordResult({
+      runId,
+      createdAt: clock.currentTimeMillisUnsafe(),
+      ...report.reply,
+    })
+    if (recorded === 'unmatched') return
     // 渡した Message に返事が無ければ、それも Session の待ちの Message に数える
     if (
       l.phase === 'prompted' ||
@@ -323,7 +327,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       ids.runId,
       ids.sessionId,
       'prompted',
-      'schedule',
+      'occurrence',
       [{ id: ids.requestId, text: input }],
       [ids.requestId],
     )
@@ -458,12 +462,12 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         catch: (e) => new RemarkNotRecorded({ message: messageOf(e) }),
       }),
 
-    getMessage: (id) =>
+    getRequest: (id) =>
       Effect.suspend(() => {
         const request = db.request(id)
         return request
           ? Effect.succeed(toRequest(request))
-          : Effect.fail(new MessageNotFound({ id }))
+          : Effect.fail(new RequestNotFound({ id }))
       }),
   }
   const sandboxes = Effect.gen(function* () {

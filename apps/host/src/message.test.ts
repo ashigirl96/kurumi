@@ -22,7 +22,7 @@ type Host = Kurumi['Service']
 const texts = (run: FakeRun, side: 'read' | 'unread' = 'read') =>
   run.prompts()[side].map((p) => p.text)
 
-const statusOf = (kurumi: Host, id: string) => Effect.map(kurumi.getMessage(id), (m) => m.status)
+const statusOf = (kurumi: Host, id: string) => Effect.map(kurumi.getRequest(id), (m) => m.status)
 
 const refused = (kurumi: Host, text: string, sessionId: string) =>
   Effect.flip(kurumi.sendMessage({ text, sessionId }))
@@ -189,7 +189,7 @@ for (const target of ['新しい Session', '動いていない既存の Session'
           )
           const a = yield* kurumi.sendMessage({ text: 'A', sessionId: sid })
           expect(a.status).toEqual({ _tag: 'pending', scheduled: false })
-          expect(yield* kurumi.getMessage(a.id)).toEqual(a)
+          expect(yield* kurumi.getRequest(a.id)).toEqual(a)
           const stored = yield* kurumi.getSession(a.sessionId)
           expect(stored.session.runningRunId).toBeUndefined()
           expect(stored.messages.map((m) => m.text)).toEqual([...(sid ? ['hi', 'hello'] : []), 'A'])
@@ -295,7 +295,7 @@ test('Run が動いている Session に送った Message は、待ちになら�
       agent.read()
       const b = yield* kurumi.sendMessage({ text: 'B', sessionId: a.sessionId })
       expect(b.status).toEqual({ _tag: 'delivered', runId: runIdOf(a) })
-      expect((yield* kurumi.getMessage(b.id)).status).toEqual({
+      expect((yield* kurumi.getRequest(b.id)).status).toEqual({
         _tag: 'delivered',
         runId: runIdOf(a),
       })
@@ -436,7 +436,7 @@ test('Run の途中で渡した Message も、Host を kill -9 で止めて起�
         const { a, b, c, run } = yield* readingBWithCQueued(kurumi, t.sandbox)
         const again = yield* t.open(t.crashImage())
 
-        expect((yield* again.kurumi.getMessage(a.id)).status._tag).toBe('answered')
+        expect((yield* again.kurumi.getRequest(a.id)).status._tag).toBe('answered')
         expect(yield* statusOf(again.kurumi, b.id)).toEqual({ _tag: 'unanswered', runId: run })
         expect(yield* statusOf(again.kurumi, c.id)).toEqual({ _tag: 'pending', scheduled: false })
         yield* TestClock.adjust('1 hour')

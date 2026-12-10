@@ -291,7 +291,7 @@ test('session list は、動いている Run があればその id を、無け�
   expect((await kurumi(['session', 'list'], host)).out).toBe(`s-2\t${iso}\trun-2\ns-1\t${iso}\t-\n`)
 })
 
-test('session show は、Request・Reply・Remark を記録の順に、Schedule の Request はその出どころと一緒に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
+test('session show は、Request・Reply・Remark を記録の順に、Occurrence の Request はその出どころと一緒に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
   const scheduled = reply({ id: 'rp-0', requestIds: ['q-0'], text: 'scheduled\n answer' })
   const fromSchedule = (scheduleRemoved: boolean) =>
     message(
@@ -300,7 +300,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Schedule 
         id: scheduleRemoved ? 'q-9' : 'q-0',
         text: 'say\n  hi',
         origin: {
-          _tag: 'schedule',
+          _tag: 'occurrence',
           scheduleId: 'sch-1',
           scheduleName: 'morning',
           scheduledAt: at,
@@ -632,7 +632,7 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
     'DELETE /api/connections/nope': refusal(404, { _tag: 'ConnectionNotFound', name: 'nope' }),
     'GET /api/actions': refusal(503, { _tag: 'ActionsUnavailable', message: 'docker is missing' }),
     'POST /api/messages': refusal(400, { _tag: 'MessageRejected', message: 'enable a connection' }),
-    'GET /api/messages/nope': refusal(404, { _tag: 'MessageNotFound', id: 'nope' }),
+    'GET /api/messages/nope': refusal(404, { _tag: 'RequestNotFound', id: 'nope' }),
     'POST /api/runs/nope/cancel': refusal(404, { _tag: 'RunNotFound', id: 'nope' }),
     'GET /api/sessions/nope': refusal(404, { _tag: 'SessionNotFound', id: 'nope' }),
     'DELETE /api/sessions/s-1': refusal(409, {

@@ -66,7 +66,7 @@ const MessagesHandlers = HttpApiBuilder.group(
     const kurumi = yield* Kurumi
     return handlers.handleAll({
       send: ({ payload }) => kurumi.sendMessage(payload),
-      get: ({ params }) => kurumi.getMessage(params.id),
+      get: ({ params }) => kurumi.getRequest(params.id),
     })
   }),
 )

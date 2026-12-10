@@ -507,7 +507,7 @@ test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対
         text: 'summarize',
         receivedAt: 200,
         origin: {
-          _tag: 'schedule',
+          _tag: 'occurrence',
           scheduleId: 'sch-1',
           scheduleName: 'daily',
           scheduledAt: 190,

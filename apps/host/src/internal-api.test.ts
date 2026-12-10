@@ -19,12 +19,12 @@ const added: unknown[] = []
 const remarks: unknown[] = []
 
 const operations: ScheduleOperations & RemarkOperations = {
-  sendRemark: (badge, text) =>
+  sendRemark: (access, text) =>
     text === 'fail'
       ? Effect.fail(new RemarkNotRecorded({ message: 'database is locked' }))
       : Effect.sync(() => {
-          remarks.push({ runId: badge.runId, sessionId: badge.sessionId, text })
-          return { _tag: 'remark', id: 'rm', runId: badge.runId, createdAt: 0, text } as const
+          remarks.push({ runId: access.runId, sessionId: access.sessionId, text })
+          return { _tag: 'remark', id: 'rm', runId: access.runId, createdAt: 0, text } as const
         }),
   listSchedules: Effect.succeed([]),
   addSchedule: (input) =>
@@ -37,7 +37,7 @@ const operations: ScheduleOperations & RemarkOperations = {
 }
 
 const user = { runId: 'r1', sessionId: 's1', origin: 'user' } as const
-const schedule = { runId: 'r2', sessionId: 's2', origin: 'schedule' } as const
+const occurrenceRun = { runId: 'r2', sessionId: 's2', origin: 'occurrence' } as const
 
 const withInternalApi = (
   use: (
@@ -113,7 +113,7 @@ test('cron と maxLatenessMs を持つ Schedule の登録は、そのまま Sche
 
 test('名札は、Run と Session と、Request の出どころから決まる許す操作の一覧を持つ', () =>
   withInternalApi(async (tags) => {
-    expect(tags.badgeOf(tags.issue(user))).toEqual({
+    expect(tags.accessOf(tags.issue(user))).toEqual({
       runId: 'r1',
       sessionId: 's1',
       operations: [
@@ -127,17 +127,17 @@ test('名札は、Run と Session と、Request の出どころから決まる�
         'messages.send',
       ],
     })
-    expect(tags.badgeOf(tags.issue(schedule))).toEqual({
+    expect(tags.accessOf(tags.issue(occurrenceRun))).toEqual({
       runId: 'r2',
       sessionId: 's2',
       operations: ['schedules.list', 'schedules.get', 'messages.send'],
     })
-    expect(tags.badgeOf(undefined)).toBeUndefined()
+    expect(tags.accessOf(undefined)).toBeUndefined()
   }))
 
 test('Occurrence の Run は Schedule の一覧と取得だけを呼べ、ほかの Schedule の操作は理由を付けて 403 で断る', () =>
   withInternalApi(async (tags, call, text) => {
-    const [occurrence, mine] = [tags.issue(schedule), tags.issue(user)]
+    const [occurrence, mine] = [tags.issue(occurrenceRun), tags.issue(user)]
     expect(await call('GET', '/api/schedules', occurrence)).toBe(200)
     expect(await call('GET', '/api/schedules/x', occurrence)).toBe(404)
     for (const [method, path] of [
@@ -156,7 +156,7 @@ test('Occurrence の Run は Schedule の一覧と取得だけを呼べ、ほか
 
 test('内部 API に無い操作は一覧に無いので、どの Run にも理由を付けて 403 で断る', () =>
   withInternalApi(async (tags, call, text) => {
-    for (const tag of [tags.issue(user), tags.issue(schedule)])
+    for (const tag of [tags.issue(user), tags.issue(occurrenceRun)])
       for (const [method, path] of [
         ['GET', '/api/connections'],
         ['POST', '/api/connections'],
@@ -181,7 +181,7 @@ test('内部 API に無い操作は一覧に無いので、どの Run にも理�
 
 test('Remark は名札の Run と Session に宛て、空の文と宛先らしい欄は断り、記録できなければ理由を返す', () =>
   withInternalApi(async (tags, call, text) => {
-    const tag = tags.issue(schedule)
+    const tag = tags.issue(occurrenceRun)
     expect(await call('POST', '/api/messages', tag, { text: 'half way' })).toBe(201)
     expect(remarks).toEqual([{ runId: 'r2', sessionId: 's2', text: 'half way' }])
     expect(await call('POST', '/api/messages', tag, { text: '' })).toBe(400)

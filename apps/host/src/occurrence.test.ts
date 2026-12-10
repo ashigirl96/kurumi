@@ -48,7 +48,7 @@ const occurrencesOf = (kurumi: Host, id: string) =>
 
 const texts = (run: FakeRun) => run.prompts().read.map((p) => p.text)
 
-test('数秒先の Once の Schedule の Occurrence は、新しい Session に依頼の文を Schedule の Request として書き、Run はその Request だけを受け取り、最初の Reply でその Request に答えて成功で終わる。Schedule を消しても、Request は出どころを持ち続ける', () =>
+test('数秒先の Once の Schedule の Occurrence は、新しい Session に依頼の文を Occurrence の Request として書き、Run はその Request だけを受け取り、最初の Reply でその Request に答えて成功で終わる。Schedule を消しても、Request は出どころを持ち続ける', () =>
   kurumiTest(
     (t) =>
       Effect.gen(function* () {
@@ -71,7 +71,7 @@ test('数秒先の Once の Schedule の Occurrence は、新しい Session に�
         const [request] = (yield* kurumi.getSession(sessionId)).messages
         if (request?._tag !== 'request') throw new Error('the session has no schedule request')
         const origin = {
-          _tag: 'schedule',
+          _tag: 'occurrence',
           scheduleId: schedule.id,
           scheduleName: 'morning check',
           scheduledAt,
@@ -117,7 +117,7 @@ test('数秒先の Once の Schedule の Occurrence は、新しい Session に�
           }),
           run.replies[0],
         ])
-        expect(detail.messages[0]).toEqual(yield* kurumi.getMessage(request.id))
+        expect(detail.messages[0]).toEqual(yield* kurumi.getRequest(request.id))
         expect(detail.runs.map((r) => r.id)).toEqual([runId])
         expect(yield* kurumi.listSessions).toEqual([
           { id: sessionId, createdAt: occurrence.recordedAt },
@@ -221,7 +221,7 @@ test('止めた Occurrence の Run は、自動でやり直されず、止める
 
         const stopped = yield* kurumi.cancelRun(runId)
         expect(stopped.status).toEqual({ _tag: 'interrupted', by: 'user' })
-        expect((yield* kurumi.getMessage(waiting.id)).status).toEqual({
+        expect((yield* kurumi.getRequest(waiting.id)).status).toEqual({
           _tag: 'pending',
           scheduled: false,
         })
@@ -298,7 +298,7 @@ test('Agent が途中で落ちた Occurrence の Run は失敗になり、自動
     { testClock: true },
   ))
 
-test('Occurrence の Run は、どの Request も示さない処理の結果では締め切らず、その後の Reply で Schedule の Request に答えて成功で終わる', () =>
+test('Occurrence の Run は、どの Request も示さない処理の結果では締め切らず、その後の Reply で Occurrence の Request に答えて成功で終わる', () =>
   kurumiTest(
     (t) =>
       Effect.gen(function* () {
@@ -326,7 +326,7 @@ test('Occurrence の Run は、どの Request も示さない処理の結果で�
 const scheduleRequestOf = (kurumi: Host, sessionId: string) =>
   Effect.map(kurumi.getSession(sessionId), (d) => {
     const [request] = d.messages
-    if (request?._tag !== 'request' || request.origin._tag !== 'schedule')
+    if (request?._tag !== 'request' || request.origin._tag !== 'occurrence')
       throw new Error(`session ${sessionId} does not start with a schedule request`)
     return request
   })
@@ -354,7 +354,7 @@ test('準備で失敗した Occurrence の Run の Request は、Agent が読ん
         agent.read()
         agent.answer('tried')
         expect((yield* settled(kurumi, later.id)).reply?.requestIds).toEqual([later.id])
-        expect((yield* kurumi.getMessage(request.id)).status).toEqual({
+        expect((yield* kurumi.getRequest(request.id)).status).toEqual({
           _tag: 'unanswered',
           runId,
         })

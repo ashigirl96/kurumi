@@ -1027,7 +1027,7 @@ const scheduleRequest = (scheduleRemoved: boolean): HostRequest => ({
   id: 'q-o',
   sessionId: 's-1',
   origin: {
-    _tag: 'schedule',
+    _tag: 'occurrence',
     scheduleId: 'sch-1',
     scheduleName: 'morning check',
     scheduledAt: now - 2_000,
@@ -1039,7 +1039,7 @@ const scheduleRequest = (scheduleRemoved: boolean): HostRequest => ({
   status: { _tag: 'answered', runId: 'run-o', replyId: '9' },
 })
 
-test('Occurrence の Session の会話は、Schedule の Request を記録の順に置き、Schedule の名前と予定の時刻を示して Schedule を開ける。Reply はその Request を参照で示す', () => {
+test('Occurrence の Session の会話は、Occurrence の Request を記録の順に置き、Schedule の名前と予定の時刻を示して Schedule を開ける。Reply はその Request を参照で示す', () => {
   const opened: string[] = []
   const requestReply: Reply = {
     _tag: 'reply',
@@ -1086,7 +1086,7 @@ test('Occurrence の Session の会話は、Schedule の Request を記録の順
   expect(opened).toEqual(['sch-1'])
 })
 
-test('Schedule を消した後の Schedule の Request は、Schedule の名前と予定の時刻を示したまま、Schedule を消したことを示し、Schedule を開くボタンを出さない', () => {
+test('Schedule を消した後の Occurrence の Request は、Schedule の名前と予定の時刻を示したまま、Schedule を消したことを示し、Schedule を開くボタンを出さない', () => {
   render(
     <SessionsPanel
       sessions={sessions}

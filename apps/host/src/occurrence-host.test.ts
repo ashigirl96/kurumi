@@ -54,7 +54,7 @@ test('数秒先の Once の Schedule は、本物の時計で Occurrence を記�
     expect((await ok((c) => c.sessions.get({ params: { id: sessionId } }))).messages).toEqual([
       expect.objectContaining({
         text: 'summarize the inbox',
-        origin: expect.objectContaining({ _tag: 'schedule', occurrenceId: occurrence.id }),
+        origin: expect.objectContaining({ _tag: 'occurrence', occurrenceId: occurrence.id }),
         status: { _tag: 'delivered', runId },
       }),
     ])

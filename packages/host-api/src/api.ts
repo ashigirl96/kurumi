@@ -98,13 +98,13 @@ export const Remark = Schema.TaggedStruct('remark', {
 export type Remark = typeof Remark.Type
 
 /** Claude Code が自分で始めたやり取りや、準備の失敗・異常終了の空の結果は、Run に渡したどの Request にも当たらない */
-export const UnansweredResult = Schema.Struct({
+export const UnmatchedResult = Schema.Struct({
   createdAt: Schema.Number,
   ok: Schema.Boolean,
   error: Schema.optional(Schema.String),
   text: Schema.String,
 })
-export type UnansweredResult = typeof UnansweredResult.Type
+export type UnmatchedResult = typeof UnmatchedResult.Type
 
 export const Run = Schema.Struct({
   id: Schema.String,
@@ -119,7 +119,7 @@ export const Run = Schema.Struct({
   /** 記録した順 */
   remarks: Schema.Array(Remark),
   /** 答えた Request の無い処理の結果。作った順 */
-  results: Schema.Array(UnansweredResult),
+  results: Schema.Array(UnmatchedResult),
   events: Schema.Array(GatewayEvent),
   toolCalls: Schema.Array(ToolCall),
 })
@@ -139,12 +139,11 @@ export type RequestStatus = typeof RequestStatus.Type
 /** Request の送り手。Schedule の欄は書いた時点の値で、Schedule を消しても残る */
 const RequestOrigin = Schema.Union([
   Schema.TaggedStruct('user', {}),
-  Schema.TaggedStruct('schedule', {
+  Schema.TaggedStruct('occurrence', {
     scheduleId: Schema.String,
     scheduleName: Schema.String,
     scheduledAt: Schema.Number,
     occurrenceId: Schema.String,
-    /** その Schedule をもう消したか */
     scheduleRemoved: Schema.Boolean,
   }),
 ])
@@ -264,7 +263,7 @@ export const Occurrence = Schema.Struct({
   scheduledAt: Schema.Number,
   recordedAt: Schema.Number,
   outcome: Schema.Union([
-    /** 依頼の文は、Run の Session の Schedule の Request が持つ */
+    /** 依頼の文は、Run の Session の Occurrence の Request が持つ */
     Schema.TaggedStruct('started', {
       /** その Session を消すと、Run も無くなる */
       run: Schema.optional(
@@ -347,8 +346,8 @@ export class MessageRejected extends Schema.TaggedError<MessageRejected>()(
   { httpApiStatus: 400 },
 ) {}
 
-export class MessageNotFound extends Schema.TaggedError<MessageNotFound>()(
-  'MessageNotFound',
+export class RequestNotFound extends Schema.TaggedError<RequestNotFound>()(
+  'RequestNotFound',
   { id: Schema.String },
   { httpApiStatus: 404 },
 ) {}
@@ -477,11 +476,10 @@ class MessagesGroup extends HttpApiGroup.make('messages').add(
     success: Request.pipe(HttpApiSchema.status(202)),
     error: [MessageRejected, SessionNotFound, SessionBusy],
   }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
-  /** Request だけを返す */
   HttpApiEndpoint.get('get', '/messages/:id', {
     params: { id: Schema.String },
     success: Request,
-    error: MessageNotFound,
+    error: RequestNotFound,
   }),
 ) {}
 

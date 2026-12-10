@@ -91,9 +91,7 @@ const messageLine = (m: Message) =>
   Match.valueTags(m, {
     request: (r) => `${r.id}\t${statusText(r.status)}${originText(r)}\t${oneLine(r.text)}`,
     reply: (r) =>
-      `${r.id}\t${r.ok ? 'reply' : `failed reply (${r.error ?? 'unknown'})`} to ${
-        r.requestIds.length === 0 ? 'no request' : r.requestIds.join(', ')
-      }\t${oneLine(r.text)}`,
+      `${r.id}\t${r.ok ? 'reply' : `failed reply (${r.error ?? 'unknown'})`} to ${r.requestIds.join(', ')}\t${oneLine(r.text)}`,
     remark: (r) => `${r.id}\tremark from run ${r.runId}\t${oneLine(r.text)}`,
   })
 
@@ -509,7 +507,7 @@ const session = Command.make('session').pipe(
       }),
     ).pipe(
       Command.withDescription(
-        'Show a Session with its Requests and Replies in the order they were recorded, then its Runs',
+        'Show a Session with its Requests, Replies and Remarks in the order they were recorded, then its Runs',
       ),
     ),
     Command.make(
@@ -652,7 +650,7 @@ Command.make('kurumi').pipe(
     ActionsUnavailable: (e) => fail(`the Action list is unavailable: ${e.message}`),
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
     MessageRejected: (e) => fail(e.message),
-    MessageNotFound: (e) => fail(`no message ${e.id}`),
+    RequestNotFound: (e) => fail(`no message ${e.id}`),
     RunNotFound: (e) => fail(`no run ${e.id}`),
     SessionNotFound: (e) => fail(`no session ${e.id}`),
     SessionBusy: (e) => fail(sessionBusyMessage(e)),

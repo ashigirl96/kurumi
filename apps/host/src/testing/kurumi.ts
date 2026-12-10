@@ -116,7 +116,7 @@ export const runIdOf = (m: Request) => {
 
 export const settled = (kurumi: Kurumi['Service'], id: string) =>
   until(
-    kurumi.getMessage(id),
+    kurumi.getRequest(id),
     (m) => m.status._tag === 'answered' || m.status._tag === 'unanswered',
   )
 

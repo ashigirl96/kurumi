@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import { BunHttpServer } from '@effect/platform-bun'
-import { Remark, SchedulesGroup } from '@kurumi/host-api'
+import { Remark, type Request, SchedulesGroup } from '@kurumi/host-api'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
 import {
@@ -21,7 +21,7 @@ export const runTagHeader = 'x-kurumi-run'
 
 export const internalConnection = 'kurumi.internal'
 
-export type RequestOrigin = 'user' | 'schedule'
+export type RequestOrigin = Request['origin']['_tag']
 
 const runOperations: Record<RequestOrigin, readonly string[]> = {
   user: [
@@ -34,29 +34,29 @@ const runOperations: Record<RequestOrigin, readonly string[]> = {
     'schedules.remove',
     'messages.send',
   ],
-  schedule: ['schedules.list', 'schedules.get', 'messages.send'],
+  occurrence: ['schedules.list', 'schedules.get', 'messages.send'],
 }
 
-export type RunBadge = {
+export type RunAccess = {
   readonly runId: string
   readonly sessionId: string
   readonly operations: readonly string[]
 }
 
 export const makeRunTags = () => {
-  const badges = new Map<string, RunBadge>()
+  const tags = new Map<string, RunAccess>()
   return {
     issue: (run: { runId: string; sessionId: string; origin: RequestOrigin }) => {
       const tag = randomBytes(32).toString('hex')
-      badges.set(tag, {
+      tags.set(tag, {
         runId: run.runId,
         sessionId: run.sessionId,
         operations: runOperations[run.origin],
       })
       return tag
     },
-    revoke: (tag: string) => void badges.delete(tag),
-    badgeOf: (tag: string | undefined) => (tag === undefined ? undefined : badges.get(tag)),
+    revoke: (tag: string) => void tags.delete(tag),
+    accessOf: (tag: string | undefined) => (tag === undefined ? undefined : tags.get(tag)),
   }
 }
 export type RunTags = ReturnType<typeof makeRunTags>
@@ -69,7 +69,7 @@ export class RemarkNotRecorded extends Schema.TaggedError<RemarkNotRecorded>()(
 
 export type RemarkOperations = {
   readonly sendRemark: (
-    badge: Pick<RunBadge, 'runId' | 'sessionId'>,
+    access: Pick<RunAccess, 'runId' | 'sessionId'>,
     text: string,
   ) => Effect.Effect<Remark, RemarkNotRecorded>
 }
@@ -130,8 +130,8 @@ const guard =
   <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
-      const badge = tags.badgeOf(request.headers[runTagHeader])
-      if (badge === undefined)
+      const access = tags.accessOf(request.headers[runTagHeader])
+      if (access === undefined)
         return HttpServerResponse.text('The request carries no Run tag.', { status: 403 })
       const path = new URL(request.url, 'http://kurumi.internal').pathname
       const operation = operationOf(request.method, path)
@@ -140,9 +140,9 @@ const guard =
           `${request.method} ${path} is not an operation of the Internal API.`,
           { status: 403 },
         )
-      if (!badge.operations.includes(operation))
+      if (!access.operations.includes(operation))
         return HttpServerResponse.text(
-          `This Run may not call ${operation}. It may call ${badge.operations.join(', ')}.`,
+          `This Run may not call ${operation}. It may call ${access.operations.join(', ')}.`,
           { status: 403 },
         )
       return yield* app
@@ -158,10 +158,10 @@ export const serveInternalApi = (kurumi: ScheduleOperations & RemarkOperations, 
             HttpApiBuilder.group(InternalApi, 'messages', (handlers) =>
               handlers.handle('send', ({ payload, request }) => {
                 // 守りを通った後に Run が終わって名札が外れることがある
-                const badge = tags.badgeOf(request.headers[runTagHeader])
-                return badge === undefined
+                const access = tags.accessOf(request.headers[runTagHeader])
+                return access === undefined
                   ? Effect.fail(new RemarkNotRecorded({ message: 'The Run tag was revoked.' }))
-                  : kurumi.sendRemark(badge, payload.text)
+                  : kurumi.sendRemark(access, payload.text)
               }),
             ),
           ),

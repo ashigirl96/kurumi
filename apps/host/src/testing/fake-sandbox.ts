@@ -33,7 +33,6 @@ export type FakeRun = {
   readonly setup: Effect.Effect<RunSetup>
   /** Agent が終わるときに残す再開の印。省くと `undefined` */
   readonly resume: (value: string) => void
-  /** Run の準備の値の URL と名札で、Internal API に Remark を出す本物の HTTP の要求を送る */
   readonly remark: (
     text: string,
   ) => Effect.Effect<{ readonly status: number; readonly body: string }>

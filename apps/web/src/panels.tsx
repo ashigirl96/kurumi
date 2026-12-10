@@ -98,7 +98,7 @@ const StatusBadge = ({ status }: { status: Run['status']['_tag'] }) => (
   </span>
 )
 
-const messageState = {
+const requestState = {
   pending: 'running',
   delivered: 'running',
   answered: 'succeeded',
@@ -169,7 +169,7 @@ const Origin = ({ request }: { request: Request }) => {
   const o = request.origin
   return o._tag === 'user' ? (
     <span className="muted">
-      Message <Time ms={request.receivedAt} />
+      Request <Time ms={request.receivedAt} />
     </span>
   ) : (
     <>
@@ -192,7 +192,7 @@ const Origin = ({ request }: { request: Request }) => {
 const RequestView = ({ request }: { request: Request }) => (
   <div className="card stack">
     <p>
-      <span className="badge" data-state={messageState[request.status._tag]}>
+      <span className="badge" data-state={requestState[request.status._tag]}>
         {requestLabel(request.status)}
       </span>{' '}
       <Origin request={request} />
@@ -948,7 +948,7 @@ const SessionView = ({
         </AlertDialog>
       </div>
       <InlineError message={message} />
-      <h3>Messages and replies</h3>
+      <h3>Conversation</h3>
       <Conversation messages={messages} />
       <SendMessage sessionId={s.id} refresh={refresh} />
       <h3>Runs</h3>

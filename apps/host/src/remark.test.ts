@@ -30,7 +30,7 @@ test('Agent の Remark は、名札の Run とその Session に記録の順で�
         createdAt: expect.any(Number),
         text: 'started on A',
       })
-      expect((yield* kurumi.getMessage(a.id)).status).toEqual({
+      expect((yield* kurumi.getRequest(a.id)).status).toEqual({
         _tag: 'delivered',
         runId: runIdOf(a),
       })

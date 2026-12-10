@@ -76,7 +76,7 @@ test('Session を指定しない Message は新しい Session を作り、異な
 
         agent.read()
         yield* kurumi.cancelRun(firstRun)
-        expect((yield* kurumi.getMessage(queued.id)).status).toEqual({
+        expect((yield* kurumi.getRequest(queued.id)).status).toEqual({
           _tag: 'unanswered',
           runId: firstRun,
         })
