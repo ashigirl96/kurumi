@@ -32,6 +32,10 @@ _Avoid_: conversation、thread、chat、turn
 1 つの Session の中で、1 つの Agent Sandbox の寿命の間に、エージェントが Session の Message を 1 つ以上、または 1 つの Occurrence の依頼の文を処理する 1 回。Message を処理する Run は、動いている間に Session に届いた Message も処理する。Occurrence の Run は、その依頼の文だけを処理し、動いている間に届いた Message は引き受けず、終わった後の次の Run に回す。状態は実行中・成功・失敗・中断のいずれかで、Run の終わり方を表す。成功は、その Run が引き受けた Message か依頼の文のすべてに Reply が付いて終わったときで、次の Run に持ち越す Message は数えない。失敗は、準備で止まったか Agent が途中で落ちたとき、中断は利用者が止めたか Host が止まったときである。止めるのは Run であり、まだ処理していない Message は取り消さず、次の Run が処理する。同じ Session で同時に動く Run は 1 つまでで、異なる Session の Run は並行に動く。中断・失敗した Run を自動で再実行しない。Run を始めるきっかけは、Message の受け付けと、Run を始める Occurrence だけである。止めている最中に受け付けた Message は、止め終わってから次の Run で処理する。止まった後と Host の起動の後に、そのどちらも無しで Run を始めない。
 _Avoid_: turn、job
 
+**Run Phase（Run の段階）**:
+実行中の Run が、届いた Message をどう扱うかを決める段階。受け付け中・依頼の処理中・締め切り後・停止中のいずれかである。Message を処理する Run は受け付け中で、Occurrence の Run は依頼の処理中で始まる。受け付け中の Run だけが、届いた Message を引き受ける。受け付け中の Run は、引き受けた Message のすべてに Reply が付き Session に待ちの Message が無くなったとき、依頼の処理中の Run は依頼の文に Reply が付いたときに、締め切り後になって入力を終える。利用者か Host が止めると、どの段階からでも停止中になる。引き受けなかった Message は待ちのまま、Run が終わった後の次の Run に回す。止めると、停止中になる前に回した分の次の Run は始めない。Run が終わったときの段階が、Run の状態を決める。締め切り後なら成功、停止中なら中断、それ以外なら失敗である。段階は Host のメモリにだけあり、記録せず、Host API にも出さない。
+_Avoid_: status、state
+
 **Message（メッセージ）**:
 利用者が Web・CLI などから Session に送る 1 つの指示。Host が保存してから受け付けたと返し、届いた順に処理する。Message を処理する Run が動いていればその Run が、Run が無いか Occurrence の Run が動いていれば、その後の新しい Run が処理する。状態は、まだどの Run にも渡していない待ち、動いている Run に渡したがまだ Reply が無い処理中、Reply が付いた返事済み、渡した Run が Reply を出さずに終わり Agent が読んだかもしれない返事なしのいずれかである。処理中は Agent が読んだことではなく、Run に渡したことを指す。Reply を出さずに終わった Run に渡した Message は、Agent が読んでいないと分かれば待ちに戻り、そうでなければ返事なしになって、次の Run に渡し直さない。
 _Avoid_: prompt、input、turn
