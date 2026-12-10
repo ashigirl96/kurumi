@@ -293,10 +293,12 @@ export const HostPanel = ({
 const ConnectionRow = ({
   connection,
   setEnabled,
+  setPluginEnabled,
   remove,
 }: {
   connection: Connection
   setEnabled: (name: string, enabled: boolean) => void
+  setPluginEnabled: (name: string, enabled: boolean) => void
   remove: (name: string) => void
 }) => (
   <tr>
@@ -311,7 +313,22 @@ const ConnectionRow = ({
     </td>
     <td className="mono">{connection.name}</td>
     <td className="mono">{destinations(connection).join(' ')}</td>
-    <td className="mono">{connection.plugin ?? '—'}</td>
+    <td className="mono">
+      {connection.plugin ? (
+        <>
+          <Switch
+            aria-label={`Enable plugin ${connection.plugin.name} of ${connection.name}`}
+            checked={connection.plugin.enabled}
+            onCheckedChange={(next) => setPluginEnabled(connection.name, next)}
+          >
+            <SwitchThumb />
+          </Switch>{' '}
+          {connection.plugin.name}
+        </>
+      ) : (
+        '—'
+      )}
+    </td>
     <td className="actions">
       <AlertDialog
         onOpenChange={(open, details) => {
@@ -370,7 +387,8 @@ export const ConnectionsPanel = ({
     <section aria-label="Connections" className="stack">
       <PanelHead title="Connections">
         Secrets the Credential Gateway attaches to requests for their destinations. Every run uses
-        the enabled connections.
+        the enabled connections. An agent gets a plugin's actions only while both the connection and
+        its plugin are enabled.
       </PanelHead>
       {connections === undefined ? (
         <Empty>Loading connections…</Empty>
@@ -398,6 +416,13 @@ export const ConnectionsPanel = ({
                   void act(() =>
                     host((h) =>
                       h.connections.setEnabled({ params: { name: n }, payload: { enabled } }),
+                    ),
+                  )
+                }
+                setPluginEnabled={(n, enabled) =>
+                  void act(() =>
+                    host((h) =>
+                      h.connections.setPluginEnabled({ params: { name: n }, payload: { enabled } }),
                     ),
                   )
                 }

@@ -23,7 +23,9 @@ export const usableActions = (actions: readonly ImageAction[], pluginNames: Read
   actions.filter((a) => a.plugin === kurumiPlugin || pluginNames.has(a.plugin))
 
 const codemodeFiles = (enabled: readonly Connection[], actions: readonly ImageAction[]) => {
-  const withPlugin = enabled.flatMap(({ name, plugin }) => (plugin ? [{ name, plugin }] : []))
+  const withPlugin = enabled.flatMap(({ name, plugin }) =>
+    plugin?.enabled ? [{ name, plugin }] : [],
+  )
   const config = {
     connections: withPlugin.map(({ name, plugin }) => ({
       name,

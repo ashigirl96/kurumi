@@ -69,7 +69,7 @@ const connections: Connection[] = [
   },
   {
     name: 'github',
-    plugin: 'github',
+    plugin: { name: 'github', enabled: false },
     enabled: false,
     destinations: [
       {
@@ -80,7 +80,11 @@ const connections: Connection[] = [
     ],
   },
 ]
-const templates: Template[] = connections.map((c) => ({ ...c, secretPrefix: '' }))
+const templates: Template[] = connections.map(({ plugin, ...c }) => ({
+  ...c,
+  secretPrefix: '',
+  ...(plugin ? { plugin: plugin.name } : {}),
+}))
 const now = Date.now()
 const runs: Run[] = [
   {
@@ -171,6 +175,7 @@ test('an agent finds every Connections control by name and can fill the form', a
     'Add connection',
     'Enable anthropic',
     'Enable github',
+    'Enable plugin github of github',
     'Remove anthropic',
     'Remove github',
   ]) {
@@ -201,6 +206,21 @@ test('each Connection has a switch named after it that shows whether it is enabl
   fireEvent.click(github)
   expect((await screen.findByRole('alert')).textContent).toContain('Host')
   expect(github.getAttribute('aria-checked')).toBe('false')
+})
+
+test('a Connection with a Plugin has a second switch for the Plugin, and a Connection without one has none', async () => {
+  fetching.mockClear()
+  render(<ConnectionsPanel connections={connections} templates={templates} refresh={refresh} />)
+  const plugin = screen.getByRole('switch', { name: 'Enable plugin github of github' })
+  expect(plugin.getAttribute('aria-checked')).toBe('false')
+  expect(screen.queryByRole('switch', { name: /Enable plugin .* of anthropic/ })).toBeNull()
+  fireEvent.click(plugin)
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  const [input, init] = fetching.mock.calls[0]!
+  const request = input instanceof Request ? input : new Request(input, init)
+  expect(request.method).toBe('PUT')
+  expect(new URL(request.url).pathname).toBe('/api/connections/github/plugin/enabled')
+  expect(await request.json()).toEqual({ enabled: true })
 })
 
 test('an agent finds every Runs control by name and can write a message', async () => {

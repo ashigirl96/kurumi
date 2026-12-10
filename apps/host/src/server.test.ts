@@ -49,7 +49,7 @@ test('Connection を足し、一覧に出し、消す。秘密はどの応答に
     c.connections.add({ payload: { template: 'github', name: 'gh', secret } }),
   )
   expect(added.name).toBe('gh')
-  expect(added.plugin).toBe('github')
+  expect(added.plugin).toEqual({ name: 'github', enabled: true })
   expect(added.enabled).toBe(true)
   const anthropic = await ok((c) =>
     c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-never-shown' } }),
@@ -58,7 +58,7 @@ test('Connection を足し、一覧に出し、消す。秘密はどの応答に
   const listed = await ok((c) => c.connections.list())
   expect(listed.map((x) => [x.name, x.plugin, x.enabled])).toEqual([
     ['anthropic', undefined, true],
-    ['gh', 'github', true],
+    ['gh', { name: 'github', enabled: true }, true],
   ])
   const disabled = await ok((c) =>
     c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
@@ -66,6 +66,20 @@ test('Connection を足し、一覧に出し、消す。秘密はどの応答に
   expect(disabled).toMatchObject({ name: 'gh', enabled: false })
   expect((await ok((c) => c.connections.list())).map((x) => x.enabled)).toEqual([true, false])
   await ok((c) => c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: true } }))
+  const pluginOff = await ok((c) =>
+    c.connections.setPluginEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
+  )
+  expect(pluginOff).toMatchObject({ name: 'gh', enabled: true, plugin: { enabled: false } })
+  await ok((c) => c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: false } }))
+  await ok((c) => c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: true } }))
+  expect((await ok((c) => c.connections.list())).map((x) => x.plugin?.enabled)).toEqual([
+    undefined,
+    false,
+  ])
+  const pluginOn = await ok((c) =>
+    c.connections.setPluginEnabled({ params: { name: 'gh' }, payload: { enabled: true } }),
+  )
+  expect(pluginOn.plugin).toEqual({ name: 'github', enabled: true })
   expect(JSON.stringify([added, listed])).not.toContain(secret)
   expect(JSON.stringify([added, listed])).not.toContain('sk-ant-oat-never-shown')
   expect(JSON.stringify(listed)).not.toContain('secretField')
@@ -89,6 +103,18 @@ test('断るときは、型の付いたエラーを返す', async () => {
       c.connections.setEnabled({ params: { name: 'nope' }, payload: { enabled: true } }),
     ),
   ).toMatchObject({ _tag: 'ConnectionNotFound', name: 'nope' })
+  expect(
+    await failure((c) =>
+      c.connections.setPluginEnabled({ params: { name: 'nope' }, payload: { enabled: true } }),
+    ),
+  ).toMatchObject({ _tag: 'ConnectionNotFound', name: 'nope' })
+  await ok((c) => c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }))
+  expect(
+    await failure((c) =>
+      c.connections.setPluginEnabled({ params: { name: 'anthropic' }, payload: { enabled: true } }),
+    ),
+  ).toMatchObject({ _tag: 'ConnectionRejected', message: 'connection anthropic has no Plugin' })
+  await ok((c) => c.connections.remove({ params: { name: 'anthropic' } }))
   expect(await failure((c) => c.messages.send({ payload: { text: 'hi' } }))).toMatchObject({
     _tag: 'MessageRejected',
   })

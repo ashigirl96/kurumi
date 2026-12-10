@@ -13,7 +13,8 @@ export const Connection = Schema.Struct({
   destinations: Schema.Array(Destination),
   /** 有効な Connection だけを、すべての Run が使う */
   enabled: Schema.Boolean,
-  plugin: Schema.optional(Schema.String),
+  /** Plugin が有効なときだけ、Run に Plugin の Action が渡る。Connection の認可は変わらない */
+  plugin: Schema.optional(Schema.Struct({ name: Schema.String, enabled: Schema.Boolean })),
 })
 export type Connection = typeof Connection.Type
 
@@ -401,6 +402,12 @@ class ConnectionsGroup extends HttpApiGroup.make('connections').add(
     payload: Schema.Struct({ enabled: Schema.Boolean }),
     success: Connection,
     error: ConnectionNotFound,
+  }),
+  HttpApiEndpoint.put('setPluginEnabled', '/connections/:name/plugin/enabled', {
+    params: { name: Schema.String },
+    payload: Schema.Struct({ enabled: Schema.Boolean }),
+    success: Connection,
+    error: [ConnectionNotFound, ConnectionRejected],
   }),
   HttpApiEndpoint.delete('remove', '/connections/:name', {
     params: { name: Schema.String },
