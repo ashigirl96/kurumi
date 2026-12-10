@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 
 import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { transcriptDirName } from '@kurumi/agent/sandbox'
@@ -408,6 +408,131 @@ test.each(['session', '.claude'])(
     }
   },
 )
+
+const put = (path: string, text: string) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+
+const migratedAgentHome = {
+  'CLAUDE.md': 'user instructions',
+  '.claude/skills/x/SKILL.md': 'skill',
+  'workspace/repo/file': 'repo file',
+  'workspace/notes.txt': 'notes',
+}
+
+const transcriptLine = (sid: string) => `{"type":"user","uuid":"${sid}"}\n`
+
+/** 更新前の Host が作った Session を 2 つ持つ Kurumi Home。Host は止まっていて、各 Session の記録は `-work` の下にある */
+const homeBeforeUpdate = async (docker: ReturnType<typeof fakeDocker>) => {
+  const first = await docker.start()
+  const { ok } = await readyClient(first)
+  const runs = [await begun(ok), await begun(ok)]
+  await until(docker.claudeArgs, (lines) => lines.length === 2)
+  for (const run of runs) await ok((c) => c.runs.cancel({ params: { id: run.id } }))
+  await first.terminate()
+  const sessions = runs.map((r) => r.sessionId)
+  rmSync(join(first.home, 'agent'), { recursive: true })
+  for (const sid of sessions)
+    rmSync(join(first.home, 'sessions', sid, 'workspace'), { recursive: true })
+  return { home: first.home, sessions }
+}
+
+const sessionsTree = (home: string, sessions: readonly string[]) =>
+  Object.fromEntries(
+    sessions.map((sid) => [
+      `${sid}/projects/${transcriptDirName}/${sid}.jsonl`,
+      transcriptLine(sid),
+    ]),
+  )
+
+test('更新前の Kurumi Home は Host の起動で Agent Home の形に移り、もう一度起動しても変わらず、移した Session は会話を引き継いで Run を始める', async () => {
+  const docker = fakeDocker()
+  const { home, sessions } = await homeBeforeUpdate(docker)
+  try {
+    put(join(home, 'work', 'CLAUDE.md'), 'user instructions')
+    put(join(home, 'work', '.claude', 'skills', 'x', 'SKILL.md'), 'skill')
+    put(join(home, 'work', 'repo', 'file'), 'repo file')
+    put(join(home, 'work', 'notes.txt'), 'notes')
+    for (const sid of sessions)
+      put(join(projectsOf(home, sid), '-work', `${sid}.jsonl`), transcriptLine(sid))
+
+    const again = await docker.start(home)
+    try {
+      expect(existsSync(join(home, 'work'))).toBe(false)
+      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
+      const before = docker.claudeArgs().length
+      const { ok } = await readyClient(again)
+      for (const sid of sessions) await ok(send(sid))
+      const started = await until(docker.claudeArgs, (lines) => lines.length === before + 2)
+      expect(started.slice(before).every((line) => line.includes('--resume'))).toBe(true)
+    } finally {
+      await again.terminate()
+    }
+
+    const third = await docker.start(home)
+    try {
+      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
+    } finally {
+      await third.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
+test('途中で落ちた移行の跡（一部だけ移した work/ と、1 つだけ改名した会話記録）から起動しても、同じ形にそろう', async () => {
+  const docker = fakeDocker()
+  const { home, sessions } = await homeBeforeUpdate(docker)
+  try {
+    put(join(home, 'agent', 'CLAUDE.md'), 'user instructions')
+    put(join(home, 'agent', 'workspace', 'repo', 'file'), 'repo file')
+    put(join(home, 'work', '.claude', 'skills', 'x', 'SKILL.md'), 'skill')
+    put(join(home, 'work', 'notes.txt'), 'notes')
+    const [moved, notMoved] = sessions
+    put(join(projectsOf(home, moved!), transcriptDirName, `${moved}.jsonl`), transcriptLine(moved!))
+    put(join(projectsOf(home, notMoved!), '-work', `${notMoved}.jsonl`), transcriptLine(notMoved!))
+
+    const again = await docker.start(home)
+    try {
+      expect(existsSync(join(home, 'work'))).toBe(false)
+      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
+test('移し先に同じ名前が既にあると、移行は上書きせず、work/ にその 1 つを残して、ほかは移す', async () => {
+  const docker = fakeDocker()
+  const { home } = await homeBeforeUpdate(docker)
+  try {
+    put(join(home, 'agent', 'workspace', 'notes.txt'), 'new notes')
+    put(join(home, 'work', 'notes.txt'), 'old notes')
+    put(join(home, 'work', 'other.txt'), 'other')
+
+    const again = await docker.start(home)
+    try {
+      expect(treeOf(join(home, 'agent'))).toEqual({
+        'workspace/notes.txt': 'new notes',
+        'workspace/other.txt': 'other',
+      })
+      expect(treeOf(join(home, 'work'))).toEqual({ 'notes.txt': 'old notes' })
+    } finally {
+      await again.stop()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
 
 test('denied-hosts に名前でない行があると、行番号付きの理由で Run の開始を断り、直せば次の Run から通る', async () => {
   const docker = fakeDocker()

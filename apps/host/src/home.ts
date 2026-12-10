@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { Predicate } from 'effect'
 
+import { migrateWork } from './migrate-work.ts'
 import { ensureRealDir } from './real-dir.ts'
 
 const isSessionId = (id: string) =>
@@ -106,6 +107,11 @@ export const recover = async (home: string, knownSessions: ReadonlySet<string>) 
   )
   await removeTree(instructionsDir(home))
   cpSync(kurumiInstructionsDir, instructionsDir(home), { recursive: true })
+  migrateWork(
+    home,
+    agentHomeDir(home),
+    listSessionIds(home).map((sid) => projectsDir(home, sid)),
+  )
 }
 
 /** Run を始めるたびに呼ぶ。`.claude/` が無いと Agent はエラーを出さずにユーザーの設定を読まないので、Host が必ず作る */

@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync } from 'node:fs'
 
 import { Predicate } from 'effect'
 
-const errorCode = (e: unknown) =>
+export const errorCode = (e: unknown) =>
   Predicate.hasProperty(e, 'code') && Predicate.isString(e.code) ? e.code : undefined
 
 /** 再帰しない mkdir を親から順に使う。再帰の mkdir は Agent が置いたリンクを辿ってしまう */
