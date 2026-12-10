@@ -114,9 +114,23 @@ export const RequestStatus = Schema.Union([
 ])
 export type RequestStatus = typeof RequestStatus.Type
 
+/** Request の送り手。Schedule の欄は書いた時点の値で、Schedule を消しても残る */
+const RequestOrigin = Schema.Union([
+  Schema.TaggedStruct('user', {}),
+  Schema.TaggedStruct('schedule', {
+    scheduleId: Schema.String,
+    scheduleName: Schema.String,
+    scheduledAt: Schema.Number,
+    occurrenceId: Schema.String,
+    /** その Schedule をもう消したか */
+    scheduleRemoved: Schema.Boolean,
+  }),
+])
+
 export const Request = Schema.TaggedStruct('request', {
   id: Schema.String,
   sessionId: Schema.String,
+  origin: RequestOrigin,
   text: Schema.String,
   receivedAt: Schema.Number,
   status: RequestStatus,
@@ -136,15 +150,6 @@ export type Session = typeof Session.Type
 
 export const SessionDetail = Schema.Struct({
   session: Session,
-  /** Occurrence が始めた Session のとき、Agent に渡した依頼の文。会話の最初の項目として見せる */
-  occurrence: Schema.optional(
-    Schema.Struct({
-      id: Schema.String,
-      scheduleId: Schema.String,
-      scheduledAt: Schema.Number,
-      prompt: Schema.String,
-    }),
-  ),
   /** 記録した順 */
   messages: Schema.Array(Message),
   /** 新しい順 */
@@ -237,9 +242,8 @@ export const Occurrence = Schema.Struct({
   scheduledAt: Schema.Number,
   recordedAt: Schema.Number,
   outcome: Schema.Union([
+    /** 依頼の文は、Run の Session の Schedule の Request が持つ */
     Schema.TaggedStruct('started', {
-      /** Run を始めたときの依頼の文 */
-      prompt: Schema.String,
       /** その Session を消すと、Run も無くなる */
       run: Schema.optional(
         Schema.Struct({ id: Schema.String, sessionId: Schema.String, status: RunStatus }),

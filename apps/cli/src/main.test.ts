@@ -116,6 +116,7 @@ const message = (status: RequestStatus, over: Partial<Request> = {}): Request =>
   _tag: 'request',
   id: 'm-1',
   sessionId: 's-1',
+  origin: { _tag: 'user' },
   text: 'hello',
   receivedAt: at,
   status,
@@ -287,8 +288,24 @@ test('session list は、動いている Run があればその id を、無け�
   expect((await kurumi(['session', 'list'], host)).out).toBe(`s-2\t${iso}\trun-2\ns-1\t${iso}\t-\n`)
 })
 
-test('session show は、Occurrence の依頼を先頭に、Request と Reply を記録の順に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
-  const scheduled = reply({ id: 'rp-0', requestIds: [], text: 'scheduled\n answer' })
+test('session show は、Request と Reply を記録の順に、Schedule の Request はその出どころと一緒に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
+  const scheduled = reply({ id: 'rp-0', requestIds: ['q-0'], text: 'scheduled\n answer' })
+  const fromSchedule = (scheduleRemoved: boolean) =>
+    message(
+      { _tag: 'answered', runId: 'run-1', replyId: 'rp-0' },
+      {
+        id: scheduleRemoved ? 'q-9' : 'q-0',
+        text: 'say\n  hi',
+        origin: {
+          _tag: 'schedule',
+          scheduleId: 'sch-1',
+          scheduleName: 'morning',
+          scheduledAt: at,
+          occurrenceId: 'occ-1',
+          scheduleRemoved,
+        },
+      },
+    )
   const answered = reply({ requestIds: ['m-1', 'm-2'] })
   const failed = reply({ id: 'rp-2', requestIds: ['m-3'], ok: false, error: 'error_max_turns' })
   const occurrenceRun = run({
@@ -297,8 +314,8 @@ test('session show は、Occurrence の依頼を先頭に、Request と Reply �
   })
   const detail: SessionDetail = {
     session: { id: 's-1', createdAt: at },
-    occurrence: { id: 'occ-1', scheduleId: 'sch-1', scheduledAt: at, prompt: 'say\n  hi' },
     messages: [
+      fromSchedule(false),
       scheduled,
       message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-1' }, { reply: answered }),
       message(
@@ -312,6 +329,7 @@ test('session show は、Occurrence の依頼を先頭に、Request と Reply �
       message({ _tag: 'pending', scheduled: true }, { id: 'm-5', text: 'fifth' }),
       message({ _tag: 'pending', scheduled: false }, { id: 'm-6', text: 'sixth' }),
       message({ _tag: 'unanswered', runId: 'run-2' }, { id: 'm-7', text: 'seventh' }),
+      fromSchedule(true),
     ],
     runs: [occurrenceRun],
     staleSandbox: true,
@@ -334,8 +352,8 @@ test('session show は、Occurrence の依頼を先頭に、Request と Reply �
       'stale sandbox\tyes',
       `created\t${iso}`,
       '',
-      'occ-1\tscheduled by schedule sch-1\tsay hi',
-      'rp-0\treply to no request\tscheduled answer',
+      `q-0\tanswered by reply rp-0, from schedule morning (sch-1) scheduled for ${iso}\tsay hi`,
+      'rp-0\treply to q-0\tscheduled answer',
       'm-1\tanswered by reply rp-1\thello',
       'm-2\tanswered by reply rp-1\tsecond',
       'rp-1\treply to m-1, m-2\tthe answer',
@@ -345,6 +363,7 @@ test('session show は、Occurrence の依頼を先頭に、Request と Reply �
       'm-5\tpending\tfifth',
       'm-6\tpending (no run is scheduled)\tsixth',
       'm-7\tunanswered\tseventh',
+      `q-9\tanswered by reply rp-0, from schedule morning (sch-1) scheduled for ${iso}, which was removed\tsay hi`,
       '',
       `run-1\tsucceeded\t${iso}\t1 replies\toccurrence occ-1 of schedule sch-1`,
       '',
@@ -513,7 +532,6 @@ test('schedule show は、Schedule に続けて Occurrence を、始めた Run �
     recordedAt: at,
     outcome: {
       _tag: 'started',
-      prompt: 'p',
       run: { id: 'run-3', sessionId: 's-3', status: { _tag: 'interrupted', by: 'user' } },
     },
   }
@@ -521,7 +539,7 @@ test('schedule show は、Schedule に続けて Occurrence を、始めた Run �
     schedule: morning,
     occurrences: [
       started,
-      { ...started, id: 'occ-2', outcome: { _tag: 'started', prompt: 'p' } },
+      { ...started, id: 'occ-2', outcome: { _tag: 'started' } },
       { ...started, id: 'occ-1', outcome: { _tag: 'skipped', reason: 'previousRunning' } },
     ],
   }

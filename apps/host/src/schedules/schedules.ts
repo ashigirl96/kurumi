@@ -108,6 +108,7 @@ export const makeSchedules = (
         if (hostStopping()) return undefined
         const ids: OccurrenceIds = {
           occurrenceId: crypto.randomUUID(),
+          requestId: crypto.randomUUID(),
           sessionId: crypto.randomUUID(),
           runId: newId(),
         }

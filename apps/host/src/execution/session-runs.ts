@@ -318,8 +318,8 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       ids.sessionId,
       'prompted',
       'schedule',
-      [{ id: ids.occurrenceId, text: input }],
-      [],
+      [{ id: ids.requestId, text: input }],
+      [ids.requestId],
     )
   const operations: SessionRunOperations = {
     listRuns: Effect.sync(() => db.runs().map(toRun)),
@@ -354,10 +354,8 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
                 Effect.map((ids) => ids.includes(id)),
                 Effect.orElseSucceed(() => true),
               )
-        const occurrence = db.occurrenceOfSession(id)
         return {
           session,
-          ...(occurrence === undefined ? {} : { occurrence }),
           messages: db.messagesOfSession(id).map(toMessage),
           runs: db.runsOfSession(id).map(toRun),
           staleSandbox,

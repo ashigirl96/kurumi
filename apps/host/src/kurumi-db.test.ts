@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { type Request, type Run, type SessionDetail } from '@kurumi/host-api'
+import { type Occurrence, type Request, type Run, type SessionDetail } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
 import { hostClient, until } from './testing/client.ts'
@@ -27,6 +27,8 @@ const sid = {
   one: '11111111-1111-4111-8111-111111111111',
   two: '22222222-2222-4222-8222-222222222222',
   three: '33333333-3333-4333-8333-333333333333',
+  four: '44444444-4444-4444-8444-444444444444',
+  five: '55555555-5555-4555-8555-555555555555',
 }
 
 const sent = {
@@ -418,27 +420,38 @@ const mid = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
 
 /**
  * Session one: A を受けた Run に B が途中で渡り、A の Reply の後に C が届き、B と C に別々に答えた。どれにも答えない失敗の
- * Reply があり、D は返事なし、E は待ち。Session two: Occurrence の Run の Reply の後に、利用者の F に答えた
+ * Reply があり、D は返事なし、E は待ち。Session two: Occurrence の Run の Reply の後に、利用者の F に答えた。
+ * Session three: Occurrence の Run が Reply を出さずに失敗した。Session four: Schedule を消した Occurrence の Run が
+ * 答えた。Session five: Occurrence の Run が動いている間に Host が落ちた
  */
 const writeVersion4 = (home: string) => {
   const db = new Database(join(home, 'kurumi.db'), { create: true, strict: true })
   db.run(version4)
   db.run(`
-    insert into sessions values ('${sid.one}', 100), ('${sid.two}', 200);
+    insert into sessions values ('${sid.one}', 100), ('${sid.two}', 200), ('${sid.three}', 400), ('${sid.four}', 500), ('${sid.five}', 600);
     insert into schedules values ('sch-1', 'daily', 'summarize', '{"kind":"once","at":"2026-01-01T00:00"}', 1, 0, 0, 0, 0);
-    insert into occurrences values ('occ-1', 'sch-1', 190, 200, 'summarize', null);
+    insert into occurrences values
+      ('occ-1', 'sch-1', 190, 200, 'summarize', null),
+      ('occ-2', 'sch-1', 390, 400, 'summarize', null),
+      ('occ-3', 'sch-1', 590, 600, 'summarize', null),
+      ('occ-4', 'sch-1', 90, 95, null, 'late');
     insert into runs (id, session_id, started_at, finished_at, status, detail, sent) values
       ('run-1', '${sid.one}', 100, 180, 'succeeded', '{"events":[],"toolCalls":[]}', '[]');
     insert into runs (id, session_id, started_at, finished_at, status, detail, occurrence_id) values
       ('run-2', '${sid.two}', 200, 220, 'succeeded', '{"events":[],"toolCalls":[]}', 'occ-1'),
-      ('run-3', '${sid.two}', 300, 320, 'succeeded', '{"events":[],"toolCalls":[]}', null);
+      ('run-3', '${sid.two}', 300, 320, 'succeeded', '{"events":[],"toolCalls":[]}', null),
+      ('run-5', '${sid.four}', 500, 520, 'succeeded', '{"events":[],"toolCalls":[]}', null);
+    insert into runs (id, session_id, started_at, finished_at, status, reason, detail, occurrence_id) values
+      ('run-4', '${sid.three}', 400, 420, 'failed', 'the agent crashed', '{"events":[],"toolCalls":[]}', 'occ-2'),
+      ('run-6', '${sid.five}', 600, null, 'running', null, '{"events":[],"toolCalls":[]}', 'occ-3');
     insert into replies (seq, run_id, created_at, ok, error, text) values
       (1, 'run-1', 120, 1, null, 'one'),
       (2, 'run-2', 210, 1, null, 'scheduled answer'),
       (3, 'run-1', 140, 1, null, 'b'),
       (4, 'run-1', 150, 1, null, 'c'),
       (5, 'run-1', 155, 0, 'error_max_turns', 'gave up'),
-      (6, 'run-3', 310, 1, null, 'f');
+      (6, 'run-3', 310, 1, null, 'f'),
+      (7, 'run-5', 510, 1, null, 'orphan');
     insert into messages (seq, id, session_id, text, received_at, outcome, run_id, reply_seq) values
       (1, '${mid(1)}', '${sid.one}', 'A', 100, 'answered', 'run-1', 1),
       (2, '${mid(2)}', '${sid.one}', 'B', 110, 'answered', 'run-1', 3),
@@ -448,6 +461,9 @@ const writeVersion4 = (home: string) => {
       (6, '${mid(5)}', '${sid.one}', 'E', 170, null, null, null);`)
   db.close()
 }
+
+const runOf = (o: Occurrence) =>
+  o.outcome._tag === 'started' ? o.outcome.run?.id : o.outcome.reason
 
 const shape = (x: SessionDetail['messages'][number]) =>
   x._tag === 'request'
@@ -481,16 +497,58 @@ test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対
       expect(one.runs[0]!.replies[3]).toMatchObject({ ok: false, error: 'error_max_turns' })
 
       const two = yield* kurumi.getSession(sid.two)
-      expect(two.occurrence).toEqual({
-        id: 'occ-1',
-        scheduleId: 'sch-1',
-        scheduledAt: 190,
-        prompt: 'summarize',
+      const [scheduled] = two.messages
+      expect(scheduled).toMatchObject({
+        _tag: 'request',
+        sessionId: sid.two,
+        text: 'summarize',
+        receivedAt: 200,
+        origin: {
+          _tag: 'schedule',
+          scheduleId: 'sch-1',
+          scheduleName: 'daily',
+          scheduledAt: 190,
+          occurrenceId: 'occ-1',
+          scheduleRemoved: false,
+        },
+        status: { _tag: 'answered', runId: 'run-2' },
       })
       expect(two.messages.map(shape)).toEqual([
-        'scheduled answer <- []',
+        'summarize answered by scheduled answer',
+        `scheduled answer <- [${scheduled!.id}]`,
         'F answered by f',
         `f <- [${mid(6)}]`,
+      ])
+      expect(two).not.toHaveProperty('occurrence')
+      expect((yield* kurumi.getRun('run-2')).occurrence).toEqual({
+        id: 'occ-1',
+        scheduleId: 'sch-1',
+      })
+
+      const failed = yield* kurumi.getSession(sid.three)
+      expect(failed.messages.map(shape)).toEqual(['summarize unanswered'])
+      expect(failed.messages[0]).toMatchObject({
+        origin: { occurrenceId: 'occ-2', scheduledAt: 390 },
+        status: { _tag: 'unanswered', runId: 'run-4' },
+      })
+      expect((yield* kurumi.getSession(sid.four)).messages.map(shape)).toEqual(['orphan <- []'])
+      const crashed = yield* kurumi.getSession(sid.five)
+      expect(crashed.runs[0]!.status).toEqual({ _tag: 'interrupted', by: 'host' })
+      expect(crashed.messages).toEqual([
+        expect.objectContaining({
+          origin: expect.objectContaining({ occurrenceId: 'occ-3' }),
+          status: { _tag: 'unanswered', runId: 'run-6' },
+        }),
+      ])
+      expect(
+        (yield* kurumi.getSchedule('sch-1')).occurrences
+          .filter((o) => o.id.startsWith('occ-'))
+          .map((o) => [o.id, runOf(o)]),
+      ).toEqual([
+        ['occ-3', 'run-6'],
+        ['occ-2', 'run-4'],
+        ['occ-1', 'run-2'],
+        ['occ-4', 'late'],
       ])
 
       const g = yield* kurumi.sendMessage({ text: 'G', sessionId: sid.two })
@@ -498,7 +556,7 @@ test('手順 4 の kurumi.db を開くと、Message と Reply が今の順と対
       agent.read()
       agent.answer('g')
       yield* settled(kurumi, g.id)
-      expect((yield* kurumi.getSession(sid.two)).messages.slice(3).map(shape)).toEqual([
+      expect((yield* kurumi.getSession(sid.two)).messages.slice(4).map(shape)).toEqual([
         'G answered by g',
         `g <- [${g.id}]`,
       ])

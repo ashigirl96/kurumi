@@ -12,6 +12,7 @@ import {
   kurumiHome,
   type Message,
   type Occurrence,
+  type Request as HostRequest,
   type RequestStatus,
   type Run,
   type Schedule as HostSchedule,
@@ -81,9 +82,14 @@ const statusText = (status: RequestStatus) =>
     unanswered: () => 'unanswered',
   })
 
+const originText = ({ origin: o }: HostRequest) =>
+  o._tag === 'user'
+    ? ''
+    : `, from schedule ${o.scheduleName} (${o.scheduleId}) scheduled for ${new Date(o.scheduledAt).toISOString()}${o.scheduleRemoved ? ', which was removed' : ''}`
+
 const messageLine = (m: Message) =>
   m._tag === 'request'
-    ? `${m.id}\t${statusText(m.status)}\t${oneLine(m.text)}`
+    ? `${m.id}\t${statusText(m.status)}${originText(m)}\t${oneLine(m.text)}`
     : `${m.id}\t${m.ok ? 'reply' : `failed reply (${m.error ?? 'unknown'})`} to ${
         m.requestIds.length === 0 ? 'no request' : m.requestIds.join(', ')
       }\t${oneLine(m.text)}`
@@ -470,7 +476,6 @@ const session = Command.make('session').pipe(
       Effect.fn(function* ({ id }) {
         const {
           session: s,
-          occurrence,
           messages,
           runs,
           staleSandbox,
@@ -480,17 +485,13 @@ const session = Command.make('session').pipe(
         yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
         yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
         yield* Console.log('')
-        if (occurrence)
-          yield* Console.log(
-            `${occurrence.id}\tscheduled by schedule ${occurrence.scheduleId}\t${oneLine(occurrence.prompt)}`,
-          )
         for (const m of messages) yield* Console.log(messageLine(m))
-        if (occurrence || messages.length > 0) yield* Console.log('')
+        if (messages.length > 0) yield* Console.log('')
         for (const r of runs) yield* printRun(r)
       }),
     ).pipe(
       Command.withDescription(
-        'Show a Session with its Requests and Replies in the order they were recorded, then its Runs, led by the request of the Occurrence that started it',
+        'Show a Session with its Requests and Replies in the order they were recorded, then its Runs',
       ),
     ),
     Command.make(

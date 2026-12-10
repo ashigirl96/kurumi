@@ -11,7 +11,6 @@ import type {
   RunStatus,
   ScheduleRule,
   Session,
-  SessionDetail,
 } from '@kurumi/host-api'
 
 import { kurumiDbPath } from './home.ts'
@@ -24,6 +23,7 @@ type StoredSession = Omit<Session, 'runningRunId'>
 
 export type OccurrenceIds = {
   readonly occurrenceId: string
+  readonly requestId: string
   readonly sessionId: string
   readonly runId: string
 }
@@ -81,7 +81,6 @@ type OccurrenceRow = {
   schedule_id: string
   scheduled_at: number
   recorded_at: number
-  prompt: string | null
   skipped: 'late' | 'previousRunning' | null
   run_id: string | null
   session_id: string | null
@@ -104,6 +103,11 @@ type MessageRow = {
   ok: number | null
   error: string | null
   request_ids: string | null
+  schedule_id: string | null
+  schedule_name: string | null
+  scheduled_at: number | null
+  occurrence_id: string | null
+  schedule_removed: number | null
 }
 
 const emptyDetail: Detail = { events: [], toolCalls: [] }
@@ -144,7 +148,6 @@ const toOccurrence = (r: OccurrenceRow): Occurrence => ({
       ? { _tag: 'skipped', reason: r.skipped }
       : {
           _tag: 'started',
-          prompt: r.prompt!,
           ...(r.run_id === null
             ? {}
             : {
@@ -181,6 +184,17 @@ const toRequest = (m: MessageRow, reply: Reply | undefined): StoredRequest => ({
   _tag: 'request',
   id: m.id,
   sessionId: m.session_id,
+  origin:
+    m.schedule_id === null
+      ? { _tag: 'user' }
+      : {
+          _tag: 'schedule',
+          scheduleId: m.schedule_id,
+          scheduleName: m.schedule_name!,
+          scheduledAt: m.scheduled_at!,
+          occurrenceId: m.occurrence_id!,
+          scheduleRemoved: m.schedule_removed === 1,
+        },
   text: m.text,
   receivedAt: m.created_at,
   ...(reply === undefined ? {} : { reply }),
@@ -219,6 +233,8 @@ const runSelect = `
 const messageSelect = `
   select m.seq, m.id, m.session_id, m.kind, m.text, m.created_at, m.outcome, m.run_id, m.reply_seq,
     m.ok, m.error, a.id as reply_id,
+    m.schedule_id, m.schedule_name, m.scheduled_at, m.occurrence_id,
+    not exists (select 1 from schedules s where s.id = m.schedule_id) as schedule_removed,
     case m.kind when 'reply' then
       (select json_group_array(id) from (select q.id from messages q where q.reply_seq = m.seq order by q.seq))
     end as request_ids
@@ -437,6 +453,65 @@ const mergeConversation = (db: Database) => {
   })
 }
 
+type OccurrenceRequest = {
+  occurrence_id: string
+  schedule_id: string
+  schedule_name: string
+  scheduled_at: number
+  recorded_at: number
+  prompt: string
+  run_id: string
+  session_id: string
+  running: number
+  reply_seq: number | null
+}
+
+/**
+ * Occurrence の依頼の文を、その Run の Session の最初の Message として書く。Occurrence の Session では依頼が最初に
+ * 書かれるはずだったので、表のどの `seq` より小さい `seq` を付ける
+ */
+const moveOccurrencePrompts = (db: Database) => {
+  const rows = db
+    .query<OccurrenceRequest, []>(
+      `select o.id as occurrence_id, o.schedule_id, s.name as schedule_name, o.scheduled_at, o.recorded_at,
+         o.prompt, r.id as run_id, r.session_id, r.status = 'running' as running,
+         (select min(m.seq) from messages m where m.run_id = r.id and m.kind = 'reply') as reply_seq
+       from occurrences o join schedules s on s.id = o.schedule_id join runs r on r.occurrence_id = o.id
+       order by o.recorded_at desc`,
+    )
+    .all()
+  let { seq } = db
+    .query<{ seq: number }, []>('select coalesce(min(seq), 1) as seq from messages')
+    .get()!
+  const add = db.query(
+    `insert into messages (seq, id, session_id, kind, text, created_at, outcome, run_id, reply_seq, reply_kind,
+       schedule_id, schedule_name, scheduled_at, occurrence_id)
+     values (?, ?, ?, 'request', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const send = db.query('update runs set sent = json_array(?) where id = ?')
+  for (const o of rows) {
+    const id = crypto.randomUUID()
+    // 動いていた Run は、起動の後の照合が返事なしにする
+    const outcome = o.reply_seq !== null ? 'answered' : o.running === 1 ? null : 'read'
+    add.run(
+      --seq,
+      id,
+      o.session_id,
+      o.prompt,
+      o.recorded_at,
+      outcome,
+      outcome === null ? null : o.run_id,
+      o.reply_seq,
+      o.reply_seq === null ? null : 'reply',
+      o.schedule_id,
+      o.schedule_name,
+      o.scheduled_at,
+      o.occurrence_id,
+    )
+    send.run(id, o.run_id)
+  }
+}
+
 /** 順に並べた、スキーマを進める手順。`user_version` が手順の数と同じなら当て終えている。足すだけで、並べ替えと書き換えはしない */
 const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] = [
   (db, legacy) => {
@@ -483,6 +558,36 @@ const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] =
       create index messages_by_session on messages (session_id);
       create index messages_by_run on messages (run_id);
       create index messages_by_reply on messages (reply_seq);`)
+  },
+  // Occurrence の依頼の文を、Schedule の Request として Session に移す。Schedule の欄は値で持ち、外部キーにしない
+  (db) => {
+    db.run(`
+      alter table messages add column schedule_id text;
+      alter table messages add column schedule_name text;
+      alter table messages add column scheduled_at integer;
+      alter table messages add column occurrence_id text check (
+        (occurrence_id is null) = (schedule_id is null)
+        and (occurrence_id is null) = (schedule_name is null)
+        and (occurrence_id is null) = (scheduled_at is null)
+        and (occurrence_id is null or kind = 'request'));`)
+    moveOccurrencePrompts(db)
+    // 古い表を消すと Run の occurrence_id が外部キーの動作で消えるので、控えて戻す
+    db.run(`
+      create temp table run_occurrences as select id, occurrence_id from runs where occurrence_id is not null;
+      create table occurrences_without_prompt (
+        id text primary key,
+        schedule_id text not null references schedules(id) on delete cascade,
+        scheduled_at integer not null,
+        recorded_at integer not null,
+        skipped text check (skipped in ('late', 'previousRunning')),
+        unique (schedule_id, scheduled_at)
+      ) strict;
+      insert into occurrences_without_prompt select id, schedule_id, scheduled_at, recorded_at, skipped from occurrences;
+      drop table occurrences;
+      alter table occurrences_without_prompt rename to occurrences;
+      update runs set occurrence_id = (select t.occurrence_id from run_occurrences t where t.id = runs.id)
+        where id in (select id from run_occurrences);
+      drop table run_occurrences;`)
   },
 ]
 
@@ -617,7 +722,7 @@ export const openKurumiDb = (home: string) => {
         `update messages set outcome = 'read', run_id = ?1
          where outcome is null
            and id in (select value from json_each((select sent from runs where id = ?1)))
-           and id not in (select value from json_each(?2))`,
+           and (schedule_id is not null or id not in (select value from json_each(?2)))`,
       ).run(f.runId, JSON.stringify([...f.unread]))
     },
   )
@@ -628,7 +733,7 @@ export const openKurumiDb = (home: string) => {
          run_id = (select r.id from runs r, json_each(r.sent) j where r.status = 'running' and j.value = messages.id)
        where outcome is null
          and exists (select 1 from runs r, json_each(r.sent) j where r.status = 'running' and j.value = messages.id)
-         and id not in (select value from json_each(?))`,
+         and (schedule_id is not null or id not in (select value from json_each(?)))`,
     ).run(JSON.stringify([...unread]))
     db.run(
       "update runs set status = 'interrupted', interrupted_by = 'host' where status = 'running'",
@@ -678,11 +783,31 @@ export const openKurumiDb = (home: string) => {
       if (decision._tag === 'start') {
         db.query('insert into sessions (id, created_at) values (?, ?)').run(ids.sessionId, now)
         db.query(
-          'insert into occurrences (id, schedule_id, scheduled_at, recorded_at, prompt) values (?, ?, ?, ?, ?)',
-        ).run(ids.occurrenceId, scheduleId, decision.scheduledAt, now, schedule.prompt)
+          'insert into occurrences (id, schedule_id, scheduled_at, recorded_at) values (?, ?, ?, ?)',
+        ).run(ids.occurrenceId, scheduleId, decision.scheduledAt, now)
         db.query(
-          "insert into runs (id, session_id, started_at, status, detail, sent, occurrence_id) values (?, ?, ?, 'running', ?, '[]', ?)",
-        ).run(ids.runId, ids.sessionId, now, JSON.stringify(emptyDetail), ids.occurrenceId)
+          `insert into messages (id, session_id, kind, text, created_at, schedule_id, schedule_name, scheduled_at, occurrence_id)
+           values (?, ?, 'request', ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          ids.requestId,
+          ids.sessionId,
+          schedule.prompt,
+          now,
+          scheduleId,
+          schedule.name,
+          decision.scheduledAt,
+          ids.occurrenceId,
+        )
+        db.query(
+          "insert into runs (id, session_id, started_at, status, detail, sent, occurrence_id) values (?, ?, ?, 'running', ?, json_array(?), ?)",
+        ).run(
+          ids.runId,
+          ids.sessionId,
+          now,
+          JSON.stringify(emptyDetail),
+          ids.requestId,
+          ids.occurrenceId,
+        )
       }
       return { schedule, decision }
     },
@@ -734,7 +859,7 @@ export const openKurumiDb = (home: string) => {
     pendingMessages: (sessionId: string) =>
       db
         .query<{ id: string; text: string }, [string]>(
-          "select id, text from messages where session_id = ? and kind = 'request' and outcome is null order by seq",
+          "select id, text from messages where session_id = ? and kind = 'request' and schedule_id is null and outcome is null order by seq",
         )
         .all(sessionId),
     pendingAmong: (ids: readonly string[]) =>
@@ -790,29 +915,13 @@ export const openKurumiDb = (home: string) => {
     occurrencesOf: (scheduleId: string) =>
       db
         .query<OccurrenceRow, [string]>(
-          `select o.id, o.schedule_id, o.scheduled_at, o.recorded_at, o.prompt, o.skipped,
+          `select o.id, o.schedule_id, o.scheduled_at, o.recorded_at, o.skipped,
              r.id as run_id, r.session_id, r.status, r.reason, r.interrupted_by
            from occurrences o left join runs r on r.occurrence_id = o.id
            where o.schedule_id = ? order by o.scheduled_at desc`,
         )
         .all(scheduleId)
         .map(toOccurrence),
-    occurrenceOfSession: (sessionId: string): SessionDetail['occurrence'] => {
-      const row = db
-        .query<{ id: string; schedule_id: string; scheduled_at: number; prompt: string }, [string]>(
-          `select o.id, o.schedule_id, o.scheduled_at, o.prompt
-           from runs r join occurrences o on o.id = r.occurrence_id where r.session_id = ? limit 1`,
-        )
-        .get(sessionId)
-      return row === null
-        ? undefined
-        : {
-            id: row.id,
-            scheduleId: row.schedule_id,
-            scheduledAt: row.scheduled_at,
-            prompt: row.prompt,
-          }
-    },
     insertSchedule: (s: Omit<StoredSchedule, 'occurred'>) =>
       db
         .query(

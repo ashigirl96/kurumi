@@ -460,6 +460,7 @@ const message = (
   _tag: 'request',
   id,
   sessionId: 's-new',
+  origin: { _tag: 'user' },
   text,
   receivedAt: now - ago,
   status,
@@ -846,7 +847,6 @@ const occurrences: Occurrence[] = [
     recordedAt: now - 2_000,
     outcome: {
       _tag: 'started',
-      prompt: 'check the inbox',
       run: { id: 'run-2', sessionId: 's-old', status: { _tag: 'succeeded' } },
     },
   },
@@ -862,7 +862,7 @@ const occurrences: Occurrence[] = [
     scheduleId: 'sch-1',
     scheduledAt: Date.parse('2026-12-05T00:00:00Z'),
     recordedAt: now - 4_000,
-    outcome: { _tag: 'started', prompt: 'check the inbox' },
+    outcome: { _tag: 'started' },
   },
 ]
 
@@ -951,7 +951,24 @@ test('Run の詳細は、Occurrence の Run だけ Occurrence と Schedule を�
   expect(screen.getByRole('button', { name: /run-o/, expanded: true })).toBeTruthy()
 })
 
-test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run の Reply を会話の最初に置き、Schedule を開ける', () => {
+const scheduleRequest = (scheduleRemoved: boolean): HostRequest => ({
+  _tag: 'request',
+  id: 'q-o',
+  sessionId: 's-1',
+  origin: {
+    _tag: 'schedule',
+    scheduleId: 'sch-1',
+    scheduleName: 'morning check',
+    scheduledAt: now - 2_000,
+    occurrenceId: 'o-7',
+    scheduleRemoved,
+  },
+  text: 'check the inbox',
+  receivedAt: now - 1_000,
+  status: { _tag: 'answered', runId: 'run-o', replyId: '9' },
+})
+
+test('Occurrence の Session の会話は、Schedule の Request を記録の順に置き、Schedule の名前と予定の時刻を示して Schedule を開ける。Reply はその Request を参照で示す', () => {
   const opened: string[] = []
   const requestReply: Reply = {
     _tag: 'reply',
@@ -960,17 +977,7 @@ test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run �
     createdAt: now - 500,
     ok: true,
     text: 'nothing new in the inbox',
-    requestIds: [],
-  }
-  const laterUnbound: Reply = {
-    _tag: 'reply',
-    id: '10',
-    runId: 'run-m',
-    createdAt: now - 100,
-    ok: false,
-    error: 'error_during_execution',
-    text: 'the later run failed',
-    requestIds: [],
+    requestIds: ['q-o'],
   }
   const followUp = message('m-1', 'and the calendar?', 100, { _tag: 'pending', scheduled: true })
   render(
@@ -981,17 +988,8 @@ test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run �
         sessions={sessions}
         detail={{
           session: sessions[0]!,
-          occurrence: {
-            id: 'o-7',
-            scheduleId: 'sch-1',
-            scheduledAt: now - 2_000,
-            prompt: 'check the inbox',
-          },
-          messages: [requestReply, followUp, laterUnbound],
-          runs: [
-            run('run-m', 's-1'),
-            { ...run('run-o', 's-1'), occurrence: { id: 'o-7', scheduleId: 'sch-1' } },
-          ],
+          messages: [scheduleRequest(false), requestReply, followUp],
+          runs: [{ ...run('run-o', 's-1'), occurrence: { id: 'o-7', scheduleId: 'sch-1' } }],
           staleSandbox: false,
         }}
         select={() => {}}
@@ -1000,12 +998,44 @@ test('Occurrence の Session の詳細は、依頼の文と Occurrence の Run �
     </Navigate.Provider>,
   )
   const items = screen.getAllByRole('listitem')
-  expect(items).toHaveLength(4)
-  within(items[0]!).getByText('Request from a schedule')
+  expect(items).toHaveLength(3)
+  within(items[0]!).getByText(/Request from schedule morning check/)
+  expect(
+    within(items[0]!)
+      .getAllByRole('time', { hidden: true })
+      .map((t) => t.getAttribute('datetime')),
+  ).toContain(new Date(now - 2_000).toISOString())
   within(items[0]!).getByText('check the inbox', { selector: 'pre' })
+  within(items[0]!).getByText('Answered')
   within(items[1]!).getByText('nothing new in the inbox')
+  within(items[1]!).getByText(/answers 1 request: “check the inbox”/)
   within(items[2]!).getByText('and the calendar?', { selector: 'pre' })
-  within(items[3]!).getByText('the later run failed')
+  expect(within(items[0]!).queryByText(/was removed/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Show schedule sch-1' }))
   expect(opened).toEqual(['sch-1'])
+})
+
+test('Schedule を消した後の Schedule の Request は、Schedule の名前と予定の時刻を示したまま、Schedule を消したことを示し、Schedule を開くボタンを出さない', () => {
+  render(
+    <SessionsPanel
+      sessions={sessions}
+      detail={{
+        session: sessions[0]!,
+        messages: [scheduleRequest(true)],
+        runs: [],
+        staleSandbox: false,
+      }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  const [item] = screen.getAllByRole('listitem')
+  within(item!).getByText(/Request from schedule morning check/)
+  within(item!).getByText(/The schedule was removed/)
+  expect(
+    within(item!)
+      .getAllByRole('time', { hidden: true })
+      .map((t) => t.getAttribute('datetime')),
+  ).toContain(new Date(now - 2_000).toISOString())
+  expect(screen.queryByRole('button', { name: 'Show schedule sch-1' })).toBeNull()
 })

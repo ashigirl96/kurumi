@@ -150,26 +150,28 @@ const ReplyView = ({
   </div>
 )
 
-const OccurrenceRequest = ({ request }: { request: NonNullable<SessionDetail['occurrence']> }) => {
+const Origin = ({ request }: { request: Request }) => {
   const navigate = useContext(Navigate)
-  return (
-    <div className="card stack">
-      <p>
-        <span className="badge" data-state="active">
-          Request from a schedule
-        </span>{' '}
-        <span className="muted">
-          scheduled for <Time ms={request.scheduledAt} />
-        </span>{' '}
+  const o = request.origin
+  return o._tag === 'user' ? (
+    <span className="muted">
+      Message <Time ms={request.receivedAt} />
+    </span>
+  ) : (
+    <>
+      <span className="muted">
+        Request from schedule {o.scheduleName}, scheduled for <Time ms={o.scheduledAt} />
+        {o.scheduleRemoved ? '. The schedule was removed.' : ''}
+      </span>{' '}
+      {o.scheduleRemoved ? null : (
         <Button
-          aria-label={`Show schedule ${request.scheduleId}`}
-          onClick={() => navigate.schedule(request.scheduleId)}
+          aria-label={`Show schedule ${o.scheduleId}`}
+          onClick={() => navigate.schedule(o.scheduleId)}
         >
           Show schedule
         </Button>
-      </p>
-      <pre>{request.prompt}</pre>
-    </div>
+      )}
+    </>
   )
 }
 
@@ -179,9 +181,7 @@ const RequestView = ({ request }: { request: Request }) => (
       <span className="badge" data-state={messageState[request.status._tag]}>
         {requestLabel(request.status)}
       </span>{' '}
-      <span className="muted">
-        Message <Time ms={request.receivedAt} />
-      </span>
+      <Origin request={request} />
     </p>
     <pre>{request.text}</pre>
     {requestNote(request.status) ? <p className="muted">{requestNote(request.status)}</p> : null}
@@ -189,23 +189,12 @@ const RequestView = ({ request }: { request: Request }) => (
 )
 
 /** Host の記録した順だけで並べる。時計は戻りうるので、時刻では並べ替えない */
-const Conversation = ({
-  request,
-  messages,
-}: {
-  request?: SessionDetail['occurrence']
-  messages: readonly Message[]
-}) => {
+const Conversation = ({ messages }: { messages: readonly Message[] }) => {
   const textOf = new Map(messages.map((m) => [m.id, m.text]))
-  return request === undefined && messages.length === 0 ? (
+  return messages.length === 0 ? (
     <Empty>No messages in this session yet.</Empty>
   ) : (
     <ol className="stack conversation">
-      {request ? (
-        <li>
-          <OccurrenceRequest request={request} />
-        </li>
-      ) : null}
       {messages.map((m) => (
         <li key={`${m._tag}-${m.id}`}>
           {m._tag === 'request' ? (
@@ -843,7 +832,7 @@ export const RunsPanel = ({
 )
 
 const SessionView = ({
-  detail: { session: s, occurrence, messages, runs, staleSandbox },
+  detail: { session: s, messages, runs, staleSandbox },
   removed,
   refresh,
 }: {
@@ -909,7 +898,7 @@ const SessionView = ({
       </div>
       <InlineError message={message} />
       <h3>Messages and replies</h3>
-      <Conversation request={occurrence} messages={messages} />
+      <Conversation messages={messages} />
       <SendMessage sessionId={s.id} refresh={refresh} />
       <h3>Runs</h3>
       {runs.length === 0 ? (

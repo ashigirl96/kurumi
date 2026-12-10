@@ -40,7 +40,7 @@ test('数秒先の Once の Schedule は、本物の時計で Occurrence を記�
     expect(occurrence).toMatchObject({
       scheduleId: schedule.id,
       scheduledAt,
-      outcome: { _tag: 'started', prompt: 'summarize the inbox' },
+      outcome: { _tag: 'started' },
     })
     expect(occurrence.recordedAt).toBeGreaterThanOrEqual(scheduledAt)
     if (occurrence.outcome._tag !== 'started' || occurrence.outcome.run === undefined)
@@ -51,6 +51,13 @@ test('数秒先の Once の Schedule は、本物の時計で Occurrence を記�
     expect(run.status).toEqual({ _tag: 'running' })
     expect(run.occurrence).toEqual({ id: occurrence.id, scheduleId: schedule.id })
     expect(run.sessionId).toBe(sessionId)
+    expect((await ok((c) => c.sessions.get({ params: { id: sessionId } }))).messages).toEqual([
+      expect.objectContaining({
+        text: 'summarize the inbox',
+        origin: expect.objectContaining({ _tag: 'schedule', occurrenceId: occurrence.id }),
+        status: { _tag: 'delivered', runId },
+      }),
+    ])
     expect(await ok((c) => c.sessions.list())).toEqual([
       { id: sessionId, createdAt: occurrence.recordedAt, runningRunId: runId },
     ])
