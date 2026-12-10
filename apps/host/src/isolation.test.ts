@@ -129,7 +129,14 @@ beforeAll(async () => {
   cpSync(kurumiInstructionsDir, dirs.instructionsDir, { recursive: true })
   writeCodemodeFiles(
     dir,
-    [{ name: 'github', ...templates['github']!, enabled: true }],
+    [
+      {
+        name: 'github',
+        ...templates['github']!,
+        enabled: true,
+        plugin: { ...templates['github']!.plugin!, enabled: true },
+      },
+    ],
     await readActions(image),
   )
   spec = {
