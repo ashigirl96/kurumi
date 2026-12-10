@@ -135,7 +135,7 @@ const morning: Schedule = {
 const github: Connection = {
   name: 'github',
   enabled: true,
-  plugin: 'github',
+  plugin: { name: 'github', enabled: true },
   destinations: [
     { host: 'github.com', port: 443, attach: { kind: 'basic', username: 'x-access-token' } },
     {
@@ -201,7 +201,13 @@ test('connection add は秘密を標準入力から読んで要求の本文に�
 
 test('connection list と templates は、1 行に 1 つ、タブで区切って出す', async () => {
   await using host = fakeHost({
-    'GET /api/connections': { body: [github, anthropic] satisfies Connection[] },
+    'GET /api/connections': {
+      body: [
+        github,
+        anthropic,
+        { ...github, name: 'work', plugin: { name: 'github', enabled: false } },
+      ] satisfies Connection[],
+    },
     'GET /api/templates': {
       body: [
         { name: 'anthropic', destinations: anthropic.destinations, secretPrefix: 'sk-ant-oat' },
@@ -215,7 +221,7 @@ test('connection list と templates は、1 行に 1 つ、タブで区切って
     },
   })
   expect((await kurumi(['connection', 'list'], host)).out).toBe(
-    'github\tenabled\tgithub.com:443 api.github.com:443\tgithub\nanthropic\tdisabled\tapi.anthropic.com:443\t-\n',
+    'github\tenabled\tgithub.com:443 api.github.com:443\tgithub\nanthropic\tdisabled\tapi.anthropic.com:443\t-\nwork\tenabled\tgithub.com:443 api.github.com:443\tgithub (disabled)\n',
   )
   expect((await kurumi(['connection', 'templates'], host)).out).toBe(
     'anthropic\tapi.anthropic.com:443\t-\ngithub\tgithub.com:443 api.github.com:443\tgithub\n',
@@ -234,6 +240,22 @@ test('connection の enable・disable・remove は、名前を道に入れて送
     { route: 'PUT /api/connections/github/enabled', body: { enabled: false } },
     { route: 'PUT /api/connections/github/enabled', body: { enabled: true } },
     { route: 'DELETE /api/connections/github', body: undefined },
+  ])
+})
+
+test('connection plugin の enable・disable は、名前を道に入れて送り、結果を 1 行で出す', async () => {
+  await using host = fakeHost({
+    'PUT /api/connections/github/plugin/enabled': { body: github satisfies Connection },
+  })
+  expect((await kurumi(['connection', 'plugin', 'disable', 'github'], host)).out).toBe(
+    'disabled plugin github of github\n',
+  )
+  expect((await kurumi(['connection', 'plugin', 'enable', 'github'], host)).out).toBe(
+    'enabled plugin github of github\n',
+  )
+  expect(host.requests).toEqual([
+    { route: 'PUT /api/connections/github/plugin/enabled', body: { enabled: false } },
+    { route: 'PUT /api/connections/github/plugin/enabled', body: { enabled: true } },
   ])
 })
 

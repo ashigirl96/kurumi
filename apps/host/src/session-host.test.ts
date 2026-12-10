@@ -157,6 +157,48 @@ test('Action の案内と Codemode の設定は、Connection の追加・無効�
   }
 })
 
+test('Connection が有効でも Plugin が無効なら、Codemode の設定と Action の案内から外れ、Host を起こし直しても Connection の有効・無効の切り替えでも変わらず、Plugin を有効にすると戻る', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok } = await readyClient(h)
+    await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
+    await ok((c) =>
+      c.connections.setPluginEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
+    )
+    expect(kurumiOnly(ruleOf(h.home))).toBe(true)
+    expect(configOf(h.home)).toEqual({ connections: [] })
+
+    await h.kill()
+    rmSync(join(h.home, 'etc'), { recursive: true })
+    const restarted = await docker.start(h.home)
+    try {
+      await until(() => ruleOf(h.home), kurumiOnly)
+      expect(configOf(h.home)).toEqual({ connections: [] })
+      const again = await readyClient(restarted)
+      await again.ok((c) =>
+        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
+      )
+      await again.ok((c) =>
+        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
+      )
+      expect(kurumiOnly(ruleOf(h.home))).toBe(true)
+      expect(configOf(h.home)).toEqual({ connections: [] })
+
+      await again.ok((c) =>
+        c.connections.setPluginEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
+      )
+      expect(ruleOf(h.home)).toContain('- github.issue.get [read] Get an issue')
+      expect(configOf(h.home).connections.map((c) => c.name)).toEqual(['github'])
+    } finally {
+      await restarted.stop()
+    }
+  } finally {
+    rmSync(h.home, { recursive: true, force: true })
+    docker.remove()
+  }
+})
+
 test('Host を起こすと、Kurumi Home の etc/claude-code は正本と Action の案内になり、利用者が足したものは消える', async () => {
   const docker = fakeDocker()
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))

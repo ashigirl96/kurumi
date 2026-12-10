@@ -29,7 +29,7 @@ test('秘密は封をして置き、一覧には出さず、開き直しても�
       name: 'github',
       destinations: [...github],
       enabled: true,
-      plugin: { name: 'github', secretField: 'token' },
+      plugin: { name: 'github', secretField: 'token', enabled: true },
     },
   ])
   store.close()
@@ -63,7 +63,7 @@ test('Template の Plugin は Connection に写り、Plugin の無い Connection
       name: 'github',
       destinations: [...github],
       enabled: true,
-      plugin: { name: 'github', secretField: 'token' },
+      plugin: { name: 'github', secretField: 'token', enabled: true },
     },
   ])
   store.close()
@@ -175,4 +175,56 @@ test('鍵が違えば秘密は開けない', () => {
   const other = openConnections(dir)
   expect(() => other.credentials()).toThrow()
   other.close()
+})
+
+test('追加した Connection の Plugin は有効で、無効にすると開き直しても残る', () => {
+  const dir = fresh()
+  const store = openConnections(dir)
+  store.add('github', undefined, 'github_pat_x')
+  expect(store.list()[0]?.plugin?.enabled).toBe(true)
+  store.setPluginEnabled('github', false)
+  store.setPluginEnabled('github', false)
+  store.close()
+
+  const reopened = openConnections(dir)
+  expect(reopened.list()[0]?.plugin?.enabled).toBe(false)
+  reopened.setPluginEnabled('github', true)
+  expect(reopened.list()[0]?.plugin?.enabled).toBe(true)
+  reopened.close()
+})
+
+test('Connection の有効・無効と Plugin の有効・無効は互いに触らず、Plugin を無効にしても秘密は渡る', () => {
+  const store = openConnections(fresh())
+  store.add('github', undefined, 'github_pat_x')
+  store.setPluginEnabled('github', false)
+  expect(store.credentials().get('api.github.com:443')?.secret).toBe('github_pat_x')
+
+  store.setEnabled('github', false)
+  expect(store.list()[0]).toMatchObject({ enabled: false, plugin: { enabled: false } })
+  expect(store.credentials().size).toBe(0)
+  store.setEnabled('github', true)
+  expect(store.list()[0]).toMatchObject({ enabled: true, plugin: { enabled: false } })
+
+  store.setPluginEnabled('github', true)
+  store.setEnabled('github', false)
+  expect(store.list()[0]).toMatchObject({ enabled: false, plugin: { enabled: true } })
+  store.close()
+})
+
+test('Connection を消して足し直すと、Plugin は有効に戻る', () => {
+  const store = openConnections(fresh())
+  store.add('github', undefined, 'github_pat_x')
+  store.setPluginEnabled('github', false)
+  store.remove('github')
+  store.add('github', undefined, 'github_pat_x')
+  expect(store.list()[0]?.plugin?.enabled).toBe(true)
+  store.close()
+})
+
+test('Plugin の有効・無効は、無い Connection と Plugin の無い Connection では断る', () => {
+  const store = openConnections(fresh())
+  store.add('anthropic', undefined, 'sk-ant-oat-x')
+  expect(() => store.setPluginEnabled('nope', false)).toThrow(ConnectionError)
+  expect(() => store.setPluginEnabled('anthropic', false)).toThrow('has no Plugin')
+  store.close()
 })

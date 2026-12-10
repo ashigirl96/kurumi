@@ -67,7 +67,7 @@ _Avoid_: container、agent container
 ## 境界
 
 **Connection（接続）**:
-1 つの外部サービスとの繋がり。Credential と、それを送ってよい宛先と付け方を持ち、多くて 1 つの Plugin に対応する。宛先は 1 つの Connection だけに属する。Kurumi Home ごとに保管し、有効か無効かも保管で持つ。足した Connection は有効で、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶことはしない。
+1 つの外部サービスとの繋がり。Credential と、それを送ってよい宛先と付け方を持ち、多くて 1 つの Plugin に対応する。宛先は 1 つの Connection だけに属する。Kurumi Home ごとに保管し、有効か無効かと、対応する Plugin が有効か無効かを、別々に保管で持つ。足した Connection とその Plugin は有効で、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶことはしない。Plugin が無効でも、Credential Gateway は有効な Connection の宛先への要求に Credential を付ける。
 _Avoid_: integration、account、link
 
 **Credential（資格情報）**:
@@ -97,7 +97,7 @@ _Avoid_: rule、permission、ACL
 ## 機能
 
 **Codemode（コードモード）**:
-Agent が Agent Sandbox の中で JavaScript を書いて動かし、Plugin の Action を 1 つのコードで組み合わせて呼ぶ仕組み。Kurumi が作ったものではなく、Agent Sandbox のイメージに入れた外部の部品で、Agent は Bash から `codemode exec` で呼ぶ。Kurumi 自身の Plugin（`kurumi`）と、有効な Connection の Plugin だけを読み込む。設定は Host が Kurumi Home に作り、Credential の代わりに偽の値を持つ。Codemode は認可をせず、Action が外部へ送る要求に Credential を付けるか断るかは Credential Gateway が決める。
+Agent が Agent Sandbox の中で JavaScript を書いて動かし、Plugin の Action を 1 つのコードで組み合わせて呼ぶ仕組み。Kurumi が作ったものではなく、Agent Sandbox のイメージに入れた外部の部品で、Agent は Bash から `codemode exec` で呼ぶ。Kurumi 自身の Plugin（`kurumi`）と、有効な Connection の有効な Plugin だけを読み込む。設定は Host が Kurumi Home に作り、Credential の代わりに偽の値を持つ。Codemode は認可をせず、Action が外部へ送る要求に Credential を付けるか断るかは Credential Gateway が決める。
 _Avoid_: MCP、tool server、script runner
 
 **Action（アクション）**:
@@ -105,13 +105,13 @@ Agent がコードから呼び出せる、名前付きの操作。名前・説�
 _Avoid_: tool、command、operation
 
 **Plugin（プラグイン）**:
-関連する Action をまとめ、Codemode に提供するもの。
+関連する Action をまとめ、Codemode に提供するもの。Connection に対応する Plugin は、その Connection と Plugin の両方が有効なときだけ、Codemode の設定と Kurumi Instructions の Action の案内に入る。有効か無効かの正本は Connection の保管にあり、Host が変更のたびにその 2 つを作り直す。Plugin を無効にするのはアクセス制御ではなく、Agent に渡す操作の手段を選ぶことで、Agent は同じ宛先へ `gh` や `git` などで Credential 付きの要求を送れる。
 _Avoid_: connector、integration、extension
 
 ## 指示
 
 **Kurumi Instructions（Kurumi の指示）**:
-Kurumi が提供し、Agent が Run の始めに読む指示・rules・Skill。正本は Kurumi のソースにあり、Host が起動のたびに Kurumi Home の写しを置き換える。Kurumi 自身の Plugin（`kurumi`）と有効な Connection の Plugin から Host が作る、Codemode の Action の案内を含む。Agent からは書き換えられず、利用者が Kurumi Home の写しを直しても、Host の次の起動で戻る。
+Kurumi が提供し、Agent が Run の始めに読む指示・rules・Skill。正本は Kurumi のソースにあり、Host が起動のたびに Kurumi Home の写しを置き換える。Kurumi 自身の Plugin（`kurumi`）と有効な Connection の有効な Plugin から Host が作る、Codemode の Action の案内を含む。Agent からは書き換えられず、利用者が Kurumi Home の写しを直しても、Host の次の起動で戻る。
 _Avoid_: system prompt、built-in rules、managed instructions
 
 **User Instructions（利用者の指示）**:

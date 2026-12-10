@@ -24,7 +24,7 @@ export type Connection = {
   readonly name: string
   readonly destinations: readonly Destination[]
   readonly enabled: boolean
-  readonly plugin?: PluginBinding
+  readonly plugin?: PluginBinding & { readonly enabled: boolean }
 }
 
 export type Template = {

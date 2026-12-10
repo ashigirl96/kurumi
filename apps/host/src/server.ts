@@ -30,6 +30,8 @@ const ConnectionsHandlers = HttpApiBuilder.group(
       add: ({ payload }) => kurumi.addConnection(payload),
       setEnabled: ({ params, payload }) =>
         kurumi.setConnectionEnabled(params.name, payload.enabled),
+      setPluginEnabled: ({ params, payload }) =>
+        kurumi.setPluginEnabled(params.name, payload.enabled),
       remove: ({ params }) => kurumi.removeConnection(params.name),
     })
   }),

@@ -207,7 +207,7 @@ const connection = Command.make('connection').pipe(
       Effect.fn(function* () {
         for (const c of yield* (yield* Host).connections.list())
           yield* Console.log(
-            `${c.name}\t${c.enabled ? 'enabled' : 'disabled'}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${c.plugin ?? '-'}`,
+            `${c.name}\t${c.enabled ? 'enabled' : 'disabled'}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${c.plugin === undefined ? '-' : c.plugin.enabled ? c.plugin.name : `${c.plugin.name} (disabled)`}`,
           )
       }),
     ).pipe(
@@ -262,6 +262,40 @@ const connection = Command.make('connection').pipe(
       ).pipe(
         Command.withDescription(
           enabled ? 'Enable a Connection for all Runs' : 'Disable a Connection for all Runs',
+        ),
+      ),
+    ),
+    Command.make('plugin').pipe(
+      Command.withDescription('Choose whether a Connection offers its Plugin to Agents'),
+      Command.withSubcommands(
+        [true, false].map((enabled) =>
+          Command.make(
+            enabled ? 'enable' : 'disable',
+            {
+              name: Argument.String('name').pipe(
+                Argument.withDescription(
+                  enabled
+                    ? 'Connection whose Plugin every Run will be offered'
+                    : 'Connection whose Plugin no Run will be offered',
+                ),
+              ),
+            },
+            Effect.fn(function* ({ name }) {
+              const updated = yield* (yield* Host).connections.setPluginEnabled({
+                params: { name },
+                payload: { enabled },
+              })
+              yield* Console.log(
+                `${enabled ? 'enabled' : 'disabled'} plugin ${updated.plugin?.name} of ${name}`,
+              )
+            }),
+          ).pipe(
+            Command.withDescription(
+              enabled
+                ? "Offer a Connection's Plugin to all Runs"
+                : "Stop offering a Connection's Plugin to all Runs",
+            ),
+          ),
         ),
       ),
     ),

@@ -24,18 +24,20 @@ type Row = {
   secret: Uint8Array
   plugin: string | null
   enabled: number
+  plugin_enabled: number
 }
 
 const toConnection = (row: Row): Connection => {
   const destinations: Destination[] = JSON.parse(row.destinations)
   const enabled = row.enabled === 1
-  return row.plugin === null
+  const binding: PluginBinding | null = row.plugin === null ? null : JSON.parse(row.plugin)
+  return binding === null
     ? { name: row.name, destinations, enabled }
     : {
         name: row.name,
         destinations,
         enabled,
-        plugin: JSON.parse(row.plugin) satisfies PluginBinding,
+        plugin: { ...binding, enabled: row.plugin_enabled === 1 },
       }
 }
 
@@ -52,12 +54,16 @@ export const openConnections = (dir: string) => {
   db.run(
     'create table if not exists enabled_connections (name text primary key references connections(name) on delete cascade) strict',
   )
+  // 無効だけを行に持つので、この表が空の古い保管でも Plugin は有効のまま読める
+  db.run(
+    'create table if not exists disabled_plugins (name text primary key references connections(name) on delete cascade) strict',
+  )
   const keyPath = join(dir, 'connections.key')
   const key = readKey(keyPath) ?? createKey(keyPath)
   const rows = () =>
     db
       .query<Row, []>(
-        'select c.*, e.name is not null as enabled from connections c left join enabled_connections e on e.name = c.name order by c.name',
+        'select c.*, e.name is not null as enabled, d.name is null as plugin_enabled from connections c left join enabled_connections e on e.name = c.name left join disabled_plugins d on d.name = c.name order by c.name',
       )
       .all()
 
@@ -102,7 +108,12 @@ export const openConnections = (dir: string) => {
           throw new ConnectionError(`connection ${name} already exists`)
         throw e
       }
-      return { name, destinations, enabled: true, ...(plugin ? { plugin } : {}) }
+      return {
+        name,
+        destinations,
+        enabled: true,
+        ...(plugin ? { plugin: { ...plugin, enabled: true } } : {}),
+      }
     },
 
     remove: (name: string) => {
@@ -117,6 +128,17 @@ export const openConnections = (dir: string) => {
         enabled
           ? 'insert or ignore into enabled_connections (name) values (?)'
           : 'delete from enabled_connections where name = ?',
+      ).run(name)
+    },
+
+    setPluginEnabled: (name: string, enabled: boolean) => {
+      const row = rows().find((r) => r.name === name)
+      if (!row) throw new ConnectionError(`no connection named ${name}`)
+      if (row.plugin === null) throw new ConnectionError(`connection ${name} has no Plugin`)
+      db.query(
+        enabled
+          ? 'delete from disabled_plugins where name = ?'
+          : 'insert or ignore into disabled_plugins (name) values (?)',
       ).run(name)
     },
 

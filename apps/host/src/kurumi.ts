@@ -1,4 +1,4 @@
-import { modelApi, type PluginBinding, templates } from '@kurumi/connections/model'
+import { type Connection as StoredConnection, modelApi, templates } from '@kurumi/connections/model'
 import { openConnections } from '@kurumi/connections/store'
 import {
   type Action,
@@ -22,9 +22,9 @@ import { makeSchedules, type ScheduleOperations } from './schedules/schedules.ts
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-/** 応答には Plugin の名前だけを出す。秘密を入れる欄の名前は Host の中に留める */
-const withPluginName = <T extends { readonly plugin?: PluginBinding }>({ plugin, ...rest }: T) =>
-  plugin === undefined ? rest : { ...rest, plugin: plugin.name }
+/** 秘密を入れる欄の名前は Host の中に留める */
+const toApiConnection = ({ plugin, ...rest }: StoredConnection): Connection =>
+  plugin === undefined ? rest : { ...rest, plugin: { name: plugin.name, enabled: plugin.enabled } }
 
 /** Host の唯一のユースケースの入口。HTTP にも CLI にも依存しない */
 export class Kurumi extends Context.Service<
@@ -44,6 +44,10 @@ export class Kurumi extends Context.Service<
         name: string,
         enabled: boolean,
       ) => Effect.Effect<Connection, ConnectionNotFound>
+      readonly setPluginEnabled: (
+        name: string,
+        enabled: boolean,
+      ) => Effect.Effect<Connection, ConnectionNotFound | ConnectionRejected>
       readonly removeConnection: (name: string) => Effect.Effect<void, ConnectionNotFound>
     }
 >()('kurumi/host/Kurumi') {
@@ -118,10 +122,14 @@ export class Kurumi extends Context.Service<
             pid: process.pid,
             ...s,
           })),
-          listConnections: Effect.sync(() => store.list().map(withPluginName)),
+          listConnections: Effect.sync(() => store.list().map(toApiConnection)),
 
           listTemplates: Effect.succeed(
-            Object.entries(templates).map(([name, t]) => ({ name, ...withPluginName(t) })),
+            Object.entries(templates).map(([name, { plugin, ...t }]) => ({
+              name,
+              ...t,
+              ...(plugin ? { plugin: plugin.name } : {}),
+            })),
           ),
 
           listActions: sandbox.actions.pipe(
@@ -136,7 +144,7 @@ export class Kurumi extends Context.Service<
 
           addConnection: ({ template, name, secret }) =>
             Effect.try({
-              try: () => withPluginName(store.add(template, name, secret)),
+              try: () => toApiConnection(store.add(template, name, secret)),
               catch: (e) => new ConnectionRejected({ message: messageOf(e) }),
             }).pipe(Effect.tap(() => codemode.changed)),
 
@@ -144,9 +152,21 @@ export class Kurumi extends Context.Service<
             Effect.try({
               try: () => {
                 store.setEnabled(name, enabled)
-                return withPluginName(store.list().find((c) => c.name === name)!)
+                return toApiConnection(store.list().find((c) => c.name === name)!)
               },
               catch: () => new ConnectionNotFound({ name }),
+            }).pipe(Effect.tap(() => codemode.changed)),
+
+          setPluginEnabled: (name, enabled) =>
+            Effect.gen(function* () {
+              const connection = store.list().find((c) => c.name === name)
+              if (!connection) return yield* new ConnectionNotFound({ name })
+              if (!connection.plugin)
+                return yield* new ConnectionRejected({
+                  message: `connection ${name} has no Plugin`,
+                })
+              store.setPluginEnabled(name, enabled)
+              return toApiConnection({ ...connection, plugin: { ...connection.plugin, enabled } })
             }).pipe(Effect.tap(() => codemode.changed)),
 
           removeConnection: (name) =>
