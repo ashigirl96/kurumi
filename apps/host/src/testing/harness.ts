@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path'
 import { hostTokenPath } from '@kurumi/host-api'
 
 export { dockerLabel } from '@kurumi/agent/sandbox'
+export { defaultAgentHome } from './default-agent.ts'
 
 export const freePort = () =>
   new Promise<number>((resolve) => {
@@ -119,6 +120,15 @@ export const fakeDocker = () => {
 dir='${bin}'
 case "$1 $2" in
 "run -i")
+  PATH="$PATH:/bin:/usr/bin"
+  m="$dir/materials/$(cat "$dir/claude-args" 2>/dev/null | wc -l | tr -d ' ')"
+  mkdir -p "$m"
+  for a in "$@"; do
+    case "$a" in
+    *:/home/kurumi/.codemode:ro) cp "\${a%:/home/kurumi/.codemode:ro}/config.json" "$m/config.json";;
+    *:/etc/claude-code/.claude/rules/kurumi-actions.md:ro) cp "\${a%:/etc/claude-code/.claude/rules/kurumi-actions.md:ro}" "$m/guide.md";;
+    esac
+  done
   echo "$*" >> "$dir/claude-args"
   exec /bin/cat >/dev/null;;
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"},{"plugin":"kurumi","action":"schedules.list","access":"read","description":"List Schedules"}]';;
@@ -148,6 +158,15 @@ esac
       existsSync(join(bin, 'claude-args'))
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')
         : [],
+    /** `docker run` の時点で写した、Run の Codemode の設定（`config`）と Action の案内（`guide`）。Run が終わると Host が置き場を消すため */
+    materialsOf: (index: number) => {
+      const dir = join(bin, 'materials', String(index))
+      const guide = join(dir, 'guide.md')
+      return {
+        config: JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')),
+        guide: existsSync(guide) ? readFileSync(guide, 'utf8') : undefined,
+      }
+    },
     shellArgs: () =>
       existsSync(join(bin, 'shell-args'))
         ? readFileSync(join(bin, 'shell-args'), 'utf8').trim().split('\n')

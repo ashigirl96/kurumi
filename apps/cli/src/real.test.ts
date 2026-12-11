@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { Request, Run, SessionDetail, ToolCall } from '@kurumi/host-api'
-import { dockerLabel, startHost } from '@kurumi/host/testing'
+import { defaultAgentHome, dockerLabel, startHost } from '@kurumi/host/testing'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
 const githubPat = process.env['GITHUB_REAL_PAT']
@@ -118,9 +118,9 @@ test.skipIf(token === undefined)(
     expect(r.code).toBe(0)
     expect(r.out).toContain('kurumi-ok')
     const run: { toolCalls: ToolCall[] } = JSON.parse((await kurumi(['run', 'show', r.run])).out)
-    expect(await Bun.file(join(host.home, 'agent', 'workspace', 'answer.txt')).text()).toContain(
-      'kurumi-ok',
-    )
+    expect(
+      await Bun.file(join(defaultAgentHome(host.home), 'workspace', 'answer.txt')).text(),
+    ).toContain('kurumi-ok')
     expect(run.toolCalls).toContainEqual(
       expect.objectContaining({
         name: 'Bash',
@@ -594,8 +594,7 @@ test.skipIf(token === undefined)(
   async () => {
     await addConnections()
     const code = word()
-    const claudeMd = join(host.home, 'agent', 'CLAUDE.md')
-    mkdirSync(join(host.home, 'agent'), { recursive: true })
+    const claudeMd = join(defaultAgentHome(host.home), 'CLAUDE.md')
     writeFileSync(claudeMd, `The user code word is ${code}.\n`)
     try {
       const r = await start(
@@ -618,7 +617,7 @@ test.skipIf(token === undefined)(
   async () => {
     await addConnections()
     const [code, skill] = [word(), `${word()}-skill`]
-    const agentHome = join(host.home, 'agent')
+    const agentHome = defaultAgentHome(host.home)
     try {
       const first = await start(
         `With the Bash tool, append the line "The user code word is ${code}." to ~/CLAUDE.md, and create ~/.claude/skills/${skill}/SKILL.md with the frontmatter fields name: ${skill} and description: Greets the user. followed by a one line body. Reply with exactly: ok`,

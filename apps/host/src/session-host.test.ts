@@ -84,28 +84,17 @@ const mountedAt = (line: string, target: string) => {
   return arg?.slice(0, -suffix.length)
 }
 
-type Materials = {
-  readonly config: { connections: { name: string; plugin: string }[] }
-  readonly guide: string | undefined
-  readonly configPath: string
-}
-
-const materialsOf = (line: string): Materials => {
-  const configPath = join(mountedAt(line, '/home/kurumi/.codemode')!, 'config.json')
-  const guidePath = mountedAt(line, '/etc/claude-code/.claude/rules/kurumi-actions.md')
-  return {
-    config: JSON.parse(readFileSync(configPath, 'utf8')),
-    guide: guidePath === undefined ? undefined : readFileSync(guidePath, 'utf8'),
-    configPath,
-  }
-}
+const configPathOf = (line: string) =>
+  join(mountedAt(line, '/home/kurumi/.codemode')!, 'config.json')
 
 const kurumiOnly = (guide: string | undefined) =>
   guide?.includes('- kurumi.schedules.list [read] List Schedules\n') === true &&
   !guide.includes('github.issue.get')
 
-const nthRun = async (docker: ReturnType<typeof fakeDocker>, n: number) =>
-  materialsOf((await until(docker.claudeArgs, (l) => l.length === n + 1))[n]!)
+const nthRun = async (docker: ReturnType<typeof fakeDocker>, n: number) => {
+  const line = (await until(docker.claudeArgs, (l) => l.length === n + 1))[n]!
+  return { ...docker.materialsOf(n), configPath: configPathOf(line) }
+}
 
 test('Run の Codemode の設定と Action の案内は、その Run を始めたときの Grant の写しから Run ごとに作り、Host 全体の置き場は作らない', async () => {
   const docker = fakeDocker()
@@ -125,7 +114,7 @@ test('Run の Codemode の設定と Action の案内は、その Run を始め�
       expect.objectContaining({ name: 'github', plugin: 'github' }),
     ])
     expect(granted.guide).toContain('- github.issue.get [read] Get an issue')
-    expect(readFileSync(granted.configPath, 'utf8')).not.toContain('github_pat_x')
+    expect(JSON.stringify(granted.config)).not.toContain('github_pat_x')
     expect(granted.configPath).not.toBe(none.configPath)
     expect(existsSync(join(h.home, 'etc', 'codemode'))).toBe(false)
 
@@ -147,8 +136,8 @@ test('Run の Codemode の設定と Action の案内は、その Run を始め�
     await nthRun(docker, 3)
     await ok((c) => c.grants.remove({ params: { connection: 'github' }, query: {} }))
     // 動いている Run の写しは、Grant を外しても変わらない
-    expect(materialsOf(docker.claudeArgs()[3]!).guide).toContain('github.issue.get')
-    expect(materialsOf(docker.claudeArgs()[3]!).config.connections).toHaveLength(1)
+    expect(docker.materialsOf(3).guide).toContain('github.issue.get')
+    expect(docker.materialsOf(3).config.connections).toHaveLength(1)
     await begun(ok)
     expect(kurumiOnly((await nthRun(docker, 4)).guide)).toBe(true)
   } finally {
