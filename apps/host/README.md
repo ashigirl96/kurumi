@@ -108,9 +108,9 @@ CLI と Web は同じ操作を持つ。
 - `status` の `leftover sandboxes` は、動いている Run に当たらない Agent のコンテナの数を出す（Docker に問い合わせられないときは `unknown`）。残ったコンテナは Agent Home と Workspace に書けるままなので、0 でなければ Docker で確かめる。
 - Session・Run の記録と作業ファイルは Kurumi Home に残り、Host を起こし直しても見られる。Host を止めると、走っている Run を中断し、コンテナと Credential Gateway を消してから終わり、その Run は `interrupted`（`host`）になる。Host が落ちたときに動いていた Run も、次の起動で `interrupted`（`host`）になり、Tool Call と Credential Gateway の出来事は残らない。Host は Run を再実行せず、起動のあとに自分から Run を始めない。落ちたときに Run に渡していた Message は、残ったコンテナを消した後に、会話記録だけで照合する（CLI を起こしたかは分からない）。読んでいないと確かめられたものは待ちに戻り、それ以外は返事なしになる。渡していなかった待ちの Message は待ちのまま残って、次に Message を送ったときの Run が、待ちに戻った Message と一緒に処理する。
 - `session remove` は、その Session の会話記録と Session Workspace と Run の記録を一緒に消す。Agent Home と Workspace は残る。Run が動いている間は断り、消している間の Message は `session <id> is busy: it is being removed` で断られる。Agent が会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Session は、全部残っているか、一覧に無いかのどちらかになる。
-- Session・Run・Message の記録は、Kurumi Home の直下の `kurumi.db` に置く。Request・Reply・Remark は 1 つの `messages` の表に、記録した順の番号を付けて置く。Host の 1 本の接続が書き、`journal_mode` は WAL、`synchronous` は FULL、外部キーは ON である。スキーマの版は `user_version` に持ち、起動のときに足りない手順を 1 つのトランザクションで当てる。`kurumi.db` の版が Host の知る版より新しいと、Host は起動を止める（新しい版の Host が書いた `kurumi.db` を、古い Host に使わせない）。`sqlite3 <Kurumi Home>/kurumi.db` で中を読める。
-- 古い版の Host が `sessions/<Session の ID>/runs/*.json` に書いた Run の記録は、`kurumi.db` が無い（`user_version` が 0 の）Kurumi Home で Host を起こしたときに、1 度だけ取り込む。取り込みとその記録は 1 つのトランザクションで、途中で落ちれば次の起動が最初からやり直す。1 件でも読めない・形の合わない記録があるか、Run の記録が 1 件も無い Session のディレクトリがあれば、何も入れずに起動を止め、そのファイルかディレクトリの path と理由を出す。直してから起こし直す。取り込んだ後も JSON のファイルは消さない。`running` の記録は `interrupted`（`host`）になり、取り込んだ Message は待ちにならない。本番の Kurumi Home の Host を取り込む版に替える前に、`sessions/` と `connections.db` を別の場所に写しておく（`cp -R <Kurumi Home>/sessions <Kurumi Home>/connections.db <退避先>/`。Host を止めてから写す）。戻すときは、新しい Host を止め、`kurumi.db` と `kurumi.db-wal`・`kurumi.db-shm` を消して、写しを戻す。
-- 起動のときは、残ったコンテナを消し、`kurumi.db` を開いて（必要なら取り込んで）、`tmp/` と、`kurumi.db` に行の無い Session のディレクトリを消し、旧い `work/` と会話記録の `-work` を Agent Home の形へ移してから、動いていた Run が渡した Message を会話記録で照合し、その Run を `interrupted`（`host`）にする。Scheduler はその後に動き始める。
+- Session・Run・Message の記録は、Kurumi Home の直下の `kurumi.db` に置く。Request・Reply・Remark は 1 つの `messages` の表に、記録した順の番号を付けて置く。Host の 1 本の接続が書き、`journal_mode` は WAL、`synchronous` は FULL、外部キーは ON である。スキーマの版は `user_version` に持ち、起動のときに足りない手順を 1 つのトランザクションで当てる。新しい `kurumi.db` には版 4 の基準を当ててから全部の手順を当てるので、新しい DB も古い DB も同じ手順を通る。`kurumi.db` の版が Host の知る版より新しいと、Host は起動を止める（新しい版の Host が書いた `kurumi.db` を、古い Host に使わせない）。版 1〜3 の `kurumi.db` も、版を挙げて起動を止める。`sqlite3 <Kurumi Home>/kurumi.db` で中を読める。
+- `kurumi.db` が無い（`user_version` が 0 の）のに `sessions/` に Session のディレクトリがあると、Host は何も入れずに起動を止め、そのディレクトリの path を出す。起動は `kurumi.db` に行の無い Session のディレクトリを消すので、そのまま起こすと会話記録が消える。
+- 起動のときは、残ったコンテナを消し、`kurumi.db` を開いて、`tmp/` と、`kurumi.db` に行の無い Session のディレクトリを消し、旧い `work/` と会話記録の `-work` を Agent Home の形へ移してから、動いていた Run が渡した Message を会話記録で照合し、その Run を `interrupted`（`host`）にする。Scheduler はその後に動き始める。
 - 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。CLI を起こしていないので、渡した Message は待ちのまま残る。新しい Session で始めれば続けられる。
 
 ```text
@@ -129,7 +129,6 @@ CLI と Web は同じ操作を持つ。
   sessions/<Session の ID>/
     projects/                      # /cfg/projects に mount する。Claude Code が会話記録を projects/kurumi/ に書く
     workspace/                     # Session Workspace。~/session に mount する
-    runs/<Run の ID>.json          # 古い版が書いた Run の記録。起動のときに 1 度だけ kurumi.db に取り込み、その後は読まず、消さない
   tmp/                             # Host の一時物。起動のたびに中を消す
     runs/<Run の ID>/              # Run ごとの /cfg。Run が終わると消す
       gateway/gateway.sock         # Credential Gateway の Unix ソケット（ディレクトリは 0700）。gateway/ を /run/kurumi に読み取り専用で mount する

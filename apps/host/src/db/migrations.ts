@@ -1,157 +1,8 @@
 import type { Database } from 'bun:sqlite'
-import { readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
 
-import { Schema } from 'effect'
+import { kurumiDbPath, listSessionIds, sessionDir } from '../home.ts'
 
-import { entries, kurumiDbPath, listSessionIds, sessionDir } from '../home.ts'
-
-class ImportError extends Error {}
-
-const LegacyStatus = Schema.Union([
-  Schema.TaggedStruct('running', {}),
-  Schema.TaggedStruct('succeeded', { result: Schema.String }),
-  Schema.TaggedStruct('failed', { reason: Schema.String }),
-  Schema.TaggedStruct('interrupted', { by: Schema.Literals(['user', 'host']) }),
-])
-
-const LegacyGatewayEvent = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal('refused'),
-    status: Schema.Literals([400, 403, 407]),
-    host: Schema.optional(Schema.String),
-    port: Schema.optional(Schema.Number),
-    reason: Schema.optional(Schema.Literals(['denied-host', 'internal-address'])),
-  }),
-  Schema.Struct({ kind: Schema.Literal('tunneled'), host: Schema.String, port: Schema.Number }),
-  Schema.Struct({
-    kind: Schema.Literals(['sent', 'failed']),
-    connection: Schema.optional(Schema.String),
-    host: Schema.String,
-    port: Schema.Number,
-    method: Schema.String,
-    path: Schema.String,
-    status: Schema.optional(Schema.Number),
-  }),
-])
-
-const LegacyToolCall = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  input: Schema.Record(Schema.String, Schema.String),
-  startedAt: Schema.Number,
-  result: Schema.optional(
-    Schema.Struct({ isError: Schema.Boolean, output: Schema.String, finishedAt: Schema.Number }),
-  ),
-})
-
-const LegacyRun = Schema.Struct({
-  id: Schema.String,
-  prompt: Schema.String,
-  sessionId: Schema.String,
-  startedAt: Schema.Number,
-  finishedAt: Schema.optional(Schema.Number),
-  status: LegacyStatus,
-  events: Schema.Array(LegacyGatewayEvent),
-  toolCalls: Schema.Array(LegacyToolCall),
-  uuid: Schema.optional(Schema.String),
-  seq: Schema.optional(Schema.Number),
-})
-type LegacyRun = typeof LegacyRun.Type
-
-const decode = Schema.decodeUnknownSync(LegacyRun)
-
-const readRecord = (path: string, sessionId: string): LegacyRun => {
-  const reject = (reason: string): never => {
-    throw new ImportError(`${path}: ${reason}`)
-  }
-  let json: unknown
-  try {
-    json = JSON.parse(readFileSync(path, 'utf8'))
-  } catch (e) {
-    return reject(`unreadable: ${e instanceof Error ? e.message : String(e)}`)
-  }
-  let run: LegacyRun
-  try {
-    run = decode(json)
-  } catch (e) {
-    return reject(`not a Run record: ${e instanceof Error ? e.message : String(e)}`)
-  }
-  return run.sessionId === sessionId
-    ? run
-    : reject(`the record belongs to session ${run.sessionId}, not to the directory it is in`)
-}
-
-/** `seq` の無い記録は、どの番号の Run よりも前に始めている。古い記録の並びを、時計が戻っていても実行した順に保つ */
-const seqOf = (r: LegacyRun) => r.seq ?? 0
-
-const readLegacyRuns = (home: string): LegacyRun[] => {
-  const records = new Map<string, { run: LegacyRun; path: string }>()
-  for (const sid of listSessionIds(home)) {
-    const dir = sessionDir(home, sid)
-    if (!statSync(dir).isDirectory()) continue
-    const names = entries(join(dir, 'runs')).filter((n) => n.endsWith('.json'))
-    if (names.length === 0)
-      throw new ImportError(
-        `${dir}: the session has no Run record, and removing the directories of sessions that are not in kurumi.db would delete its transcript`,
-      )
-    for (const name of names) {
-      const path = join(dir, 'runs', name)
-      const run = readRecord(path, sid)
-      const same = records.get(run.id)
-      if (same) throw new ImportError(`${path}: Run ${run.id} is also recorded in ${same.path}`)
-      records.set(run.id, { run, path })
-    }
-  }
-  return [...records.values()]
-    .map((r) => r.run)
-    .toSorted((a, b) => seqOf(a) - seqOf(b) || a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1))
-}
-
-const importRuns = (db: Database, runs: readonly LegacyRun[]) => {
-  const addSession = db.query('insert or ignore into sessions (id, created_at) values (?, ?)')
-  const addRun = db.query(
-    'insert into runs (id, session_id, started_at, finished_at, status, reason, interrupted_by, last_uuid, detail) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  )
-  const addReply = db.query<{ seq: number }, [string, number, string]>(
-    'insert into replies (run_id, created_at, ok, text) values (?, ?, 1, ?) returning seq',
-  )
-  const addMessage = db.query(
-    'insert into messages (id, session_id, text, received_at, outcome, run_id, reply_seq) values (?, ?, ?, ?, ?, ?, ?)',
-  )
-  for (const r of runs) {
-    // 時計が戻っていても最初の Run が先に入るので、Session の作成時刻は最初の Run の開始時刻になる
-    addSession.run(r.sessionId, r.startedAt)
-    const status =
-      r.status._tag === 'running' ? ({ _tag: 'interrupted', by: 'host' } as const) : r.status
-    addRun.run(
-      r.id,
-      r.sessionId,
-      r.startedAt,
-      r.finishedAt ?? null,
-      status._tag,
-      status._tag === 'failed' ? status.reason : null,
-      status._tag === 'interrupted' ? status.by : null,
-      r.uuid ?? null,
-      JSON.stringify({ events: r.events, toolCalls: r.toolCalls }),
-    )
-    const replySeq =
-      r.status._tag === 'succeeded'
-        ? addReply.get(r.id, r.finishedAt ?? r.startedAt, r.status.result)!.seq
-        : null
-    addMessage.run(
-      crypto.randomUUID(),
-      r.sessionId,
-      r.prompt,
-      r.startedAt,
-      replySeq === null ? 'read' : 'answered',
-      r.id,
-      replySeq,
-    )
-  }
-}
-
-const schema = `
+const version4 = `
   create table sessions (id text primary key, created_at integer not null) strict;
   create table runs (
     seq integer primary key,
@@ -164,10 +15,13 @@ const schema = `
     interrupted_by text check (interrupted_by in ('user', 'host')),
     last_uuid text,
     detail text not null,
+    sent text not null default '[]',
+    occurrence_id text references occurrences(id) on delete set null,
     check ((status = 'failed') = (reason is not null)),
     check ((status = 'interrupted') = (interrupted_by is not null))
   ) strict;
   create index runs_by_session on runs (session_id);
+  create index runs_by_occurrence on runs (occurrence_id);
   create table replies (
     seq integer primary key,
     run_id text not null references runs(id) on delete cascade,
@@ -190,7 +44,28 @@ const schema = `
     check ((outcome = 'answered') = (reply_seq is not null))
   ) strict;
   create index messages_by_session on messages (session_id);
-  create index messages_by_run on messages (run_id);`
+  create index messages_by_run on messages (run_id);
+  create table schedules (
+    id text primary key,
+    name text not null,
+    prompt text not null,
+    rule text not null,
+    max_lateness_ms integer not null,
+    paused integer not null,
+    since integer not null,
+    created_at integer not null,
+    updated_at integer not null
+  ) strict;
+  create table occurrences (
+    id text primary key,
+    schedule_id text not null references schedules(id) on delete cascade,
+    scheduled_at integer not null,
+    recorded_at integer not null,
+    prompt text,
+    skipped text check (skipped in ('late', 'previousRunning')),
+    check ((prompt is null) = (skipped is not null)),
+    unique (schedule_id, scheduled_at)
+  ) strict;`
 
 type OldMessage = {
   seq: number
@@ -377,41 +252,7 @@ const moveOccurrencePrompts = (db: Database) => {
   }
 }
 
-/** 順に並べた、スキーマを進める手順。`user_version` が手順の数と同じなら当て終えている。足すだけで、並べ替えと書き換えはしない */
-const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] = [
-  (db, legacy) => {
-    db.run(schema)
-    importRuns(db, legacy)
-  },
-  // Run が引き受けた Message の id（JSON の配列）。Host が落ちたとき、引き受けていない待ちの Message を返事なしにしないため
-  (db) => db.run("alter table runs add column sent text not null default '[]'"),
-  (db) =>
-    db.run(`
-      create table schedules (
-        id text primary key,
-        name text not null,
-        prompt text not null,
-        rule text not null,
-        max_lateness_ms integer not null,
-        paused integer not null,
-        since integer not null,
-        created_at integer not null,
-        updated_at integer not null
-      ) strict;
-      create table occurrences (
-        id text primary key,
-        schedule_id text not null references schedules(id) on delete cascade,
-        scheduled_at integer not null,
-        recorded_at integer not null,
-        prompt text,
-        skipped text check (skipped in ('late', 'previousRunning')),
-        check ((prompt is null) = (skipped is not null)),
-        unique (schedule_id, scheduled_at)
-      ) strict;`),
-  (db) =>
-    db.run(`
-      alter table runs add column occurrence_id text references occurrences(id) on delete set null;
-      create index runs_by_occurrence on runs (occurrence_id);`),
+const steps: readonly ((db: Database) => void)[] = [
   // Session の会話を、記録の順を持つ 1 本の Message の表にする
   (db) => {
     db.run(conversationLog)
@@ -474,18 +315,29 @@ const steps: readonly ((db: Database, legacy: readonly LegacyRun[]) => void)[] =
       drop table unanswered;`),
 ]
 
+const baseline = 4
+const latest = baseline + steps.length
+
 export const migrate = (db: Database, home: string) => {
   const { user_version: current } = db
     .query<{ user_version: number }, []>('pragma user_version')
     .get()!
-  if (current > steps.length)
+  if (current > latest)
     throw new Error(
-      `${kurumiDbPath(home)} is at schema version ${current}, but this Host knows up to ${steps.length}; use the Host version that wrote it`,
+      `${kurumiDbPath(home)} is at schema version ${current}, but this Host knows up to ${latest}; use the Host version that wrote it`,
     )
-  // 時間のかかる読みはトランザクションの前に済ませ、読めない記録があれば何も書かずに止める
-  const legacy = current === 0 ? readLegacyRuns(home) : []
+  if (current !== 0 && current < baseline)
+    throw new Error(
+      `${kurumiDbPath(home)} is at schema version ${current}, but this Host opens version ${baseline} or later; open it once with an earlier Host`,
+    )
+  const orphan = current === 0 ? listSessionIds(home)[0] : undefined
+  if (orphan !== undefined)
+    throw new Error(
+      `${sessionDir(home, orphan)}: the session is not in a new kurumi.db, and removing the directories of sessions that are not in kurumi.db would delete its transcript`,
+    )
   db.transaction(() => {
-    for (const step of steps.slice(current)) step(db, legacy)
-    db.run(`pragma user_version = ${steps.length}`)
+    if (current === 0) db.run(version4)
+    for (const step of steps.slice(current === 0 ? 0 : current - baseline)) step(db)
+    db.run(`pragma user_version = ${latest}`)
   })()
 }

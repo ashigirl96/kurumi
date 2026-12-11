@@ -45,7 +45,7 @@ export const writeAtomically = (home: string, path: string, data: string) => {
   renameSync(tmp, path)
 }
 
-export const entries = (dir: string) => {
+const entries = (dir: string) => {
   try {
     return readdirSync(dir)
   } catch {
