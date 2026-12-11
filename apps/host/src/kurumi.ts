@@ -40,7 +40,7 @@ export class Kurumi extends Context.Service<
           Effect.sync(() => openKurumiDb(home)),
           (d) => Effect.sync(d.close),
         )
-        yield* Effect.promise(() => recover(home, db.sessionIds()))
+        yield* Effect.promise(() => recover(home, db.sessionIds(), db.defaultAgentId()))
         const unreadByRun = yield* leftoversGone
           ? Effect.all(
               db.runningRuns().map((r) => sandbox.unread(r.sessionId, db.pendingAmong(r.sent))),

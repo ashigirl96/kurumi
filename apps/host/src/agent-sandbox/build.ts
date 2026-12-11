@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { ensureImage } from '@kurumi/agent/image'
 import {
+  agentLabel,
   createSandbox,
   dockerLabel,
   gatewaySocket,
@@ -30,6 +31,7 @@ import {
 import type { RunSetupError } from './service.ts'
 
 export type SandboxBuild = {
+  readonly agentId: string
   readonly id: string
   readonly prepare: Effect.Effect<void, RunSetupError>
   readonly gateway: Pick<
@@ -80,12 +82,13 @@ export const buildAgentSandbox = Effect.fnUntraced(function* (home: string, buil
   const spec = build.spec({
     name: `kurumi-${build.id}`,
     label: dockerLabel(home),
+    agentLabel: agentLabel(build.agentId),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     gatewaySocketDir,
     codemodeDir: codemodeDir(home),
     instructionsDir: instructionsDir(home),
-    agentHomeDir: agentHomeDir(home),
+    agentHomeDir: agentHomeDir(home, build.agentId),
     caBundlePath: ca.bundlePath,
     proxyToken,
   })

@@ -1,8 +1,9 @@
 import type { Database } from 'bun:sqlite'
+import { randomUUID } from 'node:crypto'
 
 import { kurumiDbPath, listSessionIds, sessionDir } from '../home.ts'
 
-const version7 = `
+export const version7 = `
   create table sessions (id text primary key, created_at integer not null) strict;
   create table runs (
     seq integer primary key,
@@ -85,7 +86,51 @@ const version7 = `
   ) strict;
   create index run_results_by_run on run_results (run_id);`
 
-const steps: readonly ((db: Database) => void)[] = []
+/** 表の作り直しは外部キーを切って流すので、呼び手が切ってから呼ぶ */
+const addAgents = (db: Database) => {
+  const id = randomUUID()
+  db.run(`
+    create table agents (
+      id text primary key,
+      name text not null unique,
+      created_at integer not null
+    ) strict;
+    create table default_agent (
+      only_row integer primary key check (only_row = 1),
+      agent_id text not null references agents(id)
+    ) strict;`)
+  db.query("insert into agents (id, name, created_at) values (?, 'default', ?)").run(id, Date.now())
+  db.query('insert into default_agent (only_row, agent_id) values (1, ?)').run(id)
+  db.run(
+    'create table sessions_new (id text primary key, created_at integer not null, agent_id text not null references agents(id)) strict',
+  )
+  db.query(
+    'insert into sessions_new (id, created_at, agent_id) select id, created_at, ? from sessions',
+  ).run(id)
+  db.run('drop table sessions')
+  db.run('alter table sessions_new rename to sessions')
+  db.run(`
+    create table schedules_new (
+      id text primary key,
+      name text not null,
+      prompt text not null,
+      rule text not null,
+      max_lateness_ms integer not null,
+      paused integer not null,
+      since integer not null,
+      created_at integer not null,
+      updated_at integer not null,
+      agent_id text not null references agents(id)
+    ) strict`)
+  db.query(
+    `insert into schedules_new (id, name, prompt, rule, max_lateness_ms, paused, since, created_at, updated_at, agent_id)
+     select id, name, prompt, rule, max_lateness_ms, paused, since, created_at, updated_at, ? from schedules`,
+  ).run(id)
+  db.run('drop table schedules')
+  db.run('alter table schedules_new rename to schedules')
+}
+
+const steps: readonly ((db: Database) => void)[] = [addAgents]
 
 const baseline = 7
 const latest = baseline + steps.length
@@ -107,9 +152,19 @@ export const migrate = (db: Database, home: string) => {
     throw new Error(
       `${sessionDir(home, orphan)}: the session is not in a new kurumi.db, and removing the directories of sessions that are not in kurumi.db would delete its transcript`,
     )
-  db.transaction(() => {
-    if (current === 0) db.run(version7)
-    for (const step of steps.slice(current === 0 ? 0 : current - baseline)) step(db)
-    db.run(`pragma user_version = ${latest}`)
-  })()
+  if (current === latest) return
+  // 表の作り直しで子の行が消えないよう、外部キーはトランザクションの外で切る
+  db.run('pragma foreign_keys = off')
+  try {
+    db.transaction(() => {
+      if (current === 0) db.run(version7)
+      for (const step of steps.slice(current === 0 ? 0 : current - baseline)) step(db)
+      const broken = db.query('pragma foreign_key_check').all()
+      if (broken.length > 0)
+        throw new Error(`${kurumiDbPath(home)}: the migration broke a foreign key`)
+      db.run(`pragma user_version = ${latest}`)
+    })()
+  } finally {
+    db.run('pragma foreign_keys = on')
+  }
 }

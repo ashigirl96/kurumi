@@ -145,7 +145,7 @@ host_run='Host が始めた Run の Agent Sandbox'
 mutate host-denied-hosts "$docker_sandbox" 's/deniedHosts: setup\.deniedHosts,/deniedHosts: new Set(),/' "$host_run"
 mutate host-run-denied-hosts "$runs" 's/( +)deniedHosts,\n( +internalApi)/$1deniedHosts: new Set(),\n$2/' "$host_run"
 mutate host-user-credentials "$docker_sandbox" 's/new Map\(setup\.credentials\)/new Map()/' "$host_run"
-mutate host-agent-home-dir "$build_sandbox" "s/agentHomeDir: agentHomeDir\(home\),/agentHomeDir: join(home, \x27elsewhere\x27),/" "$host_run"
+mutate host-agent-home-dir "$build_sandbox" "s/agentHomeDir: agentHomeDir\(home, build\.agentId\),/agentHomeDir: join(home, \x27elsewhere\x27),/" "$host_run"
 mutate host-session-workspace-dir "$docker_sandbox" "s/sessionWorkspaceDir: sessionWorkspaceDir\(home, sessionId\),/sessionWorkspaceDir: join(home, \x27elsewhere\x27),/" "$host_run"
 mutate host-projects-dir "$docker_sandbox" "s/projectsDir: projects,/projectsDir: join(projects, \x27..\x27),/" "$host_run"
 

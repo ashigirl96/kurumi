@@ -76,6 +76,7 @@ export type ShellRequest = {
   readonly columns: number
   readonly rows: number
   readonly sessionId: string | undefined
+  readonly agentId: string
   /** 端末からのバイト。開いた直後の分から、順に呼ぶ */
   readonly output: (bytes: Uint8Array) => void
   readonly log: (event: ShellGatewayEvent) => void
@@ -88,6 +89,7 @@ export class AgentSandbox extends Context.Service<
     readonly start: (request: {
       readonly runId: string
       readonly sessionId: string
+      readonly agentId: string
       /** 最初に渡す Prompt。あとの Prompt は `send` で渡す */
       readonly prompts: readonly Prompt[]
       /** 同期で、順に呼ぶ */

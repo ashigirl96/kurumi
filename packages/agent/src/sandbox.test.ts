@@ -10,6 +10,7 @@ const spec: Extract<SandboxSpec, { kind: 'run' }> = {
   kind: 'run',
   name: 'kurumi-abc',
   label: 'kurumi',
+  agentLabel: 'kurumi.agent=a',
   sessionLabel: 'kurumi.session=s',
   image: 'kurumi-agent:x',
   user: '501:20',
@@ -38,6 +39,7 @@ const shell: SandboxSpec = {
   kind: 'shell',
   name: 'kurumi-shell-abc',
   label: 'kurumi',
+  agentLabel: 'kurumi.agent=a',
   image: 'kurumi-agent:x',
   user: '501:20',
   codemodeDir: '/h/etc/codemode',
@@ -72,9 +74,12 @@ test('Shell は端末付きで bash を動かし、Run と同じ隔離と HOME �
   expect(pairs(run)).toContain('-v /h/agent:/home/kurumi')
 })
 
-test('Shell は Kurumi Home の名札だけを付け、会話記録と設定と Codemode の Plugin を重ねない', () => {
+test('Shell は Kurumi Home と Agent の名札だけを付け、Session の名札は付けず、会話記録と設定と Codemode の Plugin を重ねない', () => {
   const args = shellArgs()
-  expect(pairs(args).filter((p) => p.startsWith('--label '))).toEqual(['--label kurumi'])
+  expect(pairs(args).filter((p) => p.startsWith('--label '))).toEqual([
+    '--label kurumi',
+    '--label kurumi.agent=a',
+  ])
   expect(args.join(' ')).not.toContain('/cfg')
   expect(args).not.toContain('--mount')
   expect(args.join(' ')).not.toContain('image-subpath')

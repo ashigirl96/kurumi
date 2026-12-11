@@ -25,6 +25,7 @@ import { newId } from './db/kurumi-db.ts'
 import { agentHomeDir, projectsDir, recover, removeTree, sessionWorkspaceDir } from './home.ts'
 
 const token = process.env['CLAUDE_REAL_TOKEN']
+const agentId = '33333333-3333-4333-8333-333333333333'
 
 type Row = {
   readonly type?: string
@@ -42,7 +43,7 @@ const until = async (done: () => boolean, ms = 120_000) => {
 const withHome = async (use: (home: string) => Promise<void>) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-real-agent-')))
   try {
-    await recover(home, new Set())
+    await recover(home, new Set(), agentId)
     writeCodemodeFiles(home, [], [])
     await use(home)
   } finally {
@@ -72,6 +73,7 @@ const startAgent = async (home: string, sessionId: string, prompts: readonly Pro
   const agent = sandbox.start({
     runId: newId(),
     sessionId,
+    agentId,
     prompts,
     report: (report) => {
       if (report._tag === 'Reply') replies.push(report.reply)
@@ -296,7 +298,7 @@ test.skipIf(token === undefined)(
   () =>
     withHome(async (home) => {
       const skill = `kurumi-skill-${crypto.randomUUID().slice(0, 8)}`
-      const claude = join(agentHomeDir(home), '.claude')
+      const claude = join(agentHomeDir(home, agentId), '.claude')
       mkdirSync(join(claude, 'skills', skill), { recursive: true })
       writeFileSync(
         join(claude, 'skills', skill, 'SKILL.md'),
@@ -316,7 +318,7 @@ test.skipIf(token === undefined)(
         'Without using any tools, reply with the name of the Skill whose name starts with kurumi-skill- that you can see in your available Skills.',
       )
       expect(reply).toContain(skill)
-      expect(existsSync(join(agentHomeDir(home), 'hook-ran'))).toBe(true)
+      expect(existsSync(join(agentHomeDir(home, agentId), 'hook-ran'))).toBe(true)
     }),
   600_000,
 )
@@ -370,10 +372,10 @@ test.skipIf(token === undefined)(
         ),
       )
       renameSync(join(projects, transcriptDirName), join(projects, '-work'))
-      rmSync(agentHomeDir(home), { recursive: true })
+      rmSync(agentHomeDir(home, agentId), { recursive: true })
       mkdirSync(join(home, 'work'))
       writeFileSync(join(home, 'work', 'notes.txt'), notes)
-      await recover(home, new Set([sessionId]))
+      await recover(home, new Set([sessionId]), agentId)
       expect(existsSync(join(home, 'work'))).toBe(false)
 
       const after = await runOnce(

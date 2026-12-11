@@ -20,6 +20,7 @@ import { transcriptDirName } from '@kurumi/agent/sandbox'
 import { type Request } from '@kurumi/host-api'
 
 import { type HostClient, readyClient, until } from './testing/client.ts'
+import { defaultAgentHome } from './testing/default-agent.ts'
 import { fakeDocker } from './testing/harness.ts'
 
 type Ok = Awaited<ReturnType<typeof readyClient>>['ok']
@@ -266,7 +267,7 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
   try {
     const run = await begun((await readyClient(h)).ok)
     await until(docker.claudeArgs, (lines) => lines.length === 1)
-    writeFileSync(join(home, 'agent', 'workspace', 'draft.txt'), 'draft')
+    writeFileSync(join(defaultAgentHome(home), 'workspace', 'draft.txt'), 'draft')
     // Session を作る途中で落ちた Host が残すもの
     const halfMade = `session-${crypto.randomUUID()}`
     mkdirSync(join(home, 'tmp', halfMade, 'projects'), { recursive: true })
@@ -287,7 +288,9 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
       expect(readdirSync(join(home, 'tmp'))).not.toContain(halfMade)
       expect(readdirSync(join(home, 'tmp'))).not.toContain('runs')
       expect(readdirSync(join(home, 'sessions'))).toEqual([run.sessionId])
-      expect(readFileSync(join(home, 'agent', 'workspace', 'draft.txt'), 'utf8')).toBe('draft')
+      expect(readFileSync(join(defaultAgentHome(home), 'workspace', 'draft.txt'), 'utf8')).toBe(
+        'draft',
+      )
       expect(await ok(send(run.sessionId))).toMatchObject({ sessionId: run.sessionId })
     } finally {
       await again.stop()
@@ -339,8 +342,8 @@ test('Session を消すと、会話記録と Session Workspace と Run の記録
     writeFileSync(join(outside, 'keep.txt'), 'host')
     chmodSync(outside, 0o500)
     const projects = projectsOf(h.home, sid)
-    writeFileSync(join(h.home, 'agent', 'workspace', 'kept.txt'), 'kept')
-    writeFileSync(join(h.home, 'agent', 'CLAUDE.md'), 'instructions')
+    writeFileSync(join(defaultAgentHome(h.home), 'workspace', 'kept.txt'), 'kept')
+    writeFileSync(join(defaultAgentHome(h.home), 'CLAUDE.md'), 'instructions')
     const sessionWorkspace = join(h.home, 'sessions', sid, 'workspace')
     writeFileSync(join(sessionWorkspace, 'clone.txt'), 'clone')
     symlinkSync(outside, join(sessionWorkspace, 'dir-link'))
@@ -361,8 +364,10 @@ test('Session を消すと、会話記録と Session Workspace と Run の記録
     })
     expect(readdirSync(join(h.home, 'sessions'))).toEqual([other.sessionId])
     expect(readdirSync(join(h.home, 'tmp')).filter((n) => n.includes(sid))).toEqual([])
-    expect(readFileSync(join(h.home, 'agent', 'workspace', 'kept.txt'), 'utf8')).toBe('kept')
-    expect(readFileSync(join(h.home, 'agent', 'CLAUDE.md'), 'utf8')).toBe('instructions')
+    expect(readFileSync(join(defaultAgentHome(h.home), 'workspace', 'kept.txt'), 'utf8')).toBe(
+      'kept',
+    )
+    expect(readFileSync(join(defaultAgentHome(h.home), 'CLAUDE.md'), 'utf8')).toBe('instructions')
     expect(existsSync(join(h.home, 'sessions', other.sessionId, 'workspace'))).toBe(true)
     expect(readdirSync(outside)).toEqual(['keep.txt'])
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('host')
@@ -390,7 +395,7 @@ test.each(['session', '.claude'])(
       await ok((c) => c.runs.cancel({ params: { id: first.id } }))
       const outside = join(docker.bin, 'outside')
       mkdirSync(outside)
-      const link = join(h.home, 'agent', name)
+      const link = join(defaultAgentHome(h.home), name)
       rmSync(link, { recursive: true })
       symlinkSync(outside, link)
 
@@ -432,7 +437,7 @@ const homeBeforeUpdate = async (docker: ReturnType<typeof fakeDocker>) => {
   for (const run of runs) await ok((c) => c.runs.cancel({ params: { id: run.id } }))
   await first.terminate()
   const sessions = runs.map((r) => r.sessionId)
-  rmSync(join(first.home, 'agent'), { recursive: true })
+  rmSync(defaultAgentHome(first.home), { recursive: true })
   for (const sid of sessions)
     rmSync(join(first.home, 'sessions', sid, 'workspace'), { recursive: true })
   return { home: first.home, sessions }
@@ -460,7 +465,7 @@ test('更新前の Kurumi Home は Host の起動で Agent Home の形に移り�
     const again = await docker.start(home)
     try {
       expect(existsSync(join(home, 'work'))).toBe(false)
-      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(defaultAgentHome(home))).toEqual(migratedAgentHome)
       expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
       const before = docker.claudeArgs().length
       const { ok } = await readyClient(again)
@@ -473,7 +478,7 @@ test('更新前の Kurumi Home は Host の起動で Agent Home の形に移り�
 
     const third = await docker.start(home)
     try {
-      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(defaultAgentHome(home))).toEqual(migratedAgentHome)
       expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
     } finally {
       await third.stop()
@@ -499,7 +504,7 @@ test('途中で落ちた移行の跡（一部だけ移した work/ と、1 つ�
     const again = await docker.start(home)
     try {
       expect(existsSync(join(home, 'work'))).toBe(false)
-      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(defaultAgentHome(home))).toEqual(migratedAgentHome)
       expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
     } finally {
       await again.stop()
@@ -520,7 +525,7 @@ test('移し先に同じ名前が既にあると、移行は上書きせず、wo
 
     const again = await docker.start(home)
     try {
-      expect(treeOf(join(home, 'agent'))).toEqual({
+      expect(treeOf(defaultAgentHome(home))).toEqual({
         'workspace/notes.txt': 'new notes',
         'workspace/other.txt': 'other',
       })

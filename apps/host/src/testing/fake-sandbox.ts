@@ -17,6 +17,7 @@ type Interrupts = 'answer' | 'ignore' | 'cannot'
 export type FakeRun = {
   readonly runId: string
   readonly sessionId: string
+  readonly agentId: string
   /** 読んだ順と、まだ読んでいない順の Prompt。取り消された Prompt も読んでいない側に残る */
   readonly prompts: () => { readonly read: readonly Prompt[]; readonly unread: readonly Prompt[] }
   /** 列の先頭から `count` 個（省くと全部）の Prompt を読む。取り消された Prompt は読めない */
@@ -125,10 +126,11 @@ export const fakeSandbox = () => {
   const start = (request: {
     readonly runId: string
     readonly sessionId: string
+    readonly agentId: string
     readonly prompts: readonly Prompt[]
     readonly report: (report: RunReport) => void
   }): AgentRun => {
-    const { runId, sessionId, report } = request
+    const { runId, sessionId, agentId, report } = request
     const handed = [...request.prompts]
     const read = new Set<string>()
     const answered = new Set<string>()
@@ -172,6 +174,7 @@ export const fakeSandbox = () => {
     const fake: FakeRun = {
       runId,
       sessionId,
+      agentId,
       prompts: () => ({
         read: handed.filter((p) => read.has(p.id)),
         unread: handed.filter((p) => !read.has(p.id)),

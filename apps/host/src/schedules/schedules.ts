@@ -158,17 +158,20 @@ export const makeSchedules = (
         const rule = yield* checkedRule(input, now)
         const lateness = yield* checkedLateness(maxLatenessMs ?? defaultMaxLatenessMs(rule))
         const id = newId()
-        db.insertSchedule({
-          id,
-          name,
-          prompt,
-          rule,
-          maxLatenessMs: lateness,
-          paused: false,
-          since: now,
-          createdAt: now,
-          updatedAt: now,
-        })
+        db.insertSchedule(
+          {
+            id,
+            name,
+            prompt,
+            rule,
+            maxLatenessMs: lateness,
+            paused: false,
+            since: now,
+            createdAt: now,
+            updatedAt: now,
+          },
+          db.defaultAgentId(),
+        )
         yield* poke
         return savedSchedule(id, now)
       }),

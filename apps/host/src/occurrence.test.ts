@@ -390,6 +390,32 @@ const onDb = (home: string, sql: string) => {
   db.close()
 }
 
+test('Occurrence の Run は、Schedule の Agent の新しい Session で始まる', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi, home } = yield* t.open()
+        const { schedule } = yield* addOnce(kurumi)
+        onDb(
+          home,
+          `insert into agents (id, name, created_at) values ('other', 'other', 1);
+           update schedules set agent_id = 'other' where id = '${schedule.id}'`,
+        )
+        const { sessionId } = started(yield* fire(kurumi, schedule.id))
+        const agent = yield* t.sandbox.run(0)
+        expect(agent.agentId).toBe('other')
+        const db = new Database(join(home, 'kurumi.db'), { readonly: true })
+        expect(
+          db
+            .query<{ agent_id: string }, [string]>('select agent_id from sessions where id = ?')
+            .get(sessionId)?.agent_id,
+        ).toBe('other')
+        db.close()
+        agent.answer('done')
+      }),
+    { testClock: true },
+  ))
+
 const refuseOccurrences = (
   home: string,
   scheduleIds: readonly string[],

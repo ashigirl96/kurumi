@@ -18,6 +18,7 @@ import { join } from 'node:path'
 
 import { ensureImage, kurumiInstructionsDir, kurumiPlugin, readActions } from '@kurumi/agent/image'
 import {
+  agentLabel,
   createSandbox,
   dockerLabel,
   gatewaySocket,
@@ -49,6 +50,7 @@ import {
 } from './home.ts'
 import { kurumiPluginOperations } from './kurumi-plugin.ts'
 import { hostClient } from './testing/client.ts'
+import { defaultAgentHome } from './testing/default-agent.ts'
 import { startHost } from './testing/harness.ts'
 
 const portOf = (server: Server) => {
@@ -58,6 +60,8 @@ const portOf = (server: Server) => {
 }
 
 const enabled = process.env['KURUMI_DOCKER_CHECKS'] === '1'
+
+const agentId = '22222222-2222-4222-8222-222222222222'
 
 const secret = 'real-secret-value'
 const githubSecret = 'real-github-secret'
@@ -124,7 +128,7 @@ beforeAll(async () => {
   })
   // Host と同じ置き場所。Run の記録は Session の下に置き、どこにも mount しない
   for (const sid of [sessionId, otherSessionId]) {
-    prepareAgentHome(dir, sid)
+    prepareAgentHome(dir, agentId, sid)
     mkdirSync(join(dir, 'sessions', sid, 'runs'), { recursive: true })
   }
   writeFileSync(join(dir, 'sessions', otherSessionId, 'runs', 'marker-run.json'), '{}')
@@ -139,7 +143,7 @@ beforeAll(async () => {
     configDir: join(dir, 'cfg'),
     codemodeDir: codemodeDir(dir),
     instructionsDir: instructionsDir(dir),
-    agentHomeDir: agentHomeDir(dir),
+    agentHomeDir: agentHomeDir(dir, agentId),
     sessionWorkspaceDir: sessionWorkspaceDir(dir, sessionId),
     projectsDir: projectsDir(dir, sessionId),
   }
@@ -161,6 +165,7 @@ beforeAll(async () => {
     kind: 'run',
     name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel(dir),
+    agentLabel: agentLabel(agentId),
     sessionLabel: sessionLabel(sessionId),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
@@ -453,7 +458,7 @@ test.skipIf(!enabled)(
 test.skipIf(!enabled)(
   '/cfg の settings.json・skills・agents は Agent Home の .claude に解決し、置き換えで保存しても、Agent Sandbox から書いても、正本は 1 つである',
   async () => {
-    const claude = join(agentHomeDir(dir), '.claude')
+    const claude = join(agentHomeDir(dir, agentId), '.claude')
     mkdirSync(join(claude, 'skills', 'greet'), { recursive: true })
     mkdirSync(join(claude, 'agents'), { recursive: true })
     writeFileSync(join(claude, 'settings.json'), '{"from":"host"}')
@@ -997,9 +1002,9 @@ test.skipIf(!enabled)(
           )
         ).code,
       ).toBe(0)
-      expect(readFileSync(join(agentHomeDir(host.home), 'workspace', 'from-agent'), 'utf8')).toBe(
-        'w\n',
-      )
+      expect(
+        readFileSync(join(defaultAgentHome(host.home), 'workspace', 'from-agent'), 'utf8'),
+      ).toBe('w\n')
       expect(
         readFileSync(join(sessionWorkspaceDir(host.home, session), 'from-agent'), 'utf8'),
       ).toBe('s\n')
@@ -1162,6 +1167,7 @@ const startShellBox = (suffix: string, withSession: boolean) => {
     kind: 'shell',
     name: `${spec!.name}-shell-${suffix}`,
     label: spec!.label,
+    agentLabel: spec!.agentLabel,
     image: spec!.image,
     user: spec!.user,
     codemodeDir: spec!.codemodeDir,
@@ -1258,7 +1264,7 @@ test.skipIf(!enabled)(
 test.skipIf(!enabled)(
   'Shell の bash の履歴は Agent Home に残らず、Agent Home に入れたファイルは残り、Host の利用者が読み書きできる',
   async () => {
-    const kept = join(agentHomeDir(dir), 'kept-by-shell')
+    const kept = join(agentHomeDir(dir, agentId), 'kept-by-shell')
     await withShellBox('history', false, async (s) => {
       await s.run(
         'echo history-marker-1; echo made-in-shell > ~/kept-by-shell; history -w; ls -l /tmp/.bash_history',
@@ -1269,9 +1275,9 @@ test.skipIf(!enabled)(
     expect(readFileSync(kept, 'utf8')).toBe('made-in-shell\n')
     expect(lstatSync(kept).uid).toBe(process.getuid!())
     writeFileSync(kept, 'host-wrote')
-    expect(existsSync(join(agentHomeDir(dir), '.bash_history'))).toBe(false)
+    expect(existsSync(join(agentHomeDir(dir, agentId), '.bash_history'))).toBe(false)
     expect(
-      readdirSync(agentHomeDir(dir), { recursive: true }).filter((f) =>
+      readdirSync(agentHomeDir(dir, agentId), { recursive: true }).filter((f) =>
         String(f).includes('bash_history'),
       ),
     ).toEqual([])
@@ -1293,6 +1299,7 @@ const shellOnHost = async (
     Effect.flatMap(agentSandboxService, (a) =>
       a.shell({
         sessionId: undefined,
+        agentId,
         credentials: new Map(),
         deniedHosts: new Set(),
         columns: 100,

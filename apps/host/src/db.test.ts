@@ -24,7 +24,7 @@ test('Session の会話記録の最新の位置は、時計が戻って後の Ru
     const sessionId = crypto.randomUUID()
     db.acceptMessage({
       sessionId,
-      newSession: true,
+      newSessionAgentId: db.defaultAgentId(),
       id: crypto.randomUUID(),
       text: 'hi',
       now: 1_000,

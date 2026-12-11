@@ -3,6 +3,7 @@ import {
   closeSync,
   cpSync,
   constants,
+  existsSync,
   fchmodSync,
   fstatSync,
   mkdirSync,
@@ -24,7 +25,10 @@ const isSessionId = (id: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
 
 export const tmpDir = (home: string) => join(home, 'tmp')
-export const agentHomeDir = (home: string) => join(home, 'agent')
+const legacyAgentHomeDir = (home: string) => join(home, 'agent')
+const agentsDir = (home: string) => join(home, 'agents')
+/** 置き場は Agent を作った 1 回ごとの識別子で決め、名前では決めない。同じ名前で作り直した Agent に届かないため */
+export const agentHomeDir = (home: string, agentId: string) => join(agentsDir(home), agentId)
 export const instructionsDir = (home: string) => join(home, 'etc', 'claude-code')
 export const codemodeDir = (home: string) => join(home, 'etc', 'codemode')
 const sessionsDir = (home: string) => join(home, 'sessions')
@@ -97,7 +101,24 @@ export const removeSessionDir = async (home: string, id: string) => {
   await removeTree(trash).catch(() => undefined)
 }
 
-export const recover = async (home: string, knownSessions: ReadonlySet<string>) => {
+/** 共有だった Agent Home を `default` の置き場へ 1 回の名前替えで移す。移す先が既にあれば、どちらも消さずに断る */
+const moveLegacyAgentHome = (home: string, defaultAgentId: string) => {
+  const from = legacyAgentHomeDir(home)
+  const to = agentHomeDir(home, defaultAgentId)
+  if (!existsSync(from)) return
+  if (existsSync(to))
+    throw new Error(
+      `${to} already exists, so the Agent Home ${from} cannot move there; remove one of them after checking which one to keep`,
+    )
+  mkdirSync(agentsDir(home), { recursive: true, mode: 0o700 })
+  renameSync(from, to)
+}
+
+export const recover = async (
+  home: string,
+  knownSessions: ReadonlySet<string>,
+  defaultAgentId: string,
+) => {
   await removeTree(tmpDir(home))
   mkdirSync(tmpDir(home), { mode: 0o700 })
   await Promise.all(
@@ -107,16 +128,20 @@ export const recover = async (home: string, knownSessions: ReadonlySet<string>) 
   )
   await removeTree(instructionsDir(home))
   cpSync(kurumiInstructionsDir, instructionsDir(home), { recursive: true })
+  const moved =
+    !existsSync(legacyAgentHomeDir(home)) && existsSync(agentHomeDir(home, defaultAgentId))
   migrateWork(
     home,
-    agentHomeDir(home),
+    moved ? agentHomeDir(home, defaultAgentId) : legacyAgentHomeDir(home),
     listSessionIds(home).map((sid) => projectsDir(home, sid)),
   )
+  moveLegacyAgentHome(home, defaultAgentId)
 }
 
 /** `.claude/` が無いと Agent はエラーを出さずにユーザーの設定を読まないので、Host が必ず作る */
-export const prepareAgentHome = (home: string, sessionId: string | undefined) => {
-  const agent = agentHomeDir(home)
+export const prepareAgentHome = (home: string, agentId: string, sessionId: string | undefined) => {
+  const agent = agentHomeDir(home, agentId)
+  mkdirSync(agentsDir(home), { recursive: true, mode: 0o700 })
   if (sessionId !== undefined)
     mkdirSync(sessionDir(home, sessionId), { recursive: true, mode: 0o700 })
   for (const path of [

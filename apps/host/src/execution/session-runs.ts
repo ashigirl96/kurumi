@@ -360,6 +360,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       agent: sandbox.start({
         runId: id,
         sessionId,
+        agentId: db.agentOfSession(sessionId)!,
         prompts,
         report: (report) => onReport(l, id, report),
       }),
@@ -453,11 +454,11 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         yield* settings.pipe(Effect.mapError((e) => new MessageRejected({ message: e.message })))
         const id = crypto.randomUUID()
         /** 保存と Run の始動は、1 つの同期の区間で行う。Message が 2 つの Run に渡らない */
-        const begin = (sessionId: string, newSession: boolean) =>
+        const begin = (sessionId: string, newSessionAgentId: string | undefined) =>
           Effect.try({
             try: () => {
               const now = clock.currentTimeMillisUnsafe()
-              db.acceptMessage({ sessionId, newSession, id, text, now })
+              db.acceptMessage({ sessionId, newSessionAgentId, id, text, now })
               // 保存した Message を断ると、利用者が送り直して 2 つになる。待ちのまま受け付け、次の Message の Run に処理させる
               try {
                 return startRun(sessionId, now)
@@ -482,7 +483,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
               return Effect.fail(new SessionNotFound({ id: sessionId }))
             const held = busy.get(sessionId)
             if (held === undefined)
-              return claim(sessionId, { _tag: 'staleSandbox' }, begin(sessionId, false))
+              return claim(sessionId, { _tag: 'staleSandbox' }, begin(sessionId, undefined))
             const check = checks.get(sessionId)
             if (check !== undefined)
               return Deferred.await(check).pipe(Effect.andThen(dispatch(sessionId)))
@@ -494,7 +495,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             try {
               db.acceptMessage({
                 sessionId,
-                newSession: false,
+                newSessionAgentId: undefined,
                 id,
                 text,
                 now: clock.currentTimeMillisUnsafe(),
@@ -509,7 +510,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             } else nextRun.add(sessionId)
             return Effect.void
           })
-        if (requested === undefined) yield* begin(crypto.randomUUID(), true)
+        if (requested === undefined) yield* begin(crypto.randomUUID(), db.defaultAgentId())
         else yield* dispatch(requested)
         return toRequest(db.request(id)!)
       }),
@@ -536,6 +537,8 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
                 const process = yield* sandbox
                   .shell({
                     sessionId,
+                    agentId:
+                      sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)!,
                     credentials,
                     deniedHosts,
                     columns,

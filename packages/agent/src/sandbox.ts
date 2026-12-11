@@ -9,6 +9,8 @@ const execFileAsync = promisify(execFile)
 export type SandboxBase = {
   readonly name: string
   readonly label: string
+  /** Agent を作った 1 回ごとの識別子の名札。名前ではないので、消した Agent と同じ名前の Agent に重ならない */
+  readonly agentLabel: string
   readonly image: string
   /** `uid:gid` */
   readonly user: string
@@ -128,6 +130,8 @@ export const dockerRunArgs = (
   spec.name,
   '--label',
   spec.label,
+  '--label',
+  spec.agentLabel,
   ...(spec.kind === 'run' ? ['--label', spec.sessionLabel] : []),
   '--cap-drop',
   'ALL',
@@ -201,6 +205,8 @@ const shellClientEnv = () => ({ ...dockerClientEnv(), DOCKER_CLI_HINTS: 'false' 
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
+
+export const agentLabel = (agentId: string) => `dev.kurumi.agent=${agentId}`
 
 export const sessionLabelKey = 'dev.kurumi.session'
 
