@@ -30,7 +30,7 @@ export const makeRevocations = () => {
     const agents = affected()
     const result = commit()
     for (const agent of agents)
-      for (const holder of [...(holders.get(agent) ?? [])]) {
+      for (const holder of holders.get(agent) ?? []) {
         if (holder.controller.signal.aborted) continue
         holder.controller.abort()
         holder.onRevoked()

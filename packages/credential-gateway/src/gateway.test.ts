@@ -450,42 +450,46 @@ test('止めた後は、どの要求も通らない', async () => {
   forwarded.server.close()
 })
 
-describe('取り消しの合図', () => {
-  const revocable = (name: string, revoked: AbortSignal) => {
-    const socketPath = join(dir, `${name}.sock`)
-    const start = () =>
-      startCredentialGateway({
-        ca,
-        tmpDir: join(dir, 'tmp'),
-        proxyToken: token,
-        socketPath,
-        credentials: new Map<HostPortKey, Credential>([
-          [
-            'api.example.test:443',
-            {
-              connection: 'example',
-              attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
-              secret,
-            },
-          ],
-        ]),
-        deniedHosts: new Set(),
-        upstreams: { 'api.example.test:443': echoUrl },
-        revoked,
-      })
-    return { socketPath, start }
-  }
-
-  const connects = (socketPath: string) =>
-    new Promise<boolean>((resolve) => {
-      const s = netConnect(socketPath)
-      s.once('connect', () => (s.destroy(), resolve(true)))
-      s.once('error', () => resolve(false))
+const revocable = (name: string, revoked: AbortSignal) => {
+  const socketPath = join(dir, `${name}.sock`)
+  const start = () =>
+    startCredentialGateway({
+      ca,
+      tmpDir: join(dir, 'tmp'),
+      proxyToken: token,
+      socketPath,
+      credentials: new Map<HostPortKey, Credential>([
+        [
+          'api.example.test:443',
+          {
+            connection: 'example',
+            attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
+            secret,
+          },
+        ],
+      ]),
+      deniedHosts: new Set(),
+      upstreams: { 'api.example.test:443': echoUrl },
+      revoked,
     })
+  return { socketPath, start }
+}
 
+const connects = (socketPath: string) =>
+  new Promise<boolean>((resolve) => {
+    const s = netConnect(socketPath)
+    s.once('connect', () => (s.destroy(), resolve(true)))
+    s.once('error', () => resolve(false))
+  })
+
+describe('取り消しの合図', () => {
   test('起動の前に出ていれば、待ち受けを始めず、起動は失敗する', async () => {
     const { socketPath, start } = revocable('before', AbortSignal.abort())
-    await expect(start()).rejects.toThrow()
+    const failure = await start().then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(failure).toBeDefined()
     expect(await connects(socketPath)).toBe(false)
   })
 

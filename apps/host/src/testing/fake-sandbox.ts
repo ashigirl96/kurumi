@@ -59,6 +59,12 @@ export type ContainerHold = {
 
 const unavailable = (cause: string) => new SandboxUnavailable({ cause: new Error(cause) })
 
+/** 本物は、取り消された材料では Credential Gateway を起動せず、準備を失敗させる */
+const refuseRevoked = (revoked: AbortSignal): Effect.Effect<void, RunSetupError> =>
+  revoked.aborted
+    ? Effect.fail(new RunSetupError('the Grants this was prepared with were revoked'))
+    : Effect.void
+
 export const fakeSandbox = () => {
   const started: FakeRun[] = []
   const startWaits = new Map<number, Deferred.Deferred<FakeRun>>()
@@ -75,12 +81,6 @@ export const fakeSandbox = () => {
   let actionsGate: Deferred.Deferred<void> | undefined
   let shellHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
   let runHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
-
-  /** 本物は、取り消された材料では Credential Gateway を起動せず、準備を失敗させる */
-  const refuseRevoked = (revoked: AbortSignal): Effect.Effect<void, RunSetupError> =>
-    revoked.aborted
-      ? Effect.fail(new RunSetupError('the Grants this was prepared with were revoked'))
-      : Effect.void
 
   const shellWaitFor = (index: number) =>
     shellWaits.get(index) ?? shellWaits.set(index, Deferred.makeUnsafe<FakeShell>()).get(index)!
