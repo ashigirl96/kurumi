@@ -4,6 +4,7 @@ import { Effect } from 'effect'
 
 import type { AgentDeletionOperations } from './agent-deletion.ts'
 import type { KurumiDb } from './db/kurumi-db.ts'
+import { messageOf } from './message-of.ts'
 
 export type AgentOperations = AgentDeletionOperations & {
   readonly listAgents: Effect.Effect<readonly Agent[]>
@@ -12,7 +13,10 @@ export type AgentOperations = AgentDeletionOperations & {
 }
 
 /** 名前から id への引き。省いたときの Default Agent は Host が決める */
-export const agentIdOf = (db: KurumiDb, name: string | undefined) =>
+export const agentIdOf = (
+  db: Pick<KurumiDb, 'agentIdOf' | 'defaultAgentId'>,
+  name: string | undefined,
+) =>
   name === undefined
     ? Effect.succeed(db.defaultAgentId())
     : Effect.fromNullishOr(db.agentIdOf(name)).pipe(
@@ -45,7 +49,7 @@ export const makeAgents = (
         db.insertAgent({ id: crypto.randomUUID(), name, createdAt: now() })
         return toAgent(db.agents().find((a) => a.name === name)!)
       },
-      catch: (e) => new AgentRejected({ message: e instanceof Error ? e.message : String(e) }),
+      catch: (e) => new AgentRejected({ message: messageOf(e) }),
     }),
 
   setDefaultAgent: (name) =>

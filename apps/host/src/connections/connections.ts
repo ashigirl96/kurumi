@@ -15,6 +15,11 @@ import {
 } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
+import { agentIdOf } from '../agents.ts'
+import type { KurumiDb } from '../db/kurumi-db.ts'
+import type { Revocations } from '../execution/revocation.ts'
+import { messageOf } from '../message-of.ts'
+
 export type ConnectionOperations = {
   readonly listConnections: Effect.Effect<readonly Connection[]>
   readonly listTemplates: Effect.Effect<readonly Template[]>
@@ -30,9 +35,6 @@ export type ConnectionOperations = {
     secret: string,
   ) => Effect.Effect<Connection, ConnectionRejected | ConnectionNotFound>
 }
-
-/** `commit` が済んだ同じ同期の区間で、`affected` の Agent の Run と Shell の Credential Gateway を止める */
-export type Revoking = <A>(affected: () => readonly string[], commit: () => A) => A
 
 /** `agent` は Agent の名前。省くと Default Agent */
 export type GrantOperations = {
@@ -54,8 +56,6 @@ export type GrantOperations = {
   ) => Effect.Effect<Grant, GrantRejected | AgentNotFound>
 }
 
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
-
 /** 秘密を入れる欄の名前は Host の中に留める */
 const toApiConnection = ({ plugin, ...rest }: StoredConnection): Connection =>
   plugin === undefined ? rest : { ...rest, plugin: { name: plugin.name } }
@@ -65,7 +65,7 @@ const toApiGrant = ({ plugin, ...rest }: StoredGrant): Grant =>
 
 export const makeConnections = (
   store: ReturnType<typeof openConnections>,
-  revoking: Revoking,
+  revoking: Revocations['revoking'],
 ): ConnectionOperations => ({
   listConnections: Effect.sync(() => store.list().map(toApiConnection)),
 
@@ -99,7 +99,7 @@ export const makeConnections = (
         toApiConnection(
           revoking(
             () => store.agentsOf(name),
-            () => store.replaceSecret(name, secret),
+            () => store.replaceCredential(name, secret),
           ),
         ),
       catch: (e) =>
@@ -112,17 +112,11 @@ export const makeConnections = (
 /** Grant は Agent の id で持つ。名前から id への引きと、省いたときの Default Agent は Host が決める */
 export const makeGrants = (
   store: ReturnType<typeof openConnections>,
-  agents: { readonly idOf: (name: string) => string | undefined; readonly defaultId: () => string },
-  revoking: Revoking,
+  agents: Pick<KurumiDb, 'agentIdOf' | 'defaultAgentId'>,
+  revoking: Revocations['revoking'],
 ): GrantOperations => {
-  const agentIdOf = (name: string | undefined) =>
-    name === undefined
-      ? Effect.succeed(agents.defaultId())
-      : Effect.fromNullishOr(agents.idOf(name)).pipe(
-          Effect.mapError(() => new AgentNotFound({ name })),
-        )
   const guarded = <A>(name: string | undefined, f: (agentId: string) => A) =>
-    agentIdOf(name).pipe(
+    agentIdOf(agents, name).pipe(
       Effect.flatMap((id) =>
         Effect.try({
           try: () => f(id),

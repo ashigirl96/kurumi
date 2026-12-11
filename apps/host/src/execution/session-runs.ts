@@ -42,6 +42,7 @@ import {
   type RequestOrigin,
   type RunTags,
 } from '../internal-api.ts'
+import { messageOf } from '../message-of.ts'
 import { type Revocations } from './revocation.ts'
 
 type RunSettings = Omit<RunSetup, 'resume' | 'internalApi' | 'revoked'>
@@ -59,8 +60,6 @@ type ShellSession = {
 }
 
 const stopTimeout = Duration.seconds(5)
-
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 const rejected = (e: unknown) =>
   e instanceof ShellRejected ? e : new ShellRejected({ message: messageOf(e) })
@@ -130,7 +129,10 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
   /** Agent の Grant を読む。取り消しの対象への登録と同じ同期の区間で、Run と Shell ごとに 1 度だけ呼ぶ */
   readonly grantsOf: (agentId: string) => GrantSnapshot
   /** Grant の写しから Run の材料を作る。モデルの Grant が無ければ断る */
-  readonly settings: (agentId: string, snapshot: GrantSnapshot) => Effect.Effect<RunSettings, RunSetupError>
+  readonly settings: (
+    agentId: string,
+    snapshot: GrantSnapshot,
+  ) => Effect.Effect<RunSettings, RunSetupError>
   /** Shell は Agent を動かさないので、モデルの Grant を求めず、`kurumi` Plugin と Action の案内も渡さない */
   readonly shellSettings: (snapshot: GrantSnapshot) => Effect.Effect<ShellSettings, RunSetupError>
   /** 準備で必ず失敗する Message を、Docker に触れずに断る */

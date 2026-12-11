@@ -25,13 +25,12 @@ import { makeRevocations } from './execution/revocation.ts'
 import { makeSessionRuns, type SessionRunOperations } from './execution/session-runs.ts'
 import { recover } from './home.ts'
 import { makeRunTags, serveInternalApi } from './internal-api.ts'
+import { messageOf } from './message-of.ts'
 import {
   type HostScheduleOperations,
   makeSchedules,
   type ScheduleOperations,
 } from './schedules/schedules.ts'
-
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 const requireModelGrant = (agentName: string, snapshot: GrantSnapshot) =>
   snapshot.credentials.has(modelApi)
@@ -141,7 +140,9 @@ export class Kurumi extends Context.Service<
           })
         const precheck = (agentId: string) =>
           Effect.flatMap(readSnapshot(agentId), (snapshot) =>
-            requireModelGrant(db.agentNameOf(agentId)!, snapshot).pipe(Effect.andThen(shellSettingsOf(snapshot))),
+            requireModelGrant(db.agentNameOf(agentId)!, snapshot).pipe(
+              Effect.andThen(shellSettingsOf(snapshot)),
+            ),
           ).pipe(Effect.asVoid)
         const runs = yield* makeSessionRuns({
           home,
@@ -162,11 +163,7 @@ export class Kurumi extends Context.Service<
           ...schedules.hostOperations,
           ...runs.operations,
           ...makeConnections(store, revocations.revoking),
-          ...makeGrants(
-            store,
-            { idOf: db.agentIdOf, defaultId: db.defaultAgentId },
-            revocations.revoking,
-          ),
+          ...makeGrants(store, db, revocations.revoking),
           status: Effect.gen(function* () {
             const s = yield* runs.sandboxes
             const shells = yield* deletion.leftoverShells

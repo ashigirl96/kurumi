@@ -140,7 +140,7 @@ export const openConnections = (dir: string, defaultAgentId: string) => {
     },
 
     /** 名前・宛先・Grant を保ち、秘密だけを差し替える。接頭辞は、宛先が同じ雛形のものを求める */
-    replaceSecret: (name: string, secret: string): Connection => {
+    replaceCredential: (name: string, secret: string): Connection => {
       const row = db.query<Row, [string]>('select * from connections where name = ?').get(name)
       if (!row) throw new ConnectionError(`no connection named ${name}`)
       const t = Object.values(templates).find(

@@ -6,8 +6,7 @@ import type { AgentSandbox } from './agent-sandbox/service.ts'
 import type { KurumiDb } from './db/kurumi-db.ts'
 import type { Revocations } from './execution/revocation.ts'
 import { removeAgentStorage } from './home.ts'
-
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
+import { messageOf } from './message-of.ts'
 
 export type AgentDeletionOperations = {
   /** `name` の Agent の持ち物と権限を消す。Run か Shell が（準備中を含め）動いているか、Default Agent なら断る */

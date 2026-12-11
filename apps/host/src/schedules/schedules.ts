@@ -10,6 +10,7 @@ import { Cause, Clock, Duration, Effect, Latch } from 'effect'
 
 import { agentIdOf } from '../agents.ts'
 import { type KurumiDb, newId, type OccurrenceIds, type StoredSchedule } from '../db/kurumi-db.ts'
+import { messageOf } from '../message-of.ts'
 import { occurrenceInput } from './decision.ts'
 import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './rule.ts'
 
@@ -69,8 +70,6 @@ export type HostScheduleOperations = {
 
 /** Schedule の登録・変更・再開で起きなくても、時計の飛びや取りこぼしを拾うために、これより長くは寝ない */
 const maxSleep = Duration.toMillis(Duration.minutes(1))
-
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 const nextTimesShown = 3
 
