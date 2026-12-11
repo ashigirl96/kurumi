@@ -5,16 +5,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { type Occurrence, type Request, type Run, type SessionDetail } from '@kurumi/host-api'
+import { type Occurrence, type Request, type SessionDetail } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
 import { hostClient, until } from './testing/client.ts'
@@ -30,208 +28,6 @@ const sid = {
   four: '44444444-4444-4444-8444-444444444444',
   five: '55555555-5555-4555-8555-555555555555',
 }
-
-const sent = {
-  kind: 'sent',
-  connection: 'anthropic',
-  host: 'api.anthropic.com',
-  port: 443,
-  method: 'POST',
-  path: '/v1/messages',
-  status: 200,
-} as const
-
-const call = {
-  id: 'toolu_1',
-  name: 'Bash',
-  input: { command: 'ls' },
-  startedAt: 1_500,
-  result: { isError: false, output: 'a.txt', finishedAt: 1_600 },
-}
-
-type LegacyRecord = Omit<Run, 'status' | 'replies' | 'remarks' | 'results'> & {
-  readonly prompt: string
-  readonly status:
-    | { readonly _tag: 'running' }
-    | { readonly _tag: 'succeeded'; readonly result: string }
-    | { readonly _tag: 'failed'; readonly reason: string }
-    | { readonly _tag: 'interrupted'; readonly by: 'user' | 'host' }
-  readonly seq?: number
-  readonly uuid?: string
-}
-
-const legacy = (r: LegacyRecord, extra: object = {}) => ({ ...r, ...extra })
-
-const run = (
-  id: string,
-  sessionId: string,
-  startedAt: number,
-  rest: Partial<LegacyRecord>,
-): LegacyRecord => ({
-  id,
-  prompt: `prompt of ${id}`,
-  sessionId,
-  startedAt,
-  status: { _tag: 'running' },
-  events: [],
-  toolCalls: [],
-  ...rest,
-})
-
-const records: LegacyRecord[] = [
-  run('aaaaaaaaaaa1', sid.one, 10_000, {
-    seq: 2,
-    uuid: '00000000-0000-4000-8000-000000000001',
-    status: { _tag: 'succeeded', result: 'done' },
-    finishedAt: 11_000,
-    events: [sent],
-    toolCalls: [call],
-  }),
-  run('aaaaaaaaaaa2', sid.one, 5_000, {
-    seq: 4,
-    status: { _tag: 'failed', reason: 'boom' },
-    finishedAt: 5_500,
-  }),
-  run('bbbbbbbbbbb1', sid.two, 3_000, {
-    seq: 1,
-    status: { _tag: 'interrupted', by: 'user' },
-    finishedAt: 3_100,
-  }),
-  run('bbbbbbbbbbb2', sid.two, 20_000, {
-    uuid: '00000000-0000-4000-8000-000000000002',
-    status: { _tag: 'running' },
-  }),
-  run('ccccccccccc1', sid.three, 1_000, {
-    status: { _tag: 'interrupted', by: 'host' },
-    finishedAt: 1_200,
-  }),
-  run('aaaaaaaaaaa3', sid.one, 30_000, { seq: 5, status: { _tag: 'running' } }),
-]
-
-const recordPath = (home: string, r: { id: string; sessionId: string }) =>
-  join(home, 'sessions', r.sessionId, 'runs', `${r.id}.json`)
-
-const seed = (home: string, rs: readonly LegacyRecord[]) => {
-  for (const r of rs) {
-    mkdirSync(join(home, 'sessions', r.sessionId, 'runs'), { recursive: true })
-    mkdirSync(join(home, 'sessions', r.sessionId, 'projects'), { recursive: true })
-    writeFileSync(
-      recordPath(home, r),
-      JSON.stringify(legacy(r, { connectionNames: ['anthropic'], plugins: [{ name: 'github' }] })),
-    )
-  }
-}
-
-const shown = (r: LegacyRecord): Run => {
-  const { seq: _seq, uuid: _uuid, prompt: _prompt, status, ...rest } = r
-  const replies: Run['replies'] =
-    status._tag === 'succeeded'
-      ? [
-          {
-            _tag: 'reply',
-            id: expect.any(String),
-            runId: r.id,
-            createdAt: r.finishedAt ?? r.startedAt,
-            ok: true,
-            text: status.result,
-            requestIds: [expect.any(String)],
-          },
-        ]
-      : []
-  return {
-    ...rest,
-    replies,
-    remarks: [],
-    results: [],
-    status:
-      status._tag === 'running'
-        ? { _tag: 'interrupted', by: 'host' }
-        : status._tag === 'succeeded'
-          ? { _tag: 'succeeded' }
-          : status,
-  }
-}
-
-/** `seq` の無い記録はどれより前で開始時刻の順、残りは `seq` の順 */
-const oldestFirst = [
-  'ccccccccccc1',
-  'bbbbbbbbbbb2',
-  'bbbbbbbbbbb1',
-  'aaaaaaaaaaa1',
-  'aaaaaaaaaaa2',
-  'aaaaaaaaaaa3',
-]
-
-test('既存の JSON の Run の記録は、起動のときに 1 度だけ取り込まれ、Session と Run の一覧と詳細が記録のとおりに見え、JSON は残る', async () => {
-  const docker = fakeDocker()
-  const home = newHome()
-  seed(home, records)
-  const before = Object.fromEntries(records.map((r) => [r.id, readFileSync(recordPath(home, r))]))
-  const h = await docker.start(home)
-  try {
-    const ok = hostClient(h).ok
-    const byId = new Map(records.map((r) => [r.id, r]))
-    const expected = oldestFirst.map((id) => shown(byId.get(id)!)).toReversed()
-    expect(await ok((c) => c.runs.list())).toEqual(expected)
-    for (const r of expected)
-      expect(await ok((c) => c.runs.get({ params: { id: r.id } }))).toEqual(r)
-
-    expect(await ok((c) => c.sessions.list())).toEqual([
-      { id: sid.two, createdAt: 20_000 },
-      { id: sid.one, createdAt: 10_000 },
-      { id: sid.three, createdAt: 1_000 },
-    ])
-    const detail = await ok((c) => c.sessions.get({ params: { id: sid.one } }))
-    expect(detail.runs).toEqual(expected.filter((r) => r.sessionId === sid.one))
-    expect(detail.session).toEqual({ id: sid.one, createdAt: 10_000 })
-
-    for (const r of records) expect(readFileSync(recordPath(home, r))).toEqual(before[r.id]!)
-    expect(existsSync(join(home, 'kurumi.db'))).toBe(true)
-  } finally {
-    await h.kill()
-  }
-
-  const extra = run('ddddddddddd1', sid.one, 40_000, { seq: 9 })
-  writeFileSync(recordPath(home, extra), JSON.stringify(extra))
-  const again = await docker.start(home)
-  try {
-    const ok = hostClient(again).ok
-    expect((await ok((c) => c.runs.list())).map((r) => r.id)).toEqual(oldestFirst.toReversed())
-    expect(await ok((c) => c.sessions.list())).toHaveLength(3)
-
-    const db = new Database(join(home, 'kurumi.db'))
-    try {
-      const requests = "from messages where kind = 'request'"
-      expect(db.query(`select count(*) as n ${requests} and outcome is null`).get()).toEqual({
-        n: 0,
-      })
-      expect(
-        db
-          .query(`select outcome, count(*) as n ${requests} group by outcome order by outcome`)
-          .all(),
-      ).toEqual([
-        { outcome: 'answered', n: 1 },
-        { outcome: 'read', n: 5 },
-      ])
-    } finally {
-      db.close()
-    }
-    await ok((c) =>
-      c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
-    )
-    const accepted = await ok((c) =>
-      c.messages.send({ payload: { text: 'new', sessionId: sid.three } }),
-    )
-    expect(accepted.status._tag).toBe('delivered')
-    await until(
-      () => docker.claudeArgs(),
-      (lines) => lines.length === 1,
-    )
-  } finally {
-    await again.stop()
-    docker.remove()
-  }
-})
 
 const databaseOf = (home: string) => {
   const db = new Database(join(home, 'kurumi.db'))
@@ -250,60 +46,18 @@ const databaseOf = (home: string) => {
   }
 }
 
-test('読めない JSON と形の合わない JSON と記録の無い Session のディレクトリがあると、Host はそのファイルの path と理由を出して止まり、何も入れず、直せば取り込む', async () => {
+test('kurumi.db のスキーマの版が Host の知る版より新しいか、版 4 より古いと、Host は何も変えずに版を挙げて止まる', async () => {
   const docker = fakeDocker()
   const home = newHome()
   try {
-    seed(home, records)
-    const broken = recordPath(home, records[1]!)
-    const cases: {
-      readonly make: () => void
-      readonly fix: () => void
-      readonly path: string
-      readonly reason: string
-    }[] = [
-      {
-        make: () => writeFileSync(broken, '{"id":'),
-        fix: () => writeFileSync(broken, JSON.stringify(records[1])),
-        path: broken,
-        reason: 'unreadable',
-      },
-      {
-        make: () =>
-          writeFileSync(broken, JSON.stringify({ ...records[1], startedAt: 'yesterday' })),
-        fix: () => writeFileSync(broken, JSON.stringify(records[1])),
-        path: broken,
-        reason: 'not a Run record',
-      },
-      {
-        make: () =>
-          mkdirSync(join(home, 'sessions', '44444444-4444-4444-8444-444444444444', 'projects'), {
-            recursive: true,
-          }),
-        fix: () =>
-          rmSync(join(home, 'sessions', '44444444-4444-4444-8444-444444444444'), {
-            recursive: true,
-          }),
-        path: join(home, 'sessions', '44444444-4444-4444-8444-444444444444'),
-        reason: 'no Run record',
-      },
-    ]
-    for (const c of cases) {
-      c.make()
+    for (const version of [99, 3]) {
+      const db = new Database(join(home, 'kurumi.db'), { create: true })
+      db.run(`pragma user_version = ${version}`)
+      db.close()
       const exited = await docker.startThatExits(home)
       expect(exited.code).not.toBe(0)
-      expect(exited.output).toContain(c.path)
-      expect(exited.output).toContain(c.reason)
-      expect(databaseOf(home)).toEqual({ version: 0, tables: 0, runs: 0 })
-      c.fix()
-    }
-    const h = await docker.start(home)
-    try {
-      expect((await hostClient(h).ok((c) => c.runs.list())).map((r) => r.id)).toEqual(
-        oldestFirst.toReversed(),
-      )
-    } finally {
-      await h.kill()
+      expect(exited.output).toContain(`schema version ${version}`)
+      expect(databaseOf(home)).toEqual({ version, tables: 0, runs: 0 })
     }
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -311,40 +65,18 @@ test('読めない JSON と形の合わない JSON と記録の無い Session �
   }
 })
 
-test('取り込みの途中の行で失敗しても、kurumi.db には何も入らず、直して起こし直すと全部入る', async () => {
+test('kurumi.db が無いのに Session のディレクトリがあると、Host はそのディレクトリを挙げて止まり、ディレクトリを消さない', async () => {
   const docker = fakeDocker()
   const home = newHome()
-  const fractionalStartedAt = run('ddddddddddd1', sid.three, 1.5, { seq: 99 })
+  const dir = join(home, 'sessions', sid.four)
   try {
-    seed(home, [...records, fractionalStartedAt])
+    mkdirSync(join(dir, 'projects'), { recursive: true })
     const exited = await docker.startThatExits(home)
     expect(exited.code).not.toBe(0)
+    expect(exited.output).toContain(dir)
+    expect(exited.output).toContain('not in a new kurumi.db')
     expect(databaseOf(home)).toEqual({ version: 0, tables: 0, runs: 0 })
-
-    seed(home, [{ ...fractionalStartedAt, startedAt: 40_000 }])
-    const h = await docker.start(home)
-    try {
-      expect(await hostClient(h).ok((c) => c.runs.list())).toHaveLength(records.length + 1)
-    } finally {
-      await h.kill()
-    }
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
-
-test('kurumi.db のスキーマの版が Host の知る版より新しいと、Host は何も変えずに版を挙げて止まる', async () => {
-  const docker = fakeDocker()
-  const home = newHome()
-  try {
-    const db = new Database(join(home, 'kurumi.db'), { create: true })
-    db.run('pragma user_version = 99')
-    db.close()
-    const exited = await docker.startThatExits(home)
-    expect(exited.code).not.toBe(0)
-    expect(exited.output).toContain('schema version 99')
-    expect(databaseOf(home)).toEqual({ version: 99, tables: 0, runs: 0 })
+    expect(existsSync(join(dir, 'projects'))).toBe(true)
   } finally {
     rmSync(home, { recursive: true, force: true })
     docker.remove()
