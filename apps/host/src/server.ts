@@ -14,7 +14,6 @@ import { HttpApiBuilder } from 'effect/http-api'
 import { Socket } from 'effect/socket'
 
 import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
-import { scheduleHandlers } from './internal-api.ts'
 import { Kurumi } from './kurumi.ts'
 
 const HostHandlers = HttpApiBuilder.group(
@@ -121,7 +120,16 @@ const SchedulesHandlers = HttpApiBuilder.group(
   HostApi,
   'schedules',
   Effect.fn(function* (handlers) {
-    return scheduleHandlers(yield* Kurumi, () => Effect.succeed(undefined))(handlers)
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: ({ query }) => kurumi.listSchedulesOfAgent(query.agent),
+      add: ({ payload: { agent, ...input } }) => kurumi.addScheduleToAgent(input, agent),
+      get: ({ params }) => kurumi.getSchedule(params.id),
+      set: ({ params, payload }) => kurumi.setSchedule(params.id, payload),
+      pause: ({ params }) => kurumi.pauseSchedule(params.id),
+      resume: ({ params }) => kurumi.resumeSchedule(params.id),
+      remove: ({ params }) => kurumi.removeSchedule(params.id),
+    })
   }),
 )
 
@@ -133,7 +141,7 @@ const ShellRoute = HttpRouter.add(
     const request = yield* HttpServerRequest.HttpServerRequest
     const query = yield* HttpServerRequest.schemaSearchParams(ShellQuery).pipe(Effect.option)
     if (query._tag === 'None') return HttpServerResponse.empty({ status: 400 })
-    const { sessionId, columns, rows } = query.value
+    const { sessionId, agent, columns, rows } = query.value
     const socket = yield* request.upgrade
     yield* Effect.scoped(
       Effect.gen(function* () {
@@ -145,6 +153,7 @@ const ShellRoute = HttpRouter.add(
         const opening = yield* kurumi
           .openShell({
             sessionId,
+            agent,
             columns,
             rows,
             output: (bytes) => (opened ? send(bytes) : void early.push(bytes)),

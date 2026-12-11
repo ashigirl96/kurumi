@@ -22,10 +22,12 @@ const hour = 3_600_000
 test('Schedule を登録し、一覧と詳細で読み、変え、一時停止し、再開し、消せる。時刻帯と遅れの上限は省くと既定になる', async () => {
   const { docker, h, ok, failure } = await startIn(newYork)
   try {
-    expect(await ok((c) => c.schedules.list())).toEqual([])
+    expect(await ok((c) => c.schedules.list({ query: {} }))).toEqual([])
     const before = Date.now()
     const added = await ok((c) =>
-      c.schedules.add({ payload: { name: 'morning', prompt: 'check the inbox', rule: daily } }),
+      c.schedules.add({
+        payload: { name: 'morning', prompt: 'check the inbox', rule: daily },
+      }),
     )
     expect(added).toMatchObject({
       name: 'morning',
@@ -40,13 +42,17 @@ test('Schedule を登録し、一覧と詳細で読み、変え、一時停止�
     expect(added.next).toEqual(added.next.toSorted((a, b) => a - b))
     expect(added.next[1]! - added.next[0]!).toBeGreaterThanOrEqual(23 * hour)
 
-    expect(await ok((c) => c.schedules.list())).toEqual([added])
+    expect(await ok((c) => c.schedules.list({ query: {} }))).toEqual([added])
     expect((await ok((c) => c.schedules.get({ params: { id: added.id } }))).schedule).toEqual(added)
 
     const renamed = await ok((c) =>
       c.schedules.set({
         params: { id: added.id },
-        payload: { name: 'evening', prompt: 'summarize the day', maxLatenessMs: 5 * hour },
+        payload: {
+          name: 'evening',
+          prompt: 'summarize the day',
+          maxLatenessMs: 5 * hour,
+        },
       }),
     )
     expect(renamed).toMatchObject({
@@ -60,17 +66,30 @@ test('Schedule を登録し、一覧と詳細で読み、変え、一時停止�
     const moved = await ok((c) =>
       c.schedules.set({
         params: { id: added.id },
-        payload: { rule: { kind: 'cron', expression: '0 21 * * 1-5', timeZone: 'Asia/Tokyo' } },
+        payload: {
+          rule: {
+            kind: 'cron',
+            expression: '0 21 * * 1-5',
+            timeZone: 'Asia/Tokyo',
+          },
+        },
       }),
     )
-    expect(moved.rule).toEqual({ kind: 'cron', expression: '0 21 * * 1-5', timeZone: 'Asia/Tokyo' })
+    expect(moved.rule).toEqual({
+      kind: 'cron',
+      expression: '0 21 * * 1-5',
+      timeZone: 'Asia/Tokyo',
+    })
     expect(moved.next).toHaveLength(3)
     expect(moved.next).not.toEqual(added.next)
 
     const paused = await ok((c) => c.schedules.pause({ params: { id: added.id } }))
     expect(paused).toMatchObject({ status: 'paused', next: [] })
     expect(await ok((c) => c.schedules.pause({ params: { id: added.id } }))).toEqual(paused)
-    expect((await ok((c) => c.schedules.list()))[0]).toMatchObject({ status: 'paused', next: [] })
+    expect((await ok((c) => c.schedules.list({ query: {} })))[0]).toMatchObject({
+      status: 'paused',
+      next: [],
+    })
 
     const resumed = await ok((c) => c.schedules.resume({ params: { id: added.id } }))
     expect(resumed).toMatchObject({ status: 'active', name: 'evening' })
@@ -78,7 +97,7 @@ test('Schedule を登録し、一覧と詳細で読み、変え、一時停止�
     expect(await ok((c) => c.schedules.resume({ params: { id: added.id } }))).toEqual(resumed)
 
     await ok((c) => c.schedules.remove({ params: { id: added.id } }))
-    expect(await ok((c) => c.schedules.list())).toEqual([])
+    expect(await ok((c) => c.schedules.list({ query: {} }))).toEqual([])
     const calls: ((c: HostClient) => Effect.Effect<unknown, unknown>)[] = [
       (c: HostClient) => c.schedules.get({ params: { id: added.id } }),
       (c: HostClient) => c.schedules.set({ params: { id: added.id }, payload: { name: 'x' } }),
@@ -99,7 +118,9 @@ test('一度限りと Every の Schedule は、規則に応じた次の予定の
   try {
     const at = new Date(Date.now() + 3 * hour).toISOString()
     const once = await ok((c) =>
-      c.schedules.add({ payload: { name: 'once', prompt: 'p', rule: { kind: 'once', at } } }),
+      c.schedules.add({
+        payload: { name: 'once', prompt: 'p', rule: { kind: 'once', at } },
+      }),
     )
     expect(once).toMatchObject({
       rule: { kind: 'once', at },
@@ -180,10 +201,12 @@ test('不正な規則と遅れの上限は理由付きで断り、保存せず�
       expect(e).toMatchObject({ message: expect.stringContaining(reason) })
     }
     const late = await failure((c) =>
-      c.schedules.add({ payload: { name: 'n', prompt: 'p', rule: daily, maxLatenessMs: 0 } }),
+      c.schedules.add({
+        payload: { name: 'n', prompt: 'p', rule: daily, maxLatenessMs: 0 },
+      }),
     )
     expect(late).toBeInstanceOf(ScheduleRejected)
-    expect(await ok((c) => c.schedules.list())).toEqual([])
+    expect(await ok((c) => c.schedules.list({ query: {} }))).toEqual([])
 
     const added = await ok((c) =>
       c.schedules.add({ payload: { name: 'keep', prompt: 'p', rule: daily } }),
@@ -191,11 +214,14 @@ test('不正な規則と遅れの上限は理由付きで断り、保存せず�
     const rejected = await failure((c) =>
       c.schedules.set({
         params: { id: added.id },
-        payload: { name: 'changed', rule: { kind: 'cron', expression: 'not a cron' } },
+        payload: {
+          name: 'changed',
+          rule: { kind: 'cron', expression: 'not a cron' },
+        },
       }),
     )
     expect(rejected).toBeInstanceOf(ScheduleRejected)
-    expect(await ok((c) => c.schedules.list())).toEqual([added])
+    expect(await ok((c) => c.schedules.list({ query: {} }))).toEqual([added])
   } finally {
     await h.stop()
     docker.remove()
@@ -207,11 +233,19 @@ test('知らない欄を付けた登録は 400 で断られ、保存されない
   try {
     const response = await fetch(`${h.url}/api/schedules`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${h.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'n', prompt: 'p', rule: daily, timezone: 'Asia/Tokyo' }),
+      headers: {
+        authorization: `Bearer ${h.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'n',
+        prompt: 'p',
+        rule: daily,
+        timezone: 'Asia/Tokyo',
+      }),
     })
     expect(response.status).toBe(400)
-    expect(await ok((c) => c.schedules.list())).toEqual([])
+    expect(await ok((c) => c.schedules.list({ query: {} }))).toEqual([])
   } finally {
     await h.stop()
     docker.remove()
@@ -227,19 +261,26 @@ test('Schedule は kill -9 で止めた Host を同じ Kurumi Home で起こし�
     )
     const paused = await first.ok((c) =>
       c.schedules.add({
-        payload: { name: 'paused', prompt: 'p', rule: daily, maxLatenessMs: hour },
+        payload: {
+          name: 'paused',
+          prompt: 'p',
+          rule: daily,
+          maxLatenessMs: hour,
+        },
       }),
     )
     await first.ok((c) => c.schedules.pause({ params: { id: paused.id } }))
     const at = new Date(Date.now() + 5 * hour).toISOString()
     const once = await first.ok((c) =>
-      c.schedules.add({ payload: { name: 'once', prompt: 'p', rule: { kind: 'once', at } } }),
+      c.schedules.add({
+        payload: { name: 'once', prompt: 'p', rule: { kind: 'once', at } },
+      }),
     )
     await first.h.kill()
 
     const again = await startIn(newYork, home)
     try {
-      const listed = await again.ok((c) => c.schedules.list())
+      const listed = await again.ok((c) => c.schedules.list({ query: {} }))
       expect(listed.map((s) => s.id)).toEqual([once.id, paused.id, kept.id])
       expect(listed.find((s) => s.id === kept.id)).toEqual(
         expect.objectContaining({ ...kept, next: expect.any(Array) }),
@@ -249,7 +290,9 @@ test('Schedule は kill -9 で止めた Host を同じ Kurumi Home で起こし�
         next: [],
         rule: paused.rule,
       })
-      expect(listed.find((s) => s.id === once.id)).toMatchObject({ status: 'active' })
+      expect(listed.find((s) => s.id === once.id)).toMatchObject({
+        status: 'active',
+      })
 
       const db = new Database(join(home, 'kurumi.db'))
       try {
@@ -270,5 +313,38 @@ test('Schedule は kill -9 で止めた Host を同じ Kurumi Home で起こし�
     }
   } finally {
     first.docker.remove()
+  }
+})
+
+test('Host API の Schedule は属する Agent の名前を示し、登録で Agent を選べて、変更では Agent を渡せない', async () => {
+  const { docker, h, ok, failure } = await startIn(newYork)
+  try {
+    await ok((c) => c.agents.create({ payload: { name: 'work' } }))
+    const plain = await ok((c) =>
+      c.schedules.add({ payload: { name: 'a', prompt: 'p', rule: daily } }),
+    )
+    const chosen = await ok((c) =>
+      c.schedules.add({
+        payload: { name: 'b', prompt: 'p', rule: daily, agent: 'work' },
+      }),
+    )
+    expect([plain.agent, chosen.agent]).toEqual(['default', 'work'])
+    const listed = await ok((c) => c.schedules.list({ query: { agent: 'work' } }))
+    expect(listed.map((s) => s.name)).toEqual(['b'])
+    expect(await failure((c) => c.schedules.list({ query: { agent: 'nobody' } }))).toMatchObject({
+      _tag: 'AgentNotFound',
+    })
+    const rejected = await fetch(`${h.url}/api/schedules/${chosen.id}`, {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${h.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ agent: 'default' }),
+    })
+    expect(rejected.status).toBe(400)
+  } finally {
+    await h.stop()
+    docker.remove()
   }
 })

@@ -1476,6 +1476,27 @@ const shellContainers = async () =>
   ).out
 
 test.skipIf(!enabled)(
+  'Agent A の Shell からは B の Agent Home が見えず、B を選んだ Shell には B の Agent Home が ~ として見える',
+  async () => {
+    mkdirSync(agentHomeDir(dir, otherAgentId), { recursive: true })
+    writeFileSync(join(agentHomeDir(dir, otherAgentId), 'b-shell-marker'), 'b home')
+    const a = await shellOnHost()
+    try {
+      expect(await a.run(findFile('b-shell-marker'))).not.toContain('b-shell-marker')
+    } finally {
+      await a.close()
+    }
+    const b = await shellOnHost({ agentId: otherAgentId })
+    try {
+      expect(await b.run('cat ~/b-shell-marker')).toContain('b home')
+    } finally {
+      await b.close()
+    }
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
   'Host が作った Shell は、kurumi.internal への要求を、どの port でも理由 internal-api で断り、応答の header に理由を載せ、Denied Host も断る',
   async () => {
     const shell = await shellOnHost({ deniedHosts: new Set(['denied.test']) })

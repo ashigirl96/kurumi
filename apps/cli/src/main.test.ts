@@ -132,6 +132,7 @@ const message = (status: RequestStatus, over: Partial<Request> = {}): Request =>
 const morning: Schedule = {
   id: 'sch-1',
   name: 'morning',
+  agent: 'default',
   prompt: 'check the inbox',
   rule: { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Tokyo' },
   maxLatenessMs: 3_600_000,
@@ -610,6 +611,7 @@ test('schedule add は、登録した Schedule を 1 行に 1 つの項目で出
     out: [
       'id\tsch-1',
       'name\tmorning shift',
+      'agent\tdefault',
       'status\tactive',
       'rule\tcron 0 9 * * * (Asia/Tokyo)',
       'prompt\tcheck the inbox',
@@ -622,6 +624,17 @@ test('schedule add は、登録した Schedule を 1 行に 1 つの項目で出
   })
 })
 
+test('schedule add --agent と schedule list --agent は、Agent の名前を Host に渡す', async () => {
+  await using host = fakeHost({
+    'POST /api/schedules': { status: 201, body: morning },
+    'GET /api/schedules': { body: [] },
+  })
+  await kurumi(addArgs('--once', '2026-12-24T09:00:00+09:00', '--agent', 'work'), host)
+  await kurumi(['schedule', 'list', '--agent', 'work'], host)
+  expect(host.requests[0]?.body).toMatchObject({ agent: 'work' })
+  expect(host.requests[1]?.route).toBe('GET /api/schedules?agent=work')
+})
+
 test('schedule list は、状態と規則と次の予定の時刻を出し、予定が無ければ - を出す', async () => {
   await using host = fakeHost({
     'GET /api/schedules': {
@@ -629,7 +642,7 @@ test('schedule list は、状態と規則と次の予定の時刻を出し、予
     },
   })
   expect((await kurumi(['schedule', 'list'], host)).out).toBe(
-    'sch-1\tactive\tmorning\tcron 0 9 * * * (Asia/Tokyo)\t2026-12-10T09:00:00+09:00\nsch-2\tpaused\tlater\tcron 0 9 * * * (Asia/Tokyo)\t-\n',
+    'sch-1\tdefault\tactive\tmorning\tcron 0 9 * * * (Asia/Tokyo)\t2026-12-10T09:00:00+09:00\nsch-2\tdefault\tpaused\tlater\tcron 0 9 * * * (Asia/Tokyo)\t-\n',
   )
 })
 
@@ -654,9 +667,10 @@ test('schedule show は、Schedule に続けて Occurrence を、始めた Run �
   }
   await using host = fakeHost({ 'GET /api/schedules/sch-1': { body: detail } })
   const lines = (await kurumi(['schedule', 'show', 'sch-1'], host)).out.split('\n')
-  expect(lines.slice(0, 4)).toEqual([
+  expect(lines.slice(0, 5)).toEqual([
     'id\tsch-1',
     'name\tmorning',
+    'agent\tdefault',
     'status\tactive',
     'rule\tcron 0 9 * * * (Asia/Tokyo)',
   ])
@@ -1107,6 +1121,27 @@ test('kurumi shell --session は、その Session の id を Host に渡す', as
   await eventually(cli.cooked, (cooked) => !cooked)
   cli.write('exit 0\r')
   expect(await cli.exited).toBe(0)
+})
+
+test('kurumi shell --agent は、Agent の名前を Host に渡し、Host が断った Agent は読める文で伝える', async () => {
+  await using host = fakeShellHost(opened)
+  const cli = ptyKurumi(['shell', '--agent', 'work'], host)
+  await eventually(
+    () => host.seen.queries,
+    (q) => q.length === 1,
+  )
+  expect(host.seen.queries[0]).toBe('?agent=work&columns=100&rows=30')
+  await eventually(cli.cooked, (cooked) => !cooked)
+  cli.write('exit 0\r')
+  expect(await cli.exited).toBe(0)
+
+  await using missing = fakeShellHost((ws) => {
+    ws.send(JSON.stringify({ _tag: 'AgentNotFound', name: 'nobody' }))
+    ws.close()
+  })
+  const refused = ptyKurumi(['shell', '--agent', 'nobody'], missing)
+  expect(await refused.exited).toBe(1)
+  expect(refused.output()).toContain('no agent named nobody')
 })
 
 test('Host が理由 shell の SessionBusy で断ると、読める文を出して 1 で終わり、端末を戻す', async () => {

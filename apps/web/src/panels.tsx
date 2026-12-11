@@ -1589,11 +1589,13 @@ const ScheduleFormCard = ({
   submitLabel,
   initial,
   submit,
+  children,
 }: {
   title: string
   submitLabel: string
   initial: ScheduleForm
   submit: (form: ScheduleForm) => Promise<unknown>
+  children?: ReactNode
 }) => {
   const [form, setForm] = useState(initial)
   const [message, setMessage] = useState<string>()
@@ -1609,6 +1611,7 @@ const ScheduleFormCard = ({
       }}
     >
       <h2>{title}</h2>
+      {children}
       <ScheduleFields form={form} set={(change) => setForm((f) => ({ ...f, ...change }))} />
       <InlineError message={message} />
       <div>
@@ -1642,6 +1645,7 @@ const ScheduleRow = ({
 }) => (
   <tr>
     <td>{s.name}</td>
+    <td className="mono">{s.agent}</td>
     <td className="mono">{describeRule(s.rule)}</td>
     <td>{scheduleBadge(s.status)}</td>
     <td className="mono">{nextText(s)}</td>
@@ -1761,6 +1765,10 @@ const ScheduleView = ({
         <dd className="mono">{s.id}</dd>
       </div>
       <div>
+        <dt>Agent</dt>
+        <dd className="mono">{s.agent}</dd>
+      </div>
+      <div>
         <dt>Status</dt>
         <dd>{scheduleBadge(s.status)}</dd>
       </div>
@@ -1844,17 +1852,26 @@ const ScheduleView = ({
 
 export const SchedulesPanel = ({
   schedules,
+  agents = [],
+  agentFilter,
+  filterAgent = () => {},
   detail,
   select,
   refresh,
 }: {
   schedules?: readonly Schedule[] | undefined
+  agents?: readonly Agent[] | undefined
+  /** 絞り込む Agent の名前。省くと全部 */
+  agentFilter?: string | undefined
+  filterAgent?: ((name: string | undefined) => void) | undefined
   detail?: ScheduleDetail | undefined
   select: (id: string | undefined) => void
   refresh: () => Promise<unknown>
 }) => {
   const [message, setMessage] = useState<string>()
   const [added, setAdded] = useState(0)
+  // 選ばなければ送らず、Default Agent は Host が決める。Schedule の Agent は登録のときだけ決められる
+  const [pickedAgent, setPickedAgent] = useState<string>()
   const act = (call: () => Promise<unknown>) =>
     void call().then(
       () => (setMessage(undefined), refresh()),
@@ -1870,8 +1887,10 @@ export const SchedulesPanel = ({
       <PanelHead title="Schedules">
         A schedule is a rule for when to run the agent and a prompt to give it. At each scheduled
         time the Host records an occurrence and starts a run in a new session that handles only the
-        prompt, or records why it skipped the time.
+        prompt, or records why it skipped the time. A schedule belongs to the agent it is added to,
+        and that never changes.
       </PanelHead>
+      <AgentSelect agents={agents} value={agentFilter} onChange={filterAgent} all="All agents" />
       <InlineError message={message} />
       {schedules === undefined ? (
         <Empty>Loading schedules…</Empty>
@@ -1882,6 +1901,7 @@ export const SchedulesPanel = ({
           <thead>
             <tr>
               <th scope="col">Name</th>
+              <th scope="col">Agent</th>
               <th scope="col">Rule</th>
               <th scope="col">Status</th>
               <th scope="col">Next</th>
@@ -1910,13 +1930,16 @@ export const SchedulesPanel = ({
                 name: f.name,
                 prompt: f.prompt,
                 rule: ruleOf(f),
+                agent: pickedAgent,
                 maxLatenessMs:
                   f.maxLateness.trim() === '' ? undefined : Number(f.maxLateness) * 60_000,
               },
             }),
           ).then(() => (setAdded((n) => n + 1), refresh()))
         }
-      />
+      >
+        <AgentSelect agents={agents} value={pickedAgent} onChange={setPickedAgent} />
+      </ScheduleFormCard>
     </section>
   )
 }

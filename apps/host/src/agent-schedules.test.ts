@@ -11,7 +11,7 @@ const Listed = Schema.Array(Schema.Struct({ name: Schema.String }))
 const once = (name: string, at: number) => ({
   name,
   prompt: `${name} prompt`,
-  rule: { kind: 'once', at: new Date(at).toISOString() },
+  rule: { kind: 'once', at: new Date(at).toISOString() } as const,
 })
 
 test('Agent の Run は Internal API で自分の Agent の Schedule だけを見て変えられ、別の Agent の Schedule の ID は無いものとして扱われ、Run が登録した Schedule の Occurrence はその Agent の Session で Run を始める', () =>
@@ -88,6 +88,51 @@ test('Agent の Run は Internal API で自分の Agent の Schedule だけを�
           run.answer('ok')
           yield* finishedRun(kurumi, runIdOf(message))
         }
+      }),
+    { testClock: true },
+  ))
+
+test('Host API は Agent を選んで Schedule を登録でき、省くと Default Agent に属し、後で Default Agent を替えても変わらず、一覧は Agent で絞れる。Agent の Occurrence は Agent の Session でその Agent の Grant の Run を始める', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi } = yield* t.open()
+        yield* kurumi.createAgent('work')
+        yield* kurumi.addGrant({ connection: 'anthropic', agent: 'work' })
+        const at = (yield* Clock.currentTimeMillis) + 2_000
+        const plain = yield* kurumi.addScheduleToAgent(once('plain', at))
+        const chosen = yield* kurumi.addScheduleToAgent(once('chosen', at), 'work')
+        expect([plain.agent, chosen.agent]).toEqual(['default', 'work'])
+
+        yield* kurumi.setDefaultAgent('work')
+        const later = yield* kurumi.addScheduleToAgent(once('later', at))
+        expect(later.agent).toBe('work')
+        expect((yield* kurumi.getSchedule(plain.id)).schedule.agent).toBe('default')
+
+        const names = (agent?: string) =>
+          kurumi
+            .listSchedulesOfAgent(agent)
+            .pipe(Effect.map((l) => l.map((s) => s.name).toSorted()))
+        expect(yield* names()).toEqual(['chosen', 'later', 'plain'])
+        expect(yield* names('work')).toEqual(['chosen', 'later'])
+        expect(yield* names('default')).toEqual(['plain'])
+        expect(yield* Effect.flip(names('nobody'))).toMatchObject({ _tag: 'AgentNotFound' })
+        expect(
+          yield* Effect.flip(kurumi.addScheduleToAgent(once('x', at), 'nobody')),
+        ).toMatchObject({ _tag: 'AgentNotFound' })
+
+        const changed = yield* kurumi.setSchedule(plain.id, { name: 'renamed' })
+        expect(changed.agent).toBe('default')
+
+        yield* TestClock.adjust(2_000)
+        const [occurrence] = yield* until(
+          Effect.map(kurumi.getSchedule(chosen.id), (d) => d.occurrences),
+          (o) => o.length === 1,
+        )
+        if (occurrence?.outcome._tag !== 'started' || occurrence.outcome.run === undefined)
+          throw new Error('the occurrence did not start a run')
+        const { sessionId } = occurrence.outcome.run
+        expect((yield* kurumi.getSession(sessionId)).session.agent).toBe('work')
       }),
     { testClock: true },
   ))

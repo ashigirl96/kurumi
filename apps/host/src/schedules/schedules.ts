@@ -1,4 +1,5 @@
 import {
+  type AgentNotFound,
   type Schedule,
   type ScheduleDetail,
   ScheduleNotFound,
@@ -7,6 +8,7 @@ import {
 } from '@kurumi/host-api'
 import { Cause, Clock, Duration, Effect, Latch } from 'effect'
 
+import { agentIdOf } from '../agents.ts'
 import { type KurumiDb, newId, type OccurrenceIds, type StoredSchedule } from '../db/kurumi-db.ts'
 import { occurrenceInput } from './decision.ts'
 import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './rule.ts'
@@ -51,6 +53,17 @@ export type ScheduleOperations = {
   readonly removeSchedule: (id: string, agentId?: string) => Effect.Effect<void, ScheduleNotFound>
 }
 
+/** Host API の入口。Agent は名前で指す。登録で省くと Default Agent、一覧で省くとすべての Agent */
+export type HostScheduleOperations = {
+  readonly listSchedulesOfAgent: (
+    agent?: string,
+  ) => Effect.Effect<readonly Schedule[], AgentNotFound>
+  readonly addScheduleToAgent: (
+    input: Parameters<ScheduleOperations['addSchedule']>[0],
+    agent?: string,
+  ) => Effect.Effect<Schedule, ScheduleRejected | AgentNotFound>
+}
+
 /** Schedule の登録・変更・再開で起きなくても、時計の飛びや取りこぼしを拾うために、これより長くは寝ない */
 const maxSleep = Duration.toMillis(Duration.minutes(1))
 
@@ -64,6 +77,7 @@ const toSchedule = (s: StoredSchedule, now: number): Schedule => {
   return {
     id: s.id,
     name: s.name,
+    agent: s.agent,
     prompt: s.prompt,
     rule: s.rule,
     maxLatenessMs: s.maxLatenessMs,
@@ -251,9 +265,17 @@ export const makeSchedules = (
     removeSchedule: (id, agentId) =>
       findSchedule(id, agentId).pipe(Effect.map(() => void db.deleteSchedule(id))),
   }
+  const hostOperations: HostScheduleOperations = {
+    listSchedulesOfAgent: (agent) =>
+      (agent === undefined ? Effect.succeed(undefined) : agentIdOf(db, agent)).pipe(
+        Effect.flatMap(operations.listSchedules),
+      ),
+    addScheduleToAgent: (input, agent) =>
+      agentIdOf(db, agent).pipe(Effect.flatMap((id) => operations.addSchedule(input, id))),
+  }
   const loop = tick.pipe(
     Effect.flatMap((ms) => Effect.race(Effect.sleep(Duration.millis(ms)), wake.await)),
     Effect.forever,
   )
-  return { operations, loop }
+  return { operations, hostOperations, loop }
 }
