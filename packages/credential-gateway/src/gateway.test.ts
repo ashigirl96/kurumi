@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -448,6 +448,88 @@ test('止めた後は、どの要求も通らない', async () => {
   )
   expect(await proc.exited).not.toBe(0)
   forwarded.server.close()
+})
+
+describe('取り消しの合図', () => {
+  const revocable = (name: string, revoked: AbortSignal) => {
+    const socketPath = join(dir, `${name}.sock`)
+    const start = () =>
+      startCredentialGateway({
+        ca,
+        tmpDir: join(dir, 'tmp'),
+        proxyToken: token,
+        socketPath,
+        credentials: new Map<HostPortKey, Credential>([
+          [
+            'api.example.test:443',
+            {
+              connection: 'example',
+              attach: { kind: 'header', header: 'authorization', prefix: 'Bearer ' },
+              secret,
+            },
+          ],
+        ]),
+        deniedHosts: new Set(),
+        upstreams: { 'api.example.test:443': echoUrl },
+        revoked,
+      })
+    return { socketPath, start }
+  }
+
+  const connects = (socketPath: string) =>
+    new Promise<boolean>((resolve) => {
+      const s = netConnect(socketPath)
+      s.once('connect', () => (s.destroy(), resolve(true)))
+      s.once('error', () => resolve(false))
+    })
+
+  test('起動の前に出ていれば、待ち受けを始めず、起動は失敗する', async () => {
+    const { socketPath, start } = revocable('before', AbortSignal.abort())
+    await expect(start()).rejects.toThrow()
+    expect(await connects(socketPath)).toBe(false)
+  })
+
+  test('起動の途中で出れば、起動は終わるが、何も受け付けない', async () => {
+    const controller = new AbortController()
+    const { socketPath, start } = revocable('during', controller.signal)
+    const starting = start()
+    controller.abort()
+    await starting
+    expect(await connects(socketPath)).toBe(false)
+  })
+
+  test('通信の中で出れば、開いた中継がその場で切れ、以後の要求も通らない', async () => {
+    const controller = new AbortController()
+    const { socketPath, start } = revocable('relay', controller.signal)
+    await start()
+    const forwarded = await forwardTo(socketPath)
+    const run = (url: string) =>
+      Bun.spawn(
+        [
+          'curl',
+          '-s',
+          '-N',
+          '--max-time',
+          '20',
+          '--proxy',
+          `http://kurumi:${token}@127.0.0.1:${forwarded.port}`,
+          '--cacert',
+          ca.bundlePath,
+          url,
+        ],
+        { stdout: 'pipe', stderr: 'ignore' },
+      )
+    const open = run('https://api.example.test/stream')
+    const reader = open.stdout.getReader()
+    expect((await reader.read()).done).toBe(false)
+    const abortedAt = Date.now()
+    controller.abort()
+    expect(await open.exited).not.toBe(0)
+    expect(Date.now() - abortedAt).toBeLessThan(5000)
+    const later = run('https://api.example.test/after')
+    expect(await later.exited).not.toBe(0)
+    forwarded.server.close()
+  })
 })
 
 test('ソケットで待ち受けられなければ、起動はパスを示して失敗する', async () => {

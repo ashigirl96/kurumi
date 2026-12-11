@@ -52,6 +52,8 @@ export type GatewayOptions = {
   readonly deniedHosts: ReadonlySet<string>
   /** この名前（port なし）への要求を、どの port でも断る */
   readonly refusedInternalApi?: string
+  /** 出たら、待ち受けと開いた中継をその場で止める。起動の前に出ていれば、待ち受けを始めず失敗する */
+  readonly revoked?: AbortSignal
   /** 試験だけが渡す */
   readonly lookup?: (host: string) => Promise<readonly Address[]>
 }
@@ -195,6 +197,7 @@ type Admission =
   | { readonly ok: false; readonly reason?: RefusalReason }
 
 export const startCredentialGateway = async (o: GatewayOptions): Promise<CredentialGateway> => {
+  o.revoked?.throwIfAborted()
   const log = o.log ?? (() => {})
   const deniedHosts = new Set([...o.deniedHosts].map(normalizeHost))
   const refusedInternalApi =
@@ -486,15 +489,20 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     inner.emit('connection', tls)
   })
 
-  await listen(server, o.socketPath)
-  return {
-    stop: () => {
-      stopped = true
-      for (const s of sockets) s.destroy()
-      for (const u of upstreams) u.destroy()
-      server.close()
-      server.closeAllConnections()
-      inner.close()
-    },
+  let listening = false
+  const stop = () => {
+    stopped = true
+    for (const s of sockets) s.destroy()
+    for (const u of upstreams) u.destroy()
+    if (listening) server.close()
+    listening = false
+    server.closeAllConnections()
+    inner.close()
   }
+  // 待ち受けの途中に出た合図は、待ち受けが済んでから止める（起動は終わるが、何も受け付けない）
+  o.revoked?.addEventListener('abort', stop, { once: true })
+  await listen(server, o.socketPath)
+  listening = true
+  if (stopped || o.revoked?.aborted) stop()
+  return { stop }
 }
