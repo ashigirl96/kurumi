@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import {
   cpSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -31,10 +33,11 @@ import {
   type GatewayEvent,
   startCredentialGateway,
 } from '@kurumi/credential-gateway/gateway'
-import { Effect } from 'effect'
+import { Effect, Exit, Scope } from 'effect'
 
 import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
 import { AgentSandbox } from './agent-sandbox/service.ts'
+import type { ShellGatewayEvent } from './agent-sandbox/shell-log.ts'
 import { writeCodemodeFiles } from './codemode.ts'
 import {
   agentHomeDir,
@@ -64,7 +67,8 @@ let hostServer: Server
 let hostServerHits = 0
 let gateway: CredentialGateway
 let sandbox: Sandbox
-let spec: SandboxSpec | undefined
+type RunSpec = Extract<SandboxSpec, { readonly kind: 'run' }>
+let spec: RunSpec | undefined
 const sessionId = crypto.randomUUID()
 const otherSessionId = crypto.randomUUID()
 const events: GatewayEvent[] = []
@@ -154,6 +158,7 @@ beforeAll(async () => {
     await readActions(image),
   )
   spec = {
+    kind: 'run',
     name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel(dir),
     sessionLabel: sessionLabel(sessionId),
@@ -193,7 +198,7 @@ const sh = async (script: string, box = sandbox) => {
 const outcome = (r: { code: number | null; started: boolean }) =>
   !r.started ? 'not started' : r.code === 0 ? 'succeeded' : 'failed'
 
-const freshSandbox = (suffix: string, changes: Partial<SandboxSpec> = {}) =>
+const freshSandbox = (suffix: string, changes: Partial<RunSpec> = {}) =>
   createSandbox({
     ...spec!,
     name: `${spec!.name}-${suffix}`,
@@ -204,7 +209,7 @@ const freshSandbox = (suffix: string, changes: Partial<SandboxSpec> = {}) =>
 const withFreshSandbox = async <A>(
   suffix: string,
   use: (box: Sandbox) => Promise<A>,
-  changes?: Partial<SandboxSpec>,
+  changes?: Partial<RunSpec>,
 ) => {
   const box = freshSandbox(suffix, changes)
   try {
@@ -1146,4 +1151,267 @@ test.skipIf(!enabled)(
     expect(left.out).toBe('')
   },
   600_000,
+)
+
+/** bash は command を走らせる前に、この bracketed paste を切る印を出す */
+const executed = (raw: string) =>
+  raw.slice(raw.lastIndexOf('\u001b[?2004l\r') + '\u001b[?2004l\r'.length)
+
+const startShellBox = (suffix: string, withSession: boolean) => {
+  const box = createSandbox({
+    kind: 'shell',
+    name: `${spec!.name}-shell-${suffix}`,
+    label: spec!.label,
+    image: spec!.image,
+    user: spec!.user,
+    codemodeDir: spec!.codemodeDir,
+    instructionsDir: spec!.instructionsDir,
+    agentHomeDir: spec!.agentHomeDir,
+    sessionWorkspaceDir: withSession ? spec!.sessionWorkspaceDir : undefined,
+    caBundlePath: spec!.caBundlePath,
+    gatewaySocketDir: spec!.gatewaySocketDir,
+    proxyToken: spec!.proxyToken,
+  })
+  let output = ''
+  const child = box.spawnShell(
+    { columns: 100, rows: 30 },
+    (b) => (output += new TextDecoder().decode(b)),
+  )
+  const run = async (script: string) => {
+    const mark = crypto.randomUUID().slice(0, 8)
+    const before = output.length
+    child.terminal.write(`${script}; echo "end-${mark}:$?"\r`)
+    await until(
+      async () => output.slice(before),
+      (o) => new RegExp(`end-${mark}:\\d+`).test(o),
+    )
+    return executed(output.slice(before))
+  }
+  return { box, child, run, output: () => output }
+}
+
+const withShellBox = async <A>(
+  suffix: string,
+  withSession: boolean,
+  use: (s: ReturnType<typeof startShellBox>) => Promise<A>,
+) => {
+  const s = startShellBox(suffix, withSession)
+  try {
+    return await use(s)
+  } finally {
+    await s.box.remove()
+    await s.child.exited
+  }
+}
+
+test.skipIf(!enabled)(
+  'Shell の Agent Sandbox は、疑似端末が付き、Run と同じ HOME と cwd を持ち、会話記録・Claude Code の設定・kurumi Plugin は見えない',
+  async () => {
+    await withShellBox('env', false, async (s) => {
+      const r = await s.run(
+        '[ -t 0 ] && [ -t 1 ] && echo tty-ok; echo "home=$HOME cwd=$PWD hist=$HISTFILE"; ls -d /cfg ~/.codemode/plugins/kurumi 2>&1; find /home /tmp -name other-session.jsonl 2>&1',
+      )
+      expect(r).toContain('tty-ok')
+      expect(r).toContain('home=/home/kurumi cwd=/home/kurumi/workspace hist=/tmp/.bash_history')
+      expect(r).toContain("ls: cannot access '/cfg'")
+      expect(r).toContain("ls: cannot access '/home/kurumi/.codemode/plugins/kurumi'")
+      expect(r).not.toContain('other-session.jsonl')
+    })
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
+  'Shell は Session を指定したときだけ、その Session Workspace を ~/session に見せる',
+  async () => {
+    writeFileSync(join(sessionWorkspaceDir(dir, sessionId), 'mine.txt'), 'this session')
+    await withShellBox('with-session', true, async (s) => {
+      expect(await s.run('cat ~/session/mine.txt; ls ~/session')).toContain('this session')
+    })
+    await withShellBox('no-session', false, async (s) => {
+      const r = await s.run('ls -A ~/session | wc -l; ls ~/session/mine.txt 2>&1')
+      expect(r).toStartWith('0\r\n')
+      expect(r).not.toContain('this session')
+    })
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
+  'Shell でも、Connection の宛先には Credential Gateway が秘密を付け、Internal Address とメタデータの番地は断られる',
+  async () => {
+    await withShellBox('gateway', false, async (s) => {
+      const hits = hostServerHits
+      const r = await s.run(
+        `curl -s -H "authorization: Bearer fake" https://api.example.test/x; echo; curl -s -m 10 -o /dev/null -w "internal=%{http_code}\\n" http://host.docker.internal:${portOf(hostServer)}/; curl -s -m 10 -o /dev/null -w "metadata=%{http_code}\\n" http://169.254.169.254/latest/meta-data/`,
+      )
+      expect(r).toContain(`"authorization":"Bearer ${secret}"`)
+      expect(r).toContain('internal=403')
+      expect(r).toContain('metadata=403')
+      expect(hostServerHits).toBe(hits)
+      expect(await s.run('env; cat /etc/kurumi/ca.pem')).not.toContain(secret)
+    })
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
+  'Shell の bash の履歴は Agent Home に残らず、Agent Home に入れたファイルは残り、Host の利用者が読み書きできる',
+  async () => {
+    const kept = join(agentHomeDir(dir), 'kept-by-shell')
+    await withShellBox('history', false, async (s) => {
+      await s.run(
+        'echo history-marker-1; echo made-in-shell > ~/kept-by-shell; history -w; ls -l /tmp/.bash_history',
+      )
+      s.child.terminal.write('exit 0\r')
+      expect(await s.child.exited).toBe(0)
+    })
+    expect(readFileSync(kept, 'utf8')).toBe('made-in-shell\n')
+    expect(lstatSync(kept).uid).toBe(process.getuid!())
+    writeFileSync(kept, 'host-wrote')
+    expect(existsSync(join(agentHomeDir(dir), '.bash_history'))).toBe(false)
+    expect(
+      readdirSync(agentHomeDir(dir), { recursive: true }).filter((f) =>
+        String(f).includes('bash_history'),
+      ),
+    ).toEqual([])
+  },
+  120_000,
+)
+
+const agentSandboxService = Effect.gen(function* () {
+  return yield* AgentSandbox
+})
+
+const shellOnHost = async (
+  request: Partial<Parameters<(typeof AgentSandbox)['Service']['shell']>[0]> = {},
+) => {
+  const scope = Effect.runSync(Scope.make())
+  const logs: ShellGatewayEvent[] = []
+  let output = ''
+  const process = await Effect.runPromise(
+    Effect.flatMap(agentSandboxService, (a) =>
+      a.shell({
+        sessionId: undefined,
+        credentials: new Map(),
+        deniedHosts: new Set(),
+        columns: 100,
+        rows: 30,
+        output: (b) => (output += new TextDecoder().decode(b)),
+        log: (e) => logs.push(e),
+        ...request,
+      }),
+    ).pipe(Effect.provide(dockerSandboxLayer(dir)), Scope.provide(scope)),
+  )
+  const run = async (script: string) => {
+    const mark = crypto.randomUUID().slice(0, 8)
+    const before = output.length
+    process.write(new TextEncoder().encode(`${script}; echo "end-${mark}:$?"\r`))
+    await until(
+      async () => output.slice(before),
+      (o) => new RegExp(`end-${mark}:\\d+`).test(o),
+    )
+    return executed(output.slice(before))
+  }
+  return {
+    process,
+    logs,
+    run,
+    close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+  }
+}
+
+const shellContainers = async () =>
+  (
+    await docker(
+      'ps',
+      '-a',
+      '--filter',
+      `label=${dockerLabel(dir)}`,
+      '--filter',
+      'name=kurumi-shell-',
+      '--format',
+      '{{.Names}}',
+    )
+  ).out
+
+test.skipIf(!enabled)(
+  'Host が作った Shell は、kurumi.internal への要求を、どの port でも理由 internal-api で断り、応答の header に理由を載せ、Denied Host も断る',
+  async () => {
+    const shell = await shellOnHost({ deniedHosts: new Set(['denied.test']) })
+    try {
+      const r = await shell.run(
+        'curl -sv -m 10 -o /dev/null https://kurumi.internal/api/schedules 2>&1 | grep -i "x-kurumi-refused\\|HTTP/1.1 403"; curl -s -m 10 -o /dev/null -w "plain=%{http_code}\\n" http://kurumi.internal:8080/; curl -s -m 10 -o /dev/null -w "denied=%{http_code}\\n" http://denied.test/',
+      )
+      expect(r).toContain('x-kurumi-refused: internal-api')
+      expect(r).toContain('plain=403')
+      expect(r).toContain('denied=403')
+      expect(shell.logs).toContainEqual(
+        expect.objectContaining({
+          kind: 'refused',
+          host: 'kurumi.internal',
+          port: 443,
+          reason: 'internal-api',
+        }),
+      )
+      expect(shell.logs).toContainEqual(
+        expect.objectContaining({ kind: 'refused', host: 'denied.test', reason: 'denied-host' }),
+      )
+    } finally {
+      await shell.close()
+    }
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
+  'Shell の Credential Gateway の記録は、kind・connection・host・port・method・status・reason の 7 欄だけで、path を含まない',
+  async () => {
+    const shell = await shellOnHost()
+    try {
+      await shell.run('curl -s -m 20 -o /dev/null "http://example.com/secret/path?token=abc"')
+      const sent = shell.logs.find((e) => e.kind === 'sent')
+      expect(sent).toMatchObject({
+        kind: 'sent',
+        host: 'example.com',
+        port: 80,
+        method: 'GET',
+        status: expect.any(Number),
+      })
+      const allowed = new Set(['kind', 'connection', 'host', 'port', 'method', 'status', 'reason'])
+      for (const e of shell.logs) expect(Object.keys(e).filter((k) => !allowed.has(k))).toEqual([])
+      expect(JSON.stringify(shell.logs)).not.toContain('secret/path')
+      expect(JSON.stringify(shell.logs)).not.toContain('token=abc')
+    } finally {
+      await shell.close()
+    }
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
+  'Shell の Scope が閉じるとコンテナも消える。Host が落ちた後の起動の片付けは、Kurumi Home の名札で Shell を消し、Session の名札では消さず、残った Session としても数えない',
+  async () => {
+    const closed = await shellOnHost()
+    await closed.run('echo up')
+    expect(await shellContainers()).not.toBe('')
+    await closed.close()
+    expect(await shellContainers()).toBe('')
+
+    const leftover = await shellOnHost({ sessionId })
+    try {
+      await leftover.run('echo up')
+      const agentSandbox = await Effect.runPromise(
+        agentSandboxService.pipe(Effect.provide(dockerSandboxLayer(dir))),
+      )
+      expect(await Effect.runPromise(agentSandbox.leftovers)).not.toContain(sessionId)
+      await Effect.runPromise(agentSandbox.clear(sessionId))
+      expect(await shellContainers()).not.toBe('')
+      await Effect.runPromise(agentSandbox.clear())
+      expect(await shellContainers()).toBe('')
+    } finally {
+      await leftover.close()
+    }
+  },
+  120_000,
 )

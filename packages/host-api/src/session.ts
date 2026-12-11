@@ -34,6 +34,8 @@ export class SessionBusy extends Schema.TaggedError<SessionBusy>()(
     reason: Schema.Union([
       Schema.TaggedStruct('running', { runId: Schema.String }),
       Schema.TaggedStruct('removing', {}),
+      /** `kurumi shell` がこの Session の Session Workspace を開いている */
+      Schema.TaggedStruct('shell', {}),
       /** 古い Agent Sandbox の停止を確かめられない */
       Schema.TaggedStruct('staleSandbox', {}),
     ]),
@@ -48,6 +50,7 @@ export const sessionBusyMessage = ({ id, reason }: SessionBusy) =>
       ? `run ${reason.runId} is running`
       : {
           removing: 'it is being removed',
+          shell: 'a shell is open in it; exit the shell first',
           staleSandbox:
             'the old agent sandbox is not confirmed gone; try again once its container is removed',
         }[reason._tag]

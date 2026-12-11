@@ -22,6 +22,7 @@ export * from './message.ts'
 export * from './run.ts'
 export * from './schedule.ts'
 export * from './session.ts'
+export * from './shell.ts'
 
 class HostGroup extends HttpApiGroup.make('host', { topLevel: true }).add(
   HttpApiEndpoint.get('status', '/status', { success: HostStatus }),

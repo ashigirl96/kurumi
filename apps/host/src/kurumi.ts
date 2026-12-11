@@ -68,20 +68,24 @@ export class Kurumi extends Context.Service<
         const runTags = makeRunTags()
         const internalUrl = yield* Deferred.make<string>()
         const startedAt = yield* Clock.currentTimeMillis
-        const settings = Effect.try({
-          try: () => {
-            const credentials = store.credentials()
-            const deniedHosts = readDeniedHosts(deniedHostsFile)
-            if (!credentials.has(modelApi))
-              throw new RunSetupError(`enable a connection for ${modelApi} (e.g. anthropic)`)
-            return { credentials, deniedHosts }
-          },
+        const shellSettings = Effect.try({
+          try: () => ({
+            credentials: store.credentials(),
+            deniedHosts: readDeniedHosts(deniedHostsFile),
+          }),
           catch: (e) => new RunSetupError(messageOf(e)),
         })
+        const settings = shellSettings.pipe(
+          Effect.filterOrFail(
+            ({ credentials }) => credentials.has(modelApi),
+            () => new RunSetupError(`enable a connection for ${modelApi} (e.g. anthropic)`),
+          ),
+        )
         const runs = yield* makeSessionRuns({
           home,
           db,
           settings,
+          shellSettings,
           syncCodemode: codemode.sync,
           internalUrl: Deferred.await(internalUrl),
           runTags,

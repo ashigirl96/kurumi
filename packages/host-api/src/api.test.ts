@@ -1,12 +1,19 @@
 import { describe, expect, test } from 'bun:test'
 
 import {
+  decodeShellClientFrame,
+  decodeShellServerFrame,
   describeRule,
+  encodeShellClientFrame,
+  encodeShellServerFrame,
   formatInZone,
   formatScheduleTime,
   kurumiHome,
   SessionBusy,
   sessionBusyMessage,
+  SessionNotFound,
+  ShellRejected,
+  shellUrl,
   type ScheduleRule,
 } from './api.ts'
 
@@ -129,6 +136,11 @@ describe('sessionBusyMessage', () => {
       ],
       ['removing', { _tag: 'removing' }, 'session s1 is busy: it is being removed'],
       [
+        'shell',
+        { _tag: 'shell' },
+        'session s1 is busy: a shell is open in it; exit the shell first',
+      ],
+      [
         'staleSandbox',
         { _tag: 'staleSandbox' },
         'session s1 is busy: the old agent sandbox is not confirmed gone; try again once its container is removed',
@@ -138,6 +150,42 @@ describe('sessionBusyMessage', () => {
     test(name, () =>
       expect(sessionBusyMessage(new SessionBusy({ id: 's1', reason }))).toBe(expected),
     )
+})
+
+describe('Shell の frame', () => {
+  test('断りも終了も JSON の text frame として往復でき、SessionBusy は理由 shell を保つ', () => {
+    for (const frame of [
+      { _tag: 'opened' },
+      { _tag: 'exited', code: 130 },
+      new SessionBusy({ id: 's1', reason: { _tag: 'shell' } }),
+      new SessionNotFound({ id: 's1' }),
+      new ShellRejected({ message: 'no docker' }),
+    ] as const) {
+      const decoded = decodeShellServerFrame(encodeShellServerFrame(frame))
+      expect(decoded).toEqual(frame)
+    }
+    expect(
+      decodeShellServerFrame(
+        encodeShellServerFrame(new SessionBusy({ id: 's1', reason: { _tag: 'shell' } })),
+      ),
+    ).toBeInstanceOf(SessionBusy)
+  })
+
+  test('画面の大きさの変更は resize の text frame で、大きさが範囲外なら読めない', () => {
+    expect(
+      decodeShellClientFrame(encodeShellClientFrame({ _tag: 'resize', columns: 100, rows: 30 })),
+    ).toEqual({ _tag: 'resize', columns: 100, rows: 30 })
+    expect(() => decodeShellClientFrame('{"_tag":"resize","columns":0,"rows":30}')).toThrow()
+  })
+
+  test('URL は http を ws にし、Session を省いた Shell は sessionId を持たない', () => {
+    expect(shellUrl('http://127.0.0.1:7420', { columns: 80, rows: 24 })).toBe(
+      'ws://127.0.0.1:7420/api/shell?columns=80&rows=24',
+    )
+    expect(shellUrl('http://127.0.0.1:7420', { sessionId: 's1', columns: 80, rows: 24 })).toBe(
+      'ws://127.0.0.1:7420/api/shell?sessionId=s1&columns=80&rows=24',
+    )
+  })
 })
 
 describe('kurumiHome', () => {

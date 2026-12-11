@@ -122,6 +122,7 @@ beforeAll(async () => {
     credentials,
     log: (e) => events.push(e),
     deniedHosts: new Set(['denied.test']),
+    refusedInternalApi: 'kurumi.internal',
     lookup: async (host) => {
       lookups.push(host)
       if (!host.endsWith('.test')) return dnsLookup(host, { all: true })
@@ -301,6 +302,21 @@ for (const name of ['denied.test', 'DENIED.test', 'denied.test.', 'DENIED.test..
       expect(r.code).toBe(403)
       expect(lastEvent()).toMatchObject({ kind: 'refused', status: 403, reason: 'denied-host' })
     }
+  })
+}
+
+for (const name of ['kurumi.internal', 'KURUMI.internal.']) {
+  test(`Internal API の名前 ${name} への要求は、どの port でも理由 internal-api で断り、応答の header に理由を載せる`, async () => {
+    for (const url of [`https://${name}/`, `https://${name}:8443/`, `http://${name}:80/`]) {
+      const connect = await curl(url, { args: ['-p', '-D', '-'] })
+      expect(connect.connect).toBe(403)
+      expect(connect.body).toContain('x-kurumi-refused: internal-api')
+      expect(lastEvent()).toMatchObject({ kind: 'refused', status: 403, reason: 'internal-api' })
+    }
+    const plain = await curl(`http://${name}/`, { args: ['-D', '-'] })
+    expect(plain.code).toBe(403)
+    expect(plain.body).toContain('x-kurumi-refused: internal-api')
+    expect(lastEvent()).toMatchObject({ kind: 'refused', status: 403, reason: 'internal-api' })
   })
 }
 

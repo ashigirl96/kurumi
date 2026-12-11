@@ -5,57 +5,35 @@ import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sd
 import { makeInbox, runAgent, userMessage } from '@kurumi/agent/agent'
 import { ensureImage, readActions } from '@kurumi/agent/image'
 import {
-  createSandbox,
   dockerLabel,
-  gatewaySocket,
   labelValues,
   removeLabeledContainers,
-  type SandboxSpec,
   sessionLabel,
   sessionLabelKey,
 } from '@kurumi/agent/sandbox'
-import { ensureCa } from '@kurumi/credential-gateway/ca'
-import { startCredentialGateway } from '@kurumi/credential-gateway/gateway'
 import type { ToolCall } from '@kurumi/host-api'
 import { Clock, Effect, Layer } from 'effect'
 
+import { prepareAgentHome, projectsDir, runTmpDir, sessionWorkspaceDir } from '../home.ts'
 import {
-  agentHomeDir,
-  caDir,
-  codemodeDir,
-  instructionsDir,
-  prepareAgentHome,
-  projectsDir,
-  removeTree,
-  runTmpDir,
-  sessionWorkspaceDir,
-  tmpDir,
-} from '../home.ts'
-import { internalConnection, internalHost, runTagHeader } from '../internal-api.ts'
+  internalConnection,
+  internalHost,
+  internalHostName,
+  runTagHeader,
+} from '../internal-api.ts'
+import { buildAgentSandbox } from './build.ts'
 import {
   type AgentReply,
   AgentSandbox,
   type AgentRun,
   RunSetupError,
   SandboxUnavailable,
+  type ShellProcess,
+  type ShellRequest,
 } from './service.ts'
+import { pickShellGatewayEvent } from './shell-log.ts'
 import { recordToolCalls } from './tool-calls.ts'
 import { startOf, unreadOf } from './transcript.ts'
-
-/** Agent が書いた設定を後の Run に残さないよう、Run ごとに作って消す */
-const runDirs = (home: string, id: string) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      const dir = runTmpDir(home, id)
-      const dirs = {
-        configDir: join(dir, 'cfg'),
-        gatewaySocketDir: join(dir, 'gateway'),
-      }
-      for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 })
-      return { dir, dirs }
-    }),
-    ({ dir }) => Effect.promise(() => removeTree(dir)),
-  )
 
 export const replyOf = (result: SDKResultMessage): AgentReply => {
   const ok = result.subtype === 'success' && !result.is_error
@@ -91,6 +69,52 @@ export const unreadAfter = async (
     : !state.sandboxGone
       ? new Set<string>()
       : await fromTranscript()
+
+const setupError = (e: unknown) =>
+  e instanceof RunSetupError ? e : new RunSetupError(e instanceof Error ? e.message : String(e))
+
+const startShell = (home: string, request: ShellRequest) =>
+  Effect.gen(function* () {
+    const { sandbox } = yield* buildAgentSandbox(home, {
+      id: `shell-${crypto.randomUUID()}`,
+      prepare: Effect.try({
+        try: () => prepareAgentHome(home, request.sessionId),
+        catch: setupError,
+      }),
+      gateway: {
+        credentials: request.credentials,
+        deniedHosts: request.deniedHosts,
+        refusedInternalApi: internalHostName,
+        log: (event) => request.log(pickShellGatewayEvent(event)),
+      },
+      spec: (base) => ({
+        ...base,
+        kind: 'shell',
+        sessionWorkspaceDir:
+          request.sessionId === undefined
+            ? undefined
+            : sessionWorkspaceDir(home, request.sessionId),
+      }),
+    })
+    const child = yield* Effect.acquireRelease(
+      Effect.try({
+        try: () => sandbox.spawnShell(request, request.output),
+        catch: setupError,
+      }),
+      // コンテナは、これより先に作った Agent Sandbox の片付けが名前で消す
+      (c) =>
+        Effect.sync(() => {
+          c.kill()
+          c.terminal.close()
+        }),
+    )
+    const process: ShellProcess = {
+      write: (bytes) => void child.terminal.write(bytes),
+      resize: (columns, rows) => child.terminal.resize(columns, rows),
+      exited: Effect.promise(() => child.exited),
+    }
+    return process
+  }).pipe(Effect.mapError(setupError))
 
 const unavailable = (cause: unknown) => new SandboxUnavailable({ cause })
 
@@ -128,68 +152,42 @@ const startAgentRun = (
         ),
       )
       yield* setup.prepare
-      const [ca, image] = yield* Effect.all(
-        [
-          // 中断しても作り終えるまで待ち、CA を作る一時ディレクトリを消させてから Host を止める
-          Effect.tryPromise(() => ensureCa(caDir(home), tmpDir(home))).pipe(Effect.uninterruptible),
-          Effect.tryPromise(() => ensureImage()),
-        ],
-        { concurrency: 'unbounded' },
-      )
-      const { dirs } = yield* runDirs(home, runId)
-      // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
-      mkdirSync(projects, { recursive: true, mode: 0o700 })
-      yield* Effect.try({
-        try: () => prepareAgentHome(home, sessionId),
-        catch: (e) => new RunSetupError(e instanceof Error ? e.message : String(e)),
+      const configDir = join(runTmpDir(home, runId), 'cfg')
+      const { url, tag } = setup.internalApi
+      const { sandbox, proxyToken } = yield* buildAgentSandbox(home, {
+        id: runId,
+        // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
+        prepare: Effect.try({
+          try: () => {
+            mkdirSync(configDir, { recursive: true, mode: 0o700 })
+            mkdirSync(projects, { recursive: true, mode: 0o700 })
+            prepareAgentHome(home, sessionId)
+          },
+          catch: (e) => new RunSetupError(e instanceof Error ? e.message : String(e)),
+        }),
+        gateway: {
+          credentials: new Map(setup.credentials).set(internalHost, {
+            connection: internalConnection,
+            attach: { kind: 'header', header: runTagHeader, prefix: '' },
+            secret: tag,
+          }),
+          upstreams: { [internalHost]: url },
+          deniedHosts: setup.deniedHosts,
+          log: (event) => report({ _tag: 'Event', event }),
+        },
+        spec: (base) => ({
+          ...base,
+          kind: 'run',
+          configDir,
+          sessionLabel: sessionLabel(sessionId),
+          sessionWorkspaceDir: sessionWorkspaceDir(home, sessionId),
+          projectsDir: projects,
+        }),
+        onRemoved: (removed) => {
+          if (removed) sandboxGone = true
+        },
       })
       const clock = yield* Clock.Clock
-      const proxyToken = crypto.randomUUID()
-      const { url, tag } = setup.internalApi
-      const socketPath = gatewaySocket(dirs.gatewaySocketDir)
-      yield* Effect.acquireRelease(
-        Effect.tryPromise(() =>
-          startCredentialGateway({
-            ca,
-            tmpDir: tmpDir(home),
-            proxyToken,
-            socketPath,
-            credentials: new Map(setup.credentials).set(internalHost, {
-              connection: internalConnection,
-              attach: { kind: 'header', header: runTagHeader, prefix: '' },
-              secret: tag,
-            }),
-            upstreams: { [internalHost]: url },
-            deniedHosts: setup.deniedHosts,
-            log: (event) => report({ _tag: 'Event', event }),
-          }),
-        ),
-        (g) => Effect.sync(g.stop),
-      )
-      const spec: SandboxSpec = {
-        name: `kurumi-${runId}`,
-        label: dockerLabel(home),
-        sessionLabel: sessionLabel(sessionId),
-        image,
-        user: `${process.getuid!()}:${process.getgid!()}`,
-        ...dirs,
-        codemodeDir: codemodeDir(home),
-        instructionsDir: instructionsDir(home),
-        agentHomeDir: agentHomeDir(home),
-        sessionWorkspaceDir: sessionWorkspaceDir(home, sessionId),
-        projectsDir: projects,
-        caBundlePath: ca.bundlePath,
-        proxyToken,
-      }
-      const sandbox = yield* Effect.acquireRelease(
-        Effect.sync(() => createSandbox(spec)),
-        (s) =>
-          Effect.promise(s.remove).pipe(
-            Effect.flatMap((removed) =>
-              removed ? Effect.sync(() => (sandboxGone = true)) : Effect.void,
-            ),
-          ),
-      )
       let calls: readonly ToolCall[] = []
       yield* Effect.tryPromise({
         try: (signal) =>
@@ -266,6 +264,7 @@ export const dockerSandboxLayer = (home: string) =>
     AgentSandbox,
     AgentSandbox.of({
       start: (request) => startAgentRun(home, request),
+      shell: (request) => startShell(home, request),
       leftovers: Effect.tryPromise({
         try: () => labelValues([dockerLabel(home)], sessionLabelKey),
         catch: unavailable,

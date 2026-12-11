@@ -1,10 +1,17 @@
 import { timingSafeEqual } from 'node:crypto'
 
 import { BunHttpServer } from '@effect/platform-bun'
-import { HostApi } from '@kurumi/host-api'
+import {
+  decodeShellClientFrame,
+  encodeShellServerFrame,
+  HostApi,
+  ShellQuery,
+  shellPath,
+} from '@kurumi/host-api'
 import { Effect, Layer } from 'effect'
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http'
 import { HttpApiBuilder } from 'effect/http-api'
+import { Socket } from 'effect/socket'
 
 import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
 import { scheduleHandlers } from './internal-api.ts'
@@ -92,6 +99,66 @@ const SchedulesHandlers = HttpApiBuilder.group(
   }),
 )
 
+const ShellRoute = HttpRouter.add(
+  'GET',
+  shellPath,
+  Effect.gen(function* () {
+    const kurumi = yield* Kurumi
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const query = yield* HttpServerRequest.schemaSearchParams(ShellQuery).pipe(Effect.option)
+    if (query._tag === 'None') return HttpServerResponse.empty({ status: 400 })
+    const { sessionId, columns, rows } = query.value
+    const socket = yield* request.upgrade
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const writer = yield* socket.writer
+        const { pull } = yield* socket.reader
+        const send = (data: Uint8Array | string) => Effect.runSync(writer.write(data))
+        const early: Uint8Array[] = []
+        let opened = false
+        const opening = yield* kurumi
+          .openShell({
+            sessionId,
+            columns,
+            rows,
+            output: (bytes) => (opened ? send(bytes) : void early.push(bytes)),
+          })
+          .pipe(Effect.result)
+        if (opening._tag === 'Failure') {
+          send(encodeShellServerFrame(opening.failure))
+          yield* writer.write(new Socket.CloseEvent(1000))
+        } else {
+          const shell = opening.success
+          send(encodeShellServerFrame({ _tag: 'opened' }))
+          for (const bytes of early) send(bytes)
+          opened = true
+          const reading = Effect.forever(
+            pull.pipe(
+              Effect.flatMap((batch) =>
+                Effect.sync(() => {
+                  for (const data of batch) {
+                    if (typeof data === 'string') {
+                      const frame = decodeShellClientFrame(data)
+                      shell.resize(frame.columns, frame.rows)
+                    } else shell.write(data)
+                  }
+                }),
+              ),
+            ),
+          )
+          const code = yield* Effect.raceFirst(
+            reading.pipe(Effect.ignore, Effect.as(undefined)),
+            shell.exited,
+          ).pipe(Effect.ensuring(shell.close))
+          if (code !== undefined) send(encodeShellServerFrame({ _tag: 'exited', code }))
+          yield* writer.write(new Socket.CloseEvent(1000))
+        }
+      }).pipe(Effect.ignore),
+    )
+    return HttpServerResponse.empty()
+  }),
+)
+
 export type ServerOptions = {
   readonly home: string
   readonly deniedHostsFile: string
@@ -124,16 +191,19 @@ const guard =
 
 export const serverLayer = (o: ServerOptions) =>
   HttpRouter.serve(
-    HttpApiBuilder.layer(HostApi).pipe(
-      Layer.provide([
-        HostHandlers,
-        ConnectionsHandlers,
-        ActionsHandlers,
-        RunsHandlers,
-        MessagesHandlers,
-        SessionsHandlers,
-        SchedulesHandlers,
-      ]),
+    Layer.mergeAll(
+      HttpApiBuilder.layer(HostApi).pipe(
+        Layer.provide([
+          HostHandlers,
+          ConnectionsHandlers,
+          ActionsHandlers,
+          RunsHandlers,
+          MessagesHandlers,
+          SessionsHandlers,
+          SchedulesHandlers,
+        ]),
+      ),
+      ShellRoute,
     ),
     { middleware: guard(o), disableLogger: true },
   ).pipe(

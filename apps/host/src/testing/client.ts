@@ -1,4 +1,10 @@
-import { HostApi } from '@kurumi/host-api'
+import {
+  decodeShellServerFrame,
+  encodeShellClientFrame,
+  HostApi,
+  shellUrl,
+  type ShellServerFrame,
+} from '@kurumi/host-api'
 import { Effect, flow } from 'effect'
 import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 import { HttpApiClient } from 'effect/http-api'
@@ -46,4 +52,35 @@ export const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boole
     await Bun.sleep(100)
   }
   throw new Error('timed out')
+}
+
+export const openShell = async (
+  h: { readonly url: string; readonly token: string },
+  query: { sessionId?: string; columns?: number; rows?: number } = {},
+) => {
+  const ws = new WebSocket(shellUrl(h.url, { columns: 80, rows: 24, ...query }), {
+    headers: { authorization: `Bearer ${h.token}` },
+  })
+  ws.binaryType = 'arraybuffer'
+  const frames: ShellServerFrame[] = []
+  let output = ''
+  const closed = Promise.withResolvers<void>()
+  ws.addEventListener('message', (e) => {
+    if (typeof e.data === 'string') frames.push(decodeShellServerFrame(e.data))
+    else output += new TextDecoder().decode(e.data)
+  })
+  ws.addEventListener('close', () => closed.resolve())
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener('open', () => resolve())
+    ws.addEventListener('error', () => reject(new Error('the shell socket could not open')))
+  })
+  return {
+    frames: () => frames,
+    output: () => output,
+    send: (text: string) => ws.send(new TextEncoder().encode(text)),
+    resize: (columns: number, rows: number) =>
+      ws.send(encodeShellClientFrame({ _tag: 'resize', columns, rows })),
+    close: () => ws.close(),
+    closed: closed.promise,
+  }
 }

@@ -15,7 +15,9 @@ import {
 
 import type { ScheduleOperations } from './schedules/schedules.ts'
 
-export const internalHost = 'kurumi.internal:443'
+export const internalHostName = 'kurumi.internal'
+
+export const internalHost = `${internalHostName}:443`
 
 export const runTagHeader = 'x-kurumi-run'
 

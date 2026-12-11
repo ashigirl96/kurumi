@@ -11,6 +11,7 @@ import {
   SessionBusy,
   type SessionDetail,
   SessionNotFound,
+  ShellRejected,
 } from '@kurumi/host-api'
 import { Cause, Clock, Deferred, Duration, Effect, Exit, Fiber, FiberMap, Option } from 'effect'
 
@@ -21,6 +22,7 @@ import {
   type RunReport,
   RunSetupError,
   type RunSetup,
+  type ShellProcess,
 } from '../agent-sandbox/service.ts'
 import {
   type KurumiDb,
@@ -39,9 +41,20 @@ import {
 
 type RunSettings = Pick<RunSetup, 'credentials' | 'deniedHosts'>
 
+/** `exited` は Agent Sandbox を消し終えてから終わり、Host が止めたときは `undefined` */
+type ShellSession = {
+  readonly write: ShellProcess['write']
+  readonly resize: ShellProcess['resize']
+  readonly exited: Effect.Effect<number | undefined>
+  readonly close: Effect.Effect<void>
+}
+
 const stopTimeout = Duration.seconds(5)
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+const rejected = (e: unknown) =>
+  e instanceof ShellRejected ? e : new ShellRejected({ message: messageOf(e) })
 
 const reasonOf = (cause: Cause.Cause<unknown>) => {
   const e = Cause.squash(cause)
@@ -76,12 +89,19 @@ export type SessionRunOperations = RemarkOperations & {
   readonly listSessions: Effect.Effect<readonly Session[]>
   readonly getSession: (id: string) => Effect.Effect<SessionDetail, SessionNotFound>
   readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
+  readonly openShell: (input: {
+    readonly sessionId: string | undefined
+    readonly columns: number
+    readonly rows: number
+    readonly output: (bytes: Uint8Array) => void
+  }) => Effect.Effect<ShellSession, SessionNotFound | SessionBusy | ShellRejected>
 }
 
 export const makeSessionRuns = Effect.fnUntraced(function* ({
   home,
   db,
   settings,
+  shellSettings,
   syncCodemode,
   internalUrl,
   runTags,
@@ -89,6 +109,8 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
   readonly home: string
   readonly db: KurumiDb
   readonly settings: Effect.Effect<RunSettings, RunSetupError>
+  /** Shell は Agent を動かさないので、`anthropic` の Connection を求めない */
+  readonly shellSettings: Effect.Effect<RunSettings, RunSetupError>
   readonly syncCodemode: Effect.Effect<void, RunSetupError>
   readonly internalUrl: Effect.Effect<string>
   readonly runTags: RunTags
@@ -119,7 +141,11 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     const held = busy.get(m.sessionId)
     return held?._tag === 'running' && live.get(held.runId)?.sent.has(m.id)
       ? { _tag: 'delivered', runId: held.runId }
-      : { _tag: 'pending', scheduled: held !== undefined || nextRun.has(m.sessionId) }
+      : {
+          _tag: 'pending',
+          // Shell は閉じても Run を始めないので、待ちの Message を処理する Run の予定ではない
+          scheduled: (held !== undefined && held._tag !== 'shell') || nextRun.has(m.sessionId),
+        }
   }
   const toRequest = ({ outcome, ...m }: StoredRequest): Request => ({
     ...m,
@@ -140,7 +166,51 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     return session ? Effect.succeed(session) : Effect.fail(new SessionNotFound({ id }))
   }
   const release = (id: string) => Effect.sync(() => busy.delete(id))
+  const holdShell = (sessionId: string | undefined) =>
+    Effect.acquireRelease(
+      Effect.suspend((): Effect.Effect<void, SessionNotFound | SessionBusy> => {
+        if (sessionId === undefined) return Effect.void
+        if (sessionOf(sessionId) === undefined)
+          return Effect.fail(new SessionNotFound({ id: sessionId }))
+        const held = busy.get(sessionId)
+        if (held !== undefined) return Effect.fail(new SessionBusy({ id: sessionId, reason: held }))
+        busy.set(sessionId, { _tag: 'shell' })
+        return Effect.void
+      }),
+      () =>
+        Effect.sync(() => {
+          if (sessionId !== undefined && busy.get(sessionId)?._tag === 'shell')
+            busy.delete(sessionId)
+        }),
+    )
   /** 失敗と中断では排他を外し、成功した `use` が排他を外す役目を引き継ぐ */
+  const hold = <A, E>(
+    id: string,
+    reason: SessionBusy['reason'],
+    use: Effect.Effect<A, E>,
+    restore: <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) => Effect.Effect<X, Y, Z>,
+  ) => {
+    const check = Deferred.makeUnsafe<void, SessionBusy>()
+    if (reason._tag === 'staleSandbox') checks.set(id, check)
+    return restore(
+      sandbox.clear(id).pipe(
+        Effect.tapError((e) =>
+          Effect.logWarning(`could not confirm the old agent sandbox of ${id} is gone`, e),
+        ),
+        Effect.mapError(() => new SessionBusy({ id, reason: { _tag: 'staleSandbox' } })),
+        Effect.tapError((e) => Deferred.fail(check, e)),
+      ),
+    ).pipe(
+      Effect.andThen(use),
+      Effect.onError(() => release(id)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (checks.get(id) === check) checks.delete(id)
+          Deferred.doneUnsafe(check, Effect.void)
+        }),
+      ),
+    )
+  }
   const claim = <A, E>(id: string, reason: SessionBusy['reason'], use: Effect.Effect<A, E>) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -149,26 +219,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         const held = busy.get(id)
         if (held) return yield* new SessionBusy({ id, reason: held })
         busy.set(id, reason)
-        const check = Deferred.makeUnsafe<void, SessionBusy>()
-        if (reason._tag === 'staleSandbox') checks.set(id, check)
-        return yield* restore(
-          sandbox.clear(id).pipe(
-            Effect.tapError((e) =>
-              Effect.logWarning(`could not confirm the old agent sandbox of ${id} is gone`, e),
-            ),
-            Effect.mapError(() => new SessionBusy({ id, reason: { _tag: 'staleSandbox' } })),
-            Effect.tapError((e) => Deferred.fail(check, e)),
-          ),
-        ).pipe(
-          Effect.andThen(use),
-          Effect.onError(() => release(id)),
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (checks.get(id) === check) checks.delete(id)
-              Deferred.doneUnsafe(check, Effect.void)
-            }),
-          ),
-        )
+        return yield* hold(id, reason, use, restore)
       }),
     )
   const onReport = (l: Live, runId: string, report: RunReport) => {
@@ -228,17 +279,23 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
           Effect.sync(() => {
             l.agent.end()
             live.delete(id)
-            busy.delete(sessionId)
-            return nextRun.delete(sessionId) && !hostStopping
+            const again = nextRun.delete(sessionId) && !hostStopping
+            // 排他を一瞬でも空けると、次の Run が取る前に Shell が入れる
+            if (again) busy.set(sessionId, { _tag: 'staleSandbox' })
+            else busy.delete(sessionId)
+            return again
           }),
         ),
         Effect.tap(() => Effect.logInfo(`run ${id} ${status._tag}`)),
         Effect.flatMap((again) =>
           again
-            ? claim(
-                sessionId,
-                { _tag: 'staleSandbox' },
-                Effect.try(() => startRun(sessionId)).pipe(Effect.tap(started)),
+            ? Effect.uninterruptibleMask((restore) =>
+                hold(
+                  sessionId,
+                  { _tag: 'staleSandbox' },
+                  Effect.try(() => startRun(sessionId)).pipe(Effect.tap(started)),
+                  restore,
+                ),
               ).pipe(
                 Effect.catch((e) =>
                   Effect.logWarning(`could not start the next run of session ${sessionId}`, e),
@@ -456,6 +513,83 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         else yield* dispatch(requested)
         return toRequest(db.request(id)!)
       }),
+
+    openShell: ({ sessionId, columns, rows, output }) => {
+      const closing = Deferred.makeUnsafe<void>()
+      return Effect.gen(function* () {
+        if (hostStopping) return yield* new ShellRejected({ message: 'the Host is stopping' })
+        const opened = Deferred.makeUnsafe<
+          Pick<ShellProcess, 'write' | 'resize'>,
+          SessionNotFound | SessionBusy | ShellRejected
+        >()
+        const ended = Deferred.makeUnsafe<number | undefined>()
+        // 接続の fiber が先に消えても片付けが最後まで走るよう、Kurumi の Scope の fiber で動かす
+        fork(
+          `shell-${newId()}`,
+          Effect.gen(function* () {
+            const code = yield* Effect.scoped(
+              Effect.gen(function* () {
+                yield* holdShell(sessionId)
+                const { credentials, deniedHosts } = yield* shellSettings.pipe(
+                  Effect.mapError(rejected),
+                )
+                const process = yield* sandbox
+                  .shell({
+                    sessionId,
+                    credentials,
+                    deniedHosts,
+                    columns,
+                    rows,
+                    output,
+                    log: (event) =>
+                      Effect.runSync(
+                        Effect.logInfo('shell gateway').pipe(Effect.annotateLogs(event)),
+                      ),
+                  })
+                  .pipe(Effect.mapError(rejected))
+                Deferred.doneUnsafe(opened, Effect.succeed(process))
+                return yield* Effect.raceFirst(
+                  process.exited,
+                  Deferred.await(closing).pipe(Effect.as(undefined)),
+                )
+              }),
+            ).pipe(
+              Effect.catch((e) =>
+                Effect.sync(() => Deferred.doneUnsafe(opened, Effect.fail(e))).pipe(
+                  Effect.as(undefined),
+                ),
+              ),
+            )
+            Deferred.doneUnsafe(ended, Effect.succeed(code))
+          }).pipe(
+            Effect.onExit(() =>
+              Effect.sync(() => {
+                Deferred.doneUnsafe(
+                  opened,
+                  Effect.fail(new ShellRejected({ message: 'the Host stopped' })),
+                )
+                Deferred.doneUnsafe(ended, Effect.succeed(undefined))
+              }),
+            ),
+          ),
+        )
+        const process = yield* Deferred.await(opened)
+        yield* Effect.logInfo(
+          `shell opened${sessionId === undefined ? '' : ` in session ${sessionId}`}`,
+        )
+        return {
+          ...process,
+          exited: Deferred.await(ended),
+          close: Effect.sync(() => Deferred.doneUnsafe(closing, Effect.void)).pipe(
+            Effect.andThen(Deferred.await(ended)),
+            Effect.asVoid,
+          ),
+        }
+      }).pipe(
+        // 準備の途中で接続が切れても、Kurumi の Scope の fiber が閉じる合図を受け取れるようにする
+        Effect.onInterrupt(() => Effect.sync(() => Deferred.doneUnsafe(closing, Effect.void))),
+      )
+    },
 
     sendRemark: ({ runId, sessionId }, text) =>
       Effect.try({

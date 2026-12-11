@@ -2,7 +2,9 @@ import type { ImageAction } from '@kurumi/agent/image'
 import type { Credential, HostPortKey } from '@kurumi/connections/model'
 import type { GatewayEvent } from '@kurumi/credential-gateway/gateway'
 import type { ToolCall } from '@kurumi/host-api'
-import { Context, type Effect, Schema } from 'effect'
+import { Context, type Effect, type Scope, Schema } from 'effect'
+
+import type { ShellGatewayEvent } from './shell-log.ts'
 
 /** Run の準備で止まった理由。利用者に見せる文なので、そのまま Run の失敗の理由にする */
 export class RunSetupError extends Error {}
@@ -62,6 +64,23 @@ export type AgentRun = {
   readonly outcome: Effect.Effect<RunOutcome>
 }
 
+export type ShellProcess = {
+  readonly write: (bytes: Uint8Array) => void
+  readonly resize: (columns: number, rows: number) => void
+  readonly exited: Effect.Effect<number>
+}
+
+export type ShellRequest = {
+  readonly credentials: ReadonlyMap<HostPortKey, Credential>
+  readonly deniedHosts: ReadonlySet<string>
+  readonly columns: number
+  readonly rows: number
+  readonly sessionId: string | undefined
+  /** 端末からのバイト。開いた直後の分から、順に呼ぶ */
+  readonly output: (bytes: Uint8Array) => void
+  readonly log: (event: ShellGatewayEvent) => void
+}
+
 /** Claude Code と Docker で Run を動かす口。Host は Run の規則だけを持つ */
 export class AgentSandbox extends Context.Service<
   AgentSandbox,
@@ -74,6 +93,9 @@ export class AgentSandbox extends Context.Service<
       /** 同期で、順に呼ぶ */
       readonly report: (report: RunReport) => void
     }) => AgentRun
+    readonly shell: (
+      request: ShellRequest,
+    ) => Effect.Effect<ShellProcess, RunSetupError, Scope.Scope>
     /** 残った Agent Sandbox の Session の id。Sandbox 1 つにつき 1 つ */
     readonly leftovers: Effect.Effect<readonly string[], SandboxUnavailable>
     /** 残った Agent Sandbox を消し、消えたことを確かめる。Session を渡せばその Session だけ */

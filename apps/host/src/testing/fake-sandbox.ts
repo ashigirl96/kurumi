@@ -8,6 +8,7 @@ import {
   type RunSetup,
   RunSetupError,
   SandboxUnavailable,
+  type ShellRequest,
 } from '../agent-sandbox/service.ts'
 import { runTagHeader } from '../internal-api.ts'
 
@@ -38,6 +39,17 @@ export type FakeRun = {
   ) => Effect.Effect<{ readonly status: number; readonly body: string }>
 }
 
+export type FakeShell = {
+  readonly request: ShellRequest
+  readonly input: () => string
+  readonly resizes: () => readonly (readonly [number, number])[]
+  readonly print: (text: string) => void
+  /** 入力の行 `exit N` でも終わる */
+  readonly exit: (code: number) => void
+  readonly released: Effect.Effect<void>
+  readonly isReleased: () => boolean
+}
+
 export type ContainerHold = {
   /** 止めた呼び出しが来たら終わる */
   readonly arrived: Effect.Effect<void>
@@ -49,6 +61,8 @@ const unavailable = (cause: string) => new SandboxUnavailable({ cause: new Error
 export const fakeSandbox = () => {
   const started: FakeRun[] = []
   const startWaits = new Map<number, Deferred.Deferred<FakeRun>>()
+  const shells: FakeShell[] = []
+  const shellWaits = new Map<number, Deferred.Deferred<FakeShell>>()
   // Host が落ちた後の `unread` が答える元。1 つの偽物を使う限り、起こし直した Host も同じ答えを得る
   const readBySession = new Map<string, Set<string>>()
   const leftovers = new Map<string, { removable: boolean }>()
@@ -58,6 +72,52 @@ export const fakeSandbox = () => {
   let clearHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
   let exitGate: Deferred.Deferred<void> | undefined
   let actionsGate: Deferred.Deferred<void> | undefined
+  let shellHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
+
+  const shellWaitFor = (index: number) =>
+    shellWaits.get(index) ?? shellWaits.set(index, Deferred.makeUnsafe<FakeShell>()).get(index)!
+
+  const shell = (request: ShellRequest) =>
+    Effect.gen(function* () {
+      const hold = shellHold
+      if (hold !== undefined) {
+        Deferred.doneUnsafe(hold.arrived, Effect.void)
+        yield* Deferred.await(hold.gate)
+      }
+      if (setupFailure !== undefined) return yield* Effect.fail(new RunSetupError(setupFailure))
+      const exited = Deferred.makeUnsafe<number>()
+      const released = Deferred.makeUnsafe<void>()
+      const resizes: [number, number][] = []
+      const decoder = new TextDecoder()
+      let input = ''
+      let line = ''
+      const fake: FakeShell = {
+        request,
+        input: () => input,
+        resizes: () => resizes,
+        print: (text) => request.output(new TextEncoder().encode(text)),
+        exit: (code) => void Deferred.doneUnsafe(exited, Effect.succeed(code)),
+        released: Deferred.await(released),
+        isReleased: () => Deferred.isDoneUnsafe(released),
+      }
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => Deferred.doneUnsafe(released, Effect.void)),
+      )
+      shells.push(fake)
+      Deferred.doneUnsafe(shellWaitFor(shells.length - 1), Effect.succeed(fake))
+      return {
+        write: (bytes: Uint8Array) => {
+          const text = decoder.decode(bytes)
+          input += text
+          request.output(bytes)
+          line += text
+          const done = /exit (\d+)\r?\n/.exec(line)
+          if (done) fake.exit(Number(done[1]))
+        },
+        resize: (columns: number, rows: number) => void resizes.push([columns, rows]),
+        exited: Deferred.await(exited),
+      }
+    })
 
   const waitFor = (index: number) =>
     startWaits.get(index) ?? startWaits.set(index, Deferred.makeUnsafe<FakeRun>()).get(index)!
@@ -178,6 +238,7 @@ export const fakeSandbox = () => {
 
   const service = AgentSandbox.of({
     start,
+    shell,
     leftovers: Effect.suspend(() =>
       down
         ? Effect.fail(unavailable('containers are down'))
@@ -208,6 +269,8 @@ export const fakeSandbox = () => {
     /** `index` 番目（0 から）に始まった Run。まだ始まっていなければ、始まるまで待つ */
     run: (index: number): Effect.Effect<FakeRun> => Deferred.await(waitFor(index)),
     runs: (): readonly FakeRun[] => [...started],
+    shell: (index: number): Effect.Effect<FakeShell> => Deferred.await(shellWaitFor(index)),
+    shells: (): readonly FakeShell[] => [...shells],
     /** この Session に残った Agent Sandbox を置く。`removable` になるまで、消す要求は失敗する */
     leftover: (sessionId: string, removable = false) =>
       void leftovers.set(sessionId, { removable }),
@@ -232,6 +295,18 @@ export const fakeSandbox = () => {
       return () => {
         if (exitGate === gate) exitGate = undefined
         Deferred.doneUnsafe(gate, Effect.void)
+      }
+    },
+    /** イメージを作っている間のように、以後の Shell の準備を `release` まで止める */
+    holdShells: (): ContainerHold => {
+      const hold = { gate: Deferred.makeUnsafe<void>(), arrived: Deferred.makeUnsafe<void>() }
+      shellHold = hold
+      return {
+        arrived: Deferred.await(hold.arrived),
+        release: () => {
+          if (shellHold === hold) shellHold = undefined
+          Deferred.doneUnsafe(hold.gate, Effect.void)
+        },
       }
     },
     /** イメージを作っている間のように、Action の一覧を `release` まで返さない */

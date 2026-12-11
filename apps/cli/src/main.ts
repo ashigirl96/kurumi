@@ -18,6 +18,12 @@ import {
   type Schedule as HostSchedule,
   type ScheduleRuleInput,
   sessionBusyMessage,
+  decodeShellServerFrame,
+  encodeShellClientFrame,
+  type SessionBusy,
+  type SessionNotFound,
+  type ShellRejected,
+  shellUrl,
 } from '@kurumi/host-api'
 import {
   Config,
@@ -38,11 +44,12 @@ import { HttpApiClient } from 'effect/http-api'
 
 class HostTokenMissing extends Data.TaggedError('HostTokenMissing')<{ readonly path: string }> {}
 
-class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()(
-  'kurumi/cli/Host',
-) {
+class HostEndpoint extends Context.Service<
+  HostEndpoint,
+  { readonly baseUrl: string; readonly token: string }
+>()('kurumi/cli/HostEndpoint') {
   static readonly layer = Layer.effect(
-    Host,
+    HostEndpoint,
     Effect.gen(function* () {
       const baseUrl = yield* Config.String('KURUMI_HOST_URL').pipe(
         Config.withDefault('http://127.0.0.1:7420'),
@@ -52,13 +59,87 @@ class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()
         try: () => readFileSync(path, 'utf8').trim(),
         catch: () => new HostTokenMissing({ path }),
       })
+      return { baseUrl, token }
+    }),
+  )
+}
+
+class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()(
+  'kurumi/cli/Host',
+) {
+  static readonly layer = Layer.effect(
+    Host,
+    Effect.gen(function* () {
+      const { baseUrl, token } = yield* HostEndpoint
       return yield* HttpApiClient.make(HostApi, {
         baseUrl,
         transformClient: HttpClient.mapRequest(flow(HttpClientRequest.bearerToken(token))),
       })
     }),
-  ).pipe(Layer.provide(FetchHttpClient.layer))
+  ).pipe(Layer.provide(FetchHttpClient.layer), Layer.provideMerge(HostEndpoint.layer))
 }
+
+type ShellEnd =
+  | { readonly _tag: 'exited'; readonly code: number }
+  | { readonly _tag: 'refused'; readonly error: SessionNotFound | SessionBusy | ShellRejected }
+  | { readonly _tag: 'closed' }
+
+const attachShell = (
+  { baseUrl, token }: { readonly baseUrl: string; readonly token: string },
+  sessionId: string | undefined,
+) =>
+  new Promise<ShellEnd>((resolve, reject) => {
+    const ws = new WebSocket(
+      shellUrl(baseUrl, {
+        sessionId,
+        columns: process.stdout.columns,
+        rows: process.stdout.rows,
+      }),
+      { headers: { authorization: `Bearer ${token}` } },
+    )
+    ws.binaryType = 'arraybuffer'
+    let end: ShellEnd | undefined
+    const onInput = (bytes: Uint8Array) => ws.send(bytes)
+    const onResize = () =>
+      ws.send(
+        encodeShellClientFrame({
+          _tag: 'resize',
+          columns: process.stdout.columns,
+          rows: process.stdout.rows,
+        }),
+      )
+    const hangUp = () => ws.close()
+    const signals = ['SIGHUP', 'SIGTERM'] as const
+    const restore = () => {
+      process.stdin.off('data', onInput)
+      process.stdout.off('resize', onResize)
+      for (const signal of signals) process.off(signal, hangUp)
+      if (process.stdin.isTTY) process.stdin.setRawMode(false)
+      process.stdin.pause()
+    }
+    process.once('exit', restore)
+    ws.addEventListener('message', (e) => {
+      if (typeof e.data !== 'string') {
+        process.stdout.write(new Uint8Array(e.data))
+        return
+      }
+      const frame = decodeShellServerFrame(e.data)
+      if (frame._tag === 'opened') {
+        process.stdin.setRawMode(true)
+        process.stdin.on('data', onInput)
+        process.stdout.on('resize', onResize)
+        for (const signal of signals) process.once(signal, hangUp)
+      } else end = frame._tag === 'exited' ? frame : { _tag: 'refused', error: frame }
+    })
+    ws.addEventListener('close', () => {
+      restore()
+      resolve(end ?? { _tag: 'closed' })
+    })
+    ws.addEventListener('error', () => {
+      restore()
+      reject(new Error('the connection to the Host failed'))
+    })
+  })
 
 class Usage extends Data.TaggedError('Usage')<{ readonly message: string }> {}
 
@@ -413,6 +494,38 @@ const send = Command.make(
   }),
 ).pipe(Command.withDescription('Send a Message to a Session and wait for its Reply'))
 
+const shell = Command.make(
+  'shell',
+  {
+    session: Flag.String('session').pipe(
+      Flag.withAlias('s'),
+      Flag.withDescription(
+        'Session whose Session Workspace the Shell also sees (default: no Session)',
+      ),
+      Flag.optional,
+    ),
+  },
+  Effect.fn(function* ({ session }) {
+    if (!process.stdin.isTTY)
+      yield* new Usage({ message: 'kurumi shell needs a terminal on standard input' })
+    const endpoint = yield* HostEndpoint
+    const end = yield* Effect.tryPromise({
+      try: () => attachShell(endpoint, Option.getOrUndefined(session)),
+      catch: (e) =>
+        new Usage({
+          message: `cannot reach the Host: ${e instanceof Error ? e.message : String(e)}`,
+        }),
+    })
+    if (end._tag === 'refused') yield* end.error
+    else if (end._tag === 'closed') yield* fail('the Host closed the shell')
+    else process.exitCode = end.code
+  }),
+).pipe(
+  Command.withDescription(
+    'Open an interactive shell in an Agent Sandbox with the same isolation as a Run',
+  ),
+)
+
 const message = Command.make('message').pipe(
   Command.withDescription('Observe Messages'),
   Command.withSubcommands([
@@ -642,7 +755,17 @@ const schedule = Command.make('schedule').pipe(
 
 Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
-  Command.withSubcommands([status, connection, action, send, message, run, session, schedule]),
+  Command.withSubcommands([
+    status,
+    connection,
+    action,
+    send,
+    shell,
+    message,
+    run,
+    session,
+    schedule,
+  ]),
   Command.provide(Host.layer),
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
@@ -654,6 +777,7 @@ Command.make('kurumi').pipe(
     RunNotFound: (e) => fail(`no run ${e.id}`),
     SessionNotFound: (e) => fail(`no session ${e.id}`),
     SessionBusy: (e) => fail(sessionBusyMessage(e)),
+    ShellRejected: (e) => fail(e.message),
     ScheduleRejected: (e) => fail(e.message),
     ScheduleNotFound: (e) => fail(`no schedule ${e.id}`),
     Usage: (e) => fail(e.message),

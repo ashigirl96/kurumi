@@ -122,7 +122,14 @@ case "$1 $2" in
   echo "$*" >> "$dir/claude-args"
   exec /bin/cat >/dev/null;;
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"},{"plugin":"kurumi","action":"schedules.list","access":"read","description":"List Schedules"}]';;
-"ps -aq"|"ps -a"|"rm -f"|"image inspect") exit 0;;
+"run -it")
+  echo "$*" >> "$dir/shell-args"
+  PATH="$PATH:/bin:/usr/bin"
+  exec /bin/sh;;
+"rm -f")
+  echo "$*" >> "$dir/rm-args"
+  exit 0;;
+"ps -aq"|"ps -a"|"image inspect") exit 0;;
 *) exit 1;;
 esac
 `,
@@ -135,6 +142,17 @@ esac
     claudeArgs: () =>
       existsSync(join(bin, 'claude-args'))
         ? readFileSync(join(bin, 'claude-args'), 'utf8').trim().split('\n')
+        : [],
+    shellArgs: () =>
+      existsSync(join(bin, 'shell-args'))
+        ? readFileSync(join(bin, 'shell-args'), 'utf8').trim().split('\n')
+        : [],
+    removed: () =>
+      existsSync(join(bin, 'rm-args'))
+        ? readFileSync(join(bin, 'rm-args'), 'utf8')
+            .trim()
+            .split('\n')
+            .map((l) => l.replace('rm -f ', ''))
         : [],
     start: (home?: string) => startHost('http://localhost:5173', env, home),
     startThatExits: (home: string, port?: number) => startHostThatExits(env, home, port),
