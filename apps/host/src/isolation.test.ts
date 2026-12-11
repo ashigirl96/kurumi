@@ -1049,15 +1049,16 @@ test.skipIf(!enabled)(
       const bId = db.query<{ id: string }, []>("select id from agents where name = 'b'").get()!.id
       db.close()
       writeFileSync(join(agentHomeDir(host.home, bId), 'b-marker'), 'b home')
-      expect((await docker('exec', b.container, 'cat', '/home/kurumi/b-marker')).out).toBe('b home')
-      const hunt = await docker(
-        'exec',
-        a.container,
-        'sh',
-        '-c',
-        'find / -path /proc -prune -o -name b-marker -print 2>/dev/null',
-      )
-      expect(hunt.out).toBe('')
+      const hunt = (container: string) =>
+        docker(
+          'exec',
+          container,
+          'sh',
+          '-c',
+          'find / -path /proc -prune -o -name b-marker -print 2>/dev/null',
+        ).then((r) => r.out)
+      expect(await hunt(b.container)).toContain('b-marker')
+      expect(await hunt(a.container)).toBe('')
 
       for (const container of [a.container, b.container])
         await agentCurl(container, 'GET', 'https://api.github.com/')
