@@ -470,6 +470,11 @@ export const openKurumiDb = (home: string) => {
       )
       .get(scheduleId, scheduledAt) !== null
 
+  const agentDeleting = (agentId: string) =>
+    db
+      .query<{ deleting: number }, [string]>('select deleting from agents where id = ?')
+      .get(agentId)?.deleting === 1
+
   const sweepSchedule = db.transaction(
     (
       scheduleId: string,
@@ -478,6 +483,8 @@ export const openKurumiDb = (home: string) => {
     ): { readonly schedule: StoredSchedule; readonly decision: Decision } | undefined => {
       const schedule = scheduleById(scheduleId)
       if (schedule === undefined) return undefined
+      // 消している途中の Agent の Schedule は、Occurrence を記録せず、Run も始めない
+      if (agentDeleting(schedule.agentId)) return undefined
       const decision = decide(
         schedule,
         now,
@@ -608,13 +615,30 @@ export const openKurumiDb = (home: string) => {
 
     defaultAgentId: () =>
       db.query<{ agent_id: string }, []>('select agent_id from default_agent').get()!.agent_id,
+    /** 削除を始めた Agent は名前では引けない。消えるまで同じ名前も使えないので、作る側は `agentRecord` で見る */
     agentIdOf: (name: string) =>
-      db.query<{ id: string }, [string]>('select id from agents where name = ?').get(name)?.id,
+      db
+        .query<{ id: string }, [string]>('select id from agents where name = ? and not deleting')
+        .get(name)?.id,
+    agentRecord: (name: string) => {
+      const row = db
+        .query<{ id: string; deleting: number }, [string]>(
+          'select id, deleting from agents where name = ?',
+        )
+        .get(name)
+      return row === null ? undefined : { id: row.id, deleting: row.deleting === 1 }
+    },
+    isDeleting: agentDeleting,
+    deletingAgentIds: () =>
+      db
+        .query<{ id: string }, []>('select id from agents where deleting order by rowid')
+        .all()
+        .map((a) => a.id),
     agents: () =>
       db
         .query<{ id: string; name: string; created_at: number; is_default: number }, []>(
           `select a.id, a.name, a.created_at, a.id = d.agent_id as is_default
-           from agents a, default_agent d order by a.created_at, a.rowid`,
+           from agents a, default_agent d where not a.deleting order by a.created_at, a.rowid`,
         )
         .all()
         .map((a) => ({
@@ -627,6 +651,22 @@ export const openKurumiDb = (home: string) => {
       db
         .query('insert into agents (id, name, created_at) values (?, ?, ?)')
         .run(a.id, a.name, a.createdAt),
+    /** Default Agent は印を付けない。断る確認と印を、呼び手が割り込まれない 1 つの同期の区間で行う */
+    markAgentDeleting: (id: string) =>
+      db
+        .query('update agents set deleting = 1 where id = ? and id <> (select agent_id from default_agent)')
+        .run(id).changes === 1,
+    /** Session と Schedule（Occurrence と Run の記録も）を消してから、Agent の行を最後に消す。1 つのトランザクション */
+    deleteAgent: db.transaction((id: string) => {
+      db.query('delete from schedules where agent_id = ?').run(id)
+      db.query('delete from sessions where agent_id = ?').run(id)
+      db.query('delete from agents where id = ? and deleting = 1').run(id)
+    }),
+    sessionIdsOfAgent: (agentId: string) =>
+      db
+        .query<{ id: string }, [string]>('select id from sessions where agent_id = ?')
+        .all(agentId)
+        .map((s) => s.id),
     setDefaultAgent: (id: string) => db.query('update default_agent set agent_id = ?').run(id),
     agentOfSession: (sessionId: string) =>
       db

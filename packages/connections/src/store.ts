@@ -200,6 +200,9 @@ export const openConnections = (dir: string, defaultAgentId: string) => {
         throw new ConnectionError(`agent has no Grant for connection ${connection}`)
     },
 
+    /** Agent を消すときに、その Agent の Grant をすべて外す。無ければ何もしない */
+    revokeAll: (agent: string) => void db.query('delete from grants where agent = ?').run(agent),
+
     setPluginEnabled: (agent: string, connection: string, enabled: boolean): Grant => {
       const row = grantOf(agent, connection)
       if (row.plugin === null) throw new ConnectionError(`connection ${connection} has no Plugin`)

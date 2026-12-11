@@ -110,6 +110,10 @@ export class AgentSandbox extends Context.Service<
     readonly leftovers: Effect.Effect<readonly string[], SandboxUnavailable>
     /** 残った Agent Sandbox を消し、消えたことを確かめる。Session を渡せばその Session だけ */
     readonly clear: (sessionId?: string) => Effect.Effect<void, SandboxUnavailable>
+    /** Agent を作った 1 回ごとの識別子の名札で、その Agent の Agent Sandbox（Run と Shell）を消す。名前では決めない */
+    readonly clearAgent: (agentId: string) => Effect.Effect<void, SandboxUnavailable>
+    /** その Agent の名札を持つ Agent Sandbox のうち、Session の名札を持たない（Shell の）数 */
+    readonly shellLeftovers: (agentId: string) => Effect.Effect<number, SandboxUnavailable>
     /** Host が落ちた後の照合。Agent Sandbox はもう無い */
     readonly unread: (
       sessionId: string,

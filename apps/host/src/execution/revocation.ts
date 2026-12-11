@@ -38,7 +38,10 @@ export const makeRevocations = () => {
     return result
   }
 
-  return { enroll, revoking }
+  /** 準備中を含め、Run か Shell が 1 つでもあるか */
+  const hasLive = (agentId: string) => (holders.get(agentId)?.size ?? 0) > 0
+
+  return { enroll, revoking, hasLive }
 }
 
 export type Revocations = ReturnType<typeof makeRevocations>

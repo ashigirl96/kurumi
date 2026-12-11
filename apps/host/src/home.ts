@@ -91,6 +91,27 @@ export const removeSessionDir = async (home: string, id: string) => {
   await removeTree(trash).catch(() => undefined)
 }
 
+/**
+ * Agent の置き場（Agent Home と、その Agent の Session の置き場）を、元の場所から tmp へ動かしてから消す。
+ * 動かさずに消すと、同じ名前で作り直した Agent の置き場に、残ったコンテナの mount が重なって見えかねない。
+ * 何度呼んでも同じ終わりに着く。途中で落ちても、tmp は起動のたびに空にされる
+ */
+export const removeAgentStorage = async (
+  home: string,
+  agentId: string,
+  sessionIds: readonly string[],
+) => {
+  prepareRemoval(home)
+  const trash = join(tmpDir(home), `removed-agent-${agentId}`)
+  try {
+    renameSync(agentHomeDir(home, agentId), trash)
+  } catch (e) {
+    if (!(Predicate.hasProperty(e, 'code') && e.code === 'ENOENT')) throw e
+  }
+  await removeTree(trash)
+  for (const id of sessionIds) await removeSessionDir(home, id)
+}
+
 /** Run の Action の案内を重ねる先。Docker は読み取り専用の mount の中に作れないので、空のファイルを置く */
 export const prepareActionGuideMount = (instructions: string) => {
   const rules = join(instructions, '.claude', 'rules')

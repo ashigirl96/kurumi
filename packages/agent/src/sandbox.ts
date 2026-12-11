@@ -224,7 +224,7 @@ const labelFilters = (labels: readonly string[]) =>
   labels.flatMap((l) => ['--filter', `label=${l}`])
 
 /** 名札をすべて持つコンテナの ID。Docker に問い合わせられなければ throw する */
-const labeledContainers = async (labels: readonly string[]) =>
+export const labeledContainers = async (labels: readonly string[]) =>
   (await docker('ps', '-aq', ...labelFilters(labels))).split('\n').filter(Boolean)
 
 /** Docker に問い合わせられなければ throw する */

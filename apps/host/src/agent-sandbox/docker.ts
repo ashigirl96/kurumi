@@ -5,7 +5,9 @@ import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sd
 import { makeInbox, runAgent, userMessage } from '@kurumi/agent/agent'
 import { ensureImage, readActions } from '@kurumi/agent/image'
 import {
+  agentLabel,
   dockerLabel,
+  labeledContainers,
   labelValues,
   removeLabeledContainers,
   sessionLabel,
@@ -284,6 +286,21 @@ export const dockerSandboxLayer = (home: string) =>
                 ? [dockerLabel(home)]
                 : [dockerLabel(home), sessionLabel(sessionId)],
             ),
+          catch: unavailable,
+        }),
+      clearAgent: (agentId) =>
+        Effect.tryPromise({
+          try: () => removeLabeledContainers([dockerLabel(home), agentLabel(agentId)]),
+          catch: unavailable,
+        }),
+      shellLeftovers: (agentId) =>
+        Effect.tryPromise({
+          try: async () => {
+            const labels = [dockerLabel(home), agentLabel(agentId)]
+            const all = await labeledContainers(labels)
+            const runs = await labeledContainers([...labels, sessionLabelKey])
+            return all.length - runs.length
+          },
           catch: unavailable,
         }),
       unread: (sessionId, ids) =>

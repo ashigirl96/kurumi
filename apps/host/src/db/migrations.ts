@@ -130,7 +130,11 @@ const addAgents = (db: Database) => {
   db.run('alter table schedules_new rename to schedules')
 }
 
-const steps: readonly ((db: Database) => void)[] = [addAgents]
+/** 削除を始めた Agent の印。Host が落ちても残り、起動のたびに削除の続きを進める */
+const addAgentDeleting = (db: Database) =>
+  db.run('alter table agents add column deleting integer not null default 0 check (deleting in (0, 1))')
+
+const steps: readonly ((db: Database) => void)[] = [addAgents, addAgentDeleting]
 
 const baseline = 7
 const latest = baseline + steps.length

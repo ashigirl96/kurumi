@@ -10,6 +10,7 @@ import {
 import { Clock, Context, Deferred, Effect, Layer } from 'effect'
 
 import { AgentSandbox, RunSetupError } from './agent-sandbox/service.ts'
+import { makeAgentDeletion } from './agent-deletion.ts'
 import { type AgentOperations, agentIdOf, makeAgents } from './agents.ts'
 import { actionGuideOf, codemodeConfigOf, usableActions } from './codemode.ts'
 import {
@@ -109,6 +110,9 @@ export class Kurumi extends Context.Service<
         )
         const runTags = makeRunTags()
         const revocations = makeRevocations()
+        const deletion = makeAgentDeletion({ home, db, store, sandbox, revocations })
+        // 消しかけの Agent は、Run も Occurrence も始まる前に消し終える
+        yield* deletion.resumeAll
         const internalUrl = yield* Deferred.make<string>()
         const startedAt = yield* Clock.currentTimeMillis
         const readSnapshot = (agentId: string) =>
@@ -147,6 +151,7 @@ export class Kurumi extends Context.Service<
         const schedules = makeSchedules(db, runs.startOccurrenceRun, runs.hostStopping)
         const service = Kurumi.of({
           ...makeAgents(db, () => Date.now()),
+          deleteAgent: deletion.deleteAgent,
           ...schedules.operations,
           ...runs.operations,
           ...makeConnections(store, revocations.revoking),
@@ -155,12 +160,20 @@ export class Kurumi extends Context.Service<
             { idOf: db.agentIdOf, defaultId: db.defaultAgentId },
             revocations.revoking,
           ),
-          status: Effect.map(runs.sandboxes, (s) => ({
-            startedAt,
-            home,
-            pid: process.pid,
-            ...s,
-          })),
+          status: Effect.gen(function* () {
+            const s = yield* runs.sandboxes
+            const shells = yield* deletion.leftoverShells
+            return {
+              startedAt,
+              home,
+              pid: process.pid,
+              runningRuns: s.runningRuns,
+              leftoverSandboxes:
+                s.leftoverSandboxes === 'unknown' || shells === 'unknown'
+                  ? ('unknown' as const)
+                  : s.leftoverSandboxes + shells,
+            }
+          }),
           listActions: (agent) =>
             Effect.gen(function* () {
               const agentId = yield* agentIdOf(db, agent)

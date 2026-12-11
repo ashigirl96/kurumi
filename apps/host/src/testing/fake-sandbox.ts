@@ -80,6 +80,7 @@ export const fakeSandbox = () => {
   // Host が落ちた後の `unread` が答える元。1 つの偽物を使う限り、起こし直した Host も同じ答えを得る
   const readBySession = new Map<string, Set<string>>()
   const leftovers = new Map<string, { removable: boolean }>()
+  const agentContainers = new Map<string, { agentId: string; removable: boolean }>()
   let down = false
   let interrupts: Interrupts = 'answer'
   let setupFailure: string | undefined
@@ -285,10 +286,31 @@ export const fakeSandbox = () => {
         }
         const targets = [...leftovers].filter(([id]) => sessionId === undefined || id === sessionId)
         if (down) yield* Effect.fail(unavailable('containers are down'))
-        if (targets.some(([, l]) => !l.removable))
+        const strays = sessionId === undefined ? [...agentContainers] : []
+        if (targets.some(([, l]) => !l.removable) || strays.some(([, c]) => !c.removable))
           yield* Effect.fail(unavailable('a container is stuck'))
         for (const [id] of targets) leftovers.delete(id)
+        for (const [id] of strays) agentContainers.delete(id)
       }),
+    clearAgent: (agentId) =>
+      Effect.gen(function* () {
+        const hold = clearHold
+        if (hold !== undefined) {
+          Deferred.doneUnsafe(hold.arrived, Effect.void)
+          yield* Deferred.await(hold.gate)
+        }
+        if (down) yield* Effect.fail(unavailable('containers are down'))
+        const mine = [...agentContainers].filter(([, c]) => c.agentId === agentId)
+        for (const [id, c] of mine) if (c.removable) agentContainers.delete(id)
+        if (mine.some(([, c]) => !c.removable))
+          yield* Effect.fail(unavailable('a container is stuck'))
+      }),
+    shellLeftovers: (agentId) =>
+      Effect.suspend(() =>
+        down
+          ? Effect.fail(unavailable('containers are down'))
+          : Effect.succeed([...agentContainers.values()].filter((c) => c.agentId === agentId).length),
+      ),
     unread: (sessionId, ids) =>
       Effect.sync(() => new Set(ids.filter((id) => !readBySession.get(sessionId)?.has(id)))),
     actions: Effect.suspend(() =>
@@ -308,9 +330,14 @@ export const fakeSandbox = () => {
     /** この Session に残った Agent Sandbox を置く。`removable` になるまで、消す要求は失敗する */
     leftover: (sessionId: string, removable = false) =>
       void leftovers.set(sessionId, { removable }),
+    /** この Agent の名札を持つ、Session の名札の無い（Shell の）Agent Sandbox を置く。`removable` になるまで、消す要求は失敗する */
+    leftoverOfAgent: (agentId: string, removable = false) =>
+      void agentContainers.set(crypto.randomUUID(), { agentId, removable }),
+    /** `leftoverOfAgent` で置いたものを、消せるようにする */
+    unstick: () => void agentContainers.forEach((c) => (c.removable = true)),
     /** 残った Agent Sandbox の問い合わせと、消す要求が失敗する */
     down: (isDown = true) => void (down = isDown),
-    /** 以後の `clear` を `release` まで止める。止められるのは 1 つの呼び出しではなく、解くまでの全部 */
+    /** 以後の `clear` と `clearAgent` を `release` まで止める。止められるのは 1 つの呼び出しではなく、解くまでの全部 */
     holdClear: (): ContainerHold => {
       const hold = { gate: Deferred.makeUnsafe<void>(), arrived: Deferred.makeUnsafe<void>() }
       clearHold = hold

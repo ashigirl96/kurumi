@@ -429,7 +429,13 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     fork(id, runFiber(id, sessionId, l))
     return id
   }
+  /** 消している途中の Agent には、Run も Shell も Request も始めない。印を付ける側の確認と同じ同期の区間で呼ぶ */
+  const refuseDeleting = (agentId: string | undefined) => {
+    if (agentId !== undefined && db.isDeleting(agentId))
+      throw new Error('the Agent is being deleted and accepts nothing')
+  }
   const startRun = (sessionId: string, now = clock.currentTimeMillisUnsafe()) => {
+    refuseDeleting(db.agentOfSession(sessionId))
     const pending = db.pendingMessages(sessionId)
     if (pending.length === 0)
       throw new Error(`session ${sessionId} has no message to start a run for`)
@@ -515,6 +521,11 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             message: 'a Session decides its Agent; give the Session or the Agent, not both',
           })
         const newSessionAgentId = requested === undefined ? yield* agentIdOf(db, agent) : undefined
+        // Grant の無い理由より先に、消している途中だと伝える
+        yield* Effect.try({
+          try: () => refuseDeleting(requested === undefined ? undefined : db.agentOfSession(requested)),
+          catch: (e) => new MessageRejected({ message: messageOf(e) }),
+        })
         // 準備で必ず失敗する Message を受け付けないよう、保存の前にも同じ確認をする
         yield* precheck(
           newSessionAgentId ??
@@ -526,6 +537,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         const begin = (sessionId: string, agentId: string | undefined) =>
           Effect.try({
             try: () => {
+              refuseDeleting(agentId ?? db.agentOfSession(sessionId))
               const now = clock.currentTimeMillisUnsafe()
               db.acceptMessage({ sessionId, newSessionAgentId: agentId, id, text, now })
               // 保存した Message を断ると、利用者が送り直して 2 つになる。待ちのまま受け付け、次の Message の Run に処理させる
@@ -590,6 +602,10 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         if (hostStopping) return yield* new ShellRejected({ message: 'the Host is stopping' })
         const agentId = sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)
         if (agentId === undefined) return yield* new SessionNotFound({ id: sessionId! })
+        if (db.isDeleting(agentId))
+          return yield* new ShellRejected({
+            message: 'the Agent is being deleted and accepts nothing',
+          })
         // Grant を読むことと、取り消しの対象への登録は、取り消しが割り込めない 1 つの同期の区間で行う
         const enrolled = revocations.enroll(
           agentId,

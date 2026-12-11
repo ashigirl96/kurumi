@@ -331,3 +331,16 @@ test('enabled_connections の表が無い古い保管は、どの Connection も
   expect(store.grants(agent)).toEqual([])
   store.close()
 })
+
+test('Agent の Grant をすべて外しても、Connection と別の Agent の Grant は残る', () => {
+  const store = open(fresh())
+  store.add('github', undefined, 'github_pat_x')
+  store.grant(agent, 'github')
+  store.grant(other, 'github')
+  store.revokeAll(agent)
+  store.revokeAll(agent)
+  expect(store.grants(agent)).toEqual([])
+  expect(store.grants(other).map((g) => g.connection)).toEqual(['github'])
+  expect(store.list().map((c) => c.name)).toEqual(['github'])
+  store.close()
+})
