@@ -45,6 +45,7 @@ import {
   sessionWorkspaceDir,
 } from './home.ts'
 import { kurumiPluginOperations } from './kurumi-plugin.ts'
+import { hostClient } from './testing/client.ts'
 import { startHost } from './testing/harness.ts'
 
 const portOf = (server: Server) => {
@@ -616,15 +617,23 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  'GET /api/actions は、本物のイメージから github と kurumi の Action を返す',
+  'GET /api/actions は、本物のイメージから kurumi と、github の Connection を足した後は github の Action も返す',
   async () => {
     const host = await startHost()
     try {
-      const res = await fetch(`${host.url}/api/actions`, {
-        headers: { authorization: `Bearer ${host.token}` },
-      })
-      const actions: { plugin: string; action: string }[] = JSON.parse(await res.text())
-      expect(res.status).toBe(200)
+      const list = async () => {
+        const res = await fetch(`${host.url}/api/actions`, {
+          headers: { authorization: `Bearer ${host.token}` },
+        })
+        expect(res.status).toBe(200)
+        const listed: { plugin: string; action: string }[] = JSON.parse(await res.text())
+        return listed
+      }
+      expect(new Set((await list()).map((a) => a.plugin))).toEqual(new Set([kurumiPlugin]))
+      await hostClient(host).ok((c) =>
+        c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
+      )
+      const actions = await list()
       expect(actions).toHaveLength(37 + kurumiPluginOperations().length)
       expect(new Set(actions.map((a) => a.plugin))).toEqual(new Set(['github', kurumiPlugin]))
       expect(actions.map((a) => a.action)).toContain('issue.get')
