@@ -1422,6 +1422,7 @@ const agentSandboxService = Effect.gen(function* () {
 
 const shellOnHost = async (
   request: Partial<Parameters<(typeof AgentSandbox)['Service']['shell']>[0]> = {},
+  home = dir,
 ) => {
   const scope = Effect.runSync(Scope.make())
   const logs: ShellGatewayEvent[] = []
@@ -1441,7 +1442,7 @@ const shellOnHost = async (
         log: (e) => logs.push(e),
         ...request,
       }),
-    ).pipe(Effect.provide(dockerSandboxLayer(dir)), Scope.provide(scope)),
+    ).pipe(Effect.provide(dockerSandboxLayer(home)), Scope.provide(scope)),
   )
   const run = async (script: string) => {
     const mark = crypto.randomUUID().slice(0, 8)
@@ -1574,4 +1575,89 @@ test.skipIf(!enabled)(
     }
   },
   120_000,
+)
+
+/** 実際の Host で Agent を作って消し、同じ名前で作り直す。Agent を作った 1 回ごとの識別子は、Host の記録から読む */
+const recreatedAgent = async (host: Awaited<ReturnType<typeof startHost>>) => {
+  const call = hostCall(host)
+  const idOf = () => {
+    const db = new Database(join(host.home, 'kurumi.db'), { readonly: true })
+    try {
+      return db.query<{ id: string }, []>("select id from agents where name = 'dev'").get()!.id
+    } finally {
+      db.close()
+    }
+  }
+  expect((await call('POST', '/api/agents', { name: 'dev' })).status).toBe(201)
+  const deletedId = idOf()
+  expect((await call('DELETE', '/api/agents/dev')).status).toBe(204)
+  expect((await call('POST', '/api/agents', { name: 'dev' })).status).toBe(201)
+  const newId = idOf()
+  const workspace = join(agentHomeDir(host.home, newId), 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(workspace, 'new-agent-marker'), 'new agent data')
+  return { deletedId, newId, workspace }
+}
+
+const containersOf = async (id: string) =>
+  (await docker('ps', '-aq', '--filter', `label=${agentLabel(id)}`)).out
+
+test.skipIf(!enabled)(
+  '消した Agent の Agent Sandbox を、同じ名前で Agent を作り直した後に起動しても、新しい Agent の置き場には届かず、書いたものも届かない',
+  async () => {
+    const host = await startHost('http://localhost:5173')
+    try {
+      const { deletedId, newId, workspace } = await recreatedAgent(host)
+      expect(deletedId).not.toBe(newId)
+      const stale = await shellOnHost({ agentId: deletedId }, host.home)
+      try {
+        expect(
+          await stale.run('find / -path /proc -prune -o -name new-agent-marker -print 2>/dev/null'),
+        ).not.toContain('new-agent-marker')
+        await stale.run('echo old > ~/workspace/stale-agent-file')
+      } finally {
+        await stale.close()
+      }
+      expect(readdirSync(workspace)).toEqual(['new-agent-marker'])
+      expect(
+        existsSync(join(agentHomeDir(host.home, deletedId), 'workspace', 'stale-agent-file')),
+      ).toBe(true)
+    } finally {
+      await host.stop()
+    }
+  },
+  180_000,
+)
+
+test.skipIf(!enabled)(
+  '消した Agent の残ったコンテナを後片付けしても、同じ名前で作り直した Agent のコンテナと置き場は残る',
+  async () => {
+    const host = await startHost('http://localhost:5173')
+    try {
+      const { deletedId, newId, workspace } = await recreatedAgent(host)
+      expect(deletedId).not.toBe(newId)
+      const current = await shellOnHost({ agentId: newId }, host.home)
+      const stale = await shellOnHost({ agentId: deletedId }, host.home)
+      try {
+        await current.run('echo up')
+        await stale.run('echo up')
+        const agentSandbox = await Effect.runPromise(
+          agentSandboxService.pipe(Effect.provide(dockerSandboxLayer(host.home))),
+        )
+        expect(await Effect.runPromise(agentSandbox.shellLeftovers(deletedId))).toBe(1)
+        await Effect.runPromise(agentSandbox.clearAgent(deletedId))
+        expect(await containersOf(deletedId)).toBe('')
+        expect(await containersOf(newId)).not.toBe('')
+        expect(await current.run('cat ~/workspace/new-agent-marker')).toContain('new agent data')
+        expect(readFileSync(join(workspace, 'new-agent-marker'), 'utf8')).toBe('new agent data')
+        expect(await Effect.runPromise(agentSandbox.shellLeftovers(deletedId))).toBe(0)
+      } finally {
+        await current.close()
+        await stale.close().catch(() => undefined)
+      }
+    } finally {
+      await host.stop()
+    }
+  },
+  180_000,
 )

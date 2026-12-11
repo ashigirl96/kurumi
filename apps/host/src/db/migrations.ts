@@ -132,7 +132,9 @@ const addAgents = (db: Database) => {
 
 /** 削除を始めた Agent の印。Host が落ちても残り、起動のたびに削除の続きを進める */
 const addAgentDeleting = (db: Database) =>
-  db.run('alter table agents add column deleting integer not null default 0 check (deleting in (0, 1))')
+  db.run(
+    'alter table agents add column deleting integer not null default 0 check (deleting in (0, 1))',
+  )
 
 const steps: readonly ((db: Database) => void)[] = [addAgents, addAgentDeleting]
 

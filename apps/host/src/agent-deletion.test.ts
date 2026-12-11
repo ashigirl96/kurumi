@@ -188,50 +188,52 @@ test('消している途中の Agent の Schedule は、Occurrence を記録せ�
   ))
 
 test('Host が削除の途中で落ちても、起動し直すと、消しかけの Agent は何も受け付けず、削除が最後まで進み、Grant の無い同じ名前の Agent を作り直せる', () =>
-  kurumiTest((t) =>
-    Effect.gen(function* () {
-      const first = yield* t.open()
-      yield* withWorker(first.kurumi)
-      const sessionId = yield* idle(t, first.kurumi)
-      const oldId = idOf(first.home, 'dev')!
-      mark(first.home, oldId, [sessionId])
-      yield* first.kurumi.addSchedule(
-        { name: 's', prompt: 'p', rule: { kind: 'once', at: '2099-01-01T00:00:00+00:00' } },
-        oldId,
-      )
-      yield* first.stop
-      // 印を付けた直後に落ちた形
-      const db = new Database(join(first.home, 'kurumi.db'))
-      db.query('update agents set deleting = 1 where id = ?').run(oldId)
-      db.close()
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const first = yield* t.open()
+        yield* withWorker(first.kurumi)
+        const sessionId = yield* idle(t, first.kurumi)
+        const oldId = idOf(first.home, 'dev')!
+        mark(first.home, oldId, [sessionId])
+        yield* first.kurumi.addSchedule(
+          { name: 's', prompt: 'p', rule: { kind: 'once', at: '2099-01-01T00:00:00+00:00' } },
+          oldId,
+        )
+        yield* first.stop
+        // 印を付けた直後に落ちた形
+        const db = new Database(join(first.home, 'kurumi.db'))
+        db.query('update agents set deleting = 1 where id = ?').run(oldId)
+        db.close()
 
-      const again = yield* t.open()
-      expect(query(first.home, 'select id from agents where id = ?', oldId)).toEqual([])
-      expect(query(first.home, 'select id from sessions')).toEqual([])
-      expect(query(first.home, 'select id from schedules')).toEqual([])
-      expect(existsSync(agentHomeDir(first.home, oldId))).toBe(false)
-      expect(existsSync(sessionDir(first.home, sessionId))).toBe(false)
-      yield* again.kurumi.createAgent('dev')
-      expect(yield* again.kurumi.listGrants('dev')).toEqual([])
-    }),
+        const again = yield* t.open()
+        expect(query(first.home, 'select id from agents where id = ?', oldId)).toEqual([])
+        expect(query(first.home, 'select id from sessions')).toEqual([])
+        expect(query(first.home, 'select id from schedules')).toEqual([])
+        expect(existsSync(agentHomeDir(first.home, oldId))).toBe(false)
+        expect(existsSync(sessionDir(first.home, sessionId))).toBe(false)
+        yield* again.kurumi.createAgent('dev')
+        expect(yield* again.kurumi.listGrants('dev')).toEqual([])
+      }),
     { expectWarnings: [] },
   ))
 
 test('消せずに残った Agent Sandbox は Host の状態に出て、削除と名前の再利用は進み、Host の次の起動で片付く', () =>
-  kurumiTest((t) =>
-    Effect.gen(function* () {
-      const first = yield* t.open()
-      yield* withWorker(first.kurumi)
-      t.sandbox.leftoverOfAgent(idOf(first.home, 'dev')!)
-      yield* first.kurumi.deleteAgent('dev')
-      yield* first.kurumi.createAgent('dev')
-      expect(yield* first.kurumi.status).toMatchObject({ leftoverSandboxes: 1 })
-      yield* first.stop
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const first = yield* t.open()
+        yield* withWorker(first.kurumi)
+        t.sandbox.leftoverOfAgent(idOf(first.home, 'dev')!)
+        yield* first.kurumi.deleteAgent('dev')
+        yield* first.kurumi.createAgent('dev')
+        expect(yield* first.kurumi.status).toMatchObject({ leftoverSandboxes: 1 })
+        yield* first.stop
 
-      t.sandbox.unstick()
-      const again = yield* t.open()
-      expect(yield* again.kurumi.status).toMatchObject({ leftoverSandboxes: 0 })
-    }),
+        t.sandbox.unstick()
+        const again = yield* t.open()
+        expect(yield* again.kurumi.status).toMatchObject({ leftoverSandboxes: 0 })
+      }),
     { expectWarnings: ['could not remove the agent sandboxes'] },
   ))
 

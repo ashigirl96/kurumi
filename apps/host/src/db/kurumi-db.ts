@@ -654,7 +654,9 @@ export const openKurumiDb = (home: string) => {
     /** Default Agent は印を付けない。断る確認と印を、呼び手が割り込まれない 1 つの同期の区間で行う */
     markAgentDeleting: (id: string) =>
       db
-        .query('update agents set deleting = 1 where id = ? and id <> (select agent_id from default_agent)')
+        .query(
+          'update agents set deleting = 1 where id = ? and id <> (select agent_id from default_agent)',
+        )
         .run(id).changes === 1,
     /** Session と Schedule（Occurrence と Run の記録も）を消してから、Agent の行を最後に消す。1 つのトランザクション */
     deleteAgent: db.transaction((id: string) => {

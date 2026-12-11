@@ -126,6 +126,10 @@ mutate agent-home-of-all-agents "$build_sandbox" "s/agentHomeDir: agentHomeDir\(
 mutate agent-gateway-other-grants "$runs" 's/return Effect\.succeed\(grantsOf\(agentId\)\)/return Effect.succeed(grantsOf(db.agents().find((a) => a.id !== agentId)?.id ?? agentId))/' "$two_agents"
 mutate agent-name-tag-ignored "$internal_api" 's/Effect\.succeed\(access\.agentId\)/Effect.succeed(undefined)/' "$two_agents"
 
+deleted_agent='消した Agent の Agent Sandbox を、同じ名前で Agent を作り直した後に起動しても|消した Agent の残ったコンテナを後片付けしても'
+mutate agent-id-from-name apps/host/src/agents.ts 's/id: crypto\.randomUUID\(\), name, createdAt/id: name, name, createdAt/' "$deleted_agent"
+mutate agent-cleanup-home-wide "$docker_sandbox" 's/removeLabeledContainers\(\[dockerLabel\(home\), agentLabel\(agentId\)\]\)/removeLabeledContainers([dockerLabel(home)])/' "$deleted_agent"
+
 mutate contract-session-label "$sandbox" "s/  \.\.\.\(spec\.kind === \x27run\x27 \? \[\x27--label\x27, spec\.sessionLabel\] : \[\]\),\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-entrypoint "$sandbox" "s/  \x27--entrypoint\x27,\n  \x27\/usr\/local\/bin\/kurumi-entry\x27,\n//" \
   'ソケットが無い Agent Sandbox は|Connection の宛先には、コンテナが持たない秘密'

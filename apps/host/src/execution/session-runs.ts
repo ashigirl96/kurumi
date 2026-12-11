@@ -523,7 +523,8 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         const newSessionAgentId = requested === undefined ? yield* agentIdOf(db, agent) : undefined
         // Grant の無い理由より先に、消している途中だと伝える
         yield* Effect.try({
-          try: () => refuseDeleting(requested === undefined ? undefined : db.agentOfSession(requested)),
+          try: () =>
+            refuseDeleting(requested === undefined ? undefined : db.agentOfSession(requested)),
           catch: (e) => new MessageRejected({ message: messageOf(e) }),
         })
         // 準備で必ず失敗する Message を受け付けないよう、保存の前にも同じ確認をする

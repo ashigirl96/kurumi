@@ -309,7 +309,9 @@ export const fakeSandbox = () => {
       Effect.suspend(() =>
         down
           ? Effect.fail(unavailable('containers are down'))
-          : Effect.succeed([...agentContainers.values()].filter((c) => c.agentId === agentId).length),
+          : Effect.succeed(
+              [...agentContainers.values()].filter((c) => c.agentId === agentId).length,
+            ),
       ),
     unread: (sessionId, ids) =>
       Effect.sync(() => new Set(ids.filter((id) => !readBySession.get(sessionId)?.has(id)))),

@@ -46,22 +46,21 @@ export const makeAgentDeletion = ({
         ),
       )
       // 後片付けの対象は、名前ではなく、Agent を作った 1 回ごとの識別子の名札で決める
-      yield* sandbox.clearAgent(id).pipe(
-        Effect.catch((e) =>
-          Effect.sync(() => void uncleaned.add(id)).pipe(
-            Effect.andThen(
-              Effect.logWarning(`could not remove the agent sandboxes of agent ${id}`, e),
+      yield* sandbox
+        .clearAgent(id)
+        .pipe(
+          Effect.catch((e) =>
+            Effect.sync(() => void uncleaned.add(id)).pipe(
+              Effect.andThen(
+                Effect.logWarning(`could not remove the agent sandboxes of agent ${id}`, e),
+              ),
             ),
           ),
-        ),
-      )
+        )
       const sessions = db.sessionIdsOfAgent(id)
       yield* Effect.tryPromise(() => removeAgentStorage(home, id, sessions))
       yield* Effect.try(() => db.deleteAgent(id))
-    }).pipe(
-      Effect.ensuring(Effect.sync(() => void inFlight.delete(id))),
-      Effect.uninterruptible,
-    )
+    }).pipe(Effect.ensuring(Effect.sync(() => void inFlight.delete(id))), Effect.uninterruptible)
 
   const deleteAgent: AgentDeletionOperations['deleteAgent'] = (name) =>
     Effect.gen(function* () {

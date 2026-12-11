@@ -382,7 +382,9 @@ export const AgentsPanel = ({
                           void act(() => host((h) => h.agents.remove({ params: { name: a.name } })))
                       }}
                     >
-                      <AlertDialogTrigger aria-label={`Delete ${a.name}`}>Delete</AlertDialogTrigger>
+                      <AlertDialogTrigger aria-label={`Delete ${a.name}`}>
+                        Delete
+                      </AlertDialogTrigger>
                       <AlertDialogBackdrop />
                       <AlertDialogContent>
                         <div data-slot="stack">
