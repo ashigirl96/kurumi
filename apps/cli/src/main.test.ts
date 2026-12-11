@@ -331,15 +331,18 @@ test('agent list は Agent を 1 行に 1 つ、Default Agent を示して出し
     },
     'POST /api/agents': { status: 201, body: { ...work, default: false } satisfies Agent },
     'PUT /api/agents/default': { body: work },
+    'DELETE /api/agents/old': { status: 204, body: undefined },
   })
   expect((await kurumi(['agent', 'list'], host)).out).toBe(
     `default\t-\t${iso}\nwork\tdefault\t${iso}\n`,
   )
   expect((await kurumi(['agent', 'create', 'work'], host)).out).toBe('created work\n')
   expect((await kurumi(['agent', 'default', 'work'], host)).out).toBe('default Agent is work\n')
+  expect((await kurumi(['agent', 'delete', 'old'], host)).out).toBe('deleted old\n')
   expect(host.requests.slice(1)).toEqual([
     { route: 'POST /api/agents', body: { name: 'work' } },
     { route: 'PUT /api/agents/default', body: { name: 'work' } },
+    { route: 'DELETE /api/agents/old', body: undefined },
   ])
 })
 
@@ -752,6 +755,10 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
     'GET /api/schedules/nope': refusal(404, { _tag: 'ScheduleNotFound', id: 'nope' }),
     'POST /api/agents': refusal(400, { _tag: 'AgentRejected', message: 'invalid agent name: X' }),
     'PUT /api/agents/default': refusal(404, { _tag: 'AgentNotFound', name: 'nobody' }),
+    'DELETE /api/agents/main': refusal(400, {
+      _tag: 'AgentRejected',
+      message: 'Agent main is the Default Agent; make another Agent the default first',
+    }),
   })
   const cases: [string[], string][] = [
     [['connection', 'add', 'anthropic'], 'wrong secret'],
@@ -767,6 +774,10 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
     [['schedule', 'show', 'nope'], 'no schedule nope'],
     [['agent', 'create', 'X'], 'invalid agent name: X'],
     [['agent', 'default', 'nobody'], 'no agent named nobody'],
+    [
+      ['agent', 'delete', 'main'],
+      'Agent main is the Default Agent; make another Agent the default first',
+    ],
   ]
   const results = await Promise.all(cases.map(([args]) => kurumi(args, { ...host, stdin: 'x' })))
   expect(results.map((r) => r.err)).toEqual(cases.map(([, reason]) => `kurumi: ${reason}\n`))

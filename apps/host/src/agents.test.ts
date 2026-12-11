@@ -161,3 +161,24 @@ test('Agent Home の移す先が既にあると、Host は理由を示して起�
     docker.remove()
   }
 })
+
+test('Host API は Agent を消し、Default Agent と無い Agent の削除を理由つきで断り、消した後に同じ名前で作り直せる', async () => {
+  const docker = fakeDocker()
+  const h = await docker.start()
+  try {
+    const { ok, failure } = await readyClient(h)
+    await ok((c) => c.agents.create({ payload: { name: 'dev' } }))
+    expect(await failure((c) => c.agents.remove({ params: { name: 'default' } }))).toMatchObject({
+      _tag: 'AgentRejected',
+    })
+    expect(await failure((c) => c.agents.remove({ params: { name: 'nobody' } }))).toMatchObject({
+      _tag: 'AgentNotFound',
+    })
+    await ok((c) => c.agents.remove({ params: { name: 'dev' } }))
+    expect((await ok((c) => c.agents.list())).map((a) => a.name)).toEqual(['default'])
+    await ok((c) => c.agents.create({ payload: { name: 'dev' } }))
+  } finally {
+    await h.stop()
+    docker.remove()
+  }
+}, 30_000)

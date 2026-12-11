@@ -49,6 +49,11 @@ class AgentsGroup extends HttpApiGroup.make('agents').add(
     success: Agent,
     error: AgentNotFound,
   }),
+  /** Agent Home・Session・Schedule・Grant を消す。Default Agent と、Run か Shell が動いている Agent は断る */
+  HttpApiEndpoint.delete('remove', '/agents/:name', {
+    params: { name: Schema.String },
+    error: [AgentNotFound, AgentRejected],
+  }),
 ) {}
 
 class ConnectionsGroup extends HttpApiGroup.make('connections').add(

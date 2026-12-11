@@ -35,6 +35,7 @@ const AgentsHandlers = HttpApiBuilder.group(
       list: () => kurumi.listAgents,
       create: ({ payload }) => kurumi.createAgent(payload.name),
       setDefault: ({ payload }) => kurumi.setDefaultAgent(payload.name),
+      remove: ({ params }) => kurumi.deleteAgent(params.name),
     })
   }),
 )

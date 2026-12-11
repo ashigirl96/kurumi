@@ -305,6 +305,23 @@ test('the Agents panel lists the Agents with the Default Agent marked, and Make 
   expect(await request.json()).toEqual({ name: 'work' })
 })
 
+test('the Agents panel deletes a non-default Agent only after a confirmation, and offers no delete for the Default Agent', async () => {
+  fetching.mockClear()
+  render(<AgentsPanel agents={agents} refresh={refresh} />)
+  expect(screen.queryByRole('button', { name: 'Delete default' })).toBeNull()
+  const blocked = createAgent({ allow: (step) => !step.confirm })
+  const refused = await blocked.act({
+    steps: [{ ref: 'Delete work', action: 'press', args: ['Yes, delete work'] }],
+  })
+  expect(refused.ok).toBe(false)
+  expect(fetching).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Delete work' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Yes, delete work' }))
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  const request = requestOf(fetching.mock.calls[0]!)
+  expect([request.method, new URL(request.url).pathname]).toEqual(['DELETE', '/api/agents/work'])
+})
+
 test('the Agents panel creates an Agent from a name, and shows why the Host refused', async () => {
   fetching.mockClear()
   const agent = createAgent()

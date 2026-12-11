@@ -1,13 +1,13 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`空の Kurumi Home に作る kurumi.db の版と create 文は、スナップショットの記録と変わらない 1`] = `
-"pragma user_version = 8;
+"pragma user_version = 9;
 
 CREATE TABLE agents (
       id text primary key,
       name text not null unique,
       created_at integer not null
-    ) strict;
+    , deleting integer not null default 0 check (deleting in (0, 1))) strict;
 
 CREATE TABLE default_agent (
       only_row integer primary key check (only_row = 1),

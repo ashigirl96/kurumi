@@ -321,6 +321,18 @@ const agents = Command.make('agent').pipe(
         yield* Console.log(`default Agent is ${chosen.name}`)
       }),
     ).pipe(Command.withDescription('Make an Agent the Default Agent, used when no Agent is given')),
+    Command.make(
+      'delete',
+      { name: Argument.String('name').pipe(Argument.withDescription('Agent to delete')) },
+      Effect.fn(function* ({ name }) {
+        yield* (yield* Host).agents.remove({ params: { name } })
+        yield* Console.log(`deleted ${name}`)
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Delete an Agent with its Agent Home, Sessions, Schedules and Grants. Refused for the Default Agent and for an Agent with a Run or Shell running or preparing. The name can be used again once it returns',
+      ),
+    ),
   ]),
 )
 

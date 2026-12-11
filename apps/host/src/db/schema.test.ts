@@ -30,3 +30,24 @@ test('空の Kurumi Home に作る kurumi.db の版と create 文は、スナッ
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('版 8 の kurumi.db は、版 9 の手順で削除中の印の欄が足され、既にある Agent は削除中ではない', () => {
+  const home = mkdtempSync(join(tmpdir(), 'kurumi-db-'))
+  try {
+    openKurumiDb(home).close()
+    const raw = new Database(kurumiDbPath(home))
+    raw.run('alter table agents drop column deleting')
+    raw.run('pragma user_version = 8')
+    raw.close()
+    const db = openKurumiDb(home)
+    try {
+      expect(db.deletingAgentIds()).toEqual([])
+      expect(db.agents().map((a) => a.name)).toEqual(['default'])
+      expect(db.isDeleting(db.defaultAgentId())).toBe(false)
+    } finally {
+      db.close()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

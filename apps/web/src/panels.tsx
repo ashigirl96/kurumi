@@ -375,6 +375,36 @@ export const AgentsPanel = ({
                       Make default
                     </Button>
                   )}
+                  {a.default ? null : (
+                    <AlertDialog
+                      onOpenChange={(open, details) => {
+                        if (!open && details.returnValue === 'confirm')
+                          void act(() => host((h) => h.agents.remove({ params: { name: a.name } })))
+                      }}
+                    >
+                      <AlertDialogTrigger aria-label={`Delete ${a.name}`}>Delete</AlertDialogTrigger>
+                      <AlertDialogBackdrop />
+                      <AlertDialogContent>
+                        <div data-slot="stack">
+                          <AlertDialogTitle>Delete agent {a.name}?</AlertDialogTitle>
+                          <AlertDialogDescription>
+                            Its agent home, sessions, schedules and Grants are deleted. It cannot be
+                            deleted while one of its runs or shells is running.
+                          </AlertDialogDescription>
+                        </div>
+                        <div data-slot="row">
+                          <AlertDialogClose>Keep {a.name}</AlertDialogClose>
+                          <AlertDialogClose
+                            data-variant="destructive"
+                            value="confirm"
+                            data-agent-confirm={`Deletes the ${a.name} agent, its agent home, sessions, schedules and Grants`}
+                          >
+                            Yes, delete {a.name}
+                          </AlertDialogClose>
+                        </div>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  )}
                 </td>
               </tr>
             ))}
