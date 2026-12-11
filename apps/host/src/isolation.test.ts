@@ -1617,6 +1617,10 @@ test.skipIf(!enabled)(
       } finally {
         await stale.close()
       }
+      await until(
+        () => containersOf(deletedId),
+        (c) => c === '',
+      )
       expect(readdirSync(workspace)).toEqual(['new-agent-marker'])
       expect(
         existsSync(join(agentHomeDir(host.home, deletedId), 'workspace', 'stale-agent-file')),
@@ -1652,6 +1656,11 @@ test.skipIf(!enabled)(
       } finally {
         await current.close()
         await stale.close().catch(() => undefined)
+        for (const id of [deletedId, newId])
+          await until(
+            () => containersOf(id),
+            (c) => c === '',
+          )
       }
     } finally {
       await host.stop()
