@@ -17,6 +17,7 @@ import type {
   Schedule,
   ScheduleDetail,
   HostStatus,
+  Agent,
   Session,
   SessionDetail,
   Template,
@@ -37,12 +38,13 @@ const fakeHost = (routes: Record<string, Route>) => {
     fetch: async (request) => {
       if (request.headers.get('authorization') !== `Bearer ${token}`)
         return new Response(null, { status: 403 })
-      const route = `${request.method} ${new URL(request.url).pathname}`
+      const { pathname, search } = new URL(request.url)
+      const route = `${request.method} ${pathname}`
       const text = await request.text()
       // HttpApi のクライアントは省いた欄を null で送るので、欄が無いものとして読む
       const body: unknown =
         text === '' ? undefined : JSON.parse(text, (_, v: unknown) => (v === null ? undefined : v))
-      requests.push({ route, body })
+      requests.push({ route: `${route}${search}`, body })
       const found = routes[route]
       if (found === undefined) return new Response(null, { status: 404 })
       const { status = 200, body: answer } = typeof found === 'function' ? found(body) : found
@@ -272,7 +274,7 @@ test('grant list は、1 行に 1 つ、タブで区切り、Plugin を無効に
   )
 })
 
-test('grant add・remove は Agent を指さずに送り、grant plugin の enable・disable は Connection の名前を道に入れて送る', async () => {
+test('grant add・remove は Agent を指さなければ Agent を送らず、grant plugin の enable・disable は Connection の名前を道に入れて送る', async () => {
   await using host = fakeHost({
     'POST /api/grants': { status: 201, body: githubGrant satisfies Grant },
     'DELETE /api/grants/github': { status: 204 },
@@ -293,6 +295,66 @@ test('grant add・remove は Agent を指さずに送り、grant plugin の enab
     { route: 'DELETE /api/grants/github', body: undefined },
     { route: 'PUT /api/grants/github/plugin/enabled', body: { enabled: false } },
     { route: 'PUT /api/grants/github/plugin/enabled', body: { enabled: true } },
+  ])
+})
+
+test('--agent は、grant と action の操作に Agent の名前をそのまま渡し、Default Agent を CLI は決めない', async () => {
+  await using host = fakeHost({
+    'GET /api/grants': { body: [] },
+    'POST /api/grants': { status: 201, body: githubGrant satisfies Grant },
+    'DELETE /api/grants/github': { status: 204 },
+    'PUT /api/grants/github/plugin/enabled': { body: githubGrant satisfies Grant },
+    'GET /api/actions': { body: [] },
+  })
+  for (const args of [
+    ['grant', 'list', '--agent', 'work'],
+    ['grant', 'add', 'github', '--agent', 'work'],
+    ['grant', 'remove', 'github', '--agent', 'work'],
+    ['grant', 'plugin', 'enable', 'github', '--agent', 'work'],
+    ['action', 'list', '--agent', 'work'],
+  ])
+    expect((await kurumi(args, host)).code).toBe(0)
+  expect(host.requests).toEqual([
+    { route: 'GET /api/grants?agent=work', body: undefined },
+    { route: 'POST /api/grants', body: { connection: 'github', agent: 'work' } },
+    { route: 'DELETE /api/grants/github?agent=work', body: undefined },
+    { route: 'PUT /api/grants/github/plugin/enabled', body: { enabled: true, agent: 'work' } },
+    { route: 'GET /api/actions?agent=work', body: undefined },
+  ])
+})
+
+test('agent list は Agent を 1 行に 1 つ、Default Agent を示して出し、create と default は名前を送る', async () => {
+  const work = { name: 'work', createdAt: at, default: true } satisfies Agent
+  await using host = fakeHost({
+    'GET /api/agents': {
+      body: [{ name: 'default', createdAt: at, default: false }, work] satisfies Agent[],
+    },
+    'POST /api/agents': { status: 201, body: { ...work, default: false } satisfies Agent },
+    'PUT /api/agents/default': { body: work },
+  })
+  expect((await kurumi(['agent', 'list'], host)).out).toBe(
+    `default\t-\t${iso}\nwork\tdefault\t${iso}\n`,
+  )
+  expect((await kurumi(['agent', 'create', 'work'], host)).out).toBe('created work\n')
+  expect((await kurumi(['agent', 'default', 'work'], host)).out).toBe('default Agent is work\n')
+  expect(host.requests.slice(1)).toEqual([
+    { route: 'POST /api/agents', body: { name: 'work' } },
+    { route: 'PUT /api/agents/default', body: { name: 'work' } },
+  ])
+})
+
+test('session list --agent は Agent で絞り、send --agent は新しい Session の Agent を名前のまま送り、省けば送らない', async () => {
+  await using host = fakeHost({
+    'GET /api/sessions': { body: [] },
+    'POST /api/messages': { status: 202, body: accepted },
+  })
+  await kurumi(['session', 'list', '--agent', 'work'], host)
+  await kurumi(['send', '--detach', '--agent', 'work', 'hi'], host)
+  await kurumi(['send', '--detach', 'hi'], host)
+  expect(host.requests).toEqual([
+    { route: 'GET /api/sessions?agent=work', body: undefined },
+    { route: 'POST /api/messages', body: { text: 'hi', agent: 'work' } },
+    { route: 'POST /api/messages', body: { text: 'hi' } },
   ])
 })
 
@@ -322,12 +384,14 @@ test('session list は、動いている Run があればその id を、無け�
   await using host = fakeHost({
     'GET /api/sessions': {
       body: [
-        { id: 's-2', createdAt: at, runningRunId: 'run-2' },
-        { id: 's-1', createdAt: at },
+        { id: 's-2', createdAt: at, agent: 'work', runningRunId: 'run-2' },
+        { id: 's-1', createdAt: at, agent: 'default' },
       ] satisfies Session[],
     },
   })
-  expect((await kurumi(['session', 'list'], host)).out).toBe(`s-2\t${iso}\trun-2\ns-1\t${iso}\t-\n`)
+  expect((await kurumi(['session', 'list'], host)).out).toBe(
+    `s-2\twork\t${iso}\trun-2\ns-1\tdefault\t${iso}\t-\n`,
+  )
 })
 
 test('session show は、Request・Reply・Remark を記録の順に、Occurrence の Request はその出どころと一緒に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
@@ -355,7 +419,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Occurrenc
     replies: [scheduled],
   })
   const detail: SessionDetail = {
-    session: { id: 's-1', createdAt: at },
+    session: { id: 's-1', createdAt: at, agent: 'default' },
     messages: [
       fromSchedule(false),
       scheduled,
@@ -381,7 +445,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Occurrenc
     'GET /api/sessions/s-1': { body: detail },
     'GET /api/sessions/s-2': {
       body: {
-        session: { id: 's-2', createdAt: at, runningRunId: 'run-9' },
+        session: { id: 's-2', createdAt: at, agent: 'work', runningRunId: 'run-9' },
         messages: [],
         runs: [],
         staleSandbox: false,
@@ -391,6 +455,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Occurrenc
   expect((await kurumi(['session', 'show', 's-1'], host)).out).toBe(
     [
       'id\ts-1',
+      'agent\tdefault',
       'running\t-',
       'stale sandbox\tyes',
       `created\t${iso}`,
@@ -414,7 +479,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Occurrenc
     ].join('\n'),
   )
   expect((await kurumi(['session', 'show', 's-2'], host)).out).toBe(
-    `id\ts-2\nrunning\trun-9\nstale sandbox\tno\ncreated\t${iso}\n\n`,
+    `id\ts-2\nagent\twork\nrunning\trun-9\nstale sandbox\tno\ncreated\t${iso}\n\n`,
   )
 })
 
@@ -685,6 +750,8 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
     }),
     'POST /api/schedules': refusal(400, { _tag: 'ScheduleRejected', message: 'in the past' }),
     'GET /api/schedules/nope': refusal(404, { _tag: 'ScheduleNotFound', id: 'nope' }),
+    'POST /api/agents': refusal(400, { _tag: 'AgentRejected', message: 'invalid agent name: X' }),
+    'PUT /api/agents/default': refusal(404, { _tag: 'AgentNotFound', name: 'nobody' }),
   })
   const cases: [string[], string][] = [
     [['connection', 'add', 'anthropic'], 'wrong secret'],
@@ -698,6 +765,8 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
     [['session', 'remove', 's-1'], 'session s-1 is busy: run run-7 is running'],
     [['schedule', 'add', 'n', '--prompt', 'p', '--once', '2020-01-01T00:00:00Z'], 'in the past'],
     [['schedule', 'show', 'nope'], 'no schedule nope'],
+    [['agent', 'create', 'X'], 'invalid agent name: X'],
+    [['agent', 'default', 'nobody'], 'no agent named nobody'],
   ]
   const results = await Promise.all(cases.map(([args]) => kurumi(args, { ...host, stdin: 'x' })))
   expect(results.map((r) => r.err)).toEqual(cases.map(([, reason]) => `kurumi: ${reason}\n`))
@@ -708,7 +777,7 @@ const accepted = message({ _tag: 'pending', scheduled: true })
 const answeredWith = (over: Partial<Reply> = {}) =>
   message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-1' }, { reply: reply(over) })
 const detail = (...messages: SessionDetail['messages']): SessionDetail => ({
-  session: { id: 's-1', createdAt: at },
+  session: { id: 's-1', createdAt: at, agent: 'default' },
   messages,
   runs: [],
   staleSandbox: false,

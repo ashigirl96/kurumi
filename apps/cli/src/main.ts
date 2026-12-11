@@ -281,6 +281,49 @@ const ruleOf = Effect.fn(function* (f: RuleFlags) {
   } satisfies ScheduleRuleInput
 })
 
+const agentFlag = (description: string) =>
+  Flag.String('agent').pipe(Flag.withDescription(description), Flag.optional)
+
+const agents = Command.make('agent').pipe(
+  Command.withDescription('Manage Agents'),
+  Command.withSubcommands([
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const a of yield* (yield* Host).agents.list())
+          yield* Console.log(
+            `${a.name}\t${a.default ? 'default' : '-'}\t${new Date(a.createdAt).toISOString()}`,
+          )
+      }),
+    ).pipe(Command.withDescription('List Agents, marking the Default Agent')),
+    Command.make(
+      'create',
+      {
+        name: Argument.String('name').pipe(
+          Argument.withDescription('Name of the Agent; it cannot be changed'),
+        ),
+      },
+      Effect.fn(function* ({ name }) {
+        const created = yield* (yield* Host).agents.create({ payload: { name } })
+        yield* Console.log(`created ${created.name}`)
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Create an Agent with no Grant. It cannot start a Run until it has a Grant for a Connection to the model API',
+      ),
+    ),
+    Command.make(
+      'default',
+      { name: Argument.String('name').pipe(Argument.withDescription('Agent to make the default')) },
+      Effect.fn(function* ({ name }) {
+        const chosen = yield* (yield* Host).agents.setDefault({ payload: { name } })
+        yield* Console.log(`default Agent is ${chosen.name}`)
+      }),
+    ).pipe(Command.withDescription('Make an Agent the Default Agent, used when no Agent is given')),
+  ]),
+)
+
 const status = Command.make(
   'status',
   {},
@@ -381,9 +424,11 @@ const grant = Command.make('grant').pipe(
   Command.withSubcommands([
     Command.make(
       'list',
-      {},
-      Effect.fn(function* () {
-        for (const g of yield* (yield* Host).grants.list({ query: {} }))
+      { agent: agentFlag('Agent whose Grants to list (default: the Default Agent)') },
+      Effect.fn(function* ({ agent }) {
+        for (const g of yield* (yield* Host).grants.list({
+          query: { agent: Option.getOrUndefined(agent) },
+        }))
           yield* Console.log(
             `${g.connection}\t${g.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${g.plugin === undefined ? '-' : g.plugin.enabled ? g.plugin.name : `${g.plugin.name} (disabled)`}`,
           )
@@ -395,9 +440,12 @@ const grant = Command.make('grant').pipe(
         target: Argument.String('connection').pipe(
           Argument.withDescription('Connection the Agent may use'),
         ),
+        agent: agentFlag('Agent to grant (default: the Default Agent)'),
       },
-      Effect.fn(function* ({ target }) {
-        yield* (yield* Host).grants.add({ payload: { connection: target } })
+      Effect.fn(function* ({ target, agent }) {
+        yield* (yield* Host).grants.add({
+          payload: { connection: target, agent: Option.getOrUndefined(agent) },
+        })
         yield* Console.log(`granted ${target}`)
       }),
     ).pipe(
@@ -411,9 +459,13 @@ const grant = Command.make('grant').pipe(
         target: Argument.String('connection').pipe(
           Argument.withDescription('Connection the Agent may no longer use'),
         ),
+        agent: agentFlag('Agent whose Grant to remove (default: the Default Agent)'),
       },
-      Effect.fn(function* ({ target }) {
-        yield* (yield* Host).grants.remove({ params: { connection: target }, query: {} })
+      Effect.fn(function* ({ target, agent }) {
+        yield* (yield* Host).grants.remove({
+          params: { connection: target },
+          query: { agent: Option.getOrUndefined(agent) },
+        })
         yield* Console.log(`removed the Grant of ${target}`)
       }),
     ).pipe(
@@ -433,11 +485,12 @@ const grant = Command.make('grant').pipe(
               target: Argument.String('connection').pipe(
                 Argument.withDescription('Connection whose Plugin to switch'),
               ),
+              agent: agentFlag('Agent whose Grant to change (default: the Default Agent)'),
             },
-            Effect.fn(function* ({ target }) {
+            Effect.fn(function* ({ target, agent }) {
               const updated = yield* (yield* Host).grants.setPluginEnabled({
                 params: { connection: target },
-                payload: { enabled },
+                payload: { enabled, agent: Option.getOrUndefined(agent) },
               })
               yield* Console.log(
                 `${enabled ? 'enabled' : 'disabled'} plugin ${updated.plugin?.name} of ${target}`,
@@ -461,9 +514,11 @@ const action = Command.make('action').pipe(
   Command.withSubcommands([
     Command.make(
       'list',
-      {},
-      Effect.fn(function* () {
-        for (const a of yield* (yield* Host).actions.list())
+      { agent: agentFlag('Agent whose Actions to list (default: the Default Agent)') },
+      Effect.fn(function* ({ agent }) {
+        for (const a of yield* (yield* Host).actions.list({
+          query: { agent: Option.getOrUndefined(agent) },
+        }))
           yield* Console.log(`${a.plugin}\t${a.action}\t${a.access}\t${a.description}`)
       }),
     ).pipe(Command.withDescription('List the Actions Agents can call now')),
@@ -479,15 +534,22 @@ const send = Command.make(
       Flag.withDescription('Session to send the Message to (default: a new Session)'),
       Flag.optional,
     ),
+    agent: agentFlag(
+      'Agent of the new Session (default: the Default Agent); not for a Session that exists',
+    ),
     detach: Flag.Boolean('detach').pipe(
       Flag.withDescription('Return once the Host has accepted the Message'),
       Flag.withDefault(false),
     ),
   },
-  Effect.fn(function* ({ text, session, detach }) {
+  Effect.fn(function* ({ text, session, agent, detach }) {
     const host = yield* Host
     const sent = yield* host.messages.send({
-      payload: { text, sessionId: Option.getOrUndefined(session) },
+      payload: {
+        text,
+        sessionId: Option.getOrUndefined(session),
+        agent: Option.getOrUndefined(agent),
+      },
     })
     yield* Console.error(`kurumi: message ${sent.id}, session ${sent.sessionId}`)
     if (detach) return
@@ -641,14 +703,20 @@ const session = Command.make('session').pipe(
   Command.withSubcommands([
     Command.make(
       'list',
-      {},
-      Effect.fn(function* () {
-        for (const s of yield* (yield* Host).sessions.list())
+      { agent: agentFlag('Only the Sessions of this Agent') },
+      Effect.fn(function* ({ agent }) {
+        for (const s of yield* (yield* Host).sessions.list({
+          query: { agent: Option.getOrUndefined(agent) },
+        }))
           yield* Console.log(
-            `${s.id}\t${new Date(s.createdAt).toISOString()}\t${s.runningRunId ?? '-'}`,
+            `${s.id}\t${s.agent}\t${new Date(s.createdAt).toISOString()}\t${s.runningRunId ?? '-'}`,
           )
       }),
-    ).pipe(Command.withDescription('List Sessions, newest first, with the running Run if any')),
+    ).pipe(
+      Command.withDescription(
+        'List Sessions, newest first, with the Agent and the running Run if any',
+      ),
+    ),
     Command.make(
       'show',
       { id: Argument.String('id').pipe(Argument.withDescription('Session id')) },
@@ -660,6 +728,7 @@ const session = Command.make('session').pipe(
           staleSandbox,
         } = yield* (yield* Host).sessions.get({ params: { id } })
         yield* Console.log(`id\t${s.id}`)
+        yield* Console.log(`agent\t${s.agent}`)
         yield* Console.log(`running\t${s.runningRunId ?? '-'}`)
         yield* Console.log(`stale sandbox\t${staleSandbox ? 'yes' : 'no'}`)
         yield* Console.log(`created\t${new Date(s.createdAt).toISOString()}`)
@@ -807,6 +876,7 @@ Command.make('kurumi').pipe(
   Command.withDescription('Operate and observe the Kurumi Host'),
   Command.withSubcommands([
     status,
+    agents,
     connection,
     grant,
     action,
@@ -821,6 +891,8 @@ Command.make('kurumi').pipe(
   Command.run({ version: '2.0.0' }),
   Effect.catchTags({
     ConnectionRejected: (e) => fail(e.message),
+    AgentRejected: (e) => fail(e.message),
+    AgentNotFound: (e) => fail(`no agent named ${e.name}`),
     ActionsUnavailable: (e) => fail(`the Action list is unavailable: ${e.message}`),
     GrantRejected: (e) => fail(e.message),
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
