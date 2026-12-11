@@ -125,11 +125,11 @@ const SchedulesHandlers = HttpApiBuilder.group(
     return handlers.handleAll({
       list: ({ query }) => kurumi.listSchedulesOfAgent(query.agent),
       add: ({ payload: { agent, ...input } }) => kurumi.addScheduleToAgent(input, agent),
-      get: ({ params }) => kurumi.getSchedule(params.id),
-      set: ({ params, payload }) => kurumi.setSchedule(params.id, payload),
-      pause: ({ params }) => kurumi.pauseSchedule(params.id),
-      resume: ({ params }) => kurumi.resumeSchedule(params.id),
-      remove: ({ params }) => kurumi.removeSchedule(params.id),
+      get: ({ params }) => kurumi.getSchedule(params.id, undefined),
+      set: ({ params, payload }) => kurumi.setSchedule(params.id, payload, undefined),
+      pause: ({ params }) => kurumi.pauseSchedule(params.id, undefined),
+      resume: ({ params }) => kurumi.resumeSchedule(params.id, undefined),
+      remove: ({ params }) => kurumi.removeSchedule(params.id, undefined),
     })
   }),
 )

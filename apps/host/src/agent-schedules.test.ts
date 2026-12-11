@@ -58,18 +58,18 @@ test('Agent の Run は Internal API で自分の Agent の Schedule だけを�
             method,
             404,
           ])
-        const untouched = (yield* kurumi.getSchedule(theirs.id)).schedule
+        const untouched = (yield* kurumi.getSchedule(theirs.id, undefined)).schedule
         expect(untouched).toMatchObject({ name: 'theirs', status: 'active' })
 
         expect(
           (yield* personal.internal('PATCH', `/api/schedules/${mine.id}`, { name: 'renamed' }))
             .status,
         ).toBe(200)
-        expect((yield* kurumi.getSchedule(mine.id)).schedule.name).toBe('renamed')
+        expect((yield* kurumi.getSchedule(mine.id, undefined)).schedule.name).toBe('renamed')
 
         yield* TestClock.adjust(2_000)
         const [occurrence] = yield* until(
-          Effect.map(kurumi.getSchedule(theirs.id), (d) => d.occurrences),
+          Effect.map(kurumi.getSchedule(theirs.id, undefined), (d) => d.occurrences),
           (o) => o.length === 1,
         )
         if (occurrence?.outcome._tag !== 'started' || occurrence.outcome.run === undefined)
@@ -107,7 +107,7 @@ test('Host API は Agent を選んで Schedule を登録でき、省くと Defau
         yield* kurumi.setDefaultAgent('work')
         const later = yield* kurumi.addScheduleToAgent(once('later', at))
         expect(later.agent).toBe('work')
-        expect((yield* kurumi.getSchedule(plain.id)).schedule.agent).toBe('default')
+        expect((yield* kurumi.getSchedule(plain.id, undefined)).schedule.agent).toBe('default')
 
         const names = (agent?: string) =>
           kurumi
@@ -121,12 +121,12 @@ test('Host API は Agent を選んで Schedule を登録でき、省くと Defau
           yield* Effect.flip(kurumi.addScheduleToAgent(once('x', at), 'nobody')),
         ).toMatchObject({ _tag: 'AgentNotFound' })
 
-        const changed = yield* kurumi.setSchedule(plain.id, { name: 'renamed' })
+        const changed = yield* kurumi.setSchedule(plain.id, { name: 'renamed' }, undefined)
         expect(changed.agent).toBe('default')
 
         yield* TestClock.adjust(2_000)
         const [occurrence] = yield* until(
-          Effect.map(kurumi.getSchedule(chosen.id), (d) => d.occurrences),
+          Effect.map(kurumi.getSchedule(chosen.id, undefined), (d) => d.occurrences),
           (o) => o.length === 1,
         )
         if (occurrence?.outcome._tag !== 'started' || occurrence.outcome.run === undefined)

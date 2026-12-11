@@ -14,11 +14,11 @@ import { occurrenceInput } from './decision.ts'
 import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './rule.ts'
 
 /**
- * どの操作も最後の引数 `agentId` で Agent の id を受ける。登録では Schedule が属する Agent（省くと Default Agent）、
- * それ以外では、その Agent の Schedule だけに効かせる絞り込み（省くと絞らない）。ほかの Agent の Schedule の id は無いものとして答える
+ * どの操作も最後の引数 `agentId` で Agent の id を受ける。登録では Schedule が属する Agent（`undefined` は Default Agent）、
+ * それ以外では、その Agent の Schedule だけに効かせる絞り込み（`undefined` は絞らない）。ほかの Agent の Schedule の id は無いものとして答える
  */
 export type ScheduleOperations = {
-  readonly listSchedules: (agentId?: string) => Effect.Effect<readonly Schedule[]>
+  readonly listSchedules: (agentId: string | undefined) => Effect.Effect<readonly Schedule[]>
   readonly addSchedule: (
     input: {
       readonly name: string
@@ -26,11 +26,11 @@ export type ScheduleOperations = {
       readonly rule: ScheduleRuleInput
       readonly maxLatenessMs?: number | undefined
     },
-    agentId?: string,
+    agentId: string | undefined,
   ) => Effect.Effect<Schedule, ScheduleRejected>
   readonly getSchedule: (
     id: string,
-    agentId?: string,
+    agentId: string | undefined,
   ) => Effect.Effect<ScheduleDetail, ScheduleNotFound>
   readonly setSchedule: (
     id: string,
@@ -40,17 +40,20 @@ export type ScheduleOperations = {
       readonly rule?: ScheduleRuleInput | undefined
       readonly maxLatenessMs?: number | undefined
     },
-    agentId?: string,
+    agentId: string | undefined,
   ) => Effect.Effect<Schedule, ScheduleRejected | ScheduleNotFound>
   readonly pauseSchedule: (
     id: string,
-    agentId?: string,
+    agentId: string | undefined,
   ) => Effect.Effect<Schedule, ScheduleNotFound>
   readonly resumeSchedule: (
     id: string,
-    agentId?: string,
+    agentId: string | undefined,
   ) => Effect.Effect<Schedule, ScheduleNotFound>
-  readonly removeSchedule: (id: string, agentId?: string) => Effect.Effect<void, ScheduleNotFound>
+  readonly removeSchedule: (
+    id: string,
+    agentId: string | undefined,
+  ) => Effect.Effect<void, ScheduleNotFound>
 }
 
 /** Host API の入口。Agent は名前で指す。登録で省くと Default Agent、一覧で省くとすべての Agent */
