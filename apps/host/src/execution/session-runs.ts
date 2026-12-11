@@ -524,19 +524,18 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
           return yield* new MessageRejected({
             message: 'a Session decides its Agent; give the Session or the Agent, not both',
           })
-        const newSessionAgentId = requested === undefined ? yield* agentIdOf(db, agent) : undefined
+        const targetAgentId =
+          requested === undefined ? yield* agentIdOf(db, agent) : db.agentOfSession(requested)
+        const newSessionAgentId = requested === undefined ? targetAgentId : undefined
         // Grant の無い理由より先に、消している途中だと伝える
         yield* Effect.try({
-          try: () =>
-            refuseDeleting(requested === undefined ? undefined : db.agentOfSession(requested)),
+          try: () => refuseDeleting(targetAgentId),
           catch: (e) => new MessageRejected({ message: messageOf(e) }),
         })
         // 準備で必ず失敗する Message を受け付けないよう、保存の前にも同じ確認をする
-        yield* precheck(
-          newSessionAgentId ??
-            (requested === undefined ? undefined : db.agentOfSession(requested)) ??
-            db.defaultAgentId(),
-        ).pipe(Effect.mapError((e) => new MessageRejected({ message: e.message })))
+        yield* precheck(targetAgentId ?? db.defaultAgentId()).pipe(
+          Effect.mapError((e) => new MessageRejected({ message: e.message })),
+        )
         const id = crypto.randomUUID()
         /** 保存と Run の始動は、1 つの同期の区間で行う。Message が 2 つの Run に渡らない */
         const begin = (sessionId: string, agentId: string | undefined) =>
