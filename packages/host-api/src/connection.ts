@@ -15,7 +15,6 @@ export const Connection = Schema.Struct({
 })
 export type Connection = typeof Connection.Type
 
-/** Agent が Connection を使ってよい権限 */
 export const Grant = Schema.Struct({
   connection: Schema.String,
   destinations: Schema.Array(Destination),

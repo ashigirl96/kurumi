@@ -109,7 +109,6 @@ export const makeConnections = (
     }),
 })
 
-/** Grant は Agent の id で持つ。名前から id への引きと、省いたときの Default Agent は Host が決める */
 export const makeGrants = (
   store: ReturnType<typeof openConnections>,
   agents: Pick<KurumiDb, 'agentIdOf' | 'defaultAgentId'>,

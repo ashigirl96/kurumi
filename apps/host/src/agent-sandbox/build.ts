@@ -27,7 +27,6 @@ export type SandboxBuild = {
   readonly agentId: string
   readonly id: string
   readonly prepare: Effect.Effect<void, RunSetupError>
-  /** この Agent Sandbox だけの Codemode の設定 */
   readonly codemodeConfig: string
   /** この Run だけの Action の案内。Shell には渡さない */
   readonly actionGuide: string | undefined

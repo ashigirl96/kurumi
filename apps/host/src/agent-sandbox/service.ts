@@ -40,7 +40,6 @@ export type RunSetup = {
   readonly internalApi: { readonly url: string; readonly tag: string }
   /** Credential の表と同じ Grant の写しから作った、この Run だけの Codemode の設定（`config.json`） */
   readonly codemodeConfig: string
-  /** 同じ写しから作った、この Run だけの Action の案内 */
   readonly actionGuide: string
   /** 出たら、この `credentials` で Credential Gateway を動かしてはいけない。起動の前なら起動せず、起動の後なら止める */
   readonly revoked: AbortSignal
@@ -79,7 +78,6 @@ export type ShellRequest = {
   /** Shell には `kurumi` Plugin も Action の案内も渡さない */
   readonly codemodeConfig: string
   readonly deniedHosts: ReadonlySet<string>
-  /** `RunSetup.revoked` と同じ */
   readonly revoked: AbortSignal
   readonly columns: number
   readonly rows: number

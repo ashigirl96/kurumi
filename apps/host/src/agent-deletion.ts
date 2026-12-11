@@ -13,10 +13,7 @@ export type AgentDeletionOperations = {
   readonly deleteAgent: (name: string) => Effect.Effect<void, AgentNotFound | AgentRejected>
 }
 
-/**
- * Agent の削除。削除中の印を永続の記録に残してから、Grant・Agent Sandbox・置き場・行の順に消す。
- * どの段階で落ちても印が残り、起動のたびに続きを進める。どの段階も、やり直しても同じ終わりに着く
- */
+/** 削除中の印を先に残し、どの段階もやり直せるので、落ちても起動のたびに続きを進められる */
 export const makeAgentDeletion = ({
   home,
   db,
@@ -97,7 +94,7 @@ export const makeAgentDeletion = ({
         )
     })
 
-  /** Host の起動のたびに、API を開く前に呼ぶ。進められなくても起動は止めず、その Agent は削除中のまま何も受け付けない */
+  /** 進められなくても起動は止めず、その Agent は削除中のまま何も受け付けない */
   const resumeAll = Effect.suspend(() =>
     Effect.forEach(
       db.deletingAgentIds(),

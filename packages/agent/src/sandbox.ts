@@ -16,7 +16,6 @@ export type SandboxBase = {
   readonly image: string
   /** `uid:gid` */
   readonly user: string
-  /** この Agent Sandbox だけの Codemode の設定 */
   readonly codemodeDir: string
   /** この Run だけの Action の案内。Kurumi Instructions の同じ場所に重ねる */
   readonly actionGuide: string | undefined

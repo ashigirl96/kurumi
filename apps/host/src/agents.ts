@@ -12,7 +12,6 @@ export type AgentOperations = AgentDeletionOperations & {
   readonly setDefaultAgent: (name: string) => Effect.Effect<Agent, AgentNotFound>
 }
 
-/** 名前から id への引き。省いたときの Default Agent は Host が決める */
 export const agentIdOf = (
   db: Pick<KurumiDb, 'agentIdOf' | 'defaultAgentId'>,
   name: string | undefined,

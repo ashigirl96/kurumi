@@ -154,7 +154,6 @@ export const openConnections = (dir: string, defaultAgentId: string) => {
       return toConnection(row)
     },
 
-    /** Connection の Grant を持つ Agent の id */
     agentsOf: (connection: string): string[] =>
       db
         .query<{ agent: string }, [string]>('select agent from grants where connection = ?')

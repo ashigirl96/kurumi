@@ -42,7 +42,6 @@ export type StoredMessage = StoredRequest | Reply | Remark
 export type StoredSchedule = {
   readonly id: string
   readonly agentId: string
-  /** 属する Agent の名前 */
   readonly agent: string
   readonly name: string
   readonly prompt: string
