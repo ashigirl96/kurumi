@@ -3,7 +3,8 @@
   // どの package も repo の外に公開しないので、package の入口の export も使われていなければ指摘する。
   "includeEntryExports": true,
   // イメージの中で Codemode が読み込む Plugin で、repo の code からは import されない。
-  "ignore": ["packages/agent/images/agent-sandbox/codemode-plugins/**"],
+  // types/ の型の拡張は module でなければならず、oxlint の unicorn/require-module-specifiers が export {} を断るので、型を 1 つ export する。
+  "ignore": ["packages/agent/images/agent-sandbox/codemode-plugins/**", "types/**"],
   "workspaces": {
     "apps/host": { "entry": ["src/main.ts", "src/kurumi-plugin.ts"] },
     "apps/cli": { "entry": ["src/main.ts"] },
