@@ -967,6 +967,18 @@ test('本物の Host と話せる。Connection を足し、Message を送ると�
     expect((await kurumi(['grant', 'add', 'anthropic'], host)).code).toBe(0)
     expect((await kurumi(['send', '--detach', 'hello'], host)).code).toBe(0)
     expect((await kurumi(['status'], host)).out).toContain(`home\t${host.home}\n`)
+
+    expect((await kurumi(['agent', 'create', 'work'], host)).out).toBe('created work\n')
+    expect((await kurumi(['agent', 'create', 'work'], host)).code).toBe(1)
+    expect((await kurumi(['grant', 'add', 'anthropic', '--agent', 'work'], host)).code).toBe(0)
+    expect((await kurumi(['send', '--detach', '--agent', 'work', 'hi'], host)).code).toBe(0)
+    expect((await kurumi(['session', 'list', '--agent', 'work'], host)).out).toMatch(/\twork\t/)
+    expect((await kurumi(['session', 'list'], host)).out.trim().split('\n')).toHaveLength(2)
+    expect((await kurumi(['agent', 'default', 'work'], host)).code).toBe(0)
+    expect((await kurumi(['agent', 'list'], host)).out).toMatch(/^default\t-\t.*\nwork\tdefault\t/)
+    expect((await kurumi(['grant', 'list', '--agent', 'nobody'], host)).err).toBe(
+      'kurumi: no agent named nobody\n',
+    )
   } finally {
     await host.stop()
     docker.remove()
