@@ -18,7 +18,11 @@ export const agentIdOf = (db: KurumiDb, name: string | undefined) =>
         Effect.mapError(() => new AgentNotFound({ name })),
       )
 
-const toAgent = ({ id: _, ...agent }: ReturnType<KurumiDb['agents']>[number]): Agent => agent
+const toAgent = (a: ReturnType<KurumiDb['agents']>[number]): Agent => ({
+  name: a.name,
+  createdAt: a.createdAt,
+  default: a.default,
+})
 
 export const makeAgents = (db: KurumiDb, now: () => number): AgentOperations => ({
   listAgents: Effect.sync(() => db.agents().map(toAgent)),

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { host } from './host.ts'
 import {
   ActionsPanel,
+  AgentsPanel,
   ConnectionsPanel,
   GrantsPanel,
   HostPanel,
@@ -35,11 +36,9 @@ const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
 
 const loadStatus = () => host((c) => c.status())
 const loadConnections = () => host((c) => c.connections.list())
-const loadGrants = () => host((c) => c.grants.list({ query: {} }))
+const loadAgents = () => host((c) => c.agents.list())
 const loadTemplates = () => host((c) => c.connections.templates())
-const loadActions = () => host((c) => c.actions.list({ query: {} }))
 const loadRuns = () => host((c) => c.runs.list())
-const loadSessions = () => host((c) => c.sessions.list({ query: {} }))
 const loadSchedules = () => host((c) => c.schedules.list())
 
 const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
@@ -56,10 +55,20 @@ const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
 export const App = () => {
   const status = usePoll(loadStatus, 2000)
   const connections = usePoll(loadConnections, 5000)
+  const agents = usePoll(loadAgents, 5000)
+  // Grants と Actions の画面が見ている Agent。省くと Default Agent
+  const [agent, setAgent] = useState<string>()
+  const loadGrants = useCallback(() => host((c) => c.grants.list({ query: { agent } })), [agent])
+  const loadActions = useCallback(() => host((c) => c.actions.list({ query: { agent } })), [agent])
   const grants = usePoll(loadGrants, 5000)
   const templates = usePoll(loadTemplates, 60_000)
   const actions = usePoll(loadActions, 5000)
   const runs = usePoll(loadRuns, 1000)
+  const [sessionAgent, setSessionAgent] = useState<string>()
+  const loadSessions = useCallback(
+    () => host((c) => c.sessions.list({ query: { agent: sessionAgent } })),
+    [sessionAgent],
+  )
   const sessions = usePoll(loadSessions, 2000)
   const schedules = usePoll(loadSchedules, 5000)
   const [tab, setTab] = useState('host')
@@ -103,6 +112,7 @@ export const App = () => {
           <Tabs value={tab} onValueChange={(next) => next !== null && setTab(next)}>
             <TabsList aria-label="Kurumi">
               <TabsTab value="host">Host</TabsTab>
+              <TabsTab value="agents">Agents</TabsTab>
               <TabsTab value="connections">Connections</TabsTab>
               <TabsTab value="grants">Grants</TabsTab>
               <TabsTab value="actions">Actions</TabsTab>
@@ -112,6 +122,12 @@ export const App = () => {
             </TabsList>
             <TabsPanel value="host">
               <HostPanel status={status.value} error={status.error} />
+            </TabsPanel>
+            <TabsPanel value="agents">
+              <AgentsPanel
+                agents={agents.value}
+                refresh={() => Promise.all([agents.refresh(), grants.refresh(), actions.refresh()])}
+              />
             </TabsPanel>
             <TabsPanel value="connections">
               <ConnectionsPanel
@@ -124,16 +140,26 @@ export const App = () => {
               <GrantsPanel
                 grants={grants.value}
                 connections={connections.value}
+                agents={agents.value}
+                agent={agent}
+                selectAgent={setAgent}
                 refresh={grants.refresh}
               />
             </TabsPanel>
             <TabsPanel value="actions">
-              <ActionsPanel actions={actions.value} error={actions.error} />
+              <ActionsPanel
+                actions={actions.value}
+                error={actions.error}
+                agents={agents.value}
+                agent={agent}
+                selectAgent={setAgent}
+              />
             </TabsPanel>
             <TabsPanel value="runs">
               <RunsPanel
                 runs={runs.value}
                 sessions={sessions.value ?? []}
+                agents={agents.value}
                 focus={focusedRun}
                 refresh={runs.refresh}
               />
@@ -141,6 +167,9 @@ export const App = () => {
             <TabsPanel value="sessions">
               <SessionsPanel
                 sessions={sessions.value}
+                agents={agents.value}
+                agentFilter={sessionAgent}
+                filterAgent={setSessionAgent}
                 detail={detail.value}
                 select={setSelected}
                 refresh={() => Promise.all([sessions.refresh(), detail.refresh()])}

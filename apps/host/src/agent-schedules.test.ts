@@ -1,9 +1,12 @@
 import { expect, test } from 'bun:test'
 
-import { Clock, Effect } from 'effect'
+import { Clock, Effect, Schema } from 'effect'
 import { TestClock } from 'effect/testing'
 
 import { finishedRun, kurumiTest, runIdOf, until } from './testing/kurumi.ts'
+
+const Created = Schema.Struct({ id: Schema.String })
+const Listed = Schema.Array(Schema.Struct({ name: Schema.String }))
 
 const once = (name: string, at: number) => ({
   name,
@@ -28,7 +31,7 @@ test('Agent の Run は Internal API で自分の Agent の Schedule だけを�
           run.internal('POST', '/api/schedules', once(name, at)).pipe(
             Effect.map((r) => {
               expect(r.status).toBe(201)
-              return JSON.parse(r.body) as { id: string }
+              return Schema.decodeUnknownSync(Created)(JSON.parse(r.body))
             }),
           )
         const mine = yield* made(personal, 'mine')
@@ -36,7 +39,11 @@ test('Agent の Run は Internal API で自分の Agent の Schedule だけを�
         const names = (run: typeof work) =>
           run
             .internal('GET', '/api/schedules')
-            .pipe(Effect.map((r) => (JSON.parse(r.body) as { name: string }[]).map((s) => s.name)))
+            .pipe(
+              Effect.map((r) =>
+                Schema.decodeUnknownSync(Listed)(JSON.parse(r.body)).map((s) => s.name),
+              ),
+            )
         expect(yield* names(personal)).toEqual(['mine'])
         expect(yield* names(work)).toEqual(['theirs'])
 

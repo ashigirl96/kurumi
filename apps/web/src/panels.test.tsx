@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type {
+  Agent as AgentRecord,
   Connection,
   Grant,
   Message,
@@ -37,6 +38,7 @@ const { cleanup, fireEvent, render, screen, waitFor, within } =
 const { createAgent } = await import('@ui-sdk/react/agent')
 const {
   ActionsPanel,
+  AgentsPanel,
   ConnectionsPanel,
   GrantsPanel,
   HostPanel,
@@ -154,9 +156,16 @@ const runs: Run[] = [
   },
 ]
 const sessions: Session[] = [
-  { id: 's-new', createdAt: now - 100_000, runningRunId: 'run-1' },
-  { id: 's-b', createdAt: now - 4_000_000 },
+  { id: 's-new', createdAt: now - 100_000, agent: 'work', runningRunId: 'run-1' },
+  { id: 's-b', createdAt: now - 4_000_000, agent: 'default' },
 ]
+const agents: AgentRecord[] = [
+  { name: 'default', createdAt: now - 9_000_000, default: true },
+  { name: 'work', createdAt: now - 8_000_000, default: false },
+]
+
+const requestOf = ([input, init]: readonly [RequestInfo | URL, RequestInit?]) =>
+  input instanceof Request ? input : new Request(input, init)
 const refresh = () => Promise.resolve()
 
 type Agent = ReturnType<typeof createAgent>
@@ -265,7 +274,7 @@ test('a Grant with a Plugin has a switch for the Plugin that shows whether it is
   const request = input instanceof Request ? input : new Request(input, init)
   expect(request.method).toBe('PUT')
   expect(new URL(request.url).pathname).toBe('/api/grants/github/plugin/enabled')
-  expect(await request.json()).toEqual({ enabled: true })
+  expect(await request.json()).toEqual({ enabled: true, agent: null })
 })
 
 test('the Grants panel offers only the connections not yet granted, and granting sends the chosen one', async () => {
@@ -277,7 +286,164 @@ test('the Grants panel offers only the connections not yet granted, and granting
   const request = input instanceof Request ? input : new Request(input, init)
   expect(request.method).toBe('POST')
   expect(new URL(request.url).pathname).toBe('/api/grants')
-  expect(await request.json()).toEqual({ connection: 'github' })
+  expect(await request.json()).toEqual({ connection: 'github', agent: null })
+})
+
+test('the Agents panel lists the Agents with the Default Agent marked, and Make default sends the name', async () => {
+  fetching.mockClear()
+  render(<AgentsPanel agents={agents} refresh={refresh} />)
+  const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
+  expect(rows.map((r) => cellsOf(r).slice(0, 2))).toEqual([
+    ['default', 'Default'],
+    ['work', ''],
+  ])
+  expect(screen.queryByRole('button', { name: 'Make default Agent default' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Make work the default Agent' }))
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  const request = requestOf(fetching.mock.calls[0]!)
+  expect([request.method, new URL(request.url).pathname]).toEqual(['PUT', '/api/agents/default'])
+  expect(await request.json()).toEqual({ name: 'work' })
+})
+
+test('the Agents panel creates an Agent from a name, and shows why the Host refused', async () => {
+  fetching.mockClear()
+  const agent = createAgent()
+  render(<AgentsPanel agents={agents} refresh={refresh} />)
+  expect(named(agent)).toEqual(expect.arrayContaining(['Agent name', 'Create agent']))
+  const written = await agent.act({
+    steps: [{ ref: 'Agent name', action: 'setValue', args: ['personal'] }],
+  })
+  expect(written.ok, written.error?.message).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  const request = requestOf(fetching.mock.calls[0]!)
+  expect([request.method, new URL(request.url).pathname]).toEqual(['POST', '/api/agents'])
+  expect(await request.json()).toEqual({ name: 'personal' })
+  await screen.findByRole('alert')
+})
+
+test('a new message names its Agent only when the user picks one, and a message to a Session has no Agent field', async () => {
+  fetching.mockClear()
+  const { unmount } = render(
+    <RunsPanel runs={[]} sessions={sessions} agents={agents} refresh={refresh} />,
+  )
+  const send = async () => {
+    const written = await createAgent().act({
+      steps: [{ ref: 'Message', action: 'setValue', args: ['hello'] }],
+    })
+    expect(written.ok, written.error?.message).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+    await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+    const body = await requestOf(fetching.mock.calls[0]!).json()
+    fetching.mockClear()
+    return body
+  }
+  expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('default')
+  expect(await send()).toEqual({ text: 'hello', sessionId: null, agent: null })
+  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+  fireEvent.click(screen.getByRole('option', { name: 'work' }))
+  expect(await send()).toEqual({ text: 'hello', sessionId: null, agent: 'work' })
+  unmount()
+  render(
+    <SessionsPanel
+      sessions={sessions}
+      agents={agents}
+      detail={{ session: sessions[0]!, messages: [], runs: [], staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  expect(
+    within(screen.getByRole('button', { name: 'Send message' }).closest('form')!).queryByRole(
+      'combobox',
+    ),
+  ).toBeNull()
+})
+
+test('the Sessions panel shows the Agent of each Session and filters by Agent', () => {
+  const picked: (string | undefined)[] = []
+  render(
+    <SessionsPanel
+      sessions={sessions}
+      agents={agents}
+      agentFilter={undefined}
+      filterAgent={(a) => picked.push(a)}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
+  expect(rows.map((r) => cellsOf(r).slice(0, 2))).toEqual([
+    ['s-new', 'work'],
+    ['s-b', 'default'],
+  ])
+  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+  expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
+    'All agents',
+    'default (default)',
+    'work',
+  ])
+  fireEvent.click(screen.getByRole('option', { name: 'work' }))
+  expect(picked).toEqual(['work'])
+})
+
+test('a Session detail shows its Agent', () => {
+  render(
+    <SessionsPanel
+      sessions={sessions}
+      agents={agents}
+      detail={{ session: sessions[0]!, messages: [], runs: [], staleSandbox: false }}
+      select={() => {}}
+      refresh={refresh}
+    />,
+  )
+  expect(facts()['Agent']).toBe('work')
+})
+
+test('the Grants panel works on the chosen Agent: it sends that Agent with every change and asks to switch Agents', async () => {
+  fetching.mockClear()
+  const chosen: (string | undefined)[] = []
+  render(
+    <GrantsPanel
+      grants={[grants[0]!]}
+      connections={connections}
+      agents={agents}
+      agent="work"
+      selectAgent={(a) => chosen.push(a)}
+      refresh={refresh}
+    />,
+  )
+  expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('work')
+  fireEvent.click(screen.getByRole('button', { name: 'Grant connection' }))
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  expect(await requestOf(fetching.mock.calls[0]!).json()).toEqual({
+    connection: 'github',
+    agent: 'work',
+  })
+  fetching.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke anthropic' }))
+  fireEvent.click(await screen.findByRole('button', { name: /Yes, revoke/ }))
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  const remove = requestOf(fetching.mock.calls[0]!)
+  expect([remove.method, new URL(remove.url).pathname, new URL(remove.url).search]).toEqual([
+    'DELETE',
+    '/api/grants/anthropic',
+    '?agent=work',
+  ])
+  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+  fireEvent.click(screen.getByRole('option', { name: 'default (default)' }))
+  expect(chosen).toEqual(['default'])
+})
+
+test('the Actions panel shows the Actions of the chosen Agent and asks to switch Agents', () => {
+  const chosen: (string | undefined)[] = []
+  render(
+    <ActionsPanel actions={[]} agents={agents} agent="work" selectAgent={(a) => chosen.push(a)} />,
+  )
+  expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('work')
+  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
+  fireEvent.click(screen.getByRole('option', { name: 'default (default)' }))
+  expect(chosen).toEqual(['default'])
 })
 
 test('an agent finds every Runs control by name and can write a message', async () => {
@@ -438,8 +604,8 @@ test('Session の一覧から詳細を開き、その Session の Run を見せ�
 
 test('Message を送る欄は、新しい Session を既定にし、既存の Session を選べる', () => {
   render(<RunsPanel runs={[]} sessions={sessions} refresh={refresh} />)
-  expect(screen.getByRole('combobox').textContent).toContain('New session')
-  fireEvent.click(screen.getByRole('combobox'))
+  expect(screen.getByRole('combobox', { name: 'Session' }).textContent).toContain('New session')
+  fireEvent.click(screen.getByRole('combobox', { name: 'Session' }))
   expect(screen.getByRole('option', { name: 's-new (run run-1 running)' })).toBeTruthy()
   expect(screen.getByRole('option', { name: 's-b' })).toBeTruthy()
 })
@@ -681,7 +847,11 @@ test('Session の詳細から、その Session に Message を送れ、送り先
   const request = input instanceof Request ? input : new Request(input, init)
   expect(request.method).toBe('POST')
   expect(new URL(request.url).pathname).toBe('/api/messages')
-  expect(await request.json()).toEqual({ text: 'keep going', sessionId: 's-new' })
+  expect(await request.json()).toEqual({
+    text: 'keep going',
+    sessionId: 's-new',
+    agent: null,
+  })
   await screen.findByRole('alert')
 })
 

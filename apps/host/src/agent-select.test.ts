@@ -86,6 +86,9 @@ test('Agent を指定した Request はその Agent の Session を始め、省�
     }),
   ))
 
+const byId = (list: readonly { id: string; agent: string }[]) =>
+  Object.fromEntries(list.map((s) => [s.id, s.agent]))
+
 test('Session の一覧は Agent を示し、Agent で絞り込める', () =>
   kurumiTest((t) =>
     Effect.gen(function* () {
@@ -94,16 +97,12 @@ test('Session の一覧は Agent を示し、Agent で絞り込める', () =>
       yield* kurumi.addGrant({ connection: 'anthropic', agent: 'work' })
       const a = yield* kurumi.sendMessage({ text: 'a' })
       const b = yield* kurumi.sendMessage({ text: 'b', agent: 'work' })
-      const names = (list: readonly { id: string; agent: string }[]) =>
-        list.map((s) => [s.id, s.agent]).sort()
-      expect(names(yield* kurumi.listSessions())).toEqual(
-        [
-          [a.sessionId, 'default'],
-          [b.sessionId, 'work'],
-        ].sort(),
-      )
-      expect(names(yield* kurumi.listSessions('work'))).toEqual([[b.sessionId, 'work']])
-      expect(names(yield* kurumi.listSessions('default'))).toEqual([[a.sessionId, 'default']])
+      expect(byId(yield* kurumi.listSessions())).toEqual({
+        [a.sessionId]: 'default',
+        [b.sessionId]: 'work',
+      })
+      expect(byId(yield* kurumi.listSessions('work'))).toEqual({ [b.sessionId]: 'work' })
+      expect(byId(yield* kurumi.listSessions('default'))).toEqual({ [a.sessionId]: 'default' })
       expect(yield* Effect.flip(kurumi.listSessions('nobody'))).toMatchObject({
         _tag: 'AgentNotFound',
       })

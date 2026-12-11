@@ -523,11 +523,11 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         ).pipe(Effect.mapError((e) => new MessageRejected({ message: e.message })))
         const id = crypto.randomUUID()
         /** 保存と Run の始動は、1 つの同期の区間で行う。Message が 2 つの Run に渡らない */
-        const begin = (sessionId: string, newSessionAgentId: string | undefined) =>
+        const begin = (sessionId: string, agentId: string | undefined) =>
           Effect.try({
             try: () => {
               const now = clock.currentTimeMillisUnsafe()
-              db.acceptMessage({ sessionId, newSessionAgentId, id, text, now })
+              db.acceptMessage({ sessionId, newSessionAgentId: agentId, id, text, now })
               // 保存した Message を断ると、利用者が送り直して 2 つになる。待ちのまま受け付け、次の Message の Run に処理させる
               try {
                 return startRun(sessionId, now)
@@ -579,7 +579,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             } else nextRun.add(sessionId)
             return Effect.void
           })
-        if (requested === undefined) yield* begin(crypto.randomUUID(), newSessionAgentId!)
+        if (requested === undefined) yield* begin(crypto.randomUUID(), newSessionAgentId)
         else yield* dispatch(requested)
         return toRequest(db.request(id)!)
       }),
