@@ -139,7 +139,11 @@ export class Kurumi extends Context.Service<
           ...schedules.operations,
           ...runs.operations,
           ...makeConnections(store, revocations.revoking),
-          ...makeGrants(store, { idOf: db.agentIdOf, defaultId: db.defaultAgentId }, revocations.revoking),
+          ...makeGrants(
+            store,
+            { idOf: db.agentIdOf, defaultId: db.defaultAgentId },
+            revocations.revoking,
+          ),
           status: Effect.map(runs.sandboxes, (s) => ({
             startedAt,
             home,

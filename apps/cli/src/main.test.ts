@@ -204,6 +204,22 @@ test('connection add は秘密を標準入力から読んで要求の本文に�
   ])
 })
 
+test('connection replace は秘密を標準入力から読んで要求の本文に載せ、応答にも出力にも秘密を出さない', async () => {
+  await using host = fakeHost({
+    'PUT /api/connections/work/credential': {
+      body: { ...github, name: 'work' } satisfies Connection,
+    },
+  })
+  const replaced = await kurumi(['connection', 'replace', 'work'], {
+    ...host,
+    stdin: 'github_pat_new\n',
+  })
+  expect(replaced).toEqual({ code: 0, err: '', out: 'replaced the credential of work\n' })
+  expect(host.requests).toEqual([
+    { route: 'PUT /api/connections/work/credential', body: { secret: 'github_pat_new' } },
+  ])
+})
+
 test('connection list と templates は、1 行に 1 つ、タブで区切って出す', async () => {
   await using host = fakeHost({
     'GET /api/connections': {

@@ -353,6 +353,26 @@ const connection = Command.make('connection').pipe(
         yield* Console.log(`removed ${name}`)
       }),
     ).pipe(Command.withDescription('Remove a Connection and its Grants')),
+    Command.make(
+      'replace',
+      {
+        name: Argument.String('name').pipe(
+          Argument.withDescription('Connection whose Credential to replace'),
+        ),
+      },
+      Effect.fn(function* ({ name }) {
+        const secret = (yield* Effect.promise(() => Bun.stdin.text())).trim()
+        yield* (yield* Host).connections.replaceCredential({
+          params: { name },
+          payload: { secret },
+        })
+        yield* Console.log(`replaced the credential of ${name}`)
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Replace the Credential of a Connection, reading the new secret from stdin. Its name, destinations and Grants stay. Runs and Shells of every Agent holding a Grant stop',
+      ),
+    ),
   ]),
 )
 

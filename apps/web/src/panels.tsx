@@ -298,7 +298,8 @@ const ConnectionRow = ({
           <div data-slot="stack">
             <AlertDialogTitle>Remove connection {connection.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its stored secret and its Grants are deleted, and no new Run can use it.
+              Its stored secret and its Grants are deleted. The runs and shells of every agent that
+              had a Grant for it stop.
             </AlertDialogDescription>
           </div>
           <div data-slot="row">
@@ -388,12 +389,19 @@ export const ConnectionsPanel = ({
   const [template, setTemplate] = useState('anthropic')
   const [name, setName] = useState('')
   const [secret, setSecret] = useState('')
+  const [replaceName, setReplaceName] = useState<string>()
+  const [replacement, setReplacement] = useState('')
   const [message, setMessage] = useState<string>()
   const act = (call: () => Promise<unknown>) =>
     call().then(
       () => (setMessage(undefined), refresh()),
       (e: Error) => setMessage(e.message),
     )
+  const replaceItems = (connections ?? []).map((c) => ({ value: c.name, label: c.name }))
+  const replaceTarget =
+    replaceName !== undefined && replaceItems.some((i) => i.value === replaceName)
+      ? replaceName
+      : replaceItems[0]?.value
   const items = templates.map((t) => ({
     value: t.name,
     label: `${t.name} (${destinations(t).join(' ')})`,
@@ -485,6 +493,59 @@ export const ConnectionsPanel = ({
           </Button>
         </div>
       </form>
+      {replaceTarget === undefined ? null : (
+        <form
+          className="card form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void act(() =>
+              host((h) =>
+                h.connections.replaceCredential({
+                  params: { name: replaceTarget },
+                  payload: { secret: replacement },
+                }),
+              ).then(() => setReplacement('')),
+            )
+          }}
+        >
+          <h2>Replace a credential</h2>
+          <p className="muted">
+            Keeps the name, destinations and Grants. The runs and shells of every agent with a Grant
+            for it stop, and the next run uses the new secret.
+          </p>
+          <Field>
+            <FieldLabel>Connection to replace</FieldLabel>
+            <Select
+              items={replaceItems}
+              value={replaceTarget}
+              onValueChange={(v) => v !== null && setReplaceName(v)}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {replaceItems.map((i) => (
+                  <SelectItem key={i.value} value={i.value}>
+                    {i.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field>
+            <FieldLabel>New credential value</FieldLabel>
+            <PasswordInput value={replacement} onValueChange={setReplacement} autoComplete="off">
+              <PasswordInputControl />
+              <PasswordInputToggle aria-label="Show new credential value" />
+            </PasswordInput>
+          </Field>
+          <div>
+            <Button type="submit" data-variant="solid">
+              Replace credential
+            </Button>
+          </div>
+        </form>
+      )}
     </section>
   )
 }
@@ -518,8 +579,9 @@ export const GrantsPanel = ({
     <section aria-label="Grants" className="stack">
       <PanelHead title="Grants">
         The connections the agent may use. A run or shell gets the credentials of the agent's Grants
-        when it starts, and keeps them while it runs. Turning a Grant's plugin off stops offering
-        its actions, but the agent can still use the credential.
+        when it starts. Revoking a Grant stops the agent's running runs and shells; adding a Grant
+        or turning a plugin on or off takes effect from the next run. Turning a Grant's plugin off
+        stops offering its actions, but the agent can still use the credential.
       </PanelHead>
       {grants === undefined ? (
         <Empty>Loading grants…</Empty>

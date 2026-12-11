@@ -51,6 +51,12 @@ class ConnectionsGroup extends HttpApiGroup.make('connections').add(
     params: { name: Schema.String },
     error: ConnectionNotFound,
   }),
+  HttpApiEndpoint.put('replaceCredential', '/connections/:name/credential', {
+    params: { name: Schema.String },
+    payload: Schema.Struct({ secret: Schema.String }),
+    success: Connection,
+    error: [ConnectionRejected, ConnectionNotFound],
+  }),
 ) {}
 
 /** `agent` は Agent の名前。省くと Default Agent */

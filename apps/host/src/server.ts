@@ -36,6 +36,8 @@ const ConnectionsHandlers = HttpApiBuilder.group(
       templates: () => kurumi.listTemplates,
       add: ({ payload }) => kurumi.addConnection(payload),
       remove: ({ params }) => kurumi.removeConnection(params.name),
+      replaceCredential: ({ params, payload }) =>
+        kurumi.replaceCredential(params.name, payload.secret),
     })
   }),
 )

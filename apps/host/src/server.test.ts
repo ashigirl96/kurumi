@@ -68,6 +68,40 @@ test('Connection を足し、一覧に出し、消す。秘密はどの応答に
   expect(await ok((c) => c.connections.list())).toEqual([])
 })
 
+test('Credential を差し替えても、Connection の名前・宛先・Grant は保たれ、新しい秘密はどの応答にも出ない', async () => {
+  const added = await ok((c) =>
+    c.connections.add({ payload: { template: 'github', name: 'gh', secret: 'github_pat_old' } }),
+  )
+  const granted = await ok((c) => c.grants.add({ payload: { connection: 'gh' } }))
+  const replaced = await ok((c) =>
+    c.connections.replaceCredential({
+      params: { name: 'gh' },
+      payload: { secret: 'github_pat_never-shown-new' },
+    }),
+  )
+  expect(replaced).toEqual(added)
+  expect(await ok((c) => c.connections.list())).toEqual([added])
+  expect(await ok((c) => c.grants.list({ query: {} }))).toEqual([granted])
+  expect(JSON.stringify(replaced)).not.toContain('never-shown-new')
+  expect(
+    await failure((c) =>
+      c.connections.replaceCredential({
+        params: { name: 'gh' },
+        payload: { secret: 'sk-ant-oat-x' },
+      }),
+    ),
+  ).toMatchObject({ _tag: 'ConnectionRejected' })
+  expect(
+    await failure((c) =>
+      c.connections.replaceCredential({
+        params: { name: 'nope' },
+        payload: { secret: 'github_pat_x' },
+      }),
+    ),
+  ).toMatchObject({ _tag: 'ConnectionNotFound', name: 'nope' })
+  await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
+})
+
 test('Grant を足し、一覧に出し、Plugin を切り替え、外す。Connection を消すと Grant も消える', async () => {
   await ok((c) =>
     c.connections.add({ payload: { template: 'github', name: 'gh', secret: 'github_pat_x' } }),

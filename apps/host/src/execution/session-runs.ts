@@ -1,3 +1,4 @@
+import type { GrantSnapshot } from '@kurumi/connections/model'
 import {
   type Message,
   RequestNotFound,
@@ -13,7 +14,6 @@ import {
   SessionNotFound,
   ShellRejected,
 } from '@kurumi/host-api'
-import type { GrantSnapshot } from '@kurumi/connections/model'
 import { Cause, Clock, Deferred, Duration, Effect, Exit, Fiber, FiberMap, Option } from 'effect'
 
 import {
@@ -34,13 +34,13 @@ import {
   type StoredRequest,
 } from '../db/kurumi-db.ts'
 import { prepareRemoval, removeSessionDir } from '../home.ts'
-import { type Revocations } from './revocation.ts'
 import {
   type RemarkOperations,
   RemarkNotRecorded,
   type RequestOrigin,
   type RunTags,
 } from '../internal-api.ts'
+import { type Revocations } from './revocation.ts'
 
 type RunSettings = Omit<RunSetup, 'resume' | 'internalApi' | 'revoked'>
 type ShellSettings = Pick<ShellRequest, 'credentials' | 'deniedHosts' | 'codemodeConfig'>
@@ -571,8 +571,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       const closing = Deferred.makeUnsafe<void>()
       return Effect.gen(function* () {
         if (hostStopping) return yield* new ShellRejected({ message: 'the Host is stopping' })
-        const agentId =
-          sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)
+        const agentId = sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)
         if (agentId === undefined) return yield* new SessionNotFound({ id: sessionId! })
         // Grant を読むことと、取り消しの対象への登録は、取り消しが割り込めない 1 つの同期の区間で行う
         const enrolled = revocations.enroll(

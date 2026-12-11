@@ -211,6 +211,23 @@ test('an agent finds every Connections control by name and can fill the form', a
   expect(remove.ok).toBe(false)
 })
 
+test('replacing a credential sends the new secret for the chosen connection', async () => {
+  fetching.mockClear()
+  const agent = createAgent({ allow: (step) => !step.confirm })
+  render(<ConnectionsPanel connections={connections} templates={templates} refresh={refresh} />)
+  const filled = await agent.act({
+    steps: [{ ref: 'New credential value', action: 'setValue', args: ['sk-ant-oat-new'] }],
+  })
+  expect(filled.ok, filled.error?.message).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Replace credential' }))
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  const [input, init] = fetching.mock.calls[0]!
+  const request = input instanceof Request ? input : new Request(input, init)
+  expect(request.method).toBe('PUT')
+  expect(new URL(request.url).pathname).toBe('/api/connections/anthropic/credential')
+  expect(await request.json()).toEqual({ secret: 'sk-ant-oat-new' })
+})
+
 test('a Connection has no switch: it is used only through a Grant, and the table says so', () => {
   render(<ConnectionsPanel connections={connections} templates={templates} refresh={refresh} />)
   expect(screen.queryAllByRole('switch')).toEqual([])

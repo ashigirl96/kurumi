@@ -76,13 +76,13 @@ test('Connection を消しても、Credential を差し替えても、Grant を�
       expect(replaced.name).toBe('github')
       expect(JSON.stringify(replaced)).not.toContain('github_pat_new')
       expect([run.aborted, shell.aborted]).toEqual([true, true])
-      expect((yield* kurumi.listGrants()).map((g) => g.connection)).toEqual([
-        'anthropic',
-        'github',
-      ])
+      expect((yield* kurumi.listGrants()).map((g) => g.connection)).toEqual(['anthropic', 'github'])
 
       yield* kurumi.sendMessage({ text: 'again' })
-      const next = yield* until(Effect.sync(() => t.sandbox.runs()), (r) => r.length === 2)
+      const next = yield* until(
+        Effect.sync(() => t.sandbox.runs()),
+        (r) => r.length === 2,
+      )
       const setup = yield* next[1]!.setup
       expect(setup.credentials.get('api.github.com:443')?.secret).toBe('github_pat_new')
       expect(setup.revoked.aborted).toBe(false)
