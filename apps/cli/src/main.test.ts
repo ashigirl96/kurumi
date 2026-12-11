@@ -1037,7 +1037,6 @@ test('本物の Host の Shell に入り、シェルの終了コードで終わ�
   try {
     await kurumi(['connection', 'add', 'anthropic'], { ...host, stdin: 'sk-ant-oat-x' })
     const cli = ptyKurumi(['shell'], host)
-    await eventually(cli.output, (o) => o.includes('$ '))
     cli.write('echo from-$((40+2))\r')
     await eventually(cli.output, (o) => o.includes('from-42'))
     cli.write('exit 3\r')

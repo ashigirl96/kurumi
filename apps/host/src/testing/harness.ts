@@ -124,6 +124,7 @@ case "$1 $2" in
 "run --rm") echo '[{"plugin":"github","action":"issue.get","access":"read","description":"Get an issue"},{"plugin":"kurumi","action":"schedules.list","access":"read","description":"List Schedules"}]';;
 "run -it")
   echo "$*" >> "$dir/shell-args"
+  PATH="$PATH:/bin:/usr/bin"
   exec /bin/sh;;
 "rm -f")
   echo "$*" >> "$dir/rm-args"

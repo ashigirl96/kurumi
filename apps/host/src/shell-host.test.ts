@@ -54,16 +54,16 @@ test('画面の大きさの変更は、動いているシェルの端末に届�
   await withHost(async (h) => {
     const shell = await openShell(h, { columns: 80, rows: 24 })
     await firstFrame(shell)
-    shell.send('echo size=$LINES,$COLUMNS\n')
+    shell.send('stty size\n')
     await until(
       () => shell.output(),
-      (o) => o.includes('size=24,80'),
+      (o) => o.includes('\r\n24 80\r\n'),
     )
     shell.resize(132, 43)
-    shell.send('echo size=$LINES,$COLUMNS\n')
+    shell.send('stty size\n')
     await until(
       () => shell.output(),
-      (o) => o.includes('size=43,132'),
+      (o) => o.includes('\r\n43 132\r\n'),
     )
     shell.close()
     await shell.closed
