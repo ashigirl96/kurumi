@@ -858,3 +858,198 @@ test('本物の Host と話せる。Connection を足し、Message を送ると�
     docker.remove()
   }
 })
+
+const ptyKurumi = (
+  args: string[],
+  { url, home }: { readonly url: string; readonly home: string },
+) => {
+  let output = ''
+  const proc = Bun.spawn(['bun', join(import.meta.dir, 'main.ts'), ...args], {
+    env: { ...process.env, KURUMI_HOST_URL: url, KURUMI_HOME: home },
+    terminal: {
+      cols: 100,
+      rows: 30,
+      data: (_, bytes) => (output += new TextDecoder().decode(bytes)),
+    },
+  })
+  return {
+    output: () => output,
+    write: (text: string) => proc.terminal!.write(text),
+    resize: (cols: number, rows: number) => proc.terminal!.resize(cols, rows),
+    exited: proc.exited,
+    /** 端末が行の編集と echo を持つ（raw ではない）か */
+    cooked: () => (proc.terminal!.localFlags & (process.platform === 'darwin' ? 0x100 : 0x2)) !== 0,
+    kill: () => proc.kill(),
+  }
+}
+
+const eventually = async <A>(read: () => A, done: (a: A) => boolean) => {
+  for (let i = 0; i < 100; i++) {
+    const a = read()
+    if (done(a)) return a
+    await Bun.sleep(50)
+  }
+  throw new Error(`timed out: ${JSON.stringify(read())}`)
+}
+
+type ShellScript = (ws: Bun.ServerWebSocket<unknown>) => void
+
+/** `/api/shell` の WebSocket だけを話す偽の Host。受けた query・text frame・バイトを残す */
+const fakeShellHost = (first: ShellScript) => {
+  const token = 'fake-host-token'
+  const home = mkdtempSync(join(tmpdir(), 'kurumi-cli-home-'))
+  writeFileSync(join(home, 'host-token'), `${token}\n`)
+  const seen = { queries: [] as string[], texts: [] as string[], bytes: [] as string[] }
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: (request, s) => {
+      const url = new URL(request.url)
+      if (
+        request.headers.get('authorization') !== `Bearer ${token}` ||
+        url.pathname !== '/api/shell'
+      )
+        return new Response(null, { status: 403 })
+      seen.queries.push(url.search)
+      return s.upgrade(request, { data: undefined })
+        ? undefined
+        : new Response(null, { status: 400 })
+    },
+    websocket: {
+      open: first,
+      message: (ws, frame) => {
+        if (typeof frame === 'string') {
+          seen.texts.push(frame)
+          return
+        }
+        const text = new TextDecoder().decode(frame)
+        seen.bytes.push(text)
+        const exit = /exit (\d+)/.exec(text)
+        if (exit) {
+          ws.send(JSON.stringify({ _tag: 'exited', code: Number(exit[1]) }))
+          ws.close()
+        } else ws.send(new TextEncoder().encode(text.toUpperCase()))
+      },
+    },
+  })
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    home,
+    seen,
+    [Symbol.asyncDispose]: async () => {
+      await server.stop(true)
+      rmSync(home, { recursive: true, force: true })
+    },
+  }
+}
+
+const opened: ShellScript = (ws) => ws.send(JSON.stringify({ _tag: 'opened' }))
+
+test('kurumi shell は、端末を raw にして入力のバイトと画面の大きさの変更を Host に送り、返ったバイトを書き、シェルの終了コードで終わる', async () => {
+  await using host = fakeShellHost(opened)
+  const cli = ptyKurumi(['shell'], host)
+  await eventually(
+    () => host.seen.queries,
+    (q) => q.length === 1,
+  )
+  expect(host.seen.queries[0]).toBe('?columns=100&rows=30')
+  await eventually(cli.cooked, (cooked) => !cooked)
+  cli.write('hello\r')
+  await eventually(cli.output, (o) => o.includes('HELLO'))
+  cli.write('\x03')
+  await eventually(
+    () => host.seen.bytes,
+    (b) => b.includes('\x03'),
+  )
+  cli.resize(120, 40)
+  await eventually(
+    () => host.seen.texts,
+    (t) => t.length === 1,
+  )
+  expect(JSON.parse(host.seen.texts[0]!)).toEqual({ _tag: 'resize', columns: 120, rows: 40 })
+  cli.write('exit 5\r')
+  expect(await cli.exited).toBe(5)
+  expect(cli.cooked()).toBe(true)
+})
+
+test('kurumi shell --session は、その Session の id を Host に渡す', async () => {
+  await using host = fakeShellHost(opened)
+  const cli = ptyKurumi(['shell', '--session', 's-1'], host)
+  await eventually(
+    () => host.seen.queries,
+    (q) => q.length === 1,
+  )
+  expect(host.seen.queries[0]).toBe('?sessionId=s-1&columns=100&rows=30')
+  await eventually(cli.cooked, (cooked) => !cooked)
+  cli.write('exit 0\r')
+  expect(await cli.exited).toBe(0)
+})
+
+test('Host が理由 shell の SessionBusy で断ると、読める文を出して 1 で終わり、端末を戻す', async () => {
+  await using host = fakeShellHost((ws) => {
+    ws.send(JSON.stringify({ _tag: 'SessionBusy', id: 's-1', reason: { _tag: 'shell' } }))
+    ws.close()
+  })
+  const cli = ptyKurumi(['shell', '--session', 's-1'], host)
+  expect(await cli.exited).toBe(1)
+  expect(cli.output()).toContain('session s-1 is busy: a shell is open in it')
+  expect(cli.cooked()).toBe(true)
+})
+
+test('存在しない Session と準備の失敗は、理由を出して 1 で終わる', async () => {
+  await using missing = fakeShellHost((ws) => {
+    ws.send(JSON.stringify({ _tag: 'SessionNotFound', id: 's-9' }))
+    ws.close()
+  })
+  const a = ptyKurumi(['shell', '--session', 's-9'], missing)
+  expect(await a.exited).toBe(1)
+  expect(a.output()).toContain('no session s-9')
+  await using rejected = fakeShellHost((ws) => {
+    ws.send(JSON.stringify({ _tag: 'ShellRejected', message: 'the image is missing' }))
+    ws.close()
+  })
+  const b = ptyKurumi(['shell'], rejected)
+  expect(await b.exited).toBe(1)
+  expect(b.output()).toContain('the image is missing')
+})
+
+test('Host が終了を知らせずに閉じたときは、そう出して 1 で終わる', async () => {
+  await using host = fakeShellHost((ws) => {
+    ws.send(JSON.stringify({ _tag: 'opened' }))
+    ws.close()
+  })
+  const cli = ptyKurumi(['shell'], host)
+  expect(await cli.exited).toBe(1)
+  expect(cli.output()).toContain('the Host closed the shell')
+})
+
+test('標準入力が端末でないと、断って 1 で終わり、Host に繋がない', async () => {
+  await using host = fakeShellHost(opened)
+  const r = await kurumi(['shell'], host)
+  expect(r.code).toBe(1)
+  expect(r.err).toContain('kurumi shell needs a terminal')
+  expect(host.seen.queries).toEqual([])
+})
+
+test('本物の Host の Shell に入り、シェルの終了コードで終わる。Session を指定すると、Run が動いている間は断られる', async () => {
+  const docker = fakeDocker()
+  const host = await docker.start()
+  try {
+    await kurumi(['connection', 'add', 'anthropic'], { ...host, stdin: 'sk-ant-oat-x' })
+    const cli = ptyKurumi(['shell'], host)
+    await eventually(cli.output, (o) => o.includes('$ '))
+    cli.write('echo from-$((40+2))\r')
+    await eventually(cli.output, (o) => o.includes('from-42'))
+    cli.write('exit 3\r')
+    expect(await cli.exited).toBe(3)
+
+    const sent = await kurumi(['send', '--detach', 'hello'], host)
+    const sessionId = /session (\S+)/.exec(sent.err)![1]!
+    const busy = ptyKurumi(['shell', '--session', sessionId], host)
+    expect(await busy.exited).toBe(1)
+    expect(busy.output()).toContain(`session ${sessionId} is busy: run`)
+  } finally {
+    await host.stop()
+    docker.remove()
+  }
+}, 60_000)
