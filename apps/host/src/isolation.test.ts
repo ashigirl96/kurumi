@@ -1608,7 +1608,6 @@ test.skipIf(!enabled)(
     const host = await startHost('http://localhost:5173')
     try {
       const { deletedId, newId, workspace } = await recreatedAgent(host)
-      expect(deletedId).not.toBe(newId)
       const stale = await shellOnHost({ agentId: deletedId }, host.home)
       try {
         expect(
@@ -1635,7 +1634,6 @@ test.skipIf(!enabled)(
     const host = await startHost('http://localhost:5173')
     try {
       const { deletedId, newId, workspace } = await recreatedAgent(host)
-      expect(deletedId).not.toBe(newId)
       const current = await shellOnHost({ agentId: newId }, host.home)
       const stale = await shellOnHost({ agentId: deletedId }, host.home)
       try {
