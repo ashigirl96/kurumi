@@ -1,5 +1,5 @@
 #!/bin/sh
-# 隔離の不変条件（I1・I10〜I14 と Agent Sandbox の契約）を、わざと入れた不具合で壊し、
+# 隔離の不変条件（I1・I10〜I14、Agent 間の隔離、Agent Sandbox の契約）を、わざと入れた不具合で壊し、
 # 持ち場の試験（apps/host/src/isolation.test.ts）が落ちることを確かめる。本物の Docker が要る。
 # 1 つでも MISSED（落ちなかった）か、置換が当たらなかった変異があれば exit 1。
 set -u
@@ -120,6 +120,11 @@ mutate I14-occurrence-operations "$internal_api" "s/(occurrence: \[\x27schedules
 mutate I14-operation-check "$internal_api" 's/if \(!access\.operations\.includes\(operation\)\)/if (false)/' "$internal_api_tests"
 mutate I14-unknown-operation "$internal_api" 's/if \(operation === undefined\)/if (operation === undefined) return yield* app\n      if (false)/' \
   '内部 API は、コンテナの中の curl'
+
+two_agents='Agent A の Run の Agent Sandbox から B の Agent Home は見えず'
+mutate agent-home-of-all-agents "$build_sandbox" "s/agentHomeDir: agentHomeDir\(home, build\.agentId\),/agentHomeDir: join(home, \x27agents\x27),/" "$two_agents"
+mutate agent-gateway-other-grants "$runs" 's/return Effect\.succeed\(grantsOf\(agentId\)\)/return Effect.succeed(grantsOf(db.agents().find((a) => a.id !== agentId)?.id ?? agentId))/' "$two_agents"
+mutate agent-name-tag-ignored "$internal_api" 's/Effect\.succeed\(access\.agentId\)/Effect.succeed(undefined)/' "$two_agents"
 
 mutate contract-session-label "$sandbox" "s/  \.\.\.\(spec\.kind === \x27run\x27 \? \[\x27--label\x27, spec\.sessionLabel\] : \[\]\),\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-entrypoint "$sandbox" "s/  \x27--entrypoint\x27,\n  \x27\/usr\/local\/bin\/kurumi-entry\x27,\n//" \
