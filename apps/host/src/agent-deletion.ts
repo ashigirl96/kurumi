@@ -86,15 +86,16 @@ export const makeAgentDeletion = ({
         },
         catch: (e) => new AgentRejected({ message: messageOf(e) }),
       })
-      if (id === undefined) return yield* new AgentNotFound({ name })
-      yield* proceed(id).pipe(
-        Effect.mapError(
-          (e) =>
-            new AgentRejected({
-              message: `deleting Agent ${name} stopped: ${messageOf(e)}; it accepts nothing meanwhile, and the deletion continues when it is deleted again or at the next Host start`,
-            }),
-        ),
-      )
+      if (id === undefined) yield* new AgentNotFound({ name })
+      else
+        yield* proceed(id).pipe(
+          Effect.mapError(
+            (e) =>
+              new AgentRejected({
+                message: `deleting Agent ${name} stopped: ${messageOf(e)}; it accepts nothing meanwhile, and the deletion continues when it is deleted again or at the next Host start`,
+              }),
+          ),
+        )
     })
 
   /** Host の起動のたびに、API を開く前に呼ぶ。進められなくても起動は止めず、その Agent は削除中のまま何も受け付けない */
@@ -113,7 +114,7 @@ export const makeAgentDeletion = ({
   /** 消せずに残った Agent Sandbox のうち、Session の名札を持たないもの（Run の分は Session の名札で数える） */
   const leftoverShells: Effect.Effect<number | 'unknown'> = Effect.gen(function* () {
     let total = 0
-    for (const id of [...uncleaned]) {
+    for (const id of uncleaned) {
       const n = yield* sandbox.shellLeftovers(id)
       if (n === 0) uncleaned.delete(id)
       total += n

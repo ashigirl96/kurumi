@@ -336,7 +336,7 @@ export const fakeSandbox = () => {
     leftoverOfAgent: (agentId: string, removable = false) =>
       void agentContainers.set(crypto.randomUUID(), { agentId, removable }),
     /** `leftoverOfAgent` で置いたものを、消せるようにする */
-    unstick: () => void agentContainers.forEach((c) => (c.removable = true)),
+    unstick: () => agentContainers.forEach((c) => (c.removable = true)),
     /** 残った Agent Sandbox の問い合わせと、消す要求が失敗する */
     down: (isDown = true) => void (down = isDown),
     /** 以後の `clear` と `clearAgent` を `release` まで止める。止められるのは 1 つの呼び出しではなく、解くまでの全部 */
