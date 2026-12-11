@@ -514,14 +514,14 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         return toRequest(db.request(id)!)
       }),
 
-    openShell: ({ sessionId, columns, rows, output }) =>
-      Effect.gen(function* () {
+    openShell: ({ sessionId, columns, rows, output }) => {
+      const closing = Deferred.makeUnsafe<void>()
+      return Effect.gen(function* () {
         if (hostStopping) return yield* new ShellRejected({ message: 'the Host is stopping' })
         const opened = Deferred.makeUnsafe<
           Pick<ShellProcess, 'write' | 'resize'>,
           SessionNotFound | SessionBusy | ShellRejected
         >()
-        const closing = Deferred.makeUnsafe<void>()
         const ended = Deferred.makeUnsafe<number | undefined>()
         // 接続の fiber が先に消えても片付けが最後まで走るよう、Kurumi の Scope の fiber で動かす
         fork(
@@ -585,7 +585,11 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             Effect.asVoid,
           ),
         }
-      }),
+      }).pipe(
+        // 準備の途中で接続が切れても、Kurumi の Scope の fiber が閉じる合図を受け取れるようにする
+        Effect.onInterrupt(() => Effect.sync(() => Deferred.doneUnsafe(closing, Effect.void))),
+      )
+    },
 
     sendRemark: ({ runId, sessionId }, text) =>
       Effect.try({

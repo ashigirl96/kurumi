@@ -150,6 +150,22 @@ test('シェルが終わると exited が終了コードで終わり、そのと
     }),
   ))
 
+test('Shell の準備の途中で接続が切れると、準備を終えた Agent Sandbox は片付けられ、Session の排他も外れる', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      const sessionId = yield* idleSession(kurumi, t.sandbox)
+      const hold = t.sandbox.holdShells()
+      const opening = yield* Effect.forkChild(open(kurumi, sessionId))
+      yield* hold.arrived
+      yield* Fiber.interrupt(opening)
+      hold.release()
+      yield* (yield* t.sandbox.shell(0)).released
+      yield* quiesce
+      expect((yield* kurumi.sendMessage({ text: 'y', sessionId })).status._tag).toBe('delivered')
+    }),
+  ))
+
 test('Host を止めると、開いている Shell は終わり、Agent Sandbox は片付けられる', () =>
   kurumiTest((t) =>
     Effect.gen(function* () {

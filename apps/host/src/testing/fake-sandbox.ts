@@ -72,12 +72,18 @@ export const fakeSandbox = () => {
   let clearHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
   let exitGate: Deferred.Deferred<void> | undefined
   let actionsGate: Deferred.Deferred<void> | undefined
+  let shellHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
 
   const shellWaitFor = (index: number) =>
     shellWaits.get(index) ?? shellWaits.set(index, Deferred.makeUnsafe<FakeShell>()).get(index)!
 
   const shell = (request: ShellRequest) =>
     Effect.gen(function* () {
+      const hold = shellHold
+      if (hold !== undefined) {
+        Deferred.doneUnsafe(hold.arrived, Effect.void)
+        yield* Deferred.await(hold.gate)
+      }
       if (setupFailure !== undefined) return yield* Effect.fail(new RunSetupError(setupFailure))
       const exited = Deferred.makeUnsafe<number>()
       const released = Deferred.makeUnsafe<void>()
@@ -289,6 +295,18 @@ export const fakeSandbox = () => {
       return () => {
         if (exitGate === gate) exitGate = undefined
         Deferred.doneUnsafe(gate, Effect.void)
+      }
+    },
+    /** イメージを作っている間のように、以後の Shell の準備を `release` まで止める */
+    holdShells: (): ContainerHold => {
+      const hold = { gate: Deferred.makeUnsafe<void>(), arrived: Deferred.makeUnsafe<void>() }
+      shellHold = hold
+      return {
+        arrived: Deferred.await(hold.arrived),
+        release: () => {
+          if (shellHold === hold) shellHold = undefined
+          Deferred.doneUnsafe(hold.gate, Effect.void)
+        },
       }
     },
     /** イメージを作っている間のように、Action の一覧を `release` まで返さない */
