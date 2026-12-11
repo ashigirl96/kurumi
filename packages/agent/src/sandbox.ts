@@ -6,27 +6,39 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 
-export type SandboxSpec = {
+export type SandboxBase = {
   readonly name: string
   readonly label: string
-  /** Agent のコンテナにだけ付ける。会話記録を mount したまま残ったものを、Host が覚えていなくても見分ける */
-  readonly sessionLabel: string
   readonly image: string
   /** `uid:gid` */
   readonly user: string
-  readonly configDir: string
   readonly codemodeDir: string
   readonly instructionsDir: string
   /** Agent の HOME。全 Session で共通で、Run をまたいで残る */
   readonly agentHomeDir: string
-  /** その Session の Run にだけ、Agent Home の `session/` に重ねて見せる */
-  readonly sessionWorkspaceDir: string
-  /** Session の会話記録の置き場。/cfg の残りは Run ごとに新しい */
-  readonly projectsDir: string
   readonly caBundlePath: string
   readonly gatewaySocketDir: string
   readonly proxyToken: string
 }
+
+export type SandboxSpec = SandboxBase &
+  (
+    | {
+        readonly kind: 'run'
+        /** Agent のコンテナにだけ付ける。会話記録を mount したまま残ったものを、Host が覚えていなくても見分ける */
+        readonly sessionLabel: string
+        readonly configDir: string
+        /** Session の会話記録の置き場。/cfg の残りは Run ごとに新しい */
+        readonly projectsDir: string
+        /** その Session の Run にだけ、Agent Home の `session/` に重ねて見せる */
+        readonly sessionWorkspaceDir: string
+      }
+    | {
+        readonly kind: 'shell'
+        /** Session を指定した Shell にだけ、Agent Home の `session/` に重ねて見せる */
+        readonly sessionWorkspaceDir: string | undefined
+      }
+  )
 
 export type Sandbox = {
   readonly spawn: (
@@ -35,6 +47,11 @@ export type Sandbox = {
   ) => ChildProcessByStdio<Writable, Readable, null>
   /** 作った Agent Sandbox のコンテナを消す。消せたかを返す */
   readonly remove: () => Promise<boolean>
+  /** 疑似端末の下で bash を動かす。`kind: 'shell'` の Agent Sandbox だけが使える */
+  readonly spawnShell: (
+    size: { readonly columns: number; readonly rows: number },
+    onData: (bytes: Uint8Array) => void,
+  ) => Pick<Bun.Subprocess, 'terminal' | 'exited' | 'kill'>
   /** spawn したコンテナが Credential Gateway に繋げず終わっていれば、Run の失敗の理由 */
   readonly setupFailure: () => string | undefined
 }
@@ -85,8 +102,12 @@ export const containerEnv = (spec: SandboxSpec): Record<string, string> => {
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     // CLI は system prompt の今日の日付をプロセスの時刻帯で作る
     TZ: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    // bash の履歴は Agent Home に残すと、後の Run の Agent が読む
+    ...(spec.kind === 'shell' ? { HISTFILE: shellHistFile } : {}),
   }
 }
+
+const shellHistFile = '/tmp/.bash_history'
 
 /** 値は argv に載せず（ホストの ps に見える）、docker の client の環境から `-e KEY` で渡す */
 export const dockerRunArgs = (
@@ -95,15 +116,14 @@ export const dockerRunArgs = (
   envKeys: readonly string[],
 ): string[] => [
   'run',
-  '-i',
+  spec.kind === 'shell' ? '-it' : '-i',
   '--rm',
   '--init',
   '--name',
   spec.name,
   '--label',
   spec.label,
-  '--label',
-  spec.sessionLabel,
+  ...(spec.kind === 'run' ? ['--label', spec.sessionLabel] : []),
   '--cap-drop',
   'ALL',
   '--security-opt',
@@ -123,10 +143,9 @@ export const dockerRunArgs = (
   // Docker の tmpfs は既定で noexec で、/tmp で作った実行ファイルが動かない
   '--tmpfs',
   '/tmp:exec',
-  '-v',
-  `${spec.configDir}:/cfg`,
-  '-v',
-  `${spec.projectsDir}:/cfg/projects`,
+  ...(spec.kind === 'run'
+    ? ['-v', `${spec.configDir}:/cfg`, '-v', `${spec.projectsDir}:/cfg/projects`]
+    : []),
   '-v',
   `${spec.codemodeDir}:${containerCodemodeDir}:ro`,
   '-v',
@@ -135,11 +154,16 @@ export const dockerRunArgs = (
   `${spec.instructionsDir}:/etc/claude-code:ro`,
   '-v',
   `${spec.agentHomeDir}:${containerHome}`,
-  '-v',
-  `${spec.sessionWorkspaceDir}:${containerSessionWorkspace}`,
-  // 書き込める HOME がイメージの中身を隠すので、Plugin のディレクトリだけを読み取り専用で重ねる
-  '--mount',
-  `type=image,source=${spec.image},image-subpath=${kurumiPluginsSubpath},target=${containerCodemodeDir}/plugins`,
+  ...(spec.sessionWorkspaceDir === undefined
+    ? []
+    : ['-v', `${spec.sessionWorkspaceDir}:${containerSessionWorkspace}`]),
+  // 書き込める HOME がイメージの中身を隠すので、Plugin のディレクトリだけを読み取り専用で重ねる。Shell には重ねず、イメージの `kurumi` Plugin を見せない
+  ...(spec.kind === 'run'
+    ? [
+        '--mount',
+        `type=image,source=${spec.image},image-subpath=${kurumiPluginsSubpath},target=${containerCodemodeDir}/plugins`,
+      ]
+    : []),
   '-v',
   `${spec.caBundlePath}:${containerCaBundle}:ro`,
   '-w',
@@ -167,6 +191,8 @@ const dockerClientEnv = () =>
       return value === undefined ? [] : [[key, value]]
     }),
   )
+
+const shellClientEnv = () => ({ ...dockerClientEnv(), DOCKER_CLI_HINTS: 'false' })
 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
@@ -198,6 +224,7 @@ export const createSandbox = (spec: SandboxSpec): Sandbox => {
   let gatewayUnreachable = false
   return {
     spawn: (command, options = {}) => {
+      if (spec.kind !== 'run') throw new Error('only a run sandbox spawns a process over pipes')
       // Linux の Docker は、bind mount の中に無い入れ子の mount 先を root の持ち物で作り、Host が Run の後に消せなくなる
       mkdirSync(join(spec.configDir, 'projects'), { recursive: true, mode: 0o700 })
       for (const name of configLinks)
@@ -213,6 +240,18 @@ export const createSandbox = (spec: SandboxSpec): Sandbox => {
         signal: options.signal,
       })
       child.once('exit', (code) => {
+        if (code === gatewayUnreachableExitCode) gatewayUnreachable = true
+      })
+      return child
+    },
+    spawnShell: ({ columns, rows }, onData) => {
+      if (spec.kind !== 'shell') throw new Error('only a shell sandbox spawns a terminal')
+      const env = containerEnv(spec)
+      const child = Bun.spawn(['docker', ...dockerRunArgs(spec, ['bash'], Object.keys(env))], {
+        env: { ...shellClientEnv(), ...env },
+        terminal: { cols: columns, rows, data: (_, bytes) => onData(bytes) },
+      })
+      void child.exited.then((code) => {
         if (code === gatewayUnreachableExitCode) gatewayUnreachable = true
       })
       return child

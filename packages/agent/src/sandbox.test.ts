@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { agentImageTag } from './image.ts'
 import { containerEnv, dockerRunArgs, type SandboxSpec } from './sandbox.ts'
 
-const spec: SandboxSpec = {
+const spec: Extract<SandboxSpec, { kind: 'run' }> = {
+  kind: 'run',
   name: 'kurumi-abc',
   label: 'kurumi',
   sessionLabel: 'kurumi.session=s',
@@ -31,6 +32,61 @@ test('値は argv に載せず、キーだけを渡す', () => {
   const args = dockerRunArgs(spec, ['claude'], Object.keys(env))
   expect(args.join(' ')).not.toContain('turn-token')
   expect(pairs(args)).toContain('-e HTTPS_PROXY')
+})
+
+const shell: SandboxSpec = {
+  kind: 'shell',
+  name: 'kurumi-shell-abc',
+  label: 'kurumi',
+  image: 'kurumi-agent:x',
+  user: '501:20',
+  codemodeDir: '/h/etc/codemode',
+  instructionsDir: '/h/etc/claude-code',
+  agentHomeDir: '/h/agent',
+  sessionWorkspaceDir: '/h/sessions/s/workspace',
+  caBundlePath: '/h/ca/bundle.crt',
+  gatewaySocketDir: '/h/runs/abc/gateway',
+  proxyToken: 'turn-token',
+}
+
+const shellArgs = (changes: Partial<typeof shell> = {}) => {
+  const s = { ...shell, ...changes } as SandboxSpec
+  return dockerRunArgs(s, ['bash'], Object.keys(containerEnv(s)))
+}
+
+test('Shell は端末付きで bash を動かし、Run と同じ隔離と HOME と作業ディレクトリを持つ', () => {
+  const args = shellArgs()
+  const run = dockerRunArgs(spec, ['claude'], Object.keys(containerEnv(spec)))
+  expect(args).toContain('-it')
+  expect(args).toContain('--read-only')
+  expect(args.slice(-2)).toEqual(['kurumi-agent:x', 'bash'])
+  for (const flag of [
+    '--cap-drop ALL',
+    '--network none',
+    '--user 501:20',
+    '-w /home/kurumi/workspace',
+    '-e HOME=/home/kurumi',
+  ])
+    expect(pairs(args)).toContain(flag)
+  expect(pairs(args)).toContain('-v /h/agent:/home/kurumi')
+  expect(pairs(run)).toContain('-v /h/agent:/home/kurumi')
+})
+
+test('Shell は Kurumi Home の名札だけを付け、会話記録と設定と Codemode の Plugin を重ねない', () => {
+  const args = shellArgs()
+  expect(pairs(args).filter((p) => p.startsWith('--label '))).toEqual(['--label kurumi'])
+  expect(args.join(' ')).not.toContain('/cfg')
+  expect(args).not.toContain('--mount')
+  expect(args.join(' ')).not.toContain('image-subpath')
+})
+
+test('Shell の履歴は /tmp の tmpfs に向け、Session を指定したときだけ Session Workspace を重ねる', () => {
+  expect(containerEnv(shell)['HISTFILE']).toStartWith('/tmp/')
+  expect(containerEnv(spec)['HISTFILE']).toBeUndefined()
+  expect(pairs(shellArgs())).toContain('-v /h/sessions/s/workspace:/home/kurumi/session')
+  expect(shellArgs({ sessionWorkspaceDir: undefined }).join(' ')).not.toContain(
+    '/home/kurumi/session',
+  )
 })
 
 test('コンテナの環境は、入口が待つ 127.0.0.1 のプロキシと CA の束を指し、本物の秘密の代わりに偽の値を持つ', () => {

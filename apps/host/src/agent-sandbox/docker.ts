@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 
 import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
 import { makeInbox, runAgent, userMessage } from '@kurumi/agent/agent'
@@ -13,7 +14,7 @@ import {
 import type { ToolCall } from '@kurumi/host-api'
 import { Clock, Effect, Layer } from 'effect'
 
-import { prepareAgentHome, projectsDir, sessionWorkspaceDir } from '../home.ts'
+import { prepareAgentHome, projectsDir, runTmpDir, sessionWorkspaceDir } from '../home.ts'
 import { internalConnection, internalHost, runTagHeader } from '../internal-api.ts'
 import { buildAgentSandbox } from './build.ts'
 import {
@@ -97,12 +98,14 @@ const startAgentRun = (
         ),
       )
       yield* setup.prepare
+      const configDir = join(runTmpDir(home, runId), 'cfg')
       const { url, tag } = setup.internalApi
       const { sandbox, proxyToken } = yield* buildAgentSandbox(home, {
         id: runId,
         // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
         prepare: Effect.try({
           try: () => {
+            mkdirSync(configDir, { recursive: true, mode: 0o700 })
             mkdirSync(projects, { recursive: true, mode: 0o700 })
             prepareAgentHome(home, sessionId)
           },
@@ -120,6 +123,8 @@ const startAgentRun = (
         },
         spec: (base) => ({
           ...base,
+          kind: 'run',
+          configDir,
           sessionLabel: sessionLabel(sessionId),
           sessionWorkspaceDir: sessionWorkspaceDir(home, sessionId),
           projectsDir: projects,

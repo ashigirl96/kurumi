@@ -64,7 +64,8 @@ let hostServer: Server
 let hostServerHits = 0
 let gateway: CredentialGateway
 let sandbox: Sandbox
-let spec: SandboxSpec | undefined
+type RunSpec = Extract<SandboxSpec, { readonly kind: 'run' }>
+let spec: RunSpec | undefined
 const sessionId = crypto.randomUUID()
 const otherSessionId = crypto.randomUUID()
 const events: GatewayEvent[] = []
@@ -154,6 +155,7 @@ beforeAll(async () => {
     await readActions(image),
   )
   spec = {
+    kind: 'run',
     name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel(dir),
     sessionLabel: sessionLabel(sessionId),
@@ -193,7 +195,7 @@ const sh = async (script: string, box = sandbox) => {
 const outcome = (r: { code: number | null; started: boolean }) =>
   !r.started ? 'not started' : r.code === 0 ? 'succeeded' : 'failed'
 
-const freshSandbox = (suffix: string, changes: Partial<SandboxSpec> = {}) =>
+const freshSandbox = (suffix: string, changes: Partial<RunSpec> = {}) =>
   createSandbox({
     ...spec!,
     name: `${spec!.name}-${suffix}`,
@@ -204,7 +206,7 @@ const freshSandbox = (suffix: string, changes: Partial<SandboxSpec> = {}) =>
 const withFreshSandbox = async <A>(
   suffix: string,
   use: (box: Sandbox) => Promise<A>,
-  changes?: Partial<SandboxSpec>,
+  changes?: Partial<RunSpec>,
 ) => {
   const box = freshSandbox(suffix, changes)
   try {

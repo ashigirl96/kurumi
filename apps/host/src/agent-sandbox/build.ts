@@ -7,6 +7,7 @@ import {
   dockerLabel,
   gatewaySocket,
   type Sandbox,
+  type SandboxBase,
   type SandboxSpec,
 } from '@kurumi/agent/sandbox'
 import { ensureCa } from '@kurumi/credential-gateway/ca'
@@ -28,8 +29,6 @@ import {
 } from '../home.ts'
 import type { RunSetupError } from './service.ts'
 
-type SandboxBase = Omit<SandboxSpec, 'sessionLabel' | 'projectsDir' | 'sessionWorkspaceDir'>
-
 export type SandboxBuild = {
   /** コンテナ名 `kurumi-<id>` と、作業用ディレクトリの名前になる */
   readonly id: string
@@ -48,12 +47,9 @@ const tmpDirs = (home: string, id: string) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const dir = runTmpDir(home, id)
-      const dirs = {
-        configDir: join(dir, 'cfg'),
-        gatewaySocketDir: join(dir, 'gateway'),
-      }
-      for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 })
-      return { dir, dirs }
+      const gatewaySocketDir = join(dir, 'gateway')
+      mkdirSync(gatewaySocketDir, { recursive: true, mode: 0o700 })
+      return { dir, gatewaySocketDir }
     }),
     ({ dir }) => Effect.promise(() => removeTree(dir)),
   )
@@ -68,7 +64,7 @@ export const buildAgentSandbox = Effect.fnUntraced(function* (home: string, buil
     ],
     { concurrency: 'unbounded' },
   )
-  const { dirs } = yield* tmpDirs(home, build.id)
+  const { gatewaySocketDir } = yield* tmpDirs(home, build.id)
   yield* build.prepare
   const proxyToken = crypto.randomUUID()
   yield* Effect.acquireRelease(
@@ -77,7 +73,7 @@ export const buildAgentSandbox = Effect.fnUntraced(function* (home: string, buil
         ca,
         tmpDir: tmpDir(home),
         proxyToken,
-        socketPath: gatewaySocket(dirs.gatewaySocketDir),
+        socketPath: gatewaySocket(gatewaySocketDir),
         ...build.gateway,
       }),
     ),
@@ -88,7 +84,7 @@ export const buildAgentSandbox = Effect.fnUntraced(function* (home: string, buil
     label: dockerLabel(home),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
-    ...dirs,
+    gatewaySocketDir,
     codemodeDir: codemodeDir(home),
     instructionsDir: instructionsDir(home),
     agentHomeDir: agentHomeDir(home),
