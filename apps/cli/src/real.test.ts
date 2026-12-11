@@ -111,6 +111,7 @@ test.skipIf(token === undefined)(
   'CLI から始めた Run を Host が本物の Claude Code で最後まで動かし、コンテナを残さない',
   async () => {
     expect((await kurumi(['connection', 'add', 'anthropic'], token)).code).toBe(0)
+    expect((await kurumi(['grant', 'add', 'anthropic'])).code).toBe(0)
     const r = await start(
       'Write the word kurumi-ok into ~/workspace/answer.txt with the Bash tool, then reply with exactly: kurumi-ok',
     )
@@ -136,6 +137,7 @@ test.skipIf(token === undefined)(
   'anthropic の Connection だけの Run で、Agent が WebFetch で公開のページの題名を読む',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const r = await start(
       'Use the WebFetch tool to fetch https://example.com and reply with exactly the title of the page.',
     )
@@ -157,7 +159,9 @@ test.skipIf(token === undefined || githubPat === undefined)(
   async () => {
     // 同じ host で前の試験が足した anthropic があれば、足し直しは断られるだけでよい
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     expect((await kurumi(['connection', 'add', 'github'], githubPat)).code).toBe(0)
+    expect((await kurumi(['grant', 'add', 'github'])).code).toBe(0)
     const marker = `kurumi-codemode-${crypto.randomUUID().slice(0, 8)}`
     const github = (path: string, init: RequestInit = {}) =>
       fetch(`https://api.github.com/repos/${sandboxRepo}${path}`, {
@@ -213,6 +217,7 @@ test.skipIf(token === undefined)(
   'Agent が案内だけを頼りに kurumi Plugin で Schedule を登録し、Host API に同じ Schedule が出る',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const marker = `kurumi-schedule-${crypto.randomUUID().slice(0, 8)}`
     const r = await start(
       `Using only the Actions listed in your rules, add a Schedule named ${marker} that runs once on 2030-01-01 at 09:00 Asia/Tokyo with the prompt "Say hello". Reply with exactly: done`,
@@ -245,6 +250,7 @@ test.skipIf(token === undefined)(
   'Agent が kurumi Plugin の messages.send で出した Remark が、Credential Gateway と Internal API を通って、その Run の Session に Reply より前に記録される',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const marker = `kurumi-remark-${crypto.randomUUID().slice(0, 8)}`
     const r = await start(
       `Using only the Actions listed in your rules, send a Remark whose text is exactly ${marker}. Then reply with exactly: done`,
@@ -283,6 +289,7 @@ test.skipIf(token === undefined)(
   '同じ Session の 2 つ目の Run の Agent が、1 つ目の Run で伝えた言葉を答え、1 つ目の Run のファイルを ~/session で読める',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const code = word()
     const content = word()
     const first = await start(
@@ -306,6 +313,7 @@ test.skipIf(token === undefined)(
   '会話記録を消した後と、発言の行を抜いた後の Run は、会話記録の消失という理由で失敗する',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const removed = await start(remember(word()))
     expect(removed.code).toBe(0)
     rmSync(transcriptOf(removed.session))
@@ -331,6 +339,7 @@ test.skipIf(token === undefined)(
   'コンパクションの後も、前の Run の uuid が会話記録に残り、同じ Session の Run が続く',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const code = word()
     const first = await start(remember(code))
     expect(first.code).toBe(0)
@@ -352,6 +361,7 @@ test.skipIf(token === undefined)(
   () =>
     withFreshHost(async () => {
       await kurumi(['connection', 'add', 'anthropic'], token)
+      await kurumi(['grant', 'add', 'anthropic'])
       const code = word()
       const content = word()
       const file = `${word()}.txt`
@@ -374,6 +384,7 @@ test.skipIf(token === undefined)(
   '2 つの Session の Run が同時に動き、それぞれの次の Run が自分の Session の言葉だけを答え、片方が ~/workspace に書いたファイルをもう片方が読める',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const [codeA, codeB, content] = [word(), word(), word()]
     const file = `${word()}.txt`
     const [a, b] = await Promise.all([
@@ -413,6 +424,7 @@ test.skipIf(token === undefined)(
   'ツールの呼び出しの途中で止めた Run の後の Run が、同じ Session の会話を続け、呼び出しが途中で終わったことを答える',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const code = word()
     const first = await start(remember(code))
     expect(first.code).toBe(0)
@@ -455,6 +467,7 @@ test.skipIf(token === undefined)(
   'ツールの呼び出しの途中で止めると、Agent が読んだ Message は返事なしに、待っていた Message は待ちに戻り、止めた後に Run は始まらず、次の Message で待ちの Message も処理される',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const code = word()
     const first = await start(remember(code))
     expect(first.code).toBe(0)
@@ -504,6 +517,7 @@ test.skipIf(token === undefined)(
   'Run の最中に kurumi send -s で足した Message に、同じ Run の中で Reply が返り、新しい Run は始まらない',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const first = await start(
       'Run `sleep 10 && echo slept` with the Bash tool, then reply with the word first-done.',
       '--detach',
@@ -546,6 +560,7 @@ test.skipIf(token === undefined)(
   '発言が流れた直後に止めた Run の後も、同じ Session の Run は会話記録の消失で失敗しない',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const run = await start(
       'Run `echo 1` with the Bash tool, then reply with exactly: done',
       '--detach',
@@ -568,9 +583,10 @@ const toolCallsOf = async (run: string) => (await api(`/runs/${run}`)).toolCalls
 
 const addConnections = async () => {
   await kurumi(['connection', 'add', 'anthropic'], token)
+  await kurumi(['grant', 'add', 'anthropic'])
   // 足し済みなら断られるだけで、秘密は検証されないので、Action の案内を出すだけなら偽の PAT でよい
   await kurumi(['connection', 'add', 'github'], githubPat ?? 'github_pat_dummy')
-  await kurumi(['connection', 'enable', 'github'])
+  await kurumi(['grant', 'add', 'github'])
 }
 
 test.skipIf(token === undefined)(
@@ -626,7 +642,7 @@ test.skipIf(token === undefined)(
 )
 
 test.skipIf(token === undefined)(
-  '同時に動く 2 つの Session の Run は同じ Action の案内を読み、Connection を無効にすると、次の Run からはその Plugin の Action を読まず、kurumi の Action は読み続ける',
+  '同時に動く 2 つの Session の Run は同じ Action の案内を読み、Grant を外すと、次の Run からはその Plugin の Action を読まず、kurumi の Action は読み続ける',
   async () => {
     await addConnections()
     const ask =
@@ -638,14 +654,14 @@ test.skipIf(token === undefined)(
       for (const r of enabled) expect(r.out).toContain('kurumi.schedules.add')
       expect(enabled[0].session).not.toBe(enabled[1].session)
 
-      expect((await kurumi(['connection', 'disable', 'github'])).code).toBe(0)
+      expect((await kurumi(['grant', 'remove', 'github'])).code).toBe(0)
       const disabled = await start(ask)
       expect(disabled.code).toBe(0)
       expect(disabled.out).toContain('kurumi.schedules.add')
       expect(disabled.out).not.toContain('github')
       expect(await toolCallsOf(disabled.run)).toEqual([])
     } finally {
-      await kurumi(['connection', 'enable', 'github'])
+      await kurumi(['grant', 'add', 'github'])
     }
   },
   600_000,
@@ -656,7 +672,7 @@ test.skipIf(token === undefined || githubPat === undefined)(
   async () => {
     await addConnections()
     try {
-      expect((await kurumi(['connection', 'plugin', 'disable', 'github'])).code).toBe(0)
+      expect((await kurumi(['grant', 'plugin', 'disable', 'github'])).code).toBe(0)
       const r = await start(
         `With Bash, run these three commands one at a time, and reply with their outputs, one per line, and nothing else: gh api repos/${sandboxRepo} --jq .private ; git ls-remote https://github.com/${sandboxRepo} HEAD ; codemode exec 'return typeof github'`,
       )
@@ -671,7 +687,7 @@ test.skipIf(token === undefined || githubPat === undefined)(
       for (const h of ['api.github.com', 'github.com'])
         expect(run.events).toContainEqual(expect.objectContaining({ kind: 'sent', host: h }))
     } finally {
-      await kurumi(['connection', 'plugin', 'enable', 'github'])
+      await kurumi(['grant', 'plugin', 'enable', 'github'])
     }
   },
   300_000,
@@ -682,6 +698,7 @@ test.skipIf(token === undefined)(
   'Host を Run の途中で kill -9 で止めて起こし直すと、残ったコンテナが消えた後、同じ Session の次の Run が前の会話を覚えている',
   async () => {
     await kurumi(['connection', 'add', 'anthropic'], token)
+    await kurumi(['grant', 'add', 'anthropic'])
     const code = word()
     const first = await start(remember(code))
     expect(first.code).toBe(0)

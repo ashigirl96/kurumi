@@ -3,6 +3,7 @@ import { afterAll, afterEach, expect, spyOn, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import type {
   Connection,
+  Grant,
   Message,
   Occurrence,
   Remark,
@@ -37,6 +38,7 @@ const { createAgent } = await import('@ui-sdk/react/agent')
 const {
   ActionsPanel,
   ConnectionsPanel,
+  GrantsPanel,
   HostPanel,
   Navigate,
   RunsPanel,
@@ -60,7 +62,6 @@ afterAll(async () => {
 const connections: Connection[] = [
   {
     name: 'anthropic',
-    enabled: true,
     destinations: [
       {
         host: 'api.anthropic.com',
@@ -71,8 +72,7 @@ const connections: Connection[] = [
   },
   {
     name: 'github',
-    plugin: { name: 'github', enabled: false },
-    enabled: false,
+    plugin: { name: 'github' },
     destinations: [
       {
         host: 'api.github.com',
@@ -87,6 +87,14 @@ const templates: Template[] = connections.map(({ plugin, ...c }) => ({
   secretPrefix: '',
   ...(plugin ? { plugin: plugin.name } : {}),
 }))
+const grants: Grant[] = [
+  { connection: 'anthropic', destinations: connections[0]!.destinations },
+  {
+    connection: 'github',
+    destinations: connections[1]!.destinations,
+    plugin: { name: 'github', enabled: false },
+  },
+]
 const now = Date.now()
 const runs: Run[] = [
   {
@@ -182,9 +190,6 @@ test('an agent finds every Connections control by name and can fill the form', a
     'Connection name (optional)',
     'Secret',
     'Add connection',
-    'Enable anthropic',
-    'Enable github',
-    'Enable plugin github of github',
     'Remove anthropic',
     'Remove github',
   ]) {
@@ -206,20 +211,34 @@ test('an agent finds every Connections control by name and can fill the form', a
   expect(remove.ok).toBe(false)
 })
 
-test('each Connection has a switch named after it that shows whether it is enabled, and a failed change shows its message', async () => {
+test('a Connection has no switch: it is used only through a Grant, and the table says so', () => {
   render(<ConnectionsPanel connections={connections} templates={templates} refresh={refresh} />)
-  const anthropic = screen.getByRole('switch', { name: 'Enable anthropic' })
-  const github = screen.getByRole('switch', { name: 'Enable github' })
-  expect(anthropic.getAttribute('aria-checked')).toBe('true')
-  expect(github.getAttribute('aria-checked')).toBe('false')
-  fireEvent.click(github)
-  expect((await screen.findByRole('alert')).textContent).toContain('Host')
-  expect(github.getAttribute('aria-checked')).toBe('false')
+  expect(screen.queryAllByRole('switch')).toEqual([])
+  expect(screen.getByText(/grants nothing/)).toBeTruthy()
 })
 
-test('a Connection with a Plugin has a second switch for the Plugin, and a Connection without one has none', async () => {
+test('an agent finds every Grants control by name', async () => {
+  const agent = createAgent({ allow: (step) => !step.confirm })
+  render(<GrantsPanel grants={grants} connections={connections} refresh={refresh} />)
+  const labels = named(agent)
+  for (const label of [
+    'Connection',
+    'Grant connection',
+    'Enable plugin github of github',
+    'Revoke anthropic',
+    'Revoke github',
+  ])
+    expect(labels, `${label} is missing from the snapshot`).toContain(label)
+})
+
+test('the Grants panel tells that a disabled Plugin still lets the agent use the credential', () => {
+  render(<GrantsPanel grants={grants} connections={connections} refresh={refresh} />)
+  expect(screen.getByText(/can still use the credential/)).toBeTruthy()
+})
+
+test('a Grant with a Plugin has a switch for the Plugin that shows whether it is on, and a Grant without one has none', async () => {
   fetching.mockClear()
-  render(<ConnectionsPanel connections={connections} templates={templates} refresh={refresh} />)
+  render(<GrantsPanel grants={grants} connections={connections} refresh={refresh} />)
   const plugin = screen.getByRole('switch', { name: 'Enable plugin github of github' })
   expect(plugin.getAttribute('aria-checked')).toBe('false')
   expect(screen.queryByRole('switch', { name: /Enable plugin .* of anthropic/ })).toBeNull()
@@ -228,8 +247,20 @@ test('a Connection with a Plugin has a second switch for the Plugin, and a Conne
   const [input, init] = fetching.mock.calls[0]!
   const request = input instanceof Request ? input : new Request(input, init)
   expect(request.method).toBe('PUT')
-  expect(new URL(request.url).pathname).toBe('/api/connections/github/plugin/enabled')
+  expect(new URL(request.url).pathname).toBe('/api/grants/github/plugin/enabled')
   expect(await request.json()).toEqual({ enabled: true })
+})
+
+test('the Grants panel offers only the connections not yet granted, and granting sends the chosen one', async () => {
+  fetching.mockClear()
+  render(<GrantsPanel grants={[grants[0]!]} connections={connections} refresh={refresh} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Grant connection' }))
+  await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
+  const [input, init] = fetching.mock.calls[0]!
+  const request = input instanceof Request ? input : new Request(input, init)
+  expect(request.method).toBe('POST')
+  expect(new URL(request.url).pathname).toBe('/api/grants')
+  expect(await request.json()).toEqual({ connection: 'github' })
 })
 
 test('an agent finds every Runs control by name and can write a message', async () => {

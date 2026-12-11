@@ -21,6 +21,24 @@ import { makeSchedules, type ScheduleOperations } from './schedules/schedules.ts
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
+const missingModelGrant = () =>
+  new RunSetupError(
+    `the Agent has no Grant for a Connection to ${modelApi}; add one with \`kurumi grant add <connection>\` (e.g. anthropic)`,
+  )
+
+const requireModelGrant = (snapshot: GrantSnapshot) =>
+  snapshot.credentials.has(modelApi) ? Effect.void : Effect.fail(missingModelGrant())
+
+const shellSettingsFor = (deniedHostsFile: string) => (snapshot: GrantSnapshot) =>
+  Effect.try({
+    try: () => ({
+      credentials: snapshot.credentials,
+      deniedHosts: readDeniedHosts(deniedHostsFile),
+      codemodeConfig: codemodeConfigOf(snapshot.grants),
+    }),
+    catch: (e) => new RunSetupError(messageOf(e)),
+  })
+
 /** Host の唯一のユースケースの入口。HTTP にも CLI にも依存しない */
 export class Kurumi extends Context.Service<
   Kurumi,
@@ -86,21 +104,7 @@ export class Kurumi extends Context.Service<
             try: () => store.snapshot(agentId),
             catch: (e) => new RunSetupError(messageOf(e)),
           })
-        const missingModelGrant = () =>
-          new RunSetupError(
-            `the Agent has no Grant for a Connection to ${modelApi}; add one with \`kurumi grant add <connection>\` (e.g. anthropic)`,
-          )
-        const requireModelGrant = (snapshot: GrantSnapshot) =>
-          snapshot.credentials.has(modelApi) ? Effect.void : Effect.fail(missingModelGrant())
-        const shellSettingsOf = (snapshot: GrantSnapshot) =>
-          Effect.try({
-            try: () => ({
-              credentials: snapshot.credentials,
-              deniedHosts: readDeniedHosts(deniedHostsFile),
-              codemodeConfig: codemodeConfigOf(snapshot.grants),
-            }),
-            catch: (e) => new RunSetupError(messageOf(e)),
-          })
+        const shellSettingsOf = shellSettingsFor(deniedHostsFile)
         // 1 度の Grant の読みから、Credential の表・Codemode の設定・Action の案内をすべて作る
         const settings = (agentId: string) =>
           Effect.gen(function* () {

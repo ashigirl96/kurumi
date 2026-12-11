@@ -5,6 +5,7 @@ import { host } from './host.ts'
 import {
   ActionsPanel,
   ConnectionsPanel,
+  GrantsPanel,
   HostPanel,
   Navigate,
   RunsPanel,
@@ -34,6 +35,7 @@ const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
 
 const loadStatus = () => host((c) => c.status())
 const loadConnections = () => host((c) => c.connections.list())
+const loadGrants = () => host((c) => c.grants.list({ query: {} }))
 const loadTemplates = () => host((c) => c.connections.templates())
 const loadActions = () => host((c) => c.actions.list())
 const loadRuns = () => host((c) => c.runs.list())
@@ -54,6 +56,7 @@ const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
 export const App = () => {
   const status = usePoll(loadStatus, 2000)
   const connections = usePoll(loadConnections, 5000)
+  const grants = usePoll(loadGrants, 5000)
   const templates = usePoll(loadTemplates, 60_000)
   const actions = usePoll(loadActions, 5000)
   const runs = usePoll(loadRuns, 1000)
@@ -101,6 +104,7 @@ export const App = () => {
             <TabsList aria-label="Kurumi">
               <TabsTab value="host">Host</TabsTab>
               <TabsTab value="connections">Connections</TabsTab>
+              <TabsTab value="grants">Grants</TabsTab>
               <TabsTab value="actions">Actions</TabsTab>
               <TabsTab value="runs">Runs</TabsTab>
               <TabsTab value="sessions">Sessions</TabsTab>
@@ -114,6 +118,13 @@ export const App = () => {
                 connections={connections.value}
                 templates={templates.value ?? []}
                 refresh={connections.refresh}
+              />
+            </TabsPanel>
+            <TabsPanel value="grants">
+              <GrantsPanel
+                grants={grants.value}
+                connections={connections.value}
+                refresh={grants.refresh}
               />
             </TabsPanel>
             <TabsPanel value="actions">

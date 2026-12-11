@@ -303,12 +303,12 @@ const connection = Command.make('connection').pipe(
       Effect.fn(function* () {
         for (const c of yield* (yield* Host).connections.list())
           yield* Console.log(
-            `${c.name}\t${c.enabled ? 'enabled' : 'disabled'}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${c.plugin === undefined ? '-' : c.plugin.enabled ? c.plugin.name : `${c.plugin.name} (disabled)`}`,
+            `${c.name}\t${c.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${c.plugin?.name ?? '-'}`,
           )
       }),
     ).pipe(
       Command.withDescription(
-        'List Connections with whether they are enabled, destinations and Plugin',
+        'List Connections with destinations and Plugin. A Connection is used by an Agent only once it has a Grant',
       ),
     ),
     Command.make(
@@ -340,59 +340,9 @@ const connection = Command.make('connection').pipe(
         })
         yield* Console.log(`added ${added.name}`)
       }),
-    ).pipe(Command.withDescription('Add a Connection, reading the secret from stdin')),
-    ...[true, false].map((enabled) =>
-      Command.make(
-        enabled ? 'enable' : 'disable',
-        {
-          name: Argument.String('name').pipe(
-            Argument.withDescription(
-              enabled ? 'Connection every Run will use' : 'Connection no Run will use',
-            ),
-          ),
-        },
-        Effect.fn(function* ({ name }) {
-          yield* (yield* Host).connections.setEnabled({ params: { name }, payload: { enabled } })
-          yield* Console.log(`${enabled ? 'enabled' : 'disabled'} ${name}`)
-        }),
-      ).pipe(
-        Command.withDescription(
-          enabled ? 'Enable a Connection for all Runs' : 'Disable a Connection for all Runs',
-        ),
-      ),
-    ),
-    Command.make('plugin').pipe(
-      Command.withDescription('Choose whether a Connection offers its Plugin to Agents'),
-      Command.withSubcommands(
-        [true, false].map((enabled) =>
-          Command.make(
-            enabled ? 'enable' : 'disable',
-            {
-              name: Argument.String('name').pipe(
-                Argument.withDescription(
-                  enabled
-                    ? 'Connection whose Plugin every Run will be offered'
-                    : 'Connection whose Plugin no Run will be offered',
-                ),
-              ),
-            },
-            Effect.fn(function* ({ name }) {
-              const updated = yield* (yield* Host).connections.setPluginEnabled({
-                params: { name },
-                payload: { enabled },
-              })
-              yield* Console.log(
-                `${enabled ? 'enabled' : 'disabled'} plugin ${updated.plugin?.name} of ${name}`,
-              )
-            }),
-          ).pipe(
-            Command.withDescription(
-              enabled
-                ? "Offer a Connection's Plugin to all Runs"
-                : "Stop offering a Connection's Plugin to all Runs",
-            ),
-          ),
-        ),
+    ).pipe(
+      Command.withDescription(
+        'Add a Connection, reading the secret from stdin. This grants nothing; use `kurumi grant add`',
       ),
     ),
     Command.make(
@@ -402,7 +352,87 @@ const connection = Command.make('connection').pipe(
         yield* (yield* Host).connections.remove({ params: { name } })
         yield* Console.log(`removed ${name}`)
       }),
-    ).pipe(Command.withDescription('Remove a Connection')),
+    ).pipe(Command.withDescription('Remove a Connection and its Grants')),
+  ]),
+)
+
+const grant = Command.make('grant').pipe(
+  Command.withDescription('Manage which Connections the Agent may use'),
+  Command.withSubcommands([
+    Command.make(
+      'list',
+      {},
+      Effect.fn(function* () {
+        for (const g of yield* (yield* Host).grants.list({ query: {} }))
+          yield* Console.log(
+            `${g.connection}\t${g.destinations.map((d) => `${d.host}:${d.port}`).join(' ')}\t${g.plugin === undefined ? '-' : g.plugin.enabled ? g.plugin.name : `${g.plugin.name} (disabled)`}`,
+          )
+      }),
+    ).pipe(Command.withDescription('List the Grants with destinations and Plugin')),
+    Command.make(
+      'add',
+      {
+        target: Argument.String('connection').pipe(
+          Argument.withDescription('Connection the Agent may use'),
+        ),
+      },
+      Effect.fn(function* ({ target }) {
+        yield* (yield* Host).grants.add({ payload: { connection: target } })
+        yield* Console.log(`granted ${target}`)
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Let the Agent use a Connection. Its Plugin starts enabled. Runs already started keep what they were given',
+      ),
+    ),
+    Command.make(
+      'remove',
+      {
+        target: Argument.String('connection').pipe(
+          Argument.withDescription('Connection the Agent may no longer use'),
+        ),
+      },
+      Effect.fn(function* ({ target }) {
+        yield* (yield* Host).grants.remove({ params: { connection: target }, query: {} })
+        yield* Console.log(`removed the Grant of ${target}`)
+      }),
+    ).pipe(
+      Command.withDescription(
+        'Remove a Grant. Runs and Shells already started keep what they were given',
+      ),
+    ),
+    Command.make('plugin').pipe(
+      Command.withDescription(
+        'Choose whether a Grant offers its Connection Plugin to the Agent. A disabled Plugin still lets the Agent use the Credential',
+      ),
+      Command.withSubcommands(
+        [true, false].map((enabled) =>
+          Command.make(
+            enabled ? 'enable' : 'disable',
+            {
+              target: Argument.String('connection').pipe(
+                Argument.withDescription('Connection whose Plugin to switch'),
+              ),
+            },
+            Effect.fn(function* ({ target }) {
+              const updated = yield* (yield* Host).grants.setPluginEnabled({
+                params: { connection: target },
+                payload: { enabled },
+              })
+              yield* Console.log(
+                `${enabled ? 'enabled' : 'disabled'} plugin ${updated.plugin?.name} of ${target}`,
+              )
+            }),
+          ).pipe(
+            Command.withDescription(
+              enabled
+                ? "Offer the Connection's Plugin to the Agent"
+                : "Stop offering the Connection's Plugin to the Agent (the Credential stays usable)",
+            ),
+          ),
+        ),
+      ),
+    ),
   ]),
 )
 
@@ -758,6 +788,7 @@ Command.make('kurumi').pipe(
   Command.withSubcommands([
     status,
     connection,
+    grant,
     action,
     send,
     shell,
@@ -771,6 +802,7 @@ Command.make('kurumi').pipe(
   Effect.catchTags({
     ConnectionRejected: (e) => fail(e.message),
     ActionsUnavailable: (e) => fail(`the Action list is unavailable: ${e.message}`),
+    GrantRejected: (e) => fail(e.message),
     ConnectionNotFound: (e) => fail(`no connection named ${e.name}`),
     MessageRejected: (e) => fail(e.message),
     RequestNotFound: (e) => fail(`no message ${e.id}`),

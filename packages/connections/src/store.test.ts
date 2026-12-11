@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { templates } from './model.ts'
-import { ConnectionError, openConnections } from './store.ts'
+import { openConnections } from './store.ts'
 
 const dirs: string[] = []
 const fresh = () => {

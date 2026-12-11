@@ -16,7 +16,7 @@ import {
 } from './model.ts'
 import { seal, unseal } from './seal.ts'
 
-export class ConnectionError extends Error {}
+class ConnectionError extends Error {}
 
 const nameRule = /^[a-z0-9][a-z0-9-]{0,62}$/
 
@@ -29,10 +29,12 @@ type Row = {
 
 type GrantRow = Row & { plugin_enabled: number }
 
-const parse = (row: Row) => ({
-  destinations: JSON.parse(row.destinations) as Destination[],
-  binding: (row.plugin === null ? undefined : JSON.parse(row.plugin)) as PluginBinding | undefined,
-})
+const parse = (row: Row) => {
+  const destinations: Destination[] = JSON.parse(row.destinations)
+  const binding: PluginBinding | undefined =
+    row.plugin === null ? undefined : JSON.parse(row.plugin)
+  return { destinations, binding }
+}
 
 const toConnection = (row: Row): Connection => {
   const { destinations, binding } = parse(row)

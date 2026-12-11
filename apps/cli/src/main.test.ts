@@ -7,6 +7,7 @@ import { templates } from '@kurumi/connections/model'
 import type {
   Action,
   Connection,
+  Grant,
   Occurrence,
   Remark,
   Reply,
@@ -140,8 +141,7 @@ const morning: Schedule = {
 
 const github: Connection = {
   name: 'github',
-  enabled: true,
-  plugin: { name: 'github', enabled: true },
+  plugin: { name: 'github' },
   destinations: [
     { host: 'github.com', port: 443, attach: { kind: 'basic', username: 'x-access-token' } },
     {
@@ -154,7 +154,6 @@ const github: Connection = {
 
 const anthropic: Connection = {
   name: 'anthropic',
-  enabled: false,
   destinations: [
     {
       host: 'api.anthropic.com',
@@ -208,11 +207,7 @@ test('connection add は秘密を標準入力から読んで要求の本文に�
 test('connection list と templates は、1 行に 1 つ、タブで区切って出す', async () => {
   await using host = fakeHost({
     'GET /api/connections': {
-      body: [
-        github,
-        anthropic,
-        { ...github, name: 'work', plugin: { name: 'github', enabled: false } },
-      ] satisfies Connection[],
+      body: [github, anthropic, { ...github, name: 'work' }] satisfies Connection[],
     },
     'GET /api/templates': {
       body: [
@@ -227,42 +222,70 @@ test('connection list と templates は、1 行に 1 つ、タブで区切って
     },
   })
   expect((await kurumi(['connection', 'list'], host)).out).toBe(
-    'github\tenabled\tgithub.com:443 api.github.com:443\tgithub\nanthropic\tdisabled\tapi.anthropic.com:443\t-\nwork\tenabled\tgithub.com:443 api.github.com:443\tgithub (disabled)\n',
+    'github\tgithub.com:443 api.github.com:443\tgithub\nanthropic\tapi.anthropic.com:443\t-\nwork\tgithub.com:443 api.github.com:443\tgithub\n',
   )
   expect((await kurumi(['connection', 'templates'], host)).out).toBe(
     'anthropic\tapi.anthropic.com:443\t-\ngithub\tgithub.com:443 api.github.com:443\tgithub\n',
   )
 })
 
-test('connection の enable・disable・remove は、名前を道に入れて送り、結果を 1 行で出す', async () => {
-  await using host = fakeHost({
-    'PUT /api/connections/github/enabled': { body: github satisfies Connection },
-    'DELETE /api/connections/github': { status: 204 },
-  })
-  expect((await kurumi(['connection', 'disable', 'github'], host)).out).toBe('disabled github\n')
-  expect((await kurumi(['connection', 'enable', 'github'], host)).out).toBe('enabled github\n')
+test('connection remove は、名前を道に入れて送り、結果を 1 行で出す', async () => {
+  await using host = fakeHost({ 'DELETE /api/connections/github': { status: 204 } })
   expect((await kurumi(['connection', 'remove', 'github'], host)).out).toBe('removed github\n')
-  expect(host.requests).toEqual([
-    { route: 'PUT /api/connections/github/enabled', body: { enabled: false } },
-    { route: 'PUT /api/connections/github/enabled', body: { enabled: true } },
-    { route: 'DELETE /api/connections/github', body: undefined },
-  ])
+  expect(host.requests).toEqual([{ route: 'DELETE /api/connections/github', body: undefined }])
 })
 
-test('connection plugin の enable・disable は、名前を道に入れて送り、結果を 1 行で出す', async () => {
+const githubGrant: Grant = {
+  connection: 'github',
+  destinations: github.destinations,
+  plugin: { name: 'github', enabled: true },
+}
+
+test('grant list は、1 行に 1 つ、タブで区切り、Plugin を無効にした Grant を示す', async () => {
   await using host = fakeHost({
-    'PUT /api/connections/github/plugin/enabled': { body: github satisfies Connection },
+    'GET /api/grants': {
+      body: [
+        githubGrant,
+        { ...githubGrant, connection: 'work', plugin: { name: 'github', enabled: false } },
+        { connection: 'anthropic', destinations: anthropic.destinations },
+      ] satisfies Grant[],
+    },
   })
-  expect((await kurumi(['connection', 'plugin', 'disable', 'github'], host)).out).toBe(
+  expect((await kurumi(['grant', 'list'], host)).out).toBe(
+    'github\tgithub.com:443 api.github.com:443\tgithub\nwork\tgithub.com:443 api.github.com:443\tgithub (disabled)\nanthropic\tapi.anthropic.com:443\t-\n',
+  )
+})
+
+test('grant add・remove は Agent を指さずに送り、grant plugin の enable・disable は Connection の名前を道に入れて送る', async () => {
+  await using host = fakeHost({
+    'POST /api/grants': { status: 201, body: githubGrant satisfies Grant },
+    'DELETE /api/grants/github': { status: 204 },
+    'PUT /api/grants/github/plugin/enabled': { body: githubGrant satisfies Grant },
+  })
+  expect((await kurumi(['grant', 'add', 'github'], host)).out).toBe('granted github\n')
+  expect((await kurumi(['grant', 'remove', 'github'], host)).out).toBe(
+    'removed the Grant of github\n',
+  )
+  expect((await kurumi(['grant', 'plugin', 'disable', 'github'], host)).out).toBe(
     'disabled plugin github of github\n',
   )
-  expect((await kurumi(['connection', 'plugin', 'enable', 'github'], host)).out).toBe(
+  expect((await kurumi(['grant', 'plugin', 'enable', 'github'], host)).out).toBe(
     'enabled plugin github of github\n',
   )
   expect(host.requests).toEqual([
-    { route: 'PUT /api/connections/github/plugin/enabled', body: { enabled: false } },
-    { route: 'PUT /api/connections/github/plugin/enabled', body: { enabled: true } },
+    { route: 'POST /api/grants', body: { connection: 'github' } },
+    { route: 'DELETE /api/grants/github', body: undefined },
+    { route: 'PUT /api/grants/github/plugin/enabled', body: { enabled: false } },
+    { route: 'PUT /api/grants/github/plugin/enabled', body: { enabled: true } },
   ])
+})
+
+test('grant と connection add の説明は、Plugin を無効にしても Credential は使えることと、add が Grant を作らないことを示す', async () => {
+  await using host = fakeHost({})
+  expect((await kurumi(['grant', 'plugin', '--help'], host)).out).toContain(
+    'A disabled Plugin still lets the Agent use the Credential',
+  )
+  expect((await kurumi(['connection', 'add', '--help'], host)).out).toContain('grants nothing')
 })
 
 test('action list は、Action を 1 行に 1 つ、タブで区切って出す', async () => {
@@ -629,9 +652,13 @@ test('flag の誤りと空の名前は、理由を 1 行で出して 1 で終わ
 test('Host が型の付いたエラーで断った操作は、理由を 1 行で出して 1 で終わる', async () => {
   await using host = fakeHost({
     'POST /api/connections': refusal(400, { _tag: 'ConnectionRejected', message: 'wrong secret' }),
+    'POST /api/grants': refusal(400, { _tag: 'GrantRejected', message: 'already granted' }),
     'DELETE /api/connections/nope': refusal(404, { _tag: 'ConnectionNotFound', name: 'nope' }),
     'GET /api/actions': refusal(503, { _tag: 'ActionsUnavailable', message: 'docker is missing' }),
-    'POST /api/messages': refusal(400, { _tag: 'MessageRejected', message: 'enable a connection' }),
+    'POST /api/messages': refusal(400, {
+      _tag: 'MessageRejected',
+      message: 'no Grant for api.anthropic.com:443',
+    }),
     'GET /api/messages/nope': refusal(404, { _tag: 'RequestNotFound', id: 'nope' }),
     'POST /api/runs/nope/cancel': refusal(404, { _tag: 'RunNotFound', id: 'nope' }),
     'GET /api/sessions/nope': refusal(404, { _tag: 'SessionNotFound', id: 'nope' }),
@@ -645,9 +672,10 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
   })
   const cases: [string[], string][] = [
     [['connection', 'add', 'anthropic'], 'wrong secret'],
+    [['grant', 'add', 'github'], 'already granted'],
     [['connection', 'remove', 'nope'], 'no connection named nope'],
     [['action', 'list'], 'the Action list is unavailable: docker is missing'],
-    [['send', 'hello'], 'enable a connection'],
+    [['send', 'hello'], 'no Grant for api.anthropic.com:443'],
     [['message', 'show', 'nope'], 'no message nope'],
     [['run', 'cancel', 'nope'], 'no run nope'],
     [['session', 'show', 'nope'], 'no session nope'],
@@ -836,7 +864,7 @@ test('Zsh の補完を CLI の定義から作る。Template は CLI が知る名
   expect(r.out).toStartWith('#compdef kurumi')
   for (const line of [
     "'connection:Manage Connections'",
-    "'remove:Remove a Connection'",
+    "'remove:Remove a Connection and its Grants'",
     `:Template to make the Connection from:(${Object.keys(templates).join(' ')})`,
   ])
     expect(r.out).toContain(line)
@@ -851,6 +879,7 @@ test('本物の Host と話せる。Connection を足し、Message を送ると�
     expect(
       (await kurumi(['connection', 'add', 'anthropic'], { ...host, stdin: 'sk-ant-oat-x' })).code,
     ).toBe(0)
+    expect((await kurumi(['grant', 'add', 'anthropic'], host)).code).toBe(0)
     expect((await kurumi(['send', '--detach', 'hello'], host)).code).toBe(0)
     expect((await kurumi(['status'], host)).out).toContain(`home\t${host.home}\n`)
   } finally {
@@ -1034,6 +1063,7 @@ test('本物の Host の Shell に入り、シェルの終了コードで終わ�
   const host = await docker.start()
   try {
     await kurumi(['connection', 'add', 'anthropic'], { ...host, stdin: 'sk-ant-oat-x' })
+    await kurumi(['grant', 'add', 'anthropic'], host)
     const cli = ptyKurumi(['shell'], host)
     cli.write('echo from-$((40+2))\r')
     await eventually(cli.output, (o) => o.includes('from-42'))

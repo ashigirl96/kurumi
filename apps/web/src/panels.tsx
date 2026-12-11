@@ -1,6 +1,7 @@
 import {
   type Action,
   type Connection,
+  type Grant,
   type HostStatus,
   type Message,
   type Occurrence,
@@ -276,43 +277,15 @@ export const HostPanel = ({
 
 const ConnectionRow = ({
   connection,
-  setEnabled,
-  setPluginEnabled,
   remove,
 }: {
   connection: Connection
-  setEnabled: (name: string, enabled: boolean) => void
-  setPluginEnabled: (name: string, enabled: boolean) => void
   remove: (name: string) => void
 }) => (
   <tr>
-    <td>
-      <Switch
-        aria-label={`Enable ${connection.name}`}
-        checked={connection.enabled}
-        onCheckedChange={(next) => setEnabled(connection.name, next)}
-      >
-        <SwitchThumb />
-      </Switch>
-    </td>
     <td className="mono">{connection.name}</td>
     <td className="mono">{destinations(connection).join(' ')}</td>
-    <td className="mono">
-      {connection.plugin ? (
-        <>
-          <Switch
-            aria-label={`Enable plugin ${connection.plugin.name} of ${connection.name}`}
-            checked={connection.plugin.enabled}
-            onCheckedChange={(next) => setPluginEnabled(connection.name, next)}
-          >
-            <SwitchThumb />
-          </Switch>{' '}
-          {connection.plugin.name}
-        </>
-      ) : (
-        '—'
-      )}
-    </td>
+    <td className="mono">{connection.plugin?.name ?? '—'}</td>
     <td className="actions">
       <AlertDialog
         onOpenChange={(open, details) => {
@@ -325,7 +298,7 @@ const ConnectionRow = ({
           <div data-slot="stack">
             <AlertDialogTitle>Remove connection {connection.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its stored secret is deleted, and no Run can use it.
+              Its stored secret and its Grants are deleted, and no new Run can use it.
             </AlertDialogDescription>
           </div>
           <div data-slot="row">
@@ -333,9 +306,68 @@ const ConnectionRow = ({
             <AlertDialogClose
               data-variant="destructive"
               value="confirm"
-              data-agent-confirm={`Deletes the ${connection.name} connection and its stored secret`}
+              data-agent-confirm={`Deletes the ${connection.name} connection, its Grants and its stored secret`}
             >
               Yes, delete {connection.name}
+            </AlertDialogClose>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+    </td>
+  </tr>
+)
+
+const GrantRow = ({
+  grant,
+  setPluginEnabled,
+  revoke,
+}: {
+  grant: Grant
+  setPluginEnabled: (connection: string, enabled: boolean) => void
+  revoke: (connection: string) => void
+}) => (
+  <tr>
+    <td className="mono">{grant.connection}</td>
+    <td className="mono">{destinations(grant).join(' ')}</td>
+    <td className="mono">
+      {grant.plugin ? (
+        <>
+          <Switch
+            aria-label={`Enable plugin ${grant.plugin.name} of ${grant.connection}`}
+            checked={grant.plugin.enabled}
+            onCheckedChange={(next) => setPluginEnabled(grant.connection, next)}
+          >
+            <SwitchThumb />
+          </Switch>{' '}
+          {grant.plugin.name}
+        </>
+      ) : (
+        '—'
+      )}
+    </td>
+    <td className="actions">
+      <AlertDialog
+        onOpenChange={(open, details) => {
+          if (!open && details.returnValue === 'confirm') revoke(grant.connection)
+        }}
+      >
+        <AlertDialogTrigger aria-label={`Revoke ${grant.connection}`}>Revoke</AlertDialogTrigger>
+        <AlertDialogBackdrop />
+        <AlertDialogContent>
+          <div data-slot="stack">
+            <AlertDialogTitle>Revoke the Grant of {grant.connection}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Runs and Shells started from now on cannot use it. Ones already running keep it.
+            </AlertDialogDescription>
+          </div>
+          <div data-slot="row">
+            <AlertDialogClose>Keep {grant.connection}</AlertDialogClose>
+            <AlertDialogClose
+              data-variant="destructive"
+              value="confirm"
+              data-agent-confirm={`Revokes the Grant of ${grant.connection}`}
+            >
+              Yes, revoke {grant.connection}
             </AlertDialogClose>
           </div>
         </AlertDialogContent>
@@ -370,9 +402,8 @@ export const ConnectionsPanel = ({
   return (
     <section aria-label="Connections" className="stack">
       <PanelHead title="Connections">
-        Secrets the Credential Gateway attaches to requests for their destinations. Every run uses
-        the enabled connections. An agent gets a plugin's actions only while both the connection and
-        its plugin are enabled.
+        Secrets the Credential Gateway attaches to requests for their destinations. Adding a
+        connection grants nothing: an agent uses a connection only through a Grant.
       </PanelHead>
       {connections === undefined ? (
         <Empty>Loading connections…</Empty>
@@ -382,7 +413,6 @@ export const ConnectionsPanel = ({
         <ScrollTable label="Connections list">
           <thead>
             <tr>
-              <th scope="col">Enabled</th>
               <th scope="col">Name</th>
               <th scope="col">Destinations</th>
               <th scope="col">Plugin</th>
@@ -396,20 +426,6 @@ export const ConnectionsPanel = ({
               <ConnectionRow
                 key={c.name}
                 connection={c}
-                setEnabled={(n, enabled) =>
-                  void act(() =>
-                    host((h) =>
-                      h.connections.setEnabled({ params: { name: n }, payload: { enabled } }),
-                    ),
-                  )
-                }
-                setPluginEnabled={(n, enabled) =>
-                  void act(() =>
-                    host((h) =>
-                      h.connections.setPluginEnabled({ params: { name: n }, payload: { enabled } }),
-                    ),
-                  )
-                }
                 remove={(n) =>
                   void act(() => host((h) => h.connections.remove({ params: { name: n } })))
                 }
@@ -473,6 +489,118 @@ export const ConnectionsPanel = ({
   )
 }
 
+export const GrantsPanel = ({
+  grants,
+  connections,
+  refresh,
+}: {
+  grants?: readonly Grant[] | undefined
+  connections?: readonly Connection[] | undefined
+  refresh: () => Promise<unknown>
+}) => {
+  const [connection, setConnection] = useState<string>()
+  const [message, setMessage] = useState<string>()
+  const act = (call: () => Promise<unknown>) =>
+    call().then(
+      () => (setMessage(undefined), refresh()),
+      (e: Error) => setMessage(e.message),
+    )
+  const granted = new Set((grants ?? []).map((g) => g.connection))
+  const items = (connections ?? [])
+    .filter((c) => !granted.has(c.name))
+    .map((c) => ({ value: c.name, label: `${c.name} (${destinations(c).join(' ')})` }))
+  const chosen =
+    connection !== undefined && items.some((i) => i.value === connection)
+      ? connection
+      : items[0]?.value
+
+  return (
+    <section aria-label="Grants" className="stack">
+      <PanelHead title="Grants">
+        The connections the agent may use. A run or shell gets the credentials of the agent's Grants
+        when it starts, and keeps them while it runs. Turning a Grant's plugin off stops offering
+        its actions, but the agent can still use the credential.
+      </PanelHead>
+      {grants === undefined ? (
+        <Empty>Loading grants…</Empty>
+      ) : grants.length === 0 ? (
+        <Empty>No grants yet. The agent can use no connection.</Empty>
+      ) : (
+        <ScrollTable label="Grants list">
+          <thead>
+            <tr>
+              <th scope="col">Connection</th>
+              <th scope="col">Destinations</th>
+              <th scope="col">Plugin</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {grants.map((g) => (
+              <GrantRow
+                key={g.connection}
+                grant={g}
+                setPluginEnabled={(n, enabled) =>
+                  void act(() =>
+                    host((h) =>
+                      h.grants.setPluginEnabled({
+                        params: { connection: n },
+                        payload: { enabled },
+                      }),
+                    ),
+                  )
+                }
+                revoke={(n) =>
+                  void act(() =>
+                    host((h) => h.grants.remove({ params: { connection: n }, query: {} })),
+                  )
+                }
+              />
+            ))}
+          </tbody>
+        </ScrollTable>
+      )}
+      <form
+        className="card form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (chosen !== undefined)
+            void act(() => host((h) => h.grants.add({ payload: { connection: chosen } })))
+        }}
+      >
+        <h2>Grant a connection</h2>
+        <Field>
+          <FieldLabel>Connection</FieldLabel>
+          <Select
+            items={items}
+            value={chosen ?? null}
+            onValueChange={(v) => v !== null && setConnection(v)}
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {items.map((i) => (
+                <SelectItem key={i.value} value={i.value}>
+                  {i.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <InlineError message={message} />
+        <div>
+          <Button type="submit" data-variant="solid" disabled={chosen === undefined}>
+            Grant connection
+          </Button>
+        </div>
+      </form>
+    </section>
+  )
+}
+
 export const ActionsPanel = ({
   actions,
   error,
@@ -482,7 +610,7 @@ export const ActionsPanel = ({
 }) => (
   <section aria-label="Actions" className="stack">
     <PanelHead title="Actions">
-      What an agent can call: kurumi and the enabled plugins of enabled connections.
+      What an agent can call: kurumi and the enabled plugins of its Grants.
     </PanelHead>
     <InlineError message={error} />
     {actions === undefined ? (
