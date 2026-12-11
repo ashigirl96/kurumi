@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { promisify } from 'node:util'
 
+import { actionGuideMountPath } from './image.ts'
+
 const execFileAsync = promisify(execFile)
 
 export type SandboxBase = {
@@ -77,8 +79,7 @@ export const transcriptDirName = 'kurumi'
 const containerCodemodeDir = `${containerHome}/.codemode`
 const kurumiPluginsSubpath = 'home/kurumi/.codemode/plugins'
 const containerGatewayDir = '/run/kurumi'
-/** Docker は読み取り専用の mount の中に mount 先を作れないので、Kurumi Instructions の中にこの名前の空のファイルを置く */
-const containerActionGuide = '/etc/claude-code/.claude/rules/kurumi-actions.md'
+const containerActionGuide = `/etc/claude-code/${actionGuideMountPath}`
 
 /** Docker Desktop では、ソケットのファイルだけを mount すると非 root の利用者が EACCES になるので、ディレクトリごと渡す */
 export const gatewaySocket = (gatewaySocketDir: string) => join(gatewaySocketDir, 'gateway.sock')

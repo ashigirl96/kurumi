@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
-import { ensureImage } from '@kurumi/agent/image'
+import { actionGuideMountPath, ensureImage } from '@kurumi/agent/image'
 import {
   agentLabel,
   createSandbox,
@@ -63,7 +63,8 @@ export const buildAgentSandbox = Effect.fnUntraced(function* (home: string, buil
   )
   const { dir, gatewaySocketDir } = yield* tmpDirs(home, build.id)
   const codemodeDir = join(dir, 'codemode')
-  const actionGuide = build.actionGuide === undefined ? undefined : join(dir, 'kurumi-actions.md')
+  const actionGuide =
+    build.actionGuide === undefined ? undefined : join(dir, basename(actionGuideMountPath))
   yield* Effect.try({
     try: () => {
       writeCodemodeDir(codemodeDir, build.codemodeConfig)

@@ -6,6 +6,9 @@ export const agentImageDir = join(import.meta.dir, '..', 'images', 'agent-sandbo
 
 export const kurumiInstructionsDir = join(agentImageDir, 'etc', 'claude-code')
 
+/** Docker は読み取り専用の mount の中に mount 先を作れないので、Kurumi Instructions の中にこの名前の空のファイルを置く */
+export const actionGuideMountPath = '.claude/rules/kurumi-actions.md'
+
 const filesOf = (contextDir: string, prefix = ''): string[] =>
   readdirSync(join(contextDir, prefix))
     .toSorted()

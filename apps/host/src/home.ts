@@ -12,9 +12,9 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
-import { kurumiInstructionsDir } from '@kurumi/agent/image'
+import { actionGuideMountPath, kurumiInstructionsDir } from '@kurumi/agent/image'
 import { Predicate } from 'effect'
 
 import { migrateWork } from './migrate-work.ts'
@@ -112,11 +112,10 @@ export const removeAgentStorage = async (
   for (const id of sessionIds) await removeSessionDir(home, id)
 }
 
-/** Run の Action の案内を重ねる先。Docker は読み取り専用の mount の中に作れないので、空のファイルを置く */
 export const prepareActionGuideMount = (instructions: string) => {
-  const rules = join(instructions, '.claude', 'rules')
-  mkdirSync(rules, { recursive: true })
-  writeFileSync(join(rules, 'kurumi-actions.md'), '')
+  const mount = join(instructions, actionGuideMountPath)
+  mkdirSync(dirname(mount), { recursive: true })
+  writeFileSync(mount, '')
 }
 
 /** 共有だった Agent Home を `default` の置き場へ 1 回の名前替えで移す。移す先が既にあれば、どちらも消さずに断る */
