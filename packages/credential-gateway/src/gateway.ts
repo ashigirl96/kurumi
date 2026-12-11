@@ -19,7 +19,7 @@ import type { Attachment, Credential, HostPortKey } from '@kurumi/connections/mo
 
 import { type Ca, issueLeaf } from './ca.ts'
 
-type RefusalReason = 'denied-host' | 'internal-address'
+type RefusalReason = 'denied-host' | 'internal-address' | 'internal-api'
 
 export type GatewayEvent =
   | {
@@ -50,6 +50,8 @@ export type GatewayOptions = {
   /** 宛先の代わりに繋ぐ上流の基底 URL。名前を引かず、Internal Address の検査も通さないので、Host が自分の口にだけ使う */
   readonly upstreams?: Readonly<Record<HostPortKey, string>>
   readonly deniedHosts: ReadonlySet<string>
+  /** Internal API の名前（port なし）。この名前への要求は、どの port でも断る。Agent の Run は名前を使うので渡さない */
+  readonly refusedInternalApi?: string
   /** 試験だけが渡す */
   readonly lookup?: (host: string) => Promise<readonly Address[]>
 }
@@ -76,8 +78,11 @@ const dropped = [
 const deny407 =
   'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="kurumi"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
 
-const closeWith = (status: string) =>
-  `HTTP/1.1 ${status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`
+const refusalHeader = 'x-kurumi-refused'
+
+/** `curl -v` が断った理由を見せられるよう、理由を header に載せる */
+const closeWith = (status: string, reason?: RefusalReason) =>
+  `HTTP/1.1 ${status}\r\n${reason ? `${refusalHeader}: ${reason}\r\n` : ''}Content-Length: 0\r\nConnection: close\r\n\r\n`
 
 const attach = (headers: IncomingHttpHeaders, a: Attachment, secret: string) => {
   if (a.kind === 'header') headers[a.header] = `${a.prefix}${secret}`
@@ -192,6 +197,8 @@ type Admission =
 export const startCredentialGateway = async (o: GatewayOptions): Promise<CredentialGateway> => {
   const log = o.log ?? (() => {})
   const deniedHosts = new Set([...o.deniedHosts].map(normalizeHost))
+  const refusedInternalApi =
+    o.refusedInternalApi === undefined ? undefined : normalizeHost(o.refusedInternalApi)
   const resolve = o.lookup ?? ((host: string) => dnsLookup(host, { all: true }))
   const sockets = new Set<Socket>()
   const upstreams = new Set<ClientRequest>()
@@ -220,6 +227,7 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
 
   // 繋ぐ番地はこの結果から選び、引き直さない（DNS rebinding を避ける）。
   const admit = async (t: Target): Promise<Admission> => {
+    if (t.host === refusedInternalApi) return { ok: false, reason: 'internal-api' }
     if (deniedHosts.has(t.host)) return { ok: false, reason: 'denied-host' }
     const override = o.upstreams?.[`${t.host}:${t.port}`]
     if (override !== undefined)
@@ -374,7 +382,7 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
     ) => {
       log({ kind: 'refused', status, ...extra })
       const line = status === 400 ? '400 Bad Request' : '403 Forbidden'
-      req.socket.end(status === 407 ? deny407 : closeWith(line))
+      req.socket.end(status === 407 ? deny407 : closeWith(line, extra.reason))
       res.destroy()
     }
     if (!authorized(req)) return reject(407)
@@ -437,7 +445,7 @@ export const startCredentialGateway = async (o: GatewayOptions): Promise<Credent
         ...target,
         ...(admission.reason && { reason: admission.reason }),
       })
-      client.end(closeWith('403 Forbidden'))
+      client.end(closeWith('403 Forbidden', admission.reason))
       return
     }
     if (!credential) {
