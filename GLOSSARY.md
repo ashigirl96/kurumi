@@ -5,7 +5,7 @@
 ## 実行
 
 **Host（ホスト）**:
-利用者の Mac で動く、Kurumi の唯一の実行主体のサーバー。Connection の保管、Schedule と Occurrence の記録、Run の実行と状態、Credential Gateway と Agent Sandbox を持つ。Run ごとに Credential Gateway と Agent Sandbox を作り、終わったら消す。
+利用者の Mac で動く、Kurumi の唯一の実行主体のサーバー。Connection の保管、Schedule と Occurrence の記録、Run の実行と状態、Credential Gateway と Agent Sandbox を持つ。Run と Shell ごとに Credential Gateway と Agent Sandbox を作り、終わったら消す。
 _Avoid_: backend、daemon
 
 **Host API（Host の API）**:
@@ -13,7 +13,7 @@ CLI と Web が Host を操作し状態を読むための、ただ 1 つの操�
 _Avoid_: backend API、REST API
 
 **Internal API（内部 API）**:
-Agent が Run の中から Host の操作を呼ぶための、Host API とは別の操作の契約。Schedule の操作と Remark を出す操作を持ち、Schedule の操作の定義は Host API と同じものを使う。Agent は Codemode の `kurumi` Plugin から `kurumi.internal` に送り、Credential Gateway がそれを Host に繋いで、Run ごとの名札を付ける。Agent が付けた名札は上書きされる。名札は、その Run の Agent Sandbox が動いている間だけ有効で、Host は名札から、どの Run とどの Session の要求かと、許す操作の一覧を知る。許す操作は、Run を始めたときに、その Run が処理する Request の送り手から決まる。利用者の Request を処理する Run には Schedule のすべての操作と Remark を、Occurrence の Run には Schedule を見ることと Remark だけを許す。一覧に無い操作は、どの Run にも許さない。
+Agent が Run の中から Host の操作を呼ぶための、Host API とは別の操作の契約。Schedule の操作と Remark を出す操作を持ち、Schedule の操作の定義は Host API と同じものを使う。Agent は Codemode の `kurumi` Plugin から `kurumi.internal` に送り、Credential Gateway がそれを Host に繋いで、Run ごとの名札を付ける。Agent が付けた名札は上書きされる。名札は、その Run の Agent Sandbox が動いている間だけ有効で、Host は名札から、どの Run とどの Session の要求かと、許す操作の一覧を知る。許す操作は、Run を始めたときに、その Run が処理する Request の送り手から決まる。利用者の Request を処理する Run には Schedule のすべての操作と Remark を、Occurrence の Run には Schedule を見ることと Remark だけを許す。一覧に無い操作は、どの Run にも許さない。Shell の Agent Sandbox には名札を付けず、Credential Gateway が Internal API への要求を断る。
 _Avoid_: agent API、private API
 
 **CLI（コマンドライン）**:
@@ -21,7 +21,7 @@ Host API を呼ぶ端末の入口。引数と標準入出力だけを受け持�
 _Avoid_: client、tool
 
 **Web（ウェブ画面）**:
-Host API を呼ぶ、開発者が Host の状態を見て操作する画面。CLI でできる操作と確認はここでもできる。ドメインの処理も状態も持たない。
+Host API を呼ぶ、開発者が Host の状態を見て操作する画面。Shell を除き、CLI でできる操作と確認はここでもできる。ドメインの処理も状態も持たない。
 _Avoid_: dashboard、frontend、UI
 
 **Session（セッション）**:
@@ -29,8 +29,12 @@ _Avoid_: dashboard、frontend、UI
 _Avoid_: conversation、thread、chat、turn
 
 **Run（実行）**:
-1 つの Session の中で、1 つの Agent Sandbox の寿命の間に、エージェントが Session の利用者の Request を 1 つ以上、または 1 つの Occurrence の Request を処理する 1 回。利用者の Request を処理する Run は、動いている間に Session に届いた利用者の Request も処理する。Occurrence の Run は、その Request だけを処理し、動いている間に届いた利用者の Request は引き受けず、終わった後の次の Run に回す。状態は実行中・成功・失敗・中断のいずれかで、Run の終わり方を表す。成功は、その Run が引き受けた Request のすべてに Reply が付いて終わったときで、次の Run に持ち越す Request は数えない。失敗は、準備で止まったか Agent が途中で落ちたとき、中断は利用者が止めたか Host が止まったときである。止めるのは Run であり、まだ処理していない Request は取り消さず、次の Run が処理する。同じ Session で同時に動く Run は 1 つまでで、異なる Session の Run は並行に動く。中断・失敗した Run を自動で再実行しない。Run を始めるきっかけは、利用者の Request の受け付けと、Run を始める Occurrence だけである。止めている最中に受け付けた Request は、止め終わってから次の Run で処理する。止まった後と Host の起動の後に、そのどちらも無しで Run を始めない。
+1 つの Session の中で、1 つの Agent Sandbox の寿命の間に、エージェントが Session の利用者の Request を 1 つ以上、または 1 つの Occurrence の Request を処理する 1 回。利用者の Request を処理する Run は、動いている間に Session に届いた利用者の Request も処理する。Occurrence の Run は、その Request だけを処理し、動いている間に届いた利用者の Request は引き受けず、終わった後の次の Run に回す。状態は実行中・成功・失敗・中断のいずれかで、Run の終わり方を表す。成功は、その Run が引き受けた Request のすべてに Reply が付いて終わったときで、次の Run に持ち越す Request は数えない。失敗は、準備で止まったか Agent が途中で落ちたとき、中断は利用者が止めたか Host が止まったときである。止めるのは Run であり、まだ処理していない Request は取り消さず、次の Run が処理する。同じ Session で同時に動く Run は 1 つまでで、異なる Session の Run は並行に動く。その Session を指定した Shell が開いている間は、その Session で Run を始めない。中断・失敗した Run を自動で再実行しない。Run を始めるきっかけは、利用者の Request の受け付けと、Run を始める Occurrence だけである。止めている最中に受け付けた Request は、止め終わってから次の Run で処理する。止まった後と Host の起動の後に、そのどちらも無しで Run を始めない。
 _Avoid_: turn、job
+
+**Shell（シェル）**:
+利用者が CLI から Agent Sandbox に入り、対話のシェルで直に操作する 1 回。Agent を伴わない。Shell 自身の永続の記録を持たず、Run も Message も作らない。Host のログと、Agent Home・Workspace・Session Workspace への変更は残る。Credential Gateway は Run と同じ有効な Connection を使い、Internal API は使えない。Session を指定すると、その Session の Session Workspace も見える。その Session で Run が動いているか次の Run が決まっているとき、または別の Shell が開いているときは開けない。開いている間は、その Session で Run を始めず、利用者の Request を受け付けず、Session を消さない。Session を指定しない Shell は、どの Run と Shell とも同時に動く。シェルを抜けたとき、CLI との接続が切れたとき、Host が止まったときに終わり、Agent Sandbox ごと消える。
+_Avoid_: terminal、console、exec、debug session
 
 **Run Phase（Run の段階）**:
 実行中の Run が、届いた利用者の Request をどう扱うかを決める段階。受け付け中（Accepting）・依頼の処理中（Prompted）・締め切り後（Closing）・停止中（Stopping）のいずれかである。利用者の Request を処理する Run は受け付け中で、Occurrence の Run は依頼の処理中で始まる。受け付け中の Run だけが、届いた利用者の Request を引き受ける。受け付け中の Run は、引き受けた Request のすべてに Reply が付き Session に待ちの Request が無くなったとき、依頼の処理中の Run は Occurrence の Request に Reply が付いたときに、締め切り後になって入力を終える。利用者か Host が止めると、どの段階からでも停止中になる。引き受けなかった Request は待ちのまま、Run が終わった後の次の Run に回す。止めると、停止中になる前に回した分の次の Run は始めない。Run が終わったときの段階が、Run の状態を決める。締め切り後なら成功、停止中なら中断、それ以外なら失敗である。段階は Host のメモリにだけあり、記録せず、Host API にも出さない。
@@ -41,7 +45,7 @@ Session の会話を形づくる 1 つの項目。Request・Reply・Remark の�
 _Avoid_: event、entry、item、turn
 
 **Request（依頼）**:
-Agent に処理を求める Message。利用者が Web・CLI などから Session に送るか、Run を始める Occurrence が新しい Session に書く。Occurrence の Request は、Schedule が消えた後も、どの Schedule のどの予定の時刻からの依頼かを持ち続ける。Host が保存してから受け付けたと返し、届いた順に処理する。利用者の Request は、利用者の Request を処理する Run が動いていればその Run が、Run が無いか Occurrence の Run が動いていれば、その後の新しい Run が処理する。状態は、まだどの Run にも渡していない待ち、動いている Run に渡したがまだ Reply が無い処理中、Reply が付いた返事済み、渡した Run が Reply を出さずに終わり Agent が読んだかもしれない返事なしのいずれかである。処理中は Agent が読んだことではなく、Run に渡したことを指す。Reply を出さずに終わった Run に渡した利用者の Request は、Agent が読んでいないと分かれば待ちに戻り、そうでなければ返事なしになって、次の Run に渡し直さない。Occurrence の Request は、その Occurrence の Run だけが処理し、その Run が Reply を出さずに終わると、Agent が読んだかにかかわらず返事なしになる。
+Agent に処理を求める Message。利用者が Web・CLI などから Session に送るか、Run を始める Occurrence が新しい Session に書く。Occurrence の Request は、Schedule が消えた後も、どの Schedule のどの予定の時刻からの依頼かを持ち続ける。Host が保存してから受け付けたと返し、届いた順に処理する。その Session を指定した Shell が開いている間は、利用者の Request を受け付けない。利用者の Request は、利用者の Request を処理する Run が動いていればその Run が、Run が無いか Occurrence の Run が動いていれば、その後の新しい Run が処理する。状態は、まだどの Run にも渡していない待ち、動いている Run に渡したがまだ Reply が無い処理中、Reply が付いた返事済み、渡した Run が Reply を出さずに終わり Agent が読んだかもしれない返事なしのいずれかである。処理中は Agent が読んだことではなく、Run に渡したことを指す。Reply を出さずに終わった Run に渡した利用者の Request は、Agent が読んでいないと分かれば待ちに戻り、そうでなければ返事なしになって、次の Run に渡し直さない。Occurrence の Request は、その Occurrence の Run だけが処理し、その Run が Reply を出さずに終わると、Agent が読んだかにかかわらず返事なしになる。
 _Avoid_: prompt、input、instruction、command
 
 **Reply（返事）**:
@@ -69,25 +73,25 @@ Run の中で Agent が Claude Code のツール（Bash・Read など）を 1 �
 _Avoid_: Action、tool use、audit log
 
 **Agent Sandbox（エージェントの実行環境）**:
-エージェントの CLI と、モデルが書いたコードが動く、Run ごとの隔離された環境。ネットワークのインターフェースは loopback だけで、Credential を持たず、外への通信はすべて、Host が mount した Unix ソケットを経て Credential Gateway を通る。
+Run か Shell ごとに作る、隔離された環境。Run ではエージェントの CLI とモデルが書いたコードが、Shell では利用者のシェルが動く。ネットワークのインターフェースは loopback だけで、Credential を持たず、外への通信はすべて、Host が mount した Unix ソケットを経て Credential Gateway を通る。
 _Avoid_: container、agent container
 
 **Agent Home（エージェントのホーム）**:
-Agent の HOME で、Agent 自身の環境を置く、すべての Session で共通の永続の置き場。User Instructions、Agent が入れた道具、その設定とキャッシュを持ち、Run と Agent Sandbox が終わっても残る。作業のファイルは置かず、Workspace を中に持ち、Run の間はその Session の Session Workspace を中に見せる。Claude Code の会話記録と実行時の状態は持たない。
+Agent の HOME で、Agent 自身の環境を置く、すべての Session で共通の永続の置き場。User Instructions、Agent と利用者が入れた道具、その設定とキャッシュを持ち、Run と Agent Sandbox が終わっても残る。作業のファイルは置かず、Workspace を中に持ち、Run と、Session を指定した Shell の間は、その Session の Session Workspace を中に見せる。Claude Code の会話記録と実行時の状態は持たない。
 _Avoid_: home directory、profile、agent dir
 
 **Workspace（作業場所）**:
-Agent Home の中の、すべての Session で共通の作業の置き場で、Agent の Run の cwd。Session をまたいで残す成果物や repo を置き、別の Session の Run が同時に読み書きすることがある。かつての、ID を持ち Session ごとに選んだ Workspace とは別のものである。
+Agent Home の中の、すべての Session で共通の作業の置き場で、Agent の Run の cwd。Session をまたいで残す成果物や repo を置き、別の Session の Run と Shell が同時に読み書きすることがある。かつての、ID を持ち Session ごとに選んだ Workspace とは別のものである。
 _Avoid_: work dir、shared folder、project
 
 **Session Workspace（Session の作業場所）**:
-1 つの Session だけの作業の置き場。その Session の Run だけに見え、Run をまたいで残り、Session を消すと一緒に消える。調べるための clone や途中の成果物を置く。
+1 つの Session だけの作業の置き場。その Session の Run と、その Session を指定した Shell だけに見え、Run をまたいで残り、Session を消すと一緒に消える。調べるための clone や途中の成果物を置く。
 _Avoid_: scratch、session dir、temp
 
 ## 境界
 
 **Connection（接続）**:
-1 つの外部サービスとの繋がり。Credential と、それを送ってよい宛先と付け方を持ち、多くて 1 つの Plugin に対応する。宛先は 1 つの Connection だけに属する。Kurumi Home ごとに保管し、有効か無効かと、対応する Plugin が有効か無効かを、別々に保管で持つ。足した Connection とその Plugin は有効で、有効な Connection だけを、すべての Session の Run が使う。Run ごとに選ぶことはしない。Plugin が無効でも、Credential Gateway は有効な Connection の宛先への要求に Credential を付ける。
+1 つの外部サービスとの繋がり。Credential と、それを送ってよい宛先と付け方を持ち、多くて 1 つの Plugin に対応する。宛先は 1 つの Connection だけに属する。Kurumi Home ごとに保管し、有効か無効かと、対応する Plugin が有効か無効かを、別々に保管で持つ。足した Connection とその Plugin は有効で、有効な Connection だけを、すべての Session の Run と Shell が使う。Run ごとに選ぶことはしない。Plugin が無効でも、Credential Gateway は有効な Connection の宛先への要求に Credential を付ける。
 _Avoid_: integration、account、link
 
 **Credential（資格情報）**:
@@ -99,7 +103,7 @@ Connection を足すときに宛先と付け方、対応する Plugin を写す�
 _Avoid_: candidate、preset
 
 **Credential Gateway（資格情報ゲートウェイ）**:
-エージェントの外への通信をすべて受けるもの。有効な Connection の宛先への要求には、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、中身を見ないまま繋ぐ。method と port では絞らない。Denied Host と、名前を引いた番地に Internal Address を含む宛先と、プロキシの資格情報を持たない要求は断る。Run ごとに 1 つ作る。
+エージェントの外への通信をすべて受けるもの。有効な Connection の宛先への要求には、Credential を付けて送る。ほかの宛先へは、Credential を付けずに、中身を見ないまま繋ぐ。method と port では絞らない。Denied Host と、名前を引いた番地に Internal Address を含む宛先と、プロキシの資格情報を持たない要求は断る。Agent Sandbox ごとに 1 つ作る。
 _Avoid_: proxy、vault
 
 **Internal Address（内部の番地）**:
@@ -117,7 +121,7 @@ _Avoid_: rule、permission、ACL
 ## 機能
 
 **Codemode（コードモード）**:
-Agent が Agent Sandbox の中で JavaScript を書いて動かし、Plugin の Action を 1 つのコードで組み合わせて呼ぶ仕組み。Kurumi が作ったものではなく、Agent Sandbox のイメージに入れた外部の部品で、Agent は Bash から `codemode exec` で呼ぶ。Kurumi 自身の Plugin（`kurumi`）と、有効な Connection の有効な Plugin だけを読み込む。設定は Host が Kurumi Home に作り、Credential の代わりに偽の値を持つ。Codemode は認可をせず、Action が外部へ送る要求に Credential を付けるか断るかは Credential Gateway が決める。
+Agent が Agent Sandbox の中で JavaScript を書いて動かし、Plugin の Action を 1 つのコードで組み合わせて呼ぶ仕組み。Kurumi が作ったものではなく、Agent Sandbox のイメージに入れた外部の部品で、Agent は Bash から `codemode exec` で呼ぶ。Kurumi 自身の Plugin（`kurumi`）と、有効な Connection の有効な Plugin だけを読み込む。Shell では `kurumi` Plugin を読み込まない。設定は Host が Kurumi Home に作り、Credential の代わりに偽の値を持つ。Codemode は認可をせず、Action が外部へ送る要求に Credential を付けるか断るかは Credential Gateway が決める。
 _Avoid_: MCP、tool server、script runner
 
 **Action（アクション）**:
