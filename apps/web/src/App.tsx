@@ -37,9 +37,9 @@ const loadStatus = () => host((c) => c.status())
 const loadConnections = () => host((c) => c.connections.list())
 const loadGrants = () => host((c) => c.grants.list({ query: {} }))
 const loadTemplates = () => host((c) => c.connections.templates())
-const loadActions = () => host((c) => c.actions.list())
+const loadActions = () => host((c) => c.actions.list({ query: {} }))
 const loadRuns = () => host((c) => c.runs.list())
-const loadSessions = () => host((c) => c.sessions.list())
+const loadSessions = () => host((c) => c.sessions.list({ query: {} }))
 const loadSchedules = () => host((c) => c.schedules.list())
 
 const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {

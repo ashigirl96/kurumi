@@ -26,6 +26,19 @@ const HostHandlers = HttpApiBuilder.group(
   }),
 )
 
+const AgentsHandlers = HttpApiBuilder.group(
+  HostApi,
+  'agents',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: () => kurumi.listAgents,
+      create: ({ payload }) => kurumi.createAgent(payload.name),
+      setDefault: ({ payload }) => kurumi.setDefaultAgent(payload.name),
+    })
+  }),
+)
+
 const ConnectionsHandlers = HttpApiBuilder.group(
   HostApi,
   'connections',
@@ -62,7 +75,7 @@ const ActionsHandlers = HttpApiBuilder.group(
   'actions',
   Effect.fn(function* (handlers) {
     const kurumi = yield* Kurumi
-    return handlers.handleAll({ list: () => kurumi.listActions })
+    return handlers.handleAll({ list: ({ query }) => kurumi.listActions(query.agent) })
   }),
 )
 
@@ -97,7 +110,7 @@ const SessionsHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const kurumi = yield* Kurumi
     return handlers.handleAll({
-      list: () => kurumi.listSessions,
+      list: ({ query }) => kurumi.listSessions(query.agent),
       get: ({ params }) => kurumi.getSession(params.id),
       remove: ({ params }) => kurumi.removeSession(params.id),
     })
@@ -108,7 +121,7 @@ const SchedulesHandlers = HttpApiBuilder.group(
   HostApi,
   'schedules',
   Effect.fn(function* (handlers) {
-    return scheduleHandlers(yield* Kurumi)(handlers)
+    return scheduleHandlers(yield* Kurumi, () => Effect.succeed(undefined))(handlers)
   }),
 )
 
@@ -208,6 +221,7 @@ export const serverLayer = (o: ServerOptions) =>
       HttpApiBuilder.layer(HostApi).pipe(
         Layer.provide([
           HostHandlers,
+          AgentsHandlers,
           ConnectionsHandlers,
           GrantsHandlers,
           ActionsHandlers,

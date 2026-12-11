@@ -42,17 +42,20 @@ const runOperations: Record<RequestOrigin, readonly string[]> = {
 export type RunAccess = {
   readonly runId: string
   readonly sessionId: string
+  /** Run が属する Agent の id。Schedule の操作はこの Agent の Schedule だけに効く */
+  readonly agentId: string
   readonly operations: readonly string[]
 }
 
 export const makeRunTags = () => {
   const tags = new Map<string, RunAccess>()
   return {
-    issue: (run: { runId: string; sessionId: string; origin: RequestOrigin }) => {
+    issue: (run: { runId: string; sessionId: string; agentId: string; origin: RequestOrigin }) => {
       const tag = randomBytes(32).toString('hex')
       tags.set(tag, {
         runId: run.runId,
         sessionId: run.sessionId,
+        agentId: run.agentId,
         operations: runOperations[run.origin],
       })
       return tag
@@ -95,18 +98,41 @@ export class InternalApi extends HttpApi.make('kurumi-internal')
   .add(RemarksGroup)
   .prefix('/api') {}
 
+/** 要求から、Schedule の操作の `agentId` を決める。Host API は絞らず、Internal API は名札の Agent に絞る */
+export type ScheduleScope = (
+  request: HttpServerRequest.HttpServerRequest,
+) => Effect.Effect<string | undefined>
+
 export const scheduleHandlers =
-  (kurumi: ScheduleOperations) =>
+  (kurumi: ScheduleOperations, scope: ScheduleScope) =>
   (handlers: HttpApiBuilder.Handlers.FromGroup<(typeof InternalApi)['groups']['schedules']>) =>
     handlers.handleAll({
-      list: () => kurumi.listSchedules,
-      add: ({ payload }) => kurumi.addSchedule(payload),
-      get: ({ params }) => kurumi.getSchedule(params.id),
-      set: ({ params, payload }) => kurumi.setSchedule(params.id, payload),
-      pause: ({ params }) => kurumi.pauseSchedule(params.id),
-      resume: ({ params }) => kurumi.resumeSchedule(params.id),
-      remove: ({ params }) => kurumi.removeSchedule(params.id),
+      list: ({ request }) => Effect.flatMap(scope(request), kurumi.listSchedules),
+      add: ({ payload, request }) =>
+        Effect.flatMap(scope(request), (agentId) => kurumi.addSchedule(payload, agentId)),
+      get: ({ params, request }) =>
+        Effect.flatMap(scope(request), (agentId) => kurumi.getSchedule(params.id, agentId)),
+      set: ({ params, payload, request }) =>
+        Effect.flatMap(scope(request), (agentId) =>
+          kurumi.setSchedule(params.id, payload, agentId),
+        ),
+      pause: ({ params, request }) =>
+        Effect.flatMap(scope(request), (agentId) => kurumi.pauseSchedule(params.id, agentId)),
+      resume: ({ params, request }) =>
+        Effect.flatMap(scope(request), (agentId) => kurumi.resumeSchedule(params.id, agentId)),
+      remove: ({ params, request }) =>
+        Effect.flatMap(scope(request), (agentId) => kurumi.removeSchedule(params.id, agentId)),
     })
+
+/** 守りを通った後に Run が終わって名札が外れたら、絞らずに通さず、要求を落とす */
+const tagScope =
+  (tags: RunTags): ScheduleScope =>
+  (request) => {
+    const access = tags.accessOf(request.headers[runTagHeader])
+    return access === undefined
+      ? Effect.die(new Error('The Run tag was revoked.'))
+      : Effect.succeed(access.agentId)
+  }
 
 // ほかの method の操作は一覧から引けないので、通さずに断る
 const operations = Object.entries(OpenApi.fromApi(InternalApi).paths).flatMap(([path, item]) =>
@@ -155,7 +181,13 @@ export const serveInternalApi = (kurumi: ScheduleOperations & RemarkOperations, 
     const context = yield* Layer.build(
       HttpRouter.serve(
         HttpApiBuilder.layer(InternalApi).pipe(
-          Layer.provide(HttpApiBuilder.group(InternalApi, 'schedules', scheduleHandlers(kurumi))),
+          Layer.provide(
+            HttpApiBuilder.group(
+              InternalApi,
+              'schedules',
+              scheduleHandlers(kurumi, tagScope(tags)),
+            ),
+          ),
           Layer.provide(
             HttpApiBuilder.group(InternalApi, 'messages', (handlers) =>
               handlers.handle('send', ({ payload, request }) => {

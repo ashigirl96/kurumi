@@ -41,6 +41,7 @@ export type StoredMessage = StoredRequest | Reply | Remark
 
 export type StoredSchedule = {
   readonly id: string
+  readonly agentId: string
   readonly name: string
   readonly prompt: string
   readonly rule: ScheduleRule
@@ -54,6 +55,7 @@ export type StoredSchedule = {
 
 type ScheduleRow = {
   id: string
+  agent_id: string
   name: string
   prompt: string
   rule: string
@@ -247,6 +249,7 @@ const toRequest = (m: MessageRow, reply: Reply | undefined): StoredRequest => ({
 
 const toSchedule = (r: ScheduleRow): StoredSchedule => ({
   id: r.id,
+  agentId: r.agent_id,
   name: r.name,
   prompt: r.prompt,
   rule: JSON.parse(r.rule),
@@ -281,7 +284,7 @@ const messageSelect = `
   from messages m left join messages a on a.seq = m.reply_seq`
 
 const scheduleSelect = `
-  select s.id, s.name, s.prompt, s.rule, s.max_lateness_ms, s.paused, s.since, s.created_at, s.updated_at,
+  select s.id, s.agent_id, s.name, s.prompt, s.rule, s.max_lateness_ms, s.paused, s.since, s.created_at, s.updated_at,
     exists (select 1 from occurrences o where o.schedule_id = s.id) as occurred
   from schedules s`
 
@@ -322,11 +325,11 @@ export const openKurumiDb = (home: string) => {
 
   const sessions = (clause: string, ...params: string[]) =>
     db
-      .query<{ id: string; created_at: number }, string[]>(
-        `select id, created_at from sessions ${clause}`,
+      .query<{ id: string; created_at: number; agent: string }, string[]>(
+        `select s.id, s.created_at, a.name as agent from sessions s join agents a on a.id = s.agent_id ${clause}`,
       )
       .all(...params)
-      .map((s): StoredSession => ({ id: s.id, createdAt: s.created_at }))
+      .map((s): StoredSession => ({ id: s.id, createdAt: s.created_at, agent: s.agent }))
 
   const acceptMessage = db.transaction(
     (m: {
@@ -607,13 +610,34 @@ export const openKurumiDb = (home: string) => {
       db.query<{ agent_id: string }, []>('select agent_id from default_agent').get()!.agent_id,
     agentIdOf: (name: string) =>
       db.query<{ id: string }, [string]>('select id from agents where name = ?').get(name)?.id,
+    agents: () =>
+      db
+        .query<{ id: string; name: string; created_at: number; is_default: number }, []>(
+          `select a.id, a.name, a.created_at, a.id = d.agent_id as is_default
+           from agents a, default_agent d order by a.created_at, a.rowid`,
+        )
+        .all()
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          createdAt: a.created_at,
+          default: a.is_default === 1,
+        })),
+    insertAgent: (a: { readonly id: string; readonly name: string; readonly createdAt: number }) =>
+      db
+        .query('insert into agents (id, name, created_at) values (?, ?, ?)')
+        .run(a.id, a.name, a.createdAt),
+    setDefaultAgent: (id: string) => db.query('update default_agent set agent_id = ?').run(id),
     agentOfSession: (sessionId: string) =>
       db
         .query<{ agent_id: string }, [string]>('select agent_id from sessions where id = ?')
         .get(sessionId)?.agent_id,
 
-    sessions: () => sessions('order by created_at desc, rowid'),
-    session: (id: string) => sessions('where id = ?', id)[0],
+    sessions: (agentId?: string) =>
+      agentId === undefined
+        ? sessions('order by s.created_at desc, s.rowid')
+        : sessions('where s.agent_id = ? order by s.created_at desc, s.rowid', agentId),
+    session: (id: string) => sessions('where s.id = ?', id)[0],
     sessionIds: () =>
       new Set(
         db
@@ -659,7 +683,7 @@ export const openKurumiDb = (home: string) => {
         )
         .all(scheduleId)
         .map(toOccurrence),
-    insertSchedule: (s: Omit<StoredSchedule, 'occurred'>, agentId: string) =>
+    insertSchedule: (s: Omit<StoredSchedule, 'occurred'>) =>
       db
         .query(
           'insert into schedules (id, name, prompt, rule, max_lateness_ms, paused, since, created_at, updated_at, agent_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -674,9 +698,9 @@ export const openKurumiDb = (home: string) => {
           s.since,
           s.createdAt,
           s.updatedAt,
-          agentId,
+          s.agentId,
         ),
-    updateSchedule: (s: Omit<StoredSchedule, 'occurred' | 'createdAt'>) =>
+    updateSchedule: (s: Omit<StoredSchedule, 'occurred' | 'createdAt' | 'agentId'>) =>
       db
         .query(
           'update schedules set name = ?, prompt = ?, rule = ?, max_lateness_ms = ?, paused = ?, since = ?, updated_at = ? where id = ?',

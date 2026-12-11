@@ -6,6 +6,8 @@ import { Run } from './run.ts'
 export const Session = Schema.Struct({
   id: Schema.String,
   createdAt: Schema.Number,
+  /** Session が属する Agent の名前。Session を作ったときに決まり、変わらない */
+  agent: Schema.String,
   runningRunId: Schema.optional(Schema.String),
 })
 export type Session = typeof Session.Type

@@ -11,6 +11,7 @@ import {
   type Grant,
   GrantRejected,
   type Template,
+  AgentNotFound,
 } from '@kurumi/host-api'
 import { Effect } from 'effect'
 
@@ -35,17 +36,22 @@ export type Revoking = <A>(affected: () => readonly string[], commit: () => A) =
 
 /** `agent` は Agent の名前。省くと Default Agent */
 export type GrantOperations = {
-  readonly listGrants: (agent?: string) => Effect.Effect<readonly Grant[], GrantRejected>
+  readonly listGrants: (
+    agent?: string,
+  ) => Effect.Effect<readonly Grant[], GrantRejected | AgentNotFound>
   readonly addGrant: (input: {
     readonly connection: string
     readonly agent?: string | undefined
-  }) => Effect.Effect<Grant, GrantRejected>
-  readonly removeGrant: (connection: string, agent?: string) => Effect.Effect<void, GrantRejected>
+  }) => Effect.Effect<Grant, GrantRejected | AgentNotFound>
+  readonly removeGrant: (
+    connection: string,
+    agent?: string,
+  ) => Effect.Effect<void, GrantRejected | AgentNotFound>
   readonly setGrantPluginEnabled: (
     connection: string,
     enabled: boolean,
     agent?: string,
-  ) => Effect.Effect<Grant, GrantRejected>
+  ) => Effect.Effect<Grant, GrantRejected | AgentNotFound>
 }
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -113,7 +119,7 @@ export const makeGrants = (
     name === undefined
       ? Effect.succeed(agents.defaultId())
       : Effect.fromNullishOr(agents.idOf(name)).pipe(
-          Effect.mapError(() => new GrantRejected({ message: `no Agent named ${name}` })),
+          Effect.mapError(() => new AgentNotFound({ name })),
         )
   const guarded = <A>(name: string | undefined, f: (agentId: string) => A) =>
     agentIdOf(name).pipe(

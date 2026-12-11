@@ -1,3 +1,6 @@
+/** Connection と Agent の名前の規則 */
+export const nameRule = /^[a-z0-9][a-z0-9-]{0,62}$/
+
 export type HostPort = { readonly host: Lowercase<string>; readonly port: number }
 
 export type HostPortKey = `${string}:${number}`

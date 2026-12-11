@@ -116,7 +116,7 @@ test('Session を消す途中で落ちて、行が消えた後にディレクト
     let trash: string
     try {
       expect(readdirSync(join(home, 'sessions'))).toEqual([])
-      expect(await hostClient(afterRow).ok((c) => c.sessions.list())).toEqual([])
+      expect(await hostClient(afterRow).ok((c) => c.sessions.list({ query: {} }))).toEqual([])
       const started = await sendAndFinish(docker, hostClient(afterRow).ok)()
       await afterRow.kill()
       deleteRow(home, started.sessionId)
@@ -129,7 +129,7 @@ test('Session を消す途中で落ちて、行が消えた後にディレクト
     try {
       expect(readdirSync(join(home, 'sessions'))).toEqual([])
       expect(readdirSync(join(home, 'tmp'))).not.toContain(trash)
-      expect(await hostClient(afterRename).ok((c) => c.sessions.list())).toEqual([])
+      expect(await hostClient(afterRename).ok((c) => c.sessions.list({ query: {} }))).toEqual([])
       expect(await hostClient(afterRename).ok((c) => c.runs.list())).toEqual([])
     } finally {
       await afterRename.stop()
@@ -146,7 +146,7 @@ test('会話記録のディレクトリが無い Session も消せる', async ()
   try {
     rmSync(join(h.home, 'sessions', sessionId), { recursive: true })
     await ok((c) => c.sessions.remove({ params: { id: sessionId } }))
-    expect(await ok((c) => c.sessions.list())).toEqual([])
+    expect(await ok((c) => c.sessions.list({ query: {} }))).toEqual([])
   } finally {
     await h.stop()
     docker.remove()

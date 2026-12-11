@@ -168,7 +168,7 @@ test('存在しない Session と、削除中と古い Agent Sandbox の停止�
         })
         hold.release()
         yield* Fiber.join(removing)
-        expect(yield* kurumi.listSessions).toEqual([])
+        expect(yield* kurumi.listSessions()).toEqual([])
         expect(t.sandbox.runs()).toHaveLength(1)
       }),
     { expectWarnings: ['could not confirm the old agent sandbox'] },

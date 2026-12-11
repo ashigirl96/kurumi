@@ -1,10 +1,16 @@
 import type { ImageAction } from '@kurumi/agent/image'
 import { type GrantSnapshot, modelApi } from '@kurumi/connections/model'
 import { openConnections } from '@kurumi/connections/store'
-import { type Action, ActionsUnavailable, type HostStatus } from '@kurumi/host-api'
+import {
+  type Action,
+  ActionsUnavailable,
+  type AgentNotFound,
+  type HostStatus,
+} from '@kurumi/host-api'
 import { Clock, Context, Deferred, Effect, Layer } from 'effect'
 
 import { AgentSandbox, RunSetupError } from './agent-sandbox/service.ts'
+import { type AgentOperations, agentIdOf, makeAgents } from './agents.ts'
 import { actionGuideOf, codemodeConfigOf, usableActions } from './codemode.ts'
 import {
   type ConnectionOperations,
@@ -43,12 +49,16 @@ const shellSettingsFor = (deniedHostsFile: string) => (snapshot: GrantSnapshot) 
 /** Host の唯一のユースケースの入口。HTTP にも CLI にも依存しない */
 export class Kurumi extends Context.Service<
   Kurumi,
-  ScheduleOperations &
+  AgentOperations &
+    ScheduleOperations &
     SessionRunOperations &
     ConnectionOperations &
     GrantOperations & {
       readonly status: Effect.Effect<HostStatus>
-      readonly listActions: Effect.Effect<readonly Action[], ActionsUnavailable>
+      /** `agent` は Agent の名前。省くと Default Agent */
+      readonly listActions: (
+        agent?: string,
+      ) => Effect.Effect<readonly Action[], ActionsUnavailable | AgentNotFound>
     }
 >()('kurumi/host/Kurumi') {
   static readonly layer = (home: string, deniedHostsFile: string) =>
@@ -136,6 +146,7 @@ export class Kurumi extends Context.Service<
         })
         const schedules = makeSchedules(db, runs.startOccurrenceRun, runs.hostStopping)
         const service = Kurumi.of({
+          ...makeAgents(db, () => Date.now()),
           ...schedules.operations,
           ...runs.operations,
           ...makeConnections(store, revocations.revoking),
@@ -150,10 +161,14 @@ export class Kurumi extends Context.Service<
             pid: process.pid,
             ...s,
           })),
-          listActions: readActions.pipe(
-            Effect.map((actions) => usableActions(actions, store.grants(db.defaultAgentId()))),
-            Effect.mapError((e) => new ActionsUnavailable({ message: messageOf(e) })),
-          ),
+          listActions: (agent) =>
+            Effect.gen(function* () {
+              const agentId = yield* agentIdOf(db, agent)
+              const actions = yield* readActions.pipe(
+                Effect.mapError((e) => new ActionsUnavailable({ message: messageOf(e) })),
+              )
+              return usableActions(actions, store.grants(agentId))
+            }),
         })
         yield* Deferred.succeed(internalUrl, yield* serveInternalApi(service, runTags))
         yield* schedules.loop.pipe(Effect.forkScoped)

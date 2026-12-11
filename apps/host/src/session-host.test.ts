@@ -265,8 +265,8 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
         events: [],
         toolCalls: [],
       })
-      expect(await ok((c) => c.sessions.list())).toEqual([
-        { id: run.sessionId, createdAt: run.startedAt },
+      expect(await ok((c) => c.sessions.list({ query: {} }))).toEqual([
+        { id: run.sessionId, createdAt: run.startedAt, agent: 'default' },
       ])
       expect(readdirSync(join(home, 'tmp'))).not.toContain(halfMade)
       expect(readdirSync(join(home, 'tmp'))).not.toContain('runs')
@@ -337,7 +337,9 @@ test('Session を消すと、会話記録と Session Workspace と Run の記録
     readOnlyTree(sessionWorkspace)
 
     await ok(remove(sid))
-    expect((await ok((c) => c.sessions.list())).map((x) => x.id)).toEqual([other.sessionId])
+    expect((await ok((c) => c.sessions.list({ query: {} }))).map((x) => x.id)).toEqual([
+      other.sessionId,
+    ])
     expect(await failure((c) => c.sessions.get({ params: { id: sid } }))).toMatchObject({
       _tag: 'SessionNotFound',
     })

@@ -1,5 +1,6 @@
 import type { GrantSnapshot } from '@kurumi/connections/model'
 import {
+  AgentNotFound,
   type Message,
   RequestNotFound,
   MessageRejected,
@@ -26,6 +27,7 @@ import {
   type ShellProcess,
   type ShellRequest,
 } from '../agent-sandbox/service.ts'
+import { agentIdOf } from '../agents.ts'
 import {
   type KurumiDb,
   newId,
@@ -76,6 +78,7 @@ type RunPhase = 'prompted' | 'accepting' | 'closing' | 'stopping'
 
 type Live = {
   readonly sessionId: string
+  readonly agentId: string
   readonly origin: RequestOrigin
   phase: RunPhase
   readonly sent: Set<string>
@@ -94,9 +97,11 @@ export type SessionRunOperations = RemarkOperations & {
   readonly sendMessage: (input: {
     readonly text: string
     readonly sessionId?: string | undefined
-  }) => Effect.Effect<Request, MessageRejected | SessionNotFound | SessionBusy>
+    /** 新しい Session の Agent の名前。省くと Default Agent。`sessionId` と同時には渡せない */
+    readonly agent?: string | undefined
+  }) => Effect.Effect<Request, MessageRejected | SessionNotFound | SessionBusy | AgentNotFound>
   readonly getRequest: (id: string) => Effect.Effect<Request, RequestNotFound>
-  readonly listSessions: Effect.Effect<readonly Session[]>
+  readonly listSessions: (agent?: string) => Effect.Effect<readonly Session[], AgentNotFound>
   readonly getSession: (id: string) => Effect.Effect<SessionDetail, SessionNotFound>
   readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
   readonly openShell: (input: {
@@ -330,7 +335,9 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       )
       const url = yield* internalUrl
       yield* Effect.acquireUseRelease(
-        Effect.sync(() => runTags.issue({ runId: id, sessionId, origin: l.origin })),
+        Effect.sync(() =>
+          runTags.issue({ runId: id, sessionId, agentId: l.agentId, origin: l.origin }),
+        ),
         (tag) =>
           l.agent.run({
             resume: db.latestUuid(sessionId),
@@ -400,6 +407,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     )
     const l: Live = {
       sessionId,
+      agentId,
       origin,
       phase,
       sent: new Set(sent),
@@ -460,7 +468,10 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         return run ? toRun(run) : yield* new RunNotFound({ id })
       }),
 
-    listSessions: Effect.sync(() => db.sessions().flatMap((s) => sessionOf(s.id) ?? [])),
+    listSessions: (agent) =>
+      Effect.map(agent === undefined ? Effect.succeed(undefined) : agentIdOf(db, agent), (id) =>
+        db.sessions(id).flatMap((s) => sessionOf(s.id) ?? []),
+      ),
 
     getSession: (id) =>
       Effect.gen(function* () {
@@ -497,11 +508,17 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         yield* Effect.logInfo(`session ${id} removed`)
       }),
 
-    sendMessage: ({ text, sessionId: requested }) =>
+    sendMessage: ({ text, sessionId: requested, agent }) =>
       Effect.gen(function* () {
+        if (requested !== undefined && agent !== undefined)
+          return yield* new MessageRejected({
+            message: 'a Session decides its Agent; give the Session or the Agent, not both',
+          })
+        const newSessionAgentId = requested === undefined ? yield* agentIdOf(db, agent) : undefined
         // 準備で必ず失敗する Message を受け付けないよう、保存の前にも同じ確認をする
         yield* precheck(
-          (requested === undefined ? undefined : db.agentOfSession(requested)) ??
+          newSessionAgentId ??
+            (requested === undefined ? undefined : db.agentOfSession(requested)) ??
             db.defaultAgentId(),
         ).pipe(Effect.mapError((e) => new MessageRejected({ message: e.message })))
         const id = crypto.randomUUID()
@@ -562,7 +579,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             } else nextRun.add(sessionId)
             return Effect.void
           })
-        if (requested === undefined) yield* begin(crypto.randomUUID(), db.defaultAgentId())
+        if (requested === undefined) yield* begin(crypto.randomUUID(), newSessionAgentId!)
         else yield* dispatch(requested)
         return toRequest(db.request(id)!)
       }),

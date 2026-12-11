@@ -2,6 +2,7 @@ import { Schema } from 'effect'
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from 'effect/http-api'
 
 import { Action, ActionsUnavailable } from './action.ts'
+import { Agent, AgentNotFound, AgentRejected } from './agent.ts'
 import {
   Connection,
   ConnectionNotFound,
@@ -23,6 +24,7 @@ import {
 import { Session, SessionBusy, SessionDetail, SessionNotFound } from './session.ts'
 
 export * from './action.ts'
+export * from './agent.ts'
 export * from './connection.ts'
 export * from './host.ts'
 export * from './message.ts'
@@ -33,6 +35,20 @@ export * from './shell.ts'
 
 class HostGroup extends HttpApiGroup.make('host', { topLevel: true }).add(
   HttpApiEndpoint.get('status', '/status', { success: HostStatus }),
+) {}
+
+class AgentsGroup extends HttpApiGroup.make('agents').add(
+  HttpApiEndpoint.get('list', '/agents', { success: Schema.Array(Agent) }),
+  HttpApiEndpoint.post('create', '/agents', {
+    payload: Schema.Struct({ name: Schema.String }),
+    success: Agent.pipe(HttpApiSchema.status(201)),
+    error: AgentRejected,
+  }),
+  HttpApiEndpoint.put('setDefault', '/agents/default', {
+    payload: Schema.Struct({ name: Schema.String }),
+    success: Agent,
+    error: AgentNotFound,
+  }),
 ) {}
 
 class ConnectionsGroup extends HttpApiGroup.make('connections').add(
@@ -66,30 +82,31 @@ class GrantsGroup extends HttpApiGroup.make('grants').add(
   HttpApiEndpoint.get('list', '/grants', {
     query: agentQuery,
     success: Schema.Array(Grant),
-    error: GrantRejected,
+    error: [GrantRejected, AgentNotFound],
   }),
   HttpApiEndpoint.post('add', '/grants', {
     payload: Schema.Struct({ connection: Schema.String, ...agentQuery }),
     success: Grant.pipe(HttpApiSchema.status(201)),
-    error: GrantRejected,
+    error: [GrantRejected, AgentNotFound],
   }),
   HttpApiEndpoint.delete('remove', '/grants/:connection', {
     params: { connection: Schema.String },
     query: agentQuery,
-    error: GrantRejected,
+    error: [GrantRejected, AgentNotFound],
   }),
   HttpApiEndpoint.put('setPluginEnabled', '/grants/:connection/plugin/enabled', {
     params: { connection: Schema.String },
     payload: Schema.Struct({ enabled: Schema.Boolean, ...agentQuery }),
     success: Grant,
-    error: GrantRejected,
+    error: [GrantRejected, AgentNotFound],
   }),
 ) {}
 
 class ActionsGroup extends HttpApiGroup.make('actions').add(
   HttpApiEndpoint.get('list', '/actions', {
+    query: agentQuery,
     success: Schema.Array(Action),
-    error: ActionsUnavailable,
+    error: [ActionsUnavailable, AgentNotFound],
   }),
 ) {}
 
@@ -114,11 +131,13 @@ class MessagesGroup extends HttpApiGroup.make('messages').add(
   HttpApiEndpoint.post('send', '/messages', {
     payload: Schema.Struct({
       text: Schema.NonEmptyString,
-      /** 省くと新しい Session ができる */
+      /** 省くと新しい Session ができる。続ける Session の Agent は Session から決まるので、`agent` と同時には渡せない */
       sessionId: Schema.optional(Schema.String),
+      /** 新しい Session の Agent の名前。省くと Default Agent */
+      ...agentQuery,
     }),
     success: Request.pipe(HttpApiSchema.status(202)),
-    error: [MessageRejected, SessionNotFound, SessionBusy],
+    error: [MessageRejected, SessionNotFound, SessionBusy, AgentNotFound],
   }).annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' }),
   HttpApiEndpoint.get('get', '/messages/:id', {
     params: { id: Schema.String },
@@ -128,7 +147,11 @@ class MessagesGroup extends HttpApiGroup.make('messages').add(
 ) {}
 
 class SessionsGroup extends HttpApiGroup.make('sessions').add(
-  HttpApiEndpoint.get('list', '/sessions', { success: Schema.Array(Session) }),
+  HttpApiEndpoint.get('list', '/sessions', {
+    query: agentQuery,
+    success: Schema.Array(Session),
+    error: AgentNotFound,
+  }),
   HttpApiEndpoint.get('get', '/sessions/:id', {
     params: { id: Schema.String },
     success: SessionDetail,
@@ -212,6 +235,7 @@ export class SchedulesGroup extends HttpApiGroup.make('schedules').add(
 
 export class HostApi extends HttpApi.make('kurumi-host')
   .add(HostGroup)
+  .add(AgentsGroup)
   .add(ConnectionsGroup)
   .add(GrantsGroup)
   .add(ActionsGroup)

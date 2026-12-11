@@ -152,8 +152,8 @@ test('断るときは、型の付いたエラーを返す', async () => {
     _tag: 'GrantRejected',
   })
   expect(await failure((c) => c.grants.list({ query: { agent: 'nobody' } }))).toMatchObject({
-    _tag: 'GrantRejected',
-    message: 'no Agent named nobody',
+    _tag: 'AgentNotFound',
+    name: 'nobody',
   })
   await ok((c) => c.connections.remove({ params: { name: 'anthropic' } }))
   expect(await failure((c) => c.messages.send({ payload: { text: 'hi' } }))).toMatchObject({
@@ -222,7 +222,7 @@ test('Docker が見つからない Host は、Action の一覧だけを断り、
   const noDocker = await startHost('http://localhost:5173', { PATH: dirname(process.execPath) })
   try {
     const client = hostClient(noDocker)
-    expect(await client.failure((c) => c.actions.list())).toMatchObject({
+    expect(await client.failure((c) => c.actions.list({ query: {} }))).toMatchObject({
       _tag: 'ActionsUnavailable',
     })
     await client.ok((c) => c.status())
@@ -245,7 +245,7 @@ test('Action の一覧は、kurumi と、Default Agent の Grant の有効な Pl
     access: 'read',
     description: 'List Schedules',
   }
-  const listed = () => ok((c) => c.actions.list())
+  const listed = () => ok((c) => c.actions.list({ query: {} }))
   expect(await listed()).toEqual([kurumi])
   await ok((c) =>
     c.connections.add({ payload: { template: 'github', name: 'gh', secret: 'github_pat_x' } }),
@@ -264,6 +264,44 @@ test('Action の一覧は、kurumi と、Default Agent の Grant の有効な Pl
     await ok((c) => c.grants.remove({ params: { connection: 'gh' }, query: {} }))
     expect(await listed()).toEqual([kurumi])
   } finally {
+    await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
+  }
+})
+
+test('Host API は Agent を作って一覧に出し、Default Agent を替え、知らない Agent を AgentNotFound で答え、Action の一覧は選んだ Agent の Grant から決まる', async () => {
+  expect((await ok((c) => c.agents.list())).map((a) => [a.name, a.default])).toEqual([
+    ['default', true],
+  ])
+  expect(await ok((c) => c.agents.create({ payload: { name: 'work' } }))).toMatchObject({
+    name: 'work',
+    default: false,
+  })
+  expect(await failure((c) => c.agents.create({ payload: { name: 'Work' } }))).toMatchObject({
+    _tag: 'AgentRejected',
+  })
+  expect(await failure((c) => c.agents.setDefault({ payload: { name: 'nobody' } }))).toMatchObject({
+    _tag: 'AgentNotFound',
+    name: 'nobody',
+  })
+  await ok((c) =>
+    c.connections.add({ payload: { template: 'github', name: 'gh', secret: 'github_pat_x' } }),
+  )
+  try {
+    await ok((c) => c.grants.add({ payload: { connection: 'gh', agent: 'work' } }))
+    const plugins = (agent?: string) =>
+      ok((c) => c.actions.list({ query: { agent } })).then((l) => l.map((a) => a.plugin))
+    expect(await plugins('work')).toEqual(['github', 'kurumi'])
+    expect(await plugins()).toEqual(['kurumi'])
+    await ok((c) => c.agents.setDefault({ payload: { name: 'work' } }))
+    expect(await plugins()).toEqual(['github', 'kurumi'])
+    expect(await failure((c) => c.actions.list({ query: { agent: 'nobody' } }))).toMatchObject({
+      _tag: 'AgentNotFound',
+    })
+    expect(await failure((c) => c.sessions.list({ query: { agent: 'nobody' } }))).toMatchObject({
+      _tag: 'AgentNotFound',
+    })
+  } finally {
+    await ok((c) => c.agents.setDefault({ payload: { name: 'default' } }))
     await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
   }
 })

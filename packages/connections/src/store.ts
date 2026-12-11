@@ -11,14 +11,13 @@ import {
   type GrantSnapshot,
   type HostPortKey,
   keyOf,
+  nameRule,
   type PluginBinding,
   templates,
 } from './model.ts'
 import { seal, unseal } from './seal.ts'
 
 class ConnectionError extends Error {}
-
-const nameRule = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 type Row = {
   name: string

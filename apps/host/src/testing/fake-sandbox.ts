@@ -1,3 +1,4 @@
+import type { ImageAction } from '@kurumi/agent/image'
 import { Deferred, Effect, Layer } from 'effect'
 
 import {
@@ -37,6 +38,12 @@ export type FakeRun = {
   readonly resume: (value: string) => void
   readonly remark: (
     text: string,
+  ) => Effect.Effect<{ readonly status: number; readonly body: string }>
+  /** この Run の名札を付けて、Internal API を呼ぶ */
+  readonly internal: (
+    method: string,
+    path: string,
+    body?: unknown,
   ) => Effect.Effect<{ readonly status: number; readonly body: string }>
 }
 
@@ -79,6 +86,7 @@ export const fakeSandbox = () => {
   let clearHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
   let exitGate: Deferred.Deferred<void> | undefined
   let actionsGate: Deferred.Deferred<void> | undefined
+  let imageActions: readonly ImageAction[] = []
   let shellHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
   let runHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
 
@@ -217,18 +225,19 @@ export const fakeSandbox = () => {
       interrupted: interruptSeen,
       setup: Deferred.await(setupSeen),
       resume: (value) => void (left = value),
-      remark: (text) =>
+      internal: (method, path, body) =>
         Effect.gen(function* () {
           const api = (yield* Deferred.await(setupSeen)).internalApi
           return yield* Effect.promise(async () => {
-            const response = await fetch(`${api.url}/api/messages`, {
-              method: 'POST',
+            const response = await fetch(`${api.url}${path}`, {
+              method,
               headers: { [runTagHeader]: api.tag, 'content-type': 'application/json' },
-              body: JSON.stringify({ text }),
+              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
             })
             return { status: response.status, body: await response.text() }
           })
         }),
+      remark: (text) => fake.internal('POST', '/api/messages', { text }),
     }
     started.push(fake)
     Deferred.doneUnsafe(waitFor(started.length - 1), Effect.succeed(fake))
@@ -283,7 +292,9 @@ export const fakeSandbox = () => {
     unread: (sessionId, ids) =>
       Effect.sync(() => new Set(ids.filter((id) => !readBySession.get(sessionId)?.has(id)))),
     actions: Effect.suspend(() =>
-      actionsGate ? Deferred.await(actionsGate).pipe(Effect.as([])) : Effect.succeed([]),
+      actionsGate
+        ? Deferred.await(actionsGate).pipe(Effect.as(imageActions))
+        : Effect.succeed(imageActions),
     ),
   })
 
@@ -355,6 +366,8 @@ export const fakeSandbox = () => {
     },
     /** 止める要求への答え方。既定は列を取り消して答える */
     interrupts: (mode: Interrupts) => void (interrupts = mode),
+    /** イメージが持つ Action の一覧。Host が一覧を読む前に置く */
+    actions: (list: readonly ImageAction[]) => void (imageActions = list),
     /** 以後の Run は、何も読む前に、この理由で準備に失敗する。`undefined` で戻す */
     failSetup: (reason: string | undefined) => void (setupFailure = reason),
   }
