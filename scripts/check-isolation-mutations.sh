@@ -12,6 +12,8 @@ gateway=packages/credential-gateway/src/gateway.ts
 runs=apps/host/src/execution/session-runs.ts
 internal_api=apps/host/src/internal-api.ts
 docker_sandbox=apps/host/src/agent-sandbox/docker.ts
+build_sandbox=apps/host/src/agent-sandbox/build.ts
+shell_log=apps/host/src/agent-sandbox/shell-log.ts
 net=kurumi-mutation-net
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/kurumi-mutations.XXXXXX")
@@ -119,10 +121,10 @@ mutate I14-operation-check "$internal_api" 's/if \(!access\.operations\.includes
 mutate I14-unknown-operation "$internal_api" 's/if \(operation === undefined\)/if (operation === undefined) return yield* app\n      if (false)/' \
   '内部 API は、コンテナの中の curl'
 
-mutate contract-session-label "$sandbox" "s/  \x27--label\x27,\n  spec\.sessionLabel,\n//" 'Agent Sandbox は、残っている Session'
+mutate contract-session-label "$sandbox" "s/  \.\.\.\(spec\.kind === \x27run\x27 \? \[\x27--label\x27, spec\.sessionLabel\] : \[\]\),\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-entrypoint "$sandbox" "s/  \x27--entrypoint\x27,\n  \x27\/usr\/local\/bin\/kurumi-entry\x27,\n//" \
   'ソケットが無い Agent Sandbox は|Connection の宛先には、コンテナが持たない秘密'
-mutate contract-plugin-image-mount "$sandbox" 's/  \x27--mount\x27,\n  `type=image[^\n]*\n//' 'イメージの kurumi Plugin は'
+mutate contract-plugin-image-mount "$sandbox" 's/  \.\.\.\(spec\.kind === \x27run\x27\n    \? \[\n        \x27--mount\x27,\n[^\n]*\n      \]\n    : \[\]\),\n//' 'イメージの kurumi Plugin は'
 
 mutate contract-home-label "$sandbox" "s/  \x27--label\x27,\n  spec\.label,\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-ca-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.caBundlePath\}[^\n]*\n//' 'Connection の宛先には、コンテナが持たない秘密'
@@ -130,22 +132,33 @@ mutate contract-codemode-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.codemod
 mutate contract-instructions-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.instructionsDir\}[^\n]*\n//' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate contract-agent-home-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.agentHomeDir\}[^\n]*\n//' \
   'HOME は Agent Home で|capability をすべて落とし|~/.local/bin に置いた'
-mutate contract-session-workspace-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.sessionWorkspaceDir\}[^\n]*\n//' \
+mutate contract-session-workspace-mount "$sandbox" 's/: \[\x27-v\x27, `\$\{spec\.sessionWorkspaceDir\}:\$\{containerSessionWorkspace\}`\]/: []/' \
   '~/session に書いたファイルは'
 mutate contract-session-workspace-shared "$sandbox" 's/`\$\{spec\.sessionWorkspaceDir\}:/`\${spec.agentHomeDir}\/session:/' \
   '~/session に書いたファイルは'
 mutate contract-workspace-cwd "$sandbox" 's/(  \x27-w\x27,\n  )containerWorkspace/$1containerHome/' 'HOME は Agent Home で'
 mutate contract-config-links "$sandbox" 's/\$\{containerHome\}\/\.claude\/\$\{name\}/\${containerHome}\/\${name}/' \
   '/cfg の settings.json・skills・agents は'
-mutate contract-projects-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.projectsDir\}[^\n]*\n//' '会話記録の置き場の'
+mutate contract-projects-mount "$sandbox" 's/, \x27-v\x27, `\$\{spec\.projectsDir\}:\/cfg\/projects`//' '会話記録の置き場の'
 
 host_run='Host が始めた Run の Agent Sandbox'
 mutate host-denied-hosts "$docker_sandbox" 's/deniedHosts: setup\.deniedHosts,/deniedHosts: new Set(),/' "$host_run"
 mutate host-run-denied-hosts "$runs" 's/( +)deniedHosts,\n( +internalApi)/$1deniedHosts: new Set(),\n$2/' "$host_run"
 mutate host-user-credentials "$docker_sandbox" 's/new Map\(setup\.credentials\)/new Map()/' "$host_run"
-mutate host-agent-home-dir "$docker_sandbox" "s/agentHomeDir: agentHomeDir\(home\),/agentHomeDir: join(home, \x27elsewhere\x27),/" "$host_run"
+mutate host-agent-home-dir "$build_sandbox" "s/agentHomeDir: agentHomeDir\(home\),/agentHomeDir: join(home, \x27elsewhere\x27),/" "$host_run"
 mutate host-session-workspace-dir "$docker_sandbox" "s/sessionWorkspaceDir: sessionWorkspaceDir\(home, sessionId\),/sessionWorkspaceDir: join(home, \x27elsewhere\x27),/" "$host_run"
 mutate host-projects-dir "$docker_sandbox" "s/projectsDir: projects,/projectsDir: join(projects, \x27..\x27),/" "$host_run"
+
+shell_env='Shell の Agent Sandbox は、疑似端末が付き'
+mutate shell-no-tty "$sandbox" "s/spec\.kind === \x27shell\x27 \? \x27-it\x27 : \x27-i\x27/\x27-i\x27/" "$shell_env"
+mutate shell-plugin-overlay "$sandbox" 's/\.\.\.\(spec\.kind === \x27run\x27(\n    \? \[\n        \x27--mount\x27)/...(true$1/' "$shell_env"
+mutate shell-histfile "$sandbox" 's/    \.\.\.\(spec\.kind === \x27shell\x27 \? \{ HISTFILE: shellHistFile \} : \{\}\),\n//' \
+  "Shell の bash の履歴は Agent Home に残らず|$shell_env"
+mutate shell-session-label "$sandbox" 's#(spec\.kind === \x27run\x27 \? \[\x27--label\x27, spec\.sessionLabel\] : )\[\]#${1}[\x27--label\x27, \x27dev.kurumi.session=\x27 + spec.sessionWorkspaceDir?.split(\x27/\x27).at(-2)]#' \
+  'Shell の Scope が閉じる'
+mutate shell-internal-api-refusal "$docker_sandbox" 's/\n\s+refusedInternalApi: internalHostName,//' 'Host が作った Shell は、kurumi.internal'
+mutate shell-gateway-internal-api "$gateway" "s/    if \(t\.host === refusedInternalApi\) return \{ ok: false, reason: \x27internal-api\x27 \}\n//" 'Host が作った Shell は、kurumi.internal'
+mutate shell-log-spread "$shell_log" 's/  kind: event\.kind,/  ...event,\n  kind: event.kind,/' 'Shell の Credential Gateway の記録は'
 
 mutate I13-command-before-69 "$entry" \
   "s/  process\.exit\(unreachable\)/  await Bun.spawn(process.argv.slice(2), { stdio: [\x27inherit\x27, \x27inherit\x27, \x27inherit\x27] }).exited\n  process.exit(unreachable)/" \
