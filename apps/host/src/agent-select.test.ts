@@ -137,3 +137,32 @@ test('Grant の操作と Action の一覧は、知らない Agent を AgentNotFo
       expect(yield* kurumi.listActions('work')).toEqual([])
     }),
   ))
+
+test('Agent の Run に渡る材料は、その Agent の Grant だけから作られ、ほかの Agent の Connection・Plugin・宛先を含まない', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      t.sandbox.actions([
+        { plugin: 'github', action: 'issue.get', access: 'read', description: 'Get an issue' },
+      ])
+      const { kurumi } = yield* t.open()
+      yield* kurumi.addConnection({ template: 'github', secret: 'github_pat_secret-of-default' })
+      yield* kurumi.addGrant({ connection: 'github' })
+      yield* kurumi.createAgent('work')
+      yield* kurumi.addGrant({ connection: 'anthropic', agent: 'work' })
+
+      yield* kurumi.sendMessage({ text: 'a' })
+      yield* kurumi.sendMessage({ text: 'b', agent: 'work' })
+      const personal = yield* (yield* t.sandbox.run(0)).setup
+      const work = yield* (yield* t.sandbox.run(1)).setup
+
+      expect(new Set(personal.credentials.keys())).toEqual(
+        new Set(['api.anthropic.com:443', 'api.github.com:443', 'github.com:443']),
+      )
+      expect([...work.credentials.keys()]).toEqual(['api.anthropic.com:443'])
+      expect(JSON.stringify([...work.credentials.values()])).not.toContain('secret-of-default')
+      expect(work.codemodeConfig).not.toContain('github')
+      expect(work.actionGuide).not.toContain('github')
+      expect(personal.codemodeConfig).toContain('github')
+      expect(personal.actionGuide).toContain('github')
+    }),
+  ))

@@ -117,3 +117,31 @@ test('取り消しの後に始める Run は、新しい Grant だけから材�
       expect(credentials.has('api.github.com:443')).toBe(false)
     }),
   ))
+
+test('Agent B の Grant を外しても、Agent A の動いている Run と Shell は合図を受けず、そのまま動き続ける', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const kurumi = yield* withGithub(t)
+      yield* kurumi.createAgent('work')
+      yield* kurumi.addGrant({ connection: 'anthropic', agent: 'work' })
+      yield* kurumi.addGrant({ connection: 'github', agent: 'work' })
+      const personal = yield* kurumi.sendMessage({ text: 'a' })
+      const work = yield* kurumi.sendMessage({ text: 'b', agent: 'work' })
+      const personalSetup = yield* (yield* t.sandbox.run(0)).setup
+      const workSetup = yield* (yield* t.sandbox.run(1)).setup
+      yield* openShell(kurumi)
+      const shell = t.sandbox.shells()[0]!.request.revoked
+
+      yield* kurumi.removeGrant('github', 'work')
+
+      expect(workSetup.revoked.aborted).toBe(true)
+      expect(personalSetup.revoked.aborted).toBe(false)
+      expect(shell.aborted).toBe(false)
+      expect(personalSetup.credentials.has('api.github.com:443')).toBe(true)
+      expect((yield* kurumi.getSession(personal.sessionId)).session.runningRunId).toBe(
+        runIdOf(personal),
+      )
+      const stopped = yield* finishedRun(kurumi, runIdOf(work))
+      expect(stopped.status).toEqual({ _tag: 'interrupted', by: 'user' })
+    }),
+  ))
