@@ -491,7 +491,7 @@ const grant = Command.make('grant').pipe(
       }),
     ).pipe(
       Command.withDescription(
-        'Remove a Grant. Runs and Shells already started keep what they were given',
+        'Remove a Grant. Runs and Shells of the Agent, including ones preparing, stop before this returns',
       ),
     ),
     Command.make('plugin').pipe(
