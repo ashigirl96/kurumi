@@ -1,19 +1,12 @@
-import { type Connection as StoredConnection, modelApi, templates } from '@kurumi/connections/model'
+import { modelApi, templates } from '@kurumi/connections/model'
 import { openConnections } from '@kurumi/connections/store'
-import {
-  type Action,
-  ActionsUnavailable,
-  type Connection,
-  ConnectionNotFound,
-  ConnectionRejected,
-  type HostStatus,
-  type Template,
-} from '@kurumi/host-api'
+import { type Action, ActionsUnavailable, type HostStatus } from '@kurumi/host-api'
 import { Clock, Context, Deferred, Effect, Layer } from 'effect'
 
 import { AgentSandbox, RunSetupError } from './agent-sandbox/service.ts'
 import { makeCodemodeFiles, usableActions } from './codemode.ts'
-import { openKurumiDb } from './db.ts'
+import { type ConnectionOperations, makeConnections } from './connections/connections.ts'
+import { openKurumiDb } from './db/kurumi-db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { makeSessionRuns, type SessionRunOperations } from './execution/session-runs.ts'
 import { recover } from './home.ts'
@@ -22,33 +15,14 @@ import { makeSchedules, type ScheduleOperations } from './schedules/schedules.ts
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-/** 秘密を入れる欄の名前は Host の中に留める */
-const toApiConnection = ({ plugin, ...rest }: StoredConnection): Connection =>
-  plugin === undefined ? rest : { ...rest, plugin: { name: plugin.name, enabled: plugin.enabled } }
-
 /** Host の唯一のユースケースの入口。HTTP にも CLI にも依存しない */
 export class Kurumi extends Context.Service<
   Kurumi,
   ScheduleOperations &
-    SessionRunOperations & {
+    SessionRunOperations &
+    ConnectionOperations & {
       readonly status: Effect.Effect<HostStatus>
-      readonly listConnections: Effect.Effect<readonly Connection[]>
-      readonly listTemplates: Effect.Effect<readonly Template[]>
       readonly listActions: Effect.Effect<readonly Action[], ActionsUnavailable>
-      readonly addConnection: (input: {
-        readonly template: string
-        readonly name?: string | undefined
-        readonly secret: string
-      }) => Effect.Effect<Connection, ConnectionRejected>
-      readonly setConnectionEnabled: (
-        name: string,
-        enabled: boolean,
-      ) => Effect.Effect<Connection, ConnectionNotFound>
-      readonly setPluginEnabled: (
-        name: string,
-        enabled: boolean,
-      ) => Effect.Effect<Connection, ConnectionNotFound | ConnectionRejected>
-      readonly removeConnection: (name: string) => Effect.Effect<void, ConnectionNotFound>
     }
 >()('kurumi/host/Kurumi') {
   static readonly layer = (home: string, deniedHostsFile: string) =>
@@ -116,22 +90,13 @@ export class Kurumi extends Context.Service<
         const service = Kurumi.of({
           ...schedules.operations,
           ...runs.operations,
+          ...makeConnections(store, codemode.changed),
           status: Effect.map(runs.sandboxes, (s) => ({
             startedAt,
             home,
             pid: process.pid,
             ...s,
           })),
-          listConnections: Effect.sync(() => store.list().map(toApiConnection)),
-
-          listTemplates: Effect.succeed(
-            Object.entries(templates).map(([name, { plugin, ...t }]) => ({
-              name,
-              ...t,
-              ...(plugin ? { plugin: plugin.name } : {}),
-            })),
-          ),
-
           listActions: sandbox.actions.pipe(
             Effect.map((actions) =>
               usableActions(
@@ -141,39 +106,6 @@ export class Kurumi extends Context.Service<
             ),
             Effect.mapError((e) => new ActionsUnavailable({ message: messageOf(e) })),
           ),
-
-          addConnection: ({ template, name, secret }) =>
-            Effect.try({
-              try: () => toApiConnection(store.add(template, name, secret)),
-              catch: (e) => new ConnectionRejected({ message: messageOf(e) }),
-            }).pipe(Effect.tap(() => codemode.changed)),
-
-          setConnectionEnabled: (name, enabled) =>
-            Effect.try({
-              try: () => {
-                store.setEnabled(name, enabled)
-                return toApiConnection(store.list().find((c) => c.name === name)!)
-              },
-              catch: () => new ConnectionNotFound({ name }),
-            }).pipe(Effect.tap(() => codemode.changed)),
-
-          setPluginEnabled: (name, enabled) =>
-            Effect.gen(function* () {
-              const connection = store.list().find((c) => c.name === name)
-              if (!connection) return yield* new ConnectionNotFound({ name })
-              if (!connection.plugin)
-                return yield* new ConnectionRejected({
-                  message: `connection ${name} has no Plugin`,
-                })
-              store.setPluginEnabled(name, enabled)
-              return toApiConnection({ ...connection, plugin: { ...connection.plugin, enabled } })
-            }).pipe(Effect.tap(() => codemode.changed)),
-
-          removeConnection: (name) =>
-            Effect.try({
-              try: () => store.remove(name),
-              catch: () => new ConnectionNotFound({ name }),
-            }).pipe(Effect.andThen(codemode.changed)),
         })
         yield* Deferred.succeed(internalUrl, yield* serveInternalApi(service, runTags))
         yield* schedules.loop.pipe(Effect.forkScoped)

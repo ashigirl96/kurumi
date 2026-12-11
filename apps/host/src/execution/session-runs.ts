@@ -28,7 +28,7 @@ import {
   type OccurrenceIds,
   type StoredMessage,
   type StoredRequest,
-} from '../db.ts'
+} from '../db/kurumi-db.ts'
 import { prepareRemoval, removeSessionDir } from '../home.ts'
 import {
   type RemarkOperations,
@@ -52,10 +52,12 @@ type FinishedStatus = Exclude<RunStatus, { readonly _tag: 'running' }>
 
 const started = (id: string) => Effect.logInfo(`run ${id} started`)
 
+type RunPhase = 'prompted' | 'accepting' | 'closing' | 'stopping'
+
 type Live = {
   readonly sessionId: string
   readonly origin: RequestOrigin
-  phase: 'prompted' | 'accepting' | 'closing' | 'stopping'
+  phase: RunPhase
   readonly sent: Set<string>
   readonly agent: AgentRun
   events: Run['events']
@@ -288,7 +290,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
   const makeLive = (
     id: string,
     sessionId: string,
-    phase: Live['phase'],
+    phase: RunPhase,
     origin: RequestOrigin,
     prompts: readonly Prompt[],
     sent: Iterable<string>,

@@ -7,7 +7,7 @@ import {
 } from '@kurumi/host-api'
 import { Cause, Clock, Duration, Effect, Latch } from 'effect'
 
-import { type KurumiDb, newId, type OccurrenceIds, type StoredSchedule } from '../db.ts'
+import { type KurumiDb, newId, type OccurrenceIds, type StoredSchedule } from '../db/kurumi-db.ts'
 import { occurrenceInput } from './decision.ts'
 import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './rule.ts'
 

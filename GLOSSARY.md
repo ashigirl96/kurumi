@@ -33,7 +33,7 @@ _Avoid_: conversation、thread、chat、turn
 _Avoid_: turn、job
 
 **Run Phase（Run の段階）**:
-実行中の Run が、届いた利用者の Request をどう扱うかを決める段階。受け付け中・依頼の処理中・締め切り後・停止中のいずれかである。利用者の Request を処理する Run は受け付け中で、Occurrence の Run は依頼の処理中で始まる。受け付け中の Run だけが、届いた利用者の Request を引き受ける。受け付け中の Run は、引き受けた Request のすべてに Reply が付き Session に待ちの Request が無くなったとき、依頼の処理中の Run は Occurrence の Request に Reply が付いたときに、締め切り後になって入力を終える。利用者か Host が止めると、どの段階からでも停止中になる。引き受けなかった Request は待ちのまま、Run が終わった後の次の Run に回す。止めると、停止中になる前に回した分の次の Run は始めない。Run が終わったときの段階が、Run の状態を決める。締め切り後なら成功、停止中なら中断、それ以外なら失敗である。段階は Host のメモリにだけあり、記録せず、Host API にも出さない。
+実行中の Run が、届いた利用者の Request をどう扱うかを決める段階。受け付け中（Accepting）・依頼の処理中（Prompted）・締め切り後（Closing）・停止中（Stopping）のいずれかである。利用者の Request を処理する Run は受け付け中で、Occurrence の Run は依頼の処理中で始まる。受け付け中の Run だけが、届いた利用者の Request を引き受ける。受け付け中の Run は、引き受けた Request のすべてに Reply が付き Session に待ちの Request が無くなったとき、依頼の処理中の Run は Occurrence の Request に Reply が付いたときに、締め切り後になって入力を終える。利用者か Host が止めると、どの段階からでも停止中になる。引き受けなかった Request は待ちのまま、Run が終わった後の次の Run に回す。止めると、停止中になる前に回した分の次の Run は始めない。Run が終わったときの段階が、Run の状態を決める。締め切り後なら成功、停止中なら中断、それ以外なら失敗である。段階は Host のメモリにだけあり、記録せず、Host API にも出さない。
 _Avoid_: status、state
 
 **Message（メッセージ）**:

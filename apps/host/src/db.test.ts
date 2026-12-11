@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { openKurumiDb } from './db.ts'
+import { openKurumiDb } from './db/kurumi-db.ts'
 
 test('kurumi.db は Kurumi Home の直下に権限 0600 で作り、開いた接続から読み返すと WAL・FULL・foreign keys ON である', () => {
   const home = mkdtempSync(join(tmpdir(), 'kurumi-db-'))
