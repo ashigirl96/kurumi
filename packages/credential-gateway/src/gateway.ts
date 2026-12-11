@@ -50,7 +50,7 @@ export type GatewayOptions = {
   /** 宛先の代わりに繋ぐ上流の基底 URL。名前を引かず、Internal Address の検査も通さないので、Host が自分の口にだけ使う */
   readonly upstreams?: Readonly<Record<HostPortKey, string>>
   readonly deniedHosts: ReadonlySet<string>
-  /** Internal API の名前（port なし）。この名前への要求は、どの port でも断る。Agent の Run は名前を使うので渡さない */
+  /** この名前（port なし）への要求を、どの port でも断る */
   readonly refusedInternalApi?: string
   /** 試験だけが渡す */
   readonly lookup?: (host: string) => Promise<readonly Address[]>

@@ -68,7 +68,6 @@ export class Kurumi extends Context.Service<
         const runTags = makeRunTags()
         const internalUrl = yield* Deferred.make<string>()
         const startedAt = yield* Clock.currentTimeMillis
-        // 読めない denied-hosts は、Run でも Shell でも断る
         const shellSettings = Effect.try({
           try: () => ({
             credentials: store.credentials(),

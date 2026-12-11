@@ -35,14 +35,13 @@ export type SandboxSpec = SandboxBase &
       }
     | {
         readonly kind: 'shell'
-        /** Session を指定した Shell にだけ、Agent Home の `session/` に重ねて見せる */
         readonly sessionWorkspaceDir: string | undefined
       }
   )
 
 type ShellChild = {
   readonly terminal: Bun.Terminal
-  /** 終了コード。端末に残った出力を `onData` に渡し終えてから終わる */
+  /** 端末に残った出力を `onData` に渡し終えてから終わる */
   readonly exited: Promise<number>
   readonly kill: () => void
 }
@@ -54,7 +53,6 @@ export type Sandbox = {
   ) => ChildProcessByStdio<Writable, Readable, null>
   /** 作った Agent Sandbox のコンテナを消す。消せたかを返す */
   readonly remove: () => Promise<boolean>
-  /** 疑似端末の下で bash を動かす。`kind: 'shell'` の Agent Sandbox だけが使える */
   readonly spawnShell: (
     size: { readonly columns: number; readonly rows: number },
     onData: (bytes: Uint8Array) => void,
@@ -164,7 +162,7 @@ export const dockerRunArgs = (
   ...(spec.sessionWorkspaceDir === undefined
     ? []
     : ['-v', `${spec.sessionWorkspaceDir}:${containerSessionWorkspace}`]),
-  // 書き込める HOME がイメージの中身を隠すので、Plugin のディレクトリだけを読み取り専用で重ねる。Shell には重ねず、イメージの `kurumi` Plugin を見せない
+  // 書き込める HOME がイメージの中身を隠すので、Plugin のディレクトリだけを読み取り専用で重ねる
   ...(spec.kind === 'run'
     ? [
         '--mount',
@@ -266,7 +264,7 @@ export const createSandbox = (spec: SandboxSpec): Sandbox => {
       })
       const exited = child.exited.then(async (code) => {
         if (code === gatewayUnreachableExitCode) gatewayUnreachable = true
-        // 端末が EOF になる前に終わった子プロセスの、残りの出力を待つ。EOF が来ない場合は待ち続けない
+        // 子プロセスの終了は端末の EOF と別に届くので残りの出力を待つが、EOF が来ないこともあるので待ち続けない
         await Promise.race([eof.promise, Bun.sleep(1_000)])
         return code
       })

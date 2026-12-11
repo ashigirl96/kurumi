@@ -54,7 +54,6 @@ export const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boole
   throw new Error('timed out')
 }
 
-/** `kurumi shell` と同じ WebSocket の口を、端末なしで開く。`ShellServerFrame` は text frame、端末のバイトは binary frame */
 export const openShell = async (
   h: { readonly url: string; readonly token: string },
   query: { sessionId?: string; columns?: number; rows?: number } = {},

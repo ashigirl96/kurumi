@@ -41,12 +41,11 @@ import {
 
 type RunSettings = Pick<RunSetup, 'credentials' | 'deniedHosts'>
 
-/** Shell を開いている間、Host が持つ Shell の口。`exited` は Agent Sandbox を消し終えてから終わり、Host が止めたときは `undefined` */
+/** `exited` は Agent Sandbox を消し終えてから終わり、Host が止めたときは `undefined` */
 type ShellSession = {
   readonly write: ShellProcess['write']
   readonly resize: ShellProcess['resize']
   readonly exited: Effect.Effect<number | undefined>
-  /** 閉じて、Agent Sandbox と排他を片付け終えるまで待つ */
   readonly close: Effect.Effect<void>
 }
 
@@ -167,7 +166,6 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     return session ? Effect.succeed(session) : Effect.fail(new SessionNotFound({ id }))
   }
   const release = (id: string) => Effect.sync(() => busy.delete(id))
-  /** Session を指定した Shell の間だけ、その Session の排他を持つ。閉じても Run は始めない */
   const holdShell = (sessionId: string | undefined) =>
     Effect.acquireRelease(
       Effect.suspend((): Effect.Effect<void, SessionNotFound | SessionBusy> => {
@@ -185,7 +183,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             busy.delete(sessionId)
         }),
     )
-  /** 排他を取った後の手順。失敗と中断では排他を外し、成功した `use` が排他を外す役目を引き継ぐ */
+  /** 失敗と中断では排他を外し、成功した `use` が排他を外す役目を引き継ぐ */
   const hold = <A, E>(
     id: string,
     reason: SessionBusy['reason'],
@@ -282,7 +280,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             l.agent.end()
             live.delete(id)
             const again = nextRun.delete(sessionId) && !hostStopping
-            // 次の Run を予定した Session の排他を、一瞬も空にしない。空にすると、その間に Shell が入れる
+            // 排他を一瞬でも空けると、次の Run が取る前に Shell が入れる
             if (again) busy.set(sessionId, { _tag: 'staleSandbox' })
             else busy.delete(sessionId)
             return again
@@ -525,7 +523,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         >()
         const closing = Deferred.makeUnsafe<void>()
         const ended = Deferred.makeUnsafe<number | undefined>()
-        // 寿命は Kurumi の Scope が持つ fiber に置く。接続の fiber が先に消えても、Host が止まるまで片付けを走らせる
+        // 接続の fiber が先に消えても片付けが最後まで走るよう、Kurumi の Scope の fiber で動かす
         fork(
           `shell-${newId()}`,
           Effect.gen(function* () {
@@ -566,7 +564,6 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
           }).pipe(
             Effect.onExit(() =>
               Effect.sync(() => {
-                // Host が止まって fiber が中断されたとき
                 Deferred.doneUnsafe(
                   opened,
                   Effect.fail(new ShellRejected({ message: 'the Host stopped' })),

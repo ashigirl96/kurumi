@@ -30,9 +30,7 @@ import {
 import type { RunSetupError } from './service.ts'
 
 export type SandboxBuild = {
-  /** コンテナ名 `kurumi-<id>` と、作業用ディレクトリの名前になる */
   readonly id: string
-  /** 作業用ディレクトリを作った後、Credential Gateway を起こす前に、Agent Sandbox が mount する Host のファイルを用意する */
   readonly prepare: Effect.Effect<void, RunSetupError>
   readonly gateway: Pick<
     GatewayOptions,
@@ -41,11 +39,9 @@ export type SandboxBuild = {
     readonly log: (event: GatewayEvent) => void
   }
   readonly spec: (base: SandboxBase) => SandboxSpec
-  /** コンテナを名前で消した後に呼ぶ。消せたかを渡す */
   readonly onRemoved?: (removed: boolean) => void
 }
 
-/** Agent が書いた設定を後の Run に残さないよう、Run ごとに作って消す */
 const tmpDirs = (home: string, id: string) =>
   Effect.acquireRelease(
     Effect.sync(() => {
@@ -57,7 +53,6 @@ const tmpDirs = (home: string, id: string) =>
     ({ dir }) => Effect.promise(() => removeTree(dir)),
   )
 
-/** 消す順は、コンテナを名前で消してから Credential Gateway を止め、作業用ディレクトリを消す */
 export const buildAgentSandbox = Effect.fnUntraced(function* (home: string, build: SandboxBuild) {
   const [ca, image] = yield* Effect.all(
     [

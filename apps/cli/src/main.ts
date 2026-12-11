@@ -44,7 +44,6 @@ import { HttpApiClient } from 'effect/http-api'
 
 class HostTokenMissing extends Data.TaggedError('HostTokenMissing')<{ readonly path: string }> {}
 
-/** Host API の番地と資格情報。WebSocket の口は HttpApiClient を通らないので、直に使う */
 class HostEndpoint extends Context.Service<
   HostEndpoint,
   { readonly baseUrl: string; readonly token: string }
@@ -85,7 +84,6 @@ type ShellEnd =
   | { readonly _tag: 'refused'; readonly error: SessionNotFound | SessionBusy | ShellRejected }
   | { readonly _tag: 'closed' }
 
-/** 端末を raw にして、Host の Shell と繋ぐ。どう終わっても端末を戻す */
 const attachShell = (
   { baseUrl, token }: { readonly baseUrl: string; readonly token: string },
   sessionId: string | undefined,
@@ -110,7 +108,6 @@ const attachShell = (
           rows: process.stdout.rows,
         }),
       )
-    // 端末を閉じたり kill されたりしたとき、接続を切れば Host が Agent Sandbox を消す
     const hangUp = () => ws.close()
     const signals = ['SIGHUP', 'SIGTERM'] as const
     const restore = () => {

@@ -877,7 +877,6 @@ const ptyKurumi = (
     write: (text: string) => proc.terminal!.write(text),
     resize: (cols: number, rows: number) => proc.terminal!.resize(cols, rows),
     exited: proc.exited,
-    /** 端末が行の編集と echo を持つ（raw ではない）か */
     cooked: () => (proc.terminal!.localFlags & (process.platform === 'darwin' ? 0x100 : 0x2)) !== 0,
     kill: () => proc.kill(),
   }
@@ -894,7 +893,6 @@ const eventually = async <A>(read: () => A, done: (a: A) => boolean) => {
 
 type ShellScript = (ws: Bun.ServerWebSocket<unknown>) => void
 
-/** `/api/shell` の WebSocket だけを話す偽の Host。受けた query・text frame・バイトを残す */
 const fakeShellHost = (first: ShellScript) => {
   const token = 'fake-host-token'
   const home = mkdtempSync(join(tmpdir(), 'kurumi-cli-home-'))

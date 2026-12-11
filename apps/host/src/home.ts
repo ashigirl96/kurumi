@@ -114,7 +114,7 @@ export const recover = async (home: string, knownSessions: ReadonlySet<string>) 
   )
 }
 
-/** Run と Shell を始めるたびに呼ぶ。`.claude/` が無いと Agent はエラーを出さずにユーザーの設定を読まないので、Host が必ず作る。`sessionId` を省くと Session の作業場所は作らない */
+/** `.claude/` が無いと Agent はエラーを出さずにユーザーの設定を読まないので、Host が必ず作る */
 export const prepareAgentHome = (home: string, sessionId: string | undefined) => {
   const agent = agentHomeDir(home)
   if (sessionId !== undefined)

@@ -41,14 +41,11 @@ export type FakeRun = {
 
 export type FakeShell = {
   readonly request: ShellRequest
-  /** Host が端末に書いたバイトの全部 */
   readonly input: () => string
   readonly resizes: () => readonly (readonly [number, number])[]
-  /** 端末が出すバイトを `ShellRequest.output` に流す */
   readonly print: (text: string) => void
-  /** シェルが `code` で終わる。入力の行 `exit N` でも終わる */
+  /** 入力の行 `exit N` でも終わる */
   readonly exit: (code: number) => void
-  /** Agent Sandbox と Credential Gateway を消し終えたら終わる */
   readonly released: Effect.Effect<void>
   readonly isReleased: () => boolean
 }
@@ -266,7 +263,6 @@ export const fakeSandbox = () => {
     /** `index` 番目（0 から）に始まった Run。まだ始まっていなければ、始まるまで待つ */
     run: (index: number): Effect.Effect<FakeRun> => Deferred.await(waitFor(index)),
     runs: (): readonly FakeRun[] => [...started],
-    /** `index` 番目（0 から）に開いた Shell。まだ開いていなければ、開くまで待つ */
     shell: (index: number): Effect.Effect<FakeShell> => Deferred.await(shellWaitFor(index)),
     shells: (): readonly FakeShell[] => [...shells],
     /** この Session に残った Agent Sandbox を置く。`removable` になるまで、消す要求は失敗する */

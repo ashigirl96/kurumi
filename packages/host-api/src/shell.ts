@@ -2,7 +2,7 @@ import { Schema } from 'effect'
 
 import { SessionBusy, SessionNotFound } from './session.ts'
 
-/** WebSocket で繋ぐ。HTTP の応答は WebSocket の client から読めないので、断りも繋いだ後の frame で返す */
+/** HTTP の応答は WebSocket の client から読めないので、断りも繋いだ後の frame で返す */
 export const shellPath = '/api/shell'
 
 export const ShellSize = Schema.Struct({
@@ -11,7 +11,7 @@ export const ShellSize = Schema.Struct({
 })
 export type ShellSize = typeof ShellSize.Type
 
-/** URL の query。`sessionId` を省くと、どの Session にも属さない Shell */
+/** `sessionId` を省くと、どの Session にも属さない Shell */
 export const ShellQuery = Schema.Struct({
   sessionId: Schema.optional(Schema.String),
   columns: Schema.NumberFromString.pipe(Schema.decodeTo(ShellSize.fields.columns)),

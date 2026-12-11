@@ -11,7 +11,7 @@ export type ShellGatewayEvent = {
   readonly reason: string | undefined
 }
 
-/** 欄を 1 つずつ選ぶ。展開すると、Gateway の記録に欄が増えたとき、そのまま Host のログに出てしまう */
+/** 展開すると、Gateway の記録に増えた欄がそのまま Host のログに出る */
 export const pickShellGatewayEvent = (event: GatewayEvent): ShellGatewayEvent => ({
   kind: event.kind,
   connection: 'connection' in event ? event.connection : undefined,

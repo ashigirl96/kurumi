@@ -99,10 +99,6 @@ const SchedulesHandlers = HttpApiBuilder.group(
   }),
 )
 
-/**
- * 端末のバイトは binary frame、画面の大きさと断りと終了は JSON の text frame。
- * 繋ぎ直しは無く、client が閉じるか Shell が終わると、Agent Sandbox を片付けてから閉じる
- */
 const ShellRoute = HttpRouter.add(
   'GET',
   shellPath,

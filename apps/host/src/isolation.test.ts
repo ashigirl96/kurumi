@@ -1153,11 +1153,10 @@ test.skipIf(!enabled)(
   600_000,
 )
 
-/** 端末が写した、打った command の行を除き、実行した command の出力から後ろだけにする。bash は command を走らせる前にこの印を出す */
+/** bash は command を走らせる前に、この bracketed paste を切る印を出す */
 const executed = (raw: string) =>
   raw.slice(raw.lastIndexOf('\u001b[?2004l\r') + '\u001b[?2004l\r'.length)
 
-/** Shell の Agent Sandbox を、Run の試験と同じ Credential Gateway の上で、疑似端末の下に起こす */
 const startShellBox = (suffix: string, withSession: boolean) => {
   const box = createSandbox({
     kind: 'shell',

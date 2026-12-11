@@ -64,11 +64,9 @@ export type AgentRun = {
   readonly outcome: Effect.Effect<RunOutcome>
 }
 
-/** Agent を伴わない Shell の端末。Agent Sandbox は、この `Effect` を動かす Scope が閉じると消える */
 export type ShellProcess = {
   readonly write: (bytes: Uint8Array) => void
   readonly resize: (columns: number, rows: number) => void
-  /** シェルの終了コード。端末が閉じて終わったときも終わる */
   readonly exited: Effect.Effect<number>
 }
 
@@ -77,7 +75,6 @@ export type ShellRequest = {
   readonly deniedHosts: ReadonlySet<string>
   readonly columns: number
   readonly rows: number
-  /** Session を指定した Shell にだけ、その Session Workspace を見せる */
   readonly sessionId: string | undefined
   /** 端末からのバイト。開いた直後の分から、順に呼ぶ */
   readonly output: (bytes: Uint8Array) => void
@@ -96,7 +93,6 @@ export class AgentSandbox extends Context.Service<
       /** 同期で、順に呼ぶ */
       readonly report: (report: RunReport) => void
     }) => AgentRun
-    /** Run と同じ隔離の Agent Sandbox で bash を動かす。Run も Message も作らない */
     readonly shell: (
       request: ShellRequest,
     ) => Effect.Effect<ShellProcess, RunSetupError, Scope.Scope>

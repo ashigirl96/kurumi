@@ -81,7 +81,6 @@ const startShell = (home: string, request: ShellRequest) =>
         try: () => prepareAgentHome(home, request.sessionId),
         catch: setupError,
       }),
-      // Run の名札は発行せず、Internal API の資格情報も上流も渡さない
       gateway: {
         credentials: request.credentials,
         deniedHosts: request.deniedHosts,

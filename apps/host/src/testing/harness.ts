@@ -147,7 +147,6 @@ esac
       existsSync(join(bin, 'shell-args'))
         ? readFileSync(join(bin, 'shell-args'), 'utf8').trim().split('\n')
         : [],
-    /** Host が `docker rm -f` で消したコンテナの名前 */
     removed: () =>
       existsSync(join(bin, 'rm-args'))
         ? readFileSync(join(bin, 'rm-args'), 'utf8')

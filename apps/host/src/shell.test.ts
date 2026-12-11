@@ -14,7 +14,6 @@ const open = (kurumi: Host, sessionId?: string) =>
 
 const refused = (kurumi: Host, sessionId?: string) => Effect.flip(open(kurumi, sessionId))
 
-/** 返事まで終わり、Run の排他が外れた Session */
 const idleSession = (kurumi: Host, sandbox: FakeSandbox) =>
   Effect.gen(function* () {
     const first = yield* kurumi.sendMessage({ text: 'hi' })
