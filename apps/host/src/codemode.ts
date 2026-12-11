@@ -18,14 +18,17 @@ const codemodeConfigPath = (home: string) => join(codemodeDir(home), 'config.jso
 /** Plugin は設定に秘密の欄が無いと読み込まれないので、欄を埋める偽の値を作る。本物は Credential Gateway が付ける */
 const dummySecret = (plugin: PluginBinding) => `kurumi-dummy-${plugin.name}-secret`
 
-/** 同梱の Plugin は Connection が名指ししたときだけ読み込まれ、`kurumi` はイメージが常に持つ。Action が使えるかはここだけで決める */
-export const usableActions = (actions: readonly ImageAction[], pluginNames: ReadonlySet<string>) =>
-  actions.filter((a) => a.plugin === kurumiPlugin || pluginNames.has(a.plugin))
+const withPluginOf = (enabled: readonly Connection[]) =>
+  enabled.flatMap(({ name, plugin }) => (plugin?.enabled ? [{ name, plugin }] : []))
+
+/** 同梱の Plugin は有効な Connection の有効な Plugin が名指ししたときだけ読み込まれ、`kurumi` はイメージが常に持つ。Action が使えるかはここだけで決める */
+const usableActions = (actions: readonly ImageAction[], enabled: readonly Connection[]) => {
+  const pluginNames = new Set(withPluginOf(enabled).map((c) => c.plugin.name))
+  return actions.filter((a) => a.plugin === kurumiPlugin || pluginNames.has(a.plugin))
+}
 
 const codemodeFiles = (enabled: readonly Connection[], actions: readonly ImageAction[]) => {
-  const withPlugin = enabled.flatMap(({ name, plugin }) =>
-    plugin?.enabled ? [{ name, plugin }] : [],
-  )
+  const withPlugin = withPluginOf(enabled)
   const config = {
     connections: withPlugin.map(({ name, plugin }) => ({
       name,
@@ -33,7 +36,7 @@ const codemodeFiles = (enabled: readonly Connection[], actions: readonly ImageAc
       config: { [plugin.secretField]: dummySecret(plugin) },
     })),
   }
-  const usable = usableActions(actions, new Set(withPlugin.map((c) => c.plugin.name)))
+  const usable = usableActions(actions, enabled)
   const rules = [
     '# Actions',
     '',
@@ -99,5 +102,6 @@ export const makeCodemodeFiles = (
       Effect.logWarning('could not update the Action rule and the Codemode config', e),
     ),
   )
-  return { sync, changed }
+  const usable = Effect.map(readActions, (actions) => usableActions(actions, enabledConnections()))
+  return { sync, changed, usable }
 }

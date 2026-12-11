@@ -481,7 +481,9 @@ export const ActionsPanel = ({
   error?: string | undefined
 }) => (
   <section aria-label="Actions" className="stack">
-    <PanelHead title="Actions">What each plugin lets an agent do.</PanelHead>
+    <PanelHead title="Actions">
+      What an agent can call: kurumi and the enabled plugins of enabled connections.
+    </PanelHead>
     <InlineError message={error} />
     {actions === undefined ? (
       error ? null : (

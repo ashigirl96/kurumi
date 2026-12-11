@@ -1,10 +1,10 @@
-import { modelApi, templates } from '@kurumi/connections/model'
+import { modelApi } from '@kurumi/connections/model'
 import { openConnections } from '@kurumi/connections/store'
 import { type Action, ActionsUnavailable, type HostStatus } from '@kurumi/host-api'
 import { Clock, Context, Deferred, Effect, Layer } from 'effect'
 
 import { AgentSandbox, RunSetupError } from './agent-sandbox/service.ts'
-import { makeCodemodeFiles, usableActions } from './codemode.ts'
+import { makeCodemodeFiles } from './codemode.ts'
 import { type ConnectionOperations, makeConnections } from './connections/connections.ts'
 import { openKurumiDb } from './db/kurumi-db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
@@ -97,13 +97,7 @@ export class Kurumi extends Context.Service<
             pid: process.pid,
             ...s,
           })),
-          listActions: sandbox.actions.pipe(
-            Effect.map((actions) =>
-              usableActions(
-                actions,
-                new Set(Object.values(templates).flatMap((t) => (t.plugin ? [t.plugin.name] : []))),
-              ),
-            ),
+          listActions: codemode.usable.pipe(
             Effect.mapError((e) => new ActionsUnavailable({ message: messageOf(e) })),
           ),
         })

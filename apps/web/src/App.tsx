@@ -55,7 +55,7 @@ export const App = () => {
   const status = usePoll(loadStatus, 2000)
   const connections = usePoll(loadConnections, 5000)
   const templates = usePoll(loadTemplates, 60_000)
-  const actions = usePoll(loadActions, 60_000)
+  const actions = usePoll(loadActions, 5000)
   const runs = usePoll(loadRuns, 1000)
   const sessions = usePoll(loadSessions, 2000)
   const schedules = usePoll(loadSchedules, 5000)
