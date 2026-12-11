@@ -83,6 +83,10 @@ export class Kurumi extends Context.Service<
           Effect.sync(() => openKurumiDb(home)),
           (d) => Effect.sync(d.close),
         )
+        const store = yield* Effect.acquireRelease(
+          Effect.sync(() => openConnections(home, db.defaultAgentId())),
+          (s) => Effect.sync(s.close),
+        )
         yield* Effect.promise(() => recover(home, db.sessionIds(), db.defaultAgentId()))
         const unreadByRun = yield* leftoversGone
           ? Effect.all(
@@ -91,10 +95,6 @@ export class Kurumi extends Context.Service<
           : Effect.succeed([])
         yield* Effect.sync(() =>
           db.interruptRunning(new Set(unreadByRun.flatMap((ids) => [...ids]))),
-        )
-        const store = yield* Effect.acquireRelease(
-          Effect.sync(() => openConnections(home, db.defaultAgentId())),
-          (s) => Effect.sync(s.close),
         )
         // イメージの Action は Host が動く間は変わらないので、読めたら覚え、Run ごとに Docker を呼ばない
         let knownActions: readonly ImageAction[] | undefined

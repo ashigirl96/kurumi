@@ -116,7 +116,7 @@ CLI と Web は同じ操作を持つ。
 - `session remove` は、その Session の会話記録と Session Workspace と Run の記録を一緒に消す。Agent Home と Workspace は残る。Run が動いている間は断り、消している間の Message は `session <id> is busy: it is being removed` で断られる。Agent が会話記録の置き場に置いたシンボリックリンクは、リンクそのものだけを消し、リンクの先は消さない。Host が消す途中で落ちても、次の起動の後の Session は、全部残っているか、一覧に無いかのどちらかになる。
 - Session・Run・Message の記録は、Kurumi Home の直下の `kurumi.db` に置く。Request・Reply・Remark は 1 つの `messages` の表に、記録した順の番号を付けて置く。Host の 1 本の接続が書き、`journal_mode` は WAL、`synchronous` は FULL、外部キーは ON である。スキーマの版は `user_version` に持ち、起動のときに足りない手順を 1 つのトランザクションで当てる。新しい `kurumi.db` には版 7 の基準を当ててから全部の手順を当てるので、新しい DB も古い DB も同じ手順を通る。手順を通した後の最新のスキーマは `src/db/__snapshots__/schema.test.ts.snap` に試験が書き、手順を足すと `bun test --update-snapshots` で書き直すまで試験が落ちる。`kurumi.db` の版が Host の知る版より新しいと、Host は起動を止める（新しい版の Host が書いた `kurumi.db` を、古い Host に使わせない）。版 1〜6 の `kurumi.db` も、版を挙げて起動を止める。`sqlite3 <Kurumi Home>/kurumi.db` で中を読める。
 - `kurumi.db` が無い（`user_version` が 0 の）のに `sessions/` に Session のディレクトリがあると、Host は何も入れずに起動を止め、そのディレクトリの path を出す。起動は `kurumi.db` に行の無い Session のディレクトリを消すので、そのまま起こすと会話記録が消える。
-- 起動のときは、残ったコンテナを消し、`kurumi.db` を開いて、`tmp/` と、`kurumi.db` に行の無い Session のディレクトリを消し、旧い `work/` と会話記録の `-work` を Agent Home の形へ移してから、動いていた Run が渡した Message を会話記録で照合し、その Run を `interrupted`（`host`）にする。Scheduler はその後に動き始める。
+- 起動のときは、残ったコンテナを消し、`kurumi.db` と `connections.db` をこの順に開いて（古い形ならそれぞれ移す）、`tmp/` と、`kurumi.db` に行の無い Session のディレクトリを消し、旧い `work/` と会話記録の `-work` を Agent Home の形へ移してから、動いていた Run が渡した Message を会話記録で照合し、その Run を `interrupted`（`host`）にする。Scheduler はその後に動き始める。
 - 会話記録が消えたり壊れたりした Session の Run は、`the conversation transcript is lost` で始めずに失敗する。CLI を起こしていないので、渡した Message は待ちのまま残る。新しい Session で始めれば続けられる。
 
 ```text
