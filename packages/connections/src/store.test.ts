@@ -135,6 +135,27 @@ test('雛形に無い名前、接頭辞の違う秘密、空・空白・制御�
   store.close()
 })
 
+test('Credential を差し替えても、名前・宛先・Grant は保たれ、新しい値だけが渡り、悪い値は断って古い値を残す', () => {
+  const dir = fresh()
+  const store = open(dir)
+  store.add('github', 'work', 'github_pat_old')
+  store.grant(agent, 'work')
+  store.grant(other, 'work')
+  expect(store.agentsOf('work').sort()).toEqual([agent, other])
+  expect(store.replaceSecret('work', 'github_pat_new')).toEqual(store.list()[0]!)
+  expect(store.list().map((c) => c.name)).toEqual(['work'])
+  expect(store.grants(other).map((g) => g.connection)).toEqual(['work'])
+  expect(store.snapshot(agent).credentials.get('api.github.com:443')?.secret).toBe('github_pat_new')
+  expect(() => store.replaceSecret('work', 'sk-ant-oat-wrong')).toThrow('must start with')
+  expect(() => store.replaceSecret('work', 'github_pat_x y')).toThrow('printable ASCII')
+  expect(() => store.replaceSecret('missing', 'github_pat_x')).toThrow('no connection named')
+  expect(store.snapshot(agent).credentials.get('api.github.com:443')?.secret).toBe('github_pat_new')
+  store.close()
+  const reopened = open(dir)
+  expect(reopened.snapshot(agent).credentials.get('github.com:443')?.secret).toBe('github_pat_new')
+  reopened.close()
+})
+
 test('封を別の名前の行へ写しても開けない', () => {
   const dir = fresh()
   const store = open(dir)

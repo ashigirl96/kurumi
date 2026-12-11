@@ -54,6 +54,14 @@ const toGrant = (row: GrantRow): Grant => {
       }
 }
 
+// 秘密は Credential Gateway がヘッダーに入れ、制御文字があると要求の処理の中で throw する
+const checkSecret = (label: string, prefix: string, secret: string) => {
+  if (!/^[\x21-\x7e]+$/.test(secret))
+    throw new ConnectionError('the secret must be printable ASCII without spaces')
+  if (!secret.startsWith(prefix))
+    throw new ConnectionError(`the secret for ${label} must start with ${prefix}`)
+}
+
 const grantsTable =
   'create table if not exists grants (agent text not null, connection text not null references connections(name) on delete cascade, plugin_enabled integer not null default 1, primary key (agent, connection)) strict'
 
@@ -110,11 +118,7 @@ export const openConnections = (dir: string, defaultAgentId: string) => {
     add: (template: string, requestedName: string | undefined, secret: string): Connection => {
       const t = Object.hasOwn(templates, template) ? templates[template] : undefined
       if (!t) throw new ConnectionError(`unknown template: ${template}`)
-      // 秘密は Credential Gateway がヘッダーに入れ、制御文字があると要求の処理の中で throw する
-      if (!/^[\x21-\x7e]+$/.test(secret))
-        throw new ConnectionError('the secret must be printable ASCII without spaces')
-      if (!secret.startsWith(t.secretPrefix))
-        throw new ConnectionError(`the secret for ${template} must start with ${t.secretPrefix}`)
+      checkSecret(template, t.secretPrefix, secret)
       const name = requestedName ?? template
       const { destinations, plugin } = t
       if (!nameRule.test(name)) throw new ConnectionError(`invalid connection name: ${name}`)
@@ -135,6 +139,28 @@ export const openConnections = (dir: string, defaultAgentId: string) => {
       }
       return { name, destinations, ...(plugin ? { plugin } : {}) }
     },
+
+    /** 名前・宛先・Grant を保ち、秘密だけを差し替える。接頭辞は、宛先が同じ雛形のものを求める */
+    replaceSecret: (name: string, secret: string): Connection => {
+      const row = db.query<Row, [string]>('select * from connections where name = ?').get(name)
+      if (!row) throw new ConnectionError(`no connection named ${name}`)
+      const t = Object.values(templates).find(
+        (candidate) => JSON.stringify(candidate.destinations) === row.destinations,
+      )
+      checkSecret(name, t?.secretPrefix ?? '', secret)
+      db.query('update connections set secret = ? where name = ?').run(
+        seal(key, name, secret),
+        name,
+      )
+      return toConnection(row)
+    },
+
+    /** Connection の Grant を持つ Agent の id */
+    agentsOf: (connection: string): string[] =>
+      db
+        .query<{ agent: string }, [string]>('select agent from grants where connection = ?')
+        .all(connection)
+        .map((r) => r.agent),
 
     /** Grant は外部キーで同じ文の中で消える */
     remove: (name: string) => {
