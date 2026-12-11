@@ -130,7 +130,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
   /** Agent の Grant を読む。取り消しの対象への登録と同じ同期の区間で、Run と Shell ごとに 1 度だけ呼ぶ */
   readonly grantsOf: (agentId: string) => GrantSnapshot
   /** Grant の写しから Run の材料を作る。モデルの Grant が無ければ断る */
-  readonly settings: (snapshot: GrantSnapshot) => Effect.Effect<RunSettings, RunSetupError>
+  readonly settings: (agentId: string, snapshot: GrantSnapshot) => Effect.Effect<RunSettings, RunSetupError>
   /** Shell は Agent を動かさないので、モデルの Grant を求めず、`kurumi` Plugin と Action の案内も渡さない */
   readonly shellSettings: (snapshot: GrantSnapshot) => Effect.Effect<ShellSettings, RunSetupError>
   /** 準備で必ず失敗する Message を、Docker に触れずに断る */
@@ -333,7 +333,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
   const runFiber = (id: string, sessionId: string, l: Live) =>
     Effect.gen(function* () {
       const { credentials, deniedHosts, codemodeConfig, actionGuide } = yield* l.grants.pipe(
-        Effect.flatMap(settings),
+        Effect.flatMap((snapshot) => settings(l.agentId, snapshot)),
       )
       const url = yield* internalUrl
       yield* Effect.acquireUseRelease(

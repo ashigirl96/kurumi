@@ -33,13 +33,14 @@ import {
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-const missingModelGrant = () =>
-  new RunSetupError(
-    `the Agent has no Grant for a Connection to ${modelApi}; add one with \`kurumi grant add <connection>\` (e.g. anthropic)`,
-  )
-
-const requireModelGrant = (snapshot: GrantSnapshot) =>
-  snapshot.credentials.has(modelApi) ? Effect.void : Effect.fail(missingModelGrant())
+const requireModelGrant = (agentName: string, snapshot: GrantSnapshot) =>
+  snapshot.credentials.has(modelApi)
+    ? Effect.void
+    : Effect.fail(
+        new RunSetupError(
+          `Agent ${agentName} has no Grant for a Connection to ${modelApi}; add one with \`kurumi grant add <connection> --agent ${agentName}\` (e.g. anthropic)`,
+        ),
+      )
 
 const shellSettingsFor = (deniedHostsFile: string) => (snapshot: GrantSnapshot) =>
   Effect.try({
@@ -127,9 +128,9 @@ export class Kurumi extends Context.Service<
           })
         const shellSettingsOf = shellSettingsFor(deniedHostsFile)
         // 1 度の Grant の読みから、Credential の表・Codemode の設定・Action の案内をすべて作る
-        const settings = (snapshot: GrantSnapshot) =>
+        const settings = (agentId: string, snapshot: GrantSnapshot) =>
           Effect.gen(function* () {
-            yield* requireModelGrant(snapshot)
+            yield* requireModelGrant(db.agentNameOf(agentId)!, snapshot)
             const shell = yield* shellSettingsOf(snapshot)
             const actions = yield* readActions.pipe(
               Effect.mapError(
@@ -140,7 +141,7 @@ export class Kurumi extends Context.Service<
           })
         const precheck = (agentId: string) =>
           Effect.flatMap(readSnapshot(agentId), (snapshot) =>
-            requireModelGrant(snapshot).pipe(Effect.andThen(shellSettingsOf(snapshot))),
+            requireModelGrant(db.agentNameOf(agentId)!, snapshot).pipe(Effect.andThen(shellSettingsOf(snapshot))),
           ).pipe(Effect.asVoid)
         const runs = yield* makeSessionRuns({
           home,

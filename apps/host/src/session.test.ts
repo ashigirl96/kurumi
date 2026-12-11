@@ -106,7 +106,7 @@ test('Grant に api.anthropic.com:443 が無い Run は、足りない Grant を
       expect(yield* Effect.flip(kurumi.sendMessage({ text: 'hi' }))).toMatchObject({
         _tag: 'MessageRejected',
         message:
-          'the Agent has no Grant for a Connection to api.anthropic.com:443; add one with `kurumi grant add <connection>` (e.g. anthropic)',
+          'Agent default has no Grant for a Connection to api.anthropic.com:443; add one with `kurumi grant add <connection> --agent default` (e.g. anthropic)',
       })
       expect(yield* kurumi.listRuns).toEqual([])
     }),

@@ -624,6 +624,8 @@ export const openKurumiDb = (home: string) => {
       db
         .query<{ id: string }, [string]>('select id from agents where name = ? and not deleting')
         .get(name)?.id,
+    agentNameOf: (id: string) =>
+      db.query<{ name: string }, [string]>('select name from agents where id = ?').get(id)?.name,
     agentRecord: (name: string) => {
       const row = db
         .query<{ id: string; deleting: number }, [string]>(

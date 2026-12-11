@@ -68,7 +68,7 @@ test('モデルの Grant が無い Agent では Run が断られるが、Shell �
       yield* kurumi.removeGrant('anthropic')
       expect(yield* Effect.flip(kurumi.sendMessage({ text: 'hi' }))).toMatchObject({
         _tag: 'MessageRejected',
-        message: expect.stringContaining('api.anthropic.com:443'),
+        message: expect.stringContaining('--agent default'),
       })
       const shell = yield* kurumi.openShell({
         sessionId: undefined,
