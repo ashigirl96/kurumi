@@ -191,33 +191,39 @@ test('Docker が見つからない Host は、Action の一覧だけを断り、
   }
 })
 
-test('Action の一覧は、Template が名指した Plugin の Action だけを返す', async () => {
-  const bin = mkdtempSync(join(tmpdir(), 'kurumi-fake-docker-'))
+test('Action の一覧は、kurumi と、有効な Connection の有効な Plugin の Action だけを返す', async () => {
   const github: Action = {
     plugin: 'github',
     action: 'issue.get',
     access: 'read',
     description: 'Get an issue',
   }
-  const slack: Action = {
-    plugin: 'slack',
-    action: 'message.send',
-    access: 'write',
-    description: 'Send a message',
+  const kurumi: Action = {
+    plugin: 'kurumi',
+    action: 'schedules.list',
+    access: 'read',
+    description: 'List Schedules',
   }
-  writeFileSync(
-    join(bin, 'docker'),
-    `#!/bin/sh\ncase "$1 $2" in\n"image inspect") exit 0;;\n"run --rm") echo '${JSON.stringify([github, slack])}';;\n*) exit 1;;\nesac\n`,
+  const listed = () => ok((c) => c.actions.list())
+  expect(await listed()).toEqual([kurumi])
+  await ok((c) =>
+    c.connections.add({ payload: { template: 'github', name: 'gh', secret: 'github_pat_x' } }),
   )
-  chmodSync(join(bin, 'docker'), 0o755)
-  const withActions = await startHost('http://localhost:5173', {
-    PATH: `${bin}:${dirname(process.execPath)}`,
-  })
   try {
-    expect(await hostClient(withActions).ok((c) => c.actions.list())).toEqual([github])
+    expect(await listed()).toEqual([github, kurumi])
+    await ok((c) =>
+      c.connections.setPluginEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
+    )
+    expect(await listed()).toEqual([kurumi])
+    await ok((c) =>
+      c.connections.setPluginEnabled({ params: { name: 'gh' }, payload: { enabled: true } }),
+    )
+    await ok((c) =>
+      c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
+    )
+    expect(await listed()).toEqual([kurumi])
   } finally {
-    await withActions.stop()
-    rmSync(bin, { recursive: true, force: true })
+    await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
   }
 })
 

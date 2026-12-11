@@ -335,7 +335,7 @@ const action = Command.make('action').pipe(
         for (const a of yield* (yield* Host).actions.list())
           yield* Console.log(`${a.plugin}\t${a.action}\t${a.access}\t${a.description}`)
       }),
-    ).pipe(Command.withDescription('List the Actions of the Plugins Kurumi supports')),
+    ).pipe(Command.withDescription('List the Actions Agents can call now')),
   ]),
 )
 
