@@ -129,7 +129,7 @@ mutate contract-plugin-image-mount "$sandbox" 's/  \.\.\.\(spec\.kind === \x27ru
 mutate contract-home-label "$sandbox" "s/  \x27--label\x27,\n  spec\.label,\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-ca-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.caBundlePath\}[^\n]*\n//' 'Connection の宛先には、コンテナが持たない秘密'
 mutate contract-codemode-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.codemodeDir\}[^\n]*\n//' 'Plugin の Action は偽の上流に届き'
-mutate contract-action-guide-mount "$sandbox" 's/  \.\.\.\(spec\.actionGuide === undefined[^\n]*\n//' 'Kurumi Instructions と Host が作った Action の案内には'
+mutate contract-action-guide-mount "$sandbox" 's/  \.\.\.\(spec\.actionGuide === undefined\n    \? \[\]\n    : \[[^\n]*\]\),\n//' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate contract-instructions-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.instructionsDir\}[^\n]*\n//' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate contract-agent-home-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.agentHomeDir\}[^\n]*\n//' \
   'HOME は Agent Home で|capability をすべて落とし|~/.local/bin に置いた'
