@@ -1062,8 +1062,8 @@ test.skipIf(!enabled)(
 
       for (const container of [a.container, b.container])
         await agentCurl(container, 'GET', 'https://api.github.com/')
-      const eventsOf = async (runId: string) =>
-        (await call('GET', `/api/runs/${runId}`)).json.events as { kind: string }[]
+      const eventsOf = async (runId: string): Promise<unknown[]> =>
+        (await call('GET', `/api/runs/${runId}`)).json.events
       expect(await eventsOf(a.runId)).not.toContainEqual(
         expect.objectContaining({ connection: 'github' }),
       )
