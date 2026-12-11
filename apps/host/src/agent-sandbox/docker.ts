@@ -87,6 +87,7 @@ const startShell = (home: string, request: ShellRequest) =>
       gateway: {
         credentials: request.credentials,
         deniedHosts: request.deniedHosts,
+        revoked: request.revoked,
         refusedInternalApi: internalHostName,
         log: (event) => request.log(pickShellGatewayEvent(event)),
       },
@@ -178,6 +179,7 @@ const startAgentRun = (
           }),
           upstreams: { [internalHost]: url },
           deniedHosts: setup.deniedHosts,
+          revoked: setup.revoked,
           log: (event) => report({ _tag: 'Event', event }),
         },
         spec: (base) => ({

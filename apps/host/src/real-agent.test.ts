@@ -87,6 +87,7 @@ const startAgent = async (home: string, sessionId: string, prompts: readonly Pro
       internalApi: { url: 'http://127.0.0.1:1', tag: crypto.randomUUID() },
       codemodeConfig: codemodeConfigOf([]),
       actionGuide: actionGuideOf([], []),
+      revoked: new AbortController().signal,
     }),
   )
   return {

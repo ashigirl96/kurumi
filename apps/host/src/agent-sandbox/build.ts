@@ -33,7 +33,7 @@ export type SandboxBuild = {
   readonly actionGuide: string | undefined
   readonly gateway: Pick<
     GatewayOptions,
-    'credentials' | 'upstreams' | 'deniedHosts' | 'refusedInternalApi'
+    'credentials' | 'upstreams' | 'deniedHosts' | 'refusedInternalApi' | 'revoked'
   > & {
     readonly log: (event: GatewayEvent) => void
   }

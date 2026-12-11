@@ -74,6 +74,13 @@ export const fakeSandbox = () => {
   let exitGate: Deferred.Deferred<void> | undefined
   let actionsGate: Deferred.Deferred<void> | undefined
   let shellHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
+  let runHold: { gate: Deferred.Deferred<void>; arrived: Deferred.Deferred<void> } | undefined
+
+  /** 本物は、取り消された材料では Credential Gateway を起動せず、準備を失敗させる */
+  const refuseRevoked = (revoked: AbortSignal): Effect.Effect<void, RunSetupError> =>
+    revoked.aborted
+      ? Effect.fail(new RunSetupError('the Grants this was prepared with were revoked'))
+      : Effect.void
 
   const shellWaitFor = (index: number) =>
     shellWaits.get(index) ?? shellWaits.set(index, Deferred.makeUnsafe<FakeShell>()).get(index)!
@@ -85,6 +92,7 @@ export const fakeSandbox = () => {
         Deferred.doneUnsafe(hold.arrived, Effect.void)
         yield* Deferred.await(hold.gate)
       }
+      yield* refuseRevoked(request.revoked)
       if (setupFailure !== undefined) return yield* Effect.fail(new RunSetupError(setupFailure))
       const exited = Deferred.makeUnsafe<number>()
       const released = Deferred.makeUnsafe<void>()
@@ -143,6 +151,7 @@ export const fakeSandbox = () => {
     let inputEnded = false
     let agentEnded = false
     let ignoring = false
+    let preparing = false
 
     const settle = () => {
       if (inputEnded && !ignoring && queue().length === 0) Deferred.doneUnsafe(done, Effect.void)
@@ -159,6 +168,16 @@ export const fakeSandbox = () => {
 
     const run: AgentRun['run'] = (setup) =>
       Effect.gen(function* () {
+        const hold = runHold
+        if (hold !== undefined) {
+          preparing = true
+          Deferred.doneUnsafe(hold.arrived, Effect.void)
+          yield* Deferred.await(hold.gate)
+          preparing = false
+        }
+        yield* refuseRevoked(setup.revoked).pipe(
+          Effect.tapError(() => Effect.sync(() => void (agentEnded = true))),
+        )
         if (setupFailure !== undefined) {
           agentEnded = true
           return yield* Effect.fail(new RunSetupError(setupFailure))
@@ -225,6 +244,8 @@ export const fakeSandbox = () => {
       reading: () => !inputEnded && !agentEnded,
       interrupt: Effect.sync(() => {
         Deferred.doneUnsafe(interruptSeen, Effect.void)
+        // 準備の途中には、止めるターンが無い。呼び手が準備の fiber を中断する
+        if (preparing) return false
         if (interrupts === 'cannot') return false
         if (interrupts === 'ignore') ignoring = true
         else for (const p of queue()) dropped.add(p.id)
@@ -307,6 +328,18 @@ export const fakeSandbox = () => {
         arrived: Deferred.await(hold.arrived),
         release: () => {
           if (shellHold === hold) shellHold = undefined
+          Deferred.doneUnsafe(hold.gate, Effect.void)
+        },
+      }
+    },
+    /** イメージを作っている間のように、以後の Run の準備を `release` まで止める。解いた後、取り消された Run は準備に失敗する */
+    holdRuns: (): ContainerHold => {
+      const hold = { gate: Deferred.makeUnsafe<void>(), arrived: Deferred.makeUnsafe<void>() }
+      runHold = hold
+      return {
+        arrived: Deferred.await(hold.arrived),
+        release: () => {
+          if (runHold === hold) runHold = undefined
           Deferred.doneUnsafe(hold.gate, Effect.void)
         },
       }

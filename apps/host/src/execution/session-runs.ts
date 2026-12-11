@@ -13,6 +13,7 @@ import {
   SessionNotFound,
   ShellRejected,
 } from '@kurumi/host-api'
+import type { GrantSnapshot } from '@kurumi/connections/model'
 import { Cause, Clock, Deferred, Duration, Effect, Exit, Fiber, FiberMap, Option } from 'effect'
 
 import {
@@ -33,6 +34,7 @@ import {
   type StoredRequest,
 } from '../db/kurumi-db.ts'
 import { prepareRemoval, removeSessionDir } from '../home.ts'
+import { type Revocations } from './revocation.ts'
 import {
   type RemarkOperations,
   RemarkNotRecorded,
@@ -40,8 +42,11 @@ import {
   type RunTags,
 } from '../internal-api.ts'
 
-type RunSettings = Pick<RunSetup, 'credentials' | 'deniedHosts' | 'codemodeConfig' | 'actionGuide'>
+type RunSettings = Omit<RunSetup, 'resume' | 'internalApi' | 'revoked'>
 type ShellSettings = Pick<ShellRequest, 'credentials' | 'deniedHosts' | 'codemodeConfig'>
+
+/** 登録と同じ同期の区間で読んだ Grant の写し。読めなかった理由は、Run の失敗の理由になる */
+type Grants = Effect.Effect<GrantSnapshot, RunSetupError>
 
 /** `exited` は Agent Sandbox を消し終えてから終わり、Host が止めたときは `undefined` */
 type ShellSession = {
@@ -75,6 +80,9 @@ type Live = {
   phase: RunPhase
   readonly sent: Set<string>
   readonly agent: AgentRun
+  readonly grants: Grants
+  readonly revoked: AbortSignal
+  readonly leave: () => void
   events: Run['events']
   toolCalls: Run['toolCalls']
 }
@@ -102,22 +110,27 @@ export type SessionRunOperations = RemarkOperations & {
 export const makeSessionRuns = Effect.fnUntraced(function* ({
   home,
   db,
+  grantsOf,
   settings,
   shellSettings,
   precheck,
   internalUrl,
   runTags,
+  revocations,
 }: {
   readonly home: string
   readonly db: KurumiDb
-  /** Agent の Grant を 1 度だけ読み、その写しから Run の材料を作る。モデルの Grant が無ければ断る */
-  readonly settings: (agentId: string) => Effect.Effect<RunSettings, RunSetupError>
+  /** Agent の Grant を読む。取り消しの対象への登録と同じ同期の区間で、Run と Shell ごとに 1 度だけ呼ぶ */
+  readonly grantsOf: (agentId: string) => GrantSnapshot
+  /** Grant の写しから Run の材料を作る。モデルの Grant が無ければ断る */
+  readonly settings: (snapshot: GrantSnapshot) => Effect.Effect<RunSettings, RunSetupError>
   /** Shell は Agent を動かさないので、モデルの Grant を求めず、`kurumi` Plugin と Action の案内も渡さない */
-  readonly shellSettings: (agentId: string) => Effect.Effect<ShellSettings, RunSetupError>
+  readonly shellSettings: (snapshot: GrantSnapshot) => Effect.Effect<ShellSettings, RunSetupError>
   /** 準備で必ず失敗する Message を、Docker に触れずに断る */
   readonly precheck: (agentId: string) => Effect.Effect<void, RunSetupError>
   readonly internalUrl: Effect.Effect<string>
   readonly runTags: RunTags
+  readonly revocations: Revocations
 }) {
   const clock = yield* Clock.Clock
   const sandbox = yield* AgentSandbox
@@ -282,6 +295,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         Effect.andThen(
           Effect.sync(() => {
             l.agent.end()
+            l.leave()
             live.delete(id)
             const again = nextRun.delete(sessionId) && !hostStopping
             // 排他を一瞬でも空けると、次の Run が取る前に Shell が入れる
@@ -311,8 +325,8 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     }
   const runFiber = (id: string, sessionId: string, l: Live) =>
     Effect.gen(function* () {
-      const { credentials, deniedHosts, codemodeConfig, actionGuide } = yield* settings(
-        db.agentOfSession(sessionId)!,
+      const { credentials, deniedHosts, codemodeConfig, actionGuide } = yield* l.grants.pipe(
+        Effect.flatMap(settings),
       )
       const url = yield* internalUrl
       yield* Effect.acquireUseRelease(
@@ -324,6 +338,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             deniedHosts,
             codemodeConfig,
             actionGuide,
+            revoked: l.revoked,
             internalApi: { url, tag },
           }),
         (tag) => Effect.sync(() => runTags.revoke(tag)),
@@ -351,6 +366,24 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     }).pipe(Effect.timeoutOption(stopTimeout), Effect.map(Option.getOrElse(() => false)))
     if (!ended) yield* FiberMap.remove(fibers, id)
   })
+  const readGrants = (agentId: string): Grants => {
+    try {
+      return Effect.succeed(grantsOf(agentId))
+    } catch (e) {
+      return Effect.fail(new RunSetupError(messageOf(e)))
+    }
+  }
+  /** 取り消された Run は、利用者の中断と同じに記録する。Credential Gateway は合図で止まるので、ここは Run の停止だけ */
+  const revoke = (id: string) => {
+    const l = live.get(id)
+    if (l === undefined) return
+    cancelled.add(id)
+    if (l.phase !== 'stopping') {
+      l.phase = 'stopping'
+      nextRun.delete(l.sessionId)
+    }
+    fork(`revoke-${id}`, stop(id, l))
+  }
   const makeLive = (
     id: string,
     sessionId: string,
@@ -359,6 +392,12 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     prompts: readonly Prompt[],
     sent: Iterable<string>,
   ) => {
+    const agentId = db.agentOfSession(sessionId)!
+    const enrolled = revocations.enroll(
+      agentId,
+      () => revoke(id),
+      () => readGrants(agentId),
+    )
     const l: Live = {
       sessionId,
       origin,
@@ -367,10 +406,13 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       agent: sandbox.start({
         runId: id,
         sessionId,
-        agentId: db.agentOfSession(sessionId)!,
+        agentId,
         prompts,
         report: (report) => onReport(l, id, report),
       }),
+      grants: enrolled.grants,
+      revoked: enrolled.signal,
+      leave: enrolled.leave,
       events: [],
       toolCalls: [],
     }
@@ -529,6 +571,15 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
       const closing = Deferred.makeUnsafe<void>()
       return Effect.gen(function* () {
         if (hostStopping) return yield* new ShellRejected({ message: 'the Host is stopping' })
+        const agentId =
+          sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)
+        if (agentId === undefined) return yield* new SessionNotFound({ id: sessionId! })
+        // Grant を読むことと、取り消しの対象への登録は、取り消しが割り込めない 1 つの同期の区間で行う
+        const enrolled = revocations.enroll(
+          agentId,
+          () => Deferred.doneUnsafe(closing, Effect.void),
+          () => readGrants(agentId),
+        )
         const opened = Deferred.makeUnsafe<
           Pick<ShellProcess, 'write' | 'resize'>,
           SessionNotFound | SessionBusy | ShellRejected
@@ -541,11 +592,10 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             const code = yield* Effect.scoped(
               Effect.gen(function* () {
                 yield* holdShell(sessionId)
-                const agentId =
-                  sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)!
-                const { credentials, deniedHosts, codemodeConfig } = yield* shellSettings(
-                  agentId,
-                ).pipe(Effect.mapError(rejected))
+                const { credentials, deniedHosts, codemodeConfig } = yield* enrolled.grants.pipe(
+                  Effect.flatMap(shellSettings),
+                  Effect.mapError(rejected),
+                )
                 const process = yield* sandbox
                   .shell({
                     sessionId,
@@ -553,6 +603,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
                     credentials,
                     deniedHosts,
                     codemodeConfig,
+                    revoked: enrolled.signal,
                     columns,
                     rows,
                     output,
@@ -579,6 +630,7 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
           }).pipe(
             Effect.onExit(() =>
               Effect.sync(() => {
+                enrolled.leave()
                 Deferred.doneUnsafe(
                   opened,
                   Effect.fail(new ShellRejected({ message: 'the Host stopped' })),

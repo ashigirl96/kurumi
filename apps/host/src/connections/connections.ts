@@ -23,7 +23,15 @@ export type ConnectionOperations = {
     readonly secret: string
   }) => Effect.Effect<Connection, ConnectionRejected>
   readonly removeConnection: (name: string) => Effect.Effect<void, ConnectionNotFound>
+  /** 名前・宛先・Grant を保ち、秘密だけを替える。その Connection の Grant を持つ Agent の Run と Shell を止める */
+  readonly replaceCredential: (
+    name: string,
+    secret: string,
+  ) => Effect.Effect<Connection, ConnectionRejected | ConnectionNotFound>
 }
+
+/** `commit` が済んだ同じ同期の区間で、`affected` の Agent の Run と Shell の Credential Gateway を止める */
+export type Revoking = <A>(affected: () => readonly string[], commit: () => A) => A
 
 /** `agent` は Agent の名前。省くと Default Agent */
 export type GrantOperations = {
@@ -51,6 +59,7 @@ const toApiGrant = ({ plugin, ...rest }: StoredGrant): Grant =>
 
 export const makeConnections = (
   store: ReturnType<typeof openConnections>,
+  revoking: Revoking,
 ): ConnectionOperations => ({
   listConnections: Effect.sync(() => store.list().map(toApiConnection)),
 
@@ -70,8 +79,27 @@ export const makeConnections = (
 
   removeConnection: (name) =>
     Effect.try({
-      try: () => store.remove(name),
+      try: () =>
+        revoking(
+          () => store.agentsOf(name),
+          () => store.remove(name),
+        ),
       catch: () => new ConnectionNotFound({ name }),
+    }),
+
+  replaceCredential: (name, secret) =>
+    Effect.try({
+      try: () =>
+        toApiConnection(
+          revoking(
+            () => store.agentsOf(name),
+            () => store.replaceSecret(name, secret),
+          ),
+        ),
+      catch: (e) =>
+        store.list().some((c) => c.name === name)
+          ? new ConnectionRejected({ message: messageOf(e) })
+          : new ConnectionNotFound({ name }),
     }),
 })
 
@@ -79,6 +107,7 @@ export const makeConnections = (
 export const makeGrants = (
   store: ReturnType<typeof openConnections>,
   agents: { readonly idOf: (name: string) => string | undefined; readonly defaultId: () => string },
+  revoking: Revoking,
 ): GrantOperations => {
   const agentIdOf = (name: string | undefined) =>
     name === undefined
@@ -99,7 +128,13 @@ export const makeGrants = (
     listGrants: (agent) => guarded(agent, (id) => store.grants(id).map(toApiGrant)),
     addGrant: ({ connection, agent }) =>
       guarded(agent, (id) => toApiGrant(store.grant(id, connection))),
-    removeGrant: (connection, agent) => guarded(agent, (id) => store.revoke(id, connection)),
+    removeGrant: (connection, agent) =>
+      guarded(agent, (id) =>
+        revoking(
+          () => [id],
+          () => store.revoke(id, connection),
+        ),
+      ),
     setGrantPluginEnabled: (connection, enabled, agent) =>
       guarded(agent, (id) => toApiGrant(store.setPluginEnabled(id, connection, enabled))),
   }

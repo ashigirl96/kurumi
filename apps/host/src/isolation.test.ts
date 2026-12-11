@@ -1311,6 +1311,7 @@ const shellOnHost = async (
         credentials: new Map(),
         codemodeConfig: codemodeConfigOf([]),
         deniedHosts: new Set(),
+        revoked: new AbortController().signal,
         columns: 100,
         rows: 30,
         output: (b) => (output += new TextDecoder().decode(b)),

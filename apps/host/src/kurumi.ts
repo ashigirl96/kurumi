@@ -14,6 +14,7 @@ import {
 } from './connections/connections.ts'
 import { openKurumiDb } from './db/kurumi-db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
+import { makeRevocations } from './execution/revocation.ts'
 import { makeSessionRuns, type SessionRunOperations } from './execution/session-runs.ts'
 import { recover } from './home.ts'
 import { makeRunTags, serveInternalApi } from './internal-api.ts'
@@ -97,6 +98,7 @@ export class Kurumi extends Context.Service<
           Effect.forkScoped,
         )
         const runTags = makeRunTags()
+        const revocations = makeRevocations()
         const internalUrl = yield* Deferred.make<string>()
         const startedAt = yield* Clock.currentTimeMillis
         const readSnapshot = (agentId: string) =>
@@ -106,9 +108,8 @@ export class Kurumi extends Context.Service<
           })
         const shellSettingsOf = shellSettingsFor(deniedHostsFile)
         // 1 度の Grant の読みから、Credential の表・Codemode の設定・Action の案内をすべて作る
-        const settings = (agentId: string) =>
+        const settings = (snapshot: GrantSnapshot) =>
           Effect.gen(function* () {
-            const snapshot = yield* readSnapshot(agentId)
             yield* requireModelGrant(snapshot)
             const shell = yield* shellSettingsOf(snapshot)
             const actions = yield* readActions.pipe(
@@ -118,8 +119,6 @@ export class Kurumi extends Context.Service<
             )
             return { ...shell, actionGuide: actionGuideOf(snapshot.grants, actions) }
           })
-        const shellSettings = (agentId: string) =>
-          Effect.flatMap(readSnapshot(agentId), shellSettingsOf)
         const precheck = (agentId: string) =>
           Effect.flatMap(readSnapshot(agentId), (snapshot) =>
             requireModelGrant(snapshot).pipe(Effect.andThen(shellSettingsOf(snapshot))),
@@ -127,18 +126,20 @@ export class Kurumi extends Context.Service<
         const runs = yield* makeSessionRuns({
           home,
           db,
+          grantsOf: store.snapshot,
           settings,
-          shellSettings,
+          shellSettings: shellSettingsOf,
           precheck,
           internalUrl: Deferred.await(internalUrl),
           runTags,
+          revocations,
         })
         const schedules = makeSchedules(db, runs.startOccurrenceRun, runs.hostStopping)
         const service = Kurumi.of({
           ...schedules.operations,
           ...runs.operations,
-          ...makeConnections(store),
-          ...makeGrants(store, { idOf: db.agentIdOf, defaultId: db.defaultAgentId }),
+          ...makeConnections(store, revocations.revoking),
+          ...makeGrants(store, { idOf: db.agentIdOf, defaultId: db.defaultAgentId }, revocations.revoking),
           status: Effect.map(runs.sandboxes, (s) => ({
             startedAt,
             home,
