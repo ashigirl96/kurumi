@@ -159,6 +159,8 @@ mutate shell-session-label "$sandbox" 's#(spec\.kind === \x27run\x27 \? \[\x27--
   'Shell の Scope が閉じる'
 mutate shell-internal-api-refusal "$docker_sandbox" 's/\n\s+refusedInternalApi: internalHostName,//' 'Host が作った Shell は、kurumi.internal'
 mutate shell-gateway-internal-api "$gateway" "s/    if \(t\.host === refusedInternalApi\) return \{ ok: false, reason: \x27internal-api\x27 \}\n//" 'Host が作った Shell は、kurumi.internal'
+mutate revocation-gateway-ignores-signal "$gateway" "s/  o\.revoked\?\.addEventListener\(\x27abort\x27, stop, \{ once: true \}\)\n//" \
+  '取り消しの合図が出ると'
 mutate shell-log-spread "$shell_log" 's/  kind: event\.kind,/  ...event,\n  kind: event.kind,/' 'Shell の Credential Gateway の記録は'
 
 mutate I13-command-before-69 "$entry" \

@@ -1382,6 +1382,26 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
+  '取り消しの合図が出ると、動いている Shell の Credential Gateway はその場で要求を受け付けなくなる。Docker がコンテナを止めたかには依らない',
+  async () => {
+    const revoked = new AbortController()
+    const shell = await shellOnHost({
+      deniedHosts: new Set(['denied.test']),
+      revoked: revoked.signal,
+    })
+    try {
+      const probe = 'curl -s -m 10 -o /dev/null -w "denied=%{http_code}\\n" http://denied.test/'
+      expect(await shell.run(probe)).toContain('denied=403')
+      revoked.abort()
+      expect(await shell.run(probe)).toContain('denied=000')
+    } finally {
+      await shell.close()
+    }
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
   'Shell の Credential Gateway の記録は、kind・connection・host・port・method・status・reason の 7 欄だけで、path を含まない',
   async () => {
     const shell = await shellOnHost()
