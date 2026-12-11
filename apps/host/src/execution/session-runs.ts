@@ -106,10 +106,12 @@ export type SessionRunOperations = RemarkOperations & {
   readonly removeSession: (id: string) => Effect.Effect<void, SessionNotFound | SessionBusy>
   readonly openShell: (input: {
     readonly sessionId: string | undefined
+    /** Agent の名前。省くと Session の Agent、Session も省くと Default Agent。Session の Agent と食い違えば断る */
+    readonly agent?: string | undefined
     readonly columns: number
     readonly rows: number
     readonly output: (bytes: Uint8Array) => void
-  }) => Effect.Effect<ShellSession, SessionNotFound | SessionBusy | ShellRejected>
+  }) => Effect.Effect<ShellSession, SessionNotFound | SessionBusy | AgentNotFound | ShellRejected>
 }
 
 export const makeSessionRuns = Effect.fnUntraced(function* ({
@@ -597,12 +599,17 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
         return toRequest(db.request(id)!)
       }),
 
-    openShell: ({ sessionId, columns, rows, output }) => {
+    openShell: ({ sessionId, agent, columns, rows, output }) => {
       const closing = Deferred.makeUnsafe<void>()
       return Effect.gen(function* () {
         if (hostStopping) return yield* new ShellRejected({ message: 'the Host is stopping' })
-        const agentId = sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)
+        const agentId =
+          sessionId === undefined ? yield* agentIdOf(db, agent) : db.agentOfSession(sessionId)
         if (agentId === undefined) return yield* new SessionNotFound({ id: sessionId! })
+        if (sessionId !== undefined && agent !== undefined && db.agentIdOf(agent) !== agentId)
+          return yield* new ShellRejected({
+            message: `session ${sessionId} does not belong to Agent ${agent}; a Session decides its Agent`,
+          })
         if (db.isDeleting(agentId))
           return yield* new ShellRejected({
             message: 'the Agent is being deleted and accepts nothing',

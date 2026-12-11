@@ -21,6 +21,7 @@ import {
   decodeShellServerFrame,
   encodeShellClientFrame,
   type SessionBusy,
+  type AgentNotFound,
   type SessionNotFound,
   type ShellRejected,
   shellUrl,
@@ -81,17 +82,24 @@ class Host extends Context.Service<Host, HttpApiClient.ForApi<typeof HostApi>>()
 
 type ShellEnd =
   | { readonly _tag: 'exited'; readonly code: number }
-  | { readonly _tag: 'refused'; readonly error: SessionNotFound | SessionBusy | ShellRejected }
+  | {
+      readonly _tag: 'refused'
+      readonly error: SessionNotFound | SessionBusy | AgentNotFound | ShellRejected
+    }
   | { readonly _tag: 'closed' }
 
 const attachShell = (
   { baseUrl, token }: { readonly baseUrl: string; readonly token: string },
-  sessionId: string | undefined,
+  {
+    sessionId,
+    agent,
+  }: { readonly sessionId: string | undefined; readonly agent: string | undefined },
 ) =>
   new Promise<ShellEnd>((resolve, reject) => {
     const ws = new WebSocket(
       shellUrl(baseUrl, {
         sessionId,
+        agent,
         columns: process.stdout.columns,
         rows: process.stdout.rows,
       }),
@@ -191,6 +199,7 @@ const printOccurrence = (rule: HostSchedule['rule'], o: Occurrence) =>
 const printSchedule = Effect.fn(function* (s: HostSchedule) {
   yield* Console.log(`id\t${s.id}`)
   yield* Console.log(`name\t${oneLine(s.name)}`)
+  yield* Console.log(`agent\t${s.agent}`)
   yield* Console.log(`status\t${s.status}`)
   yield* Console.log(`rule\t${describeRule(s.rule)}`)
   yield* Console.log(`prompt\t${oneLine(s.prompt)}`)
@@ -628,13 +637,20 @@ const shell = Command.make(
       ),
       Flag.optional,
     ),
+    agent: agentFlag(
+      "Agent whose Agent Home the Shell sees (default: the Session's Agent, else the Default Agent); not different from the Session's",
+    ),
   },
-  Effect.fn(function* ({ session }) {
+  Effect.fn(function* ({ session, agent }) {
     if (!process.stdin.isTTY)
       yield* new Usage({ message: 'kurumi shell needs a terminal on standard input' })
     const endpoint = yield* HostEndpoint
     const end = yield* Effect.tryPromise({
-      try: () => attachShell(endpoint, Option.getOrUndefined(session)),
+      try: () =>
+        attachShell(endpoint, {
+          sessionId: Option.getOrUndefined(session),
+          agent: Option.getOrUndefined(agent),
+        }),
       catch: (e) =>
         new Usage({
           message: `cannot reach the Host: ${e instanceof Error ? e.message : String(e)}`,
@@ -779,10 +795,11 @@ const schedule = Command.make('schedule').pipe(
         prompt: Flag.String('prompt').pipe(
           Flag.withDescription('What the Agent is asked to do at each scheduled time'),
         ),
+        agent: agentFlag('Agent the Schedule belongs to, for good (default: the Default Agent)'),
         ...ruleFlags,
         maxLateness: maxLatenessFlag,
       },
-      Effect.fn(function* ({ name, prompt, maxLateness, ...flags }) {
+      Effect.fn(function* ({ name, prompt, agent, maxLateness, ...flags }) {
         const rule = (yield* ruleOf(flags)) ?? (yield* new Usage({ message: chooseRule }))
         yield* printSchedule(
           yield* (yield* Host).schedules.add({
@@ -790,6 +807,7 @@ const schedule = Command.make('schedule').pipe(
               name,
               prompt,
               rule,
+              agent: Option.getOrUndefined(agent),
               maxLatenessMs: Option.getOrUndefined(Option.map(maxLateness, (m) => m * 60_000)),
             },
           }),
@@ -802,11 +820,13 @@ const schedule = Command.make('schedule').pipe(
     ),
     Command.make(
       'list',
-      {},
-      Effect.fn(function* () {
-        for (const s of yield* (yield* Host).schedules.list())
+      { agent: agentFlag('Only the Schedules of this Agent') },
+      Effect.fn(function* ({ agent }) {
+        for (const s of yield* (yield* Host).schedules.list({
+          query: { agent: Option.getOrUndefined(agent) },
+        }))
           yield* Console.log(
-            `${s.id}\t${s.status}\t${oneLine(s.name)}\t${describeRule(s.rule)}\t${s.next[0] === undefined ? '-' : formatScheduleTime(s.rule, s.next[0])}`,
+            `${s.id}\t${s.agent}\t${s.status}\t${oneLine(s.name)}\t${describeRule(s.rule)}\t${s.next[0] === undefined ? '-' : formatScheduleTime(s.rule, s.next[0])}`,
           )
       }),
     ).pipe(

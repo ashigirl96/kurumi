@@ -1,5 +1,6 @@
 import { Schema } from 'effect'
 
+import { AgentNotFound } from './agent.ts'
 import { SessionBusy, SessionNotFound } from './session.ts'
 
 /** HTTP の応答は WebSocket の client から読めないので、断りも繋いだ後の frame で返す */
@@ -11,19 +12,29 @@ export const ShellSize = Schema.Struct({
 })
 export type ShellSize = typeof ShellSize.Type
 
-/** `sessionId` を省くと、どの Session にも属さない Shell */
+/**
+ * `sessionId` を省くと、どの Session にも属さない Shell。
+ * `agent` は Agent の名前で、省くと Session の Agent（Session も省くと Default Agent）。Session の Agent と食い違えば断る
+ */
 export const ShellQuery = Schema.Struct({
   sessionId: Schema.optional(Schema.String),
+  agent: Schema.optional(Schema.String),
   columns: Schema.NumberFromString.pipe(Schema.decodeTo(ShellSize.fields.columns)),
   rows: Schema.NumberFromString.pipe(Schema.decodeTo(ShellSize.fields.rows)),
 })
 
 export const shellUrl = (
   baseUrl: string,
-  { sessionId, columns, rows }: { sessionId?: string | undefined } & ShellSize,
+  {
+    sessionId,
+    agent,
+    columns,
+    rows,
+  }: { sessionId?: string | undefined; agent?: string | undefined } & ShellSize,
 ) => {
   const url = new URL(shellPath, baseUrl.replace(/^http/, 'ws'))
   if (sessionId !== undefined) url.searchParams.set('sessionId', sessionId)
+  if (agent !== undefined) url.searchParams.set('agent', agent)
   url.searchParams.set('columns', String(columns))
   url.searchParams.set('rows', String(rows))
   return url.toString()
@@ -48,6 +59,7 @@ export const ShellServerFrame = Schema.Union([
   Schema.TaggedStruct('exited', { code: Schema.Int }),
   SessionNotFound,
   SessionBusy,
+  AgentNotFound,
   ShellRejected,
 ])
 

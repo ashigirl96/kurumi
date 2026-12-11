@@ -178,64 +178,102 @@ const schedulePrompt = Schema.NonEmptyString.annotate({
   description: 'All the new Run sees. It has none of this conversation, so make it self-contained.',
 })
 
+const scheduleList = HttpApiEndpoint.get('list', '/schedules', {
+  success: Schema.Array(Schedule),
+}).annotate(OpenApi.Description, 'List all Schedules.')
+
+const scheduleAddFields = {
+  name: Schema.NonEmptyString,
+  prompt: schedulePrompt,
+  rule: ScheduleRuleInput,
+  maxLatenessMs: Schema.optional(maxLatenessMs),
+}
+
+const scheduleAddDescription =
+  'Create a Schedule that starts a new Session at the times its rule gives. A rule that is invalid, never fires or is in the past is refused with the reason; read `next` in the answer to check the times.'
+
+const scheduleAdd = HttpApiEndpoint.post('add', '/schedules', {
+  payload: Schema.Struct(scheduleAddFields),
+  success: Schedule.pipe(HttpApiSchema.status(201)),
+  error: ScheduleRejected,
+})
+  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
+  .annotate(OpenApi.Description, scheduleAddDescription)
+
+const scheduleGet = HttpApiEndpoint.get('get', '/schedules/:id', {
+  params: { id: Schema.String },
+  success: ScheduleDetail,
+  error: ScheduleNotFound,
+}).annotate(OpenApi.Description, 'Get one Schedule and its occurrences.')
+
+/** 変えられるのは name・prompt・rule・maxLatenessMs だけで、属する Agent は変わらない */
+const scheduleSet = HttpApiEndpoint.patch('set', '/schedules/:id', {
+  params: { id: Schema.String },
+  payload: Schema.Struct({
+    name: Schema.optional(Schema.NonEmptyString),
+    prompt: Schema.optional(schedulePrompt),
+    rule: Schema.optional(ScheduleRuleInput),
+    maxLatenessMs: Schema.optional(maxLatenessMs),
+  }),
+  success: Schedule,
+  error: [ScheduleRejected, ScheduleNotFound],
+})
+  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
+  .annotate(
+    OpenApi.Description,
+    'Change any of name, prompt, rule and maxLatenessMs. A changed rule skips the times before the change.',
+  )
+
+const schedulePause = HttpApiEndpoint.post('pause', '/schedules/:id/pause', {
+  params: { id: Schema.String },
+  success: Schedule,
+  error: ScheduleNotFound,
+}).annotate(OpenApi.Description, 'Pause a Schedule. Does nothing to a paused one.')
+
+const scheduleResume = HttpApiEndpoint.post('resume', '/schedules/:id/resume', {
+  params: { id: Schema.String },
+  success: Schedule,
+  error: ScheduleNotFound,
+}).annotate(
+  OpenApi.Description,
+  'Resume a paused Schedule. Times before the resume are skipped. Does nothing to one that is not paused.',
+)
+
+const scheduleRemove = HttpApiEndpoint.delete('remove', '/schedules/:id', {
+  params: { id: Schema.String },
+  error: ScheduleNotFound,
+}).annotate(OpenApi.Description, 'Delete a Schedule and its occurrences.')
+
+/** Agent は Internal API で Agent を渡せず、Schedule は Run の名札の Agent に属する */
 export class SchedulesGroup extends HttpApiGroup.make('schedules').add(
-  HttpApiEndpoint.get('list', '/schedules', { success: Schema.Array(Schedule) }).annotate(
-    OpenApi.Description,
-    'List all Schedules.',
-  ),
+  scheduleList,
+  scheduleAdd,
+  scheduleGet,
+  scheduleSet,
+  schedulePause,
+  scheduleResume,
+  scheduleRemove,
+) {}
+
+/** Host API だけが、登録で Agent を選び、一覧を Agent で絞れる */
+class HostSchedulesGroup extends HttpApiGroup.make('schedules').add(
+  HttpApiEndpoint.get('list', '/schedules', {
+    query: agentQuery,
+    success: Schema.Array(Schedule),
+    error: AgentNotFound,
+  }).annotate(OpenApi.Description, 'List Schedules, only those of the Agent when given.'),
   HttpApiEndpoint.post('add', '/schedules', {
-    payload: Schema.Struct({
-      name: Schema.NonEmptyString,
-      prompt: schedulePrompt,
-      rule: ScheduleRuleInput,
-      maxLatenessMs: Schema.optional(maxLatenessMs),
-    }),
+    payload: Schema.Struct({ ...scheduleAddFields, ...agentQuery }),
     success: Schedule.pipe(HttpApiSchema.status(201)),
-    error: ScheduleRejected,
+    error: [ScheduleRejected, AgentNotFound],
   })
     .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
-    .annotate(
-      OpenApi.Description,
-      'Create a Schedule that starts a new Session at the times its rule gives. A rule that is invalid, never fires or is in the past is refused with the reason; read `next` in the answer to check the times.',
-    ),
-  HttpApiEndpoint.get('get', '/schedules/:id', {
-    params: { id: Schema.String },
-    success: ScheduleDetail,
-    error: ScheduleNotFound,
-  }).annotate(OpenApi.Description, 'Get one Schedule and its occurrences.'),
-  HttpApiEndpoint.patch('set', '/schedules/:id', {
-    params: { id: Schema.String },
-    payload: Schema.Struct({
-      name: Schema.optional(Schema.NonEmptyString),
-      prompt: Schema.optional(schedulePrompt),
-      rule: Schema.optional(ScheduleRuleInput),
-      maxLatenessMs: Schema.optional(maxLatenessMs),
-    }),
-    success: Schedule,
-    error: [ScheduleRejected, ScheduleNotFound],
-  })
-    .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
-    .annotate(
-      OpenApi.Description,
-      'Change any of name, prompt, rule and maxLatenessMs. A changed rule skips the times before the change.',
-    ),
-  HttpApiEndpoint.post('pause', '/schedules/:id/pause', {
-    params: { id: Schema.String },
-    success: Schedule,
-    error: ScheduleNotFound,
-  }).annotate(OpenApi.Description, 'Pause a Schedule. Does nothing to a paused one.'),
-  HttpApiEndpoint.post('resume', '/schedules/:id/resume', {
-    params: { id: Schema.String },
-    success: Schedule,
-    error: ScheduleNotFound,
-  }).annotate(
-    OpenApi.Description,
-    'Resume a paused Schedule. Times before the resume are skipped. Does nothing to one that is not paused.',
-  ),
-  HttpApiEndpoint.delete('remove', '/schedules/:id', {
-    params: { id: Schema.String },
-    error: ScheduleNotFound,
-  }).annotate(OpenApi.Description, 'Delete a Schedule and its occurrences.'),
+    .annotate(OpenApi.Description, scheduleAddDescription),
+  scheduleGet,
+  scheduleSet,
+  schedulePause,
+  scheduleResume,
+  scheduleRemove,
 ) {}
 
 export class HostApi extends HttpApi.make('kurumi-host')
@@ -247,5 +285,5 @@ export class HostApi extends HttpApi.make('kurumi-host')
   .add(RunsGroup)
   .add(MessagesGroup)
   .add(SessionsGroup)
-  .add(SchedulesGroup)
+  .add(HostSchedulesGroup)
   .prefix('/api') {}

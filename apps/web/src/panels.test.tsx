@@ -876,6 +876,7 @@ const schedules: Schedule[] = [
   {
     id: 'sch-1',
     name: 'morning',
+    agent: 'default',
     prompt: 'check the inbox',
     rule: { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Tokyo' },
     maxLatenessMs: 3_600_000,
@@ -891,6 +892,7 @@ const schedules: Schedule[] = [
   {
     id: 'sch-2',
     name: 'standup',
+    agent: 'work',
     prompt: 'prepare the standup',
     rule: {
       kind: 'every',
@@ -909,6 +911,7 @@ const schedules: Schedule[] = [
   {
     id: 'sch-3',
     name: 'remind',
+    agent: 'default',
     prompt: 'call back',
     rule: { kind: 'once', at: '2026-12-05T09:00:00+09:00' },
     maxLatenessMs: 86_400_000,
@@ -958,13 +961,14 @@ test('Schedule の一覧に、名前・規則・状態・次の予定の時刻�
       .find(([first]) => first === name)
   expect(rowOf('morning')).toEqual([
     'morning',
+    'default',
     'cron 0 9 * * * (Asia/Tokyo)',
     'active',
     '2026-12-09T09:00:00+09:00',
     'ShowPauseRemove',
   ])
-  expect(rowOf('standup')?.slice(2, 4)).toEqual(['paused', '—'])
-  expect(rowOf('remind')?.slice(2, 4)).toEqual(['ended', '—'])
+  expect(rowOf('standup')?.slice(1, 5)).toEqual(['work', expect.any(String), 'paused', '—'])
+  expect(rowOf('remind')?.slice(3, 5)).toEqual(['ended', '—'])
   expect(screen.queryByRole('button', { name: 'Pause standup' })).toBeNull()
   expect(screen.getByRole('button', { name: 'Resume standup' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Pause remind' })).toBeNull()
@@ -1100,6 +1104,34 @@ test('Schedule の登録は、欄の値を規則にして Host に送り、断�
   fireEvent.click(screen.getByRole('button', { name: 'Add schedule' }))
   expect((await screen.findByRole('alert')).textContent).toContain('the once time is in the past')
   expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('late')
+})
+
+test('Schedule の一覧は Agent を示して絞り込め、登録は Agent を選んだときだけ Agent を送る', async () => {
+  const picked: (string | undefined)[] = []
+  const requests = answerWith({ ...schedules[0]!, id: 'sch-9' }, 201)
+  render(
+    <SchedulesPanel
+      schedules={schedules}
+      agents={agents}
+      filterAgent={(a) => picked.push(a)}
+      detail={detailOf('sch-2')}
+      {...noSelection}
+      refresh={refresh}
+    />,
+  )
+  expect(screen.getByText('Agent', { selector: 'dt' }).nextSibling?.textContent).toBe('work')
+  const [filter, pick] = screen.getAllByRole('combobox', { name: 'Agent' })
+  fireEvent.click(filter!)
+  fireEvent.click(screen.getByRole('option', { name: 'work' }))
+  expect(picked).toEqual(['work'])
+
+  fireEvent.input(screen.getAllByLabelText('Name')[1]!, { target: { value: 'daily' } })
+  fireEvent.input(screen.getAllByLabelText('Prompt')[1]!, { target: { value: 'say hi' } })
+  fireEvent.click(pick!)
+  fireEvent.click(screen.getByRole('option', { name: 'work' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Add schedule' }))
+  await waitFor(() => expect(requests).toHaveLength(1))
+  expect(requests[0]!.body).toMatchObject({ name: 'daily', agent: 'work' })
 })
 
 test('Schedule の編集は、直していない規則を送らず、直した欄だけを今の値と一緒に送る', async () => {

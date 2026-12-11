@@ -25,7 +25,11 @@ import { makeRevocations } from './execution/revocation.ts'
 import { makeSessionRuns, type SessionRunOperations } from './execution/session-runs.ts'
 import { recover } from './home.ts'
 import { makeRunTags, serveInternalApi } from './internal-api.ts'
-import { makeSchedules, type ScheduleOperations } from './schedules/schedules.ts'
+import {
+  type HostScheduleOperations,
+  makeSchedules,
+  type ScheduleOperations,
+} from './schedules/schedules.ts'
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -52,6 +56,7 @@ export class Kurumi extends Context.Service<
   Kurumi,
   AgentOperations &
     ScheduleOperations &
+    HostScheduleOperations &
     SessionRunOperations &
     ConnectionOperations &
     GrantOperations & {
@@ -153,6 +158,7 @@ export class Kurumi extends Context.Service<
           ...makeAgents(db, () => Date.now()),
           deleteAgent: deletion.deleteAgent,
           ...schedules.operations,
+          ...schedules.hostOperations,
           ...runs.operations,
           ...makeConnections(store, revocations.revoking),
           ...makeGrants(

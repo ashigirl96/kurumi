@@ -59,7 +59,7 @@ export const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boole
 
 export const openShell = async (
   h: { readonly url: string; readonly token: string },
-  query: { sessionId?: string; columns?: number; rows?: number } = {},
+  query: { sessionId?: string; agent?: string; columns?: number; rows?: number } = {},
 ) => {
   const ws = new WebSocket(shellUrl(h.url, { columns: 80, rows: 24, ...query }), {
     headers: { authorization: `Bearer ${h.token}` },

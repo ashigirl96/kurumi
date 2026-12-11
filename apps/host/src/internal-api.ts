@@ -99,11 +99,11 @@ export class InternalApi extends HttpApi.make('kurumi-internal')
   .prefix('/api') {}
 
 /** 要求から、Schedule の操作の `agentId` を決める。Host API は絞らず、Internal API は名札の Agent に絞る */
-export type ScheduleScope = (
+type ScheduleScope = (
   request: HttpServerRequest.HttpServerRequest,
 ) => Effect.Effect<string | undefined>
 
-export const scheduleHandlers =
+const scheduleHandlers =
   (kurumi: ScheduleOperations, scope: ScheduleScope) =>
   (handlers: HttpApiBuilder.Handlers.FromGroup<(typeof InternalApi)['groups']['schedules']>) =>
     handlers.handleAll({

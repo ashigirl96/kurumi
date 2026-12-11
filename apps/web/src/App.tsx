@@ -39,7 +39,6 @@ const loadConnections = () => host((c) => c.connections.list())
 const loadAgents = () => host((c) => c.agents.list())
 const loadTemplates = () => host((c) => c.connections.templates())
 const loadRuns = () => host((c) => c.runs.list())
-const loadSchedules = () => host((c) => c.schedules.list())
 
 const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
   const state = reachable === undefined ? 'checking' : reachable ? 'up' : 'down'
@@ -70,6 +69,11 @@ export const App = () => {
     [sessionAgent],
   )
   const sessions = usePoll(loadSessions, 2000)
+  const [scheduleAgent, setScheduleAgent] = useState<string>()
+  const loadSchedules = useCallback(
+    () => host((c) => c.schedules.list({ query: { agent: scheduleAgent } })),
+    [scheduleAgent],
+  )
   const schedules = usePoll(loadSchedules, 5000)
   const [tab, setTab] = useState('host')
   const [selected, setSelected] = useState<string>()
@@ -178,6 +182,9 @@ export const App = () => {
             <TabsPanel value="schedules">
               <SchedulesPanel
                 schedules={schedules.value}
+                agents={agents.value}
+                agentFilter={scheduleAgent}
+                filterAgent={setScheduleAgent}
                 detail={scheduleDetail.value}
                 select={setSelectedSchedule}
                 refresh={() => Promise.all([schedules.refresh(), scheduleDetail.refresh()])}
