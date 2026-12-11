@@ -99,7 +99,7 @@ _Avoid_: scratch、session dir、temp
 _Avoid_: integration、account、link
 
 **Grant（付与）**:
-1 つの Agent に 1 つの Connection の利用を許す関係で、その Connection の Plugin をその Agent に提供するか（有効か無効か）を持つ。Agent が Connection を使ってよいかの正本は、Grant の有無だけである。新しい Agent は Grant を持たない。1 つの Connection に複数の Agent の Grant があってよく、1 つの Agent の Grant の中で、宛先は多くて 1 つの Connection に属する。Plugin が無効でも、Credential Gateway は Grant のある Connection の宛先への要求に Credential を付ける。Grant を外すか、Connection を消すか、Connection の Credential を差し替えると、その Grant を持つ Agent の、準備中を含むすべての Run と Shell の Credential Gateway を止め、Run と Shell も止める。止め終えてから、その操作が終わったことになる。新しい Grant と Plugin の有効・無効の変更は、次に始める Run と Shell から効く。
+1 つの Agent に 1 つの Connection の利用を許す関係で、その Connection の Plugin をその Agent に提供するか（有効か無効か）を持つ。Agent が Connection を使ってよいかの正本は、Grant の有無だけである。新しい Agent は Grant を持たない。1 つの Connection に複数の Agent の Grant があってよく、1 つの Agent の Grant の中で、宛先は多くて 1 つの Connection に属する。Plugin が無効でも、Credential Gateway は Grant のある Connection の宛先への要求に Credential を付ける。Grant を外すか、Connection を消すか、Connection の Credential を差し替えると、その Grant を持つ Agent の、準備中を含むすべての Run と Shell の Credential Gateway を止める。Credential Gateway を止め終えた時点で、その操作は終わり、取り上げた権限は使えなくなる。Run と Shell の停止と Agent Sandbox の後片付けはその後も続き、その成否は取り消しに影響しない。新しい Grant と Plugin の有効・無効の変更は、次に始める Run と Shell から効く。
 _Avoid_: Assignment、permission、enable、binding
 
 **Credential（資格情報）**:
