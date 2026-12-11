@@ -798,6 +798,7 @@ test.skipIf(!enabled)(
         (await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' }))
           .status,
       ).toBe(201)
+      expect((await call('POST', '/api/grants', { connection: 'anthropic' })).status).toBe(201)
       const message = (await call('POST', '/api/messages', { text: 'hold' })).json
       const messageRun = await until(
         async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
@@ -836,6 +837,9 @@ test.skipIf(!enabled)(
         ['GET', '/api/connections'],
         ['POST', '/api/connections', { template: 'github', secret: 'github_pat_x' }],
         ['DELETE', '/api/connections/anthropic'],
+        ['GET', '/api/grants'],
+        ['POST', '/api/grants', { connection: 'github' }],
+        ['DELETE', '/api/grants/anthropic'],
         ['GET', '/api/sessions'],
         ['GET', '/api/runs'],
         ['POST', `/api/runs/${messageRun}/cancel`],
@@ -956,6 +960,7 @@ test.skipIf(!enabled)(
 const holdMessageRun = async (host: Awaited<ReturnType<typeof startHost>>) => {
   const call = hostCall(host)
   await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' })
+  await call('POST', '/api/grants', { connection: 'anthropic' })
   const message = (await call('POST', '/api/messages', { text: 'hold' })).json
   const runId: string = await until(
     async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
@@ -1075,6 +1080,7 @@ test.skipIf(!enabled)(
     const call = hostCall(host)
     try {
       await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' })
+      await call('POST', '/api/grants', { connection: 'anthropic' })
       const message = (await call('POST', '/api/messages', { text: 'hold' })).json
       const messageRun = await until(
         async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
