@@ -49,43 +49,41 @@ test('Connection を足し、一覧に出し、消す。秘密はどの応答に
     c.connections.add({ payload: { template: 'github', name: 'gh', secret } }),
   )
   expect(added.name).toBe('gh')
-  expect(added.plugin).toEqual({ name: 'github', enabled: true })
-  expect(added.enabled).toBe(true)
+  expect(added.plugin).toEqual({ name: 'github' })
   const anthropic = await ok((c) =>
     c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-never-shown' } }),
   )
   expect(anthropic.plugin).toBeUndefined()
   const listed = await ok((c) => c.connections.list())
-  expect(listed.map((x) => [x.name, x.plugin, x.enabled])).toEqual([
-    ['anthropic', undefined, true],
-    ['gh', { name: 'github', enabled: true }, true],
+  expect(listed.map((x) => [x.name, x.plugin])).toEqual([
+    ['anthropic', undefined],
+    ['gh', { name: 'github' }],
   ])
-  const disabled = await ok((c) =>
-    c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
-  )
-  expect(disabled).toMatchObject({ name: 'gh', enabled: false })
-  expect((await ok((c) => c.connections.list())).map((x) => x.enabled)).toEqual([true, false])
-  await ok((c) => c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: true } }))
-  const pluginOff = await ok((c) =>
-    c.connections.setPluginEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
-  )
-  expect(pluginOff).toMatchObject({ name: 'gh', enabled: true, plugin: { enabled: false } })
-  await ok((c) => c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: false } }))
-  await ok((c) => c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: true } }))
-  expect((await ok((c) => c.connections.list())).map((x) => x.plugin?.enabled)).toEqual([
-    undefined,
-    false,
-  ])
-  const pluginOn = await ok((c) =>
-    c.connections.setPluginEnabled({ params: { name: 'gh' }, payload: { enabled: true } }),
-  )
-  expect(pluginOn.plugin).toEqual({ name: 'github', enabled: true })
+  expect(await ok((c) => c.grants.list({ query: {} }))).toEqual([])
   expect(JSON.stringify([added, listed])).not.toContain(secret)
   expect(JSON.stringify([added, listed])).not.toContain('sk-ant-oat-never-shown')
   expect(JSON.stringify(listed)).not.toContain('secretField')
   await ok((c) => c.connections.remove({ params: { name: 'anthropic' } }))
   await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
   expect(await ok((c) => c.connections.list())).toEqual([])
+})
+
+test('Grant を足し、一覧に出し、Plugin を切り替え、外す。Connection を消すと Grant も消える', async () => {
+  await ok((c) =>
+    c.connections.add({ payload: { template: 'github', name: 'gh', secret: 'github_pat_x' } }),
+  )
+  const added = await ok((c) => c.grants.add({ payload: { connection: 'gh' } }))
+  expect(added).toMatchObject({ connection: 'gh', plugin: { name: 'github', enabled: true } })
+  expect(await ok((c) => c.grants.list({ query: {} }))).toEqual([added])
+  const off = await ok((c) =>
+    c.grants.setPluginEnabled({ params: { connection: 'gh' }, payload: { enabled: false } }),
+  )
+  expect(off.plugin).toEqual({ name: 'github', enabled: false })
+  await ok((c) => c.grants.remove({ params: { connection: 'gh' }, query: {} }))
+  expect(await ok((c) => c.grants.list({ query: {} }))).toEqual([])
+  await ok((c) => c.grants.add({ payload: { connection: 'gh' } }))
+  await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
+  expect(await ok((c) => c.grants.list({ query: {} }))).toEqual([])
 })
 
 test('断るときは、型の付いたエラーを返す', async () => {
@@ -98,22 +96,31 @@ test('断るときは、型の付いたエラーを返す', async () => {
     _tag: 'ConnectionNotFound',
     name: 'nope',
   })
-  expect(
-    await failure((c) =>
-      c.connections.setEnabled({ params: { name: 'nope' }, payload: { enabled: true } }),
-    ),
-  ).toMatchObject({ _tag: 'ConnectionNotFound', name: 'nope' })
-  expect(
-    await failure((c) =>
-      c.connections.setPluginEnabled({ params: { name: 'nope' }, payload: { enabled: true } }),
-    ),
-  ).toMatchObject({ _tag: 'ConnectionNotFound', name: 'nope' })
   await ok((c) => c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }))
   expect(
     await failure((c) =>
-      c.connections.setPluginEnabled({ params: { name: 'anthropic' }, payload: { enabled: true } }),
+      c.grants.setPluginEnabled({
+        params: { connection: 'anthropic' },
+        payload: { enabled: true },
+      }),
     ),
-  ).toMatchObject({ _tag: 'ConnectionRejected', message: 'connection anthropic has no Plugin' })
+  ).toMatchObject({ _tag: 'GrantRejected', message: expect.stringContaining('has no Grant') })
+  await ok((c) => c.grants.add({ payload: { connection: 'anthropic' } }))
+  expect(
+    await failure((c) =>
+      c.grants.setPluginEnabled({
+        params: { connection: 'anthropic' },
+        payload: { enabled: true },
+      }),
+    ),
+  ).toMatchObject({ _tag: 'GrantRejected', message: 'connection anthropic has no Plugin' })
+  expect(await failure((c) => c.grants.add({ payload: { connection: 'nope' } }))).toMatchObject({
+    _tag: 'GrantRejected',
+  })
+  expect(await failure((c) => c.grants.list({ query: { agent: 'nobody' } }))).toMatchObject({
+    _tag: 'GrantRejected',
+    message: 'no Agent named nobody',
+  })
   await ok((c) => c.connections.remove({ params: { name: 'anthropic' } }))
   expect(await failure((c) => c.messages.send({ payload: { text: 'hi' } }))).toMatchObject({
     _tag: 'MessageRejected',
@@ -191,7 +198,7 @@ test('Docker が見つからない Host は、Action の一覧だけを断り、
   }
 })
 
-test('Action の一覧は、kurumi と、有効な Connection の有効な Plugin の Action だけを返す', async () => {
+test('Action の一覧は、kurumi と、Default Agent の Grant の有効な Plugin の Action だけを返す', async () => {
   const github: Action = {
     plugin: 'github',
     action: 'issue.get',
@@ -210,17 +217,17 @@ test('Action の一覧は、kurumi と、有効な Connection の有効な Plugi
     c.connections.add({ payload: { template: 'github', name: 'gh', secret: 'github_pat_x' } }),
   )
   try {
+    expect(await listed()).toEqual([kurumi])
+    await ok((c) => c.grants.add({ payload: { connection: 'gh' } }))
     expect(await listed()).toEqual([github, kurumi])
     await ok((c) =>
-      c.connections.setPluginEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
+      c.grants.setPluginEnabled({ params: { connection: 'gh' }, payload: { enabled: false } }),
     )
     expect(await listed()).toEqual([kurumi])
     await ok((c) =>
-      c.connections.setPluginEnabled({ params: { name: 'gh' }, payload: { enabled: true } }),
+      c.grants.setPluginEnabled({ params: { connection: 'gh' }, payload: { enabled: true } }),
     )
-    await ok((c) =>
-      c.connections.setEnabled({ params: { name: 'gh' }, payload: { enabled: false } }),
-    )
+    await ok((c) => c.grants.remove({ params: { connection: 'gh' }, query: {} }))
     expect(await listed()).toEqual([kurumi])
   } finally {
     await ok((c) => c.connections.remove({ params: { name: 'gh' } }))
@@ -243,6 +250,7 @@ test('Action の一覧を読めない Host は、すべての Run を理由を�
     await client((c) =>
       c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
     )
+    await client((c) => c.grants.add({ payload: { connection: 'anthropic' } }))
     const finished = async () => {
       const { status } = await client((c) => c.messages.send({ payload: { text: 'hi' } }))
       if (status._tag !== 'delivered') throw new Error('the Message was not handed to a Run')

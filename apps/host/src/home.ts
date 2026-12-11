@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import {
   closeSync,
   cpSync,
@@ -30,7 +29,6 @@ const agentsDir = (home: string) => join(home, 'agents')
 /** 置き場は Agent を作った 1 回ごとの識別子で決め、名前では決めない。同じ名前で作り直した Agent に届かないため */
 export const agentHomeDir = (home: string, agentId: string) => join(agentsDir(home), agentId)
 export const instructionsDir = (home: string) => join(home, 'etc', 'claude-code')
-export const codemodeDir = (home: string) => join(home, 'etc', 'codemode')
 const sessionsDir = (home: string) => join(home, 'sessions')
 export const sessionDir = (home: string, id: string) => join(sessionsDir(home), id)
 export const projectsDir = (home: string, id: string) => join(sessionDir(home, id), 'projects')
@@ -40,14 +38,6 @@ export const runTmpDir = (home: string, runId: string) => join(tmpDir(home), 'ru
 export const caDir = (home: string) => join(home, 'ca')
 export const kurumiDbPath = (home: string) => join(home, 'kurumi.db')
 export const hostLockPath = (home: string) => join(home, 'host.lock')
-
-/** Host のプロセスがどこで落ちても、古い中身か新しい中身のどちらかになる。一時ファイルは起動のときに消える */
-export const writeAtomically = (home: string, path: string, data: string) => {
-  const tmp = join(tmpDir(home), `${randomBytes(6).toString('hex')}.json`)
-  mkdirSync(tmpDir(home), { recursive: true, mode: 0o700 })
-  writeFileSync(tmp, data, { mode: 0o600 })
-  renameSync(tmp, path)
-}
 
 const entries = (dir: string) => {
   try {
@@ -101,6 +91,13 @@ export const removeSessionDir = async (home: string, id: string) => {
   await removeTree(trash).catch(() => undefined)
 }
 
+/** Run の Action の案内を重ねる先。Docker は読み取り専用の mount の中に作れないので、空のファイルを置く */
+export const prepareActionGuideMount = (instructions: string) => {
+  const rules = join(instructions, '.claude', 'rules')
+  mkdirSync(rules, { recursive: true })
+  writeFileSync(join(rules, 'kurumi-actions.md'), '')
+}
+
 /** 共有だった Agent Home を `default` の置き場へ 1 回の名前替えで移す。移す先が既にあれば、どちらも消さずに断る */
 const moveLegacyAgentHome = (home: string, defaultAgentId: string) => {
   const from = legacyAgentHomeDir(home)
@@ -126,8 +123,11 @@ export const recover = async (
       .filter((sid) => !knownSessions.has(sid))
       .map((sid) => removeTree(sessionDir(home, sid))),
   )
+  // Codemode の設定は Run と Shell ごとに tmp に作るので、Host 全体の置き場は要らない
+  await removeTree(join(home, 'etc', 'codemode'))
   await removeTree(instructionsDir(home))
   cpSync(kurumiInstructionsDir, instructionsDir(home), { recursive: true })
+  prepareActionGuideMount(instructionsDir(home))
   const moved =
     !existsSync(legacyAgentHomeDir(home)) && existsSync(agentHomeDir(home, defaultAgentId))
   migrateWork(

@@ -78,6 +78,8 @@ const startShell = (home: string, request: ShellRequest) =>
     const { sandbox } = yield* buildAgentSandbox(home, {
       agentId: request.agentId,
       id: `shell-${crypto.randomUUID()}`,
+      codemodeConfig: request.codemodeConfig,
+      actionGuide: undefined,
       prepare: Effect.try({
         try: () => prepareAgentHome(home, request.agentId, request.sessionId),
         catch: setupError,
@@ -152,12 +154,13 @@ const startAgentRun = (
             : Effect.succeed(s),
         ),
       )
-      yield* setup.prepare
       const configDir = join(runTmpDir(home, runId), 'cfg')
       const { url, tag } = setup.internalApi
       const { sandbox, proxyToken } = yield* buildAgentSandbox(home, {
         agentId,
         id: runId,
+        codemodeConfig: setup.codemodeConfig,
+        actionGuide: setup.actionGuide,
         // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
         prepare: Effect.try({
           try: () => {

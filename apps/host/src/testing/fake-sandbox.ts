@@ -163,7 +163,6 @@ export const fakeSandbox = () => {
           agentEnded = true
           return yield* Effect.fail(new RunSetupError(setupFailure))
         }
-        yield* setup.prepare
         Deferred.doneUnsafe(setupSeen, Effect.succeed(setup))
         const exit = yield* Effect.exit(Deferred.await(done))
         agentEnded = true

@@ -38,8 +38,10 @@ export type RunSetup = {
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly deniedHosts: ReadonlySet<string>
   readonly internalApi: { readonly url: string; readonly tag: string }
-  /** Agent Sandbox が mount する Host のファイルを最新にする。会話記録の確認の直後、ほかの準備より前に走る */
-  readonly prepare: Effect.Effect<void, RunSetupError>
+  /** Credential の表と同じ Grant の写しから作った、この Run だけの Codemode の設定（`config.json`） */
+  readonly codemodeConfig: string
+  /** 同じ写しから作った、この Run だけの Action の案内 */
+  readonly actionGuide: string
 }
 
 type RunOutcome = {
@@ -72,6 +74,8 @@ export type ShellProcess = {
 
 export type ShellRequest = {
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
+  /** Shell には `kurumi` Plugin も Action の案内も渡さない */
+  readonly codemodeConfig: string
   readonly deniedHosts: ReadonlySet<string>
   readonly columns: number
   readonly rows: number

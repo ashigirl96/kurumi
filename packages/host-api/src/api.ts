@@ -2,7 +2,14 @@ import { Schema } from 'effect'
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from 'effect/http-api'
 
 import { Action, ActionsUnavailable } from './action.ts'
-import { Connection, ConnectionNotFound, ConnectionRejected, Template } from './connection.ts'
+import {
+  Connection,
+  ConnectionNotFound,
+  ConnectionRejected,
+  Grant,
+  GrantRejected,
+  Template,
+} from './connection.ts'
 import { HostStatus } from './host.ts'
 import { MessageRejected, Request, RequestNotFound } from './message.ts'
 import { Run, RunNotFound } from './run.ts'
@@ -40,21 +47,36 @@ class ConnectionsGroup extends HttpApiGroup.make('connections').add(
     success: Connection.pipe(HttpApiSchema.status(201)),
     error: ConnectionRejected,
   }),
-  HttpApiEndpoint.put('setEnabled', '/connections/:name/enabled', {
-    params: { name: Schema.String },
-    payload: Schema.Struct({ enabled: Schema.Boolean }),
-    success: Connection,
-    error: ConnectionNotFound,
-  }),
-  HttpApiEndpoint.put('setPluginEnabled', '/connections/:name/plugin/enabled', {
-    params: { name: Schema.String },
-    payload: Schema.Struct({ enabled: Schema.Boolean }),
-    success: Connection,
-    error: [ConnectionNotFound, ConnectionRejected],
-  }),
   HttpApiEndpoint.delete('remove', '/connections/:name', {
     params: { name: Schema.String },
     error: ConnectionNotFound,
+  }),
+) {}
+
+/** `agent` は Agent の名前。省くと Default Agent */
+const agentQuery = { agent: Schema.optional(Schema.String) }
+
+class GrantsGroup extends HttpApiGroup.make('grants').add(
+  HttpApiEndpoint.get('list', '/grants', {
+    query: agentQuery,
+    success: Schema.Array(Grant),
+    error: GrantRejected,
+  }),
+  HttpApiEndpoint.post('add', '/grants', {
+    payload: Schema.Struct({ connection: Schema.String, ...agentQuery }),
+    success: Grant.pipe(HttpApiSchema.status(201)),
+    error: GrantRejected,
+  }),
+  HttpApiEndpoint.delete('remove', '/grants/:connection', {
+    params: { connection: Schema.String },
+    query: agentQuery,
+    error: GrantRejected,
+  }),
+  HttpApiEndpoint.put('setPluginEnabled', '/grants/:connection/plugin/enabled', {
+    params: { connection: Schema.String },
+    payload: Schema.Struct({ enabled: Schema.Boolean, ...agentQuery }),
+    success: Grant,
+    error: GrantRejected,
   }),
 ) {}
 
@@ -185,6 +207,7 @@ export class SchedulesGroup extends HttpApiGroup.make('schedules').add(
 export class HostApi extends HttpApi.make('kurumi-host')
   .add(HostGroup)
   .add(ConnectionsGroup)
+  .add(GrantsGroup)
   .add(ActionsGroup)
   .add(RunsGroup)
   .add(MessagesGroup)

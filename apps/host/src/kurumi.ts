@@ -1,11 +1,17 @@
-import { modelApi } from '@kurumi/connections/model'
+import type { ImageAction } from '@kurumi/agent/image'
+import { type GrantSnapshot, modelApi } from '@kurumi/connections/model'
 import { openConnections } from '@kurumi/connections/store'
 import { type Action, ActionsUnavailable, type HostStatus } from '@kurumi/host-api'
 import { Clock, Context, Deferred, Effect, Layer } from 'effect'
 
 import { AgentSandbox, RunSetupError } from './agent-sandbox/service.ts'
-import { makeCodemodeFiles } from './codemode.ts'
-import { type ConnectionOperations, makeConnections } from './connections/connections.ts'
+import { actionGuideOf, codemodeConfigOf, usableActions } from './codemode.ts'
+import {
+  type ConnectionOperations,
+  type GrantOperations,
+  makeConnections,
+  makeGrants,
+} from './connections/connections.ts'
 import { openKurumiDb } from './db/kurumi-db.ts'
 import { readDeniedHosts } from './denied-hosts.ts'
 import { makeSessionRuns, type SessionRunOperations } from './execution/session-runs.ts'
@@ -20,7 +26,8 @@ export class Kurumi extends Context.Service<
   Kurumi,
   ScheduleOperations &
     SessionRunOperations &
-    ConnectionOperations & {
+    ConnectionOperations &
+    GrantOperations & {
       readonly status: Effect.Effect<HostStatus>
       readonly listActions: Effect.Effect<readonly Action[], ActionsUnavailable>
     }
@@ -50,43 +57,75 @@ export class Kurumi extends Context.Service<
           db.interruptRunning(new Set(unreadByRun.flatMap((ids) => [...ids]))),
         )
         const store = yield* Effect.acquireRelease(
-          Effect.sync(() => openConnections(home)),
+          Effect.sync(() => openConnections(home, db.defaultAgentId())),
           (s) => Effect.sync(s.close),
         )
-        const codemode = makeCodemodeFiles(
-          home,
-          () => store.list().filter((c) => c.enabled),
-          sandbox.actions,
+        // イメージの Action は Host が動く間は変わらないので、読めたら覚え、Run ごとに Docker を呼ばない
+        let knownActions: readonly ImageAction[] | undefined
+        const readActions = Effect.suspend(() =>
+          knownActions !== undefined
+            ? Effect.succeed(knownActions)
+            : sandbox.actions.pipe(
+                Effect.tap((actions) =>
+                  Effect.sync(() => {
+                    knownActions = actions
+                  }),
+                ),
+              ),
         )
         // Docker が上がっていなくても Host API は起きる
-        yield* codemode.sync.pipe(
-          Effect.catch((e) =>
-            Effect.logWarning('could not write the Action rule and the Codemode config', e),
-          ),
+        yield* readActions.pipe(
+          Effect.catch((e) => Effect.logWarning('could not read the Action list', e)),
           Effect.forkScoped,
         )
         const runTags = makeRunTags()
         const internalUrl = yield* Deferred.make<string>()
         const startedAt = yield* Clock.currentTimeMillis
-        const shellSettings = Effect.try({
-          try: () => ({
-            credentials: store.credentials(),
-            deniedHosts: readDeniedHosts(deniedHostsFile),
-          }),
-          catch: (e) => new RunSetupError(messageOf(e)),
-        })
-        const settings = shellSettings.pipe(
-          Effect.filterOrFail(
-            ({ credentials }) => credentials.has(modelApi),
-            () => new RunSetupError(`enable a connection for ${modelApi} (e.g. anthropic)`),
-          ),
-        )
+        const readSnapshot = (agentId: string) =>
+          Effect.try({
+            try: () => store.snapshot(agentId),
+            catch: (e) => new RunSetupError(messageOf(e)),
+          })
+        const missingModelGrant = () =>
+          new RunSetupError(
+            `the Agent has no Grant for a Connection to ${modelApi}; add one with \`kurumi grant add <connection>\` (e.g. anthropic)`,
+          )
+        const requireModelGrant = (snapshot: GrantSnapshot) =>
+          snapshot.credentials.has(modelApi) ? Effect.void : Effect.fail(missingModelGrant())
+        const shellSettingsOf = (snapshot: GrantSnapshot) =>
+          Effect.try({
+            try: () => ({
+              credentials: snapshot.credentials,
+              deniedHosts: readDeniedHosts(deniedHostsFile),
+              codemodeConfig: codemodeConfigOf(snapshot.grants),
+            }),
+            catch: (e) => new RunSetupError(messageOf(e)),
+          })
+        // 1 度の Grant の読みから、Credential の表・Codemode の設定・Action の案内をすべて作る
+        const settings = (agentId: string) =>
+          Effect.gen(function* () {
+            const snapshot = yield* readSnapshot(agentId)
+            yield* requireModelGrant(snapshot)
+            const shell = yield* shellSettingsOf(snapshot)
+            const actions = yield* readActions.pipe(
+              Effect.mapError(
+                (e) => new RunSetupError(`the Action list is unavailable: ${messageOf(e)}`),
+              ),
+            )
+            return { ...shell, actionGuide: actionGuideOf(snapshot.grants, actions) }
+          })
+        const shellSettings = (agentId: string) =>
+          Effect.flatMap(readSnapshot(agentId), shellSettingsOf)
+        const precheck = (agentId: string) =>
+          Effect.flatMap(readSnapshot(agentId), (snapshot) =>
+            requireModelGrant(snapshot).pipe(Effect.andThen(shellSettingsOf(snapshot))),
+          ).pipe(Effect.asVoid)
         const runs = yield* makeSessionRuns({
           home,
           db,
           settings,
           shellSettings,
-          syncCodemode: codemode.sync,
+          precheck,
           internalUrl: Deferred.await(internalUrl),
           runTags,
         })
@@ -94,14 +133,16 @@ export class Kurumi extends Context.Service<
         const service = Kurumi.of({
           ...schedules.operations,
           ...runs.operations,
-          ...makeConnections(store, codemode.changed),
+          ...makeConnections(store),
+          ...makeGrants(store, { idOf: db.agentIdOf, defaultId: db.defaultAgentId }),
           status: Effect.map(runs.sandboxes, (s) => ({
             startedAt,
             home,
             pid: process.pid,
             ...s,
           })),
-          listActions: codemode.usable.pipe(
+          listActions: readActions.pipe(
+            Effect.map((actions) => usableActions(actions, store.grants(db.defaultAgentId()))),
             Effect.mapError((e) => new ActionsUnavailable({ message: messageOf(e) })),
           ),
         })

@@ -129,6 +129,7 @@ mutate contract-plugin-image-mount "$sandbox" 's/  \.\.\.\(spec\.kind === \x27ru
 mutate contract-home-label "$sandbox" "s/  \x27--label\x27,\n  spec\.label,\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-ca-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.caBundlePath\}[^\n]*\n//' 'Connection の宛先には、コンテナが持たない秘密'
 mutate contract-codemode-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.codemodeDir\}[^\n]*\n//' 'Plugin の Action は偽の上流に届き'
+mutate contract-action-guide-mount "$sandbox" 's/  \.\.\.\(spec\.actionGuide === undefined[^\n]*\n//' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate contract-instructions-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.instructionsDir\}[^\n]*\n//' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate contract-agent-home-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.agentHomeDir\}[^\n]*\n//' \
   'HOME は Agent Home で|capability をすべて落とし|~/.local/bin に置いた'
@@ -143,7 +144,7 @@ mutate contract-projects-mount "$sandbox" 's/, \x27-v\x27, `\$\{spec\.projectsDi
 
 host_run='Host が始めた Run の Agent Sandbox'
 mutate host-denied-hosts "$docker_sandbox" 's/deniedHosts: setup\.deniedHosts,/deniedHosts: new Set(),/' "$host_run"
-mutate host-run-denied-hosts "$runs" 's/( +)deniedHosts,\n( +internalApi)/$1deniedHosts: new Set(),\n$2/' "$host_run"
+mutate host-run-denied-hosts "$runs" 's/( +)deniedHosts,\n( +codemodeConfig)/$1deniedHosts: new Set(),\n$2/' "$host_run"
 mutate host-user-credentials "$docker_sandbox" 's/new Map\(setup\.credentials\)/new Map()/' "$host_run"
 mutate host-agent-home-dir "$build_sandbox" "s/agentHomeDir: agentHomeDir\(home, build\.agentId\),/agentHomeDir: join(home, \x27elsewhere\x27),/" "$host_run"
 mutate host-session-workspace-dir "$docker_sandbox" "s/sessionWorkspaceDir: sessionWorkspaceDir\(home, sessionId\),/sessionWorkspaceDir: join(home, \x27elsewhere\x27),/" "$host_run"

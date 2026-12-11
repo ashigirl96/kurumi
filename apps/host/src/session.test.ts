@@ -88,14 +88,15 @@ test('Session を指定しない Message は新しい Session を作り、異な
     { testClock: true },
   ))
 
-test('有効な Connection に api.anthropic.com:443 が無い Run は、始めずに断る', () =>
+test('Grant に api.anthropic.com:443 が無い Run は、足りない Grant を示して、始めずに断る', () =>
   kurumiTest((t) =>
     Effect.gen(function* () {
       const { kurumi } = yield* t.open()
-      yield* kurumi.setConnectionEnabled('anthropic', false)
+      yield* kurumi.removeGrant('anthropic')
       expect(yield* Effect.flip(kurumi.sendMessage({ text: 'hi' }))).toMatchObject({
         _tag: 'MessageRejected',
-        message: 'enable a connection for api.anthropic.com:443 (e.g. anthropic)',
+        message:
+          'the Agent has no Grant for a Connection to api.anthropic.com:443; add one with `kurumi grant add <connection>` (e.g. anthropic)',
       })
       expect(yield* kurumi.listRuns).toEqual([])
     }),

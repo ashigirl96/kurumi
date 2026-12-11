@@ -159,9 +159,7 @@ export const openConnections = (dir: string, defaultAgentId: string) => {
         for (const d of mine.destinations) {
           const owner = taken.get(keyOf(d))
           if (owner !== undefined)
-            throw new ConnectionError(
-              `${keyOf(d)} is already granted through connection ${owner}`,
-            )
+            throw new ConnectionError(`${keyOf(d)} is already granted through connection ${owner}`)
         }
         db.query('insert into grants (agent, connection) values (?, ?)').run(agent, connection)
         return toGrant({ ...row, plugin_enabled: 1 })

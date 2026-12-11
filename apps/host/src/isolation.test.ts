@@ -39,11 +39,11 @@ import { Effect, Exit, Scope } from 'effect'
 import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
 import { AgentSandbox } from './agent-sandbox/service.ts'
 import type { ShellGatewayEvent } from './agent-sandbox/shell-log.ts'
-import { writeCodemodeFiles } from './codemode.ts'
+import { actionGuideOf, codemodeConfigOf, writeCodemodeDir } from './codemode.ts'
 import {
   agentHomeDir,
-  codemodeDir,
   instructionsDir,
+  prepareActionGuideMount,
   prepareAgentHome,
   projectsDir,
   sessionWorkspaceDir,
@@ -141,26 +141,25 @@ beforeAll(async () => {
   )
   const dirs = {
     configDir: join(dir, 'cfg'),
-    codemodeDir: codemodeDir(dir),
+    codemodeDir: join(dir, 'run-codemode'),
+    actionGuide: join(dir, 'kurumi-actions.md'),
     instructionsDir: instructionsDir(dir),
     agentHomeDir: agentHomeDir(dir, agentId),
     sessionWorkspaceDir: sessionWorkspaceDir(dir, sessionId),
     projectsDir: projectsDir(dir, sessionId),
   }
-  for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
+  for (const d of Object.values(dirs)) if (d !== dirs.actionGuide) mkdirSync(d, { recursive: true })
   cpSync(kurumiInstructionsDir, dirs.instructionsDir, { recursive: true })
-  writeCodemodeFiles(
-    dir,
-    [
-      {
-        name: 'github',
-        ...templates['github']!,
-        enabled: true,
-        plugin: { ...templates['github']!.plugin!, enabled: true },
-      },
-    ],
-    await readActions(image),
-  )
+  prepareActionGuideMount(dirs.instructionsDir)
+  const grants = [
+    {
+      connection: 'github',
+      destinations: templates['github']!.destinations,
+      plugin: { ...templates['github']!.plugin!, enabled: true },
+    },
+  ]
+  writeCodemodeDir(dirs.codemodeDir, codemodeConfigOf(grants))
+  writeFileSync(dirs.actionGuide, actionGuideOf(grants, await readActions(image)))
   spec = {
     kind: 'run',
     name: `kurumi-iso-${token.slice(0, 8)}`,
@@ -643,6 +642,7 @@ test.skipIf(!enabled)(
       await hostClient(host).ok((c) =>
         c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
       )
+      await hostClient(host).ok((c) => c.grants.add({ payload: { connection: 'github' } }))
       const actions = await list()
       expect(actions).toHaveLength(37 + kurumiPluginOperations().length)
       expect(new Set(actions.map((a) => a.plugin))).toEqual(new Set(['github', kurumiPlugin]))
@@ -1171,6 +1171,7 @@ const startShellBox = (suffix: string, withSession: boolean) => {
     image: spec!.image,
     user: spec!.user,
     codemodeDir: spec!.codemodeDir,
+    actionGuide: undefined,
     instructionsDir: spec!.instructionsDir,
     agentHomeDir: spec!.agentHomeDir,
     sessionWorkspaceDir: withSession ? spec!.sessionWorkspaceDir : undefined,
@@ -1301,6 +1302,7 @@ const shellOnHost = async (
         sessionId: undefined,
         agentId,
         credentials: new Map(),
+        codemodeConfig: codemodeConfigOf([]),
         deniedHosts: new Set(),
         columns: 100,
         rows: 30,

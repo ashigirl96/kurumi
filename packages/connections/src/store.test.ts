@@ -218,7 +218,8 @@ const oldForm = (dir: string, setup: (db: Database) => void) => {
 const sealedRows = (names: readonly string[]) => {
   const src = fresh()
   const store = open(src)
-  for (const name of names) store.add(name, undefined, name === 'github' ? 'github_pat_x' : 'sk-ant-oat-x')
+  for (const name of names)
+    store.add(name, undefined, name === 'github' ? 'github_pat_x' : 'sk-ant-oat-x')
   store.close()
   return { dir: src, names }
 }
@@ -292,7 +293,11 @@ test('移行の 1 つ目の文だけが通って落ちた形からも、次の�
   const store = open(dir)
   expect(store.grants(agent).map((g) => g.connection)).toEqual(['github'])
   store.close()
-  expect(open(dir).grants(agent).map((g) => g.connection)).toEqual(['github'])
+  expect(
+    open(dir)
+      .grants(agent)
+      .map((g) => g.connection),
+  ).toEqual(['github'])
 })
 
 test('enabled_connections の表が無い古い保管は、どの Connection も Grant せずに移る', () => {

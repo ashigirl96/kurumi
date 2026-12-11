@@ -14,7 +14,10 @@ export type SandboxBase = {
   readonly image: string
   /** `uid:gid` */
   readonly user: string
+  /** この Agent Sandbox だけの Codemode の設定 */
   readonly codemodeDir: string
+  /** この Run だけの Action の案内。Kurumi Instructions の同じ場所に重ねる */
+  readonly actionGuide: string | undefined
   readonly instructionsDir: string
   /** Agent の HOME。全 Session で共通で、Run をまたいで残る */
   readonly agentHomeDir: string
@@ -74,6 +77,8 @@ export const transcriptDirName = 'kurumi'
 const containerCodemodeDir = `${containerHome}/.codemode`
 const kurumiPluginsSubpath = 'home/kurumi/.codemode/plugins'
 const containerGatewayDir = '/run/kurumi'
+/** Docker は読み取り専用の mount の中に mount 先を作れないので、Kurumi Instructions の中にこの名前の空のファイルを置く */
+const containerActionGuide = '/etc/claude-code/.claude/rules/kurumi-actions.md'
 
 /** Docker Desktop では、ソケットのファイルだけを mount すると非 root の利用者が EACCES になるので、ディレクトリごと渡す */
 export const gatewaySocket = (gatewaySocketDir: string) => join(gatewaySocketDir, 'gateway.sock')
@@ -161,6 +166,9 @@ export const dockerRunArgs = (
   `${spec.codemodeDir}:/.codemode:ro`,
   '-v',
   `${spec.instructionsDir}:/etc/claude-code:ro`,
+  ...(spec.actionGuide === undefined
+    ? []
+    : ['-v', `${spec.actionGuide}:${containerActionGuide}:ro`]),
   '-v',
   `${spec.agentHomeDir}:${containerHome}`,
   ...(spec.sessionWorkspaceDir === undefined

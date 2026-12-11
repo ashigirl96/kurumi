@@ -73,7 +73,7 @@ export const kurumiTest = async (
           // 同じ Kurumi Home で起こし直すと Connection は残っていて、足し直しは断られるだけでよい
           yield* kurumi
             .addConnection({ template: 'anthropic', secret: 'sk-ant-oat-x' })
-            .pipe(Effect.ignore)
+            .pipe(Effect.andThen(kurumi.addGrant({ connection: 'anthropic' })), Effect.ignore)
           return { kurumi, home: at, stop }
         })
       const crashImage = (from = home) => {

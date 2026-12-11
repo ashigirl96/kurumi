@@ -19,7 +19,7 @@ import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { transcriptDirName } from '@kurumi/agent/sandbox'
 import { type Request } from '@kurumi/host-api'
 
-import { type HostClient, readyClient, until } from './testing/client.ts'
+import { type HostClient, openShell, readyClient, until } from './testing/client.ts'
 import { defaultAgentHome } from './testing/default-agent.ts'
 import { fakeDocker } from './testing/harness.ts'
 
@@ -77,144 +77,127 @@ const treeOf = (dir: string) =>
       }),
   )
 
-const ruleOf = (home: string) => {
-  const path = join(home, 'etc', 'claude-code', '.claude', 'rules', 'kurumi-actions.md')
-  return existsSync(path) ? readFileSync(path, 'utf8') : undefined
+/** `docker run` の引数のうち、コンテナの `target` に mount した Host 側の元 */
+const mountedAt = (line: string, target: string) => {
+  const suffix = `:${target}:ro`
+  const arg = line.split(' ').find((a) => a.endsWith(suffix))
+  return arg?.slice(0, -suffix.length)
 }
 
-const configOf = (home: string): { connections: { name: string; plugin: string }[] } =>
-  JSON.parse(readFileSync(join(home, 'etc', 'codemode', 'config.json'), 'utf8'))
+type Materials = {
+  readonly config: { connections: { name: string; plugin: string }[] }
+  readonly guide: string | undefined
+  readonly configPath: string
+}
 
-const kurumiOnly = (rule: string | undefined) =>
-  rule?.includes('- kurumi.schedules.list [read] List Schedules\n') === true &&
-  !rule.includes('github.issue.get')
+const materialsOf = (line: string): Materials => {
+  const configPath = join(mountedAt(line, '/home/kurumi/.codemode')!, 'config.json')
+  const guidePath = mountedAt(line, '/etc/claude-code/.claude/rules/kurumi-actions.md')
+  return {
+    config: JSON.parse(readFileSync(configPath, 'utf8')),
+    guide: guidePath === undefined ? undefined : readFileSync(guidePath, 'utf8'),
+    configPath,
+  }
+}
 
-test('Host は Kurumi Home に、Kurumi の Action だけの案内と、Connection の無い Codemode の設定を作る', async () => {
+const kurumiOnly = (guide: string | undefined) =>
+  guide?.includes('- kurumi.schedules.list [read] List Schedules\n') === true &&
+  !guide.includes('github.issue.get')
+
+const nthRun = async (docker: ReturnType<typeof fakeDocker>, n: number) =>
+  materialsOf((await until(docker.claudeArgs, (l) => l.length === n + 1))[n]!)
+
+test('Run の Codemode の設定と Action の案内は、その Run を始めたときの Grant の写しから Run ごとに作り、Host 全体の置き場は作らない', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    await begun((await readyClient(h)).ok)
-    await until(() => ruleOf(h.home), kurumiOnly)
-    expect(configOf(h.home)).toEqual({ connections: [] })
+    const { ok } = await readyClient(h)
+    await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
+    await begun(ok)
+    const none = await nthRun(docker, 0)
+    expect(none.config).toEqual({ connections: [] })
+    expect(kurumiOnly(none.guide)).toBe(true)
+
+    await ok((c) => c.grants.add({ payload: { connection: 'github' } }))
+    await begun(ok)
+    const granted = await nthRun(docker, 1)
+    expect(granted.config.connections).toEqual([
+      expect.objectContaining({ name: 'github', plugin: 'github' }),
+    ])
+    expect(granted.guide).toContain('- github.issue.get [read] Get an issue')
+    expect(readFileSync(granted.configPath, 'utf8')).not.toContain('github_pat_x')
+    expect(granted.configPath).not.toBe(none.configPath)
+    expect(existsSync(join(h.home, 'etc', 'codemode'))).toBe(false)
+
+    await ok((c) =>
+      c.grants.setPluginEnabled({
+        params: { connection: 'github' },
+        payload: { enabled: false },
+      }),
+    )
+    await begun(ok)
+    const pluginOff = await nthRun(docker, 2)
+    expect(pluginOff.config).toEqual({ connections: [] })
+    expect(kurumiOnly(pluginOff.guide)).toBe(true)
+
+    await ok((c) =>
+      c.grants.setPluginEnabled({ params: { connection: 'github' }, payload: { enabled: true } }),
+    )
+    await begun(ok)
+    await nthRun(docker, 3)
+    await ok((c) => c.grants.remove({ params: { connection: 'github' }, query: {} }))
+    // 動いている Run の写しは、Grant を外しても変わらない
+    expect(materialsOf(docker.claudeArgs()[3]!).guide).toContain('github.issue.get')
+    expect(materialsOf(docker.claudeArgs()[3]!).config.connections).toHaveLength(1)
+    await begun(ok)
+    expect(kurumiOnly((await nthRun(docker, 4)).guide)).toBe(true)
   } finally {
     await h.stop()
     docker.remove()
   }
 })
 
-test('Action の案内と Codemode の設定は、Connection の追加・無効化・有効化・削除と Host の起動で、Kurumi Home に 1 組だけ作り直す', async () => {
+test('Shell は自分の Codemode の設定だけを持ち、Action の案内は渡されない', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
     const { ok } = await readyClient(h)
     await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
-    expect(ruleOf(h.home)).toContain('- github.issue.get [read] Get an issue')
-    expect(configOf(h.home).connections).toEqual([
-      expect.objectContaining({ name: 'github', plugin: 'github' }),
-    ])
-    expect(readFileSync(join(h.home, 'etc', 'codemode', 'config.json'), 'utf8')).not.toContain(
-      'github_pat_x',
-    )
-
-    await ok((c) =>
-      c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-    )
-    expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-    expect(configOf(h.home)).toEqual({ connections: [] })
-
-    await h.kill()
-    rmSync(join(h.home, 'etc'), { recursive: true })
-    const disabled = await docker.start(h.home)
+    await ok((c) => c.grants.add({ payload: { connection: 'github' } }))
+    await ok((c) => c.grants.remove({ params: { connection: 'anthropic' }, query: {} }))
+    const shell = await openShell(h)
     try {
-      await until(() => ruleOf(h.home), kurumiOnly)
-      expect(configOf(h.home)).toEqual({ connections: [] })
-      const again = await readyClient(disabled)
-      await again.ok((c) =>
-        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
+      const [line] = await until(docker.shellArgs, (l) => l.length === 1)
+      expect(mountedAt(line!, '/etc/claude-code/.claude/rules/kurumi-actions.md')).toBeUndefined()
+      const config = JSON.parse(
+        readFileSync(join(mountedAt(line!, '/home/kurumi/.codemode')!, 'config.json'), 'utf8'),
       )
-      expect(ruleOf(h.home)).toContain('github.issue.get')
-      await disabled.kill()
-      rmSync(join(h.home, 'etc'), { recursive: true })
-      const enabled = await docker.start(h.home)
-      try {
-        await until(
-          () => ruleOf(h.home),
-          (r) => r?.includes('github.issue.get') ?? false,
-        )
-        expect(configOf(h.home).connections.map((c) => c.name)).toEqual(['github'])
-        await (
-          await readyClient(enabled)
-        ).ok((c) => c.connections.remove({ params: { name: 'github' } }))
-        expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-        expect(configOf(h.home)).toEqual({ connections: [] })
-      } finally {
-        await enabled.stop()
-      }
+      expect(config.connections.map((c: { name: string }) => c.name)).toEqual(['github'])
+      expect(mountedAt(line!, '/home/kurumi/.codemode')).toContain(join(h.home, 'tmp', 'runs'))
     } finally {
-      await disabled.kill()
+      shell.close()
     }
   } finally {
-    rmSync(h.home, { recursive: true, force: true })
+    await h.stop()
     docker.remove()
   }
 })
 
-test('Connection が有効でも Plugin が無効なら、Codemode の設定と Action の案内から外れ、Host を起こし直しても Connection の有効・無効の切り替えでも変わらず、Plugin を有効にすると戻る', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
-    await ok((c) =>
-      c.connections.setPluginEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-    )
-    expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-    expect(configOf(h.home)).toEqual({ connections: [] })
-
-    await h.kill()
-    rmSync(join(h.home, 'etc'), { recursive: true })
-    const restarted = await docker.start(h.home)
-    try {
-      await until(() => ruleOf(h.home), kurumiOnly)
-      expect(configOf(h.home)).toEqual({ connections: [] })
-      const again = await readyClient(restarted)
-      await again.ok((c) =>
-        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-      )
-      await again.ok((c) =>
-        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
-      )
-      expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-      expect(configOf(h.home)).toEqual({ connections: [] })
-
-      await again.ok((c) =>
-        c.connections.setPluginEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
-      )
-      expect(ruleOf(h.home)).toContain('- github.issue.get [read] Get an issue')
-      expect(configOf(h.home).connections.map((c) => c.name)).toEqual(['github'])
-    } finally {
-      await restarted.stop()
-    }
-  } finally {
-    rmSync(h.home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
-
-test('Host を起こすと、Kurumi Home の etc/claude-code は正本と Action の案内になり、利用者が足したものは消える', async () => {
+test('Host を起こすと、Kurumi Home の etc/claude-code は正本と Action の案内を重ねる空のファイルになり、利用者が足したものは消える', async () => {
   const docker = fakeDocker()
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
   mkdirSync(join(home, 'etc', 'claude-code', '.claude', 'rules'), { recursive: true })
   writeFileSync(join(home, 'etc', 'claude-code', 'CLAUDE.md'), 'edited by hand')
   writeFileSync(join(home, 'etc', 'claude-code', '.claude', 'rules', 'mine.md'), 'mine')
+  mkdirSync(join(home, 'etc', 'codemode'), { recursive: true })
   const h = await docker.start(home)
   try {
-    await until(() => ruleOf(home), kurumiOnly)
     const installed = treeOf(join(home, 'etc', 'claude-code'))
-    const { '.claude/rules/kurumi-actions.md': rule, ...rest } = installed
+    const { '.claude/rules/kurumi-actions.md': guide, ...rest } = installed
     expect(rest).toEqual(treeOf(kurumiInstructionsDir))
-    expect(kurumiOnly(rule)).toBe(true)
+    expect(guide).toBe('')
     expect(Object.keys(installed)).toContain('CLAUDE.md')
+    expect(existsSync(join(home, 'etc', 'codemode'))).toBe(false)
   } finally {
     await h.stop()
     docker.remove()

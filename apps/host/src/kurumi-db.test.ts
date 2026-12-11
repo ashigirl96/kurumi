@@ -14,7 +14,7 @@ import { join } from 'node:path'
 
 import { type Request } from '@kurumi/host-api'
 
-import { hostClient, until } from './testing/client.ts'
+import { hostClient, readyClient, until } from './testing/client.ts'
 import { fakeDocker } from './testing/harness.ts'
 
 const newHome = () => realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
@@ -93,8 +93,7 @@ const sendAndFinish =
 
 const sessionsFinished = async (docker: ReturnType<typeof fakeDocker>) => {
   const h = await docker.start()
-  const ok = hostClient(h).ok
-  await ok((c) => c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }))
+  const { ok } = await readyClient(h)
   return { h, ok, ...(await sendAndFinish(docker, ok)()) }
 }
 

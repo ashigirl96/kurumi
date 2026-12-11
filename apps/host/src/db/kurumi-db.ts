@@ -605,6 +605,8 @@ export const openKurumiDb = (home: string) => {
 
     defaultAgentId: () =>
       db.query<{ agent_id: string }, []>('select agent_id from default_agent').get()!.agent_id,
+    agentIdOf: (name: string) =>
+      db.query<{ id: string }, [string]>('select id from agents where name = ?').get(name)?.id,
     agentOfSession: (sessionId: string) =>
       db
         .query<{ agent_id: string }, [string]>('select agent_id from sessions where id = ?')

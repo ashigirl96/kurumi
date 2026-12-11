@@ -35,11 +35,22 @@ const ConnectionsHandlers = HttpApiBuilder.group(
       list: () => kurumi.listConnections,
       templates: () => kurumi.listTemplates,
       add: ({ payload }) => kurumi.addConnection(payload),
-      setEnabled: ({ params, payload }) =>
-        kurumi.setConnectionEnabled(params.name, payload.enabled),
-      setPluginEnabled: ({ params, payload }) =>
-        kurumi.setPluginEnabled(params.name, payload.enabled),
       remove: ({ params }) => kurumi.removeConnection(params.name),
+    })
+  }),
+)
+
+const GrantsHandlers = HttpApiBuilder.group(
+  HostApi,
+  'grants',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: ({ query }) => kurumi.listGrants(query.agent),
+      add: ({ payload }) => kurumi.addGrant(payload),
+      remove: ({ params, query }) => kurumi.removeGrant(params.connection, query.agent),
+      setPluginEnabled: ({ params, payload }) =>
+        kurumi.setGrantPluginEnabled(params.connection, payload.enabled, payload.agent),
     })
   }),
 )
@@ -196,6 +207,7 @@ export const serverLayer = (o: ServerOptions) =>
         Layer.provide([
           HostHandlers,
           ConnectionsHandlers,
+          GrantsHandlers,
           ActionsHandlers,
           RunsHandlers,
           MessagesHandlers,

@@ -23,6 +23,7 @@ import {
   RunSetupError,
   type RunSetup,
   type ShellProcess,
+  type ShellRequest,
 } from '../agent-sandbox/service.ts'
 import {
   type KurumiDb,
@@ -39,7 +40,8 @@ import {
   type RunTags,
 } from '../internal-api.ts'
 
-type RunSettings = Pick<RunSetup, 'credentials' | 'deniedHosts'>
+type RunSettings = Pick<RunSetup, 'credentials' | 'deniedHosts' | 'codemodeConfig' | 'actionGuide'>
+type ShellSettings = Pick<ShellRequest, 'credentials' | 'deniedHosts' | 'codemodeConfig'>
 
 /** `exited` は Agent Sandbox を消し終えてから終わり、Host が止めたときは `undefined` */
 type ShellSession = {
@@ -102,16 +104,18 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
   db,
   settings,
   shellSettings,
-  syncCodemode,
+  precheck,
   internalUrl,
   runTags,
 }: {
   readonly home: string
   readonly db: KurumiDb
-  readonly settings: Effect.Effect<RunSettings, RunSetupError>
-  /** Shell は Agent を動かさないので、`anthropic` の Connection を求めない */
-  readonly shellSettings: Effect.Effect<RunSettings, RunSetupError>
-  readonly syncCodemode: Effect.Effect<void, RunSetupError>
+  /** Agent の Grant を 1 度だけ読み、その写しから Run の材料を作る。モデルの Grant が無ければ断る */
+  readonly settings: (agentId: string) => Effect.Effect<RunSettings, RunSetupError>
+  /** Shell は Agent を動かさないので、モデルの Grant を求めず、`kurumi` Plugin と Action の案内も渡さない */
+  readonly shellSettings: (agentId: string) => Effect.Effect<ShellSettings, RunSetupError>
+  /** 準備で必ず失敗する Message を、Docker に触れずに断る */
+  readonly precheck: (agentId: string) => Effect.Effect<void, RunSetupError>
   readonly internalUrl: Effect.Effect<string>
   readonly runTags: RunTags
 }) {
@@ -307,7 +311,9 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     }
   const runFiber = (id: string, sessionId: string, l: Live) =>
     Effect.gen(function* () {
-      const { credentials, deniedHosts } = yield* settings
+      const { credentials, deniedHosts, codemodeConfig, actionGuide } = yield* settings(
+        db.agentOfSession(sessionId)!,
+      )
       const url = yield* internalUrl
       yield* Effect.acquireUseRelease(
         Effect.sync(() => runTags.issue({ runId: id, sessionId, origin: l.origin })),
@@ -316,8 +322,9 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             resume: db.latestUuid(sessionId),
             credentials,
             deniedHosts,
+            codemodeConfig,
+            actionGuide,
             internalApi: { url, tag },
-            prepare: syncCodemode,
           }),
         (tag) => Effect.sync(() => runTags.revoke(tag)),
       )
@@ -451,7 +458,10 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
     sendMessage: ({ text, sessionId: requested }) =>
       Effect.gen(function* () {
         // 準備で必ず失敗する Message を受け付けないよう、保存の前にも同じ確認をする
-        yield* settings.pipe(Effect.mapError((e) => new MessageRejected({ message: e.message })))
+        yield* precheck(
+          (requested === undefined ? undefined : db.agentOfSession(requested)) ??
+            db.defaultAgentId(),
+        ).pipe(Effect.mapError((e) => new MessageRejected({ message: e.message })))
         const id = crypto.randomUUID()
         /** 保存と Run の始動は、1 つの同期の区間で行う。Message が 2 つの Run に渡らない */
         const begin = (sessionId: string, newSessionAgentId: string | undefined) =>
@@ -531,16 +541,18 @@ export const makeSessionRuns = Effect.fnUntraced(function* ({
             const code = yield* Effect.scoped(
               Effect.gen(function* () {
                 yield* holdShell(sessionId)
-                const { credentials, deniedHosts } = yield* shellSettings.pipe(
-                  Effect.mapError(rejected),
-                )
+                const agentId =
+                  sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)!
+                const { credentials, deniedHosts, codemodeConfig } = yield* shellSettings(
+                  agentId,
+                ).pipe(Effect.mapError(rejected))
                 const process = yield* sandbox
                   .shell({
                     sessionId,
-                    agentId:
-                      sessionId === undefined ? db.defaultAgentId() : db.agentOfSession(sessionId)!,
+                    agentId,
                     credentials,
                     deniedHosts,
+                    codemodeConfig,
                     columns,
                     rows,
                     output,

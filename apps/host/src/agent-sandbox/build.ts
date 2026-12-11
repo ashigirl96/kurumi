@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { ensureImage } from '@kurumi/agent/image'
@@ -19,21 +19,18 @@ import {
 } from '@kurumi/credential-gateway/gateway'
 import { Effect } from 'effect'
 
-import {
-  agentHomeDir,
-  caDir,
-  codemodeDir,
-  instructionsDir,
-  runTmpDir,
-  removeTree,
-  tmpDir,
-} from '../home.ts'
-import type { RunSetupError } from './service.ts'
+import { writeCodemodeDir } from '../codemode.ts'
+import { agentHomeDir, caDir, instructionsDir, runTmpDir, removeTree, tmpDir } from '../home.ts'
+import { RunSetupError } from './service.ts'
 
 export type SandboxBuild = {
   readonly agentId: string
   readonly id: string
   readonly prepare: Effect.Effect<void, RunSetupError>
+  /** この Agent Sandbox だけの Codemode の設定 */
+  readonly codemodeConfig: string
+  /** この Run だけの Action の案内。Shell には渡さない */
+  readonly actionGuide: string | undefined
   readonly gateway: Pick<
     GatewayOptions,
     'credentials' | 'upstreams' | 'deniedHosts' | 'refusedInternalApi'
@@ -64,7 +61,19 @@ export const buildAgentSandbox = Effect.fnUntraced(function* (home: string, buil
     ],
     { concurrency: 'unbounded' },
   )
-  const { gatewaySocketDir } = yield* tmpDirs(home, build.id)
+  const { dir, gatewaySocketDir } = yield* tmpDirs(home, build.id)
+  const codemodeDir = join(dir, 'codemode')
+  const actionGuide = build.actionGuide === undefined ? undefined : join(dir, 'kurumi-actions.md')
+  yield* Effect.try({
+    try: () => {
+      writeCodemodeDir(codemodeDir, build.codemodeConfig)
+      if (actionGuide !== undefined) writeFileSync(actionGuide, build.actionGuide!)
+    },
+    catch: (e) =>
+      new RunSetupError(
+        `could not write the Codemode config and the Action guide: ${e instanceof Error ? e.message : String(e)}`,
+      ),
+  })
   yield* build.prepare
   const proxyToken = crypto.randomUUID()
   yield* Effect.acquireRelease(
@@ -86,7 +95,8 @@ export const buildAgentSandbox = Effect.fnUntraced(function* (home: string, buil
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
     gatewaySocketDir,
-    codemodeDir: codemodeDir(home),
+    codemodeDir,
+    actionGuide,
     instructionsDir: instructionsDir(home),
     agentHomeDir: agentHomeDir(home, build.agentId),
     caBundlePath: ca.bundlePath,
