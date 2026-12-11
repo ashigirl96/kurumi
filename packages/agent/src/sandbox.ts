@@ -40,6 +40,13 @@ export type SandboxSpec = SandboxBase &
       }
   )
 
+type ShellChild = {
+  readonly terminal: Bun.Terminal
+  /** 終了コード。端末に残った出力を `onData` に渡し終えてから終わる */
+  readonly exited: Promise<number>
+  readonly kill: () => void
+}
+
 export type Sandbox = {
   readonly spawn: (
     command: readonly string[],
@@ -51,7 +58,7 @@ export type Sandbox = {
   readonly spawnShell: (
     size: { readonly columns: number; readonly rows: number },
     onData: (bytes: Uint8Array) => void,
-  ) => Pick<Bun.Subprocess, 'terminal' | 'exited' | 'kill'>
+  ) => ShellChild
   /** spawn したコンテナが Credential Gateway に繋げず終わっていれば、Run の失敗の理由 */
   readonly setupFailure: () => string | undefined
 }
@@ -247,14 +254,23 @@ export const createSandbox = (spec: SandboxSpec): Sandbox => {
     spawnShell: ({ columns, rows }, onData) => {
       if (spec.kind !== 'shell') throw new Error('only a shell sandbox spawns a terminal')
       const env = containerEnv(spec)
+      const eof = Promise.withResolvers<void>()
       const child = Bun.spawn(['docker', ...dockerRunArgs(spec, ['bash'], Object.keys(env))], {
         env: { ...shellClientEnv(), ...env },
-        terminal: { cols: columns, rows, data: (_, bytes) => onData(bytes) },
+        terminal: {
+          cols: columns,
+          rows,
+          data: (_, bytes) => onData(bytes),
+          exit: () => eof.resolve(),
+        },
       })
-      void child.exited.then((code) => {
+      const exited = child.exited.then(async (code) => {
         if (code === gatewayUnreachableExitCode) gatewayUnreachable = true
+        // 端末が EOF になる前に終わった子プロセスの、残りの出力を待つ。EOF が来ない場合は待ち続けない
+        await Promise.race([eof.promise, Bun.sleep(1_000)])
+        return code
       })
-      return child
+      return { terminal: child.terminal!, exited, kill: () => child.kill() }
     },
     remove: () =>
       docker('rm', '-f', spec.name).then(

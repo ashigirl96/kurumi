@@ -114,17 +114,18 @@ export const recover = async (home: string, knownSessions: ReadonlySet<string>) 
   )
 }
 
-/** Run を始めるたびに呼ぶ。`.claude/` が無いと Agent はエラーを出さずにユーザーの設定を読まないので、Host が必ず作る */
-export const prepareAgentHome = (home: string, sessionId: string) => {
+/** Run と Shell を始めるたびに呼ぶ。`.claude/` が無いと Agent はエラーを出さずにユーザーの設定を読まないので、Host が必ず作る。`sessionId` を省くと Session の作業場所は作らない */
+export const prepareAgentHome = (home: string, sessionId: string | undefined) => {
   const agent = agentHomeDir(home)
-  mkdirSync(sessionDir(home, sessionId), { recursive: true, mode: 0o700 })
+  if (sessionId !== undefined)
+    mkdirSync(sessionDir(home, sessionId), { recursive: true, mode: 0o700 })
   for (const path of [
     agent,
     join(agent, '.claude'),
     join(agent, 'workspace'),
     join(agent, 'session'),
     join(agent, '.codemode'),
-    sessionWorkspaceDir(home, sessionId),
+    ...(sessionId === undefined ? [] : [sessionWorkspaceDir(home, sessionId)]),
   ])
     ensureRealDir(path)
 }

@@ -34,7 +34,10 @@ export type SandboxBuild = {
   readonly id: string
   /** 作業用ディレクトリを作った後、Credential Gateway を起こす前に、Agent Sandbox が mount する Host のファイルを用意する */
   readonly prepare: Effect.Effect<void, RunSetupError>
-  readonly gateway: Pick<GatewayOptions, 'credentials' | 'upstreams' | 'deniedHosts'> & {
+  readonly gateway: Pick<
+    GatewayOptions,
+    'credentials' | 'upstreams' | 'deniedHosts' | 'refusedInternalApi'
+  > & {
     readonly log: (event: GatewayEvent) => void
   }
   readonly spec: (base: SandboxBase) => SandboxSpec

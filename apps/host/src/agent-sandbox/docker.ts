@@ -15,7 +15,12 @@ import type { ToolCall } from '@kurumi/host-api'
 import { Clock, Effect, Layer } from 'effect'
 
 import { prepareAgentHome, projectsDir, runTmpDir, sessionWorkspaceDir } from '../home.ts'
-import { internalConnection, internalHost, runTagHeader } from '../internal-api.ts'
+import {
+  internalConnection,
+  internalHost,
+  internalHostName,
+  runTagHeader,
+} from '../internal-api.ts'
 import { buildAgentSandbox } from './build.ts'
 import {
   type AgentReply,
@@ -23,7 +28,10 @@ import {
   type AgentRun,
   RunSetupError,
   SandboxUnavailable,
+  type ShellProcess,
+  type ShellRequest,
 } from './service.ts'
+import { pickShellGatewayEvent } from './shell-log.ts'
 import { recordToolCalls } from './tool-calls.ts'
 import { startOf, unreadOf } from './transcript.ts'
 
@@ -61,6 +69,53 @@ export const unreadAfter = async (
     : !state.sandboxGone
       ? new Set<string>()
       : await fromTranscript()
+
+const setupError = (e: unknown) =>
+  e instanceof RunSetupError ? e : new RunSetupError(e instanceof Error ? e.message : String(e))
+
+const startShell = (home: string, request: ShellRequest) =>
+  Effect.gen(function* () {
+    const { sandbox } = yield* buildAgentSandbox(home, {
+      id: `shell-${crypto.randomUUID()}`,
+      prepare: Effect.try({
+        try: () => prepareAgentHome(home, request.sessionId),
+        catch: setupError,
+      }),
+      // Run の名札は発行せず、Internal API の資格情報も上流も渡さない
+      gateway: {
+        credentials: request.credentials,
+        deniedHosts: request.deniedHosts,
+        refusedInternalApi: internalHostName,
+        log: (event) => request.log(pickShellGatewayEvent(event)),
+      },
+      spec: (base) => ({
+        ...base,
+        kind: 'shell',
+        sessionWorkspaceDir:
+          request.sessionId === undefined
+            ? undefined
+            : sessionWorkspaceDir(home, request.sessionId),
+      }),
+    })
+    const child = yield* Effect.acquireRelease(
+      Effect.try({
+        try: () => sandbox.spawnShell(request, request.output),
+        catch: setupError,
+      }),
+      // コンテナは、これより先に作った Agent Sandbox の片付けが名前で消す
+      (c) =>
+        Effect.sync(() => {
+          c.kill()
+          c.terminal.close()
+        }),
+    )
+    const process: ShellProcess = {
+      write: (bytes) => void child.terminal.write(bytes),
+      resize: (columns, rows) => child.terminal.resize(columns, rows),
+      exited: Effect.promise(() => child.exited),
+    }
+    return process
+  }).pipe(Effect.mapError(setupError))
 
 const unavailable = (cause: unknown) => new SandboxUnavailable({ cause })
 
@@ -210,6 +265,7 @@ export const dockerSandboxLayer = (home: string) =>
     AgentSandbox,
     AgentSandbox.of({
       start: (request) => startAgentRun(home, request),
+      shell: (request) => startShell(home, request),
       leftovers: Effect.tryPromise({
         try: () => labelValues([dockerLabel(home)], sessionLabelKey),
         catch: unavailable,

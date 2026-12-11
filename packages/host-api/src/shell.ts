@@ -3,13 +3,20 @@ import { Schema } from 'effect'
 import { SessionBusy, SessionNotFound } from './session.ts'
 
 /** WebSocket で繋ぐ。HTTP の応答は WebSocket の client から読めないので、断りも繋いだ後の frame で返す */
-const shellPath = '/api/shell'
+export const shellPath = '/api/shell'
 
 export const ShellSize = Schema.Struct({
   columns: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   rows: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
 })
 export type ShellSize = typeof ShellSize.Type
+
+/** URL の query。`sessionId` を省くと、どの Session にも属さない Shell */
+export const ShellQuery = Schema.Struct({
+  sessionId: Schema.optional(Schema.String),
+  columns: Schema.NumberFromString.pipe(Schema.decodeTo(ShellSize.fields.columns)),
+  rows: Schema.NumberFromString.pipe(Schema.decodeTo(ShellSize.fields.rows)),
+})
 
 export const shellUrl = (
   baseUrl: string,
@@ -36,7 +43,7 @@ const ShellClientFrame = Schema.TaggedStruct('resize', ShellSize.fields)
  * Host から client へ。端末のバイトは binary frame で、これは text frame。
  * 最初の 1 つは `opened` か断りで、断りの後は閉じる。`exited` の後も閉じる
  */
-const ShellServerFrame = Schema.Union([
+export const ShellServerFrame = Schema.Union([
   Schema.TaggedStruct('opened', {}),
   Schema.TaggedStruct('exited', { code: Schema.Int }),
   SessionNotFound,
@@ -52,3 +59,5 @@ export const encodeShellClientFrame = Schema.encodeSync(Schema.fromJsonString(Sh
 export const decodeShellClientFrame = Schema.decodeUnknownSync(
   Schema.fromJsonString(ShellClientFrame),
 )
+
+export type ShellServerFrame = typeof ShellServerFrame.Type
