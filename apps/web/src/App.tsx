@@ -1,5 +1,5 @@
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { host } from './host.ts'
 import {
@@ -15,23 +15,32 @@ import {
 } from './panels.tsx'
 
 /** Host の状態を `ms` ごとに読み直す。Web は状態を持たず、表示するだけ */
-const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
-  const [value, setValue] = useState<A>()
-  const [error, setError] = useState<string>()
+export const usePoll = <A,>(load: () => Promise<A>, ms: number) => {
+  // 値を読み出し先ごとに持つ。前の Agent の行に今の Agent への操作を付けないため
+  const [result, setResult] = useState<{ load: () => Promise<A>; value?: A; error?: string }>()
+  const latest = useRef(load)
   const refresh = useCallback(
     () =>
       load().then(
-        (v) => (setValue(v), setError(undefined)),
-        (e: Error) => setError(e.message),
+        (value) => latest.current === load && setResult({ load, value }),
+        (e: Error) =>
+          latest.current === load &&
+          setResult((r) => ({
+            load,
+            value: r?.load === load ? r.value : undefined,
+            error: e.message,
+          })),
       ),
     [load],
   )
   useEffect(() => {
+    latest.current = load
     void refresh()
     const timer = setInterval(() => void refresh(), ms)
     return () => clearInterval(timer)
-  }, [refresh, ms])
-  return { value, error, refresh }
+  }, [load, refresh, ms])
+  const current = result?.load === load ? result : undefined
+  return { value: current?.value, error: current?.error, refresh }
 }
 
 const loadStatus = () => host((c) => c.status())

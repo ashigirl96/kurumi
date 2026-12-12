@@ -33,8 +33,9 @@ Element.prototype.checkVisibility = () => true
 document.elementFromPoint = () => null
 document.elementsFromPoint = () => []
 
-const { cleanup, fireEvent, render, screen, waitFor, within } =
+const { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } =
   await import('@testing-library/react')
+const { usePoll } = await import('./App.tsx')
 const { createAgent } = await import('@ui-sdk/react/agent')
 const {
   ActionsPanel,
@@ -1376,4 +1377,23 @@ test('Schedule を消した後の Occurrence の Request は、Schedule の名�
       .map((t) => t.getAttribute('datetime')),
   ).toContain(new Date(now - 2_000).toISOString())
   expect(screen.queryByRole('button', { name: 'Show schedule sch-1' })).toBeNull()
+})
+
+test('usePoll は読み出し先を替えたら、前の読み出し先の値と遅れた返事を見せない', async () => {
+  const answers: Record<string, (v: string) => void> = {}
+  const pending = (name: string) => () => new Promise<string>((done) => (answers[name] = done))
+  const loadA = pending('A')
+  const loadB = pending('B')
+  const { result, rerender } = renderHook(({ load }) => usePoll(load, 60_000), {
+    initialProps: { load: loadA },
+  })
+  await act(async () => answers.A?.('A'))
+  expect(result.current.value).toBe('A')
+  const loadA2 = pending('A2')
+  rerender({ load: loadA2 })
+  rerender({ load: loadB })
+  expect(result.current.value).toBeUndefined()
+  await act(async () => answers.B?.('B'))
+  await act(async () => answers.A2?.('A2'))
+  expect(result.current.value).toBe('B')
 })
