@@ -59,9 +59,19 @@ test('Session を指定しない Message は新しい Session を作り、異な
           [otherRun, other.sessionId, 'running'],
           [firstRun, first.sessionId, 'running'],
         ])
-        expect(yield* kurumi.listSessions).toEqual([
-          { id: other.sessionId, createdAt: other.receivedAt, runningRunId: otherRun },
-          { id: first.sessionId, createdAt: first.receivedAt, runningRunId: firstRun },
+        expect(yield* kurumi.listSessions()).toEqual([
+          {
+            id: other.sessionId,
+            createdAt: other.receivedAt,
+            agent: 'default',
+            runningRunId: otherRun,
+          },
+          {
+            id: first.sessionId,
+            createdAt: first.receivedAt,
+            agent: 'default',
+            runningRunId: firstRun,
+          },
         ])
         const detail = yield* kurumi.getSession(first.sessionId)
         expect(detail.session.runningRunId).toBe(firstRun)
@@ -88,14 +98,15 @@ test('Session を指定しない Message は新しい Session を作り、異な
     { testClock: true },
   ))
 
-test('有効な Connection に api.anthropic.com:443 が無い Run は、始めずに断る', () =>
+test('Grant に api.anthropic.com:443 が無い Run は、足りない Grant を示して、始めずに断る', () =>
   kurumiTest((t) =>
     Effect.gen(function* () {
       const { kurumi } = yield* t.open()
-      yield* kurumi.setConnectionEnabled('anthropic', false)
+      yield* kurumi.removeGrant('anthropic')
       expect(yield* Effect.flip(kurumi.sendMessage({ text: 'hi' }))).toMatchObject({
         _tag: 'MessageRejected',
-        message: 'enable a connection for api.anthropic.com:443 (e.g. anthropic)',
+        message:
+          'Agent default has no Grant for a Connection to api.anthropic.com:443; add one with `kurumi grant add <connection> --agent default` (e.g. anthropic)',
       })
       expect(yield* kurumi.listRuns).toEqual([])
     }),
@@ -168,7 +179,7 @@ test('古い Agent Sandbox が消えたと確かめられるまで、その Sess
         yield* finishedRun(after, runIdOf(next))
         expect(yield* after.status).toMatchObject({ leftoverSandboxes: 0 })
         yield* after.removeSession(sid)
-        expect((yield* after.listSessions).map((x) => x.id)).not.toContain(sid)
+        expect((yield* after.listSessions()).map((x) => x.id)).not.toContain(sid)
       }),
     {
       expectWarnings: ['could not confirm the old agent sandbox', 'could not remove leftover runs'],
@@ -191,7 +202,7 @@ test('古い Agent Sandbox を確かめている間に Host が落ちると、�
       const detail = yield* after.getSession(sid)
       expect(detail.runs.map((r) => r.id)).toEqual([run.id])
       yield* after.removeSession(sid)
-      expect(yield* after.listSessions).toEqual([])
+      expect(yield* after.listSessions()).toEqual([])
     }),
   ))
 
@@ -241,7 +252,7 @@ test('Run を始める前に古い Agent Sandbox を確かめている間は、R
         const hold = t.sandbox.holdClear()
         const starting = yield* Effect.forkChild(kurumi.sendMessage({ text: 'hi', sessionId: sid }))
         yield* hold.arrived
-        expect((yield* kurumi.listSessions).flatMap((x) => x.runningRunId ?? [])).toEqual([])
+        expect((yield* kurumi.listSessions()).flatMap((x) => x.runningRunId ?? [])).toEqual([])
         expect((yield* kurumi.listRuns).map((r) => r.id)).toEqual([run.id])
         hold.release()
         const next = yield* Fiber.join(starting)

@@ -70,11 +70,14 @@ test('画面の大きさの変更は、動いているシェルの端末に届�
   })
 }, 30_000)
 
-test('存在しない Session は SessionNotFound で、読めない denied-hosts は ShellRejected で、繋いだ後の frame として断られ、Agent Sandbox を作らない', async () => {
+test('存在しない Session は SessionNotFound で、存在しない Agent は AgentNotFound で、読めない denied-hosts は ShellRejected で、繋いだ後の frame として断られ、Agent Sandbox を作らない', async () => {
   await withHost(async (h, docker) => {
     const missing = await openShell(h, { sessionId: crypto.randomUUID() })
     expect(await firstFrame(missing)).toMatchObject({ _tag: 'SessionNotFound' })
     await missing.closed
+    const nobody = await openShell(h, { agent: 'nobody' })
+    expect(await firstFrame(nobody)).toMatchObject({ _tag: 'AgentNotFound', name: 'nobody' })
+    await nobody.closed
     rmSync(h.deniedHosts)
     const noList = await openShell(h)
     expect(await firstFrame(noList)).toMatchObject({ _tag: 'ShellRejected' })

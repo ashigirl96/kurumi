@@ -19,11 +19,14 @@ const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 const addOnce = (kurumi: Host, { name = 'morning check', prompt = 'summarize the inbox' } = {}) =>
   Effect.gen(function* () {
     const scheduledAt = (yield* Clock.currentTimeMillis) + 2_000
-    const schedule = yield* kurumi.addSchedule({
-      name,
-      prompt,
-      rule: { kind: 'once', at: new Date(scheduledAt).toISOString() },
-    })
+    const schedule = yield* kurumi.addSchedule(
+      {
+        name,
+        prompt,
+        rule: { kind: 'once', at: new Date(scheduledAt).toISOString() },
+      },
+      undefined,
+    )
     return { schedule, scheduledAt }
   })
 
@@ -37,14 +40,14 @@ const fire = (kurumi: Host, id: string) =>
   Effect.gen(function* () {
     yield* TestClock.adjust(2_000)
     const [occurrence] = yield* until(
-      Effect.map(kurumi.getSchedule(id), (d) => d.occurrences),
+      Effect.map(kurumi.getSchedule(id, undefined), (d) => d.occurrences),
       (o) => o.length === 1,
     )
     return occurrence!
   })
 
 const occurrencesOf = (kurumi: Host, id: string) =>
-  Effect.map(kurumi.getSchedule(id), (d) => d.occurrences)
+  Effect.map(kurumi.getSchedule(id, undefined), (d) => d.occurrences)
 
 const texts = (run: FakeRun) => run.prompts().read.map((p) => p.text)
 
@@ -55,7 +58,7 @@ test('数秒先の Once の Schedule の Occurrence は、新しい Session に�
         const { kurumi } = yield* t.open()
         const { schedule, scheduledAt } = yield* addOnce(kurumi)
         expect(yield* occurrencesOf(kurumi, schedule.id)).toEqual([])
-        expect(yield* kurumi.listSessions).toEqual([])
+        expect(yield* kurumi.listSessions()).toEqual([])
 
         const occurrence = yield* fire(kurumi, schedule.id)
         expect(occurrence).toMatchObject({
@@ -119,15 +122,15 @@ test('数秒先の Once の Schedule の Occurrence は、新しい Session に�
         ])
         expect(detail.messages[0]).toEqual(yield* kurumi.getRequest(request.id))
         expect(detail.runs.map((r) => r.id)).toEqual([runId])
-        expect(yield* kurumi.listSessions).toEqual([
-          { id: sessionId, createdAt: occurrence.recordedAt },
+        expect(yield* kurumi.listSessions()).toEqual([
+          { id: sessionId, createdAt: occurrence.recordedAt, agent: 'default' },
         ])
-        expect((yield* kurumi.getSchedule(schedule.id)).schedule).toMatchObject({
+        expect((yield* kurumi.getSchedule(schedule.id, undefined)).schedule).toMatchObject({
           status: 'ended',
           next: [],
         })
 
-        yield* kurumi.removeSchedule(schedule.id)
+        yield* kurumi.removeSchedule(schedule.id, undefined)
         const kept = yield* kurumi.getRun(runId)
         expect(kept.status).toEqual({ _tag: 'succeeded' })
         expect(kept.occurrence).toBeUndefined()
@@ -163,7 +166,7 @@ test('Occurrence の Run が動いている間に Host を kill -9 で止めて�
         expect(occurrence).toMatchObject({ id: before.id, scheduledAt })
         expect(started(occurrence!).status).toEqual({ _tag: 'interrupted', by: 'host' })
         expect(yield* again.kurumi.listRuns).toHaveLength(1)
-        expect(yield* again.kurumi.listSessions).toHaveLength(1)
+        expect(yield* again.kurumi.listSessions()).toHaveLength(1)
         expect(t.sandbox.runs()).toHaveLength(1)
       }),
     { testClock: true },
@@ -390,6 +393,32 @@ const onDb = (home: string, sql: string) => {
   db.close()
 }
 
+test('Occurrence の Run は、Schedule の Agent の新しい Session で始まる', () =>
+  kurumiTest(
+    (t) =>
+      Effect.gen(function* () {
+        const { kurumi, home } = yield* t.open()
+        const { schedule } = yield* addOnce(kurumi)
+        onDb(
+          home,
+          `insert into agents (id, name, created_at) values ('other', 'other', 1);
+           update schedules set agent_id = 'other' where id = '${schedule.id}'`,
+        )
+        const { sessionId } = started(yield* fire(kurumi, schedule.id))
+        const agent = yield* t.sandbox.run(0)
+        expect(agent.agentId).toBe('other')
+        const db = new Database(join(home, 'kurumi.db'), { readonly: true })
+        expect(
+          db
+            .query<{ agent_id: string }, [string]>('select agent_id from sessions where id = ?')
+            .get(sessionId)?.agent_id,
+        ).toBe('other')
+        db.close()
+        agent.answer('done')
+      }),
+    { testClock: true },
+  ))
+
 const refuseOccurrences = (
   home: string,
   scheduleIds: readonly string[],
@@ -453,11 +482,14 @@ test('書き込みの失敗の警告は、Schedule と失敗の文ごとに 1 �
       Effect.gen(function* () {
         const { kurumi, home } = yield* t.open()
         const add = (name: string) =>
-          kurumi.addSchedule({
-            name,
-            prompt: 'p',
-            rule: { kind: 'cron', expression: '* * * * *', timeZone: 'UTC' },
-          })
+          kurumi.addSchedule(
+            {
+              name,
+              prompt: 'p',
+              rule: { kind: 'cron', expression: '* * * * *', timeZone: 'UTC' },
+            },
+            undefined,
+          )
         const [a, b] = yield* Effect.all([add('a'), add('b')])
         const failures = (id: string) =>
           Effect.sync(() => t.warnings().filter((w) => w.includes(id)).length)

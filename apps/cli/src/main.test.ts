@@ -7,6 +7,7 @@ import { templates } from '@kurumi/connections/model'
 import type {
   Action,
   Connection,
+  Grant,
   Occurrence,
   Remark,
   Reply,
@@ -16,6 +17,7 @@ import type {
   Schedule,
   ScheduleDetail,
   HostStatus,
+  Agent,
   Session,
   SessionDetail,
   Template,
@@ -36,12 +38,13 @@ const fakeHost = (routes: Record<string, Route>) => {
     fetch: async (request) => {
       if (request.headers.get('authorization') !== `Bearer ${token}`)
         return new Response(null, { status: 403 })
-      const route = `${request.method} ${new URL(request.url).pathname}`
+      const { pathname, search } = new URL(request.url)
+      const route = `${request.method} ${pathname}`
       const text = await request.text()
       // HttpApi のクライアントは省いた欄を null で送るので、欄が無いものとして読む
       const body: unknown =
         text === '' ? undefined : JSON.parse(text, (_, v: unknown) => (v === null ? undefined : v))
-      requests.push({ route, body })
+      requests.push({ route: `${route}${search}`, body })
       const found = routes[route]
       if (found === undefined) return new Response(null, { status: 404 })
       const { status = 200, body: answer } = typeof found === 'function' ? found(body) : found
@@ -129,6 +132,7 @@ const message = (status: RequestStatus, over: Partial<Request> = {}): Request =>
 const morning: Schedule = {
   id: 'sch-1',
   name: 'morning',
+  agent: 'default',
   prompt: 'check the inbox',
   rule: { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Tokyo' },
   maxLatenessMs: 3_600_000,
@@ -140,8 +144,7 @@ const morning: Schedule = {
 
 const github: Connection = {
   name: 'github',
-  enabled: true,
-  plugin: { name: 'github', enabled: true },
+  plugin: { name: 'github' },
   destinations: [
     { host: 'github.com', port: 443, attach: { kind: 'basic', username: 'x-access-token' } },
     {
@@ -154,7 +157,6 @@ const github: Connection = {
 
 const anthropic: Connection = {
   name: 'anthropic',
-  enabled: false,
   destinations: [
     {
       host: 'api.anthropic.com',
@@ -205,14 +207,26 @@ test('connection add は秘密を標準入力から読んで要求の本文に�
   ])
 })
 
+test('connection replace は秘密を標準入力から読んで要求の本文に載せ、応答にも出力にも秘密を出さない', async () => {
+  await using host = fakeHost({
+    'PUT /api/connections/work/credential': {
+      body: { ...github, name: 'work' } satisfies Connection,
+    },
+  })
+  const replaced = await kurumi(['connection', 'replace', 'work'], {
+    ...host,
+    stdin: 'github_pat_new\n',
+  })
+  expect(replaced).toEqual({ code: 0, err: '', out: 'replaced the credential of work\n' })
+  expect(host.requests).toEqual([
+    { route: 'PUT /api/connections/work/credential', body: { secret: 'github_pat_new' } },
+  ])
+})
+
 test('connection list と templates は、1 行に 1 つ、タブで区切って出す', async () => {
   await using host = fakeHost({
     'GET /api/connections': {
-      body: [
-        github,
-        anthropic,
-        { ...github, name: 'work', plugin: { name: 'github', enabled: false } },
-      ] satisfies Connection[],
+      body: [github, anthropic, { ...github, name: 'work' }] satisfies Connection[],
     },
     'GET /api/templates': {
       body: [
@@ -227,42 +241,133 @@ test('connection list と templates は、1 行に 1 つ、タブで区切って
     },
   })
   expect((await kurumi(['connection', 'list'], host)).out).toBe(
-    'github\tenabled\tgithub.com:443 api.github.com:443\tgithub\nanthropic\tdisabled\tapi.anthropic.com:443\t-\nwork\tenabled\tgithub.com:443 api.github.com:443\tgithub (disabled)\n',
+    'github\tgithub.com:443 api.github.com:443\tgithub\nanthropic\tapi.anthropic.com:443\t-\nwork\tgithub.com:443 api.github.com:443\tgithub\n',
   )
   expect((await kurumi(['connection', 'templates'], host)).out).toBe(
     'anthropic\tapi.anthropic.com:443\t-\ngithub\tgithub.com:443 api.github.com:443\tgithub\n',
   )
 })
 
-test('connection の enable・disable・remove は、名前を道に入れて送り、結果を 1 行で出す', async () => {
-  await using host = fakeHost({
-    'PUT /api/connections/github/enabled': { body: github satisfies Connection },
-    'DELETE /api/connections/github': { status: 204 },
-  })
-  expect((await kurumi(['connection', 'disable', 'github'], host)).out).toBe('disabled github\n')
-  expect((await kurumi(['connection', 'enable', 'github'], host)).out).toBe('enabled github\n')
+test('connection remove は、名前を道に入れて送り、結果を 1 行で出す', async () => {
+  await using host = fakeHost({ 'DELETE /api/connections/github': { status: 204 } })
   expect((await kurumi(['connection', 'remove', 'github'], host)).out).toBe('removed github\n')
-  expect(host.requests).toEqual([
-    { route: 'PUT /api/connections/github/enabled', body: { enabled: false } },
-    { route: 'PUT /api/connections/github/enabled', body: { enabled: true } },
-    { route: 'DELETE /api/connections/github', body: undefined },
-  ])
+  expect(host.requests).toEqual([{ route: 'DELETE /api/connections/github', body: undefined }])
 })
 
-test('connection plugin の enable・disable は、名前を道に入れて送り、結果を 1 行で出す', async () => {
+const githubGrant: Grant = {
+  connection: 'github',
+  destinations: github.destinations,
+  plugin: { name: 'github', enabled: true },
+}
+
+test('grant list は、1 行に 1 つ、タブで区切り、Plugin を無効にした Grant を示す', async () => {
   await using host = fakeHost({
-    'PUT /api/connections/github/plugin/enabled': { body: github satisfies Connection },
+    'GET /api/grants': {
+      body: [
+        githubGrant,
+        { ...githubGrant, connection: 'work', plugin: { name: 'github', enabled: false } },
+        { connection: 'anthropic', destinations: anthropic.destinations },
+      ] satisfies Grant[],
+    },
   })
-  expect((await kurumi(['connection', 'plugin', 'disable', 'github'], host)).out).toBe(
+  expect((await kurumi(['grant', 'list'], host)).out).toBe(
+    'github\tgithub.com:443 api.github.com:443\tgithub\nwork\tgithub.com:443 api.github.com:443\tgithub (disabled)\nanthropic\tapi.anthropic.com:443\t-\n',
+  )
+})
+
+test('grant add・remove は Agent を指さなければ Agent を送らず、grant plugin の enable・disable は Connection の名前を道に入れて送る', async () => {
+  await using host = fakeHost({
+    'POST /api/grants': { status: 201, body: githubGrant satisfies Grant },
+    'DELETE /api/grants/github': { status: 204 },
+    'PUT /api/grants/github/plugin/enabled': { body: githubGrant satisfies Grant },
+  })
+  expect((await kurumi(['grant', 'add', 'github'], host)).out).toBe('granted github\n')
+  expect((await kurumi(['grant', 'remove', 'github'], host)).out).toBe(
+    'removed the Grant of github\n',
+  )
+  expect((await kurumi(['grant', 'plugin', 'disable', 'github'], host)).out).toBe(
     'disabled plugin github of github\n',
   )
-  expect((await kurumi(['connection', 'plugin', 'enable', 'github'], host)).out).toBe(
+  expect((await kurumi(['grant', 'plugin', 'enable', 'github'], host)).out).toBe(
     'enabled plugin github of github\n',
   )
   expect(host.requests).toEqual([
-    { route: 'PUT /api/connections/github/plugin/enabled', body: { enabled: false } },
-    { route: 'PUT /api/connections/github/plugin/enabled', body: { enabled: true } },
+    { route: 'POST /api/grants', body: { connection: 'github' } },
+    { route: 'DELETE /api/grants/github', body: undefined },
+    { route: 'PUT /api/grants/github/plugin/enabled', body: { enabled: false } },
+    { route: 'PUT /api/grants/github/plugin/enabled', body: { enabled: true } },
   ])
+})
+
+test('--agent は、grant と action の操作に Agent の名前をそのまま渡し、Default Agent を CLI は決めない', async () => {
+  await using host = fakeHost({
+    'GET /api/grants': { body: [] },
+    'POST /api/grants': { status: 201, body: githubGrant satisfies Grant },
+    'DELETE /api/grants/github': { status: 204 },
+    'PUT /api/grants/github/plugin/enabled': { body: githubGrant satisfies Grant },
+    'GET /api/actions': { body: [] },
+  })
+  for (const args of [
+    ['grant', 'list', '--agent', 'work'],
+    ['grant', 'add', 'github', '--agent', 'work'],
+    ['grant', 'remove', 'github', '--agent', 'work'],
+    ['grant', 'plugin', 'enable', 'github', '--agent', 'work'],
+    ['action', 'list', '--agent', 'work'],
+  ])
+    expect((await kurumi(args, host)).code).toBe(0)
+  expect(host.requests).toEqual([
+    { route: 'GET /api/grants?agent=work', body: undefined },
+    { route: 'POST /api/grants', body: { connection: 'github', agent: 'work' } },
+    { route: 'DELETE /api/grants/github?agent=work', body: undefined },
+    { route: 'PUT /api/grants/github/plugin/enabled', body: { enabled: true, agent: 'work' } },
+    { route: 'GET /api/actions?agent=work', body: undefined },
+  ])
+})
+
+test('agent list は Agent を 1 行に 1 つ、Default Agent を示して出し、create と default は名前を送る', async () => {
+  const work = { name: 'work', createdAt: at, default: true } satisfies Agent
+  await using host = fakeHost({
+    'GET /api/agents': {
+      body: [{ name: 'default', createdAt: at, default: false }, work] satisfies Agent[],
+    },
+    'POST /api/agents': { status: 201, body: { ...work, default: false } satisfies Agent },
+    'PUT /api/agents/default': { body: work },
+    'DELETE /api/agents/old': { status: 204, body: undefined },
+  })
+  expect((await kurumi(['agent', 'list'], host)).out).toBe(
+    `default\t-\t${iso}\nwork\tdefault\t${iso}\n`,
+  )
+  expect((await kurumi(['agent', 'create', 'work'], host)).out).toBe('created work\n')
+  expect((await kurumi(['agent', 'default', 'work'], host)).out).toBe('default Agent is work\n')
+  expect((await kurumi(['agent', 'delete', 'old'], host)).out).toBe('deleted old\n')
+  expect(host.requests.slice(1)).toEqual([
+    { route: 'POST /api/agents', body: { name: 'work' } },
+    { route: 'PUT /api/agents/default', body: { name: 'work' } },
+    { route: 'DELETE /api/agents/old', body: undefined },
+  ])
+})
+
+test('session list --agent は Agent で絞り、send --agent は新しい Session の Agent を名前のまま送り、省けば送らない', async () => {
+  await using host = fakeHost({
+    'GET /api/sessions': { body: [] },
+    'POST /api/messages': { status: 202, body: accepted },
+  })
+  await kurumi(['session', 'list', '--agent', 'work'], host)
+  await kurumi(['send', '--detach', '--agent', 'work', 'hi'], host)
+  await kurumi(['send', '--detach', 'hi'], host)
+  expect(host.requests).toEqual([
+    { route: 'GET /api/sessions?agent=work', body: undefined },
+    { route: 'POST /api/messages', body: { text: 'hi', agent: 'work' } },
+    { route: 'POST /api/messages', body: { text: 'hi' } },
+  ])
+})
+
+test('grant と connection add の説明は、Plugin を無効にしても Credential は使えることと、add が Grant を作らないことを示す', async () => {
+  await using host = fakeHost({})
+  expect((await kurumi(['grant', 'plugin', '--help'], host)).out).toContain(
+    'A disabled Plugin still lets the Agent use the Credential',
+  )
+  expect((await kurumi(['connection', 'add', '--help'], host)).out).toContain('grants nothing')
 })
 
 test('action list は、Action を 1 行に 1 つ、タブで区切って出す', async () => {
@@ -283,12 +388,14 @@ test('session list は、動いている Run があればその id を、無け�
   await using host = fakeHost({
     'GET /api/sessions': {
       body: [
-        { id: 's-2', createdAt: at, runningRunId: 'run-2' },
-        { id: 's-1', createdAt: at },
+        { id: 's-2', createdAt: at, agent: 'work', runningRunId: 'run-2' },
+        { id: 's-1', createdAt: at, agent: 'default' },
       ] satisfies Session[],
     },
   })
-  expect((await kurumi(['session', 'list'], host)).out).toBe(`s-2\t${iso}\trun-2\ns-1\t${iso}\t-\n`)
+  expect((await kurumi(['session', 'list'], host)).out).toBe(
+    `s-2\twork\t${iso}\trun-2\ns-1\tdefault\t${iso}\t-\n`,
+  )
 })
 
 test('session show は、Request・Reply・Remark を記録の順に、Occurrence の Request はその出どころと一緒に、Run をその後に出し、古い Agent Sandbox を出す', async () => {
@@ -316,7 +423,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Occurrenc
     replies: [scheduled],
   })
   const detail: SessionDetail = {
-    session: { id: 's-1', createdAt: at },
+    session: { id: 's-1', createdAt: at, agent: 'default' },
     messages: [
       fromSchedule(false),
       scheduled,
@@ -342,7 +449,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Occurrenc
     'GET /api/sessions/s-1': { body: detail },
     'GET /api/sessions/s-2': {
       body: {
-        session: { id: 's-2', createdAt: at, runningRunId: 'run-9' },
+        session: { id: 's-2', createdAt: at, agent: 'work', runningRunId: 'run-9' },
         messages: [],
         runs: [],
         staleSandbox: false,
@@ -352,6 +459,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Occurrenc
   expect((await kurumi(['session', 'show', 's-1'], host)).out).toBe(
     [
       'id\ts-1',
+      'agent\tdefault',
       'running\t-',
       'stale sandbox\tyes',
       `created\t${iso}`,
@@ -375,7 +483,7 @@ test('session show は、Request・Reply・Remark を記録の順に、Occurrenc
     ].join('\n'),
   )
   expect((await kurumi(['session', 'show', 's-2'], host)).out).toBe(
-    `id\ts-2\nrunning\trun-9\nstale sandbox\tno\ncreated\t${iso}\n\n`,
+    `id\ts-2\nagent\twork\nrunning\trun-9\nstale sandbox\tno\ncreated\t${iso}\n\n`,
   )
 })
 
@@ -506,6 +614,7 @@ test('schedule add は、登録した Schedule を 1 行に 1 つの項目で出
     out: [
       'id\tsch-1',
       'name\tmorning shift',
+      'agent\tdefault',
       'status\tactive',
       'rule\tcron 0 9 * * * (Asia/Tokyo)',
       'prompt\tcheck the inbox',
@@ -518,6 +627,17 @@ test('schedule add は、登録した Schedule を 1 行に 1 つの項目で出
   })
 })
 
+test('schedule add --agent と schedule list --agent は、Agent の名前を Host に渡す', async () => {
+  await using host = fakeHost({
+    'POST /api/schedules': { status: 201, body: morning },
+    'GET /api/schedules': { body: [] },
+  })
+  await kurumi(addArgs('--once', '2026-12-24T09:00:00+09:00', '--agent', 'work'), host)
+  await kurumi(['schedule', 'list', '--agent', 'work'], host)
+  expect(host.requests[0]?.body).toMatchObject({ agent: 'work' })
+  expect(host.requests[1]?.route).toBe('GET /api/schedules?agent=work')
+})
+
 test('schedule list は、状態と規則と次の予定の時刻を出し、予定が無ければ - を出す', async () => {
   await using host = fakeHost({
     'GET /api/schedules': {
@@ -525,7 +645,7 @@ test('schedule list は、状態と規則と次の予定の時刻を出し、予
     },
   })
   expect((await kurumi(['schedule', 'list'], host)).out).toBe(
-    'sch-1\tactive\tmorning\tcron 0 9 * * * (Asia/Tokyo)\t2026-12-10T09:00:00+09:00\nsch-2\tpaused\tlater\tcron 0 9 * * * (Asia/Tokyo)\t-\n',
+    'sch-1\tdefault\tactive\tmorning\tcron 0 9 * * * (Asia/Tokyo)\t2026-12-10T09:00:00+09:00\nsch-2\tdefault\tpaused\tlater\tcron 0 9 * * * (Asia/Tokyo)\t-\n',
   )
 })
 
@@ -550,9 +670,10 @@ test('schedule show は、Schedule に続けて Occurrence を、始めた Run �
   }
   await using host = fakeHost({ 'GET /api/schedules/sch-1': { body: detail } })
   const lines = (await kurumi(['schedule', 'show', 'sch-1'], host)).out.split('\n')
-  expect(lines.slice(0, 4)).toEqual([
+  expect(lines.slice(0, 5)).toEqual([
     'id\tsch-1',
     'name\tmorning',
+    'agent\tdefault',
     'status\tactive',
     'rule\tcron 0 9 * * * (Asia/Tokyo)',
   ])
@@ -629,9 +750,13 @@ test('flag の誤りと空の名前は、理由を 1 行で出して 1 で終わ
 test('Host が型の付いたエラーで断った操作は、理由を 1 行で出して 1 で終わる', async () => {
   await using host = fakeHost({
     'POST /api/connections': refusal(400, { _tag: 'ConnectionRejected', message: 'wrong secret' }),
+    'POST /api/grants': refusal(400, { _tag: 'GrantRejected', message: 'already granted' }),
     'DELETE /api/connections/nope': refusal(404, { _tag: 'ConnectionNotFound', name: 'nope' }),
     'GET /api/actions': refusal(503, { _tag: 'ActionsUnavailable', message: 'docker is missing' }),
-    'POST /api/messages': refusal(400, { _tag: 'MessageRejected', message: 'enable a connection' }),
+    'POST /api/messages': refusal(400, {
+      _tag: 'MessageRejected',
+      message: 'no Grant for api.anthropic.com:443',
+    }),
     'GET /api/messages/nope': refusal(404, { _tag: 'RequestNotFound', id: 'nope' }),
     'POST /api/runs/nope/cancel': refusal(404, { _tag: 'RunNotFound', id: 'nope' }),
     'GET /api/sessions/nope': refusal(404, { _tag: 'SessionNotFound', id: 'nope' }),
@@ -642,18 +767,31 @@ test('Host が型の付いたエラーで断った操作は、理由を 1 行で
     }),
     'POST /api/schedules': refusal(400, { _tag: 'ScheduleRejected', message: 'in the past' }),
     'GET /api/schedules/nope': refusal(404, { _tag: 'ScheduleNotFound', id: 'nope' }),
+    'POST /api/agents': refusal(400, { _tag: 'AgentRejected', message: 'invalid agent name: X' }),
+    'PUT /api/agents/default': refusal(404, { _tag: 'AgentNotFound', name: 'nobody' }),
+    'DELETE /api/agents/main': refusal(400, {
+      _tag: 'AgentRejected',
+      message: 'Agent main is the Default Agent; make another Agent the default first',
+    }),
   })
   const cases: [string[], string][] = [
     [['connection', 'add', 'anthropic'], 'wrong secret'],
+    [['grant', 'add', 'github'], 'already granted'],
     [['connection', 'remove', 'nope'], 'no connection named nope'],
     [['action', 'list'], 'the Action list is unavailable: docker is missing'],
-    [['send', 'hello'], 'enable a connection'],
+    [['send', 'hello'], 'no Grant for api.anthropic.com:443'],
     [['message', 'show', 'nope'], 'no message nope'],
     [['run', 'cancel', 'nope'], 'no run nope'],
     [['session', 'show', 'nope'], 'no session nope'],
     [['session', 'remove', 's-1'], 'session s-1 is busy: run run-7 is running'],
     [['schedule', 'add', 'n', '--prompt', 'p', '--once', '2020-01-01T00:00:00Z'], 'in the past'],
     [['schedule', 'show', 'nope'], 'no schedule nope'],
+    [['agent', 'create', 'X'], 'invalid agent name: X'],
+    [['agent', 'default', 'nobody'], 'no agent named nobody'],
+    [
+      ['agent', 'delete', 'main'],
+      'Agent main is the Default Agent; make another Agent the default first',
+    ],
   ]
   const results = await Promise.all(cases.map(([args]) => kurumi(args, { ...host, stdin: 'x' })))
   expect(results.map((r) => r.err)).toEqual(cases.map(([, reason]) => `kurumi: ${reason}\n`))
@@ -664,7 +802,7 @@ const accepted = message({ _tag: 'pending', scheduled: true })
 const answeredWith = (over: Partial<Reply> = {}) =>
   message({ _tag: 'answered', runId: 'run-1', replyId: 'rp-1' }, { reply: reply(over) })
 const detail = (...messages: SessionDetail['messages']): SessionDetail => ({
-  session: { id: 's-1', createdAt: at },
+  session: { id: 's-1', createdAt: at, agent: 'default' },
   messages,
   runs: [],
   staleSandbox: false,
@@ -836,7 +974,7 @@ test('Zsh の補完を CLI の定義から作る。Template は CLI が知る名
   expect(r.out).toStartWith('#compdef kurumi')
   for (const line of [
     "'connection:Manage Connections'",
-    "'remove:Remove a Connection'",
+    "'remove:Remove a Connection and its Grants'",
     `:Template to make the Connection from:(${Object.keys(templates).join(' ')})`,
   ])
     expect(r.out).toContain(line)
@@ -851,8 +989,21 @@ test('本物の Host と話せる。Connection を足し、Message を送ると�
     expect(
       (await kurumi(['connection', 'add', 'anthropic'], { ...host, stdin: 'sk-ant-oat-x' })).code,
     ).toBe(0)
+    expect((await kurumi(['grant', 'add', 'anthropic'], host)).code).toBe(0)
     expect((await kurumi(['send', '--detach', 'hello'], host)).code).toBe(0)
     expect((await kurumi(['status'], host)).out).toContain(`home\t${host.home}\n`)
+
+    expect((await kurumi(['agent', 'create', 'work'], host)).out).toBe('created work\n')
+    expect((await kurumi(['agent', 'create', 'work'], host)).code).toBe(1)
+    expect((await kurumi(['grant', 'add', 'anthropic', '--agent', 'work'], host)).code).toBe(0)
+    expect((await kurumi(['send', '--detach', '--agent', 'work', 'hi'], host)).code).toBe(0)
+    expect((await kurumi(['session', 'list', '--agent', 'work'], host)).out).toMatch(/\twork\t/)
+    expect((await kurumi(['session', 'list'], host)).out.trim().split('\n')).toHaveLength(2)
+    expect((await kurumi(['agent', 'default', 'work'], host)).code).toBe(0)
+    expect((await kurumi(['agent', 'list'], host)).out).toMatch(/^default\t-\t.*\nwork\tdefault\t/)
+    expect((await kurumi(['grant', 'list', '--agent', 'nobody'], host)).err).toBe(
+      'kurumi: no agent named nobody\n',
+    )
   } finally {
     await host.stop()
     docker.remove()
@@ -983,6 +1134,27 @@ test('kurumi shell --session は、その Session の id を Host に渡す', as
   expect(await cli.exited).toBe(0)
 })
 
+test('kurumi shell --agent は、Agent の名前を Host に渡し、Host が断った Agent は読める文で伝える', async () => {
+  await using host = fakeShellHost(opened)
+  const cli = ptyKurumi(['shell', '--agent', 'work'], host)
+  await eventually(
+    () => host.seen.queries,
+    (q) => q.length === 1,
+  )
+  expect(host.seen.queries[0]).toBe('?agent=work&columns=100&rows=30')
+  await eventually(cli.cooked, (cooked) => !cooked)
+  cli.write('exit 0\r')
+  expect(await cli.exited).toBe(0)
+
+  await using missing = fakeShellHost((ws) => {
+    ws.send(JSON.stringify({ _tag: 'AgentNotFound', name: 'nobody' }))
+    ws.close()
+  })
+  const refused = ptyKurumi(['shell', '--agent', 'nobody'], missing)
+  expect(await refused.exited).toBe(1)
+  expect(refused.output()).toContain('no agent named nobody')
+})
+
 test('Host が理由 shell の SessionBusy で断ると、読める文を出して 1 で終わり、端末を戻す', async () => {
   await using host = fakeShellHost((ws) => {
     ws.send(JSON.stringify({ _tag: 'SessionBusy', id: 's-1', reason: { _tag: 'shell' } }))
@@ -1034,6 +1206,7 @@ test('本物の Host の Shell に入り、シェルの終了コードで終わ�
   const host = await docker.start()
   try {
     await kurumi(['connection', 'add', 'anthropic'], { ...host, stdin: 'sk-ant-oat-x' })
+    await kurumi(['grant', 'add', 'anthropic'], host)
     const cli = ptyKurumi(['shell'], host)
     cli.write('echo from-$((40+2))\r')
     await eventually(cli.output, (o) => o.includes('from-42'))

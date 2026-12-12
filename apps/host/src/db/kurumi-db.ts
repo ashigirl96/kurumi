@@ -41,6 +41,8 @@ export type StoredMessage = StoredRequest | Reply | Remark
 
 export type StoredSchedule = {
   readonly id: string
+  readonly agentId: string
+  readonly agent: string
   readonly name: string
   readonly prompt: string
   readonly rule: ScheduleRule
@@ -54,6 +56,8 @@ export type StoredSchedule = {
 
 type ScheduleRow = {
   id: string
+  agent_id: string
+  agent_name: string
   name: string
   prompt: string
   rule: string
@@ -247,6 +251,8 @@ const toRequest = (m: MessageRow, reply: Reply | undefined): StoredRequest => ({
 
 const toSchedule = (r: ScheduleRow): StoredSchedule => ({
   id: r.id,
+  agentId: r.agent_id,
+  agent: r.agent_name,
   name: r.name,
   prompt: r.prompt,
   rule: JSON.parse(r.rule),
@@ -281,9 +287,9 @@ const messageSelect = `
   from messages m left join messages a on a.seq = m.reply_seq`
 
 const scheduleSelect = `
-  select s.id, s.name, s.prompt, s.rule, s.max_lateness_ms, s.paused, s.since, s.created_at, s.updated_at,
+  select s.id, s.agent_id, a.name as agent_name, s.name, s.prompt, s.rule, s.max_lateness_ms, s.paused, s.since, s.created_at, s.updated_at,
     exists (select 1 from occurrences o where o.schedule_id = s.id) as occurred
-  from schedules s`
+  from schedules s join agents a on a.id = s.agent_id`
 
 const synchronousNames = ['off', 'normal', 'full', 'extra']
 
@@ -322,23 +328,28 @@ export const openKurumiDb = (home: string) => {
 
   const sessions = (clause: string, ...params: string[]) =>
     db
-      .query<{ id: string; created_at: number }, string[]>(
-        `select id, created_at from sessions ${clause}`,
+      .query<{ id: string; created_at: number; agent: string }, string[]>(
+        `select s.id, s.created_at, a.name as agent from sessions s join agents a on a.id = s.agent_id ${clause}`,
       )
       .all(...params)
-      .map((s): StoredSession => ({ id: s.id, createdAt: s.created_at }))
+      .map((s): StoredSession => ({ id: s.id, createdAt: s.created_at, agent: s.agent }))
 
   const acceptMessage = db.transaction(
     (m: {
       readonly sessionId: string
-      readonly newSession: boolean
+      /** 新しい Session を作るときの、その Session が属する Agent */
+      readonly newSessionAgentId: string | undefined
       readonly id: string
       readonly text: string
       readonly now: number
       readonly runId?: string | undefined
     }) => {
-      if (m.newSession)
-        db.query('insert into sessions (id, created_at) values (?, ?)').run(m.sessionId, m.now)
+      if (m.newSessionAgentId !== undefined)
+        db.query('insert into sessions (id, created_at, agent_id) values (?, ?, ?)').run(
+          m.sessionId,
+          m.now,
+          m.newSessionAgentId,
+        )
       db.query(
         "insert into messages (id, session_id, kind, text, created_at) values (?, ?, 'request', ?, ?)",
       ).run(m.id, m.sessionId, m.text, m.now)
@@ -462,6 +473,11 @@ export const openKurumiDb = (home: string) => {
       )
       .get(scheduleId, scheduledAt) !== null
 
+  const agentDeleting = (agentId: string) =>
+    db
+      .query<{ deleting: number }, [string]>('select deleting from agents where id = ?')
+      .get(agentId)?.deleting === 1
+
   const sweepSchedule = db.transaction(
     (
       scheduleId: string,
@@ -470,6 +486,8 @@ export const openKurumiDb = (home: string) => {
     ): { readonly schedule: StoredSchedule; readonly decision: Decision } | undefined => {
       const schedule = scheduleById(scheduleId)
       if (schedule === undefined) return undefined
+      // 消している途中の Agent の Schedule は、Occurrence を記録せず、Run も始めない
+      if (agentDeleting(schedule.agentId)) return undefined
       const decision = decide(
         schedule,
         now,
@@ -481,7 +499,9 @@ export const openKurumiDb = (home: string) => {
           'insert into occurrences (id, schedule_id, scheduled_at, recorded_at, skipped) values (?, ?, ?, ?, ?)',
         ).run(ids.occurrenceId, scheduleId, decision.scheduledAt, now, decision.reason)
       if (decision._tag === 'start') {
-        db.query('insert into sessions (id, created_at) values (?, ?)').run(ids.sessionId, now)
+        db.query(
+          'insert into sessions (id, created_at, agent_id) select ?, ?, agent_id from schedules where id = ?',
+        ).run(ids.sessionId, now, scheduleId)
         db.query(
           'insert into occurrences (id, schedule_id, scheduled_at, recorded_at) values (?, ?, ?, ?)',
         ).run(ids.occurrenceId, scheduleId, decision.scheduledAt, now)
@@ -596,8 +616,75 @@ export const openKurumiDb = (home: string) => {
         )
         .get(sessionId)?.last_uuid,
 
-    sessions: () => sessions('order by created_at desc, rowid'),
-    session: (id: string) => sessions('where id = ?', id)[0],
+    defaultAgentId: () =>
+      db.query<{ agent_id: string }, []>('select agent_id from default_agent').get()!.agent_id,
+    /** 削除を始めた Agent は名前では引けない。消えるまで同じ名前も使えないので、作る側は `agentRecord` で見る */
+    agentIdOf: (name: string) =>
+      db
+        .query<{ id: string }, [string]>('select id from agents where name = ? and not deleting')
+        .get(name)?.id,
+    agentNameOf: (id: string) =>
+      db.query<{ name: string }, [string]>('select name from agents where id = ?').get(id)?.name,
+    agentRecord: (name: string) => {
+      const row = db
+        .query<{ id: string; deleting: number }, [string]>(
+          'select id, deleting from agents where name = ?',
+        )
+        .get(name)
+      return row === null ? undefined : { id: row.id, deleting: row.deleting === 1 }
+    },
+    isDeleting: agentDeleting,
+    deletingAgentIds: () =>
+      db
+        .query<{ id: string }, []>('select id from agents where deleting order by rowid')
+        .all()
+        .map((a) => a.id),
+    agents: () =>
+      db
+        .query<{ id: string; name: string; created_at: number; is_default: number }, []>(
+          `select a.id, a.name, a.created_at, a.id = d.agent_id as is_default
+           from agents a, default_agent d where not a.deleting order by a.created_at, a.rowid`,
+        )
+        .all()
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          createdAt: a.created_at,
+          default: a.is_default === 1,
+        })),
+    insertAgent: (a: { readonly id: string; readonly name: string; readonly createdAt: number }) =>
+      db
+        .query('insert into agents (id, name, created_at) values (?, ?, ?)')
+        .run(a.id, a.name, a.createdAt),
+    /** Default Agent は印を付けない。断る確認と印を、呼び手が割り込まれない 1 つの同期の区間で行う */
+    markAgentDeleting: (id: string) =>
+      db
+        .query(
+          'update agents set deleting = 1 where id = ? and id <> (select agent_id from default_agent)',
+        )
+        .run(id).changes === 1,
+    /** Session と Schedule（Occurrence と Run の記録も）を消してから、Agent の行を最後に消す。1 つのトランザクション */
+    deleteAgent: db.transaction((id: string) => {
+      db.query('delete from schedules where agent_id = ?').run(id)
+      db.query('delete from sessions where agent_id = ?').run(id)
+      db.query('delete from agents where id = ? and deleting = 1').run(id)
+    }),
+    sessionIdsOfAgent: (agentId: string) =>
+      db
+        .query<{ id: string }, [string]>('select id from sessions where agent_id = ?')
+        .all(agentId)
+        .map((s) => s.id),
+    setDefaultAgent: (id: string) => db.query('update default_agent set agent_id = ?').run(id),
+    agentOfSession: (sessionId: string) =>
+      db
+        .query<{ agent_id: string }, [string]>('select agent_id from sessions where id = ?')
+        .get(sessionId)?.agent_id,
+
+    sessions: (agentId?: string) =>
+      agentId === undefined
+        ? sessions('order by s.created_at desc, s.rowid')
+        : sessions('where s.agent_id = ? order by s.created_at desc, s.rowid', agentId),
+    session: (id: string) => sessions('where s.id = ?', id)[0],
     sessionIds: () =>
       new Set(
         db
@@ -643,10 +730,10 @@ export const openKurumiDb = (home: string) => {
         )
         .all(scheduleId)
         .map(toOccurrence),
-    insertSchedule: (s: Omit<StoredSchedule, 'occurred'>) =>
+    insertSchedule: (s: Omit<StoredSchedule, 'occurred' | 'agent'>) =>
       db
         .query(
-          'insert into schedules (id, name, prompt, rule, max_lateness_ms, paused, since, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'insert into schedules (id, name, prompt, rule, max_lateness_ms, paused, since, created_at, updated_at, agent_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         )
         .run(
           s.id,
@@ -658,8 +745,9 @@ export const openKurumiDb = (home: string) => {
           s.since,
           s.createdAt,
           s.updatedAt,
+          s.agentId,
         ),
-    updateSchedule: (s: Omit<StoredSchedule, 'occurred' | 'createdAt'>) =>
+    updateSchedule: (s: Omit<StoredSchedule, 'occurred' | 'createdAt' | 'agentId' | 'agent'>) =>
       db
         .query(
           'update schedules set name = ?, prompt = ?, rule = ?, max_lateness_ms = ?, paused = ?, since = ?, updated_at = ? where id = ?',

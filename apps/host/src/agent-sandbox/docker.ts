@@ -5,7 +5,9 @@ import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sd
 import { makeInbox, runAgent, userMessage } from '@kurumi/agent/agent'
 import { ensureImage, readActions } from '@kurumi/agent/image'
 import {
+  agentLabel,
   dockerLabel,
+  labeledContainers,
   labelValues,
   removeLabeledContainers,
   sessionLabel,
@@ -76,14 +78,18 @@ const setupError = (e: unknown) =>
 const startShell = (home: string, request: ShellRequest) =>
   Effect.gen(function* () {
     const { sandbox } = yield* buildAgentSandbox(home, {
+      agentId: request.agentId,
       id: `shell-${crypto.randomUUID()}`,
+      codemodeConfig: request.codemodeConfig,
+      actionGuide: undefined,
       prepare: Effect.try({
-        try: () => prepareAgentHome(home, request.sessionId),
+        try: () => prepareAgentHome(home, request.agentId, request.sessionId),
         catch: setupError,
       }),
       gateway: {
         credentials: request.credentials,
         deniedHosts: request.deniedHosts,
+        revoked: request.revoked,
         refusedInternalApi: internalHostName,
         log: (event) => request.log(pickShellGatewayEvent(event)),
       },
@@ -122,7 +128,7 @@ const startAgentRun = (
   home: string,
   request: Parameters<(typeof AgentSandbox)['Service']['start']>[0],
 ): AgentRun => {
-  const { runId, sessionId, report } = request
+  const { runId, sessionId, agentId, report } = request
   const inbox = makeInbox()
   for (const p of request.prompts) inbox.push(userMessage(p.id, p.text))
   const promptIds = request.prompts.map((p) => p.id)
@@ -151,17 +157,19 @@ const startAgentRun = (
             : Effect.succeed(s),
         ),
       )
-      yield* setup.prepare
       const configDir = join(runTmpDir(home, runId), 'cfg')
       const { url, tag } = setup.internalApi
       const { sandbox, proxyToken } = yield* buildAgentSandbox(home, {
+        agentId,
         id: runId,
+        codemodeConfig: setup.codemodeConfig,
+        actionGuide: setup.actionGuide,
         // 無い mount の元は docker run が作るので、Kurumi Home の持ち物で先に作る
         prepare: Effect.try({
           try: () => {
             mkdirSync(configDir, { recursive: true, mode: 0o700 })
             mkdirSync(projects, { recursive: true, mode: 0o700 })
-            prepareAgentHome(home, sessionId)
+            prepareAgentHome(home, agentId, sessionId)
           },
           catch: (e) => new RunSetupError(e instanceof Error ? e.message : String(e)),
         }),
@@ -173,6 +181,7 @@ const startAgentRun = (
           }),
           upstreams: { [internalHost]: url },
           deniedHosts: setup.deniedHosts,
+          revoked: setup.revoked,
           log: (event) => report({ _tag: 'Event', event }),
         },
         spec: (base) => ({
@@ -277,6 +286,21 @@ export const dockerSandboxLayer = (home: string) =>
                 ? [dockerLabel(home)]
                 : [dockerLabel(home), sessionLabel(sessionId)],
             ),
+          catch: unavailable,
+        }),
+      clearAgent: (agentId) =>
+        Effect.tryPromise({
+          try: () => removeLabeledContainers([dockerLabel(home), agentLabel(agentId)]),
+          catch: unavailable,
+        }),
+      shellLeftovers: (agentId) =>
+        Effect.tryPromise({
+          try: async () => {
+            const labels = [dockerLabel(home), agentLabel(agentId)]
+            const all = await labeledContainers(labels)
+            const runs = await labeledContainers([...labels, sessionLabelKey])
+            return all.length - runs.length
+          },
           catch: unavailable,
         }),
       unread: (sessionId, ids) =>

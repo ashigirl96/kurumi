@@ -1,5 +1,5 @@
 #!/bin/sh
-# 隔離の不変条件（I1・I10〜I14 と Agent Sandbox の契約）を、わざと入れた不具合で壊し、
+# 隔離の不変条件（I1・I10〜I14、Agent 間の隔離、Agent Sandbox の契約）を、わざと入れた不具合で壊し、
 # 持ち場の試験（apps/host/src/isolation.test.ts）が落ちることを確かめる。本物の Docker が要る。
 # 1 つでも MISSED（落ちなかった）か、置換が当たらなかった変異があれば exit 1。
 set -u
@@ -121,6 +121,15 @@ mutate I14-operation-check "$internal_api" 's/if \(!access\.operations\.includes
 mutate I14-unknown-operation "$internal_api" 's/if \(operation === undefined\)/if (operation === undefined) return yield* app\n      if (false)/' \
   '内部 API は、コンテナの中の curl'
 
+two_agents='Agent A の Run の Agent Sandbox から B の Agent Home は見えず'
+mutate agent-home-of-all-agents "$build_sandbox" "s/agentHomeDir: agentHomeDir\(home, build\.agentId\),/agentHomeDir: join(home, \x27agents\x27),/" "$two_agents"
+mutate agent-gateway-other-grants "$runs" 's/return Effect\.succeed\(grantsOf\(agentId\)\)/return Effect.succeed(grantsOf(db.agents().find((a) => a.id !== agentId)?.id ?? agentId))/' "$two_agents"
+mutate agent-name-tag-ignored "$internal_api" 's/Effect\.succeed\(access\.agentId\)/Effect.succeed(undefined)/' "$two_agents"
+
+deleted_agent='消した Agent の Agent Sandbox を、同じ名前で Agent を作り直した後に起動しても|消した Agent の残ったコンテナを後片付けしても'
+mutate agent-id-from-name apps/host/src/agents.ts 's/id: crypto\.randomUUID\(\), name, createdAt/id: name, name, createdAt/' "$deleted_agent"
+mutate agent-cleanup-home-wide "$docker_sandbox" 's/removeLabeledContainers\(\[dockerLabel\(home\), agentLabel\(agentId\)\]\)/removeLabeledContainers([dockerLabel(home)])/' "$deleted_agent"
+
 mutate contract-session-label "$sandbox" "s/  \.\.\.\(spec\.kind === \x27run\x27 \? \[\x27--label\x27, spec\.sessionLabel\] : \[\]\),\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-entrypoint "$sandbox" "s/  \x27--entrypoint\x27,\n  \x27\/usr\/local\/bin\/kurumi-entry\x27,\n//" \
   'ソケットが無い Agent Sandbox は|Connection の宛先には、コンテナが持たない秘密'
@@ -129,6 +138,7 @@ mutate contract-plugin-image-mount "$sandbox" 's/  \.\.\.\(spec\.kind === \x27ru
 mutate contract-home-label "$sandbox" "s/  \x27--label\x27,\n  spec\.label,\n//" 'Agent Sandbox は、残っている Session'
 mutate contract-ca-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.caBundlePath\}[^\n]*\n//' 'Connection の宛先には、コンテナが持たない秘密'
 mutate contract-codemode-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.codemodeDir\}[^\n]*\n//' 'Plugin の Action は偽の上流に届き'
+mutate contract-action-guide-mount "$sandbox" 's/  \.\.\.\(spec\.actionGuide === undefined\n    \? \[\]\n    : \[[^\n]*\]\),\n//' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate contract-instructions-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.instructionsDir\}[^\n]*\n//' 'Kurumi Instructions と Host が作った Action の案内には'
 mutate contract-agent-home-mount "$sandbox" 's/  \x27-v\x27,\n  `\$\{spec\.agentHomeDir\}[^\n]*\n//' \
   'HOME は Agent Home で|capability をすべて落とし|~/.local/bin に置いた'
@@ -143,9 +153,9 @@ mutate contract-projects-mount "$sandbox" 's/, \x27-v\x27, `\$\{spec\.projectsDi
 
 host_run='Host が始めた Run の Agent Sandbox'
 mutate host-denied-hosts "$docker_sandbox" 's/deniedHosts: setup\.deniedHosts,/deniedHosts: new Set(),/' "$host_run"
-mutate host-run-denied-hosts "$runs" 's/( +)deniedHosts,\n( +internalApi)/$1deniedHosts: new Set(),\n$2/' "$host_run"
+mutate host-run-denied-hosts "$runs" 's/( +)deniedHosts,\n( +codemodeConfig)/$1deniedHosts: new Set(),\n$2/' "$host_run"
 mutate host-user-credentials "$docker_sandbox" 's/new Map\(setup\.credentials\)/new Map()/' "$host_run"
-mutate host-agent-home-dir "$build_sandbox" "s/agentHomeDir: agentHomeDir\(home\),/agentHomeDir: join(home, \x27elsewhere\x27),/" "$host_run"
+mutate host-agent-home-dir "$build_sandbox" "s/agentHomeDir: agentHomeDir\(home, build\.agentId\),/agentHomeDir: join(home, \x27elsewhere\x27),/" "$host_run"
 mutate host-session-workspace-dir "$docker_sandbox" "s/sessionWorkspaceDir: sessionWorkspaceDir\(home, sessionId\),/sessionWorkspaceDir: join(home, \x27elsewhere\x27),/" "$host_run"
 mutate host-projects-dir "$docker_sandbox" "s/projectsDir: projects,/projectsDir: join(projects, \x27..\x27),/" "$host_run"
 
@@ -158,6 +168,8 @@ mutate shell-session-label "$sandbox" 's#(spec\.kind === \x27run\x27 \? \[\x27--
   'Shell の Scope が閉じる'
 mutate shell-internal-api-refusal "$docker_sandbox" 's/\n\s+refusedInternalApi: internalHostName,//' 'Host が作った Shell は、kurumi.internal'
 mutate shell-gateway-internal-api "$gateway" "s/    if \(t\.host === refusedInternalApi\) return \{ ok: false, reason: \x27internal-api\x27 \}\n//" 'Host が作った Shell は、kurumi.internal'
+mutate revocation-gateway-ignores-signal "$gateway" "s/  o\.revoked\?\.addEventListener\(\x27abort\x27, stop, \{ once: true \}\)\n//" \
+  '取り消しの合図が出ると'
 mutate shell-log-spread "$shell_log" 's/  kind: event\.kind,/  ...event,\n  kind: event.kind,/' 'Shell の Credential Gateway の記録は'
 
 mutate I13-command-before-69 "$entry" \

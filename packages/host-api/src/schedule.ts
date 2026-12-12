@@ -66,6 +66,8 @@ export type ScheduleRuleInput = typeof ScheduleRuleInput.Type
 export const Schedule = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
+  /** 属する Agent の名前。登録で決まり、変わらない */
+  agent: Schema.String,
   prompt: Schema.String,
   rule: ScheduleRule,
   maxLatenessMs: Schema.Number,

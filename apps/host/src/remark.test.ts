@@ -70,14 +70,17 @@ test('Occurrence の Run の Agent も Remark を出せるが、Schedule は変�
     (t) =>
       Effect.gen(function* () {
         const { kurumi } = yield* t.open()
-        const schedule = yield* kurumi.addSchedule({
-          name: 'morning',
-          prompt: 'check the inbox',
-          rule: {
-            kind: 'once',
-            at: new Date((yield* Clock.currentTimeMillis) + 1_000).toISOString(),
+        const schedule = yield* kurumi.addSchedule(
+          {
+            name: 'morning',
+            prompt: 'check the inbox',
+            rule: {
+              kind: 'once',
+              at: new Date((yield* Clock.currentTimeMillis) + 1_000).toISOString(),
+            },
           },
-        })
+          undefined,
+        )
         yield* TestClock.adjust(2_000)
         const agent = yield* t.sandbox.run(0)
         agent.read()
@@ -100,7 +103,7 @@ test('Occurrence の Run の Agent も Remark を出せるが、Schedule は変�
           ['remark', '3 new mails so far'],
           ['reply', 'done'],
         ])
-        expect((yield* kurumi.getSchedule(schedule.id)).schedule.id).toBe(schedule.id)
+        expect((yield* kurumi.getSchedule(schedule.id, undefined)).schedule.id).toBe(schedule.id)
       }),
     { testClock: true },
   ))

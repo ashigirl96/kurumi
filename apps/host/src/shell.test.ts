@@ -213,3 +213,63 @@ test('止めた Run の後に次の Run が予定されている Session では�
       }),
     { testClock: true },
   ))
+
+test('Shell は Agent を選んで開け、省くと Default Agent になり、Session を指定すると Session の Agent になり、食い違う Agent と知らない Agent は断られる', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      yield* kurumi.createAgent('work')
+      yield* kurumi.addGrant({ connection: 'anthropic', agent: 'work' })
+      const plain = yield* kurumi.sendMessage({ text: 'plain' })
+      const work = yield* kurumi.sendMessage({ text: 'work', agent: 'work' })
+      const plainRun = yield* t.sandbox.run(0)
+      const workRun = yield* t.sandbox.run(1)
+      for (const [run, message] of [
+        [plainRun, plain],
+        [workRun, work],
+      ] as const) {
+        run.read()
+        run.answer('ok')
+        yield* finishedRun(kurumi, runIdOf(message))
+      }
+      const agentOfShell = (input: { sessionId?: string; agent?: string }) =>
+        kurumi
+          .openShell({ columns: 80, rows: 24, output: () => {}, sessionId: undefined, ...input })
+          .pipe(
+            Effect.flatMap((shell) =>
+              Effect.as(shell.close, t.sandbox.shells().at(-1)!.request.agentId),
+            ),
+          )
+
+      expect(yield* agentOfShell({ agent: 'work' })).toBe(workRun.agentId)
+      expect(yield* agentOfShell({})).toBe(plainRun.agentId)
+      expect(yield* agentOfShell({ sessionId: work.sessionId })).toBe(workRun.agentId)
+      expect(yield* agentOfShell({ sessionId: work.sessionId, agent: 'work' })).toBe(
+        workRun.agentId,
+      )
+      expect(
+        yield* Effect.flip(agentOfShell({ sessionId: work.sessionId, agent: 'default' })),
+      ).toMatchObject({ _tag: 'ShellRejected' })
+      expect(yield* Effect.flip(agentOfShell({ agent: 'nobody' }))).toMatchObject({
+        _tag: 'AgentNotFound',
+      })
+      expect(t.sandbox.shells()).toHaveLength(4)
+    }),
+  ))
+
+test('Agent を選んだ Session を指定しない Shell は、その Agent の Run と、ほかの Shell と同時に開ける', () =>
+  kurumiTest((t) =>
+    Effect.gen(function* () {
+      const { kurumi } = yield* t.open()
+      yield* kurumi.createAgent('work')
+      yield* kurumi.addGrant({ connection: 'anthropic', agent: 'work' })
+      yield* kurumi.sendMessage({ text: 'work', agent: 'work' })
+      yield* t.sandbox.run(0)
+      const input = { columns: 80, rows: 24, output: () => {}, sessionId: undefined }
+      const a = yield* kurumi.openShell({ ...input, agent: 'work' })
+      const b = yield* kurumi.openShell({ ...input, agent: 'work' })
+      const c = yield* kurumi.openShell(input)
+      expect(t.sandbox.shells()).toHaveLength(3)
+      yield* Effect.all([a.close, b.close, c.close])
+    }),
+  ))

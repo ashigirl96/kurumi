@@ -38,8 +38,11 @@ export type RunSetup = {
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
   readonly deniedHosts: ReadonlySet<string>
   readonly internalApi: { readonly url: string; readonly tag: string }
-  /** Agent Sandbox が mount する Host のファイルを最新にする。会話記録の確認の直後、ほかの準備より前に走る */
-  readonly prepare: Effect.Effect<void, RunSetupError>
+  /** Credential の表と同じ Grant の写しから作った、この Run だけの Codemode の設定（`config.json`） */
+  readonly codemodeConfig: string
+  readonly actionGuide: string
+  /** 出たら、この `credentials` で Credential Gateway を動かしてはいけない。起動の前なら起動せず、起動の後なら止める */
+  readonly revoked: AbortSignal
 }
 
 type RunOutcome = {
@@ -72,10 +75,14 @@ export type ShellProcess = {
 
 export type ShellRequest = {
   readonly credentials: ReadonlyMap<HostPortKey, Credential>
+  /** Shell には `kurumi` Plugin も Action の案内も渡さない */
+  readonly codemodeConfig: string
   readonly deniedHosts: ReadonlySet<string>
+  readonly revoked: AbortSignal
   readonly columns: number
   readonly rows: number
   readonly sessionId: string | undefined
+  readonly agentId: string
   /** 端末からのバイト。開いた直後の分から、順に呼ぶ */
   readonly output: (bytes: Uint8Array) => void
   readonly log: (event: ShellGatewayEvent) => void
@@ -88,6 +95,7 @@ export class AgentSandbox extends Context.Service<
     readonly start: (request: {
       readonly runId: string
       readonly sessionId: string
+      readonly agentId: string
       /** 最初に渡す Prompt。あとの Prompt は `send` で渡す */
       readonly prompts: readonly Prompt[]
       /** 同期で、順に呼ぶ */
@@ -100,6 +108,10 @@ export class AgentSandbox extends Context.Service<
     readonly leftovers: Effect.Effect<readonly string[], SandboxUnavailable>
     /** 残った Agent Sandbox を消し、消えたことを確かめる。Session を渡せばその Session だけ */
     readonly clear: (sessionId?: string) => Effect.Effect<void, SandboxUnavailable>
+    /** Agent を作った 1 回ごとの識別子の名札で、その Agent の Agent Sandbox（Run と Shell）を消す。名前では決めない */
+    readonly clearAgent: (agentId: string) => Effect.Effect<void, SandboxUnavailable>
+    /** その Agent の名札を持つ Agent Sandbox のうち、Session の名札を持たない（Shell の）数 */
+    readonly shellLeftovers: (agentId: string) => Effect.Effect<number, SandboxUnavailable>
     /** Host が落ちた後の照合。Agent Sandbox はもう無い */
     readonly unread: (
       sessionId: string,

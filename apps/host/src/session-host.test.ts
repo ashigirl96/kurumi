@@ -19,7 +19,8 @@ import { kurumiInstructionsDir } from '@kurumi/agent/image'
 import { transcriptDirName } from '@kurumi/agent/sandbox'
 import { type Request } from '@kurumi/host-api'
 
-import { type HostClient, readyClient, until } from './testing/client.ts'
+import { type HostClient, openShell, readyClient, until } from './testing/client.ts'
+import { defaultAgentHome } from './testing/default-agent.ts'
 import { fakeDocker } from './testing/harness.ts'
 
 type Ok = Awaited<ReturnType<typeof readyClient>>['ok']
@@ -76,144 +77,116 @@ const treeOf = (dir: string) =>
       }),
   )
 
-const ruleOf = (home: string) => {
-  const path = join(home, 'etc', 'claude-code', '.claude', 'rules', 'kurumi-actions.md')
-  return existsSync(path) ? readFileSync(path, 'utf8') : undefined
+/** `docker run` の引数のうち、コンテナの `target` に mount した Host 側の元 */
+const mountedAt = (line: string, target: string) => {
+  const suffix = `:${target}:ro`
+  const arg = line.split(' ').find((a) => a.endsWith(suffix))
+  return arg?.slice(0, -suffix.length)
 }
 
-const configOf = (home: string): { connections: { name: string; plugin: string }[] } =>
-  JSON.parse(readFileSync(join(home, 'etc', 'codemode', 'config.json'), 'utf8'))
+const configPathOf = (line: string) =>
+  join(mountedAt(line, '/home/kurumi/.codemode')!, 'config.json')
 
-const kurumiOnly = (rule: string | undefined) =>
-  rule?.includes('- kurumi.schedules.list [read] List Schedules\n') === true &&
-  !rule.includes('github.issue.get')
+const kurumiOnly = (guide: string | undefined) =>
+  guide?.includes('- kurumi.schedules.list [read] List Schedules\n') === true &&
+  !guide.includes('github.issue.get')
 
-test('Host は Kurumi Home に、Kurumi の Action だけの案内と、Connection の無い Codemode の設定を作る', async () => {
+const nthRun = async (docker: ReturnType<typeof fakeDocker>, n: number) => {
+  const line = (await until(docker.claudeArgs, (l) => l.length === n + 1))[n]!
+  return { ...docker.materialsOf(n), configPath: configPathOf(line) }
+}
+
+test('Run の Codemode の設定と Action の案内は、その Run を始めたときの Grant の写しから Run ごとに作り、Host 全体の置き場は作らない', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
-    await begun((await readyClient(h)).ok)
-    await until(() => ruleOf(h.home), kurumiOnly)
-    expect(configOf(h.home)).toEqual({ connections: [] })
+    const { ok } = await readyClient(h)
+    await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
+    await begun(ok)
+    const none = await nthRun(docker, 0)
+    expect(none.config).toEqual({ connections: [] })
+    expect(kurumiOnly(none.guide)).toBe(true)
+
+    await ok((c) => c.grants.add({ payload: { connection: 'github' } }))
+    await begun(ok)
+    const granted = await nthRun(docker, 1)
+    expect(granted.config.connections).toEqual([
+      expect.objectContaining({ name: 'github', plugin: 'github' }),
+    ])
+    expect(granted.guide).toContain('- github.issue.get [read] Get an issue')
+    expect(JSON.stringify(granted.config)).not.toContain('github_pat_x')
+    expect(granted.configPath).not.toBe(none.configPath)
+    expect(existsSync(join(h.home, 'etc', 'codemode'))).toBe(false)
+
+    await ok((c) =>
+      c.grants.setPluginEnabled({
+        params: { connection: 'github' },
+        payload: { enabled: false },
+      }),
+    )
+    await begun(ok)
+    const pluginOff = await nthRun(docker, 2)
+    expect(pluginOff.config).toEqual({ connections: [] })
+    expect(kurumiOnly(pluginOff.guide)).toBe(true)
+
+    await ok((c) =>
+      c.grants.setPluginEnabled({ params: { connection: 'github' }, payload: { enabled: true } }),
+    )
+    await begun(ok)
+    await nthRun(docker, 3)
+    await ok((c) => c.grants.remove({ params: { connection: 'github' }, query: {} }))
+    // 動いている Run の写しは、Grant を外しても変わらない
+    expect(docker.materialsOf(3).guide).toContain('github.issue.get')
+    expect(docker.materialsOf(3).config.connections).toHaveLength(1)
+    await begun(ok)
+    expect(kurumiOnly((await nthRun(docker, 4)).guide)).toBe(true)
   } finally {
     await h.stop()
     docker.remove()
   }
 })
 
-test('Action の案内と Codemode の設定は、Connection の追加・無効化・有効化・削除と Host の起動で、Kurumi Home に 1 組だけ作り直す', async () => {
+test('Shell は自分の Codemode の設定だけを持ち、Action の案内は渡されない', async () => {
   const docker = fakeDocker()
   const h = await docker.start()
   try {
     const { ok } = await readyClient(h)
     await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
-    expect(ruleOf(h.home)).toContain('- github.issue.get [read] Get an issue')
-    expect(configOf(h.home).connections).toEqual([
-      expect.objectContaining({ name: 'github', plugin: 'github' }),
-    ])
-    expect(readFileSync(join(h.home, 'etc', 'codemode', 'config.json'), 'utf8')).not.toContain(
-      'github_pat_x',
-    )
-
-    await ok((c) =>
-      c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-    )
-    expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-    expect(configOf(h.home)).toEqual({ connections: [] })
-
-    await h.kill()
-    rmSync(join(h.home, 'etc'), { recursive: true })
-    const disabled = await docker.start(h.home)
+    await ok((c) => c.grants.add({ payload: { connection: 'github' } }))
+    await ok((c) => c.grants.remove({ params: { connection: 'anthropic' }, query: {} }))
+    const shell = await openShell(h)
     try {
-      await until(() => ruleOf(h.home), kurumiOnly)
-      expect(configOf(h.home)).toEqual({ connections: [] })
-      const again = await readyClient(disabled)
-      await again.ok((c) =>
-        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
+      const [line] = await until(docker.shellArgs, (l) => l.length === 1)
+      expect(mountedAt(line!, '/etc/claude-code/.claude/rules/kurumi-actions.md')).toBeUndefined()
+      const config = JSON.parse(
+        readFileSync(join(mountedAt(line!, '/home/kurumi/.codemode')!, 'config.json'), 'utf8'),
       )
-      expect(ruleOf(h.home)).toContain('github.issue.get')
-      await disabled.kill()
-      rmSync(join(h.home, 'etc'), { recursive: true })
-      const enabled = await docker.start(h.home)
-      try {
-        await until(
-          () => ruleOf(h.home),
-          (r) => r?.includes('github.issue.get') ?? false,
-        )
-        expect(configOf(h.home).connections.map((c) => c.name)).toEqual(['github'])
-        await (
-          await readyClient(enabled)
-        ).ok((c) => c.connections.remove({ params: { name: 'github' } }))
-        expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-        expect(configOf(h.home)).toEqual({ connections: [] })
-      } finally {
-        await enabled.stop()
-      }
+      expect(config.connections.map((c: { name: string }) => c.name)).toEqual(['github'])
+      expect(mountedAt(line!, '/home/kurumi/.codemode')).toContain(join(h.home, 'tmp', 'runs'))
     } finally {
-      await disabled.kill()
+      shell.close()
     }
   } finally {
-    rmSync(h.home, { recursive: true, force: true })
+    await h.stop()
     docker.remove()
   }
 })
 
-test('Connection が有効でも Plugin が無効なら、Codemode の設定と Action の案内から外れ、Host を起こし直しても Connection の有効・無効の切り替えでも変わらず、Plugin を有効にすると戻る', async () => {
-  const docker = fakeDocker()
-  const h = await docker.start()
-  try {
-    const { ok } = await readyClient(h)
-    await ok((c) => c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }))
-    await ok((c) =>
-      c.connections.setPluginEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-    )
-    expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-    expect(configOf(h.home)).toEqual({ connections: [] })
-
-    await h.kill()
-    rmSync(join(h.home, 'etc'), { recursive: true })
-    const restarted = await docker.start(h.home)
-    try {
-      await until(() => ruleOf(h.home), kurumiOnly)
-      expect(configOf(h.home)).toEqual({ connections: [] })
-      const again = await readyClient(restarted)
-      await again.ok((c) =>
-        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: false } }),
-      )
-      await again.ok((c) =>
-        c.connections.setEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
-      )
-      expect(kurumiOnly(ruleOf(h.home))).toBe(true)
-      expect(configOf(h.home)).toEqual({ connections: [] })
-
-      await again.ok((c) =>
-        c.connections.setPluginEnabled({ params: { name: 'github' }, payload: { enabled: true } }),
-      )
-      expect(ruleOf(h.home)).toContain('- github.issue.get [read] Get an issue')
-      expect(configOf(h.home).connections.map((c) => c.name)).toEqual(['github'])
-    } finally {
-      await restarted.stop()
-    }
-  } finally {
-    rmSync(h.home, { recursive: true, force: true })
-    docker.remove()
-  }
-})
-
-test('Host を起こすと、Kurumi Home の etc/claude-code は正本と Action の案内になり、利用者が足したものは消える', async () => {
+test('Host を起こすと、Kurumi Home の etc/claude-code は正本と Action の案内を重ねる空のファイルになり、利用者が足したものは消える', async () => {
   const docker = fakeDocker()
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'kurumi-host-')))
   mkdirSync(join(home, 'etc', 'claude-code', '.claude', 'rules'), { recursive: true })
   writeFileSync(join(home, 'etc', 'claude-code', 'CLAUDE.md'), 'edited by hand')
   writeFileSync(join(home, 'etc', 'claude-code', '.claude', 'rules', 'mine.md'), 'mine')
+  mkdirSync(join(home, 'etc', 'codemode'), { recursive: true })
   const h = await docker.start(home)
   try {
-    await until(() => ruleOf(home), kurumiOnly)
     const installed = treeOf(join(home, 'etc', 'claude-code'))
-    const { '.claude/rules/kurumi-actions.md': rule, ...rest } = installed
+    const { '.claude/rules/kurumi-actions.md': guide, ...rest } = installed
     expect(rest).toEqual(treeOf(kurumiInstructionsDir))
-    expect(kurumiOnly(rule)).toBe(true)
+    expect(guide).toBe('')
     expect(Object.keys(installed)).toContain('CLAUDE.md')
+    expect(existsSync(join(home, 'etc', 'codemode'))).toBe(false)
   } finally {
     await h.stop()
     docker.remove()
@@ -266,7 +239,7 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
   try {
     const run = await begun((await readyClient(h)).ok)
     await until(docker.claudeArgs, (lines) => lines.length === 1)
-    writeFileSync(join(home, 'agent', 'workspace', 'draft.txt'), 'draft')
+    writeFileSync(join(defaultAgentHome(home), 'workspace', 'draft.txt'), 'draft')
     // Session を作る途中で落ちた Host が残すもの
     const halfMade = `session-${crypto.randomUUID()}`
     mkdirSync(join(home, 'tmp', halfMade, 'projects'), { recursive: true })
@@ -281,13 +254,15 @@ test('Host を Run の途中で kill -9 で止めて起こし直すと、Session
         events: [],
         toolCalls: [],
       })
-      expect(await ok((c) => c.sessions.list())).toEqual([
-        { id: run.sessionId, createdAt: run.startedAt },
+      expect(await ok((c) => c.sessions.list({ query: {} }))).toEqual([
+        { id: run.sessionId, createdAt: run.startedAt, agent: 'default' },
       ])
       expect(readdirSync(join(home, 'tmp'))).not.toContain(halfMade)
       expect(readdirSync(join(home, 'tmp'))).not.toContain('runs')
       expect(readdirSync(join(home, 'sessions'))).toEqual([run.sessionId])
-      expect(readFileSync(join(home, 'agent', 'workspace', 'draft.txt'), 'utf8')).toBe('draft')
+      expect(readFileSync(join(defaultAgentHome(home), 'workspace', 'draft.txt'), 'utf8')).toBe(
+        'draft',
+      )
       expect(await ok(send(run.sessionId))).toMatchObject({ sessionId: run.sessionId })
     } finally {
       await again.stop()
@@ -339,8 +314,8 @@ test('Session を消すと、会話記録と Session Workspace と Run の記録
     writeFileSync(join(outside, 'keep.txt'), 'host')
     chmodSync(outside, 0o500)
     const projects = projectsOf(h.home, sid)
-    writeFileSync(join(h.home, 'agent', 'workspace', 'kept.txt'), 'kept')
-    writeFileSync(join(h.home, 'agent', 'CLAUDE.md'), 'instructions')
+    writeFileSync(join(defaultAgentHome(h.home), 'workspace', 'kept.txt'), 'kept')
+    writeFileSync(join(defaultAgentHome(h.home), 'CLAUDE.md'), 'instructions')
     const sessionWorkspace = join(h.home, 'sessions', sid, 'workspace')
     writeFileSync(join(sessionWorkspace, 'clone.txt'), 'clone')
     symlinkSync(outside, join(sessionWorkspace, 'dir-link'))
@@ -351,7 +326,9 @@ test('Session を消すと、会話記録と Session Workspace と Run の記録
     readOnlyTree(sessionWorkspace)
 
     await ok(remove(sid))
-    expect((await ok((c) => c.sessions.list())).map((x) => x.id)).toEqual([other.sessionId])
+    expect((await ok((c) => c.sessions.list({ query: {} }))).map((x) => x.id)).toEqual([
+      other.sessionId,
+    ])
     expect(await failure((c) => c.sessions.get({ params: { id: sid } }))).toMatchObject({
       _tag: 'SessionNotFound',
     })
@@ -361,8 +338,10 @@ test('Session を消すと、会話記録と Session Workspace と Run の記録
     })
     expect(readdirSync(join(h.home, 'sessions'))).toEqual([other.sessionId])
     expect(readdirSync(join(h.home, 'tmp')).filter((n) => n.includes(sid))).toEqual([])
-    expect(readFileSync(join(h.home, 'agent', 'workspace', 'kept.txt'), 'utf8')).toBe('kept')
-    expect(readFileSync(join(h.home, 'agent', 'CLAUDE.md'), 'utf8')).toBe('instructions')
+    expect(readFileSync(join(defaultAgentHome(h.home), 'workspace', 'kept.txt'), 'utf8')).toBe(
+      'kept',
+    )
+    expect(readFileSync(join(defaultAgentHome(h.home), 'CLAUDE.md'), 'utf8')).toBe('instructions')
     expect(existsSync(join(h.home, 'sessions', other.sessionId, 'workspace'))).toBe(true)
     expect(readdirSync(outside)).toEqual(['keep.txt'])
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('host')
@@ -390,7 +369,7 @@ test.each(['session', '.claude'])(
       await ok((c) => c.runs.cancel({ params: { id: first.id } }))
       const outside = join(docker.bin, 'outside')
       mkdirSync(outside)
-      const link = join(h.home, 'agent', name)
+      const link = join(defaultAgentHome(h.home), name)
       rmSync(link, { recursive: true })
       symlinkSync(outside, link)
 
@@ -432,7 +411,7 @@ const homeBeforeUpdate = async (docker: ReturnType<typeof fakeDocker>) => {
   for (const run of runs) await ok((c) => c.runs.cancel({ params: { id: run.id } }))
   await first.terminate()
   const sessions = runs.map((r) => r.sessionId)
-  rmSync(join(first.home, 'agent'), { recursive: true })
+  rmSync(defaultAgentHome(first.home), { recursive: true })
   for (const sid of sessions)
     rmSync(join(first.home, 'sessions', sid, 'workspace'), { recursive: true })
   return { home: first.home, sessions }
@@ -460,7 +439,7 @@ test('更新前の Kurumi Home は Host の起動で Agent Home の形に移り�
     const again = await docker.start(home)
     try {
       expect(existsSync(join(home, 'work'))).toBe(false)
-      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(defaultAgentHome(home))).toEqual(migratedAgentHome)
       expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
       const before = docker.claudeArgs().length
       const { ok } = await readyClient(again)
@@ -473,7 +452,7 @@ test('更新前の Kurumi Home は Host の起動で Agent Home の形に移り�
 
     const third = await docker.start(home)
     try {
-      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(defaultAgentHome(home))).toEqual(migratedAgentHome)
       expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
     } finally {
       await third.stop()
@@ -499,7 +478,7 @@ test('途中で落ちた移行の跡（一部だけ移した work/ と、1 つ�
     const again = await docker.start(home)
     try {
       expect(existsSync(join(home, 'work'))).toBe(false)
-      expect(treeOf(join(home, 'agent'))).toEqual(migratedAgentHome)
+      expect(treeOf(defaultAgentHome(home))).toEqual(migratedAgentHome)
       expect(treeOf(join(home, 'sessions'))).toEqual(sessionsTree(home, sessions))
     } finally {
       await again.stop()
@@ -520,7 +499,7 @@ test('移し先に同じ名前が既にあると、移行は上書きせず、wo
 
     const again = await docker.start(home)
     try {
-      expect(treeOf(join(home, 'agent'))).toEqual({
+      expect(treeOf(defaultAgentHome(home))).toEqual({
         'workspace/notes.txt': 'new notes',
         'workspace/other.txt': 'other',
       })

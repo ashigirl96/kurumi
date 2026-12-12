@@ -16,6 +16,9 @@ const missing = (id: string) => Effect.fail(new ScheduleNotFound({ id }))
 
 const added: unknown[] = []
 
+/** Schedule の操作が受けた `agentId`。名札の Agent が引数に届いたかを見る */
+const scoped: (readonly [string, string | undefined])[] = []
+
 const remarks: unknown[] = []
 
 const operations: ScheduleOperations & RemarkOperations = {
@@ -26,18 +29,26 @@ const operations: ScheduleOperations & RemarkOperations = {
           remarks.push({ runId: access.runId, sessionId: access.sessionId, text })
           return { _tag: 'remark', id: 'rm', runId: access.runId, createdAt: 0, text } as const
         }),
-  listSchedules: Effect.succeed([]),
-  addSchedule: (input) =>
-    Effect.sync(() => added.push(input)).pipe(Effect.flatMap(() => Effect.die('not called'))),
-  getSchedule: missing,
-  setSchedule: missing,
-  pauseSchedule: missing,
-  resumeSchedule: missing,
-  removeSchedule: missing,
+  listSchedules: (agentId) =>
+    Effect.sync(() => void scoped.push(['list', agentId])).pipe(Effect.as([])),
+  addSchedule: (input, agentId) =>
+    Effect.sync(() => (added.push(input), scoped.push(['add', agentId]))).pipe(
+      Effect.flatMap(() => Effect.die('not called')),
+    ),
+  getSchedule: (id, agentId) => (scoped.push(['get', agentId]), missing(id)),
+  setSchedule: (id, _, agentId) => (scoped.push(['set', agentId]), missing(id)),
+  pauseSchedule: (id, agentId) => (scoped.push(['pause', agentId]), missing(id)),
+  resumeSchedule: (id, agentId) => (scoped.push(['resume', agentId]), missing(id)),
+  removeSchedule: (id, agentId) => (scoped.push(['remove', agentId]), missing(id)),
 }
 
-const user = { runId: 'r1', sessionId: 's1', origin: 'user' } as const
-const occurrenceRun = { runId: 'r2', sessionId: 's2', origin: 'occurrence' } as const
+const user = { runId: 'r1', sessionId: 's1', agentId: 'a1', origin: 'user' } as const
+const occurrenceRun = {
+  runId: 'r2',
+  sessionId: 's2',
+  agentId: 'a2',
+  origin: 'occurrence',
+} as const
 
 const withInternalApi = (
   use: (
@@ -111,11 +122,12 @@ test('cron と maxLatenessMs を持つ Schedule の登録は、そのまま Sche
     expect(added).toEqual([weekly])
   }))
 
-test('名札は、Run と Session と、Request の出どころから決まる許す操作の一覧を持つ', () =>
+test('名札は、Run と Session と Agent と、Request の出どころから決まる許す操作の一覧を持つ', () =>
   withInternalApi(async (tags) => {
     expect(tags.accessOf(tags.issue(user))).toEqual({
       runId: 'r1',
       sessionId: 's1',
+      agentId: 'a1',
       operations: [
         'schedules.list',
         'schedules.add',
@@ -130,6 +142,7 @@ test('名札は、Run と Session と、Request の出どころから決まる�
     expect(tags.accessOf(tags.issue(occurrenceRun))).toEqual({
       runId: 'r2',
       sessionId: 's2',
+      agentId: 'a2',
       operations: ['schedules.list', 'schedules.get', 'messages.send'],
     })
     expect(tags.accessOf(undefined)).toBeUndefined()
@@ -191,4 +204,30 @@ test('Remark は名札の Run と Session に宛て、空の文と宛先らし�
     expect(
       JSON.parse(await text('/api/messages', { method: 'POST', tag, body: { text: 'fail' } })),
     ).toEqual({ _tag: 'RemarkNotRecorded', message: 'database is locked' })
+  }))
+
+test('Schedule の操作は、どれも名札の Agent の id を引数に受け、呼び手が別の Agent を名乗る欄は持たない', () =>
+  withInternalApi(async (tags, call) => {
+    scoped.length = 0
+    const mine = tags.issue({ ...user, agentId: 'agent-a' })
+    const theirs = tags.issue({ ...user, agentId: 'agent-b' })
+    const schedule = { name: 'n', prompt: 'p', rule: { kind: 'once', at: '2099-01-01T00:00:00Z' } }
+    for (const tag of [mine, theirs]) {
+      await call('GET', '/api/schedules', tag)
+      await call('POST', '/api/schedules', tag, schedule)
+      await call('GET', '/api/schedules/x', tag)
+      await call('PATCH', '/api/schedules/x', tag, { name: 'm' })
+      await call('POST', '/api/schedules/x/pause', tag)
+      await call('POST', '/api/schedules/x/resume', tag)
+      await call('DELETE', '/api/schedules/x', tag)
+    }
+    const ops = ['list', 'add', 'get', 'set', 'pause', 'resume', 'remove']
+    expect(scoped).toEqual([
+      ...ops.map((op) => [op, 'agent-a'] as const),
+      ...ops.map((op) => [op, 'agent-b'] as const),
+    ])
+    expect(await call('POST', '/api/schedules', mine, { ...schedule, agent: 'agent-b' })).toBe(400)
+    expect(await call('POST', '/api/schedules', mine, { ...schedule, agentId: 'agent-b' })).toBe(
+      400,
+    )
   }))

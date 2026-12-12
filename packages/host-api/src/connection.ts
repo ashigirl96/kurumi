@@ -10,12 +10,24 @@ const Destination = Schema.Struct({ host: Schema.String, port: Schema.Number, at
 export const Connection = Schema.Struct({
   name: Schema.String,
   destinations: Schema.Array(Destination),
-  /** 有効な Connection だけを、すべての Run が使う */
-  enabled: Schema.Boolean,
-  /** Plugin が有効なときだけ、Run に Plugin の Action が渡る。Connection の認可は変わらない */
-  plugin: Schema.optional(Schema.Struct({ name: Schema.String, enabled: Schema.Boolean })),
+  /** Connection を足しただけでは、どの Agent も使えない。使わせるには Grant を足す */
+  plugin: Schema.optional(Schema.Struct({ name: Schema.String })),
 })
 export type Connection = typeof Connection.Type
+
+export const Grant = Schema.Struct({
+  connection: Schema.String,
+  destinations: Schema.Array(Destination),
+  /** Plugin を無効にすると Run に Plugin の Action が渡らなくなるが、Credential は使える */
+  plugin: Schema.optional(Schema.Struct({ name: Schema.String, enabled: Schema.Boolean })),
+})
+export type Grant = typeof Grant.Type
+
+export class GrantRejected extends Schema.TaggedError<GrantRejected>()(
+  'GrantRejected',
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
 
 export const Template = Schema.Struct({
   name: Schema.String,

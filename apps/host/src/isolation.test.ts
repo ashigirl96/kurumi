@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import {
   cpSync,
@@ -18,6 +19,7 @@ import { join } from 'node:path'
 
 import { ensureImage, kurumiInstructionsDir, kurumiPlugin, readActions } from '@kurumi/agent/image'
 import {
+  agentLabel,
   createSandbox,
   dockerLabel,
   gatewaySocket,
@@ -38,17 +40,18 @@ import { Effect, Exit, Scope } from 'effect'
 import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
 import { AgentSandbox } from './agent-sandbox/service.ts'
 import type { ShellGatewayEvent } from './agent-sandbox/shell-log.ts'
-import { writeCodemodeFiles } from './codemode.ts'
+import { actionGuideOf, codemodeConfigOf, writeCodemodeDir } from './codemode.ts'
 import {
   agentHomeDir,
-  codemodeDir,
   instructionsDir,
+  prepareActionGuideMount,
   prepareAgentHome,
   projectsDir,
   sessionWorkspaceDir,
 } from './home.ts'
 import { kurumiPluginOperations } from './kurumi-plugin.ts'
 import { hostClient } from './testing/client.ts'
+import { defaultAgentHome } from './testing/default-agent.ts'
 import { startHost } from './testing/harness.ts'
 
 const portOf = (server: Server) => {
@@ -58,6 +61,10 @@ const portOf = (server: Server) => {
 }
 
 const enabled = process.env['KURUMI_DOCKER_CHECKS'] === '1'
+
+const agentId = '22222222-2222-4222-8222-222222222222'
+const otherAgentId = '33333333-3333-4333-8333-333333333333'
+const otherAgentSessionId = crypto.randomUUID()
 
 const secret = 'real-secret-value'
 const githubSecret = 'real-github-secret'
@@ -124,9 +131,10 @@ beforeAll(async () => {
   })
   // Host と同じ置き場所。Run の記録は Session の下に置き、どこにも mount しない
   for (const sid of [sessionId, otherSessionId]) {
-    prepareAgentHome(dir, sid)
+    prepareAgentHome(dir, agentId, sid)
     mkdirSync(join(dir, 'sessions', sid, 'runs'), { recursive: true })
   }
+  prepareAgentHome(dir, otherAgentId, otherAgentSessionId)
   writeFileSync(join(dir, 'sessions', otherSessionId, 'runs', 'marker-run.json'), '{}')
   writeFileSync(join(dir, 'kurumi.db'), 'database')
   writeFileSync(join(sessionWorkspaceDir(dir, otherSessionId), 'other-workspace.txt'), 'other')
@@ -137,30 +145,30 @@ beforeAll(async () => {
   )
   const dirs = {
     configDir: join(dir, 'cfg'),
-    codemodeDir: codemodeDir(dir),
+    codemodeDir: join(dir, 'run-codemode'),
+    actionGuide: join(dir, 'kurumi-actions.md'),
     instructionsDir: instructionsDir(dir),
-    agentHomeDir: agentHomeDir(dir),
+    agentHomeDir: agentHomeDir(dir, agentId),
     sessionWorkspaceDir: sessionWorkspaceDir(dir, sessionId),
     projectsDir: projectsDir(dir, sessionId),
   }
-  for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true })
+  for (const d of Object.values(dirs)) if (d !== dirs.actionGuide) mkdirSync(d, { recursive: true })
   cpSync(kurumiInstructionsDir, dirs.instructionsDir, { recursive: true })
-  writeCodemodeFiles(
-    dir,
-    [
-      {
-        name: 'github',
-        ...templates['github']!,
-        enabled: true,
-        plugin: { ...templates['github']!.plugin!, enabled: true },
-      },
-    ],
-    await readActions(image),
-  )
+  prepareActionGuideMount(dirs.instructionsDir)
+  const grants = [
+    {
+      connection: 'github',
+      destinations: templates['github']!.destinations,
+      plugin: { ...templates['github']!.plugin!, enabled: true },
+    },
+  ]
+  writeCodemodeDir(dirs.codemodeDir, codemodeConfigOf(grants))
+  writeFileSync(dirs.actionGuide, actionGuideOf(grants, await readActions(image)))
   spec = {
     kind: 'run',
     name: `kurumi-iso-${token.slice(0, 8)}`,
     label: dockerLabel(dir),
+    agentLabel: agentLabel(agentId),
     sessionLabel: sessionLabel(sessionId),
     image,
     user: `${process.getuid!()}:${process.getgid!()}`,
@@ -431,7 +439,7 @@ test.skipIf(!enabled)(
 )
 
 test.skipIf(!enabled)(
-  '~/workspace はどの Session の Agent Sandbox からも見え、/tmp は次の Agent Sandbox では空である',
+  '~/workspace は同じ Agent のどの Session の Agent Sandbox からも見え、/tmp は次の Agent Sandbox では空である',
   async () => {
     expect((await sh('echo shared > ~/workspace/shared.txt; touch /tmp/leftover')).code).toBe(0)
     await withFreshSandbox(
@@ -450,10 +458,49 @@ test.skipIf(!enabled)(
   60_000,
 )
 
+const otherAgentBox = (suffix: string) =>
+  freshSandbox(suffix, {
+    agentLabel: agentLabel(otherAgentId),
+    agentHomeDir: agentHomeDir(dir, otherAgentId),
+    sessionLabel: sessionLabel(otherAgentSessionId),
+    sessionWorkspaceDir: sessionWorkspaceDir(dir, otherAgentSessionId),
+    projectsDir: projectsDir(dir, otherAgentSessionId),
+  })
+
+const findFile = (name: string) =>
+  `find / -path /proc -prune -o -path /sys -prune -o -name ${name} -print 2>/dev/null`
+
+test.skipIf(!enabled)(
+  '別の Agent の Agent Sandbox からは、Agent Home の中の ~/workspace・User Instructions・Skill のどれも見えず、互いに書いたものも届かない',
+  async () => {
+    const claude = join(agentHomeDir(dir, agentId), '.claude')
+    mkdirSync(join(claude, 'skills', 'private-skill'), { recursive: true })
+    writeFileSync(join(claude, 'skills', 'private-skill', 'SKILL.md'), 'a skill')
+    writeFileSync(join(agentHomeDir(dir, agentId), 'CLAUDE.md'), 'a instructions')
+    expect((await sh('echo a > ~/workspace/a-only.txt')).code).toBe(0)
+    const otherBox = otherAgentBox('agent-b')
+    try {
+      expect((await sh('echo b > ~/workspace/b-only.txt', otherBox)).code).toBe(0)
+      for (const name of ['a-only.txt', 'private-skill'])
+        expect([name, (await sh(findFile(name), otherBox)).out]).toEqual([name, ''])
+      expect((await sh(findFile('CLAUDE.md'))).out).toContain('/home/kurumi/CLAUDE.md')
+      expect((await sh('cat ~/CLAUDE.md', otherBox)).out).not.toContain('a instructions')
+      expect((await sh(findFile('b-only.txt'))).out).toBe('')
+      expect((await sh('cat /cfg/skills/private-skill/SKILL.md', otherBox)).code).not.toBe(0)
+    } finally {
+      await otherBox.remove()
+    }
+    expect(
+      readFileSync(join(agentHomeDir(dir, otherAgentId), 'workspace', 'b-only.txt'), 'utf8'),
+    ).toBe('b\n')
+  },
+  60_000,
+)
+
 test.skipIf(!enabled)(
   '/cfg の settings.json・skills・agents は Agent Home の .claude に解決し、置き換えで保存しても、Agent Sandbox から書いても、正本は 1 つである',
   async () => {
-    const claude = join(agentHomeDir(dir), '.claude')
+    const claude = join(agentHomeDir(dir, agentId), '.claude')
     mkdirSync(join(claude, 'skills', 'greet'), { recursive: true })
     mkdirSync(join(claude, 'agents'), { recursive: true })
     writeFileSync(join(claude, 'settings.json'), '{"from":"host"}')
@@ -606,6 +653,7 @@ test.skipIf(!enabled)(
 test.skipIf(!enabled)(
   'Kurumi Instructions と Host が作った Action の案内には書けず、案内の中身は読める',
   async () => {
+    expect((await sh('cat /etc/claude-code/CLAUDE.md')).code).toBe(0)
     expect(outcome(await sh('echo x >> /etc/claude-code/CLAUDE.md'))).toBe('failed')
     expect(outcome(await sh('echo x >> /etc/claude-code/.claude/rules/kurumi-actions.md'))).toBe(
       'failed',
@@ -638,6 +686,7 @@ test.skipIf(!enabled)(
       await hostClient(host).ok((c) =>
         c.connections.add({ payload: { template: 'github', secret: 'github_pat_x' } }),
       )
+      await hostClient(host).ok((c) => c.grants.add({ payload: { connection: 'github' } }))
       const actions = await list()
       expect(actions).toHaveLength(37 + kurumiPluginOperations().length)
       expect(new Set(actions.map((a) => a.plugin))).toEqual(new Set(['github', kurumiPlugin]))
@@ -793,6 +842,7 @@ test.skipIf(!enabled)(
         (await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' }))
           .status,
       ).toBe(201)
+      expect((await call('POST', '/api/grants', { connection: 'anthropic' })).status).toBe(201)
       const message = (await call('POST', '/api/messages', { text: 'hold' })).json
       const messageRun = await until(
         async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
@@ -831,6 +881,9 @@ test.skipIf(!enabled)(
         ['GET', '/api/connections'],
         ['POST', '/api/connections', { template: 'github', secret: 'github_pat_x' }],
         ['DELETE', '/api/connections/anthropic'],
+        ['GET', '/api/grants'],
+        ['POST', '/api/grants', { connection: 'github' }],
+        ['DELETE', '/api/grants/anthropic'],
         ['GET', '/api/sessions'],
         ['GET', '/api/runs'],
         ['POST', `/api/runs/${messageRun}/cancel`],
@@ -951,6 +1004,7 @@ test.skipIf(!enabled)(
 const holdMessageRun = async (host: Awaited<ReturnType<typeof startHost>>) => {
   const call = hostCall(host)
   await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' })
+  await call('POST', '/api/grants', { connection: 'anthropic' })
   const message = (await call('POST', '/api/messages', { text: 'hold' })).json
   const runId: string = await until(
     async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
@@ -960,6 +1014,86 @@ const holdMessageRun = async (host: Awaited<ReturnType<typeof startHost>>) => {
   const session: string = message.sessionId
   return { runId, session, container }
 }
+
+const holdAgentRun = async (host: Awaited<ReturnType<typeof startHost>>, agent?: string) => {
+  const call = hostCall(host)
+  const message = (
+    await call('POST', '/api/messages', { text: 'hold', ...(agent === undefined ? {} : { agent }) })
+  ).json
+  const runId: string = await until(
+    async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
+    (s) => s._tag === 'delivered',
+  ).then((s) => s.runId)
+  return { runId, container: await containerOf(runId) }
+}
+
+test.skipIf(!enabled)(
+  'Agent A の Run の Agent Sandbox から B の Agent Home は見えず、B の Grant の宛先に Credential は付かず、Internal API は名札の Agent の Schedule だけを見せる',
+  async () => {
+    const holding = holdingDocker()
+    const host = await startHost('http://localhost:5173', {
+      PATH: `${holding.bin}:${process.env['PATH']}`,
+    })
+    const call = hostCall(host)
+    try {
+      await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' })
+      await call('POST', '/api/connections', { template: 'github', secret: 'github_pat_of-b' })
+      expect((await call('POST', '/api/agents', { name: 'b' })).status).toBe(201)
+      await call('POST', '/api/grants', { connection: 'anthropic' })
+      await call('POST', '/api/grants', { connection: 'anthropic', agent: 'b' })
+      await call('POST', '/api/grants', { connection: 'github', agent: 'b' })
+      const a = await holdAgentRun(host)
+      const b = await holdAgentRun(host, 'b')
+
+      const db = new Database(join(host.home, 'kurumi.db'), { readonly: true })
+      const bId = db.query<{ id: string }, []>("select id from agents where name = 'b'").get()!.id
+      db.close()
+      writeFileSync(join(agentHomeDir(host.home, bId), 'b-marker'), 'b home')
+      const hunt = (container: string) =>
+        docker(
+          'exec',
+          container,
+          'sh',
+          '-c',
+          'find / -path /proc -prune -o -name b-marker -print 2>/dev/null',
+        ).then((r) => r.out)
+      expect(await hunt(b.container)).toContain('b-marker')
+      expect(await hunt(a.container)).toBe('')
+
+      for (const container of [a.container, b.container])
+        await agentCurl(container, 'GET', 'https://api.github.com/')
+      const eventsOf = async (runId: string): Promise<unknown[]> =>
+        (await call('GET', `/api/runs/${runId}`)).json.events
+      expect(await eventsOf(a.runId)).not.toContainEqual(
+        expect.objectContaining({ connection: 'github' }),
+      )
+      expect(await eventsOf(a.runId)).toContainEqual(
+        expect.objectContaining({ kind: 'tunneled', host: 'api.github.com' }),
+      )
+      expect(await eventsOf(b.runId)).toContainEqual(
+        expect.objectContaining({ kind: 'sent', connection: 'github', host: 'api.github.com' }),
+      )
+
+      const fromB = await internal(b.container, 'POST', '/api/schedules', {
+        body: newSchedule('b schedule'),
+      })
+      expect(fromB.status).toBe(201)
+      expect((await internal(a.container, 'GET', '/api/schedules')).json).toEqual([])
+      expect((await internal(b.container, 'GET', '/api/schedules')).json).toHaveLength(1)
+      for (const [method, path] of [
+        ['GET', `/api/schedules/${fromB.json.id}`],
+        ['POST', `/api/schedules/${fromB.json.id}/pause`],
+        ['DELETE', `/api/schedules/${fromB.json.id}`],
+      ] as const)
+        expect([method, (await internal(a.container, method, path)).status]).toEqual([method, 404])
+      expect((await call('GET', '/api/schedules')).json).toHaveLength(1)
+    } finally {
+      await host.stop()
+      holding.remove()
+    }
+  },
+  600_000,
+)
 
 test.skipIf(!enabled)(
   'Host が始めた Run の Agent Sandbox は、Denied Host を断り、有効な Connection の Credential を付け、~/workspace と ~/session と /cfg/projects に Kurumi Home の agent/workspace と Session の workspace と projects を重ねる',
@@ -997,9 +1131,9 @@ test.skipIf(!enabled)(
           )
         ).code,
       ).toBe(0)
-      expect(readFileSync(join(agentHomeDir(host.home), 'workspace', 'from-agent'), 'utf8')).toBe(
-        'w\n',
-      )
+      expect(
+        readFileSync(join(defaultAgentHome(host.home), 'workspace', 'from-agent'), 'utf8'),
+      ).toBe('w\n')
       expect(
         readFileSync(join(sessionWorkspaceDir(host.home, session), 'from-agent'), 'utf8'),
       ).toBe('s\n')
@@ -1070,6 +1204,7 @@ test.skipIf(!enabled)(
     const call = hostCall(host)
     try {
       await call('POST', '/api/connections', { template: 'anthropic', secret: 'sk-ant-oat-x' })
+      await call('POST', '/api/grants', { connection: 'anthropic' })
       const message = (await call('POST', '/api/messages', { text: 'hold' })).json
       const messageRun = await until(
         async () => (await call('GET', `/api/messages/${message.id}`)).json.status,
@@ -1162,9 +1297,11 @@ const startShellBox = (suffix: string, withSession: boolean) => {
     kind: 'shell',
     name: `${spec!.name}-shell-${suffix}`,
     label: spec!.label,
+    agentLabel: spec!.agentLabel,
     image: spec!.image,
     user: spec!.user,
     codemodeDir: spec!.codemodeDir,
+    actionGuide: undefined,
     instructionsDir: spec!.instructionsDir,
     agentHomeDir: spec!.agentHomeDir,
     sessionWorkspaceDir: withSession ? spec!.sessionWorkspaceDir : undefined,
@@ -1258,7 +1395,7 @@ test.skipIf(!enabled)(
 test.skipIf(!enabled)(
   'Shell の bash の履歴は Agent Home に残らず、Agent Home に入れたファイルは残り、Host の利用者が読み書きできる',
   async () => {
-    const kept = join(agentHomeDir(dir), 'kept-by-shell')
+    const kept = join(agentHomeDir(dir, agentId), 'kept-by-shell')
     await withShellBox('history', false, async (s) => {
       await s.run(
         'echo history-marker-1; echo made-in-shell > ~/kept-by-shell; history -w; ls -l /tmp/.bash_history',
@@ -1269,9 +1406,9 @@ test.skipIf(!enabled)(
     expect(readFileSync(kept, 'utf8')).toBe('made-in-shell\n')
     expect(lstatSync(kept).uid).toBe(process.getuid!())
     writeFileSync(kept, 'host-wrote')
-    expect(existsSync(join(agentHomeDir(dir), '.bash_history'))).toBe(false)
+    expect(existsSync(join(agentHomeDir(dir, agentId), '.bash_history'))).toBe(false)
     expect(
-      readdirSync(agentHomeDir(dir), { recursive: true }).filter((f) =>
+      readdirSync(agentHomeDir(dir, agentId), { recursive: true }).filter((f) =>
         String(f).includes('bash_history'),
       ),
     ).toEqual([])
@@ -1285,6 +1422,7 @@ const agentSandboxService = Effect.gen(function* () {
 
 const shellOnHost = async (
   request: Partial<Parameters<(typeof AgentSandbox)['Service']['shell']>[0]> = {},
+  home = dir,
 ) => {
   const scope = Effect.runSync(Scope.make())
   const logs: ShellGatewayEvent[] = []
@@ -1293,15 +1431,18 @@ const shellOnHost = async (
     Effect.flatMap(agentSandboxService, (a) =>
       a.shell({
         sessionId: undefined,
+        agentId,
         credentials: new Map(),
+        codemodeConfig: codemodeConfigOf([]),
         deniedHosts: new Set(),
+        revoked: new AbortController().signal,
         columns: 100,
         rows: 30,
         output: (b) => (output += new TextDecoder().decode(b)),
         log: (e) => logs.push(e),
         ...request,
       }),
-    ).pipe(Effect.provide(dockerSandboxLayer(dir)), Scope.provide(scope)),
+    ).pipe(Effect.provide(dockerSandboxLayer(home)), Scope.provide(scope)),
   )
   const run = async (script: string) => {
     const mark = crypto.randomUUID().slice(0, 8)
@@ -1336,6 +1477,27 @@ const shellContainers = async () =>
   ).out
 
 test.skipIf(!enabled)(
+  'Agent A の Shell からは B の Agent Home が見えず、B を選んだ Shell には B の Agent Home が ~ として見える',
+  async () => {
+    mkdirSync(agentHomeDir(dir, otherAgentId), { recursive: true })
+    writeFileSync(join(agentHomeDir(dir, otherAgentId), 'b-shell-marker'), 'b home')
+    const a = await shellOnHost()
+    try {
+      expect(await a.run(findFile('b-shell-marker'))).not.toContain('b-shell-marker')
+    } finally {
+      await a.close()
+    }
+    const b = await shellOnHost({ agentId: otherAgentId })
+    try {
+      expect(await b.run('cat ~/b-shell-marker')).toContain('b home')
+    } finally {
+      await b.close()
+    }
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
   'Host が作った Shell は、kurumi.internal への要求を、どの port でも理由 internal-api で断り、応答の header に理由を載せ、Denied Host も断る',
   async () => {
     const shell = await shellOnHost({ deniedHosts: new Set(['denied.test']) })
@@ -1357,6 +1519,26 @@ test.skipIf(!enabled)(
       expect(shell.logs).toContainEqual(
         expect.objectContaining({ kind: 'refused', host: 'denied.test', reason: 'denied-host' }),
       )
+    } finally {
+      await shell.close()
+    }
+  },
+  120_000,
+)
+
+test.skipIf(!enabled)(
+  '取り消しの合図が出ると、動いている Shell の Credential Gateway はその場で要求を受け付けなくなる。Docker がコンテナを止めたかには依らない',
+  async () => {
+    const revoked = new AbortController()
+    const shell = await shellOnHost({
+      deniedHosts: new Set(['denied.test']),
+      revoked: revoked.signal,
+    })
+    try {
+      const probe = 'curl -s -m 10 -o /dev/null -w "denied=%{http_code}\\n" http://denied.test/'
+      expect(await shell.run(probe)).toContain('denied=403')
+      revoked.abort()
+      expect(await shell.run(probe)).toContain('denied=000')
     } finally {
       await shell.close()
     }
@@ -1414,4 +1596,96 @@ test.skipIf(!enabled)(
     }
   },
   120_000,
+)
+
+/** 実際の Host で Agent を作って消し、同じ名前で作り直す。Agent を作った 1 回ごとの識別子は、Host の記録から読む */
+const recreatedAgent = async (host: Awaited<ReturnType<typeof startHost>>) => {
+  const call = hostCall(host)
+  const idOf = () => {
+    const db = new Database(join(host.home, 'kurumi.db'), { readonly: true })
+    try {
+      return db.query<{ id: string }, []>("select id from agents where name = 'dev'").get()!.id
+    } finally {
+      db.close()
+    }
+  }
+  expect((await call('POST', '/api/agents', { name: 'dev' })).status).toBe(201)
+  const deletedId = idOf()
+  expect((await call('DELETE', '/api/agents/dev')).status).toBe(204)
+  expect((await call('POST', '/api/agents', { name: 'dev' })).status).toBe(201)
+  const newId = idOf()
+  const workspace = join(agentHomeDir(host.home, newId), 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(workspace, 'new-agent-marker'), 'new agent data')
+  return { deletedId, newId, workspace }
+}
+
+const containersOf = async (id: string) =>
+  (await docker('ps', '-aq', '--filter', `label=${agentLabel(id)}`)).out
+
+test.skipIf(!enabled)(
+  '消した Agent の Agent Sandbox を、同じ名前で Agent を作り直した後に起動しても、新しい Agent の置き場には届かず、書いたものも届かない',
+  async () => {
+    const host = await startHost('http://localhost:5173')
+    try {
+      const { deletedId, workspace } = await recreatedAgent(host)
+      const stale = await shellOnHost({ agentId: deletedId }, host.home)
+      try {
+        expect(
+          await stale.run('find / -path /proc -prune -o -name new-agent-marker -print 2>/dev/null'),
+        ).not.toContain('new-agent-marker')
+        await stale.run('echo old > ~/workspace/stale-agent-file')
+      } finally {
+        await stale.close()
+      }
+      await until(
+        () => containersOf(deletedId),
+        (c) => c === '',
+      )
+      expect(readdirSync(workspace)).toEqual(['new-agent-marker'])
+      expect(
+        existsSync(join(agentHomeDir(host.home, deletedId), 'workspace', 'stale-agent-file')),
+      ).toBe(true)
+    } finally {
+      await host.stop()
+    }
+  },
+  180_000,
+)
+
+test.skipIf(!enabled)(
+  '消した Agent の残ったコンテナを後片付けしても、同じ名前で作り直した Agent のコンテナと置き場は残る',
+  async () => {
+    const host = await startHost('http://localhost:5173')
+    try {
+      const { deletedId, newId, workspace } = await recreatedAgent(host)
+      const current = await shellOnHost({ agentId: newId }, host.home)
+      const stale = await shellOnHost({ agentId: deletedId }, host.home)
+      try {
+        await current.run('echo up')
+        await stale.run('echo up')
+        const agentSandbox = await Effect.runPromise(
+          agentSandboxService.pipe(Effect.provide(dockerSandboxLayer(host.home))),
+        )
+        expect(await Effect.runPromise(agentSandbox.shellLeftovers(deletedId))).toBe(1)
+        await Effect.runPromise(agentSandbox.clearAgent(deletedId))
+        expect(await containersOf(deletedId)).toBe('')
+        expect(await containersOf(newId)).not.toBe('')
+        expect(await current.run('cat ~/workspace/new-agent-marker')).toContain('new agent data')
+        expect(readFileSync(join(workspace, 'new-agent-marker'), 'utf8')).toBe('new agent data')
+        expect(await Effect.runPromise(agentSandbox.shellLeftovers(deletedId))).toBe(0)
+      } finally {
+        await current.close()
+        await stale.close().catch(() => undefined)
+        for (const id of [deletedId, newId])
+          await until(
+            () => containersOf(id),
+            (c) => c === '',
+          )
+      }
+    } finally {
+      await host.stop()
+    }
+  },
+  180_000,
 )

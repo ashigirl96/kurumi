@@ -10,11 +10,13 @@ const spec: Extract<SandboxSpec, { kind: 'run' }> = {
   kind: 'run',
   name: 'kurumi-abc',
   label: 'kurumi',
+  agentLabel: 'kurumi.agent=a',
   sessionLabel: 'kurumi.session=s',
   image: 'kurumi-agent:x',
   user: '501:20',
   configDir: '/h/runs/abc/cfg',
-  codemodeDir: '/h/etc/codemode',
+  codemodeDir: '/h/tmp/runs/abc/codemode',
+  actionGuide: '/h/tmp/runs/abc/kurumi-actions.md',
   instructionsDir: '/h/etc/claude-code',
   agentHomeDir: '/h/agent',
   sessionWorkspaceDir: '/h/sessions/s/workspace',
@@ -38,9 +40,11 @@ const shell: SandboxSpec = {
   kind: 'shell',
   name: 'kurumi-shell-abc',
   label: 'kurumi',
+  agentLabel: 'kurumi.agent=a',
   image: 'kurumi-agent:x',
   user: '501:20',
-  codemodeDir: '/h/etc/codemode',
+  codemodeDir: '/h/tmp/runs/shell-abc/codemode',
+  actionGuide: undefined,
   instructionsDir: '/h/etc/claude-code',
   agentHomeDir: '/h/agent',
   sessionWorkspaceDir: '/h/sessions/s/workspace',
@@ -72,12 +76,25 @@ test('Shell は端末付きで bash を動かし、Run と同じ隔離と HOME �
   expect(pairs(run)).toContain('-v /h/agent:/home/kurumi')
 })
 
-test('Shell は Kurumi Home の名札だけを付け、会話記録と設定と Codemode の Plugin を重ねない', () => {
+test('Shell は Kurumi Home と Agent の名札だけを付け、Session の名札は付けず、会話記録と設定と Codemode の Plugin を重ねない', () => {
   const args = shellArgs()
-  expect(pairs(args).filter((p) => p.startsWith('--label '))).toEqual(['--label kurumi'])
+  expect(pairs(args).filter((p) => p.startsWith('--label '))).toEqual([
+    '--label kurumi',
+    '--label kurumi.agent=a',
+  ])
   expect(args.join(' ')).not.toContain('/cfg')
   expect(args).not.toContain('--mount')
   expect(args.join(' ')).not.toContain('image-subpath')
+})
+
+test('Run だけが、自分の Action の案内を Kurumi Instructions の同じ場所に重ね、どちらも自分の Codemode の設定を使う', () => {
+  const run = pairs(dockerRunArgs(spec, ['claude'], []))
+  expect(run).toContain(
+    '-v /h/tmp/runs/abc/kurumi-actions.md:/etc/claude-code/.claude/rules/kurumi-actions.md:ro',
+  )
+  expect(run).toContain('-v /h/tmp/runs/abc/codemode:/home/kurumi/.codemode:ro')
+  expect(shellArgs().join(' ')).not.toContain('kurumi-actions.md')
+  expect(pairs(shellArgs())).toContain('-v /h/tmp/runs/shell-abc/codemode:/.codemode:ro')
 })
 
 test('Shell の履歴は /tmp の tmpfs に向け、Session を指定したときだけ Session Workspace を重ねる', () => {

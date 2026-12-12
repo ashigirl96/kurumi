@@ -22,6 +22,7 @@ const client = HttpApiClient.make(HostApi, {
 const messageOf = (e: unknown) => {
   if (typeof e !== 'object' || e === null || !('_tag' in e)) return String(e)
   if (e._tag === 'ConnectionNotFound' && 'name' in e) return `no connection named ${String(e.name)}`
+  if (e._tag === 'AgentNotFound' && 'name' in e) return `no agent named ${String(e.name)}`
   if (e._tag === 'RunNotFound' && 'id' in e) return `no run ${String(e.id)}`
   if (e._tag === 'SessionNotFound' && 'id' in e) return `no session ${String(e.id)}`
   if (e._tag === 'ScheduleNotFound' && 'id' in e) return `no schedule ${String(e.id)}`

@@ -26,14 +26,14 @@ test('Message は保存してから 202 で返り、Session の ID を省くと�
     const accepted = Schema.decodeUnknownSync(Request)(await response.json())
     expect(accepted).toMatchObject({ text: 'hello', status: { _tag: 'delivered' } })
     expect(accepted.sessionId).toMatch(uuid)
-    expect(await ok((c) => c.sessions.list())).toEqual([
+    expect(await ok((c) => c.sessions.list({ query: {} }))).toEqual([
       expect.objectContaining({ id: accepted.sessionId, createdAt: accepted.receivedAt }),
     ])
     expect(await ok((c) => c.messages.get({ params: { id: accepted.id } }))).toEqual(accepted)
 
     const second = await ok(send('another one'))
     expect(second.sessionId).not.toBe(accepted.sessionId)
-    expect(await ok((c) => c.sessions.list())).toHaveLength(2)
+    expect(await ok((c) => c.sessions.list({ query: {} }))).toHaveLength(2)
   } finally {
     await h.stop()
     docker.remove()

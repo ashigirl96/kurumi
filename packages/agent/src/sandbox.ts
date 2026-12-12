@@ -4,15 +4,21 @@ import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { promisify } from 'node:util'
 
+import { actionGuideMountPath } from './image.ts'
+
 const execFileAsync = promisify(execFile)
 
 export type SandboxBase = {
   readonly name: string
   readonly label: string
+  /** Agent を作った 1 回ごとの識別子の名札。名前ではないので、消した Agent と同じ名前の Agent に重ならない */
+  readonly agentLabel: string
   readonly image: string
   /** `uid:gid` */
   readonly user: string
   readonly codemodeDir: string
+  /** この Run だけの Action の案内。Kurumi Instructions の同じ場所に重ねる */
+  readonly actionGuide: string | undefined
   readonly instructionsDir: string
   /** Agent の HOME。全 Session で共通で、Run をまたいで残る */
   readonly agentHomeDir: string
@@ -72,6 +78,7 @@ export const transcriptDirName = 'kurumi'
 const containerCodemodeDir = `${containerHome}/.codemode`
 const kurumiPluginsSubpath = 'home/kurumi/.codemode/plugins'
 const containerGatewayDir = '/run/kurumi'
+const containerActionGuide = `/etc/claude-code/${actionGuideMountPath}`
 
 /** Docker Desktop では、ソケットのファイルだけを mount すると非 root の利用者が EACCES になるので、ディレクトリごと渡す */
 export const gatewaySocket = (gatewaySocketDir: string) => join(gatewaySocketDir, 'gateway.sock')
@@ -128,6 +135,8 @@ export const dockerRunArgs = (
   spec.name,
   '--label',
   spec.label,
+  '--label',
+  spec.agentLabel,
   ...(spec.kind === 'run' ? ['--label', spec.sessionLabel] : []),
   '--cap-drop',
   'ALL',
@@ -157,6 +166,9 @@ export const dockerRunArgs = (
   `${spec.codemodeDir}:/.codemode:ro`,
   '-v',
   `${spec.instructionsDir}:/etc/claude-code:ro`,
+  ...(spec.actionGuide === undefined
+    ? []
+    : ['-v', `${spec.actionGuide}:${containerActionGuide}:ro`]),
   '-v',
   `${spec.agentHomeDir}:${containerHome}`,
   ...(spec.sessionWorkspaceDir === undefined
@@ -202,6 +214,8 @@ const shellClientEnv = () => ({ ...dockerClientEnv(), DOCKER_CLI_HINTS: 'false' 
 /** Kurumi Home ごとに分け、ほかの Home の Host が動かしている Run を消さない */
 export const dockerLabel = (home: string) => `dev.kurumi.home=${home}`
 
+export const agentLabel = (agentId: string) => `dev.kurumi.agent=${agentId}`
+
 export const sessionLabelKey = 'dev.kurumi.session'
 
 export const sessionLabel = (sessionId: string) => `${sessionLabelKey}=${sessionId}`
@@ -210,7 +224,7 @@ const labelFilters = (labels: readonly string[]) =>
   labels.flatMap((l) => ['--filter', `label=${l}`])
 
 /** 名札をすべて持つコンテナの ID。Docker に問い合わせられなければ throw する */
-const labeledContainers = async (labels: readonly string[]) =>
+export const labeledContainers = async (labels: readonly string[]) =>
   (await docker('ps', '-aq', ...labelFilters(labels))).split('\n').filter(Boolean)
 
 /** Docker に問い合わせられなければ throw する */

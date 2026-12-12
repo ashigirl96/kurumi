@@ -1,4 +1,5 @@
 import {
+  type AgentNotFound,
   type Schedule,
   type ScheduleDetail,
   ScheduleNotFound,
@@ -7,19 +8,31 @@ import {
 } from '@kurumi/host-api'
 import { Cause, Clock, Duration, Effect, Latch } from 'effect'
 
+import { agentIdOf } from '../agents.ts'
 import { type KurumiDb, newId, type OccurrenceIds, type StoredSchedule } from '../db/kurumi-db.ts'
+import { messageOf } from '../message-of.ts'
 import { occurrenceInput } from './decision.ts'
 import { defaultMaxLatenessMs, hostTimeZone, nextTimes, validateRule } from './rule.ts'
 
+/**
+ * どの操作も最後の引数 `agentId` で Agent の id を受ける。登録では Schedule が属する Agent（`undefined` は Default Agent）、
+ * それ以外では、その Agent の Schedule だけに効かせる絞り込み（`undefined` は絞らない）。ほかの Agent の Schedule の id は無いものとして答える
+ */
 export type ScheduleOperations = {
-  readonly listSchedules: Effect.Effect<readonly Schedule[]>
-  readonly addSchedule: (input: {
-    readonly name: string
-    readonly prompt: string
-    readonly rule: ScheduleRuleInput
-    readonly maxLatenessMs?: number | undefined
-  }) => Effect.Effect<Schedule, ScheduleRejected>
-  readonly getSchedule: (id: string) => Effect.Effect<ScheduleDetail, ScheduleNotFound>
+  readonly listSchedules: (agentId: string | undefined) => Effect.Effect<readonly Schedule[]>
+  readonly addSchedule: (
+    input: {
+      readonly name: string
+      readonly prompt: string
+      readonly rule: ScheduleRuleInput
+      readonly maxLatenessMs?: number | undefined
+    },
+    agentId: string | undefined,
+  ) => Effect.Effect<Schedule, ScheduleRejected>
+  readonly getSchedule: (
+    id: string,
+    agentId: string | undefined,
+  ) => Effect.Effect<ScheduleDetail, ScheduleNotFound>
   readonly setSchedule: (
     id: string,
     patch: {
@@ -28,16 +41,35 @@ export type ScheduleOperations = {
       readonly rule?: ScheduleRuleInput | undefined
       readonly maxLatenessMs?: number | undefined
     },
+    agentId: string | undefined,
   ) => Effect.Effect<Schedule, ScheduleRejected | ScheduleNotFound>
-  readonly pauseSchedule: (id: string) => Effect.Effect<Schedule, ScheduleNotFound>
-  readonly resumeSchedule: (id: string) => Effect.Effect<Schedule, ScheduleNotFound>
-  readonly removeSchedule: (id: string) => Effect.Effect<void, ScheduleNotFound>
+  readonly pauseSchedule: (
+    id: string,
+    agentId: string | undefined,
+  ) => Effect.Effect<Schedule, ScheduleNotFound>
+  readonly resumeSchedule: (
+    id: string,
+    agentId: string | undefined,
+  ) => Effect.Effect<Schedule, ScheduleNotFound>
+  readonly removeSchedule: (
+    id: string,
+    agentId: string | undefined,
+  ) => Effect.Effect<void, ScheduleNotFound>
+}
+
+/** Host API の入口。Agent は名前で指す。登録で省くと Default Agent、一覧で省くとすべての Agent */
+export type HostScheduleOperations = {
+  readonly listSchedulesOfAgent: (
+    agent?: string,
+  ) => Effect.Effect<readonly Schedule[], AgentNotFound>
+  readonly addScheduleToAgent: (
+    input: Parameters<ScheduleOperations['addSchedule']>[0],
+    agent?: string,
+  ) => Effect.Effect<Schedule, ScheduleRejected | AgentNotFound>
 }
 
 /** Schedule の登録・変更・再開で起きなくても、時計の飛びや取りこぼしを拾うために、これより長くは寝ない */
 const maxSleep = Duration.toMillis(Duration.minutes(1))
-
-const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 const nextTimesShown = 3
 
@@ -47,6 +79,7 @@ const toSchedule = (s: StoredSchedule, now: number): Schedule => {
   return {
     id: s.id,
     name: s.name,
+    agent: s.agent,
     prompt: s.prompt,
     rule: s.rule,
     maxLatenessMs: s.maxLatenessMs,
@@ -90,9 +123,14 @@ export const makeSchedules = (
   startRecordedRun: (ids: OccurrenceIds, input: string) => string,
   hostStopping: () => boolean,
 ) => {
-  const findSchedule = (id: string): Effect.Effect<StoredSchedule, ScheduleNotFound> => {
+  const findSchedule = (
+    id: string,
+    agentId: string | undefined,
+  ): Effect.Effect<StoredSchedule, ScheduleNotFound> => {
     const stored = db.schedule(id)
-    return stored ? Effect.succeed(stored) : Effect.fail(new ScheduleNotFound({ id }))
+    return stored && (agentId === undefined || stored.agentId === agentId)
+      ? Effect.succeed(stored)
+      : Effect.fail(new ScheduleNotFound({ id }))
   }
   const savedSchedule = (id: string, now: number) => toSchedule(db.schedule(id)!, now)
   const wake = Latch.makeUnsafe(false)
@@ -147,12 +185,16 @@ export const makeSchedules = (
   )
 
   const operations: ScheduleOperations = {
-    listSchedules: Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis
-      return db.schedules().map((s) => toSchedule(s, now))
-    }),
+    listSchedules: (agentId) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        return db
+          .schedules()
+          .filter((s) => agentId === undefined || s.agentId === agentId)
+          .map((s) => toSchedule(s, now))
+      }),
 
-    addSchedule: ({ name, prompt, rule: input, maxLatenessMs }) =>
+    addSchedule: ({ name, prompt, rule: input, maxLatenessMs }, agentId) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
         const rule = yield* checkedRule(input, now)
@@ -160,6 +202,7 @@ export const makeSchedules = (
         const id = newId()
         db.insertSchedule({
           id,
+          agentId: agentId ?? db.defaultAgentId(),
           name,
           prompt,
           rule,
@@ -173,16 +216,16 @@ export const makeSchedules = (
         return savedSchedule(id, now)
       }),
 
-    getSchedule: (id) =>
+    getSchedule: (id, agentId) =>
       Effect.gen(function* () {
-        const s = yield* findSchedule(id)
+        const s = yield* findSchedule(id, agentId)
         const now = yield* Clock.currentTimeMillis
         return { schedule: toSchedule(s, now), occurrences: db.occurrencesOf(id) }
       }),
 
-    setSchedule: (id, patch) =>
+    setSchedule: (id, patch, agentId) =>
       Effect.gen(function* () {
-        const current = yield* findSchedule(id)
+        const current = yield* findSchedule(id, agentId)
         const now = yield* Clock.currentTimeMillis
         const rule = patch.rule === undefined ? current.rule : yield* checkedRule(patch.rule, now)
         const maxLatenessMs =
@@ -203,17 +246,17 @@ export const makeSchedules = (
         return savedSchedule(id, now)
       }),
 
-    pauseSchedule: (id) =>
+    pauseSchedule: (id, agentId) =>
       Effect.gen(function* () {
-        const current = yield* findSchedule(id)
+        const current = yield* findSchedule(id, agentId)
         const now = yield* Clock.currentTimeMillis
         if (!current.paused) db.updateSchedule({ ...current, paused: true, updatedAt: now })
         return savedSchedule(id, now)
       }),
 
-    resumeSchedule: (id) =>
+    resumeSchedule: (id, agentId) =>
       Effect.gen(function* () {
-        const current = yield* findSchedule(id)
+        const current = yield* findSchedule(id, agentId)
         const now = yield* Clock.currentTimeMillis
         if (current.paused)
           db.updateSchedule({ ...current, paused: false, since: now, updatedAt: now })
@@ -221,16 +264,20 @@ export const makeSchedules = (
         return savedSchedule(id, now)
       }),
 
-    removeSchedule: (id) =>
-      Effect.suspend(() =>
-        db.deleteSchedule(id).changes === 1
-          ? Effect.void
-          : Effect.fail(new ScheduleNotFound({ id })),
+    removeSchedule: (id, agentId) =>
+      findSchedule(id, agentId).pipe(Effect.map(() => void db.deleteSchedule(id))),
+  }
+  const hostOperations: HostScheduleOperations = {
+    listSchedulesOfAgent: (agent) =>
+      (agent === undefined ? Effect.succeed(undefined) : agentIdOf(db, agent)).pipe(
+        Effect.flatMap(operations.listSchedules),
       ),
+    addScheduleToAgent: (input, agent) =>
+      agentIdOf(db, agent).pipe(Effect.flatMap((id) => operations.addSchedule(input, id))),
   }
   const loop = tick.pipe(
     Effect.flatMap((ms) => Effect.race(Effect.sleep(Duration.millis(ms)), wake.await)),
     Effect.forever,
   )
-  return { operations, loop }
+  return { operations, hostOperations, loop }
 }

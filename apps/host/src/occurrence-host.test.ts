@@ -34,7 +34,7 @@ test('数秒先の Once の Schedule は、本物の時計で Occurrence を記�
     const { ok } = await readyClient(h)
     const { schedule, scheduledAt } = await addOnce(ok)
     expect(await occurrencesOf(ok, schedule.id)).toEqual([])
-    expect(await ok((c) => c.sessions.list())).toEqual([])
+    expect(await ok((c) => c.sessions.list({ query: {} }))).toEqual([])
 
     const occurrence = await firstOccurrence(ok, schedule.id)
     expect(occurrence).toMatchObject({
@@ -58,8 +58,8 @@ test('数秒先の Once の Schedule は、本物の時計で Occurrence を記�
         status: { _tag: 'delivered', runId },
       }),
     ])
-    expect(await ok((c) => c.sessions.list())).toEqual([
-      { id: sessionId, createdAt: occurrence.recordedAt, runningRunId: runId },
+    expect(await ok((c) => c.sessions.list({ query: {} }))).toEqual([
+      { id: sessionId, createdAt: occurrence.recordedAt, agent: 'default', runningRunId: runId },
     ])
     await until(
       () => docker.claudeArgs(),

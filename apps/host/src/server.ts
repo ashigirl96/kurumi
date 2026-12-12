@@ -14,7 +14,6 @@ import { HttpApiBuilder } from 'effect/http-api'
 import { Socket } from 'effect/socket'
 
 import { dockerSandboxLayer } from './agent-sandbox/docker.ts'
-import { scheduleHandlers } from './internal-api.ts'
 import { Kurumi } from './kurumi.ts'
 
 const HostHandlers = HttpApiBuilder.group(
@@ -23,6 +22,20 @@ const HostHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const kurumi = yield* Kurumi
     return handlers.handleAll({ status: () => kurumi.status })
+  }),
+)
+
+const AgentsHandlers = HttpApiBuilder.group(
+  HostApi,
+  'agents',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: () => kurumi.listAgents,
+      create: ({ payload }) => kurumi.createAgent(payload.name),
+      setDefault: ({ payload }) => kurumi.setDefaultAgent(payload.name),
+      remove: ({ params }) => kurumi.deleteAgent(params.name),
+    })
   }),
 )
 
@@ -35,11 +48,24 @@ const ConnectionsHandlers = HttpApiBuilder.group(
       list: () => kurumi.listConnections,
       templates: () => kurumi.listTemplates,
       add: ({ payload }) => kurumi.addConnection(payload),
-      setEnabled: ({ params, payload }) =>
-        kurumi.setConnectionEnabled(params.name, payload.enabled),
-      setPluginEnabled: ({ params, payload }) =>
-        kurumi.setPluginEnabled(params.name, payload.enabled),
       remove: ({ params }) => kurumi.removeConnection(params.name),
+      replaceCredential: ({ params, payload }) =>
+        kurumi.replaceCredential(params.name, payload.secret),
+    })
+  }),
+)
+
+const GrantsHandlers = HttpApiBuilder.group(
+  HostApi,
+  'grants',
+  Effect.fn(function* (handlers) {
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: ({ query }) => kurumi.listGrants(query.agent),
+      add: ({ payload }) => kurumi.addGrant(payload),
+      remove: ({ params, query }) => kurumi.removeGrant(params.connection, query.agent),
+      setPluginEnabled: ({ params, payload }) =>
+        kurumi.setGrantPluginEnabled(params.connection, payload.enabled, payload.agent),
     })
   }),
 )
@@ -49,7 +75,7 @@ const ActionsHandlers = HttpApiBuilder.group(
   'actions',
   Effect.fn(function* (handlers) {
     const kurumi = yield* Kurumi
-    return handlers.handleAll({ list: () => kurumi.listActions })
+    return handlers.handleAll({ list: ({ query }) => kurumi.listActions(query.agent) })
   }),
 )
 
@@ -84,7 +110,7 @@ const SessionsHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const kurumi = yield* Kurumi
     return handlers.handleAll({
-      list: () => kurumi.listSessions,
+      list: ({ query }) => kurumi.listSessions(query.agent),
       get: ({ params }) => kurumi.getSession(params.id),
       remove: ({ params }) => kurumi.removeSession(params.id),
     })
@@ -95,7 +121,16 @@ const SchedulesHandlers = HttpApiBuilder.group(
   HostApi,
   'schedules',
   Effect.fn(function* (handlers) {
-    return scheduleHandlers(yield* Kurumi)(handlers)
+    const kurumi = yield* Kurumi
+    return handlers.handleAll({
+      list: ({ query }) => kurumi.listSchedulesOfAgent(query.agent),
+      add: ({ payload: { agent, ...input } }) => kurumi.addScheduleToAgent(input, agent),
+      get: ({ params }) => kurumi.getSchedule(params.id, undefined),
+      set: ({ params, payload }) => kurumi.setSchedule(params.id, payload, undefined),
+      pause: ({ params }) => kurumi.pauseSchedule(params.id, undefined),
+      resume: ({ params }) => kurumi.resumeSchedule(params.id, undefined),
+      remove: ({ params }) => kurumi.removeSchedule(params.id, undefined),
+    })
   }),
 )
 
@@ -107,7 +142,7 @@ const ShellRoute = HttpRouter.add(
     const request = yield* HttpServerRequest.HttpServerRequest
     const query = yield* HttpServerRequest.schemaSearchParams(ShellQuery).pipe(Effect.option)
     if (query._tag === 'None') return HttpServerResponse.empty({ status: 400 })
-    const { sessionId, columns, rows } = query.value
+    const { sessionId, agent, columns, rows } = query.value
     const socket = yield* request.upgrade
     yield* Effect.scoped(
       Effect.gen(function* () {
@@ -119,6 +154,7 @@ const ShellRoute = HttpRouter.add(
         const opening = yield* kurumi
           .openShell({
             sessionId,
+            agent,
             columns,
             rows,
             output: (bytes) => (opened ? send(bytes) : void early.push(bytes)),
@@ -195,7 +231,9 @@ export const serverLayer = (o: ServerOptions) =>
       HttpApiBuilder.layer(HostApi).pipe(
         Layer.provide([
           HostHandlers,
+          AgentsHandlers,
           ConnectionsHandlers,
+          GrantsHandlers,
           ActionsHandlers,
           RunsHandlers,
           MessagesHandlers,

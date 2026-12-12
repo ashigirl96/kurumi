@@ -43,11 +43,14 @@ test('Schedule が始めた Run の名札は、読めるが書き込みは 403 �
     (t) =>
       Effect.gen(function* () {
         const { kurumi } = yield* t.open()
-        yield* kurumi.addSchedule({
-          name: 'once',
-          prompt: 'p',
-          rule: { kind: 'once', at: new Date(Date.now() + 1_000).toISOString() },
-        })
+        yield* kurumi.addSchedule(
+          {
+            name: 'once',
+            prompt: 'p',
+            rule: { kind: 'once', at: new Date(Date.now() + 1_000).toISOString() },
+          },
+          undefined,
+        )
         yield* TestClock.adjust(2_000)
         const agent = yield* t.sandbox.run(0)
         expect(yield* call(agent, 'GET', '/api/schedules')).toBe(200)

@@ -37,11 +37,14 @@ export const hostClient = (h: { readonly url: string; readonly token: string }) 
   }
 }
 
-/** 同じ Kurumi Home で起こし直した Host では、Connection は残っていて、足し直しは断られるだけでよい */
+/** 同じ Kurumi Home で起こし直した Host では、Connection と Grant は残っているので、足すのは最初の 1 度だけにする */
 export const readyClient = async (h: { readonly url: string; readonly token: string }) => {
-  await callerOf(h)((c) =>
+  const call = callerOf(h)
+  const added = await call((c) =>
     c.connections.add({ payload: { template: 'anthropic', secret: 'sk-ant-oat-x' } }),
   )
+  if (added._tag === 'Success')
+    await call((c) => c.grants.add({ payload: { connection: 'anthropic' } }))
   return hostClient(h)
 }
 
@@ -56,7 +59,7 @@ export const until = async <A>(read: () => Promise<A> | A, done: (a: A) => boole
 
 export const openShell = async (
   h: { readonly url: string; readonly token: string },
-  query: { sessionId?: string; columns?: number; rows?: number } = {},
+  query: { sessionId?: string; agent?: string; columns?: number; rows?: number } = {},
 ) => {
   const ws = new WebSocket(shellUrl(h.url, { columns: 80, rows: 24, ...query }), {
     headers: { authorization: `Bearer ${h.token}` },

@@ -62,7 +62,7 @@ const inTestClock = async (
 }
 
 const occurrencesOf = (host: { readonly operations: ScheduleOperations }, id: string) =>
-  host.operations.getSchedule(id).pipe(Effect.map((d) => d.occurrences))
+  host.operations.getSchedule(id, undefined).pipe(Effect.map((d) => d.occurrences))
 
 test('Host を予定の時刻の前に止めて遅れの上限を過ぎてから起こすと、見送り（late）が 1 つだけ記録されて Run は始まらず、上限の内に起こすと Run が始まる', () =>
   inTestClock('2026-01-01T00:00:00Z', (home, starts) =>
@@ -73,13 +73,19 @@ test('Host を予定の時刻の前に止めて遅れの上限を過ぎてから
         Effect.gen(function* () {
           const { operations } = yield* openHost(home, starts)
           return yield* Effect.all([
-            operations.addSchedule({ name: 'late', prompt: 'p', rule: once, maxLatenessMs: 1_000 }),
-            operations.addSchedule({
-              name: 'within',
-              prompt: 'p',
-              rule: once,
-              maxLatenessMs: hour,
-            }),
+            operations.addSchedule(
+              { name: 'late', prompt: 'p', rule: once, maxLatenessMs: 1_000 },
+              undefined,
+            ),
+            operations.addSchedule(
+              {
+                name: 'within',
+                prompt: 'p',
+                rule: once,
+                maxLatenessMs: hour,
+              },
+              undefined,
+            ),
           ])
         }),
       )
@@ -103,7 +109,9 @@ test('Host を予定の時刻の前に止めて遅れの上限を過ぎてから
           expect(yield* occurrencesOf(again, within.id)).toHaveLength(1)
           expect(starts).toHaveLength(1)
           for (const id of [late.id, within.id])
-            expect((yield* again.operations.getSchedule(id)).schedule.status).toBe('ended')
+            expect((yield* again.operations.getSchedule(id, undefined)).schedule.status).toBe(
+              'ended',
+            )
         }),
       )
     }),
@@ -115,12 +123,15 @@ test('長く止まっていた Schedule は、過ぎた予定の時刻が何回�
       const { id } = yield* Effect.scoped(
         Effect.gen(function* () {
           const { operations } = yield* openHost(home, starts)
-          return yield* operations.addSchedule({
-            name: 'midnight',
-            prompt: 'p',
-            rule: dailyAt('00:00'),
-            maxLatenessMs: 3 * day,
-          })
+          return yield* operations.addSchedule(
+            {
+              name: 'midnight',
+              prompt: 'p',
+              rule: dailyAt('00:00'),
+              maxLatenessMs: 3 * day,
+            },
+            undefined,
+          )
         }),
       )
       yield* TestClock.adjust(10 * day)
@@ -146,25 +157,34 @@ test('登録・規則の変更より前の予定の時刻では Run が始まら
       const host = yield* openHost(home, starts)
       const { operations } = host
       const once = { kind: 'once', at: '2026-01-01T12:00:02Z' } as const
-      const earlier = yield* operations.addSchedule({
-        name: 'earlier today',
-        prompt: 'p',
-        rule: dailyAt('11:57'),
-        maxLatenessMs: day,
-      })
-      const paused = yield* operations.addSchedule({
-        name: 'paused',
-        prompt: 'p',
-        rule: once,
-        maxLatenessMs: day,
-      })
-      const active = yield* operations.addSchedule({
-        name: 'active',
-        prompt: 'p',
-        rule: once,
-        maxLatenessMs: day,
-      })
-      yield* operations.pauseSchedule(paused.id)
+      const earlier = yield* operations.addSchedule(
+        {
+          name: 'earlier today',
+          prompt: 'p',
+          rule: dailyAt('11:57'),
+          maxLatenessMs: day,
+        },
+        undefined,
+      )
+      const paused = yield* operations.addSchedule(
+        {
+          name: 'paused',
+          prompt: 'p',
+          rule: once,
+          maxLatenessMs: day,
+        },
+        undefined,
+      )
+      const active = yield* operations.addSchedule(
+        {
+          name: 'active',
+          prompt: 'p',
+          rule: once,
+          maxLatenessMs: day,
+        },
+        undefined,
+      )
+      yield* operations.pauseSchedule(paused.id, undefined)
 
       yield* TestClock.adjust(3_000)
       expect(yield* occurrencesOf(host, earlier.id)).toEqual([])
@@ -174,7 +194,7 @@ test('登録・規則の変更より前の予定の時刻では Run が始まら
       ])
       expect(starts).toHaveLength(1)
 
-      expect((yield* operations.resumeSchedule(paused.id)).status).toBe('ended')
+      expect((yield* operations.resumeSchedule(paused.id, undefined)).status).toBe('ended')
       yield* TestClock.adjust(minute)
       expect(yield* occurrencesOf(host, paused.id)).toEqual([])
       expect(starts).toHaveLength(1)
@@ -193,12 +213,15 @@ test('規則を変えると、変える前から数えて過ぎていた予定�
         Effect.gen(function* () {
           const { operations } = yield* openHost(home, starts)
           const add = (name: string) =>
-            operations.addSchedule({
-              name,
-              prompt: 'p',
-              rule: dailyAt('11:57'),
-              maxLatenessMs: 10 * day,
-            })
+            operations.addSchedule(
+              {
+                name,
+                prompt: 'p',
+                rule: dailyAt('11:57'),
+                maxLatenessMs: 10 * day,
+              },
+              undefined,
+            )
           return yield* Effect.all([add('untouched'), add('renamed'), add('changed')])
         }),
       )
@@ -207,8 +230,8 @@ test('規則を変えると、変える前から数えて過ぎていた予定�
       yield* Effect.scoped(
         Effect.gen(function* () {
           const again = yield* openHost(home, starts, { ticking: false })
-          yield* again.operations.setSchedule(renamed.id, { name: 'renamed again' })
-          yield* again.operations.setSchedule(changed.id, { rule: dailyAt('11:58') })
+          yield* again.operations.setSchedule(renamed.id, { name: 'renamed again' }, undefined)
+          yield* again.operations.setSchedule(changed.id, { rule: dailyAt('11:58') }, undefined)
           yield* again.start
           yield* TestClock.adjust(0)
 
@@ -233,12 +256,15 @@ test('同じ Schedule の前の Occurrence の Run がまだ動いていると�
   inTestClock('2026-01-01T12:00:00Z', (home, starts) =>
     Effect.gen(function* () {
       const host = yield* openHost(home, starts)
-      const { id } = yield* host.operations.addSchedule({
-        name: 'busy',
-        prompt: 'p',
-        rule: dailyAt('11:57'),
-        maxLatenessMs: day,
-      })
+      const { id } = yield* host.operations.addSchedule(
+        {
+          name: 'busy',
+          prompt: 'p',
+          rule: dailyAt('11:57'),
+          maxLatenessMs: day,
+        },
+        undefined,
+      )
 
       yield* TestClock.adjust(day)
       expect(yield* occurrencesOf(host, id)).toMatchObject([
