@@ -35,7 +35,7 @@ export const makeAgentDeletion = ({
   const proceed = (id: string) =>
     Effect.gen(function* () {
       // Grant を外して Credential Gateway を止めるのは、Docker の成否より先で、それに頼らない
-      yield* Effect.sync(() =>
+      yield* Effect.try(() =>
         revocations.revoking(
           () => [id],
           () => store.revokeAll(id),
@@ -53,7 +53,7 @@ export const makeAgentDeletion = ({
             ),
           ),
         )
-      const sessions = db.sessionIdsOfAgent(id)
+      const sessions = yield* Effect.try(() => db.sessionIdsOfAgent(id))
       yield* Effect.tryPromise(() => removeAgentStorage(home, id, sessions))
       yield* Effect.try(() => db.deleteAgent(id))
     }).pipe(Effect.ensuring(Effect.sync(() => void inFlight.delete(id))), Effect.uninterruptible)
