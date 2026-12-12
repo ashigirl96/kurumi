@@ -525,7 +525,8 @@ const GrantRow = ({
           <div data-slot="stack">
             <AlertDialogTitle>Revoke the Grant of {grant.connection}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Runs and Shells started from now on cannot use it. Ones already running keep it.
+              The agent's runs and shells, including ones preparing, stop now, and later ones cannot
+              use it.
             </AlertDialogDescription>
           </div>
           <div data-slot="row">
