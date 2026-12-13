@@ -46,15 +46,95 @@ h3 {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  max-width: 64rem;
+  max-width: 78rem;
   margin: 0 auto;
   padding: 1rem 1.5rem;
+  border-bottom: 1px solid var(--ui-border);
 }
 
-main {
-  max-width: 64rem;
+.layout {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  max-width: 78rem;
   margin: 0 auto;
-  padding: 0 1.5rem 3rem;
+  padding: 0 1.5rem;
+}
+.sidebar {
+  padding: 1.5rem 1.25rem 1.5rem 0;
+  border-inline-end: 1px solid var(--ui-border);
+  min-width: 0;
+}
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  & + & {
+    margin-block-start: 2rem;
+  }
+  & h2 {
+    font-size: 0.8125rem;
+    color: var(--ui-muted-foreground);
+    padding: 0.25rem 0.75rem;
+  }
+  & [data-slot='button'] {
+    justify-content: start;
+    min-height: 2.5rem;
+    height: auto;
+    padding: 0.5rem 0.75rem;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+    &:hover {
+      background: var(--ui-muted);
+    }
+    &[aria-current='page'] {
+      color: var(--ui-primary-foreground);
+      background: var(--ui-primary);
+    }
+  }
+}
+.agent-name {
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.default-mark {
+  font-size: 0.75rem;
+  margin-inline-start: auto;
+}
+main {
+  min-width: 0;
+  padding: 1.5rem 0 3rem 2rem;
+}
+.scope-title {
+  font-size: 1.625rem;
+  margin-block-end: 1rem;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 48rem) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 1rem;
+  }
+  .sidebar {
+    border-inline-end: none;
+    border-bottom: 1px solid var(--ui-border);
+    padding: 0.75rem 0;
+  }
+  .nav-group {
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    & + & {
+      margin-block-start: 0.25rem;
+    }
+    & [data-slot='button'] {
+      flex-shrink: 0;
+    }
+  }
+  main {
+    padding-inline-start: 0;
+  }
 }
 
 .mono {
@@ -268,6 +348,18 @@ pre {
 [role='tab'] {
   flex-shrink: 0;
   white-space: nowrap;
+}
+@media (max-width: 34rem) {
+  [role='tablist'] {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    height: auto;
+    width: 100%;
+  }
+  [role='tab'] {
+    min-height: 2.5rem;
+    padding-inline: 0.25rem;
+  }
 }
 [data-slot='tabs-panel'] {
   padding-block-start: 1.5rem;

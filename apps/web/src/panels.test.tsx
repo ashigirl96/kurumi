@@ -35,11 +35,12 @@ document.elementsFromPoint = () => []
 
 const { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } =
   await import('@testing-library/react')
-const { usePoll } = await import('./App.tsx')
+const { App, usePoll } = await import('./App.tsx')
 const { createAgent } = await import('@ui-sdk/react/agent')
 const {
   ActionsPanel,
-  AgentsPanel,
+  AgentSettings,
+  CreateAgent,
   ConnectionsPanel,
   GrantsPanel,
   HostPanel,
@@ -246,7 +247,9 @@ test('a Connection has no switch: it is used only through a Grant, and the table
 
 test('an agent finds every Grants control by name', async () => {
   const agent = createAgent({ allow: (step) => !step.confirm })
-  render(<GrantsPanel grants={grants} connections={connections} refresh={refresh} />)
+  render(
+    <GrantsPanel agent="default" grants={grants} connections={connections} refresh={refresh} />,
+  )
   const labels = named(agent)
   for (const label of [
     'Connection',
@@ -259,13 +262,17 @@ test('an agent finds every Grants control by name', async () => {
 })
 
 test('the Grants panel tells that a disabled Plugin still lets the agent use the credential', () => {
-  render(<GrantsPanel grants={grants} connections={connections} refresh={refresh} />)
+  render(
+    <GrantsPanel agent="default" grants={grants} connections={connections} refresh={refresh} />,
+  )
   expect(screen.getByText(/can still use the credential/)).toBeTruthy()
 })
 
 test('a Grant with a Plugin has a switch for the Plugin that shows whether it is on, and a Grant without one has none', async () => {
   fetching.mockClear()
-  render(<GrantsPanel grants={grants} connections={connections} refresh={refresh} />)
+  render(
+    <GrantsPanel agent="default" grants={grants} connections={connections} refresh={refresh} />,
+  )
   const plugin = screen.getByRole('switch', { name: 'Enable plugin github of github' })
   expect(plugin.getAttribute('aria-checked')).toBe('false')
   expect(screen.queryByRole('switch', { name: /Enable plugin .* of anthropic/ })).toBeNull()
@@ -275,30 +282,34 @@ test('a Grant with a Plugin has a switch for the Plugin that shows whether it is
   const request = input instanceof Request ? input : new Request(input, init)
   expect(request.method).toBe('PUT')
   expect(new URL(request.url).pathname).toBe('/api/grants/github/plugin/enabled')
-  expect(await request.json()).toEqual({ enabled: true, agent: null })
+  expect(await request.json()).toEqual({ enabled: true, agent: 'default' })
 })
 
 test('the Grants panel offers only the connections not yet granted, and granting sends the chosen one', async () => {
   fetching.mockClear()
-  render(<GrantsPanel grants={[grants[0]!]} connections={connections} refresh={refresh} />)
+  render(
+    <GrantsPanel
+      agent="default"
+      grants={[grants[0]!]}
+      connections={connections}
+      refresh={refresh}
+    />,
+  )
   fireEvent.click(screen.getByRole('button', { name: 'Grant connection' }))
   await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
   const [input, init] = fetching.mock.calls[0]!
   const request = input instanceof Request ? input : new Request(input, init)
   expect(request.method).toBe('POST')
   expect(new URL(request.url).pathname).toBe('/api/grants')
-  expect(await request.json()).toEqual({ connection: 'github', agent: null })
+  expect(await request.json()).toEqual({ connection: 'github', agent: 'default' })
 })
 
-test('the Agents panel lists the Agents with the Default Agent marked, and Make default sends the name', async () => {
+test('Settings で選択中の Agent を既定にする', async () => {
   fetching.mockClear()
-  render(<AgentsPanel agents={agents} refresh={refresh} />)
-  const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
-  expect(rows.map((r) => cellsOf(r).slice(0, 2))).toEqual([
-    ['default', 'Default'],
-    ['work', ''],
-  ])
-  expect(screen.queryByRole('button', { name: 'Make default Agent default' })).toBeNull()
+  const { rerender } = render(<AgentSettings agent={agents[0]!} refresh={refresh} />)
+  expect(screen.queryByRole('button', { name: /Make .* the default Agent/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Delete default' })).toBeNull()
+  rerender(<AgentSettings agent={agents[1]!} refresh={refresh} />)
   fireEvent.click(screen.getByRole('button', { name: 'Make work the default Agent' }))
   await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
   const request = requestOf(fetching.mock.calls[0]!)
@@ -308,8 +319,7 @@ test('the Agents panel lists the Agents with the Default Agent marked, and Make 
 
 test('the Agents panel deletes a non-default Agent only after a confirmation, and offers no delete for the Default Agent', async () => {
   fetching.mockClear()
-  render(<AgentsPanel agents={agents} refresh={refresh} />)
-  expect(screen.queryByRole('button', { name: 'Delete default' })).toBeNull()
+  render(<AgentSettings agent={agents[1]!} refresh={refresh} />)
   const blocked = createAgent({ allow: (step) => !step.confirm })
   const refused = await blocked.act({
     steps: [{ ref: 'Delete work', action: 'press', args: ['Yes, delete work'] }],
@@ -326,7 +336,7 @@ test('the Agents panel deletes a non-default Agent only after a confirmation, an
 test('the Agents panel creates an Agent from a name, and shows why the Host refused', async () => {
   fetching.mockClear()
   const agent = createAgent()
-  render(<AgentsPanel agents={agents} refresh={refresh} />)
+  render(<CreateAgent created={() => {}} />)
   expect(named(agent)).toEqual(expect.arrayContaining(['Agent name', 'Create agent']))
   const written = await agent.act({
     steps: [{ ref: 'Agent name', action: 'setValue', args: ['personal'] }],
@@ -340,10 +350,10 @@ test('the Agents panel creates an Agent from a name, and shows why the Host refu
   await screen.findByRole('alert')
 })
 
-test('a new message names its Agent only when the user picks one, and a message to a Session has no Agent field', async () => {
+test('新しい Session は表示中の Agent に送り、既存の Session には Agent 欄を出さない', async () => {
   fetching.mockClear()
   const { unmount } = render(
-    <RunsPanel runs={[]} sessions={sessions} agents={agents} refresh={refresh} />,
+    <RunsPanel agent="work" runs={[]} sessions={sessions} refresh={refresh} />,
   )
   const send = async () => {
     const written = await createAgent().act({
@@ -356,16 +366,12 @@ test('a new message names its Agent only when the user picks one, and a message 
     fetching.mockClear()
     return body
   }
-  expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('default')
-  expect(await send()).toEqual({ text: 'hello', sessionId: null, agent: null })
-  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
-  fireEvent.click(screen.getByRole('option', { name: 'work' }))
+  expect(screen.queryByRole('combobox', { name: 'Agent' })).toBeNull()
   expect(await send()).toEqual({ text: 'hello', sessionId: null, agent: 'work' })
   unmount()
   render(
     <SessionsPanel
       sessions={sessions}
-      agents={agents}
       detail={{ session: sessions[0]!, messages: [], runs: [], staleSandbox: false }}
       select={() => {}}
       refresh={refresh}
@@ -378,38 +384,19 @@ test('a new message names its Agent only when the user picks one, and a message 
   ).toBeNull()
 })
 
-test('the Sessions panel shows the Agent of each Session and filters by Agent', () => {
-  const picked: (string | undefined)[] = []
-  render(
-    <SessionsPanel
-      sessions={sessions}
-      agents={agents}
-      agentFilter={undefined}
-      filterAgent={(a) => picked.push(a)}
-      select={() => {}}
-      refresh={refresh}
-    />,
-  )
+test('全体の一覧で各 Session の Agent を区別できる', () => {
+  render(<SessionsPanel sessions={sessions} select={() => {}} refresh={refresh} />)
   const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
   expect(rows.map((r) => cellsOf(r).slice(0, 2))).toEqual([
     ['s-new', 'work'],
     ['s-b', 'default'],
   ])
-  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
-  expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
-    'All agents',
-    'default (default)',
-    'work',
-  ])
-  fireEvent.click(screen.getByRole('option', { name: 'work' }))
-  expect(picked).toEqual(['work'])
 })
 
 test('a Session detail shows its Agent', () => {
   render(
     <SessionsPanel
       sessions={sessions}
-      agents={agents}
       detail={{ session: sessions[0]!, messages: [], runs: [], staleSandbox: false }}
       select={() => {}}
       refresh={refresh}
@@ -418,20 +405,11 @@ test('a Session detail shows its Agent', () => {
   expect(facts()['Agent']).toBe('work')
 })
 
-test('the Grants panel works on the chosen Agent: it sends that Agent with every change and asks to switch Agents', async () => {
+test('the Grants panel works on the chosen Agent: it sends that Agent with every change', async () => {
   fetching.mockClear()
-  const chosen: (string | undefined)[] = []
   render(
-    <GrantsPanel
-      grants={[grants[0]!]}
-      connections={connections}
-      agents={agents}
-      agent="work"
-      selectAgent={(a) => chosen.push(a)}
-      refresh={refresh}
-    />,
+    <GrantsPanel grants={[grants[0]!]} connections={connections} agent="work" refresh={refresh} />,
   )
-  expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('work')
   fireEvent.click(screen.getByRole('button', { name: 'Grant connection' }))
   await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
   expect(await requestOf(fetching.mock.calls[0]!).json()).toEqual({
@@ -448,25 +426,11 @@ test('the Grants panel works on the chosen Agent: it sends that Agent with every
     '/api/grants/anthropic',
     '?agent=work',
   ])
-  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
-  fireEvent.click(screen.getByRole('option', { name: 'default (default)' }))
-  expect(chosen).toEqual(['default'])
-})
-
-test('the Actions panel shows the Actions of the chosen Agent and asks to switch Agents', () => {
-  const chosen: (string | undefined)[] = []
-  render(
-    <ActionsPanel actions={[]} agents={agents} agent="work" selectAgent={(a) => chosen.push(a)} />,
-  )
-  expect(screen.getByRole('combobox', { name: 'Agent' }).textContent).toContain('work')
-  fireEvent.click(screen.getByRole('combobox', { name: 'Agent' }))
-  fireEvent.click(screen.getByRole('option', { name: 'default (default)' }))
-  expect(chosen).toEqual(['default'])
 })
 
 test('an agent finds every Runs control by name and can write a message', async () => {
   const agent = createAgent()
-  render(<RunsPanel runs={runs} sessions={sessions} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={runs} sessions={sessions} refresh={refresh} />)
 
   const labels = named(agent)
   for (const label of ['Message', 'Session', 'Send message']) {
@@ -486,7 +450,7 @@ test('Send message is disabled while a message is being sent, and comes back whe
   fetching.mockClear()
   const answer = Promise.withResolvers<Response>()
   fetching.mockImplementationOnce(Object.assign(() => answer.promise, { preconnect: () => {} }))
-  render(<RunsPanel runs={runs} sessions={sessions} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={runs} sessions={sessions} refresh={refresh} />)
   const written = await createAgent().act({
     steps: [{ ref: 'Message', action: 'setValue', args: ['hello'] }],
   })
@@ -541,7 +505,7 @@ test('the Actions panel lists each Action, and shows why the list is unavailable
 })
 
 test('a Run says the gateway events are HTTP observations', () => {
-  render(<RunsPanel runs={runs} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={runs} sessions={[]} refresh={refresh} />)
   expect(screen.getAllByText(/do not show which Action ran/).length).toBeGreaterThan(0)
 })
 
@@ -561,7 +525,7 @@ test('Credential Gateway の出来事に、公開の宛先への tunnel と、�
       { kind: 'refused', status: 403, host: '127.0.0.1', port: 80, reason: 'internal-address' },
     ],
   }
-  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={[run]} sessions={[]} refresh={refresh} />)
   expect(row('example.com:443')).toContain('tunneled')
   expect(row('denied.test:443')).toContain('403 denied-host')
   expect(row('127.0.0.1:80')).toContain('403 internal-address')
@@ -583,7 +547,7 @@ test('Tool Call は実行中も閉じて出し、改行を詰めた入力の見�
       { id: 't2', name: 'Read', input: { file_path: '/tmp/a.ts' }, startedAt: now },
     ],
   }
-  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={[run]} sessions={[]} refresh={refresh} />)
   expect(screen.queryByText('/tmp/a.ts', { selector: 'pre' })).toBeNull()
   expect(screen.getAllByText('running').map((e) => e.getAttribute('data-state'))).toContain(
     'running',
@@ -621,7 +585,7 @@ test('Session の一覧から詳細を開き、その Session の Run を見せ�
 })
 
 test('Message を送る欄は、新しい Session を既定にし、既存の Session を選べる', () => {
-  render(<RunsPanel runs={[]} sessions={sessions} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={[]} sessions={sessions} refresh={refresh} />)
   expect(screen.getByRole('combobox', { name: 'Session' }).textContent).toContain('New session')
   fireEvent.click(screen.getByRole('combobox', { name: 'Session' }))
   expect(screen.getByRole('option', { name: 's-new (run run-1 running)' })).toBeTruthy()
@@ -630,7 +594,7 @@ test('Message を送る欄は、新しい Session を既定にし、既存の Se
 
 test('動いている Run の詳細にだけ、止める操作を名前付きで置く', () => {
   const agent = createAgent()
-  render(<RunsPanel runs={runs} sessions={sessions} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={runs} sessions={sessions} refresh={refresh} />)
   const labels = named(agent)
   expect(labels).toContain('Stop run-1')
   expect(labels.filter((l) => l?.startsWith('Stop '))).toEqual(['Stop run-1'])
@@ -638,7 +602,7 @@ test('動いている Run の詳細にだけ、止める操作を名前付きで
 
 test('止まった Run は、失敗ではなく中断として、誰が止めたかを見せる', () => {
   const run: Run = { ...runs[2]!, id: 'run-host', status: { _tag: 'interrupted', by: 'host' } }
-  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={[run]} sessions={[]} refresh={refresh} />)
   expect(screen.getByText('interrupted')).toBeTruthy()
   fireEvent.click(screen.getByText('run-host'))
   expect(screen.getAllByText(/Interrupted because the Host stopped/).length).toBeGreaterThan(0)
@@ -681,7 +645,7 @@ test('Run は、その Run の Reply を成功か失敗かと一緒に出す', (
     requestIds: ['m-1', 'm-2'],
   }
   const run: Run = { ...runs[1]!, replies: [...runs[1]!.replies, failed] }
-  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={[run]} sessions={[]} refresh={refresh} />)
   expect(within(screen.getByRole('button', { name: /run-2/ })).getByText('turn limit')).toBeTruthy()
   fireEvent.click(screen.getByText('run-2'))
   expect(screen.getByText('opened pull request 7', { selector: 'pre' })).toBeTruthy()
@@ -698,7 +662,7 @@ test('Run は、答えた Request の無い処理の結果を、成功か失敗�
       { createdAt: now - 35_000, ok: false, error: 'error_during_execution', text: '' },
     ],
   }
-  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={[run]} sessions={[]} refresh={refresh} />)
   expect(
     within(screen.getByRole('button', { name: /run-2/ })).getByText('opened pull request 7'),
   ).toBeTruthy()
@@ -829,7 +793,7 @@ test('Run は、その Run の Remark を記録した順に Reply と分けて�
       { _tag: 'remark', id: 'rm-2', runId: 'run-2', createdAt: now - 40_000, text: 'step 2 done' },
     ],
   }
-  render(<RunsPanel runs={[run]} sessions={[]} refresh={refresh} />)
+  render(<RunsPanel agent="work" runs={[run]} sessions={[]} refresh={refresh} />)
   fireEvent.click(screen.getByText('run-2'))
   const remarks = screen.getByRole('region', { name: 'Remarks' })
   expect(
@@ -954,7 +918,7 @@ const detailOf = (id: string, occurrences: Occurrence[] = []): ScheduleDetail =>
 const noSelection = { select: () => {} }
 
 test('Schedule の一覧に、名前・規則・状態・次の予定の時刻を出し、一時停止中は再開、終わったものは操作を置かない', () => {
-  render(<SchedulesPanel schedules={schedules} {...noSelection} refresh={refresh} />)
+  render(<SchedulesPanel agent="work" schedules={schedules} {...noSelection} refresh={refresh} />)
   const rowOf = (name: string) =>
     screen
       .getAllByRole('row')
@@ -979,7 +943,12 @@ test('Schedule の一覧に、名前・規則・状態・次の予定の時刻�
 test('Schedule の一覧の Show は、その Schedule を選ぶ', () => {
   const selected: (string | undefined)[] = []
   render(
-    <SchedulesPanel schedules={schedules} select={(id) => selected.push(id)} refresh={refresh} />,
+    <SchedulesPanel
+      agent="work"
+      schedules={schedules}
+      select={(id) => selected.push(id)}
+      refresh={refresh}
+    />,
   )
   fireEvent.click(screen.getByRole('button', { name: 'Show morning' }))
   expect(selected).toEqual(['sch-1'])
@@ -988,6 +957,7 @@ test('Schedule の一覧の Show は、その Schedule を選ぶ', () => {
 test('Schedule の詳細に、依頼の文と次の予定の時刻を 3 件出し、編集の欄に今の値を入れる', () => {
   render(
     <SchedulesPanel
+      agent="work"
       schedules={schedules}
       detail={detailOf('sch-1')}
       {...noSelection}
@@ -1009,17 +979,19 @@ test('Schedule の詳細に、依頼の文と次の予定の時刻を 3 件出�
 })
 
 test('Schedule が無いときと、Host に繋がらないときの表示', () => {
-  const { unmount } = render(<SchedulesPanel schedules={[]} {...noSelection} refresh={refresh} />)
+  const { unmount } = render(
+    <SchedulesPanel agent="work" schedules={[]} {...noSelection} refresh={refresh} />,
+  )
   expect(screen.getByText(/No schedules yet/)).toBeTruthy()
   expect(screen.queryByRole('table')).toBeNull()
   unmount()
-  render(<SchedulesPanel {...noSelection} refresh={refresh} />)
+  render(<SchedulesPanel agent="work" {...noSelection} refresh={refresh} />)
   expect(screen.getByText('Loading schedules…')).toBeTruthy()
 })
 
 test('an agent finds every Schedules control by name and Remove needs a confirmation', async () => {
   const agent = createAgent({ allow: (step) => !step.confirm })
-  render(<SchedulesPanel schedules={schedules} {...noSelection} refresh={refresh} />)
+  render(<SchedulesPanel agent="work" schedules={schedules} {...noSelection} refresh={refresh} />)
   const labels = named(agent)
   for (const label of [
     'Show morning',
@@ -1048,6 +1020,7 @@ test('一時停止と再開の操作は、その Schedule の操作を Host に�
   const requests = answerWith({ ...schedules[0]!, status: 'paused', next: [] })
   render(
     <SchedulesPanel
+      agent="work"
       schedules={schedules}
       {...noSelection}
       refresh={() => Promise.resolve(refreshed++)}
@@ -1067,7 +1040,7 @@ test('一時停止と再開の操作は、その Schedule の操作を Host に�
 
 test('Host が断った操作は、理由をその場に出す', async () => {
   answerWith({ _tag: 'ScheduleNotFound', id: 'sch-1' }, 404)
-  render(<SchedulesPanel schedules={schedules} {...noSelection} refresh={refresh} />)
+  render(<SchedulesPanel agent="work" schedules={schedules} {...noSelection} refresh={refresh} />)
   fireEvent.click(screen.getByRole('button', { name: 'Pause morning' }))
   expect((await screen.findByRole('alert')).textContent).toContain('no schedule sch-1')
 })
@@ -1076,7 +1049,12 @@ test('Schedule の登録は、欄の値を規則にして Host に送り、断�
   const requests = answerWith({ ...schedules[0]!, id: 'sch-9', name: 'daily' }, 201)
   let refreshed = 0
   render(
-    <SchedulesPanel schedules={[]} {...noSelection} refresh={() => Promise.resolve(refreshed++)} />,
+    <SchedulesPanel
+      agent="work"
+      schedules={[]}
+      {...noSelection}
+      refresh={() => Promise.resolve(refreshed++)}
+    />,
   )
   fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'daily' } })
   fireEvent.input(screen.getByLabelText('Prompt'), { target: { value: 'say hi' } })
@@ -1091,6 +1069,7 @@ test('Schedule の登録は、欄の値を規則にして Host に送り、断�
       path: '/api/schedules',
       body: {
         name: 'daily',
+        agent: 'work',
         prompt: 'say hi',
         rule: { kind: 'cron', expression: '0 9 * * *' },
         maxLatenessMs: 900_000,
@@ -1107,29 +1086,21 @@ test('Schedule の登録は、欄の値を規則にして Host に送り、断�
   expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('late')
 })
 
-test('Schedule の一覧は Agent を示して絞り込め、登録は Agent を選んだときだけ Agent を送る', async () => {
-  const picked: (string | undefined)[] = []
+test('Schedule の登録先は表示中の Agent に固定する', async () => {
   const requests = answerWith({ ...schedules[0]!, id: 'sch-9' }, 201)
   render(
     <SchedulesPanel
+      agent="work"
       schedules={schedules}
-      agents={agents}
-      filterAgent={(a) => picked.push(a)}
       detail={detailOf('sch-2')}
       {...noSelection}
       refresh={refresh}
     />,
   )
   expect(screen.getByText('Agent', { selector: 'dt' }).nextSibling?.textContent).toBe('work')
-  const [filter, pick] = screen.getAllByRole('combobox', { name: 'Agent' })
-  fireEvent.click(filter!)
-  fireEvent.click(screen.getByRole('option', { name: 'work' }))
-  expect(picked).toEqual(['work'])
-
+  expect(screen.queryByRole('combobox', { name: 'Agent' })).toBeNull()
   fireEvent.input(screen.getAllByLabelText('Name')[1]!, { target: { value: 'daily' } })
   fireEvent.input(screen.getAllByLabelText('Prompt')[1]!, { target: { value: 'say hi' } })
-  fireEvent.click(pick!)
-  fireEvent.click(screen.getByRole('option', { name: 'work' }))
   fireEvent.click(screen.getByRole('button', { name: 'Add schedule' }))
   await waitFor(() => expect(requests).toHaveLength(1))
   expect(requests[0]!.body).toMatchObject({ name: 'daily', agent: 'work' })
@@ -1140,6 +1111,7 @@ test('Schedule の編集は、直していない規則を送らず、直した�
   let refreshed = 0
   render(
     <SchedulesPanel
+      agent="work"
       schedules={schedules}
       detail={detailOf('sch-1')}
       {...noSelection}
@@ -1208,6 +1180,7 @@ const occurrences: Occurrence[] = [
 test('Schedule の詳細に、Occurrence を渡された順に、始めた Run の状態か見送りの理由と一緒に出す', () => {
   render(
     <SchedulesPanel
+      agent="work"
       schedules={schedules}
       detail={detailOf('sch-1', occurrences)}
       {...noSelection}
@@ -1230,6 +1203,7 @@ test('Schedule の詳細に、Occurrence を渡された順に、始めた Run �
 test('Occurrence が無い Schedule の詳細は、まだ無いことを出す', () => {
   render(
     <SchedulesPanel
+      agent="work"
       schedules={schedules}
       detail={detailOf('sch-1')}
       {...noSelection}
@@ -1249,6 +1223,7 @@ test('Occurrence の Show run と Show session は、その Run と Session を�
   const { unmount } = render(
     <Navigate.Provider value={navigate}>
       <SchedulesPanel
+        agent="work"
         schedules={schedules}
         detail={detailOf('sch-1', occurrences)}
         {...noSelection}
@@ -1267,7 +1242,7 @@ test('Occurrence の Show run と Show session は、その Run と Session を�
   }
   render(
     <Navigate.Provider value={navigate}>
-      <RunsPanel runs={[fromSchedule]} sessions={[]} focus="run-9" refresh={refresh} />
+      <RunsPanel agent="work" runs={[fromSchedule]} sessions={[]} focus="run-9" refresh={refresh} />
     </Navigate.Provider>,
   )
   expect(facts()['Occurrence']).toContain('o-9 of schedule sch-1')
@@ -1281,7 +1256,15 @@ test('Run の詳細は、Occurrence の Run だけ Occurrence と Schedule を�
     ...run('run-o', 's-o'),
     occurrence: { id: 'o-7', scheduleId: 'sch-1' },
   }
-  render(<RunsPanel runs={[plain, fromSchedule]} sessions={[]} focus="run-o" refresh={refresh} />)
+  render(
+    <RunsPanel
+      agent="work"
+      runs={[plain, fromSchedule]}
+      sessions={[]}
+      focus="run-o"
+      refresh={refresh}
+    />,
+  )
   expect(
     screen.getAllByRole('term', { hidden: true }).filter((t) => t.textContent === 'Occurrence'),
   ).toHaveLength(1)
@@ -1396,4 +1379,87 @@ test('usePoll は読み出し先を替えたら、前の読み出し先の値と
   await act(async () => answers.B?.('B'))
   await act(async () => answers.A2?.('A2'))
   expect(result.current.value).toBe('B')
+})
+
+test('Agent を替えると、同じタブで一覧・送信先・詳細が一緒に切り替わる', async () => {
+  const paths: string[] = []
+  const listed = [...agents]
+  const original = fetching.getMockImplementation()!
+  fetching.mockImplementation(
+    Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = requestOf([input, init])
+        const url = new URL(request.url)
+        paths.push(url.pathname + url.search)
+        const agent = url.searchParams.get('agent')
+        switch (url.pathname) {
+          case '/api/agents':
+            if (request.method === 'POST') {
+              const created = { name: 'personal', createdAt: now, default: false }
+              listed.push(created)
+              return Response.json(created, { status: 201 })
+            }
+            return Response.json(listed)
+          case '/api/runs':
+            return Response.json(runs)
+          case '/api/sessions':
+            return Response.json(sessions.filter((s) => !agent || s.agent === agent))
+          case '/api/sessions/s-new':
+            return Response.json({
+              session: sessions[0],
+              messages: [],
+              runs: [],
+              staleSandbox: false,
+            })
+          default:
+            return Response.json([])
+        }
+      },
+      { preconnect: () => {} },
+    ),
+  )
+  try {
+    const user = createAgent()
+    render(<App />)
+    const tab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
+    const open = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }))
+    await screen.findByRole('tab', { name: 'Grants', selected: true })
+    expect(named(user)).toContain('work')
+    expect(paths).toContain('/api/grants?agent=default')
+    open(/^work$/)
+    await waitFor(() => expect(paths).toContain('/api/grants?agent=work'))
+    tab('Actions')
+    await waitFor(() => expect(paths).toContain('/api/actions?agent=work'))
+    tab('Sessions')
+    open(/^Show s-new$/)
+    await screen.findByRole('button', { name: 'Send message' })
+    open(/^default/i)
+    await screen.findByRole('button', { name: 'Show s-b' })
+    expect(screen.queryByRole('button', { name: 'Send message' })).toBeNull()
+    expect(screen.queryByText('s-new')).toBeNull()
+    tab('Runs')
+    expect(screen.queryByText(/run-1/)).toBeNull()
+    fireEvent.input(screen.getByLabelText('Message'), { target: { value: 'private' } })
+    open(/^work$/)
+    await screen.findByText(/run-1/)
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Message').value).toBe('')
+    expect(screen.queryByText(/run-2/)).toBeNull()
+    expect(paths).toContain('/api/schedules?agent=work')
+    open(/^All activity$/)
+    await screen.findByText(/run-2/)
+    expect(screen.queryByRole('button', { name: 'Send message' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'Grants' })).toBeNull()
+    tab('Schedules')
+    expect(screen.queryByRole('button', { name: 'Add schedule' })).toBeNull()
+    open(/^New agent$/)
+    fireEvent.input(screen.getByLabelText('Agent name'), { target: { value: 'personal' } })
+    open(/^Create agent$/)
+    await screen.findByRole('heading', { name: 'personal' })
+    await screen.findByRole('button', { name: 'Add a shared connection' })
+    expect(paths).toContain('/api/grants?agent=personal')
+    open(/^Add a shared connection$/)
+    expect(screen.getByRole('heading', { name: 'Connections' })).toBeTruthy()
+  } finally {
+    fetching.mockImplementation(original)
+  }
 })
