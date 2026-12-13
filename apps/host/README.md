@@ -65,12 +65,12 @@ kurumi --completions zsh > ~/.zsh/completions/_kurumi      # fpath にあるデ�
 
 ## 操作
 
-CLI と Web は同じ操作を持つ。
+Web は最初に Default Agent を開く。左の Agents から Agent を選ぶと、その Agent の Grants・Actions・Runs・Sessions・Schedules・Settings を開ける。新しい Session への送信と Schedule の登録は、選んだ Agent が対象になる。Shared の All activity では全 Agent の Runs・Sessions・Schedules を見渡せる。Connections と Host も Shared にある。
 
 | 操作 | CLI | Web |
 | --- | --- | --- |
 | Host の状態 | `kurumi status` | Host |
-| Agent の一覧・作成・Default Agent の変更・削除 | `kurumi agent list`・`kurumi agent create <名前>`・`kurumi agent default <名前>`・`kurumi agent delete <名前>` | Agents |
+| Agent の一覧・作成・Default Agent の変更・削除 | `kurumi agent list`・`kurumi agent create <名前>`・`kurumi agent default <名前>`・`kurumi agent delete <名前>` | Agents の New agent、選んだ Agent の Settings で Make default・Delete |
 | Connection の一覧・雛形 | `kurumi connection list`・`kurumi connection templates` | Connections |
 | Connection を足す（Grant は作らない） | `printf %s "$TOKEN" \| kurumi connection add anthropic [--name <名前>]` | Connections の add |
 | Connection の Credential を替える | `printf %s "$TOKEN" \| kurumi connection replace <名前>` | Connections の Replace a credential |

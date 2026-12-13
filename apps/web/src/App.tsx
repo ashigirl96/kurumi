@@ -1,10 +1,13 @@
+import type { Agent, Connection } from '@kurumi/host-api'
+import { Button } from '@ui-sdk/react/button'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { host } from './host.ts'
 import {
   ActionsPanel,
-  AgentsPanel,
+  AgentSettings,
+  CreateAgent,
   ConnectionsPanel,
   GrantsPanel,
   HostPanel,
@@ -60,31 +63,201 @@ const HostIndicator = ({ reachable }: { reachable: boolean | undefined }) => {
   )
 }
 
+type Page = Agent | 'new' | 'all' | 'connections' | 'host'
+
 export const App = () => {
   const status = usePoll(loadStatus, 2000)
   const connections = usePoll(loadConnections, 5000)
   const agents = usePoll(loadAgents, 5000)
-  // Grants と Actions の画面が見ている Agent。省くと Default Agent
-  const [agent, setAgent] = useState<string>()
-  const loadGrants = useCallback(() => host((c) => c.grants.list({ query: { agent } })), [agent])
-  const loadActions = useCallback(() => host((c) => c.actions.list({ query: { agent } })), [agent])
-  const grants = usePoll(loadGrants, 5000)
   const templates = usePoll(loadTemplates, 60_000)
+  const [page, setPage] = useState<Page>()
+  const [tab, setTab] = useState('grants')
+  const agent =
+    typeof page === 'string'
+      ? undefined
+      : agents.value?.find((a) =>
+          page ? a.name === page.name && a.createdAt === page.createdAt : a.default,
+        )
+  const reachable = status.error ? false : status.value ? true : undefined
+
+  return (
+    <>
+      <header className="top">
+        <h1>Kurumi</h1>
+        <HostIndicator reachable={reachable} />
+      </header>
+      <div className="layout">
+        <nav aria-label="Kurumi" className="sidebar">
+          <div className="nav-group">
+            <h2>Agents</h2>
+            {agents.value?.map((a) => (
+              <Button
+                key={a.name}
+                aria-current={agent === a ? 'page' : undefined}
+                onClick={() => setPage(a)}
+              >
+                <span className="agent-name">{a.name}</span>
+                {a.default ? <span className="default-mark">Default</span> : null}
+              </Button>
+            ))}
+            <Button
+              aria-current={page === 'new' ? 'page' : undefined}
+              onClick={() => {
+                setTab('grants')
+                setPage('new')
+              }}
+            >
+              <span aria-hidden="true">+</span> New agent
+            </Button>
+          </div>
+          <div className="nav-group">
+            <h2>Shared</h2>
+            <Button
+              aria-current={page === 'all' ? 'page' : undefined}
+              onClick={() => setPage('all')}
+            >
+              All activity
+            </Button>
+            <Button
+              aria-current={page === 'connections' ? 'page' : undefined}
+              onClick={() => setPage('connections')}
+            >
+              Connections
+            </Button>
+            <Button
+              aria-current={page === 'host' ? 'page' : undefined}
+              onClick={() => setPage('host')}
+            >
+              Host
+            </Button>
+          </div>
+        </nav>
+        <main>
+          {agents.error ? (
+            <p role="alert" className="error">
+              {agents.error}
+            </p>
+          ) : null}
+          {page === 'host' ? (
+            <HostPanel status={status.value} error={status.error} />
+          ) : page === 'connections' ? (
+            <ConnectionsPanel
+              connections={connections.value}
+              templates={templates.value ?? []}
+              refresh={connections.refresh}
+            />
+          ) : page === 'new' ? (
+            <CreateAgent
+              created={(created) => {
+                void agents.refresh().then(() => {
+                  setPage((p) => (p === 'new' ? created : p))
+                })
+              }}
+            />
+          ) : page === 'all' ? (
+            <Activity />
+          ) : agent ? (
+            <Activity
+              key={`${agent.name}:${agent.createdAt}`}
+              scope={{
+                agent,
+                tab,
+                setTab,
+                refresh: agents.refresh,
+                connections: connections.value,
+                openConnections: () => setPage('connections'),
+              }}
+            />
+          ) : agents.error ? null : agents.value ? (
+            <p>This agent is no longer available. Choose another agent from Agents.</p>
+          ) : (
+            <p>Loading agents…</p>
+          )}
+        </main>
+      </div>
+    </>
+  )
+}
+
+const Access = ({
+  agent,
+  connections,
+  openConnections,
+}: {
+  agent: string
+  connections: readonly Connection[] | undefined
+  openConnections: () => void
+}) => {
+  const loadGrants = useCallback(() => host((c) => c.grants.list({ query: { agent } })), [agent])
+  const grants = usePoll(loadGrants, 5000)
+  return (
+    <>
+      {grants.error ? (
+        <p role="alert" className="error">
+          {grants.error}
+        </p>
+      ) : null}
+      {connections?.length === 0 && grants.value?.length === 0 ? (
+        <section className="stack" aria-label="Grants">
+          <h2>Grants</h2>
+          <p>
+            To run {agent}, add a shared connection for the model API, then return here to grant
+            access.
+          </p>
+          <div>
+            <Button data-variant="solid" onClick={openConnections}>
+              Add a shared connection
+            </Button>
+          </div>
+        </section>
+      ) : (
+        <GrantsPanel
+          grants={grants.value}
+          connections={connections}
+          agent={agent}
+          refresh={grants.refresh}
+        />
+      )}
+    </>
+  )
+}
+
+const Actions = ({ agent }: { agent: string }) => {
+  const loadActions = useCallback(() => host((c) => c.actions.list({ query: { agent } })), [agent])
   const actions = usePoll(loadActions, 5000)
+  return <ActionsPanel actions={actions.value} error={actions.error} />
+}
+
+type Scope = {
+  agent: Agent
+  connections: readonly Connection[] | undefined
+  refresh: () => Promise<unknown>
+  openConnections: () => void
+  tab: string
+  setTab: (tab: string) => void
+}
+
+const Activity = ({ scope }: { scope?: Scope }) => {
+  const agent = scope?.agent.name
+  const [allTab, setAllTab] = useState('runs')
+  const tab = scope?.tab ?? allTab
+  const setTab = scope?.setTab ?? setAllTab
   const runs = usePoll(loadRuns, 1000)
-  const [sessionAgent, setSessionAgent] = useState<string>()
   const loadSessions = useCallback(
-    () => host((c) => c.sessions.list({ query: { agent: sessionAgent } })),
-    [sessionAgent],
+    () => host((c) => c.sessions.list({ query: { agent } })),
+    [agent],
   )
   const sessions = usePoll(loadSessions, 2000)
-  const [scheduleAgent, setScheduleAgent] = useState<string>()
   const loadSchedules = useCallback(
-    () => host((c) => c.schedules.list({ query: { agent: scheduleAgent } })),
-    [scheduleAgent],
+    () => host((c) => c.schedules.list({ query: { agent } })),
+    [agent],
   )
   const schedules = usePoll(loadSchedules, 5000)
-  const [tab, setTab] = useState('host')
+  const sessionIds = new Set(sessions.value?.map((s) => s.id))
+  const history =
+    agent === undefined
+      ? runs.value
+      : sessions.value && runs.value?.filter((r) => sessionIds.has(r.sessionId))
   const [selected, setSelected] = useState<string>()
   const [selectedSchedule, setSelectedSchedule] = useState<string>()
   const [focusedRun, setFocusedRun] = useState<string>()
@@ -94,7 +267,7 @@ export const App = () => {
       run: (id: string) => (setFocusedRun(id), setTab('runs')),
       session: (id: string) => (setSelected(id), setTab('sessions')),
     }),
-    [],
+    [setTab],
   )
   const loadDetail = useCallback(
     () =>
@@ -112,96 +285,63 @@ export const App = () => {
     [selectedSchedule],
   )
   const scheduleDetail = usePoll(loadScheduleDetail, 1000)
-  const reachable = status.error ? false : status.value ? true : undefined
 
   return (
-    <>
-      <header className="top">
-        <h1>Kurumi</h1>
-        <HostIndicator reachable={reachable} />
-      </header>
-      <main>
-        <Navigate.Provider value={navigate}>
-          <Tabs value={tab} onValueChange={(next) => next !== null && setTab(next)}>
-            <TabsList aria-label="Kurumi">
-              <TabsTab value="host">Host</TabsTab>
-              <TabsTab value="agents">Agents</TabsTab>
-              <TabsTab value="connections">Connections</TabsTab>
-              <TabsTab value="grants">Grants</TabsTab>
-              <TabsTab value="actions">Actions</TabsTab>
-              <TabsTab value="runs">Runs</TabsTab>
-              <TabsTab value="sessions">Sessions</TabsTab>
-              <TabsTab value="schedules">Schedules</TabsTab>
-            </TabsList>
-            <TabsPanel value="host">
-              <HostPanel status={status.value} error={status.error} />
-            </TabsPanel>
-            <TabsPanel value="agents">
-              <AgentsPanel
-                agents={agents.value}
-                refresh={() => Promise.all([agents.refresh(), grants.refresh(), actions.refresh()])}
-              />
-            </TabsPanel>
-            <TabsPanel value="connections">
-              <ConnectionsPanel
-                connections={connections.value}
-                templates={templates.value ?? []}
-                refresh={connections.refresh}
-              />
-            </TabsPanel>
+    <Navigate.Provider value={navigate}>
+      <h2 className="scope-title">{agent ?? 'All activity'}</h2>
+      <Tabs value={tab} onValueChange={(next) => next !== null && setTab(next)}>
+        <TabsList aria-label={agent ?? 'All activity'}>
+          {scope ? <TabsTab value="grants">Grants</TabsTab> : null}
+          {scope ? <TabsTab value="actions">Actions</TabsTab> : null}
+          <TabsTab value="runs">Runs</TabsTab>
+          <TabsTab value="sessions">Sessions</TabsTab>
+          <TabsTab value="schedules">Schedules</TabsTab>
+          {scope ? <TabsTab value="settings">Settings</TabsTab> : null}
+        </TabsList>
+        {scope ? (
+          <>
             <TabsPanel value="grants">
-              <GrantsPanel
-                grants={grants.value}
-                connections={connections.value}
-                agents={agents.value}
-                agent={agent}
-                selectAgent={setAgent}
-                refresh={grants.refresh}
+              <Access
+                agent={scope.agent.name}
+                connections={scope.connections}
+                openConnections={scope.openConnections}
               />
             </TabsPanel>
             <TabsPanel value="actions">
-              <ActionsPanel
-                actions={actions.value}
-                error={actions.error}
-                agents={agents.value}
-                agent={agent}
-                selectAgent={setAgent}
-              />
+              <Actions agent={scope.agent.name} />
             </TabsPanel>
-            <TabsPanel value="runs">
-              <RunsPanel
-                runs={runs.value}
-                sessions={sessions.value ?? []}
-                agents={agents.value}
-                focus={focusedRun}
-                refresh={runs.refresh}
-              />
+            <TabsPanel value="settings">
+              <AgentSettings agent={scope.agent} refresh={scope.refresh} />
             </TabsPanel>
-            <TabsPanel value="sessions">
-              <SessionsPanel
-                sessions={sessions.value}
-                agents={agents.value}
-                agentFilter={sessionAgent}
-                filterAgent={setSessionAgent}
-                detail={detail.value}
-                select={setSelected}
-                refresh={() => Promise.all([sessions.refresh(), detail.refresh()])}
-              />
-            </TabsPanel>
-            <TabsPanel value="schedules">
-              <SchedulesPanel
-                schedules={schedules.value}
-                agents={agents.value}
-                agentFilter={scheduleAgent}
-                filterAgent={setScheduleAgent}
-                detail={scheduleDetail.value}
-                select={setSelectedSchedule}
-                refresh={() => Promise.all([schedules.refresh(), scheduleDetail.refresh()])}
-              />
-            </TabsPanel>
-          </Tabs>
-        </Navigate.Provider>
-      </main>
-    </>
+          </>
+        ) : null}
+        <TabsPanel value="runs">
+          <RunsPanel
+            runs={history}
+            sessions={sessions.value ?? []}
+            agent={agent}
+            focus={focusedRun}
+            refresh={() => Promise.all([runs.refresh(), sessions.refresh()])}
+          />
+        </TabsPanel>
+        <TabsPanel value="sessions">
+          <SessionsPanel
+            sessions={sessions.value}
+            detail={detail.value}
+            select={setSelected}
+            refresh={() => Promise.all([sessions.refresh(), detail.refresh()])}
+          />
+        </TabsPanel>
+        <TabsPanel value="schedules">
+          <SchedulesPanel
+            schedules={schedules.value}
+            agent={agent}
+            detail={scheduleDetail.value}
+            select={setSelectedSchedule}
+            refresh={() => Promise.all([schedules.refresh(), scheduleDetail.refresh()])}
+          />
+        </TabsPanel>
+      </Tabs>
+    </Navigate.Provider>
   )
 }

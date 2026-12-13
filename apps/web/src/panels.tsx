@@ -276,57 +276,13 @@ export const HostPanel = ({
   </section>
 )
 
-const defaultLabel = (a: Agent) => (a.default ? `${a.name} (default)` : a.name)
-
-/** `all` を渡すと、先頭に Agent を絞らない選択肢を置き、その値は `undefined` になる */
-const AgentSelect = ({
-  agents,
-  value,
-  onChange,
-  all,
-}: {
-  agents: readonly Agent[]
-  value: string | undefined
-  onChange: (name: string | undefined) => void
-  all?: string
-}) => {
-  const allValue = ' all'
-  const items = [
-    ...(all === undefined ? [] : [{ value: allValue, label: all }]),
-    ...agents.map((a) => ({ value: a.name, label: defaultLabel(a) })),
-  ]
-  const shown = value ?? (all === undefined ? agents.find((a) => a.default)?.name : allValue)
-  return (
-    <Field>
-      <FieldLabel>Agent</FieldLabel>
-      <Select
-        items={items}
-        value={shown ?? null}
-        onValueChange={(v) => v !== null && onChange(v === allValue ? undefined : v)}
-      >
-        <SelectTrigger>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {items.map((i) => (
-            <SelectItem key={i.value} value={i.value}>
-              {i.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </Field>
-  )
-}
-
-export const AgentsPanel = ({
-  agents,
+export const AgentSettings = ({
+  agent,
   refresh,
 }: {
-  agents?: readonly Agent[] | undefined
+  agent: Agent
   refresh: () => Promise<unknown>
 }) => {
-  const [name, setName] = useState('')
   const [message, setMessage] = useState<string>()
   const act = (call: () => Promise<unknown>) =>
     call().then(
@@ -334,106 +290,96 @@ export const AgentsPanel = ({
       (e: Error) => setMessage(e.message),
     )
   return (
-    <section aria-label="Agents" className="stack">
-      <PanelHead title="Agents">
-        An agent is the unit of isolation: its own agent home, sessions, schedules and Grants. A new
-        agent has no Grant, so it cannot start a run until a Grant for the model API is added. The
-        default agent is used wherever no agent is given.
+    <section aria-label="Settings" className="stack">
+      <PanelHead title="Settings">
+        This agent has its own home, sessions, schedules and grants. Its name cannot be changed.
       </PanelHead>
-      {agents === undefined ? (
-        <Empty>Loading agents…</Empty>
+      <dl className="facts">
+        <dt>Created</dt>
+        <dd>
+          <Time ms={agent.createdAt} />
+        </dd>
+        <dt>Default agent</dt>
+        <dd>{agent.default ? 'Yes' : 'No'}</dd>
+      </dl>
+      <InlineError message={message} />
+      {agent.default ? (
+        <p>Choose another default agent before deleting {agent.name}.</p>
       ) : (
-        <ScrollTable label="Agents list">
-          <thead>
-            <tr>
-              <th scope="col">Name</th>
-              <th scope="col">Default</th>
-              <th scope="col">Created</th>
-              <th scope="col">
-                <span className="sr-only">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {agents.map((a) => (
-              <tr key={a.name}>
-                <td className="mono">{a.name}</td>
-                <td>{a.default ? 'Default' : ''}</td>
-                <td>
-                  <Time ms={a.createdAt} />
-                </td>
-                <td className="actions">
-                  {a.default ? null : (
-                    <Button
-                      aria-label={`Make ${a.name} the default Agent`}
-                      onClick={() =>
-                        void act(() =>
-                          host((h) => h.agents.setDefault({ payload: { name: a.name } })),
-                        )
-                      }
-                    >
-                      Make default
-                    </Button>
-                  )}
-                  {a.default ? null : (
-                    <AlertDialog
-                      onOpenChange={(open, details) => {
-                        if (!open && details.returnValue === 'confirm')
-                          void act(() => host((h) => h.agents.remove({ params: { name: a.name } })))
-                      }}
-                    >
-                      <AlertDialogTrigger aria-label={`Delete ${a.name}`}>
-                        Delete
-                      </AlertDialogTrigger>
-                      <AlertDialogBackdrop />
-                      <AlertDialogContent>
-                        <div data-slot="stack">
-                          <AlertDialogTitle>Delete agent {a.name}?</AlertDialogTitle>
-                          <AlertDialogDescription>
-                            Its agent home, sessions, schedules and Grants are deleted. It cannot be
-                            deleted while one of its runs or shells is running.
-                          </AlertDialogDescription>
-                        </div>
-                        <div data-slot="row">
-                          <AlertDialogClose>Keep {a.name}</AlertDialogClose>
-                          <AlertDialogClose
-                            data-variant="destructive"
-                            value="confirm"
-                            data-agent-confirm={`Deletes the ${a.name} agent, its agent home, sessions, schedules and Grants`}
-                          >
-                            Yes, delete {a.name}
-                          </AlertDialogClose>
-                        </div>
-                      </AlertDialogContent>
-                    </AlertDialog>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </ScrollTable>
+        <div className="buttons">
+          <Button
+            aria-label={`Make ${agent.name} the default Agent`}
+            onClick={() =>
+              void act(() => host((h) => h.agents.setDefault({ payload: { name: agent.name } })))
+            }
+          >
+            Make default
+          </Button>
+          <AlertDialog
+            onOpenChange={(open, details) => {
+              if (!open && details.returnValue === 'confirm')
+                void act(() => host((h) => h.agents.remove({ params: { name: agent.name } })))
+            }}
+          >
+            <AlertDialogTrigger aria-label={`Delete ${agent.name}`}>Delete</AlertDialogTrigger>
+            <AlertDialogBackdrop />
+            <AlertDialogContent>
+              <div data-slot="stack">
+                <AlertDialogTitle>Delete agent {agent.name}?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Its agent home, sessions, schedules and Grants are deleted. It cannot be deleted
+                  while one of its runs or shells is running.
+                </AlertDialogDescription>
+              </div>
+              <div data-slot="row">
+                <AlertDialogClose>Keep {agent.name}</AlertDialogClose>
+                <AlertDialogClose
+                  data-variant="destructive"
+                  value="confirm"
+                  data-agent-confirm={`Deletes the ${agent.name} agent, its agent home, sessions, schedules and Grants`}
+                >
+                  Yes, delete {agent.name}
+                </AlertDialogClose>
+              </div>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
       )}
+    </section>
+  )
+}
+
+export const CreateAgent = ({ created }: { created: (agent: Agent) => void }) => {
+  const [name, setName] = useState('')
+  const [message, setMessage] = useState<string>()
+  const [saving, setSaving] = useState(false)
+  return (
+    <section className="stack">
+      <PanelHead title="Create an agent">
+        Each agent has its own home, sessions, schedules and grants. After creating one, grant it
+        access to the model API before its first run.
+      </PanelHead>
       <form
         className="card form"
         onSubmit={(e) => {
           e.preventDefault()
-          void act(() =>
-            host((h) => h.agents.create({ payload: { name } })).then(() => setName('')),
-          )
+          setSaving(true)
+          void host((h) => h.agents.create({ payload: { name } })).then(created, (err: Error) => {
+            setMessage(err.message)
+            setSaving(false)
+          })
         }}
       >
-        <h2>Create an agent</h2>
         <Field>
           <FieldLabel>Agent name</FieldLabel>
-          <Input
-            value={name}
-            onValueChange={setName}
-            placeholder="lowercase letters, digits and hyphens; it cannot be changed"
-          />
+          <Input value={name} onValueChange={setName} required />
+          <span className="muted">
+            Use lowercase letters, digits and hyphens. You cannot rename an agent.
+          </span>
         </Field>
         <InlineError message={message} />
         <div>
-          <Button type="submit" data-variant="solid">
+          <Button type="submit" data-variant="solid" disabled={saving}>
             Create agent
           </Button>
         </div>
@@ -721,17 +667,12 @@ export const ConnectionsPanel = ({
 export const GrantsPanel = ({
   grants,
   connections,
-  agents = [],
   agent,
-  selectAgent = () => {},
   refresh,
 }: {
   grants?: readonly Grant[] | undefined
   connections?: readonly Connection[] | undefined
-  agents?: readonly Agent[] | undefined
-  /** 見ている Agent の名前。省くと Default Agent */
-  agent?: string | undefined
-  selectAgent?: ((name: string | undefined) => void) | undefined
+  agent: string
   refresh: () => Promise<unknown>
 }) => {
   const [connection, setConnection] = useState<string>()
@@ -753,16 +694,14 @@ export const GrantsPanel = ({
   return (
     <section aria-label="Grants" className="stack">
       <PanelHead title="Grants">
-        The connections an agent may use. A run or shell gets the credentials of the agent's Grants
-        when it starts. Revoking a Grant stops the agent's running runs and shells; adding a Grant
-        or turning a plugin on or off takes effect from the next run. Turning a Grant's plugin off
-        stops offering its actions, but the agent can still use the credential.
+        Choose which connections {agent} can use. Revoking access stops its runs and shells
+        immediately. New grants and plugin changes apply to the next run or shell. Turning off a
+        plugin hides its actions, but the agent can still use the credential.
       </PanelHead>
-      <AgentSelect agents={agents} value={agent} onChange={selectAgent} />
       {grants === undefined ? (
         <Empty>Loading grants…</Empty>
       ) : grants.length === 0 ? (
-        <Empty>No grants yet. The agent can use no connection.</Empty>
+        <Empty>No grants yet. Grant access to the model API to start a run.</Empty>
       ) : (
         <ScrollTable label="Grants list">
           <thead>
@@ -804,7 +743,7 @@ export const GrantsPanel = ({
         className="card form"
         onSubmit={(e) => {
           e.preventDefault()
-          if (chosen !== undefined)
+          if (grants !== undefined && chosen !== undefined)
             void act(() => host((h) => h.grants.add({ payload: { connection: chosen, agent } })))
         }}
       >
@@ -830,7 +769,11 @@ export const GrantsPanel = ({
         </Field>
         <InlineError message={message} />
         <div>
-          <Button type="submit" data-variant="solid" disabled={chosen === undefined}>
+          <Button
+            type="submit"
+            data-variant="solid"
+            disabled={grants === undefined || chosen === undefined}
+          >
             Grant connection
           </Button>
         </div>
@@ -842,22 +785,14 @@ export const GrantsPanel = ({
 export const ActionsPanel = ({
   actions,
   error,
-  agents = [],
-  agent,
-  selectAgent = () => {},
 }: {
   actions?: readonly Action[] | undefined
   error?: string | undefined
-  agents?: readonly Agent[] | undefined
-  /** 見ている Agent の名前。省くと Default Agent */
-  agent?: string | undefined
-  selectAgent?: ((name: string | undefined) => void) | undefined
 }) => (
   <section aria-label="Actions" className="stack">
     <PanelHead title="Actions">
       What an agent can call: kurumi and the enabled plugins of its Grants.
     </PanelHead>
-    <AgentSelect agents={agents} value={agent} onChange={selectAgent} />
     <InlineError message={error} />
     {actions === undefined ? (
       error ? null : (
@@ -1156,19 +1091,17 @@ const newSession = 'new'
 
 const SendMessage = ({
   sessions = [],
-  agents = [],
+  agent,
   sessionId: fixed,
   refresh,
 }: {
   sessions?: readonly Session[]
-  agents?: readonly Agent[]
+  agent: string
   sessionId?: string
   refresh: () => Promise<unknown>
 }) => {
   const [text, setText] = useState('')
   const [picked, setPicked] = useState(newSession)
-  // 選ばなければ送らず、Default Agent は Host が決める
-  const [pickedAgent, setPickedAgent] = useState<string>()
   const sessionId = fixed ?? picked
   const sessionItems = [
     { value: newSession, label: 'New session' },
@@ -1191,7 +1124,7 @@ const SendMessage = ({
             payload: {
               text,
               sessionId: sessionId === newSession ? undefined : sessionId,
-              agent: sessionId === newSession ? pickedAgent : undefined,
+              agent: sessionId === newSession ? agent : undefined,
             },
           }),
         )
@@ -1228,9 +1161,6 @@ const SendMessage = ({
           </Select>
         </Field>
       ) : null}
-      {sessionId === newSession ? (
-        <AgentSelect agents={agents} value={pickedAgent} onChange={setPickedAgent} />
-      ) : null}
       <InlineError message={message} />
       <div>
         <Button type="submit" data-variant="solid" disabled={sending}>
@@ -1244,13 +1174,13 @@ const SendMessage = ({
 export const RunsPanel = ({
   runs,
   sessions,
-  agents,
+  agent,
   focus,
   refresh,
 }: {
   runs?: readonly Run[] | undefined
   sessions: readonly Session[]
-  agents?: readonly Agent[] | undefined
+  agent: string | undefined
   focus?: string | undefined
   refresh: () => Promise<unknown>
 }) => (
@@ -1259,12 +1189,14 @@ export const RunsPanel = ({
       A run hands the waiting messages of a session, or the prompt of a schedule&apos;s occurrence,
       to the agent and records its replies.
     </PanelHead>
-    <SendMessage sessions={sessions} agents={agents ?? []} refresh={refresh} />
+    {agent !== undefined ? (
+      <SendMessage sessions={sessions} agent={agent} refresh={refresh} />
+    ) : null}
     <h2>History</h2>
     {runs === undefined ? (
       <Empty>Loading runs…</Empty>
     ) : runs.length === 0 ? (
-      <Empty>No runs yet. Send a message above.</Empty>
+      <Empty>No runs yet.</Empty>
     ) : (
       runs.map((r) => <RunItem key={r.id} run={r} focused={r.id === focus} />)
     )}
@@ -1344,7 +1276,7 @@ const SessionView = ({
       <InlineError message={message} />
       <h3>Conversation</h3>
       <Conversation messages={messages} />
-      <SendMessage sessionId={s.id} refresh={refresh} />
+      <SendMessage agent={s.agent} sessionId={s.id} refresh={refresh} />
       <h3>Runs</h3>
       {runs.length === 0 ? (
         <Empty>No runs in this session yet.</Empty>
@@ -1357,18 +1289,11 @@ const SessionView = ({
 
 export const SessionsPanel = ({
   sessions,
-  agents = [],
-  agentFilter,
-  filterAgent = () => {},
   detail,
   select,
   refresh,
 }: {
   sessions?: readonly Session[] | undefined
-  agents?: readonly Agent[] | undefined
-  /** 絞り込む Agent の名前。省くと全部 */
-  agentFilter?: string | undefined
-  filterAgent?: ((name: string | undefined) => void) | undefined
   detail?: SessionDetail | undefined
   select: (id: string | undefined) => void
   refresh: () => Promise<unknown>
@@ -1379,11 +1304,10 @@ export const SessionsPanel = ({
       same agent read and write the same files in ~/workspace, and each session has its own files in
       ~/session.
     </PanelHead>
-    <AgentSelect agents={agents} value={agentFilter} onChange={filterAgent} all="All agents" />
     {sessions === undefined ? (
       <Empty>Loading sessions…</Empty>
     ) : sessions.length === 0 ? (
-      <Empty>No sessions yet. Send a message to make one.</Empty>
+      <Empty>No sessions yet. Send a message from an agent’s Runs tab to make one.</Empty>
     ) : (
       <ScrollTable label="Sessions list">
         <thead>
@@ -1622,13 +1546,11 @@ const ScheduleFormCard = ({
   submitLabel,
   initial,
   submit,
-  children,
 }: {
   title: string
   submitLabel: string
   initial: ScheduleForm
   submit: (form: ScheduleForm) => Promise<unknown>
-  children?: ReactNode
 }) => {
   const [form, setForm] = useState(initial)
   const [message, setMessage] = useState<string>()
@@ -1644,7 +1566,6 @@ const ScheduleFormCard = ({
       }}
     >
       <h2>{title}</h2>
-      {children}
       <ScheduleFields form={form} set={(change) => setForm((f) => ({ ...f, ...change }))} />
       <InlineError message={message} />
       <div>
@@ -1885,26 +1806,19 @@ const ScheduleView = ({
 
 export const SchedulesPanel = ({
   schedules,
-  agents = [],
-  agentFilter,
-  filterAgent = () => {},
+  agent,
   detail,
   select,
   refresh,
 }: {
   schedules?: readonly Schedule[] | undefined
-  agents?: readonly Agent[] | undefined
-  /** 絞り込む Agent の名前。省くと全部 */
-  agentFilter?: string | undefined
-  filterAgent?: ((name: string | undefined) => void) | undefined
+  agent: string | undefined
   detail?: ScheduleDetail | undefined
   select: (id: string | undefined) => void
   refresh: () => Promise<unknown>
 }) => {
   const [message, setMessage] = useState<string>()
   const [added, setAdded] = useState(0)
-  // 選ばなければ送らず、Default Agent は Host が決める。Schedule の Agent は登録のときだけ決められる
-  const [pickedAgent, setPickedAgent] = useState<string>()
   const act = (call: () => Promise<unknown>) =>
     void call().then(
       () => (setMessage(undefined), refresh()),
@@ -1923,12 +1837,11 @@ export const SchedulesPanel = ({
         prompt, or records why it skipped the time. A schedule belongs to the agent it is added to,
         and that never changes.
       </PanelHead>
-      <AgentSelect agents={agents} value={agentFilter} onChange={filterAgent} all="All agents" />
       <InlineError message={message} />
       {schedules === undefined ? (
         <Empty>Loading schedules…</Empty>
       ) : schedules.length === 0 ? (
-        <Empty>No schedules yet. Add one below.</Empty>
+        <Empty>No schedules yet.</Empty>
       ) : (
         <ScrollTable label="Schedules list">
           <thead>
@@ -1951,28 +1864,28 @@ export const SchedulesPanel = ({
         </ScrollTable>
       )}
       {detail ? <ScheduleView key={detail.schedule.id} detail={detail} refresh={refresh} /> : null}
-      <ScheduleFormCard
-        key={added}
-        title="Add a schedule"
-        submitLabel="Add schedule"
-        initial={emptyForm}
-        submit={(f) =>
-          host((h) =>
-            h.schedules.add({
-              payload: {
-                name: f.name,
-                prompt: f.prompt,
-                rule: ruleOf(f),
-                agent: pickedAgent,
-                maxLatenessMs:
-                  f.maxLateness.trim() === '' ? undefined : Number(f.maxLateness) * 60_000,
-              },
-            }),
-          ).then(() => (setAdded((n) => n + 1), refresh()))
-        }
-      >
-        <AgentSelect agents={agents} value={pickedAgent} onChange={setPickedAgent} />
-      </ScheduleFormCard>
+      {agent !== undefined ? (
+        <ScheduleFormCard
+          key={added}
+          title="Add a schedule"
+          submitLabel="Add schedule"
+          initial={emptyForm}
+          submit={(f) =>
+            host((h) =>
+              h.schedules.add({
+                payload: {
+                  name: f.name,
+                  prompt: f.prompt,
+                  rule: ruleOf(f),
+                  agent,
+                  maxLatenessMs:
+                    f.maxLateness.trim() === '' ? undefined : Number(f.maxLateness) * 60_000,
+                },
+              }),
+            ).then(() => (setAdded((n) => n + 1), refresh()))
+          }
+        />
+      ) : null}
     </section>
   )
 }
