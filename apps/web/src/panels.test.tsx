@@ -417,8 +417,22 @@ test('the Grants panel works on the chosen Agent: it sends that Agent with every
     agent: 'work',
   })
   fetching.mockClear()
-  fireEvent.click(screen.getByRole('button', { name: 'Revoke anthropic' }))
-  fireEvent.click(await screen.findByRole('button', { name: /Yes, revoke/ }))
+  const openRevoke = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke anthropic' }))
+    return screen.findByRole('alertdialog', { name: 'Revoke access to anthropic for work?' })
+  }
+  const dialog = await openRevoke()
+  const confirm = (opened: HTMLElement) =>
+    within(opened).getByRole('button', { name: 'Revoke access' })
+  expect(dialog.textContent).toContain('All runs and shells for work')
+  expect(confirm(dialog).getAttribute('data-agent-confirm')).toContain(
+    'Revokes access to anthropic for work',
+  )
+  expect(fetching).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  expect(fetching).not.toHaveBeenCalled()
+
+  fireEvent.click(confirm(await openRevoke()))
   await waitFor(() => expect(fetching).toHaveBeenCalledTimes(1))
   const remove = requestOf(fetching.mock.calls[0]!)
   expect([remove.method, new URL(remove.url).pathname, new URL(remove.url).search]).toEqual([

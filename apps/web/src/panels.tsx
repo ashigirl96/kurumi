@@ -431,14 +431,18 @@ const ConnectionRow = ({
   </tr>
 )
 
+type GrantTarget = { agent: string; connection: string }
+
 const GrantRow = ({
   grant,
+  target,
   setPluginEnabled,
   revoke,
 }: {
   grant: Grant
+  target: GrantTarget
   setPluginEnabled: (connection: string, enabled: boolean) => void
-  revoke: (connection: string) => void
+  revoke: (target: GrantTarget) => void
 }) => (
   <tr>
     <td className="mono">{grant.connection}</td>
@@ -462,27 +466,30 @@ const GrantRow = ({
     <td className="actions">
       <AlertDialog
         onOpenChange={(open, details) => {
-          if (!open && details.returnValue === 'confirm') revoke(grant.connection)
+          if (!open && details.returnValue === 'confirm') revoke(target)
         }}
       >
         <AlertDialogTrigger aria-label={`Revoke ${grant.connection}`}>Revoke</AlertDialogTrigger>
         <AlertDialogBackdrop />
         <AlertDialogContent>
           <div data-slot="stack">
-            <AlertDialogTitle>Revoke the Grant of {grant.connection}?</AlertDialogTitle>
+            <AlertDialogTitle>
+              Revoke access to {target.connection} for {target.agent}?
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              The agent's runs and shells, including ones preparing, stop now, and later ones cannot
-              use it.
+              All runs and shells for {target.agent}, including those still starting, will be
+              stopped. New runs and shells for {target.agent} will no longer be able to use{' '}
+              {target.connection}. The connection itself and other agents’ access won’t change.
             </AlertDialogDescription>
           </div>
           <div data-slot="row">
-            <AlertDialogClose>Keep {grant.connection}</AlertDialogClose>
+            <AlertDialogClose>Cancel</AlertDialogClose>
             <AlertDialogClose
               data-variant="destructive"
               value="confirm"
-              data-agent-confirm={`Revokes the Grant of ${grant.connection}`}
+              data-agent-confirm={`Revokes access to ${target.connection} for ${target.agent} and stops that agent's runs and shells`}
             >
-              Yes, revoke {grant.connection}
+              Revoke access
             </AlertDialogClose>
           </div>
         </AlertDialogContent>
@@ -719,6 +726,7 @@ export const GrantsPanel = ({
               <GrantRow
                 key={g.connection}
                 grant={g}
+                target={{ agent, connection: g.connection }}
                 setPluginEnabled={(n, enabled) =>
                   void act(() =>
                     host((h) =>
@@ -729,9 +737,14 @@ export const GrantsPanel = ({
                     ),
                   )
                 }
-                revoke={(n) =>
+                revoke={(target) =>
                   void act(() =>
-                    host((h) => h.grants.remove({ params: { connection: n }, query: { agent } })),
+                    host((h) =>
+                      h.grants.remove({
+                        params: { connection: target.connection },
+                        query: { agent: target.agent },
+                      }),
+                    ),
                   )
                 }
               />
